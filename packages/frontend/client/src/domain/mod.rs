@@ -310,45 +310,37 @@ impl WorkspaceDomainService {
     /// List all non-trashed documents enriched with `journal` and `favorite` metadata.
     pub fn list_docs(&self) -> ClientResult<Vec<DocModel>> {
         let dir = self.lock_directory();
-        let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir);
-        let page = dir.query_docs(
-            &affine_store::directory::DocQuery {
-                include_trashed: false,
-                ..Default::default()
-            },
-            None,
-        )?;
-
-        Ok(page
-            .entries
-            .into_iter()
-            .map(|entry| {
-                let journal_date = journal_dates.get(entry.id.as_str()).cloned();
-                let is_favorite = fav_doc_ids.contains(entry.id.as_str());
-                entry_to_doc_model(entry, journal_date, is_favorite)
-            })
-            .collect())
+        let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir, None);
+        Ok(dir.with_entries(|entries| {
+            entries
+                .iter()
+                .filter(|entry| !entry.trashed)
+                .map(|entry| {
+                    let journal_date = journal_dates.get(entry.id.as_str()).cloned();
+                    let is_favorite = fav_doc_ids.contains(entry.id.as_str());
+                    entry_ref_to_doc_model(entry, journal_date, is_favorite)
+                })
+                .collect()
+        })?)
     }
 
     /// List soft-deleted documents in Trash.
     pub fn list_trash(&self) -> ClientResult<Vec<TrashItem>> {
-        let page = self.lock_directory().query_docs(
-            &affine_store::directory::DocQuery {
-                include_trashed: true,
-                ..Default::default()
-            },
-            None,
-        )?;
-        Ok(page
-            .entries
-            .into_iter()
-            .filter(|e| e.trashed)
-            .map(|e| TrashItem {
-                doc_id: e.id.as_str().to_string(),
-                title: e.title,
-                trashed_at_ms: e.updated_date_ms,
-            })
-            .collect())
+        let mut items: Vec<(i64, TrashItem)> = Vec::new();
+        self.lock_directory().db().root().for_each_page(|page| {
+            if page.trashed && is_canonical_doc_id(&page.id) {
+                items.push((
+                    page.create_date_ms,
+                    TrashItem {
+                        doc_id: page.id.clone(),
+                        title: page.title.clone(),
+                        trashed_at_ms: page.updated_date_ms,
+                    },
+                ));
+            }
+        })?;
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.doc_id.cmp(&b.1.doc_id)));
+        Ok(items.into_iter().map(|(_, item)| item).collect())
     }
 
     /// List daily journal entries ordered by date (`YYYY-MM-DD`).
@@ -357,52 +349,49 @@ impl WorkspaceDomainService {
         let mut journal_dates = dir
             .db()
             .db_table(WorkspaceDbTableName::DocProperties)
-            .map(collect_journal_dates)
+            .map(|table| collect_journal_dates(table, None))
             .unwrap_or_default();
         if journal_dates.is_empty() {
             return Ok(Vec::new());
         }
-        let page = dir.query_docs(
-            &affine_store::directory::DocQuery {
-                include_trashed: false,
-                ..Default::default()
-            },
-            None,
-        )?;
-        let mut journals: Vec<JournalEntry> = page
-            .entries
-            .into_iter()
-            .filter_map(|entry| {
-                journal_dates
-                    .remove(entry.id.as_str())
-                    .map(|date| JournalEntry {
-                        date,
-                        doc_id: entry.id.as_str().to_string(),
-                        title: entry.title,
-                    })
-            })
-            .collect();
+        let mut journals = Vec::with_capacity(journal_dates.len());
+        dir.db().root().for_each_page(|page| {
+            if !page.trashed
+                && is_canonical_doc_id(&page.id)
+                && let Some(date) = journal_dates.remove(page.id.as_str())
+            {
+                journals.push(JournalEntry {
+                    date,
+                    doc_id: page.id.clone(),
+                    title: page.title.clone(),
+                });
+            }
+        })?;
         journals.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.doc_id.cmp(&b.doc_id)));
         Ok(journals)
     }
 
     /// Aggregate tags across active documents.
     pub fn list_tags(&self) -> ClientResult<Vec<TagModel>> {
-        let page = self.lock_directory().query_docs(
-            &affine_store::directory::DocQuery {
-                include_trashed: false,
-                ..Default::default()
-            },
-            None,
-        )?;
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for entry in page.entries {
-            for tag in entry.tags {
-                *counts.entry(tag).or_insert(0) += 1;
-            }
+        {
+            let dir = self.lock_directory();
+            dir.db().root().for_each_page(|page| {
+                if !page.trashed && is_canonical_doc_id(&page.id) {
+                    for tag in &page.tags {
+                        if let Some(count) = counts.get_mut(tag.as_str()) {
+                            *count += 1;
+                        } else {
+                            counts.insert(tag.clone(), 1);
+                        }
+                    }
+                }
+            })?;
         }
         for id in self.tag_palette.keys() {
-            counts.entry(id.clone()).or_insert(0);
+            if !counts.contains_key(id.as_str()) {
+                counts.insert(id.clone(), 0);
+            }
         }
         Ok(counts
             .into_iter()
@@ -428,32 +417,30 @@ impl WorkspaceDomainService {
             return Ok(Vec::new());
         };
         let dir = self.lock_directory();
-        let page = dir.query_docs(
-            &affine_store::directory::DocQuery {
-                include_trashed: false,
-                ..Default::default()
-            },
-            None,
-        )?;
         let filters: Vec<_> = col.rules.iter().map(CollectionRule::compile).collect();
         let mut scratch = String::new();
         let needs_metadata = col.rules.iter().any(rule_reads_journal_or_favorite);
 
         if !needs_metadata {
-            let matched: Vec<_> = page
-                .entries
-                .into_iter()
-                .filter(|entry| {
-                    let facts = entry_facts(entry, false, false);
-                    filters
-                        .iter()
-                        .all(|rule| rule.matches(&facts, &mut scratch) == Some(true))
-                })
-                .collect();
+            let matched: Vec<DocDirectoryEntry> = dir.with_entries(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        !entry.trashed && {
+                            let facts = entry_facts(entry, false, false);
+                            filters
+                                .iter()
+                                .all(|rule| rule.matches(&facts, &mut scratch) == Some(true))
+                        }
+                    })
+                    .cloned()
+                    .collect()
+            })?;
             if matched.is_empty() {
                 return Ok(Vec::new());
             }
-            let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir);
+            let matched_ids: Vec<&str> = matched.iter().map(|e| e.id.as_str()).collect();
+            let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir, Some(&matched_ids));
             return Ok(matched
                 .into_iter()
                 .map(|entry| {
@@ -464,20 +451,24 @@ impl WorkspaceDomainService {
                 .collect());
         }
 
-        let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir);
-        Ok(page
-            .entries
-            .into_iter()
-            .filter_map(|entry| {
-                let is_favorite = fav_doc_ids.contains(entry.id.as_str());
-                let journal_date = journal_dates.get(entry.id.as_str()).cloned();
-                let facts = entry_facts(&entry, is_favorite, journal_date.is_some());
-                filters
-                    .iter()
-                    .all(|rule| rule.matches(&facts, &mut scratch) == Some(true))
-                    .then(|| entry_to_doc_model(entry, journal_date, is_favorite))
-            })
-            .collect())
+        let (fav_doc_ids, journal_dates) = collect_doc_metadata(&dir, None);
+        Ok(dir.with_entries(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    if entry.trashed {
+                        return None;
+                    }
+                    let is_favorite = fav_doc_ids.contains(entry.id.as_str());
+                    let journal_date = journal_dates.get(entry.id.as_str());
+                    let facts = entry_facts(entry, is_favorite, journal_date.is_some());
+                    filters
+                        .iter()
+                        .all(|rule| rule.matches(&facts, &mut scratch) == Some(true))
+                        .then(|| entry_ref_to_doc_model(entry, journal_date.cloned(), is_favorite))
+                })
+                .collect()
+        })?)
     }
 
     /// Upsert a folder node in `db$folders`.
@@ -595,41 +586,49 @@ impl WorkspaceDomainService {
     }
 }
 
-fn collect_doc_metadata(dir: &WorkspaceDirectory) -> (HashSet<String>, HashMap<String, String>) {
+fn is_canonical_doc_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with("db$") && !id.starts_with("userdata$")
+}
+
+fn collect_doc_metadata(
+    dir: &WorkspaceDirectory,
+    selected: Option<&[&str]>,
+) -> (HashSet<String>, HashMap<String, String>) {
+    let only_ids: Option<HashSet<&str>> = selected.map(|ids| ids.iter().copied().collect());
     let fav_doc_ids = dir
         .db()
         .userdata_table(UserdataTableName::Favorite)
-        .map(collect_favorite_doc_ids)
+        .map(|table| collect_favorite_doc_ids(table, only_ids.as_ref()))
         .unwrap_or_default();
     let journal_dates = dir
         .db()
         .db_table(WorkspaceDbTableName::DocProperties)
-        .map(collect_journal_dates)
+        .map(|table| collect_journal_dates(table, selected))
         .unwrap_or_default();
     (fav_doc_ids, journal_dates)
 }
 
-fn collect_journal_dates(table: &YjsTableDoc) -> HashMap<String, String> {
+fn collect_journal_dates(
+    table: &YjsTableDoc,
+    selected: Option<&[&str]>,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let mut current_pk: Option<String> = None;
+    let mut cur_pk_buf = String::new();
+    let mut has_cur = false;
     let mut has_valid_id = false;
     let mut journal: Option<String> = None;
-    let flush = |pk: Option<String>,
-                 valid_id: bool,
-                 journal_val: Option<String>,
-                 out: &mut HashMap<String, String>| {
-        if valid_id
-            && let Some(pk) = pk
-            && let Some(date) = journal_val
-        {
-            out.insert(pk, date);
-        }
-    };
-
-    table.for_each_row_field(|row_pk, field, read| {
-        if current_pk.as_deref() != Some(row_pk) {
-            flush(current_pk.take(), has_valid_id, journal.take(), &mut out);
-            current_pk = Some(row_pk.to_owned());
+    let mut visit = |row_pk: &str, field: &str, read: &dyn Fn() -> Option<String>| {
+        if !has_cur || row_pk != cur_pk_buf.as_str() {
+            let taken = journal.take();
+            if has_cur
+                && has_valid_id
+                && let Some(date) = taken
+            {
+                out.insert(cur_pk_buf.clone(), date);
+            }
+            cur_pk_buf.clear();
+            cur_pk_buf.push_str(row_pk);
+            has_cur = true;
             has_valid_id = false;
         }
         match field {
@@ -641,37 +640,63 @@ fn collect_journal_dates(table: &YjsTableDoc) -> HashMap<String, String> {
             }
             _ => {}
         }
-    });
-    flush(current_pk, has_valid_id, journal, &mut out);
+    };
+    if let Some(keys) = selected {
+        table.for_each_selected_row_field(keys, |k, f, r| visit(k, f, r));
+    } else {
+        table.for_each_row_field(|k, f, r| visit(k, f, r));
+    }
+    if has_cur
+        && has_valid_id
+        && let Some(date) = journal
+    {
+        out.insert(cur_pk_buf, date);
+    }
     out
 }
 
-fn collect_favorite_doc_ids(table: &YjsTableDoc) -> HashSet<String> {
+fn collect_favorite_doc_ids(
+    table: &YjsTableDoc,
+    only_ids: Option<&HashSet<&str>>,
+) -> HashSet<String> {
     let mut out = HashSet::new();
-    let mut current_pk: Option<String> = None;
+    let mut cur_pk_buf = String::new();
+    let mut has_cur = false;
     let mut doc_id: Option<String> = None;
     let mut has_valid_index = false;
-    let flush = |valid_index: bool, doc_id_val: Option<String>, out: &mut HashSet<String>| {
-        if valid_index && let Some(id) = doc_id_val {
-            out.insert(id);
-        }
-    };
-
     table.for_each_row_field(|row_pk, field, read| {
-        if current_pk.as_deref() != Some(row_pk) {
-            flush(has_valid_index, doc_id.take(), &mut out);
-            current_pk = Some(row_pk.to_owned());
+        if !has_cur || row_pk != cur_pk_buf.as_str() {
+            if let Some(id) = doc_id.take()
+                && has_cur
+                && has_valid_index
+            {
+                out.insert(id);
+            }
+            cur_pk_buf.clear();
+            cur_pk_buf.push_str(row_pk);
+            has_cur = true;
             has_valid_index = false;
         }
         match field {
             "key" => {
-                doc_id = read().and_then(|key| key.strip_prefix("doc:").map(str::to_owned));
+                doc_id = read().and_then(|key| {
+                    let id = key.strip_prefix("doc:")?;
+                    if only_ids.is_some_and(|set| !set.contains(id)) {
+                        return None;
+                    }
+                    Some(id.to_owned())
+                });
             }
             "index" if read().is_some() => has_valid_index = true,
             _ => {}
         }
     });
-    flush(has_valid_index, doc_id, &mut out);
+    if let Some(id) = doc_id
+        && has_cur
+        && has_valid_index
+    {
+        out.insert(id);
+    }
     out
 }
 
@@ -712,6 +737,24 @@ fn entry_to_doc_model(
         updated_date_ms: entry.updated_date_ms,
         trashed: entry.trashed,
         tags: entry.tags,
+        journal_date,
+        is_favorite,
+    }
+}
+
+fn entry_ref_to_doc_model(
+    entry: &DocDirectoryEntry,
+    journal_date: Option<String>,
+    is_favorite: bool,
+) -> DocModel {
+    DocModel {
+        id: entry.id.as_str().to_string(),
+        title: entry.title.clone(),
+        mode: entry.mode.as_str().to_string(),
+        create_date_ms: entry.create_date_ms,
+        updated_date_ms: entry.updated_date_ms,
+        trashed: entry.trashed,
+        tags: entry.tags.clone(),
         journal_date,
         is_favorite,
     }
@@ -943,9 +986,9 @@ mod tests {
 
         let mut db = WorkspaceDb::new("ws-corrupt", "u1", 1);
         db.initialize_meta().unwrap();
-        let svc = WorkspaceDomainService::new(WorkspaceDirectory::new(db));
+        let mut svc = WorkspaceDomainService::new(WorkspaceDirectory::new(db));
 
-        let make_doc = |op: &str, title: &str| {
+        let make_doc = |svc: &WorkspaceDomainService, op: &str, title: &str| {
             svc.lock_directory()
                 .create_doc(CreateDocRequest {
                     id: CreateDocId::from_op(op).unwrap(),
@@ -956,10 +999,10 @@ mod tests {
                 .unwrap()
                 .doc_id
         };
-        let d_bad_fav = make_doc("op-c1", "Bad Fav");
-        let d_good_fav = make_doc("op-c2", "Good Fav");
-        let d_bad_prop = make_doc("op-c3", "Bad Prop");
-        let d_good_prop = make_doc("op-c4", "Good Prop");
+        let d_bad_fav = make_doc(&svc, "op-c1", "Bad Fav");
+        let d_good_fav = make_doc(&svc, "op-c2", "Good Fav");
+        let d_bad_prop = make_doc(&svc, "op-c3", "Bad Prop");
+        let d_good_prop = make_doc(&svc, "op-c4", "Good Prop");
 
         // Favorite row missing required `index` must be skipped; row with separate row_pk and valid
         // `key` + `index` must be included.
@@ -1024,15 +1067,108 @@ mod tests {
             by_id[d_good_prop.as_str()].journal_date.as_deref(),
             Some("2026-12-02")
         );
+
+        // Verify `fav-pk-differs` and corrupt rows across `!needs_metadata` and `needs_metadata`
+        // collection evaluations as well as `list_docs()`.
+        svc.upsert_collection(CollectionModel {
+            id: "col-good-fav".into(),
+            name: "Good Fav".into(),
+            rules: vec![CollectionRule::TitleContains("Good Fav".into())],
+        });
+        svc.upsert_collection(CollectionModel {
+            id: "col-bad-fav".into(),
+            name: "Bad Fav".into(),
+            rules: vec![CollectionRule::TitleContains("Bad Fav".into())],
+        });
+        svc.upsert_collection(CollectionModel {
+            id: "col-good-prop".into(),
+            name: "Good Prop".into(),
+            rules: vec![CollectionRule::TitleContains("Good Prop".into())],
+        });
+        svc.upsert_collection(CollectionModel {
+            id: "col-bad-prop".into(),
+            name: "Bad Prop".into(),
+            rules: vec![CollectionRule::TitleContains("Bad Prop".into())],
+        });
+        svc.upsert_collection(CollectionModel {
+            id: "col-fav-meta".into(),
+            name: "Favorites".into(),
+            rules: vec![CollectionRule::Filter(FilterRule::new(
+                FilterParams {
+                    kind: "system".into(),
+                    key: "favorite".into(),
+                    method: "is".into(),
+                    value: Some("true".into()),
+                },
+                Arc::new(FilterScope::default()),
+            ))],
+        });
+
+        let good_fav_no_meta = svc.evaluate_collection("col-good-fav").unwrap();
+        assert_eq!(good_fav_no_meta.len(), 1);
+        assert_eq!(good_fav_no_meta[0].id, d_good_fav.as_str());
+        assert!(good_fav_no_meta[0].is_favorite);
+
+        let bad_fav_no_meta = svc.evaluate_collection("col-bad-fav").unwrap();
+        assert_eq!(bad_fav_no_meta.len(), 1);
+        assert!(!bad_fav_no_meta[0].is_favorite);
+
+        let good_prop_no_meta = svc.evaluate_collection("col-good-prop").unwrap();
+        assert_eq!(good_prop_no_meta.len(), 1);
+        assert_eq!(
+            good_prop_no_meta[0].journal_date.as_deref(),
+            Some("2026-12-02")
+        );
+
+        let bad_prop_no_meta = svc.evaluate_collection("col-bad-prop").unwrap();
+        assert_eq!(bad_prop_no_meta.len(), 1);
+        assert_eq!(bad_prop_no_meta[0].journal_date, None);
+
+        let fav_with_meta = svc.evaluate_collection("col-fav-meta").unwrap();
+        assert_eq!(fav_with_meta.len(), 1);
+        assert_eq!(fav_with_meta[0].id, d_good_fav.as_str());
+        assert!(fav_with_meta[0].is_favorite);
     }
 
     #[test]
-    fn list_docs_and_evaluate_collection_match_reference_for_1000_docs() {
+    fn is_canonical_doc_id_matches_doc_id_validation() {
+        for candidate in [
+            "",
+            "db$",
+            "db$folders",
+            "db$docProperties",
+            "userdata$",
+            "userdata$u1$favorite",
+            "doc-1",
+            "abc123",
+            "xdb$1",
+            "xuserdata$1",
+        ] {
+            assert_eq!(
+                is_canonical_doc_id(candidate),
+                DocId::new(candidate).is_ok(),
+                "mismatch for {candidate:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn domain_queries_match_reference_for_1000_docs() {
+        use y_octo::{Any, DocOptions, Value};
+
         let mut db = WorkspaceDb::new("ws-1k", "u1", 1);
         db.initialize_meta().unwrap();
         let mut svc = WorkspaceDomainService::new(WorkspaceDirectory::new(db));
+        svc.register_tag_meta("tag-00", "Tag Zero", "red");
+        svc.register_tag_meta("tag-unused", "Unused", "blue");
 
+        let mut trashed_indices = Vec::new();
         for i in 0..1_000 {
+            let create_ms = match i {
+                // Deliberate same-timestamp tie-break docs (both active and trashed).
+                981 | 982 => 5_000,
+                _ => 1_000 + i as i64,
+            };
             let doc_id = svc
                 .lock_directory()
                 .create_doc(CreateDocRequest {
@@ -1047,15 +1183,27 @@ mod tests {
                     } else {
                         DocMode::Page
                     },
-                    now_ms: 1_000 + i as i64,
+                    now_ms: create_ms,
                 })
                 .unwrap()
                 .doc_id;
+            let tags = vec![
+                format!("tag-{:02}", i % 50),
+                format!("tag-{:02}", (i + 7) % 50),
+            ];
+            svc.lock_directory()
+                .db_mut()
+                .set_page_tags(doc_id.as_str(), &tags)
+                .unwrap();
+
             if i % 5 == 0 {
                 svc.add_favorite(format!("doc:{}", doc_id.as_str()), format!("a{i:04}"))
                     .unwrap();
             }
-            if i % 2 == 0 {
+            // Exactly 20 active journals (plus 1 trashed journal below) and extra DocProperties rows.
+            let is_trashed_candidate = (981..=990).contains(&i);
+            let has_journal = (i < 400 && i % 20 == 1) || i == 981;
+            if i % 2 == 0 || has_journal {
                 svc.lock_directory()
                     .db_mut()
                     .upsert_db_row(
@@ -1064,7 +1212,7 @@ mod tests {
                             id: doc_id.as_str().to_string(),
                             primary_mode: Some("page".into()),
                             edgeless_color_theme: None,
-                            journal: (i % 4 == 0).then(|| format!("2026-12-{:02}", (i % 28) + 1)),
+                            journal: has_journal.then(|| format!("2026-12-{:02}", (i % 28) + 1)),
                             page_width: None,
                             is_template: None,
                             integration_type: None,
@@ -1078,10 +1226,58 @@ mod tests {
                     )
                     .unwrap();
             }
+            if is_trashed_candidate {
+                trashed_indices.push((i, doc_id));
+            }
         }
 
-        // Reference projection using naive `get_row::<DocPropertiesRow>` + `list_favorites()`.
-        let reference_docs = {
+        // Trash 10 docs with updated_date_ms reversed relative to create_date_ms.
+        for (idx, doc_id) in trashed_indices {
+            svc.lock_directory()
+                .trash_doc(&doc_id, 50_000 - (idx as i64) * 100)
+                .unwrap();
+        }
+
+        // Inject non-canonical `db$*`, `userdata$*`, and empty IDs into `meta.pages`.
+        {
+            let mut dir = svc.lock_directory();
+            let snapshot = dir.db().root().encode_update_v1().unwrap();
+            let mut peer = DocOptions::from_identity(99, "ws-1k".into()).build();
+            peer.apply_update_from_binary_v1(&snapshot).unwrap();
+            let before = peer.get_state_vector();
+            let meta = peer.get_or_create_map("meta").unwrap();
+            let Some(Value::Array(mut pages)) = meta.get("pages") else {
+                panic!("meta.pages missing");
+            };
+            for (bad_id, trashed) in [
+                ("db$ghost", false),
+                ("db$trashed", true),
+                ("userdata$u1$ghost", true),
+                ("", true),
+            ] {
+                let mut m = peer.create_map().unwrap();
+                m.insert("id".into(), Value::Any(Any::String(bad_id.into())))
+                    .unwrap();
+                m.insert(
+                    "title".into(),
+                    Value::Any(Any::String("Alpha Ghost".into())),
+                )
+                .unwrap();
+                m.insert("createDate".into(), Value::Any(Any::BigInt64(500)))
+                    .unwrap();
+                m.insert(
+                    "trash".into(),
+                    Value::Any(if trashed { Any::True } else { Any::False }),
+                )
+                .unwrap();
+                pages.push(Value::Map(m)).unwrap();
+            }
+            let diff = peer.encode_state_as_update_v1(&before).unwrap();
+            dir.db_mut().apply_remote_root_update(&diff).unwrap();
+        }
+
+        // Reference projections using `query_docs` + naive `get_row::<DocPropertiesRow>` + `list_favorites()`.
+        let (reference_docs, reference_trash, reference_journals, reference_tags) = {
             let fav_keys: BTreeSet<String> = svc
                 .list_favorites()
                 .unwrap()
@@ -1090,7 +1286,7 @@ mod tests {
                 .collect();
             let dir = svc.lock_directory();
             let props = dir.db().db_table(WorkspaceDbTableName::DocProperties);
-            let page = dir
+            let active_page = dir
                 .query_docs(
                     &affine_store::directory::DocQuery {
                         include_trashed: false,
@@ -1099,21 +1295,83 @@ mod tests {
                     None,
                 )
                 .unwrap();
-            page.entries
+            let trashed_page = dir
+                .query_docs(
+                    &affine_store::directory::DocQuery {
+                        include_trashed: true,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .unwrap();
+
+            let mut ref_journals = Vec::new();
+            let mut ref_tag_counts: BTreeMap<String, usize> = BTreeMap::new();
+            let ref_docs: Vec<DocModel> = active_page
+                .entries
                 .into_iter()
                 .map(|entry| {
+                    for tag in &entry.tags {
+                        *ref_tag_counts.entry(tag.clone()).or_insert(0) += 1;
+                    }
                     let journal_date = props
                         .and_then(|t| t.get_row::<DocPropertiesRow>(entry.id.as_str()).ok())
                         .flatten()
                         .and_then(|r| r.journal);
+                    if let Some(ref date) = journal_date {
+                        ref_journals.push(JournalEntry {
+                            date: date.clone(),
+                            doc_id: entry.id.as_str().to_string(),
+                            title: entry.title.clone(),
+                        });
+                    }
                     let is_favorite = fav_keys.contains(&format!("doc:{}", entry.id.as_str()));
                     entry_to_doc_model(entry, journal_date, is_favorite)
                 })
-                .collect::<Vec<_>>()
+                .collect();
+            ref_journals.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.doc_id.cmp(&b.doc_id)));
+
+            for id in svc.tag_palette.keys() {
+                ref_tag_counts.entry(id.clone()).or_insert(0);
+            }
+            let ref_tags: Vec<TagModel> = ref_tag_counts
+                .into_iter()
+                .map(|(id, doc_count)| {
+                    let (name, color) = svc
+                        .tag_palette
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| (id.clone(), "default".to_string()));
+                    TagModel {
+                        id,
+                        name,
+                        color,
+                        doc_count,
+                    }
+                })
+                .collect();
+
+            let ref_trash: Vec<TrashItem> = trashed_page
+                .entries
+                .into_iter()
+                .filter(|e| e.trashed)
+                .map(|e| TrashItem {
+                    doc_id: e.id.as_str().to_string(),
+                    title: e.title,
+                    trashed_at_ms: e.updated_date_ms,
+                })
+                .collect();
+
+            (ref_docs, ref_trash, ref_journals, ref_tags)
         };
 
-        let fast_docs = svc.list_docs().unwrap();
-        assert_eq!(fast_docs, reference_docs);
+        assert_eq!(svc.list_docs().unwrap(), reference_docs);
+        assert_eq!(svc.list_trash().unwrap(), reference_trash);
+        assert_eq!(svc.list_journals().unwrap(), reference_journals);
+        assert_eq!(svc.list_tags().unwrap(), reference_tags);
+        assert_eq!(reference_trash.len(), 10);
+        assert_eq!(reference_journals.len(), 20);
+        assert_eq!(reference_tags.len(), 51);
 
         svc.upsert_collection(CollectionModel {
             id: "col-alpha".into(),
@@ -1125,6 +1383,7 @@ mod tests {
             .filter(|d| d.title.to_ascii_lowercase().contains("alpha"))
             .cloned()
             .collect();
+        assert_eq!(expected_alpha.len(), 50);
         assert_eq!(
             svc.evaluate_collection("col-alpha").unwrap(),
             expected_alpha
