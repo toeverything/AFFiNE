@@ -193,35 +193,6 @@ pub fn localize_sidebar_empty(locale: Locale, message: &'static str) -> &'static
     key.t(locale)
 }
 
-/// The text of the sidebar tree menu row `label`, which the tree menu writes in English.
-pub fn tree_menu_label(locale: Locale, label: &'static str) -> &'static str {
-    let key = match label {
-        "Open" => Key::ShellWorkbenchOpen,
-        "Edit collection" => Key::ShellWorkbenchEditCollection,
-        "Add docs" => Key::ShellWorkbenchAddDocs,
-        "View Info" => Key::ShellWorkbenchViewInfo,
-        "Open in new tab" => Key::ShellWorkbenchOpenInNewTab,
-        "Open in split view" => Key::ShellWorkbenchOpenInSplitView,
-        "Remove from favourites" => Key::ShellWorkbenchRemoveFromFavourites,
-        "Add to favourites" => Key::ShellWorkbenchAddToFavourites,
-        "Remove from favorites" => Key::ShellWorkbenchRemoveFromFavorites,
-        "Add to favorites" => Key::ShellWorkbenchAddToFavorites,
-        "Add linked doc" => Key::ShellWorkbenchAddLinkedDoc,
-        "Duplicate" => Key::ShellWorkbenchDuplicate,
-        "Rename" => Key::ShellWorkbenchRename,
-        "Remove from folder" => Key::ShellWorkbenchRemoveFromFolder,
-        "Move to trash" => Key::ShellWorkbenchMoveToTrash,
-        "New doc" => Key::ShellWorkbenchNewDoc,
-        "New folder" => Key::ShellWorkbenchNewFolder,
-        "Add tags" => Key::ShellWorkbenchAddTags,
-        "Add collections" => Key::ShellWorkbenchAddCollections,
-        "Delete folder" => Key::ShellWorkbenchDeleteFolder,
-        "Delete" => Key::ShellWorkbenchDelete,
-        _ => return label,
-    };
-    key.t(locale)
-}
-
 /// The label of a checkbox filter value.
 pub fn bool_label(locale: Locale, value: bool) -> &'static str {
     if value {
@@ -419,7 +390,7 @@ mod tests {
 
     use super::{
         calendar_date, invite_joined, journal_day_title, localize_sign_in_error,
-        parse_legal_message, permanent_delete_description, tree_menu_label,
+        parse_legal_message, permanent_delete_description,
     };
 
     #[test]
@@ -448,15 +419,6 @@ mod tests {
 
     #[test]
     fn helper_labels_map_english_messages_and_counts_to_catalog_texts() {
-        assert_eq!(
-            tree_menu_label(Locale::En, "Add to favorites"),
-            "Add to favorites"
-        );
-        assert_eq!(
-            tree_menu_label(Locale::En, "Move to trash"),
-            "Move to trash"
-        );
-        assert_eq!(tree_menu_label(Locale::En, "Unknown row"), "Unknown row");
         assert_eq!(
             permanent_delete_description(Locale::En, 1),
             "This document will be permanently deleted. This action cannot be undone."

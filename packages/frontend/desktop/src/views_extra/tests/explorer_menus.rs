@@ -279,6 +279,75 @@ fn all_docs_new_doc_button_creates_the_default_or_chosen_mode_only_when_writable
 }
 
 #[test]
+fn new_doc_menu_cards_follow_the_route_and_turn_off_in_a_read_only_workspace() {
+    let collection = DesktopRoute::Collection("col-rust-core".into());
+    // (route, the cards of `CreateNewPagePopup`)
+    for (route, cards) in [
+        (
+            DesktopRoute::AllDocs,
+            &[
+                ("new_page", "New page"),
+                ("new_edgeless", "New edgeless"),
+                ("import", "Import"),
+            ][..],
+        ),
+        (
+            collection,
+            &[("new_page", "New page"), ("new_edgeless", "New edgeless")][..],
+        ),
+    ] {
+        let (app, _) = explorer(false, route.clone());
+        app.click("desktop.explorer.new_doc.menu");
+        for (id, title) in cards {
+            let id = format!("desktop.explorer.menu.{id}");
+            assert_eq!(app.text(&id).as_deref(), Some(*title), "{route:?} {id}");
+            assert!(app.interactive(&id), "{route:?} {id}");
+        }
+        assert_eq!(
+            app.contains("desktop.explorer.menu.import"),
+            cards.len() == 3,
+            "{route:?}"
+        );
+
+        // The workspace turns read-only while the menu is open.
+        app.update(|shell, _, cx| {
+            shell.state.store.sqlite_backing = Some(SqliteLazyBacking::new(
+                PathBuf::from("readonly.affine"),
+                "ws-ro",
+                0,
+            ));
+            cx.notify();
+        });
+        app.window.request_frame();
+        let count = app.doc_count();
+        // A read-only workspace closes the menu or leaves its cards without a handler.
+        for (id, _) in cards {
+            let id = format!("desktop.explorer.menu.{id}");
+            if app.contains(&id) {
+                assert!(!app.interactive(&id), "{route:?} {id}");
+                app.click(&id);
+            }
+        }
+        assert_eq!(app.doc_count(), count, "{route:?}");
+        assert!(!app.contains("desktop.header.import"), "{route:?}");
+    }
+}
+
+#[test]
+fn import_card_opens_the_import_dialog_that_a_read_only_workspace_refuses() {
+    let (app, _) = explorer(false, DesktopRoute::AllDocs);
+    app.click("desktop.explorer.new_doc.menu");
+    app.click("desktop.explorer.menu.import");
+    assert!(!app.contains("desktop.explorer.menu"));
+    assert!(app.contains("desktop.header.import"));
+
+    let (app, _) = explorer(true, DesktopRoute::AllDocs);
+    app.update(|shell, window, cx| shell.show_doc_import(window, cx));
+    app.window.request_frame();
+    assert!(!app.contains("desktop.header.import"));
+}
+
+#[test]
 fn explorer_escape_closes_the_menu_or_prompt_before_it_ends_the_selection() {
     let (app, docs) = explorer(false, DesktopRoute::AllDocs);
     app.click("desktop.explorer.display");

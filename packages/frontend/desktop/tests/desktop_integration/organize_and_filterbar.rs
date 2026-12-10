@@ -180,7 +180,10 @@ fn organize_folder_links_add_open_move_remove_and_hide_deleted_targets() {
     let collection = collections[0].clone();
 
     // `Add collections` and `Add tags` link the checked targets from the end of the folder.
-    for (menu, kind, item) in [("Add collections", "collection", 0), ("Add tags", "tag", 1)] {
+    for (menu, kind, item) in [
+        ("desktop.sidebar.tree_menu.add_collections", "collection", 0),
+        ("desktop.sidebar.tree_menu.add_tags", "tag", 1),
+    ] {
         shell.press("desktop.sidebar.folder.f-specs", MouseButton::Right, None);
         shell.click(menu);
         shell.click(&format!("desktop.sidebar.link_picker.item.{item}"));
@@ -227,7 +230,7 @@ fn organize_folder_links_add_open_move_remove_and_hide_deleted_targets() {
         MouseButton::Right,
         None,
     );
-    shell.click("Remove from folder");
+    shell.click("desktop.sidebar.tree_menu.remove_from_folder");
     assert!(shell.links("f-specs", "tag").is_empty());
     assert!(
         shell
@@ -241,7 +244,7 @@ fn organize_folder_links_add_open_move_remove_and_hide_deleted_targets() {
         MouseButton::Right,
         None,
     );
-    shell.click("Delete");
+    shell.click("desktop.sidebar.tree_menu.delete");
     assert_eq!(shell.links("f-desktop", "collection").len(), 1);
     assert!(shell.ids("desktop.sidebar.fgroup.").is_empty());
 }
@@ -424,7 +427,7 @@ fn escape_closes_the_editor_image_lightbox_before_the_shell() {
 fn organize_link_picker_rows_read_light_on_the_dark_theme() {
     let shell = Shell::new(ThemeMode::Dark);
     shell.press("desktop.sidebar.folder.f-specs", MouseButton::Right, None);
-    shell.click("Add tags");
+    shell.click("desktop.sidebar.tree_menu.add_tags");
     let row = shell.update(|_, window, _| {
         window
             .frame_snapshot()

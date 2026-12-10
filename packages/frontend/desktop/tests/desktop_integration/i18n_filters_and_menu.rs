@@ -116,7 +116,7 @@ fn non_english_locales_render_localized_tree_menu_filters_save_dialog_and_header
         // 1. Sidebar folder tree menu (`Add tags` / `Add collections`).
         shell.right_click("desktop.sidebar.folder.f-specs");
         assert_eq!(
-            shell.text("Add tags").as_deref(),
+            shell.text("desktop.sidebar.tree_menu.add_tags").as_deref(),
             Some(Key::ShellWorkbenchAddTags.t(locale)),
             "{code}"
         );
@@ -126,7 +126,9 @@ fn non_english_locales_render_localized_tree_menu_filters_save_dialog_and_header
             "{code}"
         );
         assert_eq!(
-            shell.text("Add collections").as_deref(),
+            shell
+                .text("desktop.sidebar.tree_menu.add_collections")
+                .as_deref(),
             Some(Key::ShellWorkbenchAddCollections.t(locale)),
             "{code}"
         );

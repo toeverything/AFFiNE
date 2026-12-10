@@ -2,24 +2,27 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
-use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode};
+use blocksuite_playground_doc::read::{BlockContent, NoteDisplayMode};
 use ui::{
     App, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, px, svg,
+    div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_i18n::Locale;
 use ui_kit::{VirtualList, VirtualWindow};
 use ui_tokens::icons;
 
-use super::{ReorderList, section_title};
+use super::{
+    ReorderList,
+    outline_notes::{note_card, note_preview_excerpt},
+    section_title,
+};
 use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::OutlineHeading,
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::popover::{measure_trigger, menu_popover},
     workbench::DesktopShellView,
-    workbench::page_footer::expand_rich_text_plain,
 };
 
 const HEADING_ROW_HEIGHT: f32 = 28.0;
@@ -54,7 +57,7 @@ struct OutlineScrollState {
 struct OutlineHeaderState {
     preview_settings_open: bool,
     focus: FocusHandle,
-    enable_card_preview: bool,
+    show_icons: bool,
     sorting_enabled: bool,
 }
 
@@ -217,17 +220,13 @@ impl RenderOnce for OutlinePanel {
             |_, cx| OutlineHeaderState {
                 preview_settings_open: false,
                 focus: cx.focus_handle(),
-                enable_card_preview: false,
+                show_icons: false,
                 sorting_enabled: false,
             },
         );
-        let (preview_open, card_preview, sorting_enabled) = {
+        let (preview_open, show_icons, sorting_enabled) = {
             let hs = header_state.read(app);
-            (
-                hs.preview_settings_open,
-                hs.enable_card_preview,
-                hs.sorting_enabled,
-            )
+            (hs.preview_settings_open, hs.show_icons, hs.sorting_enabled)
         };
         let shell = self.shell.read(app);
         let language = &shell.state.display_language;
@@ -341,7 +340,7 @@ impl RenderOnce for OutlinePanel {
             .child(outline_header);
 
         if preview_open {
-            let preview_bg = if card_preview {
+            let track = if show_icons {
                 palette.accent
             } else {
                 palette.border_strong
@@ -350,11 +349,24 @@ impl RenderOnce for OutlinePanel {
                 .w(px(30.0))
                 .h(px(16.0))
                 .rounded(px(8.0))
-                .bg(preview_bg)
+                .bg(track)
                 .p(px(2.0))
-                .pl(px(if card_preview { 16.0 } else { 2.0 }))
+                .pl(px(if show_icons { 16.0 } else { 2.0 }))
                 .flex()
-                .items_center();
+                .items_center()
+                .child(div().size(px(12.0)).rounded(px(6.0)).bg(ui::white()));
+            let menu_row = || div().h(px(28.0)).px(px(12.0)).flex().items_center();
+            let label = |text: &'static str, color| {
+                div()
+                    .px(px(4.0))
+                    .text_size(px(12.0))
+                    .line_height(px(20.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .child(text)
+            };
+            let show_icons_label = Key::DocPageHeaderShowTypeIcon.t(locale);
+            // `OutlineNotePreviewSettingMenu`: a `Settings` caption over the `Show type icon` switch.
             let panel = div()
                 .id("desktop.inspector.outline.settings_menu")
                 .w(px(220.0))
@@ -369,25 +381,33 @@ impl RenderOnce for OutlinePanel {
                 .bg(palette.bg_elevated)
                 .shadow(crate::theme_shadow(theme, "--affine-menu-shadow"))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover_overlay))
+                .flex_col()
+                .child(menu_row().child(label(
+                    Key::ShellWorkbenchSettings.t(locale),
+                    palette.text_secondary,
+                )))
                 .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.text_primary)
-                        .child(Key::DocPageHeaderCardPreview.t(locale)),
-                )
-                .child(switch.child(div().size(px(12.0)).rounded(px(6.0)).bg(ui::white())))
-                .on_click(move |_, _, app| {
-                    preview_toggle.update(app, |s, cx| {
-                        s.enable_card_preview = !s.enable_card_preview;
-                        cx.notify();
-                    });
-                });
+                    menu_row()
+                        .id("desktop.inspector.outline.setting.show_icons")
+                        .snapshot(
+                            ui::snap_id!("desktop.inspector.outline.setting.show_icons"),
+                            Some("desktop.inspector.outline.settings_menu"),
+                        )
+                        .snapshot_text(show_icons_label)
+                        .gap(px(4.0))
+                        .justify_between()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(palette.hover_overlay))
+                        .child(label(show_icons_label, palette.text_primary))
+                        .child(switch)
+                        .on_click(move |_, _, app| {
+                            preview_toggle.update(app, |s, cx| {
+                                s.show_icons = !s.show_icons;
+                                cx.notify();
+                            });
+                        }),
+                );
             body = body.child(menu_popover(
                 bounds,
                 OverlayPlacement::End,
@@ -449,6 +469,7 @@ impl RenderOnce for OutlinePanel {
                     .flex_shrink(0.0)
                     .flex()
                     .items_center()
+                    .gap(px(8.0))
                     .pl(px(indent))
                     .truncate()
                     .rounded(px(4.0))
@@ -486,7 +507,14 @@ impl RenderOnce for OutlinePanel {
                             );
                         });
                     })
-                    .child(h.text.clone());
+                    .child(div().flex_1().min_w_0().truncate().child(h.text.clone()))
+                    .when(show_icons, |row| {
+                        let id = &h.block_id;
+                        row.child(type_icon(heading_icon(h.level), palette).snapshot(
+                            ui::snap_id!("desktop.inspector.heading.{id}.type_icon"),
+                            Some("desktop.inspector"),
+                        ))
+                    });
                 if writable && sorting_enabled {
                     let id = reorder_target.clone();
                     row = reorder.row(row, &id, palette.accent, move |source, after, _, app| {
@@ -549,100 +577,47 @@ impl RenderOnce for OutlinePanel {
             body = body.child(reorder.container(items.child(measure_top)));
         }
 
-        if card_preview || sorting_enabled {
+        if sorting_enabled {
             let shell_read = self.shell.read(app);
-            let untitled = Key::DocPageHeaderUntitled.t(shell_read.state.locale());
-            if let Some(entry) = shell_read.state.store.get_doc(&self.doc)
-                && let Some(root) = entry.snapshot.root.as_ref()
+            let untitled = Key::DocPageHeaderUntitled.t(locale);
+            if let Some(root) = shell_read
+                .state
+                .store
+                .get_doc(&self.doc)
+                .and_then(|entry| entry.snapshot.root.as_ref())
             {
-                let mut note_cards = Vec::new();
-                for child in &root.children {
-                    if let BlockContent::Note {
-                        display_mode,
-                        hidden,
-                        ..
-                    } = child.content
-                    {
-                        let edgeless_only = display_mode == NoteDisplayMode::EdgelessOnly;
-                        if !sorting_enabled && edgeless_only {
-                            continue;
-                        }
-                        let preview_text =
-                            note_preview_excerpt(&shell_read.state.store, child, untitled);
-                        note_cards.push((child.id.clone(), edgeless_only, hidden, preview_text));
-                    }
-                }
-                if !note_cards.is_empty() {
-                    let mut notes_box = div()
-                        .snapshot(
-                            ui::snap_id!("desktop.inspector.outline.notes"),
-                            Some("desktop.inspector"),
-                        )
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .pt(px(8.0))
-                        .border_t_1()
-                        .border_color(palette.border);
-                    for (note_id, edgeless_only, hidden, excerpt) in note_cards {
-                        let title_label = if edgeless_only {
-                            "Edgeless Note"
-                        } else {
-                            "Page Note"
-                        };
-                        let mut card = div()
-                            .id(ElementId::NamedInteger(
-                                SharedString::new_static("inspector-outline-note"),
-                                ui::hash(&note_id),
-                            ))
+                let notes = root
+                    .children
+                    .iter()
+                    .filter_map(|child| match child.content {
+                        BlockContent::Note { display_mode, .. } => Some((child, display_mode)),
+                        _ => None,
+                    });
+                let cards = notes
+                    .scan(0, |visible, (note, mode)| {
+                        let number = (mode != NoteDisplayMode::EdgelessOnly).then(|| {
+                            *visible += 1;
+                            *visible
+                        });
+                        let excerpt = note_preview_excerpt(&shell_read.state.store, note, untitled);
+                        Some(note_card(&note.id, number, mode, excerpt, locale, palette))
+                    })
+                    .collect::<Vec<_>>();
+                if !cards.is_empty() {
+                    body = body.child(
+                        div()
                             .snapshot(
-                                ui::snap_id!("desktop.inspector.outline.note.{note_id}"),
+                                ui::snap_id!("desktop.inspector.outline.notes"),
                                 Some("desktop.inspector"),
                             )
-                            .snapshot_text(excerpt.clone())
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
-                            .p(px(8.0))
-                            .rounded(px(6.0))
-                            .border_1()
+                            .gap(px(6.0))
+                            .pt(px(8.0))
+                            .border_t_1()
                             .border_color(palette.border)
-                            .bg(palette.bg_surface)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(4.0))
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text_muted)
-                                    .child(title_label)
-                                    .children((edgeless_only || hidden).then(|| {
-                                        div()
-                                            .px(px(5.0))
-                                            .rounded(px(4.0))
-                                            .bg(palette.bg_pill)
-                                            .child(if hidden { "Hidden" } else { "Edgeless" })
-                                    })),
-                            );
-                        if card_preview && !excerpt.is_empty() {
-                            card = card.child(
-                                div()
-                                    .snapshot(
-                                        ui::snap_id!("desktop.inspector.outline.card.{note_id}"),
-                                        Some("desktop.inspector"),
-                                    )
-                                    .snapshot_text(excerpt.clone())
-                                    .text_size(px(12.0))
-                                    .text_color(palette.text_secondary)
-                                    .truncate()
-                                    .child(excerpt),
-                            );
-                        }
-                        notes_box = notes_box.child(card);
-                    }
-                    body = body.child(notes_box);
+                            .children(cards),
+                    );
                 }
             }
         }
@@ -721,24 +696,32 @@ impl RenderOnce for OutlinePanel {
     }
 }
 
-fn note_preview_excerpt(
-    store: &crate::doc_store::DesktopDocStore,
-    note: &BlockNode,
-    untitled: &str,
-) -> String {
-    for child in &note.children {
-        let text = match &child.content {
-            BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
-                expand_rich_text_plain(store, text, untitled)
-            }
-            BlockContent::Code { text, .. } => text.lines().next().unwrap_or_default().to_owned(),
-            BlockContent::Database(db) => expand_rich_text_plain(store, &db.title, untitled),
-            _ => String::new(),
-        };
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return trimmed.chars().take(120).collect();
-        }
+/// The `previewIconMap` icon of a heading of `level`.
+fn heading_icon(level: u8) -> &'static [u8] {
+    match level {
+        1 => icons::HEADING_1,
+        2 => icons::HEADING_2,
+        3 => icons::HEADING_3,
+        4 => icons::HEADING_4,
+        5 => icons::HEADING_5,
+        _ => icons::HEADING_6,
     }
-    String::new()
+    .svg
+    .as_bytes()
+}
+
+/// A 16px block type icon in the 22px box of `affine-outline-block-preview`.
+fn type_icon(icon: &'static [u8], palette: DesktopPalette) -> ui::Div {
+    div()
+        .size(px(22.0))
+        .p(px(3.0))
+        .flex_shrink(0.0)
+        .rounded(px(4.0))
+        .bg(palette.bg_pill)
+        .child(
+            svg()
+                .data(icon)
+                .size(px(16.0))
+                .text_color(palette.text_primary),
+        )
 }

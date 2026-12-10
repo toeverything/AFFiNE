@@ -92,9 +92,10 @@ pub(super) fn link_picker(
     let max_scroll = (count.saturating_sub(MAX_ROWS)) as f32 * ROW_HEIGHT;
     let scroll = picker.scroll_y.clamp(0.0, max_scroll);
     let title = match picker.kind {
-        LinkKind::Collection => "Add collections",
-        _ => "Add tags",
-    };
+        LinkKind::Collection => Key::ShellWorkbenchAddCollections,
+        _ => Key::ShellWorkbenchAddTags,
+    }
+    .t(locale);
     let panel = popup_panel("desktop.sidebar.link_picker", 240.0, palette, None, cx)
         .text_color(palette.text_primary)
         .child(
@@ -104,7 +105,7 @@ pub(super) fn link_picker(
                 .text_size(px(14.0))
                 .font_weight(ui::FontWeight::MEDIUM)
                 .line_height(px(22.0))
-                .child(crate::locale_format::tree_menu_label(locale, title)),
+                .child(title),
         )
         .child(div().h(px(1.0)).my(px(4.0)).bg(palette.border));
     let rows_box = div()

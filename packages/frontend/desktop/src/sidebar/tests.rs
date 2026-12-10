@@ -12,6 +12,18 @@ use crate::{
     DesktopAppState, DesktopShellView, LocalDocStore, doc_store::LocalUpdates,
     register_desktop_fonts,
 };
+use ids::*;
+#[cfg(test)]
+mod ids {
+    //! The element IDs of the tree menu rows, the same in every display language.
+    pub(super) const OPEN_TAB: &str = "desktop.sidebar.tree_menu.open_tab";
+    pub(super) const OPEN_SPLIT: &str = "desktop.sidebar.tree_menu.open_split";
+    pub(super) const NEW_DOC: &str = "desktop.sidebar.tree_menu.new_doc";
+    pub(super) const ADD_LINKED_DOC: &str = "desktop.sidebar.tree_menu.add_linked_doc";
+    pub(super) const FAVORITE: &str = "desktop.sidebar.tree_menu.favorite";
+    pub(super) const DUPLICATE: &str = "desktop.sidebar.tree_menu.duplicate";
+    pub(super) const TRASH: &str = "desktop.sidebar.tree_menu.trash";
+}
 
 #[derive(Default)]
 struct TestStorage {
@@ -304,7 +316,7 @@ fn sidebar_document_rename_accepts_platform_text_after_right_click() {
     let app = TestShell::new();
     let doc_id = app.shell(|view, _, _| view.state().store.favorite_docs()[0].id.clone());
     app.right_click(&format!("desktop.sidebar.fav.{doc_id}"));
-    app.click("Rename");
+    app.click("desktop.sidebar.tree_menu.rename");
     app.input(|handler| handler.replace_text_in_range(None, "中文标题"));
     app.key("enter");
     assert!(!app.name_is_open());
@@ -576,13 +588,7 @@ mod document_menu {
     fn sidebar_doc_menu_runs_document_commands() {
         use crate::DesktopRoute;
 
-        for command in [
-            "Remove from favorites",
-            "Open in new tab",
-            "Open in split view",
-            "Duplicate",
-            "Add linked doc",
-        ] {
+        for command in [FAVORITE, OPEN_TAB, OPEN_SPLIT, DUPLICATE, ADD_LINKED_DOC] {
             let app = TestShell::new();
             let (id, tabs, count, refs) = app.shell(|view, _, _| {
                 let state = view.state();
@@ -594,7 +600,7 @@ mod document_menu {
                     doc.outgoing_refs.clone(),
                 )
             });
-            let sibling = if command == "Add linked doc" {
+            let sibling = if command == ADD_LINKED_DOC {
                 let sibling = app.shell(|view, _, cx| {
                     let pane = view.state.split.active().id;
                     view.state.open_doc_in_split_with_mode(
@@ -615,15 +621,15 @@ mod document_menu {
             let state = app.reopen();
             let doc = state.store.get_doc(&id).expect("source document");
             match command {
-                "Remove from favorites" => assert!(!doc.meta.is_favorite),
-                "Duplicate" => {
+                FAVORITE => assert!(!doc.meta.is_favorite),
+                DUPLICATE => {
                     assert_eq!(state.store.docs.len(), count + 1);
                     assert!(state.store.docs.values().any(|copy| {
                         copy.meta.id != id
                             && copy.meta.title == format!("Copy of {}", doc.meta.title)
                     }));
                 }
-                "Add linked doc" => {
+                ADD_LINKED_DOC => {
                     use blocksuite_playground_doc::read::BlockContent;
 
                     assert_eq!(state.store.docs.len(), count + 1);
@@ -662,12 +668,12 @@ mod document_menu {
                         matches!(&root.content, BlockContent::Page { title } if title.plain.is_empty())
                     );
                 }
-                "Open in new tab" => app.shell(|view, _, _| {
+                OPEN_TAB => app.shell(|view, _, _| {
                     let pane = &view.state().split.panes[0];
                     assert_eq!(pane.tabs.len(), tabs + 1);
                     assert_eq!(pane.active_route(), &DesktopRoute::Doc(id.clone()));
                 }),
-                "Open in split view" => app.shell(|view, _, _| {
+                OPEN_SPLIT => app.shell(|view, _, _| {
                     let split = &view.state().split;
                     assert!(split.is_split());
                     assert_eq!(
@@ -699,7 +705,7 @@ mod document_menu {
             |id: &str| app.shell(|_, window, _| window.frame_snapshot().elements.contains_key(id));
 
         app.right_click(&row);
-        app.click("View Info");
+        app.click("desktop.sidebar.tree_menu.view_info");
         assert!(has("desktop.header.dialog"));
         assert!(has("desktop.header.info.tag.add"));
         app.key("escape");
@@ -707,7 +713,7 @@ mod document_menu {
 
         for action in ["Cancel", "Escape", "Backdrop", "Confirm"] {
             app.right_click(&row);
-            app.click("Move to trash");
+            app.click(TRASH);
             assert!(has("desktop.header.dialog"));
             let trashed = || {
                 app.shell(|view, _, _| {
@@ -755,8 +761,8 @@ mod document_menu {
             app.right_click(&format!("desktop.sidebar.fav.{id}"));
             app.shell(|_, window, _| {
                 let frame = window.frame_snapshot();
-                assert!(frame.elements.contains_key("Open in new tab"));
-                assert_eq!(frame.elements.contains_key("Open in split view"), split);
+                assert!(frame.elements.contains_key(OPEN_TAB));
+                assert_eq!(frame.elements.contains_key(OPEN_SPLIT), split);
                 let menu = frame.elements["desktop.sidebar.tree_menu"].bounds;
                 assert!(menu.x >= 0.0 && menu.x + menu.width <= width as f32);
             });
@@ -807,7 +813,7 @@ fn sidebar_tree_menu_flips_up_and_scrolls_in_a_short_viewport() {
                 }));
             app.frame();
             app.shell(|_, window, _| {
-                let trash = window.frame_snapshot().elements["Move to trash"].bounds;
+                let trash = window.frame_snapshot().elements[TRASH].bounds;
                 assert!(
                     trash.y >= menu.y && trash.y + trash.height <= menu.y + menu.height,
                     "trash {trash:?} must scroll into the menu {menu:?}",
@@ -822,7 +828,7 @@ fn sidebar_tag_actions_create_open_and_persist_tagged_pages() {
     use super::SidebarSection;
     use crate::sidebar_tree::TreeGroup;
 
-    for action in ["desktop.sidebar.node.add", "New doc"] {
+    for action in ["desktop.sidebar.node.add", NEW_DOC] {
         let app = TestShell::new();
         let tag = app.shell(|view, _, cx| {
             view.state.sidebar.expanded_sections = [SidebarSection::Tags].into();
@@ -842,7 +848,7 @@ fn sidebar_tag_actions_create_open_and_persist_tagged_pages() {
         app.frame();
         let row = format!("desktop.sidebar.tag.{tag}");
         app.hover(&row);
-        if action == "New doc" {
+        if action == NEW_DOC {
             app.click("desktop.sidebar.node.more");
         }
         app.click(action);
@@ -946,12 +952,11 @@ fn sidebar_empty_section_actions_create_folders_and_collections() {
 fn sidebar_group_context_menus_open_their_routes() {
     use super::SidebarSection;
     use crate::DesktopRoute;
-
     for (section, command) in [
-        (SidebarSection::Collections, "Open in new tab"),
-        (SidebarSection::Collections, "Open in split view"),
-        (SidebarSection::Tags, "Open in new tab"),
-        (SidebarSection::Tags, "Open in split view"),
+        (SidebarSection::Collections, OPEN_TAB),
+        (SidebarSection::Collections, OPEN_SPLIT),
+        (SidebarSection::Tags, OPEN_TAB),
+        (SidebarSection::Tags, OPEN_SPLIT),
     ] {
         let app = TestShell::new();
         let (node, route, tabs) = app.shell(|view, _, cx| {
@@ -975,18 +980,18 @@ fn sidebar_group_context_menus_open_their_routes() {
         if section == SidebarSection::Collections {
             app.shell(|_, window, _| {
                 let elements = &window.frame_snapshot().elements;
-                assert!(!elements.contains_key("Open"));
-                assert!(elements.contains_key("Add docs"));
+                assert!(!elements.contains_key("desktop.sidebar.tree_menu.open"));
+                assert!(elements.contains_key("desktop.sidebar.tree_menu.add_docs"));
             });
         }
         app.click(command);
         app.shell(|view, _, _| {
             let split = &view.state.split;
             assert_eq!(split.active().active_route(), &route);
-            assert_eq!(split.is_split(), command == "Open in split view");
+            assert_eq!(split.is_split(), command == OPEN_SPLIT);
             assert_eq!(
                 split.panes[0].tabs.len(),
-                tabs + usize::from(command == "Open in new tab")
+                tabs + usize::from(command == OPEN_TAB)
             );
         });
     }

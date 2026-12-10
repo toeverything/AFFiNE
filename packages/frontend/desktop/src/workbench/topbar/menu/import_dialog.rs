@@ -26,7 +26,7 @@ pub(super) struct ImportDialog {
 
 impl DesktopShellView {
     pub(crate) fn show_doc_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.store.is_readonly_sqlite() {
+        if self.is_workspace_readonly() {
             return;
         }
         let pane = self.state.split.active();
@@ -260,13 +260,14 @@ fn pick(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
+    let readonly = shell.is_workspace_readonly();
     let Some(overlay) = &mut shell.header_overlay else {
         return;
     };
     let OverlayKind::Import(state) = &mut overlay.kind else {
         return;
     };
-    if state.busy || shell.state.store.is_readonly_sqlite() {
+    if state.busy || readonly {
         return;
     }
     state.busy = true;
@@ -277,6 +278,7 @@ fn pick(
     let complete =
         move |outcome: anyhow::Result<Vec<SourceFile>>, window: &mut Window, cx: &mut ui::App| {
             let _ = view.update(cx, |shell, cx| {
+                let readonly = shell.is_workspace_readonly();
                 let Some(overlay) = &mut shell.header_overlay else {
                     return;
                 };
@@ -285,7 +287,7 @@ fn pick(
                 };
                 if !Rc::ptr_eq(&state.ticket, &ticket)
                     || shell.state.store.active_workspace().id != workspace
-                    || shell.state.store.is_readonly_sqlite()
+                    || readonly
                 {
                     return;
                 }

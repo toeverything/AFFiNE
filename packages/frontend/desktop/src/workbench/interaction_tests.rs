@@ -1972,7 +1972,7 @@ mod shell_menus {
             open_collection_menu(&app, &collection);
             save_shell_evidence(&app, theme, "collection-menu");
             let before = app.shell(|view, _, _| view.state.store.visible_docs().len());
-            app.click("Add docs");
+            app.click("desktop.sidebar.tree_menu.add_docs");
             app.click("desktop.sidebar.collection_create.confirm");
             app.shell(|view, _, _| {
                 assert_eq!(view.state.store.visible_docs().len(), before + 1);
@@ -2116,7 +2116,7 @@ mod shell_menus {
         });
         app.window.request_frame();
         open_collection_menu(&app, &collection.id);
-        app.click("Add docs");
+        app.click("desktop.sidebar.tree_menu.add_docs");
         app.shell(|view, _, _| {
             let now = view.state.next_timestamp_ms();
             let store = &mut view.state.store;
@@ -2201,7 +2201,7 @@ mod shell_menus {
         });
         app.window.request_frame();
         open_collection_menu(&app, &collection);
-        app.click("Add docs");
+        app.click("desktop.sidebar.tree_menu.add_docs");
         app.key(if is_mac { "cmd-t" } else { "ctrl-t" });
         app.key(if is_mac {
             "cmd-shift-c"

@@ -1015,11 +1015,20 @@ fn readonly_workspace_guards_sidebar_and_dnd_writes_while_allowing_split() {
             .clone()
     });
     harness.right_click("desktop.sidebar.fav.doc-sync");
-    assert_eq!(harness.interactive("Rename"), Some(false));
-    assert_eq!(harness.interactive("Move to trash"), Some(false));
-    assert_eq!(harness.interactive("Open in split view"), Some(true));
-    harness.click("Rename");
-    harness.click("Move to trash");
+    assert_eq!(
+        harness.interactive("desktop.sidebar.tree_menu.rename"),
+        Some(false)
+    );
+    assert_eq!(
+        harness.interactive("desktop.sidebar.tree_menu.trash"),
+        Some(false)
+    );
+    assert_eq!(
+        harness.interactive("desktop.sidebar.tree_menu.open_split"),
+        Some(true)
+    );
+    harness.click("desktop.sidebar.tree_menu.rename");
+    harness.click("desktop.sidebar.tree_menu.trash");
     assert_eq!(
         harness.update(|shell, _, _| {
             let entry = shell.state.store.get_doc(DOC).expect("doc");
@@ -1028,11 +1037,14 @@ fn readonly_workspace_guards_sidebar_and_dnd_writes_while_allowing_split() {
         (title_before.clone(), false)
     );
     harness.right_click(FOLDER_SNAP);
-    assert_eq!(harness.interactive("Delete folder"), Some(false));
+    assert_eq!(
+        harness.interactive("desktop.sidebar.tree_menu.delete_folder"),
+        Some(false)
+    );
 
     // LinkPicker in cloud readonly disables items and does not attach links.
     let links_before = harness.folder_links(FOLDER);
-    harness.click("Add collections");
+    harness.click("desktop.sidebar.tree_menu.add_collections");
     if harness
         .interactive("desktop.sidebar.link_picker.item.0")
         .is_some()
@@ -1094,7 +1106,7 @@ fn readonly_workspace_guards_sidebar_and_dnd_writes_while_allowing_split() {
 
     // Open LinkPicker while writable -> switch workspace readonly before clicking item 0.
     toctou.right_click(FOLDER_SNAP);
-    toctou.click("Add collections");
+    toctou.click("desktop.sidebar.tree_menu.add_collections");
     assert_eq!(
         toctou.interactive("desktop.sidebar.link_picker.item.0"),
         Some(true)
@@ -1127,12 +1139,15 @@ fn readonly_workspace_guards_sidebar_and_dnd_writes_while_allowing_split() {
             .clone()
     });
     toctou.right_click("desktop.sidebar.fav.doc-sync");
-    assert_eq!(toctou.interactive("Move to trash"), Some(true));
+    assert_eq!(
+        toctou.interactive("desktop.sidebar.tree_menu.trash"),
+        Some(true)
+    );
     toctou.update(|shell, _, _| {
         shell.state.store.sqlite_backing =
             Some(SqliteLazyBacking::new("readonly.affine", "preview", 0));
     });
-    toctou.click("Move to trash");
+    toctou.click("desktop.sidebar.tree_menu.trash");
     assert!(!toctou.update(|shell, _, _| toctou.doc_trashed(shell, DOC)));
     assert_eq!(
         toctou.update(|shell, _, _| shell
@@ -1175,8 +1190,11 @@ fn readonly_workspace_guards_sidebar_and_dnd_writes_while_allowing_split() {
 
     // While SQLite workspace is readonly, tree menu `Open in split view` still opens a second pane.
     toctou.right_click("desktop.sidebar.fav.doc-sync");
-    assert_eq!(toctou.interactive("Open in split view"), Some(true));
-    toctou.click("Open in split view");
+    assert_eq!(
+        toctou.interactive("desktop.sidebar.tree_menu.open_split"),
+        Some(true)
+    );
+    toctou.click("desktop.sidebar.tree_menu.open_split");
     assert_eq!(
         toctou.update(|shell, _, _| (
             shell.state.split.panes.len(),

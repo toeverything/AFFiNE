@@ -349,7 +349,7 @@ pub(super) const FILTERS: &[FilterDef] = &[
     },
     FilterDef {
         key: "title",
-        icon: icons::TEXT.svg.as_bytes(),
+        icon: icons::TITLE.svg.as_bytes(),
         methods: &["match"],
         default: None,
         value: ValueKind::Text,

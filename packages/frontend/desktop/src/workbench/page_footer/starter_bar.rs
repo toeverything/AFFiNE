@@ -1,12 +1,12 @@
 //! Empty non-template Page `StarterBar` (`Start with: [Template] [Edgeless]`).
 
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
-    ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, div, px, svg,
+    App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
 use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
@@ -25,6 +25,40 @@ use crate::{
 };
 
 pub(super) const STARTER_BAR_HEIGHT: f32 = 34.0;
+const BADGE_ICON_SIZE: f32 = 20.0;
+
+/// A multicolor badge icon. The layers keep their own colors, so it renders as an image and
+/// not as an alpha mask; `fallback` shows when the source does not render.
+struct ColoredBadgeIcon {
+    svg: &'static str,
+    fallback: ui::Svg,
+}
+
+impl RenderOnce for ColoredBadgeIcon {
+    fn render(self, _: &mut Window, app: &mut App) -> impl IntoElement {
+        thread_local! {
+            static IMAGES: RefCell<HashMap<&'static str, Option<Arc<ui::RenderImage>>>> =
+                RefCell::new(HashMap::new());
+        }
+        let image = IMAGES.with_borrow_mut(|images| {
+            images
+                .entry(self.svg)
+                .or_insert_with(|| {
+                    app.svg_renderer()
+                        .render_single_frame(self.svg.as_bytes(), 2.0)
+                        .ok()
+                })
+                .clone()
+        });
+        match image {
+            Some(image) => ui::img(image)
+                .size(px(BADGE_ICON_SIZE))
+                .flex_shrink(0.0)
+                .into_any_element(),
+            None => self.fallback.into_any_element(),
+        }
+    }
+}
 
 pub(super) struct StarterTemplateSnapshot {
     id: String,
@@ -129,11 +163,7 @@ pub(super) fn render_starter_bar(
     let edgeless_ws = ws_id.to_owned();
     let edgeless_doc = doc_id.to_owned();
 
-    let badge = |id: ElementId,
-                 snap: ui::SnapshotId,
-                 label: &'static str,
-                 icon: &'static [u8],
-                 active: bool| {
+    let badge = |id: ElementId, snap: ui::SnapshotId, label: &'static str, active: bool| {
         div()
             .id(id)
             .snapshot(snap, Some("desktop.workbench"))
@@ -158,22 +188,25 @@ pub(super) fn render_starter_bar(
                     .text_color(palette.text_primary)
                     .child(label),
             )
-            .child(
-                svg()
-                    .data(icon)
-                    .size(px(20.0))
-                    .flex_shrink(0.0)
-                    .text_color(palette.text_primary),
-            )
+    };
+    let mono_icon = |icon: &'static [u8]| {
+        svg()
+            .data(icon)
+            .size(px(BADGE_ICON_SIZE))
+            .flex_shrink(0.0)
+            .text_color(palette.text_primary)
     };
 
     let template_badge = badge(
         starter_id(pane_idx, "starter-bar-template"),
         starter_snap(pane_idx, ".template"),
         Key::DocPageHeaderTemplate.t(locale),
-        icons::TEMPLATE.svg.as_bytes(),
         template_menu_open,
     )
+    .child(ui::ViewElement::new(ColoredBadgeIcon {
+        svg: icons::TEMPLATE_COLORED,
+        fallback: mono_icon(icons::TEMPLATE.svg.as_bytes()),
+    }))
     .relative()
     .child(measure_trigger(bounds.clone()))
     .on_click(move |_, window, app| {
@@ -192,9 +225,9 @@ pub(super) fn render_starter_bar(
         starter_id(pane_idx, "starter-bar-edgeless"),
         starter_snap(pane_idx, ".edgeless"),
         Key::DocPageHeaderEdgeless.t(locale),
-        icons::EDGELESS.svg.as_bytes(),
         false,
     )
+    .child(mono_icon(icons::EDGELESS.svg.as_bytes()))
     .on_click(move |_, _, app| {
         let _ = edgeless_shell.update(app, |view, cx| {
             if view.is_workspace_readonly() || view.state.store.active_workspace().id != edgeless_ws

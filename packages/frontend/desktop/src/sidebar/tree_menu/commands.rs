@@ -129,32 +129,89 @@ pub(super) enum Command {
 }
 
 impl Command {
-    pub(super) fn presentation(self, favorite: bool) -> (&'static str, &'static [u8]) {
+    /// The element ID of the row, the same in every display language.
+    pub(super) fn id(self) -> &'static str {
         match self {
-            Self::OpenGroup => ("Open", DOC_ICON_SVG),
-            Self::EditCollection => ("Edit collection", icons::FILTER.svg.as_bytes()),
-            Self::AddDocs => ("Add docs", icons::PLUS.svg.as_bytes()),
-            Self::ViewInfo => ("View Info", INFO_ICON_SVG),
-            Self::OpenTab => ("Open in new tab", icons::OPEN_IN_NEW.svg.as_bytes()),
-            Self::OpenSplit => ("Open in split view", icons::SPLIT_VIEW.svg.as_bytes()),
-            Self::ToggleFavorite | Self::FavoriteFolder if favorite => {
-                ("Remove from favorites", icons::FAVORITED.svg.as_bytes())
-            }
-            Self::ToggleFavorite | Self::FavoriteFolder => {
-                ("Add to favorites", icons::FAVORITE.svg.as_bytes())
-            }
-            Self::AddLinkedPage => ("Add linked doc", icons::LINKED_PAGE.svg.as_bytes()),
-            Self::Duplicate => ("Duplicate", icons::DUPLICATE.svg.as_bytes()),
-            Self::Rename => ("Rename", icons::EDIT.svg.as_bytes()),
-            Self::RemovePlacement => ("Remove from folder", icons::REMOVE_FOLDER.svg.as_bytes()),
-            Self::Trash => ("Move to trash", TRASH_ICON_SVG),
-            Self::ChildDoc => ("New doc", icons::PAGE.svg.as_bytes()),
-            Self::ChildFolder => ("New folder", FOLDER_ICON_SVG),
-            Self::AddTags => ("Add tags", icons::TAG.svg.as_bytes()),
-            Self::AddCollections => ("Add collections", COLLECTION_ICON_SVG),
-            Self::DeleteFolder => ("Delete folder", TRASH_ICON_SVG),
-            Self::DeleteGroup => ("Delete", TRASH_ICON_SVG),
+            Self::OpenGroup => "desktop.sidebar.tree_menu.open",
+            Self::EditCollection => "desktop.sidebar.tree_menu.edit_collection",
+            Self::AddDocs => "desktop.sidebar.tree_menu.add_docs",
+            Self::ViewInfo => "desktop.sidebar.tree_menu.view_info",
+            Self::OpenTab => "desktop.sidebar.tree_menu.open_tab",
+            Self::OpenSplit => "desktop.sidebar.tree_menu.open_split",
+            Self::ToggleFavorite | Self::FavoriteFolder => "desktop.sidebar.tree_menu.favorite",
+            Self::AddLinkedPage => "desktop.sidebar.tree_menu.add_linked_doc",
+            Self::Duplicate => "desktop.sidebar.tree_menu.duplicate",
+            Self::Rename => "desktop.sidebar.tree_menu.rename",
+            Self::RemovePlacement => "desktop.sidebar.tree_menu.remove_from_folder",
+            Self::Trash => "desktop.sidebar.tree_menu.trash",
+            Self::ChildDoc => "desktop.sidebar.tree_menu.new_doc",
+            Self::ChildFolder => "desktop.sidebar.tree_menu.create_subfolder",
+            Self::AddTags => "desktop.sidebar.tree_menu.add_tags",
+            Self::AddCollections => "desktop.sidebar.tree_menu.add_collections",
+            Self::DeleteFolder => "desktop.sidebar.tree_menu.delete_folder",
+            Self::DeleteGroup => "desktop.sidebar.tree_menu.delete",
         }
+    }
+
+    /// The catalog text and the icon of the row.
+    pub(super) fn presentation(self, favorite: bool) -> (Key, &'static [u8]) {
+        match self {
+            Self::OpenGroup => (Key::ShellWorkbenchOpen, DOC_ICON_SVG),
+            Self::EditCollection => (
+                Key::ShellWorkbenchEditCollection,
+                icons::FILTER.svg.as_bytes(),
+            ),
+            Self::AddDocs => (Key::ShellWorkbenchNewDoc, icons::PLUS.svg.as_bytes()),
+            Self::ViewInfo => (Key::ShellWorkbenchViewInfo, INFO_ICON_SVG),
+            Self::OpenTab => (
+                Key::ShellWorkbenchOpenInNewTab,
+                icons::OPEN_IN_NEW.svg.as_bytes(),
+            ),
+            Self::OpenSplit => (
+                Key::ShellWorkbenchOpenInSplitView,
+                icons::SPLIT_VIEW.svg.as_bytes(),
+            ),
+            Self::ToggleFavorite if favorite => (
+                Key::ShellWorkbenchRemoveFromFavourites,
+                icons::FAVORITED.svg.as_bytes(),
+            ),
+            Self::FavoriteFolder if favorite => (
+                Key::ShellWorkbenchRemoveFromFavorites,
+                icons::FAVORITED.svg.as_bytes(),
+            ),
+            Self::ToggleFavorite => (
+                Key::ShellWorkbenchAddToFavourites,
+                icons::FAVORITE.svg.as_bytes(),
+            ),
+            Self::FavoriteFolder => (
+                Key::ShellWorkbenchAddToFavorites,
+                icons::FAVORITE.svg.as_bytes(),
+            ),
+            Self::AddLinkedPage => (
+                Key::ShellWorkbenchAddLinkedDoc,
+                icons::LINKED_PAGE.svg.as_bytes(),
+            ),
+            Self::Duplicate => (
+                Key::ShellWorkbenchDuplicate,
+                icons::DUPLICATE.svg.as_bytes(),
+            ),
+            Self::Rename => (Key::ShellWorkbenchRename, icons::EDIT.svg.as_bytes()),
+            Self::RemovePlacement => (
+                Key::ShellWorkbenchRemoveFromFolder,
+                icons::REMOVE_FOLDER.svg.as_bytes(),
+            ),
+            Self::Trash => (Key::ShellWorkbenchMoveToTrash, TRASH_ICON_SVG),
+            Self::ChildDoc => (Key::ShellWorkbenchNewDoc, icons::PAGE.svg.as_bytes()),
+            Self::ChildFolder => (Key::ShellWorkbenchCreateSubfolder, FOLDER_ICON_SVG),
+            Self::AddTags => (Key::ShellWorkbenchAddTags, icons::TAGS.svg.as_bytes()),
+            Self::AddCollections => (Key::ShellWorkbenchAddCollections, COLLECTION_ICON_SVG),
+            Self::DeleteFolder | Self::DeleteGroup => (Key::ShellWorkbenchDelete, TRASH_ICON_SVG),
+        }
+    }
+
+    /// Whether the row shows a favorite in the brand color, as `IsFavoriteIcon` of `0.27.5` does.
+    pub(super) fn accent_icon(self, favorite: bool) -> bool {
+        favorite && matches!(self, Self::ToggleFavorite | Self::FavoriteFolder)
     }
 
     pub(super) fn writes(self) -> bool {
@@ -329,5 +386,79 @@ impl Command {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_i18n::Locale;
+    use ui_tokens::icons;
+
+    use super::Command;
+
+    #[test]
+    fn tree_menu_rows_take_the_0_27_5_labels_icons_and_favorite_tint() {
+        // (command, favorite, English label, icon, brand tint)
+        let rows = [
+            (
+                Command::ToggleFavorite,
+                true,
+                "Remove from favorites",
+                icons::FAVORITED,
+                true,
+            ),
+            (
+                Command::ToggleFavorite,
+                false,
+                "Add to favorites",
+                icons::FAVORITE,
+                false,
+            ),
+            (
+                Command::FavoriteFolder,
+                true,
+                "Remove from favorites",
+                icons::FAVORITED,
+                true,
+            ),
+            (
+                Command::FavoriteFolder,
+                false,
+                "Add to favorites",
+                icons::FAVORITE,
+                false,
+            ),
+            (Command::AddTags, false, "Add tags", icons::TAGS, false),
+            (
+                Command::AddLinkedPage,
+                false,
+                "Add linked doc",
+                icons::LINKED_PAGE,
+                false,
+            ),
+            (
+                Command::Duplicate,
+                true,
+                "Duplicate",
+                icons::DUPLICATE,
+                false,
+            ),
+            (Command::AddDocs, false, "New doc", icons::PLUS, false),
+        ];
+        for (command, favorite, label, icon, tint) in rows {
+            let (text, svg) = command.presentation(favorite);
+            assert_eq!(text.t(Locale::En), label);
+            assert_eq!(svg, icon.svg.as_bytes(), "{label}");
+            assert_eq!(command.accent_icon(favorite), tint, "{label}");
+        }
+        for (command, label) in [
+            (Command::ChildFolder, "Create a subfolder"),
+            (Command::DeleteFolder, "Delete"),
+            (Command::ViewInfo, "View Info"),
+        ] {
+            assert_eq!(command.presentation(false).0.t(Locale::En), label);
+        }
+        let (text, _) = Command::AddTags.presentation(false);
+        assert_ne!(text.t(Locale::ZhHans), text.t(Locale::En));
     }
 }

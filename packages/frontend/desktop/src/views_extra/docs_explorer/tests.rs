@@ -1755,7 +1755,7 @@ mod explorer_interactions {
     #[test]
     fn collection_breadcrumb_and_row_info_follow_the_display_language() {
         for (locale, collection, info) in [
-            ("en", "Collections", "View info"),
+            ("en", "Collections", "View Info"),
             ("zh-Hans", "精选", "查看信息"),
             ("ja", "コレクション", "情報を見る"),
         ] {

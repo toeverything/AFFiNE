@@ -10,6 +10,7 @@ mod frame_title_input;
 #[cfg(test)]
 mod nondoc_parity_tests;
 mod outline;
+mod outline_notes;
 mod properties;
 mod reorder;
 #[cfg(test)]

@@ -48,8 +48,14 @@ fn sidebar_tree_menu_hover_uses_menu_color_only_when_enabled() -> Result<()> {
             let shell = Shell::new(state)?;
             let color = (!readonly).then_some(palette_for(theme).hover_color);
             for (trigger, label) in [
-                ("desktop.sidebar.fav.doc-arch", "Rename"),
-                ("desktop.sidebar.folder.f-eng", "New doc"),
+                (
+                    "desktop.sidebar.fav.doc-arch",
+                    "desktop.sidebar.tree_menu.rename",
+                ),
+                (
+                    "desktop.sidebar.folder.f-eng",
+                    "desktop.sidebar.tree_menu.new_doc",
+                ),
             ] {
                 shell.right_click(trigger)?;
                 shell.bounds("desktop.sidebar.tree_menu")?;

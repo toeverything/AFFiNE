@@ -1621,17 +1621,35 @@ mod controls_tests {
         assert!(has(&shell, "desktop.inspector.outline.sort"));
         assert!(
             !has(&shell, "desktop.inspector.outline.notes"),
-            "outline note preview cards must be hidden while both Card Preview and Visibility and sort are off"
+            "outline note cards must be hidden while Visibility and sort is off"
         );
+        let count = |s: &FramePanelTest, icons: bool| {
+            s.inspect(|_, w, _| {
+                w.frame_snapshot()
+                    .elements
+                    .keys()
+                    .filter(|id| {
+                        id.starts_with("desktop.inspector.heading.")
+                            && id.ends_with(".type_icon") == icons
+                    })
+                    .count()
+            })
+        };
+        let headings = count(&shell, false);
+        assert!(headings > 0);
+        assert_eq!(count(&shell, true), 0, "type icons start hidden");
         shell.click("desktop.inspector.outline.settings");
         assert!(has(&shell, "desktop.inspector.outline.settings_menu"));
-        shell.click("desktop.inspector.outline.settings_menu");
-        assert!(
-            has(&shell, "desktop.inspector.outline.notes"),
-            "Card Preview toggle must show note preview cards"
-        );
-        shell.click("desktop.inspector.outline.settings_menu");
-        assert!(!has(&shell, "desktop.inspector.outline.notes"));
+        for expected in [headings, 0] {
+            shell.click("desktop.inspector.outline.setting.show_icons");
+            assert!(has(&shell, "desktop.inspector.outline.settings_menu"));
+            assert_eq!(
+                count(&shell, true),
+                expected,
+                "Show type icon toggles the icons"
+            );
+            assert!(!has(&shell, "desktop.inspector.outline.notes"));
+        }
         shell.click("desktop.inspector.outline.sort");
         assert!(
             has(&shell, "desktop.inspector.outline.notes"),

@@ -534,7 +534,7 @@ pub(super) fn workspace_list(
                 .find(|entry| entry.base_url == scope.origin.as_str())
                 .is_some_and(|entry| !entry.is_self_hosted);
             let (icon, heading) = if official {
-                (ui_tokens::icons::LOGO_1, "AFFiNE Cloud".to_owned())
+                (ui_tokens::icons::CLOUD_WORKSPACE, "AFFiNE Cloud".to_owned())
             } else {
                 (ui_tokens::icons::SELFHOST, scope.origin.to_string())
             };
@@ -610,7 +610,7 @@ pub(super) fn workspace_list(
     if !has_cloud_section && cloud.active_scope.is_none() {
         list = list
             .child(server_header(
-                ui_tokens::icons::LOGO_1.svg.as_bytes(),
+                ui_tokens::icons::CLOUD_WORKSPACE.svg.as_bytes(),
                 "AFFiNE Cloud",
                 Some(Key::ShellUserInfoNotSignedIn.t(locale).into()),
                 palette,

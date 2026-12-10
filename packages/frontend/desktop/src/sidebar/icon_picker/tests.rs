@@ -315,7 +315,7 @@ fn sidebar_rename_writes_and_removes_icons_from_each_explorer_target() {
         state.sidebar.expanded_sections = [section].into_iter().collect();
         let app = ShellHarness::open(state);
         app.click_with(row, MouseButton::Right, Modifiers::default());
-        app.click("Rename");
+        app.click("desktop.sidebar.tree_menu.rename");
         app.click(RENAME_ICON);
         app.click(&format!("{SIDEBAR}.icons_tab"));
         app.paste("folder");
@@ -348,7 +348,7 @@ fn sidebar_icon_escape_closes_swatches_then_restores_rename_and_its_focus() {
             MouseButton::Right,
             Modifiers::default(),
         );
-        app.click("Rename");
+        app.click("desktop.sidebar.tree_menu.rename");
         let previous = app.update(|_, window, cx| window.focused(cx).unwrap());
         app.click(RENAME_ICON);
         app.click(&format!("{SIDEBAR}.icons_tab"));
@@ -709,7 +709,7 @@ fn native_recent_icons_are_shared_with_callout_and_restored_by_a_new_app() {
             MouseButton::Right,
             Modifiers::default(),
         );
-        app.click("Rename");
+        app.click("desktop.sidebar.tree_menu.rename");
         app.click(RENAME_ICON);
         app.click(&format!("{SIDEBAR}.icons_tab"));
     };

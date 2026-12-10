@@ -3,17 +3,21 @@
 use std::io::Write as _;
 
 use affine_i18n::Key;
-use ui::{App, Context, Div, InteractiveElement, ParentElement, Styled, Window, div, px};
+use ui::{
+    App, Context, Div, InteractiveElement, ParentElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, svg,
+};
 use ui_i18n::Locale;
+use ui_tokens::icons;
 
 use super::{can_export_backup, format_bytes};
 use crate::{
     doc_store::WorkspaceBackup,
     settings_modal::{
         MODAL_ID, SettingsModal,
-        controls::{FocusStops, control_row, section},
+        controls::{FocusStops, button, control_row, focus_stop, section},
         file_save::replace_file,
-        navigation::action,
+        navigation::bind_action,
     },
     workbench::DesktopShellView,
 };
@@ -94,17 +98,21 @@ impl SettingsModal {
                 EXPORT_FULL,
                 Key::SettingsGeneralFullBackup.t(locale),
                 Key::SettingsGeneralFullBackupDesc.t(locale),
-                Key::SettingsGeneralExportWorkspace.t(locale),
             ),
             (
                 BackupKind::Quick,
                 EXPORT_QUICK,
                 Key::SettingsStorageQuickExport.t(locale),
                 Key::SettingsStorageQuickExportDesc.t(locale),
-                Key::SettingsStorageQuickExport.t(locale),
             ),
         ]
-        .map(|(kind, id, label, description, button_label)| {
+        .map(|(kind, id, label, description)| {
+            let primary = kind == BackupKind::Full;
+            let text = if busy == Some(kind) {
+                Key::SettingsStorageExporting.t(locale)
+            } else {
+                label
+            };
             let button = self
                 .export_button(
                     kind,
@@ -117,24 +125,34 @@ impl SettingsModal {
                     app,
                 )
                 .h(px(32.0))
-                .px(px(14.0))
+                .px(px(12.0))
+                .gap(px(4.0))
                 .flex_shrink(0.0)
-                .bg(if kind == BackupKind::Full {
-                    palette.accent_soft
-                } else {
-                    palette.bg_surface
-                })
-                .border_color(palette.border)
                 .opacity(if busy.is_some_and(|busy| busy != kind) {
                     0.5
                 } else {
                     1.0
                 })
-                .child(if busy == Some(kind) {
-                    Key::SettingsStorageExporting.t(locale)
-                } else {
-                    button_label
-                });
+                .map(|button| {
+                    if primary {
+                        // The `primary` variant of the web `Button`, with its `ExportIcon` prefix.
+                        button
+                            .bg(palette.accent)
+                            .border_color(palette.accent)
+                            .text_color(ui::white())
+                            .child(
+                                svg()
+                                    .data(icons::EXPORT.svg.as_bytes())
+                                    .size(px(16.0))
+                                    .flex_shrink(0.0)
+                                    .text_color(ui::white()),
+                            )
+                    } else {
+                        button.bg(palette.bg_surface).border_color(palette.border)
+                    }
+                })
+                .snapshot_text(text)
+                .child(text);
             control_row(label, description, button, stacked, palette)
         });
         let status = feedback.read(app).outcome.as_ref().map(|result| {
@@ -174,7 +192,14 @@ impl SettingsModal {
         let shell = self.shell.downgrade();
         let feedback = feedback.clone();
         let workspace_id = workspace_id.to_owned();
-        action(id, self.palette, stops, window, app, move |window, app| {
+        let ButtonColors { hover, focus_ring } = ButtonColors::of(kind, self.palette);
+        let stop = focus_stop(id, stops, window, app);
+        let trigger = button(id)
+            .border_1()
+            .border_color(ui::transparent_black())
+            .focus_visible(move |style| style.border_color(focus_ring))
+            .hover(move |style| style.bg(hover));
+        bind_action(trigger, stop, window, move |window, app| {
             if feedback.read(app).busy.is_some() {
                 return;
             }
@@ -237,6 +262,31 @@ impl SettingsModal {
     }
 }
 
+/// The hover fill and the focus ring of a backup button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ButtonColors {
+    hover: ui::Hsla,
+    focus_ring: ui::Hsla,
+}
+
+impl ButtonColors {
+    /// The `primary` web `Button` of `Full Backup` darkens its brand fill on hover and rings
+    /// its focus in the text color, which stands out on the brand fill. The other button takes
+    /// the colors of the settings actions.
+    fn of(kind: BackupKind, palette: crate::DesktopPalette) -> Self {
+        match kind {
+            BackupKind::Full => Self {
+                hover: palette.accent.opacity(0.88),
+                focus_ring: palette.text_primary,
+            },
+            BackupKind::Quick => Self {
+                hover: palette.hover_color,
+                focus_ring: palette.accent,
+            },
+        }
+    }
+}
+
 /// Write `backup` to `path` in full or keep the previous file.
 pub(super) fn save_backup(
     locale: Locale,
@@ -252,4 +302,23 @@ pub(super) fn save_backup(
             )
         })
         .map_err(|err| affine_i18n::settings_storage_save_failed(locale, &err))
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::ThemeMode;
+
+    use super::{BackupKind, ButtonColors};
+
+    #[test]
+    fn full_backup_focus_ring_stands_out_on_the_brand_fill() {
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = crate::palette_for(theme);
+            let full = ButtonColors::of(BackupKind::Full, palette);
+            assert_ne!(full.focus_ring, palette.accent, "{theme:?}");
+            assert_eq!(full.focus_ring, palette.text_primary, "{theme:?}");
+            let quick = ButtonColors::of(BackupKind::Quick, palette);
+            assert_eq!(quick.focus_ring, palette.accent, "{theme:?}");
+        }
+    }
 }

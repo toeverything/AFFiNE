@@ -373,8 +373,8 @@ fn display_button(
     controls.popup_button(button, Menu::Display, app)
 }
 
-/// `PageListNewPageButton`: the label creates a document of the default mode, and the arrow
-/// opens the Page and Edgeless choices.
+/// `PageListNewPageButton`, a small `DropdownButton`: the label creates a document of the
+/// default mode, and the arrow opens the `CreateNewPagePopup` cards.
 fn new_doc_button(
     controls: &Controls,
     density: Density,
@@ -390,13 +390,13 @@ fn new_doc_button(
             .flex()
             .items_center()
             .when(writable, |segment| {
-                segment
-                    .block_mouse_except_scroll()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(palette.hover_overlay))
+                segment.block_mouse_except_scroll().cursor_pointer()
             })
     };
-    let locale = controls.shell.read(app).state.locale();
+    let shell = &controls.shell.read(app).state;
+    let locale = shell.locale();
+    let tokens = crate::theme_tokens_for(shell.theme);
+    let token = |name: &str| crate::theme_color(tokens, name, tokens.background_primary);
     let label_text = if matches!(controls.location.route, DesktopRoute::Collection(_)) {
         Key::ShellWorkbenchCollectionNewPage.t(locale)
     } else {
@@ -406,10 +406,11 @@ fn new_doc_button(
         svg()
             .data(data)
             .size(px(16.0))
-            .text_color(palette.text_secondary)
+            .text_color(palette.text_primary)
     };
     let label = segment("desktop.explorer.new_doc")
-        .px(px(if density == Density::Full { 8.0 } else { 4.0 }))
+        .pl(px(if density == Density::Full { 10.0 } else { 6.0 }))
+        .pr(px(4.0))
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .snapshot_text(label_text)
@@ -418,16 +419,24 @@ fn new_doc_button(
             _ => label.child(icon(PLUS_ICON_SVG)),
         })
         .when(writable, |label| label.on_click(controls.new_doc(None)));
+    let arrow_hover = palette.hover_color;
     let arrow = segment("desktop.explorer.new_doc.menu")
-        .w(px(24.0))
+        .pl(px(if density == Density::Tight { 6.0 } else { 4.0 }))
+        .pr(px(if density == Density::Tight { 6.0 } else { 10.0 }))
         .justify_center()
-        .child(icon(match density {
-            Density::Tight => PLUS_ICON_SVG,
-            _ => ARROW_DOWN_SMALL.svg.as_bytes(),
-        }))
+        .child(
+            div()
+                .rounded(px(4.0))
+                .when(writable, |icon| icon.hover(move |s| s.bg(arrow_hover)))
+                .child(icon(match density {
+                    Density::Tight => PLUS_ICON_SVG,
+                    _ => ARROW_DOWN_SMALL.svg.as_bytes(),
+                })),
+        )
         .when(writable, |arrow| {
             controls.popup_button(arrow, Menu::NewDoc, app)
         });
+    let hover = token("--affine-hover-color-filled");
     div()
         .flex()
         .flex_shrink(0.0)
@@ -437,13 +446,17 @@ fn new_doc_button(
         .overflow_hidden()
         .border_1()
         .border_color(palette.border)
-        .bg(palette.bg_elevated)
+        .bg(token("--affine-v2-button-secondary"))
         .text_color(palette.text_primary)
+        .when(writable, |button| button.hover(move |s| s.bg(hover)))
         .when(!writable, |button| button.opacity(0.55))
         .when(density != Density::Tight, |button| {
-            button
-                .child(label)
-                .child(div().w(px(1.0)).h(px(16.0)).bg(palette.border))
+            button.child(label).child(
+                div()
+                    .w(px(0.5))
+                    .h(px(16.0))
+                    .bg(token("--affine-divider-color")),
+            )
         })
         .child(arrow)
 }

@@ -1558,6 +1558,15 @@ mod tests {
             }
 
             app.click(Page::Storage.id());
+            app.shell(|_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                for (id, label) in [
+                    ("desktop.settings.storage.export", "Full Backup"),
+                    ("desktop.settings.storage.export_quick", "Quick Export"),
+                ] {
+                    assert_eq!(elements[id].text.as_deref(), Some(label), "{id}");
+                }
+            });
             app.click("desktop.settings.storage.export");
             app.shell(|_, window, _| {
                 assert!(

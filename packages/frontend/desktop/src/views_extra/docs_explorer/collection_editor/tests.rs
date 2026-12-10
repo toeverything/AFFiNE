@@ -183,7 +183,7 @@ fn collection_editor_opens_in_the_mode_of_each_entry_and_closes_only_on_cancel()
         (
             &|app| {
                 app.press(&format!("desktop.sidebar.col.{RUST}"), MouseButton::Right);
-                app.click("Edit collection");
+                app.click("desktop.sidebar.tree_menu.edit_collection");
             },
             "desktop.collection_editor.mode.rules",
         ),

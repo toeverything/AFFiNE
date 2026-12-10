@@ -1,6 +1,5 @@
 //! Sidebar tree commands and rename menu.
 
-use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -260,26 +259,34 @@ impl RenderOnce for TreePopup {
                 height += MENU_SEPARATOR_MARGIN * 2.0 + px(1.0);
                 content = content.child(menu_divider(self.palette));
             }
-            let (key, icon) = command.presentation(self.tree.favorite);
-            let label = if matches!(command, Command::AddDocs) {
-                Key::ShellWorkbenchNewPage.t(self.locale)
+            let (text, icon) = command.presentation(self.tree.favorite);
+            let (key, label) = (command.id(), text.t(self.locale));
+            let icon_color = if command.accent_icon(self.tree.favorite) {
+                self.palette.accent
             } else {
-                crate::locale_format::tree_menu_label(self.locale, key)
+                self.palette.text_secondary
             };
             let target = self.tree.target.clone();
             let enabled = !readonly || !command.writes();
             let shell = self.shell.clone();
-            let row = tree_menu_row(key, label, icon, self.palette, enabled, command.dangerous())
-                .snapshot(key, Some("desktop.sidebar.tree_menu"))
-                .snapshot_text(label)
-                .when(enabled, |el| {
-                    el.on_click(move |_, window, app| {
-                        shell.update(app, |this, cx| {
-                            command.run(this, &target, window, cx);
-                            cx.notify();
-                        });
-                    })
-                });
+            let row = tree_menu_row(
+                key,
+                label,
+                (icon, icon_color),
+                self.palette,
+                enabled,
+                command.dangerous(),
+            )
+            .snapshot(key, Some("desktop.sidebar.tree_menu"))
+            .snapshot_text(label)
+            .when(enabled, |el| {
+                el.on_click(move |_, window, app| {
+                    shell.update(app, |this, cx| {
+                        command.run(this, &target, window, cx);
+                        cx.notify();
+                    });
+                })
+            });
             height += MENU_ROW_HEIGHT;
             content = content.child(row);
         }
@@ -319,12 +326,14 @@ impl RenderOnce for TreePopup {
 fn tree_menu_row(
     id: &'static str,
     label: &'static str,
-    icon: &'static [u8],
+    (icon, icon_color): (&'static [u8], ui::Hsla),
     palette: DesktopPalette,
     enabled: bool,
     danger: bool,
 ) -> Stateful<Div> {
-    let style = MenuRowStyle::new(30.0, 6.0, 4.0, 8.0, 14.0, 20.0, palette).disabled_opacity(0.3);
+    let style = MenuRowStyle::new(30.0, 6.0, 4.0, 8.0, 14.0, 20.0, palette)
+        .colors(palette.text_primary, icon_color)
+        .disabled_opacity(0.3);
     menu_row(id, id, label, icon, style, enabled, danger, palette)
         .overflow_hidden()
         .when(!enabled, |row| row.cursor_default())

@@ -19,6 +19,123 @@ use crate::{
 };
 
 const ITEM_HEIGHT: Pixels = px(30.0);
+const NEW_DOC_MENU_WIDTH: f32 = 272.0;
+
+/// The `BlockCard`s of `CreateNewPagePopup`: a page, an edgeless, and an import.
+fn new_doc_cards(
+    controls: &Controls,
+    palette: DesktopPalette,
+    theme: ThemeMode,
+    locale: Locale,
+    app: &App,
+) -> Vec<Stateful<Div>> {
+    let tokens = crate::theme_tokens_for(theme);
+    let card_bg = crate::theme_color(tokens, "--affine-white-80", tokens.background_primary);
+    // Every card writes to the workspace, so a read-only workspace shows them disabled.
+    let enabled = !controls.shell.read(app).is_workspace_readonly();
+    let card = |id: &'static str, (title, desc): (Key, Key), icon: &'static [u8]| {
+        let title = title.t(locale);
+        let (text, secondary) = if enabled {
+            (palette.text_primary, palette.text_secondary)
+        } else {
+            (palette.text_muted, palette.text_muted)
+        };
+        div()
+            .id(id)
+            .snapshot(
+                ui::snap_id!("desktop.explorer.menu.{id}"),
+                Some("desktop.explorer.menu"),
+            )
+            .snapshot_text(title)
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .bg(card_bg)
+            .shadow(crate::theme_shadow(theme, "--affine-shadow-1"))
+            .when(enabled, |card| {
+                card.tab_stop(true)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(palette.hover_color))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.0))
+                    .line_height(px(22.0))
+                    .text_color(text)
+                    .child(title)
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .line_height(px(20.0))
+                            .text_color(secondary)
+                            .child(desc.t(locale)),
+                    ),
+            )
+            .child(
+                svg()
+                    .data(icon)
+                    .size(px(20.0))
+                    .flex_shrink(0.0)
+                    .text_color(text),
+            )
+    };
+    let mut cards = vec![
+        card(
+            "new_page",
+            (
+                Key::ShellWorkbenchNewDocPage,
+                Key::ShellWorkbenchNewDocPageDesc,
+            ),
+            DOC_ICON_SVG,
+        )
+        .when(enabled, |card| {
+            card.on_click(controls.new_doc(Some(DocMode::Page)))
+        }),
+        card(
+            "new_edgeless",
+            (
+                Key::ShellWorkbenchNewDocEdgeless,
+                Key::ShellWorkbenchNewDocEdgelessDesc,
+            ),
+            EDGELESS_ICON_SVG,
+        )
+        .when(enabled, |card| {
+            card.on_click(controls.new_doc(Some(DocMode::Edgeless)))
+        }),
+    ];
+    // `CollectionListHeader` of `0.27.5` gives `PageListNewPageButton` no import.
+    if !matches!(controls.location.route, DesktopRoute::Collection(_)) {
+        let (state, shell) = (controls.state.clone(), controls.shell.clone());
+        cards.push(
+            card(
+                "import",
+                (
+                    Key::ShellWorkbenchImport,
+                    Key::ShellWorkbenchNewDocImportDesc,
+                ),
+                icons::IMPORT.svg.as_bytes(),
+            )
+            .when(enabled, |card| {
+                card.on_click(move |_, window, app| {
+                    app.stop_propagation();
+                    state.update(app, |state, cx| {
+                        state.popup = None;
+                        cx.notify();
+                    });
+                    shell.update(app, |shell, cx| shell.show_doc_import(window, cx));
+                })
+            }),
+        );
+    }
+    cards
+}
 
 pub(super) fn render_menu(
     popup: &Popup,
@@ -40,14 +157,17 @@ pub(super) fn render_menu(
         .w(px(192.0))
         .text_color(palette.text_primary);
     menu.style().max_size.height = Some(max_height.into());
-    let item = |id: &'static str, label: &'static str, icon: &'static [u8], enabled: bool| {
+    let tinted = |id: &'static str,
+                  label: &'static str,
+                  (icon, icon_color): (&'static [u8], ui::Hsla),
+                  enabled: bool| {
         let style = MenuRowStyle::new(30.0, 8.0, 4.0, 8.0, 14.0, 20.0, palette).colors(
             if enabled {
                 palette.text_primary
             } else {
                 palette.text_muted
             },
-            palette.text_secondary,
+            icon_color,
         );
         menu_row(id, id, label, icon, style, enabled, id == "trash", palette)
             .snapshot(
@@ -57,6 +177,9 @@ pub(super) fn render_menu(
             .snapshot_text(label)
             .when(enabled, |row| row.tab_stop(true))
     };
+    let item = |id: &'static str, label: &'static str, icon: &'static [u8], enabled: bool| {
+        tinted(id, label, (icon, palette.text_secondary), enabled)
+    };
     match &popup.menu {
         Menu::Row(id) => {
             let info_label = Key::ShellWorkbenchViewInfo.t(locale);
@@ -64,15 +187,18 @@ pub(super) fn render_menu(
             let (favorite_label, favorite_icon) = if favorite {
                 (
                     Key::ShellWorkbenchRemoveFromFavourites.t(locale),
-                    STAR_FILLED_SVG,
+                    (STAR_FILLED_SVG, palette.accent),
                 )
             } else {
-                (Key::ShellWorkbenchAddToFavourites.t(locale), STAR_ICON_SVG)
+                (
+                    Key::ShellWorkbenchAddToFavourites.t(locale),
+                    (STAR_ICON_SVG, palette.text_secondary),
+                )
             };
             menu = menu
                 .w(px(240.0))
                 .child(
-                    item("favorite", favorite_label, favorite_icon, writable)
+                    tinted("favorite", favorite_label, favorite_icon, writable)
                         .when(writable, |row| {
                             row.on_click(controls.doc_action(one(), DocAction::Favorite))
                         }),
@@ -133,24 +259,18 @@ pub(super) fn render_menu(
         }
         Menu::NewDoc => {
             menu = menu
-                .child(
-                    item(
-                        "new_page",
-                        Key::ShellWorkbenchPage.t(locale),
-                        DOC_ICON_SVG,
-                        true,
+                .w(px(NEW_DOC_MENU_WIDTH))
+                .p(px(8.0))
+                .gap(px(8.0))
+                .bg({
+                    let tokens = crate::theme_tokens_for(theme);
+                    crate::theme_color(
+                        tokens,
+                        "--affine-background-overlay-panel-color",
+                        tokens.background_primary,
                     )
-                    .on_click(controls.new_doc(Some(DocMode::Page))),
-                )
-                .child(
-                    item(
-                        "new_edgeless",
-                        Key::ShellWorkbenchEdgeless.t(locale),
-                        EDGELESS_ICON_SVG,
-                        true,
-                    )
-                    .on_click(controls.new_doc(Some(DocMode::Edgeless))),
-                );
+                })
+                .children(new_doc_cards(controls, palette, theme, locale, app));
         }
         Menu::TagSwitch(current, search) => {
             let empty = tags.is_empty();
