@@ -239,18 +239,37 @@ fn doc_info_database_cells_of_every_shown_type_write_the_database_document() {
     );
     assert!(shell.activate(&cell("col-tags")));
 
-    // A tap on the progress bar sets the percent at its point, within the one percent that the
-    // pixel grid of the track rounds to.
+    // A tap anywhere within the 44 px row height of the progress track (including vertical
+    // offsets above and below the 8 px track) sets the percent at its point, while a tap on
+    // the gap after the track or on the percent writes nothing.
     let (x, y, width, height) = shell.bounds(&cell("col-progress"));
     // The track ends 14 px padding, a 36 px percent, and an 8 px gap before the row end.
     let track_end = x + width - 14.0 - 36.0 - 8.0;
-    shell.click_at(track_end - 96.0 * 0.25, y + height / 2.0);
-    let percent = shell.stored("col-progress").as_i64().expect("percent");
-    assert!((74..=76).contains(&percent), "{percent}");
-    // A tap on the gap after the track or on the percent writes nothing.
-    for x in [track_end + 4.0, track_end + 8.0 + 18.0] {
-        shell.click_at(x, y + height / 2.0);
-        assert_eq!(shell.stored("col-progress").as_i64(), Some(percent), "{x}");
+    let mut percent = 0;
+    for (tap_x, tap_y, expected_range) in [
+        (track_end - 96.0 * 0.25, y + height / 2.0, 74..=76),
+        (track_end - 96.0 * 0.75, y + height / 2.0 - 12.0, 24..=26),
+        (track_end - 96.0 * 0.50, y + height / 2.0 + 12.0, 49..=51),
+    ] {
+        shell.click_at(tap_x, tap_y);
+        percent = shell.stored("col-progress").as_i64().expect("percent");
+        assert!(
+            expected_range.contains(&percent),
+            "({tap_x}, {tap_y}) -> {percent}, expected {expected_range:?}"
+        );
+    }
+    for (tap_x, tap_y) in [
+        (track_end + 4.0, y + height / 2.0),
+        (track_end + 8.0 + 18.0, y + height / 2.0),
+        (track_end + 4.0, y + height / 2.0 - 12.0),
+        (track_end + 8.0 + 18.0, y + height / 2.0 + 12.0),
+    ] {
+        shell.click_at(tap_x, tap_y);
+        assert_eq!(
+            shell.stored("col-progress").as_i64(),
+            Some(percent),
+            "({tap_x}, {tap_y})"
+        );
     }
     assert_eq!(
         shell.node(&cell("col-progress")).map(|n| n.1),

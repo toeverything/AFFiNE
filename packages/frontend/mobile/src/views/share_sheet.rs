@@ -360,7 +360,7 @@ fn render_local_share_content(
                         .justify_center()
                         .child(
                             svg()
-                                .data(icons::PUBLISH.svg.as_bytes())
+                                .data(icons::CLOUD_WORKSPACE.svg.as_bytes())
                                 .w(px(18.0))
                                 .h(px(18.0))
                                 .text_color(palette.accent),

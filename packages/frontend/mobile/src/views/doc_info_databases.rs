@@ -397,8 +397,8 @@ fn option_rows(
 }
 
 /// The bar and the percent of a `progress` cell, as `0.27.5` `ProgressCell` draws them, filled
-/// from the start edge of the locale. With `target`, a tap on the track sets the percent at the
-/// tapped point; the percent beside it takes no tap.
+/// from the start edge of the locale. With `target`, a tap on the track's 44pt hit target sets
+/// the percent at the tapped point; the gap and percent beside it take no tap.
 fn progress_bar(
     (index, column_id, percent): (usize, &str, i64),
     target: Option<(usize, String)>,
@@ -418,12 +418,7 @@ fn progress_bar(
     // The fill is the first flex child, so it starts at the start edge of the locale, and it
     // spans the inner width of the track inside its border.
     let inner = PROGRESS_TRACK_W - 2.0 * BORDER_W;
-    let mut track = row_dir(dir)
-        .id(format!(
-            "{}.progress",
-            doc_info_database_cell_id(index, column_id)
-        ))
-        .relative()
+    let track = row_dir(dir)
         .w(px(PROGRESS_TRACK_W))
         .h(px(8.0))
         .flex_shrink(0.0)
@@ -441,30 +436,43 @@ fn progress_bar(
                     .rounded(px(4.0))
                     .bg(palette.accent),
             )
-        })
+        });
+    let mut hit_target = div()
+        .id(format!(
+            "{}.progress",
+            doc_info_database_cell_id(index, column_id)
+        ))
+        .relative()
+        .w(px(PROGRESS_TRACK_W))
+        .h(px(ROW_H))
+        .flex()
+        .items_center()
+        .flex_shrink(0.0)
+        .child(track)
         .child(measure);
     if let Some((index, column_id)) = target {
-        track = track.on_click(cx.listener(move |this, event: &ui::ClickEvent, _, cx| {
-            let Some(frame) = bounds.get() else {
-                return;
-            };
-            let width = f32::from(frame.size.width);
-            let x = f32::from(event.position().x - frame.origin.x);
-            if width <= 0.0 || !(0.0..=width).contains(&x) {
-                return;
-            }
-            let x = if rtl { width - x } else { x };
-            let next = ((x / width) * 100.0).round() as i64;
-            let t = this.now_ms(cx);
-            this.set_database_progress_action(index, &column_id, next, t);
-            cx.notify();
-        }));
+        hit_target =
+            hit_target.on_click(cx.listener(move |this, event: &ui::ClickEvent, _, cx| {
+                let Some(frame) = bounds.get() else {
+                    return;
+                };
+                let width = f32::from(frame.size.width);
+                let x = f32::from(event.position().x - frame.origin.x);
+                if width <= 0.0 || !(0.0..=width).contains(&x) {
+                    return;
+                }
+                let x = if rtl { width - x } else { x };
+                let next = ((x / width) * 100.0).round() as i64;
+                let t = this.now_ms(cx);
+                this.set_database_progress_action(index, &column_id, next, t);
+                cx.notify();
+            }));
     }
     row_dir(dir)
         .flex_shrink(0.0)
         .gap(px(8.0))
         .h(px(ROW_H))
-        .child(track)
+        .child(hit_target)
         .child(
             div()
                 .w(px(36.0))

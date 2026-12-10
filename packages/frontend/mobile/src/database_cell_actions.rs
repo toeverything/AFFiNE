@@ -161,12 +161,13 @@ impl MobileShellView {
         };
         let ws = self.state.active_workspace();
         let scope = ws.scope.clone();
-        let ids: Vec<String> = ws
+        let mut ids: Vec<String> = ws
             .docs()
             .iter()
             .filter(|doc| !doc.trashed && !ws.doc_crdt_updates().contains_key(&doc.id))
             .map(|doc| doc.id.clone())
             .collect();
+        ids.sort();
         let host = connection.host.clone();
         cx.spawn(async move |view, cx| {
             // The worker reads and decodes; the UI thread only merges the candidates. The
