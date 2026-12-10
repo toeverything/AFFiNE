@@ -3,7 +3,7 @@
 
 use std::{ops::Deref, sync::Arc};
 
-use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, SurfaceElement};
 
 use super::WorkspaceDocDirectory;
 
@@ -26,16 +26,47 @@ impl Deref for SurfaceRefOwner<'_> {
     }
 }
 
-/// Whether `snapshot` has the frame or the visible whiteboard element `reference`.
-fn holds_target(snapshot: &PageSnapshot, reference: &str) -> bool {
-    snapshot.root.as_ref().is_some_and(|root| {
-        root.walk().any(|node| match &node.content {
-            BlockContent::Frame { .. } => node.id == reference,
-            BlockContent::Surface { elements, .. } => {
-                elements.iter().any(|e| e.id == reference && !e.hidden)
-            }
+pub(crate) enum SurfaceRefTarget<'a> {
+    Block(&'a BlockNode),
+    Element(&'a SurfaceElement, &'a [SurfaceElement]),
+}
+
+/// Find the referenced graphic model, including surface elements hidden on the canvas.
+pub(crate) fn surface_ref_target<'a>(
+    snapshot: &'a PageSnapshot,
+    reference: &str,
+) -> Option<SurfaceRefTarget<'a>> {
+    if reference.is_empty() {
+        return None;
+    }
+    snapshot.root.as_ref()?.walk().find_map(|node| {
+        if let BlockContent::Surface { elements, .. } = &node.content {
+            return elements
+                .iter()
+                .find(|element| element.id == reference)
+                .map(|element| SurfaceRefTarget::Element(element, elements));
+        }
+        if node.id != reference {
+            return None;
+        }
+        let has_xywh = match &node.content {
+            BlockContent::Frame { xywh, .. }
+            | BlockContent::EdgelessText { xywh }
+            | BlockContent::Note { xywh, .. } => !xywh.is_empty(),
+            BlockContent::Image { .. }
+            | BlockContent::Attachment { .. }
+            | BlockContent::Bookmark { .. }
+            | BlockContent::Latex { .. }
+            | BlockContent::EmbedLinkedDoc { .. }
+            | BlockContent::EmbedSyncedDoc { .. }
+            | BlockContent::ExternalEmbed { .. } => node
+                .props
+                .get("prop:xywh")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|xywh| !xywh.is_empty()),
             _ => false,
-        })
+        };
+        has_xywh.then_some(SurfaceRefTarget::Block(node))
     })
 }
 
@@ -46,7 +77,7 @@ pub fn surface_ref_owner<'a>(
     directory: Option<&dyn WorkspaceDocDirectory>,
     reference: &str,
 ) -> Option<SurfaceRefOwner<'a>> {
-    if holds_target(snapshot, reference) {
+    if surface_ref_target(snapshot, reference).is_some() {
         return Some(SurfaceRefOwner::Local(snapshot));
     }
     let directory = directory?;
@@ -55,7 +86,7 @@ pub fn surface_ref_owner<'a>(
         .into_iter()
         .filter(|id| id.as_str() != snapshot.doc_id)
         .filter_map(|id| directory.doc_snapshot(&id))
-        .find(|owner| holds_target(owner, reference))
+        .find(|owner| surface_ref_target(owner, reference).is_some())
         .map(SurfaceRefOwner::Linked)
 }
 

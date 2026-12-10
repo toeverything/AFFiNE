@@ -1194,7 +1194,7 @@ mod tests {
                         .unwrap()
                 })
             };
-            assert_eq!(read_pane(), (1, 0, true, "Canvas Frame".into()));
+            assert_eq!(read_pane(), (1, 0, true, "This Frame not available".into()));
             assert_eq!(COLD_READS.take(), 0);
 
             // The scheduler runs the same background task and shell callback as a desktop host.
@@ -1208,13 +1208,170 @@ mod tests {
             if has_owner {
                 assert_eq!((hydrated, title.as_str()), (2, "Target frame"));
             } else {
-                assert_eq!((hydrated, title.as_str()), (1, "Canvas Frame"));
+                assert_eq!((hydrated, title.as_str()), (1, "This Frame not available"));
             }
 
             drop((platform, app, handle, window));
             sqlite.close().await;
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn linked_graphic_surface_reference_loses_target_actions_when_deleted() {
+        use playground::{
+            HOME_PAGE_ID, PlaygroundView,
+            overlays::{BlockToolbarSubmenu, EmbedToolbarAction},
+        };
+        use ui::{
+            AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions,
+            point, px, size,
+        };
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone())
+            .run_embedded(|cx| playground::register_bundled_fonts(cx).unwrap());
+        let handle = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(PlaygroundView::new),
+            )
+            .unwrap()
+        });
+        let window = platform.windows().into_iter().next().unwrap();
+        let frame = || {
+            window.request_frame();
+            platform.run_until_parked();
+        };
+        let opened = Rc::new(RefCell::new(None));
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    let opened = Rc::clone(&opened);
+                    view.set_open_doc_handler(move |request, _, _| {
+                        opened.replace(Some(request));
+                    });
+                    view.edit_document(cx, |doc| {
+                        let workspace = &mut doc.workspace;
+                        workspace
+                            .create_page("graphic-board", "Board", 2_000)
+                            .unwrap();
+                        let board = workspace.ensure_page("graphic-board").unwrap();
+                        for (id, spec, parent, stamp) in [
+                            (
+                                "graphic-root",
+                                BlockSpec::Page {
+                                    title: "Board".into(),
+                                },
+                                None,
+                                2_001,
+                            ),
+                            (
+                                "graphic-surface",
+                                BlockSpec::Surface,
+                                Some("graphic-root"),
+                                2_002,
+                            ),
+                            (
+                                "graphic-text",
+                                BlockSpec::EdgelessText {
+                                    xywh: Some("[40,40,160,120]".into()),
+                                },
+                                Some("graphic-surface"),
+                                2_003,
+                            ),
+                        ] {
+                            board.add_block(id, spec, parent, None, stamp).unwrap();
+                        }
+                        workspace
+                            .page_mut(HOME_PAGE_ID)
+                            .unwrap()
+                            .add_block(
+                                "graphic-reference",
+                                BlockSpec::SurfaceRef {
+                                    reference: "graphic-text".into(),
+                                    ref_flavour: "affine:edgeless-text".into(),
+                                    caption: String::new(),
+                                },
+                                Some("showcase-note"),
+                                Some(0),
+                                2_004,
+                            )
+                            .unwrap();
+                    })
+                })
+                .unwrap();
+        });
+        frame();
+        let overlay = |event| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, window, cx| {
+                        view.dispatch_overlay(event, window, cx)
+                    })
+                    .unwrap();
+            });
+            frame();
+        };
+        overlay(OverlayEvent::SelectBlock("graphic-reference".into()));
+        let open_more = || {
+            overlay(OverlayEvent::ToggleBlockSubmenu(
+                BlockToolbarSubmenu::EmbedMore("graphic-reference".into()),
+            ));
+        };
+        open_more();
+        let inspect = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, window, _| {
+                        let layout = view.flow_layout().unwrap();
+                        let height = layout
+                            .block("graphic-reference")
+                            .unwrap()
+                            .body
+                            .content_height();
+                        let elements = &window.frame_snapshot().elements;
+                        (
+                            height,
+                            elements.contains_key("overlay.embed_toolbar.open"),
+                            elements.contains_key("overlay.embed_toolbar.more.copy_link"),
+                            elements.contains_key("overlay.embed_toolbar.more.delete"),
+                        )
+                    })
+                    .unwrap()
+            })
+        };
+        assert_eq!(inspect(), (166.0, true, true, true));
+        overlay(OverlayEvent::EmbedToolbarAction {
+            block_id: "graphic-reference".into(),
+            action: EmbedToolbarAction::Open,
+        });
+        let request = opened.take().unwrap();
+        assert_eq!(request.doc_id, "graphic-board");
+        assert_eq!(request.element_ids, ["graphic-text"]);
+        open_more();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.edit_document(cx, |doc| {
+                        doc.workspace
+                            .page_mut("graphic-board")
+                            .unwrap()
+                            .delete_block_subtree("graphic-surface", "graphic-text", 2_005)
+                            .unwrap();
+                    })
+                })
+                .unwrap()
+        });
+        frame();
+        assert_eq!(inspect(), (80.0, false, false, true));
     }
 
     #[tokio::test]

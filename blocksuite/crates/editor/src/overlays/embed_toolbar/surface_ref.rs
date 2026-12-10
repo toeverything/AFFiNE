@@ -9,7 +9,8 @@ use ui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px};
 
 use crate::{
     block_flow::{FlowKind, FlowRect, FormFactor},
-    i18n::Key,
+    directory::{SurfaceRefTarget, surface_ref_target},
+    i18n::{Key, Locale},
     surface::surface_ref_icon,
     theme::{Palette, TYPOGRAPHY},
 };
@@ -21,50 +22,44 @@ const TITLE_PAD_X: f32 = 4.0;
 const TITLE_GAP: f32 = 4.0;
 const TITLE_MAX_W: f32 = 180.0;
 
-/// Icon and title of the whiteboard element an `affine:surface-ref` points to, as
-/// `SurfaceRefToolbarTitle` shows them: a frame or group title, the root text of a mind map,
-/// and no title for other elements. `None` when the element does not exist.
-fn surface_ref_title(snapshot: &PageSnapshot, reference: &str) -> Option<(&'static str, String)> {
-    let root = snapshot.root.as_ref()?;
-    for node in root.walk() {
-        match &node.content {
-            BlockContent::Frame { title, .. } if node.id == reference => {
-                return Some((
-                    surface_ref_icon("affine:frame").name,
-                    title.plain.trim().to_string(),
-                ));
+/// Icon and title of the live target shown in the surface reference toolbar.
+fn surface_ref_title(
+    snapshot: &PageSnapshot,
+    reference: &str,
+    locale: Locale,
+) -> Option<(&'static str, String)> {
+    Some(match surface_ref_target(snapshot, reference)? {
+        SurfaceRefTarget::Block(node) => match &node.content {
+            BlockContent::Frame { title, .. } => (
+                surface_ref_icon("affine:frame").name,
+                title.plain.trim().to_string(),
+            ),
+            _ => (
+                surface_ref_icon("").name,
+                Key::EditorSurfaceRefElement.t(locale).to_string(),
+            ),
+        },
+        SurfaceRefTarget::Element(target, elements) => match &target.kind {
+            SurfaceElementKind::Group { title, .. } => (
+                surface_ref_icon("group").name,
+                title.plain.trim().to_string(),
+            ),
+            SurfaceElementKind::Mindmap(mindmap) => {
+                let root_text = mindmap
+                    .nodes
+                    .iter()
+                    .find(|(_, detail)| detail.parent.is_none())
+                    .and_then(|(id, _)| elements.iter().find(|e| &e.id == id))
+                    .and_then(|e| match &e.kind {
+                        SurfaceElementKind::Shape(shape) => Some(shape.text.plain.trim()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                (surface_ref_icon("mindmap").name, root_text.to_string())
             }
-            BlockContent::Surface { elements, .. } => {
-                let Some(target) = elements.iter().find(|e| e.id == reference) else {
-                    continue;
-                };
-                return Some(match &target.kind {
-                    SurfaceElementKind::Group { title, .. } => (
-                        surface_ref_icon("group").name,
-                        title.plain.trim().to_string(),
-                    ),
-                    SurfaceElementKind::Mindmap(mindmap) => {
-                        let root_text = mindmap
-                            .nodes
-                            .iter()
-                            .find(|(_, detail)| detail.parent.is_none())
-                            .and_then(|(id, _)| elements.iter().find(|e| &e.id == id))
-                            .and_then(|e| match &e.kind {
-                                SurfaceElementKind::Shape(shape) => {
-                                    Some(shape.text.plain.trim().to_string())
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        (surface_ref_icon("mindmap").name, root_text)
-                    }
-                    _ => (surface_ref_icon("").name, String::new()),
-                });
-            }
-            _ => {}
-        }
-    }
-    None
+            _ => (surface_ref_icon("").name, String::new()),
+        },
+    })
 }
 
 impl Overlays {
@@ -127,7 +122,7 @@ impl Overlays {
         // A reference whose element is gone keeps `Copy`, `Caption`, and `Delete`, so the
         // card can still be removed. Only a live element gets the title, Open, and its link.
         let owner = scene.surface_ref_owner.as_deref().unwrap_or(scene.snapshot);
-        let target = surface_ref_title(owner, reference);
+        let target = surface_ref_title(owner, reference, scene.locale);
         let block_id_owned = block_id.to_string();
         let action = |action: EmbedToolbarAction| OverlayEvent::EmbedToolbarAction {
             block_id: block_id_owned.clone(),
@@ -569,7 +564,7 @@ mod tests {
             ("missing", None),
         ] {
             assert_eq!(
-                surface_ref_title(&snapshot, id).map(|(actual, _)| actual),
+                surface_ref_title(&snapshot, id, Locale::En).map(|(actual, _)| actual),
                 icon
             );
         }

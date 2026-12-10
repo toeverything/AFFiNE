@@ -1530,70 +1530,78 @@ pub enum Key {
     EditorSurfaceRefGroup = 806,
     /// `editor.surface_ref.mindmap`: Canvas Mindmap
     EditorSurfaceRefMindmap = 807,
+    /// `editor.surface_ref.not_found.edgeless`: Edgeless content
+    EditorSurfaceRefNotFoundEdgeless = 809,
+    /// `editor.surface_ref.not_found.frame`: Frame
+    EditorSurfaceRefNotFoundFrame = 810,
+    /// `editor.surface_ref.not_found.group`: Group
+    EditorSurfaceRefNotFoundGroup = 811,
+    /// `editor.surface_ref.not_found.mindmap`: Mind map
+    EditorSurfaceRefNotFoundMindmap = 812,
     /// `editor.synced_doc.circular_reference`: Circular synced document reference
-    EditorSyncedDocCircularReference = 808,
+    EditorSyncedDocCircularReference = 814,
     /// `editor.synced_doc.depth_limit`: Nested synced document depth limit reached
-    EditorSyncedDocDepthLimit = 809,
+    EditorSyncedDocDepthLimit = 815,
     /// `editor.synced_doc.empty`: Empty document
-    EditorSyncedDocEmpty = 810,
+    EditorSyncedDocEmpty = 816,
     /// `editor.table_axis_menu.background_color`: Background color
-    EditorTableAxisMenuBackgroundColor = 813,
+    EditorTableAxisMenuBackgroundColor = 819,
     /// `editor.table_axis_menu.clear_column`: Clear column contents
-    EditorTableAxisMenuClearColumn = 814,
+    EditorTableAxisMenuClearColumn = 820,
     /// `editor.table_axis_menu.clear_row`: Clear row contents
-    EditorTableAxisMenuClearRow = 815,
+    EditorTableAxisMenuClearRow = 821,
     /// `editor.table_axis_menu.color.blue`: Blue
-    EditorTableAxisMenuColorBlue = 816,
+    EditorTableAxisMenuColorBlue = 822,
     /// `editor.table_axis_menu.color.default`: Default
-    EditorTableAxisMenuColorDefault = 817,
+    EditorTableAxisMenuColorDefault = 823,
     /// `editor.table_axis_menu.color.green`: Green
-    EditorTableAxisMenuColorGreen = 818,
+    EditorTableAxisMenuColorGreen = 824,
     /// `editor.table_axis_menu.color.grey`: Grey
-    EditorTableAxisMenuColorGrey = 819,
+    EditorTableAxisMenuColorGrey = 825,
     /// `editor.table_axis_menu.color.orange`: Orange
-    EditorTableAxisMenuColorOrange = 820,
+    EditorTableAxisMenuColorOrange = 826,
     /// `editor.table_axis_menu.color.purple`: Purple
-    EditorTableAxisMenuColorPurple = 821,
+    EditorTableAxisMenuColorPurple = 827,
     /// `editor.table_axis_menu.color.red`: Red
-    EditorTableAxisMenuColorRed = 822,
+    EditorTableAxisMenuColorRed = 828,
     /// `editor.table_axis_menu.color.teal`: Teal
-    EditorTableAxisMenuColorTeal = 823,
+    EditorTableAxisMenuColorTeal = 829,
     /// `editor.table_axis_menu.color.yellow`: Yellow
-    EditorTableAxisMenuColorYellow = 824,
+    EditorTableAxisMenuColorYellow = 830,
     /// `editor.table_axis_menu.insert_above`: Insert Above
-    EditorTableAxisMenuInsertAbove = 825,
+    EditorTableAxisMenuInsertAbove = 831,
     /// `editor.table_axis_menu.insert_below`: Insert Below
-    EditorTableAxisMenuInsertBelow = 826,
+    EditorTableAxisMenuInsertBelow = 832,
     /// `editor.table_axis_menu.insert_left`: Insert Left
-    EditorTableAxisMenuInsertLeft = 827,
+    EditorTableAxisMenuInsertLeft = 833,
     /// `editor.table_axis_menu.insert_right`: Insert Right
-    EditorTableAxisMenuInsertRight = 828,
+    EditorTableAxisMenuInsertRight = 834,
     /// `editor.table_axis_menu.move_down`: Move Down
-    EditorTableAxisMenuMoveDown = 829,
+    EditorTableAxisMenuMoveDown = 835,
     /// `editor.table_axis_menu.move_left`: Move Left
-    EditorTableAxisMenuMoveLeft = 830,
+    EditorTableAxisMenuMoveLeft = 836,
     /// `editor.table_axis_menu.move_right`: Move Right
-    EditorTableAxisMenuMoveRight = 831,
+    EditorTableAxisMenuMoveRight = 837,
     /// `editor.table_axis_menu.move_up`: Move Up
-    EditorTableAxisMenuMoveUp = 832,
+    EditorTableAxisMenuMoveUp = 838,
     /// `editor.table_toolbar.add_column`: + Col
-    EditorTableToolbarAddColumn = 833,
+    EditorTableToolbarAddColumn = 839,
     /// `editor.table_toolbar.add_row`: + Row
-    EditorTableToolbarAddRow = 834,
+    EditorTableToolbarAddRow = 840,
     /// `editor.table_toolbar.column`: Column
-    EditorTableToolbarColumn = 835,
+    EditorTableToolbarColumn = 841,
     /// `editor.table_toolbar.delete_column`: - Col
-    EditorTableToolbarDeleteColumn = 836,
+    EditorTableToolbarDeleteColumn = 842,
     /// `editor.table_toolbar.delete_row`: - Row
-    EditorTableToolbarDeleteRow = 837,
+    EditorTableToolbarDeleteRow = 843,
     /// `editor.table_toolbar.row`: Row
-    EditorTableToolbarRow = 838,
+    EditorTableToolbarRow = 844,
     /// `editor.theme_toggle.dark`: Dark
-    EditorThemeToggleDark = 839,
+    EditorThemeToggleDark = 845,
     /// `editor.theme_toggle.light`: Light
-    EditorThemeToggleLight = 840,
+    EditorThemeToggleLight = 846,
     /// `editor.touch_selection.select_all`: Select All
-    EditorTouchSelectionSelectAll = 841,
+    EditorTouchSelectionSelectAll = 847,
 }
 
 impl Key {
@@ -1813,14 +1821,24 @@ pub fn editor_slash_menu_group_row(locale: Locale, title: &dyn Display) -> Strin
     fill(CATALOG.text(locale, 712), &[("title", title)])
 }
 
+/// `editor.surface_ref.not_found.description`: The {kind} is deleted or not in this doc.
+pub fn editor_surface_ref_not_found_description(locale: Locale, kind: &dyn Display) -> String {
+    fill(CATALOG.text(locale, 808), &[("kind", kind)])
+}
+
+/// `editor.surface_ref.not_found.title`: This {kind} not available
+pub fn editor_surface_ref_not_found_title(locale: Locale, kind: &dyn Display) -> String {
+    fill(CATALOG.text(locale, 813), &[("kind", kind)])
+}
+
 /// `editor.table_add_drag.cols`: {cols} col
 pub fn editor_table_add_drag_cols(locale: Locale, cols: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 811), &[("cols", cols)])
+    fill(CATALOG.text(locale, 817), &[("cols", cols)])
 }
 
 /// `editor.table_add_drag.rows`: {rows} row
 pub fn editor_table_add_drag_rows(locale: Locale, rows: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 812), &[("rows", rows)])
+    fill(CATALOG.text(locale, 818), &[("rows", rows)])
 }
 
 /// `editor.clipboard.copied_skipped`: Copied. Skipped {count} files due to clipboard size limits.
@@ -1841,7 +1859,7 @@ pub fn editor_find_bar_replace_report_skipped(locale: Locale, count: u64, replac
     fill(CATALOG.plural(locale, count, &SLOTS), &[("replaced", replaced), ("count", &count)])
 }
 
-static CATALOG: Catalog = Catalog::new(842, 0xceced5636de45a7d, [
+static CATALOG: Catalog = Catalog::new(848, 0xe96cc1d54a7475a5, [
     Pool::new(TEXT_EN, &PRESENT_EN),
     Pool::new("", &[0; 106]),
     Pool::new("", &[0; 106]),
@@ -1871,7 +1889,7 @@ static CATALOG: Catalog = Catalog::new(842, 0xceced5636de45a7d, [
     Pool::new("", &[0; 106]),
 ]);
 
-// en: 842 of 842 texts.
+// en: 848 of 848 texts.
 const TEXT_EN: &str = concat!(
     "Loading PDF...\0",
     "Untitled attachment\0",
@@ -2681,6 +2699,12 @@ const TEXT_EN: &str = concat!(
     "Canvas Frame\0",
     "Canvas Group\0",
     "Canvas Mindmap\0",
+    "The {kind} is deleted or not in this doc.\0",
+    "Edgeless content\0",
+    "Frame\0",
+    "Group\0",
+    "Mind map\0",
+    "This {kind} not available\0",
     "Circular synced document reference\0",
     "Nested synced document depth limit reached\0",
     "Empty document\0",
@@ -2723,5 +2747,5 @@ const PRESENT_EN: [u8; 106] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x03,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 ];

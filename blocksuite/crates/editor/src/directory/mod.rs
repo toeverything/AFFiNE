@@ -20,6 +20,7 @@ pub use query::{
     query_ranked_slice,
 };
 pub use surface_ref::{SurfaceRefOwner, linked_surface_ref_owner, surface_ref_owner};
+pub(crate) use surface_ref::{SurfaceRefTarget, surface_ref_target};
 
 /// Canonical document identifier owned by the editor domain.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
