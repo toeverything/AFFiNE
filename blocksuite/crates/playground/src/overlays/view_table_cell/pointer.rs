@@ -496,7 +496,12 @@ impl PlaygroundView {
         let scale = self
             .active_note_table_target()
             .map_or(1.0, |(_, t)| t.scale.max(0.05));
+        let page_generation = self.page_generation();
         if let Some(drag) = self.overlays.table_hover.add_drag.as_mut() {
+            let cache = &mut self.table_empty_tail_cache;
+            if !drag.moved {
+                cache.clear();
+            }
             let dx = (f32::from(event.position.x) - drag.start_screen.0) / scale;
             let dy = (f32::from(event.position.y) - drag.start_screen.1) / scale;
             drag.moved |= match drag.kind {
@@ -508,34 +513,30 @@ impl PlaygroundView {
                 let table = self
                     .snapshot
                     .as_ref()
-                    .and_then(|s| s.block(&drag.block_id))
-                    .and_then(|n| match &n.content {
-                        blocksuite_playground_doc::read::BlockContent::Table(t) => Some(t),
+                    .and_then(|s| s.block(&drag.block_id).map(|n| (s, n)))
+                    .and_then(|(s, n)| match &n.content {
+                        blocksuite_playground_doc::read::BlockContent::Table(t) => Some((s, t)),
                         _ => None,
                     });
-                let count = |distance: f32, step: f32, row: bool| {
+                let mut count = |distance: f32, step: f32, row: bool| {
                     if distance.abs() <= 4.0 {
                         return 0;
                     }
                     if distance > 0.0 {
                         return ((distance / step).floor() as isize).clamp(1, 20);
                     }
-                    let Some(table) = table else { return 0 };
-                    let limit = table.empty_table_tail(row);
-                    if row {
-                        return -(((-distance / 36.0).floor() as usize).min(limit) as isize);
-                    }
-                    let mut extent = 0.0;
-                    -(table
-                        .columns
-                        .iter()
-                        .rev()
-                        .take(limit)
-                        .take_while(|col| {
-                            extent += col.width.unwrap_or(120.0).max(60.0).round() as f32;
-                            extent <= -distance
-                        })
-                        .count() as isize)
+                    let Some((snapshot, table)) = table else {
+                        return 0;
+                    };
+                    let limit = cache.get_or_compute(
+                        snapshot,
+                        page_generation,
+                        self.doc_rev,
+                        &drag.block_id,
+                        row,
+                        || table.empty_table_tail(row),
+                    );
+                    super::tail_cache::trim_preview_count(table, distance, row, limit)
                 };
                 (drag.preview_rows, drag.preview_cols) = match drag.kind {
                     Kind::Row => (count(dy, 36.0, true), 0),
@@ -671,6 +672,7 @@ impl PlaygroundView {
     /// its rows and columns at the end of the table in one undo step, wherever the focused cell
     /// is. A press without movement appends one row, one column, or both.
     pub(crate) fn finish_table_add_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_empty_tail_cache.clear();
         let Some(drag) = self.overlays.table_hover.add_drag.take() else {
             return;
         };

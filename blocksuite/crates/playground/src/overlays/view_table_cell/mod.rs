@@ -8,6 +8,7 @@ mod paint;
 mod pointer;
 mod rich_edit;
 mod structure;
+mod tail_cache;
 mod toolbar;
 mod toolbar_popovers;
 mod touch_bar;
@@ -16,6 +17,7 @@ mod touch_bar;
 mod controls_tests;
 
 pub(crate) use pointer::TablePaintFrame;
+pub(crate) use tail_cache::TableEmptyTailCache;
 
 use std::{ops::Range, rc::Rc};
 
