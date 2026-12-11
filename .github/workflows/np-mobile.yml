@@ -37,6 +37,7 @@ jobs:
       backend-only: ${{ steps.classify.outputs.backend_only }}
       web-wrapper-only: ${{ steps.classify.outputs.web_wrapper_only }}
       apple-specific: ${{ steps.base.outputs.force_all == 'true' && 'true' || steps.classify.outputs.apple_specific }}
+      native-playground-runs-lint: ${{ steps.native-playground-lint.outputs.runs_lint }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -127,6 +128,43 @@ jobs:
             --event "${GITHUB_EVENT_NAME:-}" \
             --github-output "$GITHUB_OUTPUT"
 
+      - name: Check for shared Native Playground checks
+        id: native-playground-lint
+        env:
+          BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          native_playground_runs_lint() {
+            [ "$GITHUB_EVENT_NAME" = push ] && [ "$FORCED" = false ] || return 1
+
+            local base
+            case "$GITHUB_REF_NAME" in
+              darksky/np/mobile)
+                [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && [[ "$BEFORE" =~ [1-9a-f] ]] || return 1
+                base=$BEFORE
+                ;;
+              *) return 1 ;;
+            esac
+            git merge-base --is-ancestor "$base" HEAD || return 1
+
+            # Use only paths that match native-ui in native-playground.yml.
+            # Its format, Clippy and invariant checks have no step conditions.
+            local status=0
+            git diff --quiet --no-renames "$base" HEAD -- \
+              blocksuite/crates/ packages/ui/ packages/frontend/desktop/ \
+              packages/frontend/hosts/desktop/ packages/common/store/ \
+              packages/common/i18n/ packages/common/telemetry/ \
+              Cargo.toml Cargo.lock rust-toolchain.toml .cargo/ || status=$?
+            [ "$status" -eq 1 ]
+          }
+
+          runs_lint=false
+          if native_playground_runs_lint; then
+            runs_lint=true
+          fi
+          echo "runs_lint=$runs_lint" >> "$GITHUB_OUTPUT"
+
   mobile-gates-and-web:
     name: L0, Invariants, Web Host & Preview Tests
     needs: changes
@@ -173,11 +211,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
       - name: Format check
+        if: needs.changes.outputs.native-playground-runs-lint != 'true'
         working-directory: packages/frontend
         run: cargo fmt --all -- --check
 
       - name: Clippy check
-        if: needs.changes.outputs.desktop-leaf-only != 'true'
+        if: needs.changes.outputs.desktop-leaf-only != 'true' && needs.changes.outputs.native-playground-runs-lint != 'true'
         working-directory: packages/frontend
         run: cargo clippy --locked --workspace --all-targets --features harness -- -D warnings
 
@@ -194,6 +233,7 @@ jobs:
           cargo check --locked -p affine-android-host --no-default-features --features preview-typst,host-jni
 
       - name: Static invariants and link-flag check
+        if: needs.changes.outputs.native-playground-runs-lint != 'true'
         working-directory: packages/frontend
         run: ./scripts/check-invariants.sh
 
@@ -908,42 +948,8 @@ jobs:
             -cp "/tmp/affine-android-kotlin:$ANDROID_JAR" \
             ImeHostParityCheckKt
 
-  ios-device-check:
-    name: iOS Device SDK Check (ui & affine-ios-host)
-    needs: changes
-    if: >-
-      needs.changes.outputs.backend-only != 'true' &&
-      needs.changes.outputs.web-wrapper-only != 'true' &&
-      needs.changes.outputs.web-host-only != 'true' &&
-      needs.changes.outputs.desktop-leaf-only != 'true' &&
-      needs.changes.outputs.apple-specific == 'true'
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain with iOS device target
-        uses: dtolnay/rust-toolchain@1.98.1
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: packages/frontend -> target
-          shared-key: ios-device-check
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
-
-      - name: Check affine-ios-host and ui for iOS device target
-        working-directory: packages/frontend
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_INCREMENTAL: '0'
-        run: cargo check --locked -p ui -p affine-ios-host --target aarch64-apple-ios
-
   ios-host:
-    name: iOS Thin Host (Rust staticlib & Swift Simulator Link)
+    name: iOS Thin Host (Device Check & Simulator Tests)
     needs: changes
     if: >-
       needs.changes.outputs.backend-only != 'true' &&
@@ -952,15 +958,15 @@ jobs:
       needs.changes.outputs.desktop-leaf-only != 'true' &&
       needs.changes.outputs.apple-specific == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain with iOS Simulator target
+      - name: Install Rust toolchain with iOS device and Simulator targets
         uses: dtolnay/rust-toolchain@1.98.1
         with:
-          targets: aarch64-apple-ios-sim
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -969,7 +975,17 @@ jobs:
           shared-key: ios-sim-host
           save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
+      - name: Check affine-ios-host and ui for iOS device target
+        id: device-check
+        working-directory: packages/frontend
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: cargo check --locked -p ui -p affine-ios-host --target aarch64-apple-ios
+
       - name: Build the iOS staticlib and select a Simulator
+        id: simulator-build
+        if: ${{ !cancelled() && (steps.device-check.outcome == 'success' || steps.device-check.outcome == 'failure') }}
         working-directory: packages/frontend
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
@@ -978,6 +994,7 @@ jobs:
         run: bash hosts/ios/scripts/check-sim-host.sh
 
       - name: Link zero-CocoaPods Swift iOS host and run 7/7 Simulator smoke tests
+        if: ${{ !cancelled() && steps.simulator-build.outcome == 'success' }}
         shell: bash
         run: |
           run_timed() {
