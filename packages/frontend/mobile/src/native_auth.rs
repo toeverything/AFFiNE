@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use affine_client::{
-    AccountAccess, SignInStep,
+    AccountAccess, PlatformKind, ServerEntry, SignInStep,
     auth::CaptchaGate,
     remote::{RemoteError, RemoteWorkspace},
 };
@@ -12,7 +12,7 @@ use serde_json::Value;
 use ui::Context;
 
 use crate::{
-    MobileSheet, MobileShellView,
+    MobileSheet, MobileShellView, ShellPreferencesStore,
     cloud_actions::HostCheckout,
     collab_actions::{HostTurn, wait_for_host},
     state::SignInField,
@@ -53,9 +53,57 @@ pub(crate) struct NativeAuth {
     pending_probe: Option<(CanonicalOrigin, u64, u64)>,
     next_probe_gen: u64,
     pub(crate) host_has_probe: bool,
+    preferences: Option<ShellPreferencesStore>,
+    preferred_account: Option<AccountScope>,
 }
 
 impl MobileShellView {
+    /// Load the server IDs of the Android shell before the vault publishes its accounts.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn restore_android_cloud_preferences(&mut self, path: std::path::PathBuf) {
+        let prefs = ShellPreferencesStore::in_memory();
+        prefs.bind_path(path);
+        if let Some(entries) = prefs
+            .get_extension_pref("cloud", "servers")
+            .and_then(|json| serde_json::from_str::<Vec<ServerEntry>>(&json).ok())
+        {
+            self.state.cloud.registry.preserve_entries_from(&entries);
+        }
+        self.native_auth.preferred_account = prefs
+            .get_extension_pref("cloud", "account")
+            .and_then(|json| serde_json::from_str::<(String, String)>(&json).ok())
+            .and_then(|(origin, user_id)| {
+                Some(AccountScope {
+                    origin: CanonicalOrigin::parse(&origin).ok()?,
+                    user_id,
+                })
+            });
+        self.native_auth.preferences = Some(prefs);
+    }
+
+    /// Save server metadata when the host has a native preferences file.
+    pub fn persist_native_servers(&self) {
+        if let Some(prefs) = &self.native_auth.preferences
+            && let Ok(entries) = serde_json::to_string(self.state.cloud.registry.list())
+        {
+            prefs.set_extension_pref("cloud", "servers", &entries);
+        }
+    }
+
+    fn persist_native_account(&mut self) {
+        if let Some(prefs) = &self.native_auth.preferences {
+            self.native_auth.preferred_account = self.state.cloud.active_account.clone();
+            if let Some(scope) = &self.native_auth.preferred_account {
+                if let Ok(account) = serde_json::to_string(&(scope.origin.as_str(), &scope.user_id))
+                {
+                    prefs.set_extension_pref("cloud", "account", &account);
+                }
+            } else {
+                prefs.remove_extension_pref("cloud", "account");
+            }
+        }
+    }
+
     pub fn set_native_auth_dispatch(&mut self, dispatch: NativeAuthDispatch) {
         self.native_auth.dispatch = Some(dispatch);
     }
@@ -276,6 +324,31 @@ impl MobileShellView {
                     origin,
                     user_id: user.into(),
                 };
+                let restored = event["restored"].as_bool() == Some(true);
+                if restored
+                    && self.state.cloud.registry.platform() == PlatformKind::Android
+                    && !self.state.cloud.registry.list().iter().any(|server| {
+                        CanonicalOrigin::parse(&server.base_url).ok().as_ref()
+                            == Some(&scope.origin)
+                    })
+                {
+                    // Old vaults have the origin but no server ID. Use an ID that cannot
+                    // collide with a numbered ID of another server.
+                    let id = format!(
+                        "srv-{}",
+                        affine_store::blob::compute_sha256_hex(scope.origin.as_str().as_bytes())
+                    );
+                    if self
+                        .state
+                        .cloud
+                        .registry
+                        .add_self_hosted_server(id, scope.origin.as_str(), None)
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    self.persist_native_servers();
+                }
                 match text("access").or_else(|| text("state")) {
                     Some("active") => {
                         let signed_in = current && text("type") == Some("signedIn");
@@ -294,23 +367,33 @@ impl MobileShellView {
                             self.state.cloud.native_sign_in_busy = false;
                             self.play_haptic(4);
                         }
-                        self.state.apply_signed_in_account(
-                            scope.clone(),
-                            &email,
-                            "Cloud",
-                            None,
-                            now,
-                            signed_in,
-                        );
+                        if load_catalog || signed_in {
+                            self.state.apply_signed_in_account(
+                                scope.clone(),
+                                &email,
+                                "Cloud",
+                                None,
+                                now,
+                                signed_in,
+                            );
+                        }
                         if let Some(account) = self.state.cloud.accounts.get_mut(&scope) {
                             account.access = AccountAccess::Active;
+                        }
+                        if signed_in {
+                            self.persist_native_account();
+                        } else if restored
+                            && (self.state.cloud.active_account.is_none()
+                                || self.native_auth.preferred_account.as_ref() == Some(&scope))
+                        {
+                            self.state.cloud.active_account = Some(scope.clone());
                         }
                         self.state.sync_account_settings();
                         if load_catalog || signed_in {
                             self.refresh_native_catalog(scope, cx);
                         }
                     }
-                    Some("vault_locked") => {
+                    Some(access @ ("vault_locked" | "reauth_required")) => {
                         if !self.state.cloud.accounts.contains_key(&scope) {
                             self.state.apply_signed_in_account(
                                 scope.clone(),
@@ -321,12 +404,17 @@ impl MobileShellView {
                                 false,
                             );
                         }
-                        self.state.mark_vault_locked(&scope);
+                        if access == "vault_locked" {
+                            self.state.mark_vault_locked(&scope);
+                        } else {
+                            self.state.mark_account_reauth_required(&scope);
+                        }
                     }
-                    Some("reauth_required") => self.state.mark_account_reauth_required(&scope),
-                    Some("signed_out" | "signedOut") => self
-                        .state
-                        .remove_account_and_cloud_workspaces(&scope, false, now),
+                    Some("signed_out" | "signedOut") => {
+                        self.state
+                            .remove_account_and_cloud_workspaces(&scope, false, now);
+                        self.persist_native_account();
+                    }
                     Some("sealed") => self.state.revoke_access(&scope, text("workspaceId"), now),
                     _ => return false,
                 }
@@ -347,6 +435,7 @@ impl MobileShellView {
             return;
         };
         let epoch = self.state.cloud.session_epoch_for(&scope);
+        let read_profile = self.state.cloud.registry.platform() == PlatformKind::Android;
         let mut first = HostCheckout::take(&shared);
         cx.spawn(async move |view, cx| {
             let current = |shell: &mut MobileShellView| shell.catalog_reader_current(&scope, epoch);
@@ -371,27 +460,51 @@ impl MobileShellView {
                 let Some(port) = checkout.as_mut().and_then(|host| host.catalog_port()) else {
                     return;
                 };
-                let listed = port.list_workspaces(&scope).await;
-                drop(checkout);
-                reads += 1;
-                let wait = match listed {
+                let wait = match port.list_workspaces(&scope).await {
                     Ok(workspaces) => {
                         let _ = view.update(cx, |shell, cx| {
                             if shell.catalog_reader_current(&scope, epoch) {
                                 shell.add_catalog_workspaces(&scope, workspaces, cx);
                             }
                         });
-                        return;
+                        None
                     }
-                    Err(RemoteError::TransientNetwork) => backoff,
-                    Err(RemoteError::RateLimited { retry_after_ms }) => retry_after_ms
-                        .map_or(backoff, |ms| {
+                    Err(RemoteError::TransientNetwork) => Some(backoff),
+                    Err(RemoteError::RateLimited { retry_after_ms }) => {
+                        Some(retry_after_ms.map_or(backoff, |ms| {
                             Duration::from_millis(ms).min(CATALOG_LONGEST_WAIT)
-                        }),
+                        }))
+                    }
                     // The authentication worker reports an expired, revoked, or deleted
                     // account; another failure does not pass with a retry.
                     Err(_) => return,
                 };
+                if read_profile
+                    && wait.is_none()
+                    && view.update(cx, |shell, _| current(shell)).unwrap_or(false)
+                    && let Ok(profile) = port.account_profile(&scope).await
+                    && profile.id == scope.user_id
+                {
+                    let _ = view.update(cx, |shell, cx| {
+                        if current(shell)
+                            && let Some(account) = shell.state.cloud.accounts.get_mut(&scope)
+                        {
+                            if let Some(email) = profile.email.filter(|email| !email.is_empty()) {
+                                account.email = email;
+                            }
+                            if let Some(name) = profile.name.filter(|name| !name.is_empty()) {
+                                account.display_name = name;
+                            } else if let Some((name, _)) = account.email.split_once('@') {
+                                account.display_name = name.to_owned();
+                            }
+                            shell.state.sync_account_settings();
+                            cx.notify();
+                        }
+                    });
+                }
+                drop(checkout);
+                reads += 1;
+                let Some(wait) = wait else { return };
                 if reads == CATALOG_READS {
                     return;
                 }
@@ -531,6 +644,7 @@ mod tests {
     struct Catalog {
         failures: std::sync::Arc<std::sync::Mutex<Vec<RemoteError>>>,
         reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        profile_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl affine_client::remote::CatalogPort for Catalog {
@@ -570,10 +684,19 @@ mod tests {
 
         fn account_profile<'a>(
             &'a mut self,
-            _: &'a AccountScope,
+            scope: &'a AccountScope,
         ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::AccountProfile>
         {
-            Box::pin(std::future::ready(Err(RemoteError::TransientNetwork)))
+            self.profile_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(std::future::ready(Ok(
+                affine_client::remote::AccountProfile {
+                    id: scope.user_id.clone(),
+                    email: Some("lin@example.com".into()),
+                    name: Some("Lin".into()),
+                    avatar_url: None,
+                },
+            )))
         }
 
         fn quota<'a>(
@@ -591,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_lists_cloud_workspaces_after_held_hosts_failures_and_a_new_sign_in() {
+    fn android_sign_in_reads_profile_once_after_catalog_success() {
         let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
         let alice = AccountScope {
             origin: origin.clone(),
@@ -643,6 +766,7 @@ mod tests {
             let catalog = Catalog::default();
             *catalog.failures.lock().unwrap() = failures;
             let read_count = catalog.reads.clone();
+            let profile_count = catalog.profile_reads.clone();
             let window = std::rc::Rc::new(std::cell::Cell::new(None));
             let out = window.clone();
             let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
@@ -654,6 +778,7 @@ mod tests {
                                 seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-11"),
                                 cx,
                             );
+                            view.state.cloud.set_platform(PlatformKind::Android);
                             view.set_cloud_host(Box::new(catalog));
                             view
                         })
@@ -698,6 +823,14 @@ mod tests {
                 .unwrap();
             platform.run_until_parked();
             let mut first_listed = listed().then_some(0);
+            let assert_profile_count = |listed: bool| {
+                assert_eq!(
+                    profile_count.load(std::sync::atomic::Ordering::Relaxed),
+                    usize::from(listed),
+                    "{case}: profile only follows a successful catalog read"
+                );
+            };
+            assert_profile_count(first_listed.is_some());
             for step in 1..=20 {
                 drop(held_host.take());
                 platform.advance_clock(half_second);
@@ -705,6 +838,7 @@ mod tests {
                 if first_listed.is_none() && listed() {
                     first_listed = Some(step);
                 }
+                assert_profile_count(first_listed.is_some());
             }
             assert_eq!(first_listed, listed_at, "{case}: half seconds until listed");
             assert_eq!(
@@ -712,7 +846,61 @@ mod tests {
                 reads,
                 "{case}: reads"
             );
+            if first_listed.is_some() {
+                app.update(|cx| {
+                    view.update(cx, |shell, _, _| {
+                        let account = &shell.state.cloud.accounts[&alice];
+                        assert_eq!(account.email, "lin@example.com", "{case}");
+                        assert_eq!(account.display_name, "Lin", "{case}");
+                    })
+                })
+                .unwrap();
+            }
         }
+    }
+
+    #[test]
+    fn android_restore_lists_locked_and_expired_accounts_on_their_server() {
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_mobile_fonts(cx).unwrap();
+            let window = cx
+                .open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let mut state =
+                            seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-11");
+                        state.cloud.set_platform(PlatformKind::Android);
+                        state
+                            .cloud
+                            .registry
+                            .add_self_hosted_server("srv-17", "https://team.example.com", None)
+                            .unwrap();
+                        MobileShellView::new(state, cx)
+                    })
+                })
+                .unwrap();
+            window
+                .update(cx, |shell, _, cx| {
+                    for (user, access, expected) in [
+                        ("locked", "vault_locked", AccountAccess::VaultLocked),
+                        ("expired", "reauth_required", AccountAccess::ReauthRequired),
+                    ] {
+                        let scope = AccountScope {
+                            origin: CanonicalOrigin::parse("https://team.example.com").unwrap(),
+                            user_id: user.into(),
+                        };
+                        let event = serde_json::json!({
+                            "type": "account", "origin": scope.origin.as_str(),
+                            "userId": scope.user_id, "access": access, "restored": true,
+                        });
+                        assert!(shell.apply_native_cloud_event(&event.to_string(), cx));
+                        let account = &shell.state.cloud.accounts[&scope];
+                        assert_eq!(account.server_id, "srv-17");
+                        assert_eq!(account.access, expected);
+                    }
+                })
+                .unwrap();
+        });
     }
 
     #[test]

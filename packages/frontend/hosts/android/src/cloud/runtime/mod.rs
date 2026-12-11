@@ -253,11 +253,16 @@ impl Worker {
     }
 
     fn emit_account(&self, scope: &AccountScope) {
+        self.report_account(scope, false);
+    }
+
+    fn report_account(&self, scope: &AccountScope, restored: bool) {
         self.emit(json!({
             "type": "account",
             "origin": scope.origin.as_str(),
             "userId": scope.user_id,
             "access": access_name(self.auth.access(scope)),
+            "restored": restored,
         }));
     }
 
@@ -504,7 +509,7 @@ impl Worker {
         let effects = self.auth.restore(&mut self.vault).await?;
         // Publish the restored accounts before any refresh can wait for a network response.
         for scope in self.auth.visible_accounts() {
-            self.emit_account(&scope);
+            self.report_account(&scope, true);
         }
         for effect in effects {
             let AuthEffect::ResumeSync { scope, .. } = effect else {
@@ -803,7 +808,10 @@ mod tests {
                 .and_then(|b| serde_json::from_slice(b).ok())
                 .unwrap_or(Value::Null);
             self.requests.push((url.to_owned(), headers.to_vec(), body));
-            let path = url.trim_start_matches("https://app.affine.pro");
+            let path = url
+                .split_once("://")
+                .and_then(|(_, suffix)| suffix.find('/').map(|start| &suffix[start..]))
+                .unwrap_or(url);
             match path {
                 "/api/oauth/preflight" => json_reply(json!({
                     "url": "https://accounts.example.com/auth?state=state-1"
@@ -914,7 +922,10 @@ mod tests {
             let mut worker = Worker::new(host.clone(), config);
             worker.clock = || NOW;
             let mut server = refresh_server();
-            let scope = refresh_scope();
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse("https://team.example.com").unwrap(),
+                ..refresh_scope()
+            };
             let mut stored = record(&scope, 1, 7);
             if let StoredCredential::Tokens {
                 access_expires_at_ms,
@@ -927,9 +938,20 @@ mod tests {
                 server.answer(call)
             })
             .unwrap();
+            let mut events = Vec::new();
             drive(&host, worker.run(CloudCommand::Restore, NOW), |call| {
+                if let HostCallKind::Event(text) = call {
+                    events.push(serde_json::from_str::<Value>(text).unwrap());
+                }
                 server.answer(call)
             });
+            events.extend(posted(&host).0);
+            assert!(events.iter().any(|event| {
+                event["type"] == "account"
+                    && event["restored"] == true
+                    && event["origin"] == scope.origin.as_str()
+                    && event["access"] == "active"
+            }));
             assert_eq!(server.refresh_requests().len(), usize::from(cold));
 
             drive(&host, worker.run(CloudCommand::Tick, NOW + 1), |call| {
@@ -941,7 +963,13 @@ mod tests {
             assert_eq!(on_disk.credential.access_token(), Some("second"));
             assert_eq!(server.refresh_requests().len(), 1);
 
-            worker.connect_cached_workspace(scope, "ws".into(), NOW + 2);
+            let key = PeerKey {
+                scope,
+                workspace_id: "ws".into(),
+            };
+            let link = active_opaque_events().link(&key.scope, &key.workspace_id);
+            let slot = peers::new_slot_with_link(&key, link);
+            worker.handle_msg(WorkerMsg::AttachPeer { key, slot });
             let (_, calls) = posted(&host);
             assert!(calls.iter().any(|call| matches!(call,
                 HostCallKind::WsOpen { headers, .. }
@@ -949,6 +977,157 @@ mod tests {
             )));
             let _ = std::fs::remove_dir_all(files);
         }
+    }
+
+    #[test]
+    fn cold_start_restores_self_hosted_profile_and_mounts_catalog_with_refreshed_bearer() {
+        use crate::{editor_runtime::AndroidEditorRuntime, shell_workspace::ShellLaunch};
+        use affine_legacy_import::{LegacyLocalStorageSnapshot, LegacyServerMetadata};
+        use playground::FormFactor;
+
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let config = refresh_config();
+        let files = config.files_dir.clone();
+        let origin = "https://team.example.com";
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(origin).unwrap(),
+            ..refresh_scope()
+        };
+        let launch = ShellLaunch::new("en", NOW, 0, false);
+        let create_shell = || {
+            AndroidEditorRuntime::new_shell(390.0, 844.0, 1.0, FormFactor::Phone, &launch).unwrap()
+        };
+        let mut previous = create_shell();
+        assert!(!previous.mount_shell_workspaces(&files, &[], NOW));
+        previous.restore_legacy_servers(&LegacyLocalStorageSnapshot {
+            server_list: vec![LegacyServerMetadata {
+                id: "srv-17".into(),
+                base_url: origin.into(),
+            }],
+            ..Default::default()
+        });
+        drop(previous);
+        let workspace_dir = files.join("workspaces");
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+        std::fs::write(
+            workspace_dir.join("shell-active-workspace.json"),
+            json!({"space_id": "ws-cloud", "account": [origin, "u1"]}).to_string(),
+        )
+        .unwrap();
+
+        let host = Arc::new(HostCalls::default());
+        let (send, commands) = mpsc::channel();
+        let dispatch = Arc::new(CloudDispatch {
+            host: host.clone(),
+            commands: Mutex::new(Some(send)),
+            installation_id: config.installation_id.clone(),
+            device_name: None,
+        });
+        register_active_cloud(dispatch.clone());
+        let runtime = CloudRuntime {
+            dispatch,
+            worker: Mutex::new(None),
+        };
+        let mut worker = Worker::new(host.clone(), config);
+        worker.clock = || NOW;
+        let mut server = refresh_server();
+        let mut stored = record(&scope, 1, 7);
+        if let StoredCredential::Tokens {
+            access_expires_at_ms,
+            ..
+        } = &mut stored.credential
+        {
+            *access_expires_at_ms = Some(NOW);
+        }
+        drive(&host, worker.vault.compare_and_swap(None, stored), |call| {
+            server.answer(call)
+        })
+        .unwrap();
+
+        let mut shell = create_shell();
+        assert!(!shell.mount_shell_workspaces(&files, &[], NOW));
+        assert!(!workspace_dir.join("workspace").exists());
+        let mut events = Vec::new();
+        drive(&host, worker.run(CloudCommand::Restore, NOW), |call| {
+            if let HostCallKind::Event(text) = call {
+                events.push(serde_json::from_str::<Value>(text).unwrap());
+            }
+            server.answer(call)
+        });
+        events.extend(posted(&host).0);
+        for event in events.iter().filter(|event| kind(event) == "account") {
+            assert!(shell.apply_native_cloud_event(&event.to_string()));
+        }
+
+        let restored = shell.root.shell().unwrap();
+        let response_for = |operation| match operation {
+            "listWorkspaces" => json!({
+                "data": {"workspaces": [{
+                    "id": "ws-cloud", "role": "Owner",
+                    "permissions": {"Workspace_CreateDoc": true}
+                }]}
+            }),
+            "accountProfile" => json!({
+                "data": {"currentUser": {
+                    "id": "u1", "email": "lin@example.com", "name": "Lin"
+                }}
+            }),
+            _ => unreachable!(),
+        };
+        let mut calls = Vec::new();
+        for operation in ["listWorkspaces", "accountProfile"] {
+            shell.render_frame();
+            for msg in commands.try_iter() {
+                worker.handle_msg(msg);
+                shell.render_frame();
+            }
+            let (id, url, headers, body) = loop {
+                let (id, call) = host.try_next().expect("the catalog request");
+                match call {
+                    HostCallKind::Http {
+                        url, headers, body, ..
+                    } => {
+                        break (id, url, headers, body);
+                    }
+                    other => calls.push(other),
+                }
+            };
+            assert_eq!(url, format!("{origin}/graphql"));
+            assert!(
+                headers
+                    .iter()
+                    .any(|(key, value)| { key == "authorization" && value == "Bearer second" })
+            );
+            let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+            assert_eq!(body["operationName"], operation);
+            assert!(host.complete(id, json_reply(response_for(operation))));
+        }
+        shell.render_frame();
+        for msg in commands.try_iter() {
+            worker.handle_msg(msg);
+        }
+        calls.extend(posted(&host).1);
+        assert!(calls.iter().any(|call| matches!(call,
+            HostCallKind::WsOpen { url, headers, .. }
+                if url.starts_with("wss://team.example.com/")
+                    && headers.iter().any(|(key, value)| key == "authorization" && value == "Bearer second")
+        )));
+        assert!(workspace_dir.join("workspace/srv-17/ws-cloud.db").is_file());
+        shell
+            .app
+            .update(|cx| {
+                restored.read_with(cx, |shell, _| {
+                    let account = &shell.state.cloud.accounts[&scope];
+                    assert_eq!(account.server_id, "srv-17");
+                    assert_eq!(account.display_name, "Lin");
+                    assert_eq!(shell.state.settings.account_email, "lin@example.com");
+                    assert_eq!(shell.state.active_workspace().summary.id, "ws-cloud");
+                })
+            })
+            .unwrap();
+        drop(shell);
+        drop(runtime);
+        std::fs::remove_dir_all(files).unwrap();
     }
 
     #[test]

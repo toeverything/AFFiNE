@@ -27,9 +27,10 @@ impl HostSyncBridge {
         now_ms: i64,
         cx: &mut Context<MobileShellView>,
     ) -> ClientResult<()> {
-        if entries.is_empty() || self.mounted.is_some() {
+        if entries.is_empty() || (self.mounted.is_some() && !self.local_catalog_pending) {
             return Err(ClientError::Store("no local workspace to mount".into()));
         }
+        self.local_catalog_pending = false;
         let locale = shell.state.locale();
         let state = shell.state_mut();
         // The showcase workspaces leave; the cloud workspaces that the catalog listed stay.
@@ -55,10 +56,20 @@ impl HostSyncBridge {
             .chain(cloud)
             .collect();
         state.active_workspace_idx = self
-            .restore
+            .mounted
             .as_ref()
-            .filter(|key| key.account.is_none())
-            .and_then(|key| entries.iter().position(|e| e.space_id == key.space_id))
+            .and_then(|shown| {
+                state
+                    .workspace_store
+                    .iter()
+                    .position(|workspace| WorkspaceKey::of(workspace) == shown.key)
+            })
+            .or_else(|| {
+                self.restore
+                    .as_ref()
+                    .filter(|key| key.account.is_none())
+                    .and_then(|key| entries.iter().position(|e| e.space_id == key.space_id))
+            })
             .unwrap_or(0);
         if self
             .restore

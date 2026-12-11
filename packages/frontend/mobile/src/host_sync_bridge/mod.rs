@@ -186,6 +186,8 @@ pub struct HostSyncBridge {
     pending_switch: Option<WorkspaceKey>,
     /// The workspace of the last session, until the shell lists it.
     restore: Option<WorkspaceKey>,
+    /// The Android host can receive its cloud catalog before it has any local workspace.
+    local_catalog_pending: bool,
     /// The document of a link and its view mode, opened once its workspace is mounted.
     pending_doc: Option<(WorkspaceKey, String, Option<DocMode>)>,
     /// Sync ticks that finished without an error.
@@ -205,6 +207,7 @@ impl HostSyncBridge {
             last_selected: None,
             pending_switch: None,
             restore: restore::read(base_dir),
+            local_catalog_pending: false,
             pending_doc: None,
             ticks: Arc::default(),
             #[cfg(feature = "block-search")]
@@ -216,6 +219,11 @@ impl HostSyncBridge {
     pub fn set_cloud_binder(&mut self, binder: CloudBinder) {
         self.binder = Some(binder);
         self.unavailable = None;
+    }
+
+    /// Keep the temporary local view in memory until the host lists local workspaces.
+    pub fn defer_local_mount(&mut self) {
+        self.local_catalog_pending = true;
     }
 
     pub fn mounted(&self) -> Option<&WorkspaceKey> {
@@ -287,6 +295,15 @@ impl HostSyncBridge {
             Some(target) if shown.as_ref() == Some(&selected) => target.clone(),
             _ => selected,
         };
+        if self.local_catalog_pending && desired.account.is_none() {
+            if let Some(shown) = &shown {
+                if self.detach(shell, now_ms, true).is_err() {
+                    select_key(shell, shown);
+                }
+                return true;
+            }
+            return false;
+        }
         let connected = shell.connection.is_some();
         if shown.as_ref() == Some(&desired) && connected {
             self.pending_switch = None;

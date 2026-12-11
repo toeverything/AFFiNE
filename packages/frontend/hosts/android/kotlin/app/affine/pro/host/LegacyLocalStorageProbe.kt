@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * One-shot upgrade/rollback probe that reads or writes whitelisted `localStorage`
  * keys on the legacy Capacitor Android origin (`https://localhost`) with active
  * `window.indexedDB.open` / `deleteDatabase` interception, timeout/error/crash
- * WebView cleanup, and zero network traffic. Never instantiated by the main app shell.
+ * WebView cleanup, and zero network traffic.
  */
 class LegacyLocalStorageProbe(private val context: Context) {
   companion object {
@@ -200,17 +200,20 @@ class LegacyLocalStorageProbe(private val context: Context) {
     timeoutMs: Long,
     onResult: (String?) -> Unit,
   ) {
-    val webView = WebView(context)
+    val webView = runCatching { WebView(context) }.getOrElse {
+      onResult(null)
+      return
+    }
     webView.settings.javaScriptEnabled = true
     webView.settings.domStorageEnabled = true
     val completed = AtomicBoolean(false)
     val mainHandler = Handler(Looper.getMainLooper())
 
     lateinit var timeoutRunnable: Runnable
-    fun finish(result: String?) {
+    fun finish(result: String?, rendererGone: Boolean = false) {
       if (!completed.compareAndSet(false, true)) return
       mainHandler.removeCallbacks(timeoutRunnable)
-      runCatching { webView.stopLoading() }
+      if (!rendererGone) runCatching { webView.stopLoading() }
       runCatching { webView.destroy() }
       onResult(result)
     }
@@ -241,7 +244,7 @@ class LegacyLocalStorageProbe(private val context: Context) {
       }
 
       override fun onPageFinished(view: WebView?, url: String?) {
-        if (completed.get()) return
+        if (completed.get() || url != PROBE_URL) return
         webView.evaluateJavascript(script) { raw -> finish(raw) }
       }
 
@@ -260,7 +263,7 @@ class LegacyLocalStorageProbe(private val context: Context) {
         detail: RenderProcessGoneDetail?,
       ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          finish(null)
+          finish(null, rendererGone = true)
           return true
         }
         return false

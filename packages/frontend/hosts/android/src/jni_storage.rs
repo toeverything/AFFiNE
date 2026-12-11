@@ -19,8 +19,8 @@ use crate::jni_bridge::{
     with_host_mut, with_host_ref,
 };
 use crate::{
-    filter_legacy_local_storage_probe_json, is_allowed_legacy_local_storage_key,
-    verify_legacy_writeback_result,
+    editor_runtime::with_editor_mut, filter_legacy_local_storage_probe_json,
+    is_allowed_legacy_local_storage_key, verify_legacy_writeback_result,
 };
 
 /// # Safety
@@ -78,13 +78,15 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeImportLegac
         })
         .unwrap_or_default();
 
-    with_host_mut(handle, |host| {
-        u8::from(
-            host.import_legacy_local_storage_probe(&payload, &custom_keys)
-                .is_ok(),
-        )
-    })
-    .unwrap_or(0)
+    let Some(Some(snapshot)) = with_host_mut(handle, |host| {
+        host.import_legacy_local_storage_probe(&payload, &custom_keys)
+            .ok()?;
+        host.legacy_snapshot.clone()
+    }) else {
+        return 0;
+    };
+    let _ = with_editor_mut(handle, |editor| editor.restore_legacy_servers(&snapshot));
+    1
 }
 
 #[unsafe(no_mangle)]

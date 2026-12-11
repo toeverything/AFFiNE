@@ -19,6 +19,7 @@ import app.affine.pro.host.AuthSessionStore
 import app.affine.pro.host.AuthTokenCipher
 import app.affine.pro.host.CloudHostBridge
 import app.affine.pro.host.CustomTabAuthTracker
+import app.affine.pro.host.DocumentSelectionHandles
 import app.affine.pro.host.AutofillPlatformBackend
 import app.affine.pro.host.CaretBounds
 import app.affine.pro.host.HostClipboard
@@ -275,7 +276,103 @@ private fun checkExportTTLAndPathWhitelist() {
   }
 }
 
+private fun documentSelectionHandleGeometryChecks() {
+  val handles = DocumentSelectionHandles()
+  for (density in listOf(0.75f, 1f, 2.625f)) {
+    for (rtl in listOf(false, true)) {
+      val geometry = FloatArray(24).apply {
+        this[3] = 1f
+        this[4] = 40f
+        this[5] = 23f
+        this[6] = 8f
+        this[7] = if (rtl) 1f else 0f
+        this[8] = 1f
+        this[9] = 110f
+        this[10] = 28f
+        this[11] = 8f
+        this[12] = this[7]
+        this[20] = 20f
+        this[21] = 52f
+      }
+      handles.update(geometry, density, 150f * density, 80f * density)
+      checkEq(handles.start.tipY, 31f * density, "start tip uses the true caret height")
+      checkEq(handles.start.lineCenterY, 27f * density, "drag starts in the selected line")
+      checkEq(handles.start.centerX, (if (rtl) 46f else 34f) * density, "start knob direction")
+      checkEq(handles.end.centerX, (if (rtl) 104f else 116f) * density, "end knob direction")
+      checkEq(handles.hit(handles.start.centerX, 37f * density), 1, "start knob grabs start")
+      checkEq(handles.hit(handles.end.centerX, 42f * density), 2, "end knob grabs end")
+      checkEq(handles.hit(handles.start.centerX, 26f * density), 0, "text above the stem passes through")
+      checkEq(handles.hit(handles.end.centerX, 52f * density), 0, "keyboard region passes through")
+      geometry[10] = 48f
+      handles.update(geometry, density, 150f * density, 80f * density)
+      checkEq(handles.end.visible, false, "an endpoint under the keyboard is hidden")
+      checkEq(handles.hit(handles.end.centerX, 51f * density), 0, "hidden handles take no touch")
+      handles.clear()
+      checkEq(handles.hit(handles.start.centerX, 37f * density), 0, "clearing drops the last hit target")
+    }
+  }
+}
+
+private fun documentSelectionDragCrossoverAndCancelChecks() {
+  val host = NativeBridge.nativeCreateHost()
+  check(host != 0L)
+  try {
+    val ic = AffineSurfaceView.createInputConnection({ host })
+    check(ic.commitText("abcdefgh", 1))
+    val geometry = FloatArray(24)
+    val handles = DocumentSelectionHandles()
+    fun updateHandles() {
+      check(NativeBridge.nativeFillDocumentSelectionGeometry(host, geometry))
+      checkEq(geometry[0], 1f, "the editor has a text selection")
+      handles.update(geometry, 1f, 412f, 915f)
+    }
+    check(ic.setSelection(1, 2))
+    updateHandles()
+    val targetX = handles.start.x
+    check(ic.setSelection(2, 5))
+    updateHandles()
+    val fixedX = handles.start.x
+    check(fixedX > targetX)
+    val pointer = 17
+    val endX = handles.end.x
+    val fingerX = handles.end.centerX
+    val fingerY = handles.end.tipY + handles.radius
+    checkEq(handles.hit(fingerX, fingerY), 2, "the end grip begins the drag")
+    check(NativeBridge.nativeDocSelectionBeginDrag(host, 2))
+    handles.beginDrag(pointer, handles.end, fingerX, fingerY)
+    fun moveTo(x: Float): Boolean =
+      handles.moveDrag(pointer, fingerX + x - endX, fingerY, 412f) { caretX, caretY ->
+        check(NativeBridge.nativeDocSelectionUpdateDrag(host, caretX, caretY))
+      }
+    check(moveTo(fixedX))
+    updateHandles()
+    checkEq(geometry[1], 1f, "moving onto the fixed anchor collapses the selection")
+    checkEq(handles.hit(fingerX, fingerY), 0, "collapsed grips hide")
+    checkEq(handles.pointerId, pointer, "the collapsed frame keeps the pointer")
+    check(moveTo(targetX))
+    updateHandles()
+    checkEq(geometry[1], 0f, "crossing the anchor expands the selection again")
+    checkEq(geometry[2], 1f, "the editor reverses the range")
+    val menuSequence = NativeBridge.nativeGetSelectionMenuRequestSeq(host)
+    check(handles.finishDrag())
+    NativeBridge.nativeDocSelectionEndDrag(host)
+    check(NativeBridge.nativeGetSelectionMenuRequestSeq(host) > menuSequence)
+
+    check(NativeBridge.nativeDocSelectionBeginDrag(host, 1))
+    handles.beginDrag(pointer, handles.start, handles.start.centerX, handles.start.tipY)
+    check(handles.finishDrag())
+    NativeBridge.nativeDocSelectionCancelDrag(host)
+    checkEq(moveTo(fixedX), false, "a move after cancel does not reach the editor")
+    checkEq(NativeBridge.nativeDocSelectionUpdateDrag(host, fixedX, fingerY), false,
+      "cancel drops the native anchor")
+  } finally {
+    NativeBridge.nativeDestroyHost(host)
+  }
+}
+
 fun main() {
+  documentSelectionHandleGeometryChecks()
+  documentSelectionDragCrossoverAndCancelChecks()
   checkExportTTLAndPathWhitelist()
   // 1. Empty editor: commitText("AB", 1) persists and is readable via getTextBeforeCursor(2, 0).
   withHost { ic, ime ->

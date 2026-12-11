@@ -94,6 +94,7 @@ impl MobileAppState {
                 ws.sync_status = WorkspaceSyncStatus::AuthRequired;
             }
         }
+        self.sync_account_settings();
     }
 
     pub fn mark_vault_locked(&mut self, scope: &AccountScope) {

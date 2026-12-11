@@ -725,6 +725,7 @@ impl MobileShellView {
                                     .state
                                     .cloud
                                     .record_server_version(&added_id, probe.version);
+                                shell.persist_native_servers();
                             }
                         }
                         Err(remote_err) => {

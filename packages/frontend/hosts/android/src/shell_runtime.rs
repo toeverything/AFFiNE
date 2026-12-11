@@ -190,6 +190,22 @@ impl AndroidEditorRuntime {
         handled
     }
 
+    pub(crate) fn restore_legacy_servers(
+        &mut self,
+        snapshot: &affine_legacy_import::LegacyLocalStorageSnapshot,
+    ) {
+        if !snapshot.server_list.is_empty()
+            && let Some(shell) = self.root.shell()
+        {
+            let _ = self.app.update(|cx| {
+                shell.update(cx, |s, _, _| {
+                    s.state.cloud.registry.hydrate_from_legacy(snapshot);
+                    s.persist_native_servers();
+                })
+            });
+        }
+    }
+
     pub(crate) fn take_native_export(&mut self) -> Option<affine_mobile::ExportPayload> {
         let shell = self.root.shell()?;
         self.app
@@ -356,12 +372,34 @@ impl AndroidEditorRuntime {
         let Some(shell) = self.root.shell() else {
             return false;
         };
-        if self.shell.as_ref().is_none_or(|h| h.sync.is_some()) {
-            return false;
-        }
-        let Ok(runtime) = TokioStoreRuntime::new() else {
+        let Some(host) = self.shell.as_mut() else {
             return false;
         };
+        if host.sync.is_none() {
+            let Ok(runtime) = TokioStoreRuntime::new() else {
+                return false;
+            };
+            let mut sync = HostSyncBridge::new(Box::new(runtime.clone()), base_dir);
+            sync.set_cloud_binder(super::cloud::shell_cloud_binder());
+            sync.defer_local_mount();
+            let epoch = self.app.update(|cx| {
+                let now = cx.background_executor().now();
+                shell
+                    .update(cx, |s, _, _| {
+                        s.set_prefs_path(base_dir.join("mobile-preferences.json"));
+                        s.restore_android_cloud_preferences(
+                            base_dir.join("android-cloud-preferences.json"),
+                        );
+                    })
+                    .map(|()| now)
+            });
+            let Ok(now) = epoch else {
+                return false;
+            };
+            host.sync = Some(sync);
+            host.runtime = Some(runtime);
+            host.epoch = Some((now_ms, now));
+        }
         let entries: Vec<LocalWorkspace> = space_ids
             .iter()
             .map(|id| LocalWorkspace {
@@ -369,38 +407,18 @@ impl AndroidEditorRuntime {
                 name: id.clone(),
             })
             .collect();
-        let mut sync = HostSyncBridge::new(Box::new(runtime.clone()), base_dir);
-        // Cloud workspaces sync through the peers of the cloud runtime.
-        sync.set_cloud_binder(super::cloud::shell_cloud_binder());
-        let mounted = self.app.update(|cx| {
-            let now = cx.background_executor().now();
-            shell
-                .update(cx, |s, _, cx| {
-                    s.set_prefs_path(base_dir.join("mobile-preferences.json"));
+        let mounted = !entries.is_empty()
+            && self
+                .with_shell_sync(|sync, s, _, cx| {
                     let mounted = sync.mount(s, &entries, now_ms, cx).is_ok();
                     cx.notify();
                     mounted
                 })
-                .map(|mounted| mounted.then_some(now))
-        });
-        let Ok(Some(now)) = mounted else {
-            return false;
-        };
-        let Some(host) = self.shell.as_mut() else {
-            return false;
-        };
-        host.sync = Some(sync);
-        host.runtime = Some(runtime);
-        host.epoch = Some((now_ms, now));
-        let links = std::mem::take(&mut host.pending_links);
-        for link in links {
-            let _ = self
-                .with_shell_sync(|sync, s, now_ms, cx| sync.open_deep_link(s, link, now_ms, cx));
-        }
+                .unwrap_or(false);
         // A page that a link opened loads before the first frame shows it.
         self.sync_shell_workspace();
         self.window.request_frame_now();
-        true
+        mounted
     }
 
     /// Mount the workspace that the shell selected, then load the page that it shows from
@@ -412,6 +430,27 @@ impl AndroidEditorRuntime {
                 cx.notify();
             }
         });
+        let Some(host) = self.shell.as_mut() else {
+            return;
+        };
+        // An empty local list can leave the first mount to the cloud catalog.
+        if !host.pending_links.is_empty()
+            && host
+                .sync
+                .as_ref()
+                .and_then(HostSyncBridge::mounted)
+                .is_some()
+        {
+            let links = std::mem::take(&mut host.pending_links);
+            let _ = self.with_shell_sync(|sync, s, now_ms, cx| {
+                for link in links {
+                    sync.open_deep_link(s, link, now_ms, cx);
+                }
+                if sync.hydrate_shown_page(s, now_ms) {
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Commit the shell's changes to the mounted SQLite workspace now.
@@ -494,7 +533,11 @@ impl AndroidEditorRuntime {
             return false;
         };
         let opened = match link {
-            DeepLink::Workspace { .. } if self.shell.as_ref().is_some_and(|h| h.sync.is_none()) => {
+            DeepLink::Workspace { .. }
+                if self.shell.as_ref().is_some_and(|h| {
+                    h.sync.as_ref().and_then(HostSyncBridge::mounted).is_none()
+                }) =>
+            {
                 if let Some(host) = self.shell.as_mut() {
                     host.pending_links.push(link);
                 }
@@ -1018,6 +1061,11 @@ mod tests {
         // A workspace link waits for the mount, then opens its page.
         assert!(rt.open_shell_url(&format!("affine://workspace/ws-link/{doc_id}")));
         assert_eq!(rt.shell_route(), 1);
+        assert!(!mount(&mut rt, &base, &[], 19));
+        assert_eq!(rt.shell_route(), 1);
+        assert_eq!(rt.shell.as_ref().unwrap().pending_links.len(), 1);
+        assert!(rt.open_shell_url(&format!("affine://workspace/ws-link/{doc_id}")));
+        assert_eq!(rt.shell.as_ref().unwrap().pending_links.len(), 2);
         assert!(mount(&mut rt, &base, &["ws-link"], 20));
         let _ = rt.render_frame();
         assert_eq!(rt.shell_route(), 5, "the link opened its page");

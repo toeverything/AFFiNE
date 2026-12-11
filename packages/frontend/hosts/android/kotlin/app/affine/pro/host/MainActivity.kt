@@ -1902,43 +1902,139 @@ class AndroidSelectionOverlayView(
   }
 }
 
-/**
- * GPU-document-level selection teardrop handle overlay with system `android.widget.Magnifier`
- * (API 28+). Draws zero custom action pills (system `ActionMode.TYPE_FLOATING` owns the menu)
- * and reads 100% of its endpoint coordinates from Rust `DocumentSelectionGeometry`.
- */
+private const val NO_SELECTION_POINTER = -1
+
+/** Owns the endpoint geometry and the pointer that drags a handle. */
+internal class DocumentSelectionHandles {
+  class Endpoint {
+    var visible = false
+      private set
+    var x = 0f
+      private set
+    var tipY = 0f
+      private set
+    var lineCenterY = 0f
+      private set
+    var centerX = 0f
+      private set
+
+    fun update(buf: FloatArray, index: Int, start: Boolean, density: Float,
+               width: Float, top: Float, bottom: Float, radius: Float): Boolean {
+      val x = buf[index + 1] * density
+      val lineTop = buf[index + 2] * density
+      val lineHeight = buf[index + 3] * density
+      val tipY = lineTop + lineHeight
+      val lineCenterY = lineTop + lineHeight * 0.5f
+      val rtl = buf[index + 4] >= 0.5f
+      val centerX = x + if (start != rtl) -radius else radius
+      val visible = buf[index] >= 0.5f && x in 0f..width &&
+        lineHeight > 0f && tipY >= top && tipY < bottom
+      val changed = this.visible != visible || (visible &&
+        (this.x != x || this.tipY != tipY || this.lineCenterY != lineCenterY || this.centerX != centerX))
+      this.visible = visible
+      this.x = x
+      this.tipY = tipY
+      this.lineCenterY = lineCenterY
+      this.centerX = centerX
+      return changed
+    }
+
+    fun hide() {
+      visible = false
+    }
+
+    fun distanceSquared(px: Float, py: Float, radius: Float): Float {
+      if (!visible || py < lineCenterY) return Float.POSITIVE_INFINITY
+      val dx = px - centerX
+      val dy = py - (tipY + radius)
+      return dx * dx + dy * dy
+    }
+  }
+
+  val start = Endpoint()
+  val end = Endpoint()
+  var radius = 0f
+    private set
+  var top = 0f
+    private set
+  var bottom = 0f
+    private set
+  var pointerId = NO_SELECTION_POINTER
+    private set
+  private var density = 1f
+  private var grabDx = 0f
+  private var grabDy = 0f
+
+  fun update(buf: FloatArray, density: Float, width: Float, height: Float): Boolean {
+    if (buf[1] >= 0.5f || (buf[19] >= 0.5f && pointerId == NO_SELECTION_POINTER)) {
+      return clear()
+    }
+    val radius = 6f * density
+    val top = (buf[20] * density).coerceIn(0f, height)
+    val bottom = (buf[21] * density).coerceIn(top, height)
+    val clipChanged = this.top != top || this.bottom != bottom || this.radius != radius
+    this.density = density
+    this.radius = radius
+    this.top = top
+    this.bottom = bottom
+    val startChanged = start.update(buf, 3, true, density, width, top, bottom, radius)
+    val endChanged = end.update(buf, 8, false, density, width, top, bottom, radius)
+    return clipChanged || startChanged || endChanged
+  }
+
+  fun clear(): Boolean {
+    val wasVisible = start.visible || end.visible
+    start.hide()
+    end.hide()
+    return wasVisible
+  }
+
+  fun beginDrag(id: Int, endpoint: Endpoint, x: Float, y: Float) {
+    pointerId = id
+    grabDx = endpoint.x - x
+    grabDy = endpoint.lineCenterY - y
+  }
+
+  fun moveDrag(id: Int, x: Float, y: Float, width: Float, move: (Float, Float) -> Unit): Boolean {
+    if (pointerId == NO_SELECTION_POINTER || id != pointerId) return false
+    move((x + grabDx).coerceIn(0f, width), (y + grabDy).coerceIn(top, bottom))
+    return true
+  }
+
+  fun finishDrag(): Boolean {
+    if (pointerId == NO_SELECTION_POINTER) return false
+    pointerId = NO_SELECTION_POINTER
+    return true
+  }
+
+  fun hit(x: Float, y: Float): Int {
+    if (y < top || y >= bottom) return 0
+    val startDistance = start.distanceSquared(x, y, radius)
+    val endDistance = end.distanceSquared(x, y, radius)
+    val limit = 22f * density
+    return when {
+      startDistance <= limit * limit && startDistance <= endDistance -> 1
+      endDistance <= limit * limit -> 2
+      else -> 0
+    }
+  }
+}
+
+/** Displays the native selection handles and the system magnifier over the editor surface. */
 internal class DocumentSelectionHandleView(
   context: Context,
   private val targetSurfaceView: View,
   private val handleProvider: () -> Long,
   private val isSuppressed: () -> Boolean,
   private val onSelectionMutated: () -> Unit,
-  private val onDragStateChanged: (Boolean) -> Unit,
+  private val onDragStarted: () -> Unit,
 ) : View(context) {
   private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     color = Color.argb(240, 30, 150, 235)
     style = Paint.Style.FILL
   }
   private val handlePath = Path()
-  private var hasSelection: Boolean = false
-  private var isCollapsed: Boolean = true
-  private var startVisible: Boolean = false
-  private var startTipX: Float = 0f
-  private var startTipY: Float = 0f
-  private var startHeight: Float = 0f
-  private var startCenterX: Float = 0f
-  private var startCenterY: Float = 0f
-  private var startLeanLeft: Boolean = true
-  private var endVisible: Boolean = false
-  private var endTipX: Float = 0f
-  private var endTipY: Float = 0f
-  private var endHeight: Float = 0f
-  private var endCenterX: Float = 0f
-  private var endCenterY: Float = 0f
-  private var endLeanLeft: Boolean = false
-  private var draggingHandle: Int = 0
-  private var grabDx: Float = 0f
-  private var grabDy: Float = 0f
+  private val handles = DocumentSelectionHandles()
   private var magnifier: Magnifier? = null
 
   init {
@@ -1948,73 +2044,30 @@ internal class DocumentSelectionHandleView(
   }
 
   fun updateFromDocumentBuffer(buf: FloatArray, density: Float) {
-    if (isSuppressed() || buf.size < 24 || buf[0] < 0.5f || buf[1] >= 0.5f) {
-      if (hasSelection || startVisible || endVisible) {
-        hasSelection = false
-        isCollapsed = true
-        startVisible = false
-        endVisible = false
-        dismissMagnifier()
-        invalidate()
-      }
+    if (isSuppressed() || buf.size < 22 || buf[0] < 0.5f) {
+      clear()
       return
     }
-    val d = density.coerceAtLeast(1f)
-    val radius = 11f * d
-    val nextStartVis = buf[3] >= 0.5f
-    val nextStartX = buf[4] * d
-    val nextStartH = (buf[6] * d).coerceAtLeast(14f * d)
-    val nextStartTipY = buf[5] * d + nextStartH
-    val nextStartRtl = buf[7] >= 0.5f
-    val nextStartLeanLeft = !nextStartRtl
-    val nextStartCx = if (nextStartLeanLeft) nextStartX - radius else nextStartX + radius
-    val nextStartCy = nextStartTipY + radius
-
-    val nextEndVis = buf[8] >= 0.5f
-    val nextEndX = buf[9] * d
-    val nextEndH = (buf[11] * d).coerceAtLeast(14f * d)
-    val nextEndTipY = buf[10] * d + nextEndH
-    val nextEndRtl = buf[12] >= 0.5f
-    val nextEndLeanLeft = nextEndRtl
-    val nextEndCx = if (nextEndLeanLeft) nextEndX - radius else nextEndX + radius
-    val nextEndCy = nextEndTipY + radius
-
-    val changed = !hasSelection ||
-      isCollapsed ||
-      startVisible != nextStartVis ||
-      endVisible != nextEndVis ||
-      kotlin.math.abs(startTipX - nextStartX) > 0.5f ||
-      kotlin.math.abs(startTipY - nextStartTipY) > 0.5f ||
-      kotlin.math.abs(endTipX - nextEndX) > 0.5f ||
-      kotlin.math.abs(endTipY - nextEndTipY) > 0.5f ||
-      startLeanLeft != nextStartLeanLeft ||
-      endLeanLeft != nextEndLeanLeft
-
-    hasSelection = true
-    isCollapsed = false
-    startVisible = nextStartVis
-    startTipX = nextStartX
-    startTipY = nextStartTipY
-    startHeight = nextStartH
-    startCenterX = nextStartCx
-    startCenterY = nextStartCy
-    startLeanLeft = nextStartLeanLeft
-    endVisible = nextEndVis
-    endTipX = nextEndX
-    endTipY = nextEndTipY
-    endHeight = nextEndH
-    endCenterX = nextEndCx
-    endCenterY = nextEndCy
-    endLeanLeft = nextEndLeanLeft
-
-    if (changed) {
-      invalidate()
-    }
+    if (handles.update(buf, density, width.toFloat(), height.toFloat())) invalidate()
   }
 
-  fun dismissMagnifier() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-      magnifier?.dismiss()
+  fun clear() {
+    finishDrag(cancelled = true)
+    if (handles.clear()) invalidate()
+  }
+
+  override fun onDetachedFromWindow() {
+    clear()
+    super.onDetachedFromWindow()
+  }
+
+  private fun finishDrag(cancelled: Boolean) {
+    if (!handles.finishDrag()) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) magnifier?.dismiss()
+    val handle = handleProvider()
+    if (handle != 0L) {
+      if (cancelled) NativeBridge.nativeDocSelectionCancelDrag(handle)
+      else NativeBridge.nativeDocSelectionEndDrag(handle)
     }
   }
 
@@ -2030,112 +2083,79 @@ internal class DocumentSelectionHandleView(
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
-    if (isSuppressed()) {
-      dismissMagnifier()
+    val handle = handleProvider()
+    if (isSuppressed() || handle == 0L) {
+      clear()
       return false
     }
-    val handle = handleProvider()
-    if (handle == 0L) return false
-    val d = resources.displayMetrics.density.coerceAtLeast(1f)
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      val hit = handles.hit(event.x, event.y)
+      if (hit == 0 || !NativeBridge.nativeDocSelectionBeginDrag(handle, hit)) return false
+      val endpoint = if (hit == 1) handles.start else handles.end
+      handles.beginDrag(event.getPointerId(0), endpoint, event.x, event.y)
+      showMagnifier(endpoint.x, endpoint.lineCenterY)
+      onDragStarted()
+      onSelectionMutated()
+      return true
+    }
+    val pointerId = handles.pointerId
+    if (pointerId == NO_SELECTION_POINTER) return false
     when (event.actionMasked) {
-      MotionEvent.ACTION_DOWN -> {
-        if (!hasSelection || isCollapsed) return false
-        val hitR = 28f * d
-        val maxSq = hitR * hitR
-        val dStart = if (startVisible) {
-          val dx = event.x - startCenterX
-          val dy = event.y - startCenterY
-          dx * dx + dy * dy
-        } else Float.POSITIVE_INFINITY
-        val dEnd = if (endVisible) {
-          val dx = event.x - endCenterX
-          val dy = event.y - endCenterY
-          dx * dx + dy * dy
-        } else Float.POSITIVE_INFINITY
-        val hit = when {
-          dStart <= maxSq && dStart <= dEnd -> 1
-          dEnd <= maxSq -> 2
-          else -> 0
-        }
-        if (hit == 0) return false
-        if (!NativeBridge.nativeDocSelectionBeginDrag(handle, hit)) return false
-        draggingHandle = hit
-        if (hit == 1) {
-          grabDx = startTipX - event.x
-          grabDy = (startTipY - startHeight * 0.5f) - event.y
-          showMagnifier(startTipX, startTipY - startHeight * 0.5f)
-        } else {
-          grabDx = endTipX - event.x
-          grabDy = (endTipY - endHeight * 0.5f) - event.y
-          showMagnifier(endTipX, endTipY - endHeight * 0.5f)
-        }
-        onDragStateChanged(true)
-        onSelectionMutated()
-        return true
-      }
       MotionEvent.ACTION_MOVE -> {
-        if (draggingHandle == 0) return false
-        val probeX = (event.x + grabDx).coerceIn(0f, width.toFloat().coerceAtLeast(1f))
-        val probeY = (event.y + grabDy).coerceIn(0f, height.toFloat().coerceAtLeast(1f))
-        NativeBridge.nativeDocSelectionUpdateDrag(handle, probeX / d, probeY / d)
-        showMagnifier(probeX, probeY)
+        val index = event.findPointerIndex(pointerId)
+        if (index < 0) {
+          finishDrag(cancelled = true)
+        } else {
+          val density = resources.displayMetrics.density
+          handles.moveDrag(event.getPointerId(index), event.getX(index), event.getY(index), width.toFloat()) { x, y ->
+            NativeBridge.nativeDocSelectionUpdateDrag(handle, x / density, y / density)
+            showMagnifier(x, y)
+          }
+        }
         onSelectionMutated()
-        return true
       }
-      MotionEvent.ACTION_UP -> {
-        if (draggingHandle == 0) return false
-        draggingHandle = 0
-        dismissMagnifier()
-        NativeBridge.nativeDocSelectionEndDrag(handle)
-        onDragStateChanged(false)
-        onSelectionMutated()
-        return true
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+        if (event.getPointerId(event.actionIndex) == pointerId) {
+          finishDrag(cancelled = false)
+          onSelectionMutated()
+        }
       }
       MotionEvent.ACTION_CANCEL -> {
-        if (draggingHandle == 0) return false
-        draggingHandle = 0
-        dismissMagnifier()
-        NativeBridge.nativeDocSelectionCancelDrag(handle)
-        onDragStateChanged(false)
+        finishDrag(cancelled = true)
         onSelectionMutated()
-        return true
       }
-      else -> return false
     }
+    return true
   }
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    if (isSuppressed() || !hasSelection || isCollapsed) return
-    val radius = 11f * resources.displayMetrics.density.coerceAtLeast(1f)
-    if (startVisible) {
-      drawTeardrop(canvas, startTipX, startTipY, startCenterX, startCenterY, radius, startLeanLeft)
-    }
-    if (endVisible) {
-      drawTeardrop(canvas, endTipX, endTipY, endCenterX, endCenterY, radius, endLeanLeft)
-    }
+    if (isSuppressed() || (!handles.start.visible && !handles.end.visible)) return
+    val saved = canvas.save()
+    canvas.clipRect(0f, handles.top, width.toFloat(), handles.bottom)
+    drawHandle(canvas, handles.start)
+    drawHandle(canvas, handles.end)
+    canvas.restoreToCount(saved)
   }
 
-  private fun drawTeardrop(
-    canvas: Canvas,
-    tipX: Float,
-    tipY: Float,
-    centerX: Float,
-    centerY: Float,
-    radius: Float,
-    leanLeft: Boolean,
-  ) {
+  private fun drawHandle(canvas: Canvas, endpoint: DocumentSelectionHandles.Endpoint) {
+    if (!endpoint.visible) return
+    val radius = handles.radius
+    val centerY = endpoint.tipY + radius
+    val halfStem = radius / 6f
     handlePath.reset()
-    handlePath.moveTo(tipX, tipY)
-    if (leanLeft) {
-      handlePath.lineTo(centerX, tipY)
-      handlePath.lineTo(tipX, centerY)
-    } else {
-      handlePath.lineTo(tipX, centerY)
-      handlePath.lineTo(centerX, tipY)
-    }
+    handlePath.addRect(
+      endpoint.x - halfStem, endpoint.lineCenterY, endpoint.x + halfStem,
+      endpoint.tipY, Path.Direction.CW,
+    )
+    handlePath.moveTo(endpoint.x, endpoint.tipY)
+    handlePath.lineTo(endpoint.centerX, endpoint.tipY)
+    handlePath.lineTo(endpoint.x, centerY)
     handlePath.close()
-    handlePath.addCircle(centerX, centerY, radius, Path.Direction.CCW)
+    handlePath.addCircle(
+      endpoint.centerX, centerY, radius,
+      if (endpoint.centerX < endpoint.x) Path.Direction.CCW else Path.Direction.CW,
+    )
     canvas.drawPath(handlePath, handlePaint)
   }
 }
@@ -3432,19 +3452,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       context = this,
       targetSurfaceView = surfaceView,
       handleProvider = { nativeHandle },
-      isSuppressed = { documentBufferController.isAutofillFocused() },
+      isSuppressed = { !frameLoopActive || !surfaceReady || documentBufferController.isAutofillFocused() },
       onSelectionMutated = {
         syncSystemImeFromEditor()
         syncDocumentSelectionFromEditor()
         requestFrameAndSchedule()
       },
-      onDragStateChanged = { dragging ->
-        if (dragging) {
-          dismissFloatingActionMode(clearPending = false)
-        } else {
-          syncDocumentSelectionFromEditor()
-        }
-      },
+      onDragStarted = { dismissFloatingActionMode(clearPending = false) },
     )
     rootContainer = FrameLayout(this).apply {
       setBackgroundColor(clearColorArgb)
@@ -3475,12 +3489,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       filesDirProvider = { filesDir.absolutePath },
     )
     shareIntentBridge = ShareIntentBridge(handleProvider = { nativeHandle })
-    bootstrap.begin(manual = true)?.let { run ->
-      bootstrapCoordinator.start(LegacyLocalStorageProbe(this)) { outcome ->
-        applyBootstrapOutcome(run, outcome)
-      }
-    }
+    NativeBridge.nativeShellMountWorkspaces(
+      nativeHandle, filesDir.absolutePath, "[]", System.currentTimeMillis(),
+    )
     startCloudRuntime()
+    retryBootstrapIfNeeded(manual = true) { cloudBridge?.restore() }
     forwardAuthCallback(intent)
     forwardShellLink(intent)
   }
@@ -3519,7 +3532,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
         mainHandler.post { if (current()) openCustomTab(url, origin, attempt) }
       },
     )
-    cloudBridge?.restore()
   }
 
   /**
@@ -3598,9 +3610,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
    * runs low on memory. The next search builds it again. */
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
-    if (nativeHandle != 0L && bootstrap.workspaceMounted &&
-      level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-    ) {
+    if (nativeHandle != 0L && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
       NativeBridge.nativeShellReleaseMemory(nativeHandle)
     }
   }
@@ -3765,17 +3775,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     frameLoopActive = false
     mainHandler.removeCallbacks(timerWakeRunnable)
     dismissFloatingActionMode()
-    if (::documentHandleView.isInitialized) {
-      documentHandleView.dismissMagnifier()
-    }
+    if (::documentHandleView.isInitialized) documentHandleView.clear()
     if (frameCallbackPosted) {
       Choreographer.getInstance().removeFrameCallback(this)
       frameCallbackPosted = false
     }
     if (nativeHandle != 0L) {
-      if (bootstrap.workspaceMounted) {
-        NativeBridge.nativeShellFlushWorkspace(nativeHandle)
-      }
+      NativeBridge.nativeShellFlushWorkspace(nativeHandle)
       NativeBridge.nativeStorageCheckpointAllPassive(nativeHandle)
     }
     super.onStop()
@@ -3826,6 +3832,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
   override fun onDestroy() {
+    if (::documentHandleView.isInitialized) documentHandleView.clear()
     cloudBridge?.close()
     cloudBridge = null
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -3912,7 +3919,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     if (!hasSelection || !menuVisible || actionMask == 0) {
       return
     }
-    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+    val density = resources.displayMetrics.density
     lastMenuLeftPx = (docSelectionBuf[14] * density).toInt().coerceAtLeast(0)
     lastMenuTopPx = (docSelectionBuf[15] * density).toInt().coerceAtLeast(0)
     lastMenuRightPx = ((docSelectionBuf[14] + docSelectionBuf[16]) * density).toInt().coerceAtLeast(lastMenuLeftPx + 2)
@@ -3938,13 +3945,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     }
     flushPendingClipboardToSystem()
     if (documentBufferController.isAutofillFocused()) {
-      documentHandleView.updateFromDocumentBuffer(FloatArray(0), resources.displayMetrics.density)
+      documentHandleView.clear()
       pendingActionModeSeq = 0L
       dismissFloatingActionMode()
       return
     }
-    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+    val density = resources.displayMetrics.density
     if (!NativeBridge.nativeFillDocumentSelectionGeometry(nativeHandle, docSelectionBuf)) {
+      documentHandleView.clear()
+      dismissFloatingActionMode()
       return
     }
     documentHandleView.updateFromDocumentBuffer(docSelectionBuf, density)
@@ -4073,6 +4082,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
 
   override fun surfaceDestroyed(holder: SurfaceHolder) {
     surfaceReady = false
+    if (::documentHandleView.isInitialized) documentHandleView.clear()
+    dismissFloatingActionMode()
     mainHandler.removeCallbacks(timerWakeRunnable)
     if (frameCallbackPosted) {
       Choreographer.getInstance().removeFrameCallback(this)
