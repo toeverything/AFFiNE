@@ -140,6 +140,14 @@ macro_rules! forward {
             Box::pin(self.adapter.refresh_native_checked(scope, attempt))
         }
     };
+    (@additional BlobPort) => {
+        fn download<'a>(&'a mut self, source: &'a AuthorizedBlobSource, key: &'a str) -> RemoteFuture<'a, Vec<u8>> {
+            let (AuthorizedBlobSource::Current(address) | AuthorizedBlobSource::History { address, .. }) = source;
+            let session = self.prepare(Some(&address.scope));
+            let result = self.adapter.download(source, key);
+            Box::pin(async move { result.await.map_err(|error| classify(session, error)) })
+        }
+    };
     (@additional $trait:ident) => {};
     (@scope scope, $value:ident) => { Some($value) };
     (@scope origin, $value:ident) => { None };
@@ -247,6 +255,12 @@ forward! {
     workspace_quota(scope: &'a AccountScope, workspace_id: &'a str) -> WorkspaceQuota;
     workspace_sharing(scope: &'a AccountScope, workspace_id: &'a str) -> WorkspaceSharing;
     update_workspace_sharing(scope: &'a AccountScope, workspace_id: &'a str, patch: WorkspaceSharingPatch) -> WorkspaceSharing;
+}
+
+forward! {
+    BlobPort;
+    upload(scope: &'a AccountScope, workspace_id: &'a str, key: &'a str, mime: &'a str, bytes: Vec<u8>) -> BlobReceipt;
+    delete(scope: &'a AccountScope, workspace_id: &'a str, key: &'a str) -> BlobReceipt;
 }
 
 forward! {

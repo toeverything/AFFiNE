@@ -30,6 +30,8 @@ pub mod vault;
 mod workspace_names;
 
 #[cfg(test)]
+mod blob_sync_tests;
+#[cfg(test)]
 mod refresh_tests;
 #[cfg(test)]
 mod replica_tests;
@@ -49,7 +51,7 @@ use std::{
 use affine_client::{
     host::PlatformKind,
     remote::{
-        BlobManagementPort, ByteStreamPort, CatalogPort, PublicDocAddress, PublicDocBlob,
+        BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, PublicDocAddress, PublicDocBlob,
         PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
     },
 };
@@ -246,8 +248,11 @@ impl NativeCloud {
         );
         // The clock ticks the shared replicas through a host of its own, so an account
         // operation of the shell stops no sync, and received frames wake it.
+        let (http, ports_shared) = (self.http.clone(), shared.clone());
+        let blob_ports: host::BlobPorts =
+            Rc::new(move || Box::new(bearer_ports(&http, &ports_shared)) as Box<dyn BlobPort>);
         shell.start_cloud_replica_clock(
-            Box::new(NativeCloudHost::new(shared.clone())),
+            Box::new(NativeCloudHost::new(shared.clone()).with_blob_ports(blob_ports)),
             shared.wake.clone(),
             unix_ms,
             cx,

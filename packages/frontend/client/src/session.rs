@@ -145,6 +145,9 @@ pub struct WorkspaceSession {
     pub(crate) blobs: BTreeMap<String, (IngestedBlobRecord, Arc<Vec<u8>>)>,
     /// Keys of queued blobs that no SQLite flush has stored yet.
     pub(crate) unpersisted_blobs: std::collections::BTreeSet<String>,
+    /// Blobs that this device read from its store or the server, apart from its own `blobs`.
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fetched_blobs: crate::space_sync::FetchedBlobs,
     pub(crate) pending_persist_updates: Vec<(PendingDocUpdate, RowStamp)>,
     pub(crate) pending_deleted_docs: Vec<String>,
     pub(crate) doc_sync: DocSyncCoordinator,
@@ -246,6 +249,8 @@ impl WorkspaceSession {
             active_doc_id: None,
             blobs: BTreeMap::new(),
             unpersisted_blobs: Default::default(),
+            #[cfg(feature = "cloud-sync")]
+            fetched_blobs: Default::default(),
             pending_persist_updates: Vec::new(),
             pending_deleted_docs: Vec::new(),
             doc_sync: DocSyncCoordinator::new(),

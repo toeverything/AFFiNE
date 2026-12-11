@@ -1,7 +1,7 @@
 //! The native cloud over a scripted HTTP tape and an in-memory Socket.IO server.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -23,6 +23,7 @@ use affine_desktop::cloud::{
     DesktopCloudHost, DesktopCredentialCipher, DesktopFileCredentialVault,
 };
 use affine_store::{AccountScope, CanonicalOrigin};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::{
     channel::mpsc::{self, UnboundedReceiver, UnboundedSender},
     executor::block_on,
@@ -463,6 +464,7 @@ struct ServerSocket {
 #[derive(Default)]
 pub(super) struct Server {
     sockets: Mutex<Vec<ServerSocket>>,
+    documents: Mutex<BTreeMap<String, Value>>,
     pub(super) pushed: Mutex<Vec<(String, String)>>,
 }
 
@@ -490,6 +492,13 @@ impl ByteSocket for Server {
 }
 
 impl Server {
+    pub(super) fn seed_document(&self, id: &str, update: &[u8], state: &[u8]) {
+        self.documents.lock().expect("server").insert(
+            id.into(),
+            json!({"missing":STANDARD.encode(update), "state":STANDARD.encode(state), "timestamp":NOW}),
+        );
+    }
+
     /// Answer every frame that the clients sent.
     pub(super) fn answer(&self) {
         let mut sockets = self.sockets.lock().expect("server");
@@ -521,13 +530,18 @@ impl Server {
                         let user = socket.user.clone().unwrap_or_default();
                         self.pushed.lock().expect("server").push((user, doc));
                         json!({"accepted":true,"timestamp":NOW})
-                    } else if payload.get("docId").is_some() {
-                        let error = json!({"status":404,"code":"DOC_NOT_FOUND","name":"DOC_NOT_FOUND","message":"doc not found"});
-                        let _ = socket.events.unbounded_send(SocketEvent::Text(format!(
-                            "43{id}{}",
-                            json!([{ "error": error }])
-                        )));
-                        continue;
+                    } else if let Some(doc) = payload["docId"].as_str() {
+                        let documents = self.documents.lock().expect("server");
+                        if let Some(document) = documents.get(doc) {
+                            document.clone()
+                        } else {
+                            let error = json!({"status":404,"code":"DOC_NOT_FOUND","name":"DOC_NOT_FOUND","message":"doc not found"});
+                            let _ = socket.events.unbounded_send(SocketEvent::Text(format!(
+                                "43{id}{}",
+                                json!([{ "error": error }])
+                            )));
+                            continue;
+                        }
                     } else if payload.get("spaces").is_some() {
                         json!({"clientId":"c-1","success":true,"protocolVersion":1})
                     } else {

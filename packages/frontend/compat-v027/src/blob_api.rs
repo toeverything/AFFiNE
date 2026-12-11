@@ -476,7 +476,7 @@ impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
                 return Err(protocol("Upload blob hash does not match"));
             }
             let ctx = self.scoped_context(scope)?;
-            let mut request = multipart(
+            let request = multipart(
                 &ctx,
                 GraphqlRequest {
                     operation_name: "setBlob".into(),
@@ -488,9 +488,6 @@ impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
                 mime,
                 &bytes,
             )?;
-            request
-                .headers
-                .push(("apollo-require-preflight".into(), "true".into()));
             let data: Value = self.graphql(&scope.origin, request).await?;
             if data["setBlob"].as_str() != Some(key) {
                 return Err(protocol("Blob upload has no matching receipt"));
@@ -695,8 +692,8 @@ mod tests {
             },
         };
         let payload = b"verified blob bytes".to_vec();
-        let unpadded = affine_store::blob::compute_blob_key(&payload);
-        let padded = format!("{unpadded}=");
+        let padded = affine_store::blob::compute_blob_key(&payload);
+        let unpadded = padded.trim_end_matches('=').to_owned();
 
         for (key, alternate_key) in [(&unpadded, &padded), (&padded, &unpadded)] {
             let ok = |body| {
@@ -761,9 +758,16 @@ mod tests {
             for request in &tape.requests[..2] {
                 assert_eq!(request.method, ApiHttpMethod::Post);
                 assert_eq!(request.url, "https://example.com/graphql");
-                assert!(request.headers.iter().any(|(name, value)| {
-                    name == "apollo-require-preflight" && value == "true"
-                }));
+                // Node checks `content-type`. The Rust server accepts `x-affine-version`.
+                // Neither server lists `apollo-require-preflight` in its CORS headers.
+                let names: Vec<_> = request
+                    .headers
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                assert!(names.contains(&"x-affine-version"));
+                assert!(names.contains(&"content-type"));
+                assert!(!names.contains(&"apollo-require-preflight"));
                 let body = std::str::from_utf8(request.body.as_deref().unwrap()).unwrap();
                 assert!(body.contains("\"operationName\":\"setBlob\""));
                 assert!(body.contains(&format!("filename=\"{key}\"\r\n")));

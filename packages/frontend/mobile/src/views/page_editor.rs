@@ -27,32 +27,6 @@ use crate::{
     workspace_bridge::blocks_from_snapshot,
 };
 
-/// Build a deterministic lightweight solid-accent PNG for showcase image blocks that do not
-/// carry external blob bytes, so `BlockFlow` renders a crisp image preview without panicking.
-#[cfg(not(target_family = "wasm"))]
-fn deterministic_preview_png(width: u32, height: u32) -> Vec<u8> {
-    let w = width.clamp(16, 128);
-    let h = height.clamp(16, 96);
-    let mut img = image::RgbaImage::new(w, h);
-    for (x, y, px) in img.enumerate_pixels_mut() {
-        let fx = (x as f32) / (w as f32);
-        let fy = (y as f32) / (h as f32);
-        let r = (36.0 + 70.0 * fx) as u8;
-        let g = (118.0 + 62.0 * fy) as u8;
-        let b = (218.0 + 28.0 * (1.0 - fx)) as u8;
-        *px = image::Rgba([r, g, b, 255]);
-    }
-    let mut out = Vec::new();
-    let _ = image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png);
-    out
-}
-
-#[cfg(target_family = "wasm")]
-fn deterministic_preview_png(_width: u32, _height: u32) -> Vec<u8> {
-    Vec::new()
-}
-
 /// Populate `DocState` from `doc` inside a real `PageDocSession` with a clean undo stack.
 pub(super) fn load_doc_into_playground_state(
     doc_state: &mut DocState,
@@ -127,16 +101,18 @@ pub(super) fn load_doc_into_playground_state(
                             caption,
                             width,
                             height,
+                            byte_size,
                             ..
                         } => {
                             let _ = page.add_block(
                                 id,
-                                BlockSpec::Image {
+                                BlockSpec::SizedImage {
                                     source_id: blob_key.clone(),
                                     caption: caption.clone(),
                                     width: f64::from(*width),
                                     height: f64::from(*height),
                                     xywh: None,
+                                    size: i64::try_from(*byte_size).unwrap_or(i64::MAX),
                                 },
                                 Some("note-root"),
                                 None,
@@ -167,22 +143,6 @@ pub(super) fn load_doc_into_playground_state(
                             );
                         }
                     }
-                }
-            }
-        }
-        for block in &doc.blocks {
-            if let MobileDocBlock::Image {
-                blob_key,
-                width,
-                height,
-                ..
-            } = block
-                && !doc_state.blobs.contains_key(blob_key)
-                && !blob_key.is_empty()
-            {
-                let png = deterministic_preview_png(*width, *height);
-                if !png.is_empty() {
-                    doc_state.blobs.insert(blob_key.clone(), Arc::new(png));
                 }
             }
         }
@@ -471,6 +431,10 @@ impl EmbeddedPageEditor {
             .entity
             .as_ref()
             .is_some_and(|e| e.read(cx).form_factor() != form_factor)
+            || self
+                .loaded_doc
+                .as_ref()
+                .is_some_and(|(scope, _)| scope != &ws.scope)
         {
             self.drop_editor();
         }
@@ -596,6 +560,12 @@ impl EmbeddedPageEditor {
                         &ws.scope.workspace_id,
                         doc,
                         crdt_update,
+                    );
+                    // Use the bytes of this workspace. The editor handles missing bytes.
+                    doc_state.blobs.extend_synced(
+                        ws.local_blobs()
+                            .iter()
+                            .map(|(key, blob)| (key.clone(), Arc::clone(&blob.bytes))),
                     );
                 });
                 pv.set_active_page_id(doc_id, cx);
@@ -962,6 +932,48 @@ mod tests {
             .expect("headless window");
         headless.request_frame();
         (platform, app, window, headless)
+    }
+
+    #[test]
+    fn mobile_editor_uses_workspace_image_bytes_and_leaves_missing_blobs_empty() {
+        use affine_client::blob_ingest::BlobUploadState;
+        use affine_store::blob::compute_blob_key;
+
+        use crate::state::MobileDocBlock;
+
+        let bytes = b"\x89PNG\r\n\x1a\n fixture".to_vec();
+        let key = compute_blob_key(&bytes);
+        for available in [false, true] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+            let workspace = state.active_workspace_mut();
+            let doc = workspace.doc_mut("doc-arch").expect("fixture page");
+            doc.blocks = vec![MobileDocBlock::Image {
+                id: "image-1".into(),
+                blob_key: key.clone(),
+                caption: String::new(),
+                width: 64,
+                height: 48,
+                byte_size: bytes.len(),
+                mime_type: "image/png".into(),
+                upload_state: BlobUploadState::Uploaded,
+            }];
+            if available {
+                workspace.put_local_blob(&key, "image/png", bytes.clone());
+            }
+            state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+            let (_platform, app, window, _headless) = mount(state);
+            app.update(|cx| {
+                window.update(cx, |shell, _, cx| {
+                    let editor = shell.page_editor.entity().expect("open editor").read(cx);
+                    let actual = editor.document().blobs.get(&key);
+                    assert_eq!(
+                        actual.map(|blob| blob.as_slice()),
+                        available.then_some(bytes.as_slice())
+                    );
+                })
+            })
+            .expect("read the editor blobs");
+        }
     }
 
     #[test]

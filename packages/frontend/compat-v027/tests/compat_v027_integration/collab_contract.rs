@@ -1006,8 +1006,9 @@ async fn public_reader_sends_no_credentials_and_reads_docs_and_blobs() {
             .iter()
             .map(|request| request.url.as_str())
             .collect();
+        let digest = key.strip_suffix('=').unwrap();
         let blob_url = format!(
-            "{ORIGIN}/api/workspaces/ws/blobs/v1/{key}?sourceType=currentDoc&docId=doc%201"
+            "{ORIGIN}/api/workspaces/ws/blobs/v1/{digest}%3D?sourceType=currentDoc&docId=doc%201"
         );
         assert_eq!(
             urls,

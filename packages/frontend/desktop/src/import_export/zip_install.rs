@@ -134,7 +134,7 @@ pub(super) fn commit_validated_zip_import(
     ensure!(
         media != MediaTarget::Cloud
             || blobs.iter().all(|(key, blob)| {
-                !blob.bytes.is_empty() && affine_store::blob::compute_blob_key(&blob.bytes) == *key
+                !blob.bytes.is_empty() && affine_store::blob::matches_blob_sha256(key, &blob.bytes)
             }),
         "The ZIP contains an empty attachment or one whose key does not match its content."
     );
@@ -341,6 +341,56 @@ mod tests {
             guard.unpersisted_blob_keys().collect::<Vec<_>>(),
             [key.as_str()]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cloud_zip_import_accepts_padded_and_unpadded_blob_keys() -> Result<()> {
+        let payload = b"snapshot asset".to_vec();
+        let padded = compute_blob_key(&payload);
+        assert_eq!(padded.len(), 44);
+        let unpadded = padded.trim_end_matches('=').to_owned();
+        for (asset_id, bundle_key) in [
+            (padded.as_str(), padded.as_str()),
+            (unpadded.as_str(), padded.as_str()),
+            (padded.as_str(), unpadded.as_str()),
+        ] {
+            let (mut state, mut sessions) = DesktopAppState::open_local(
+                &StoredWorkspaces::new(),
+                ThemeMode::Light,
+                TODAY,
+                TIME,
+            )?;
+            let workspace = state.store.active_workspace().id.clone();
+            let (_, session) = sessions.swap_remove(
+                sessions
+                    .iter()
+                    .position(|(id, _)| id == &workspace)
+                    .context("workspace session")?,
+            );
+            let session = Arc::new(Mutex::new(session));
+            state.store.bind_writer(SessionWriter::new(
+                &workspace,
+                session.clone(),
+                Arc::default(),
+                TIME,
+            ));
+            let zip = snapshot_zip_with_asset(asset_id, &payload)?;
+            let entries: Vec<_> = mini_zip::read(&zip)?
+                .into_iter()
+                .map(|(p, b)| (p.to_owned(), b))
+                .collect();
+            let mut bundle = compat_bs_zip_v1::decode_entries(entries, TIME)?;
+            let blob = bundle.blobs.remove(&padded).context("decoded blob")?;
+            bundle.blobs.insert(bundle_key.to_owned(), blob);
+            commit_validated_zip_import(&mut state.store, bundle, MediaTarget::Cloud, TIME)?;
+            let guard = session.lock().expect("session lock");
+            assert_eq!(
+                guard.unpersisted_blob_keys().collect::<Vec<_>>(),
+                [bundle_key],
+                "{asset_id}"
+            );
+        }
         Ok(())
     }
 }

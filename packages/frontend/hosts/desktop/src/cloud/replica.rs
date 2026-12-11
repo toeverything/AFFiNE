@@ -11,11 +11,14 @@
 //! stopped account and reports no error of an earlier session.
 
 use std::{
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    task::Waker,
 };
 
 use affine_client::{
@@ -23,7 +26,8 @@ use affine_client::{
     WorkspaceSession, WorkspaceSyncStatus,
     auth::TokenStamp,
     doc_sync::{SyncWake, WsEvent},
-    remote::{OpaqueEventLink, OpaqueLinkGuard, RemoteError},
+    remote::{BlobPort, OpaqueEventLink, OpaqueLinkGuard, RemoteError},
+    space_sync::{BlobSyncAccess, BlobSyncQueue, LocalBlobReader, tick_waker},
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_desktop::doc_store::{PendingUpdates, merge_pending_updates};
@@ -35,6 +39,7 @@ use futures::FutureExt as _;
 use tokio::{runtime::Handle, task::JoinHandle};
 
 use super::{
+    host::{CloudShared, Key},
     sockets::SocketHost,
     transport::{SocketEvent, socket_url},
 };
@@ -107,6 +112,28 @@ pub(crate) struct Replica {
     /// The custom event link of the peer: on while the replica syncs, closed with the replica,
     /// also while a window still holds the session.
     events: Option<OpaqueLinkGuard>,
+    /// The blob uploads and downloads of the replica. They run on the UI thread, where the
+    /// ports run, while the replica syncs.
+    blobs: BlobSyncQueue,
+}
+
+/// The blobs of the replica database, read on the store runtime.
+struct StoredBlobs {
+    store: Arc<SqliteWorkspaceStore>,
+    runtime: Handle,
+}
+
+impl LocalBlobReader for StoredBlobs {
+    fn read_blob<'a>(
+        &'a mut self,
+        key: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + 'a>> {
+        let (store, key) = (self.store.clone(), key.to_owned());
+        let read = self
+            .runtime
+            .spawn(async move { store.get_blob(&key).await });
+        Box::pin(async move { read.await.ok()?.ok()?.map(|blob| blob.data) })
+    }
 }
 
 fn lock_error<T>(_: T) -> ClientError {
@@ -164,6 +191,11 @@ impl Replica {
                         now_ms,
                     )
                     .await?;
+                // The uploads that an earlier process left go up again.
+                store
+                    .store
+                    .restore_pending_blob_uploads(&mut session, now_ms)
+                    .await?;
                 LegacyDocumentPeer::bind_workspace_with_signals(
                     &mut session,
                     events,
@@ -196,6 +228,7 @@ impl Replica {
             epoch: Arc::default(),
             tick: None,
             events: guard,
+            blobs: BlobSyncQueue::new(),
         })
     }
 
@@ -245,6 +278,7 @@ impl Replica {
         self.set_events_enabled(false);
         self.next_epoch();
         let mut session = self.session.lock().map_err(lock_error)?;
+        self.blobs.stop(Some(&mut session));
         let mut sockets = lock(&self.sockets);
         let stopped = session.sign_out_sync(&mut *sockets, &self.url, now_ms);
         sockets.close_all();
@@ -309,7 +343,7 @@ impl Replica {
     /// Return the account error that the replica met in the current epoch.
     #[cfg(test)]
     pub(crate) fn tick(&mut self, now_ms: i64) -> Option<RemoteError> {
-        self.tick_sync(now_ms, true)
+        self.tick_sync(&[], now_ms, true)
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -341,7 +375,12 @@ impl Replica {
         lock(&self.sockets).opened_stamp
     }
 
-    pub(crate) fn tick_sync(&mut self, now_ms: i64, allow_network: bool) -> Option<RemoteError> {
+    pub(crate) fn tick_sync(
+        &mut self,
+        visible: &[String],
+        now_ms: i64,
+        allow_network: bool,
+    ) -> Option<RemoteError> {
         let finished = match self.tick.take() {
             Some(running) if !running.is_finished() => {
                 self.tick = Some(running);
@@ -378,9 +417,9 @@ impl Replica {
             self.active && allow_network,
             self.epoch.clone(),
         );
-        // A frame failed while the batch applied others: the shell projects them at once.
-        let applied_before_failure = Arc::new(AtomicBool::new(false));
-        let partial = applied_before_failure.clone();
+        let visible = visible.to_vec();
+        let needs_projection = Arc::new(AtomicBool::new(false));
+        let project = needs_projection.clone();
         self.tick = Some(self.runtime.spawn(async move {
             let ticked = sync
                 .run_tick(session, move |session, runtime, store, transport, url| {
@@ -393,6 +432,16 @@ impl Replica {
                     // A frame that fails keeps the frames after it and the sync tick: the
                     // tick reports the first failure after both.
                     let (mut synced, delivered) = deliver(session, transport, url, events, now_ms);
+                    for doc_id in &visible {
+                        if !session.is_doc_loaded(doc_id)
+                            && !session.is_permanently_deleted(doc_id)
+                            && runtime
+                                .block_on(store.open_or_hydrate_document(session, doc_id, now_ms))
+                                .is_ok()
+                        {
+                            project.store(true, Ordering::Release);
+                        }
+                    }
                     if active {
                         synced.extend(
                             runtime
@@ -401,7 +450,9 @@ impl Replica {
                     } else {
                         runtime.block_on(store.flush_session_mutations(session, None, now_ms))?;
                     }
-                    partial.store(delivered.is_err() && !synced.is_empty(), Ordering::Release);
+                    if delivered.is_err() && !synced.is_empty() {
+                        project.store(true, Ordering::Release);
+                    }
                     delivered.map(|()| synced)
                 })
                 .await;
@@ -411,7 +462,7 @@ impl Replica {
                 .is_some_and(|(wake, started)| wake.generation() != started);
             let more = wakes_after_tick(
                 woken_during,
-                applied_before_failure.load(Ordering::Acquire),
+                needs_projection.load(Ordering::Acquire),
                 &ticked,
             );
             if let Some(wake) = wake.filter(|_| more) {
@@ -420,6 +471,74 @@ impl Replica {
             (epoch, ticked)
         }));
         error
+    }
+
+    /// Advance the blob uploads and downloads while the replica syncs and `sends`; else drop
+    /// the running pass. Return an error of the pass that ends the workspace for the account.
+    pub(crate) fn tick_blobs(
+        shared: &CloudShared,
+        key: &Key,
+        sends: bool,
+        ports: &dyn Fn() -> Box<dyn BlobPort>,
+        now_ms: i64,
+    ) -> Option<RemoteError> {
+        // HTTP can refresh a token or stop its account while polled. Both borrow the replicas.
+        let (mut queue, session, waker, local, sends) = {
+            let mut replicas = shared.replicas.borrow_mut();
+            let replica = replicas.get_mut(key)?;
+            let waker = lock(&replica.sockets)
+                .wake()
+                .map_or_else(|| Waker::noop().clone(), tick_waker);
+            (
+                std::mem::take(&mut replica.blobs),
+                replica.session.clone(),
+                waker,
+                StoredBlobs {
+                    store: replica.store.clone(),
+                    runtime: replica.runtime.clone(),
+                },
+                sends && replica.active,
+            )
+        };
+        let polled = queue.poll(
+            &session,
+            if sends {
+                BlobSyncAccess::ReadWrite
+            } else {
+                BlobSyncAccess::Paused
+            },
+            || (ports(), Box::new(local)),
+            &waker,
+            now_ms,
+        );
+        let mut replicas = shared.replicas.borrow_mut();
+        if let Some(replica) = replicas.get_mut(key)
+            && Arc::ptr_eq(&session, &replica.session)
+            && replica.active
+        {
+            replica.blobs = queue;
+        } else {
+            queue.stop(session.lock().ok().as_deref_mut());
+        }
+        drop(replicas);
+        match polled {
+            Ok(report) => {
+                let report = report?;
+                if !report.uploaded.is_empty() || !report.fetched.is_empty() {
+                    waker.wake();
+                }
+                report.stopped.filter(|error| {
+                    matches!(
+                        error,
+                        RemoteError::PermissionRevoked | RemoteError::AccountDeleted
+                    )
+                })
+            }
+            Err(error) => {
+                eprintln!("AFFiNE could not sync the files of a cloud workspace: {error:#}");
+                None
+            }
+        }
     }
 
     /// Wait for the running tick.
@@ -489,19 +608,17 @@ impl Replica {
     }
 }
 
-/// Whether a tick that ended wakes the clocks for the next one: applied frames wait for the
-/// projection of the shell, and a wake during the tick is work for the next one. A tick that
-/// failed wakes them only for the frames that it applied before a frame failed, so a failure
-/// that lasts never ticks at once again.
+/// Wake the clocks for hydrated documents, applied frames, and work that arrived during a tick.
+/// Repeated failures wake the clocks only when the editors have new content to show.
 fn wakes_after_tick(
     woken_during: bool,
-    applied_before_failure: bool,
+    needs_projection: bool,
     ticked: &ClientResult<Vec<PeerSyncEvent>>,
 ) -> bool {
-    match ticked {
-        Ok(synced) => woken_during || !synced.is_empty(),
-        Err(_) => applied_before_failure,
-    }
+    needs_projection
+        || ticked
+            .as_ref()
+            .is_ok_and(|synced| woken_during || !synced.is_empty())
 }
 
 /// Hand the received socket events to the session in their order, the events of each socket

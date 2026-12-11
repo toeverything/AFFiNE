@@ -43,6 +43,7 @@ impl CookiePorts {
         let http = WebHttp {
             transport,
             account: Rc::new(RefCell::new(None)),
+            abort_on_drop: false,
         };
         let adapter = CompatV027Adapter::new(
             http.clone(),
@@ -57,6 +58,11 @@ impl CookiePorts {
             origin,
             notices,
         }
+    }
+
+    pub(crate) fn abortable_blobs(mut self) -> Self {
+        self.adapter.transport_mut().abort_on_drop = true;
+        self
     }
 
     pub(crate) fn scoped(&mut self, scope: &AccountScope) -> &mut CompatV027Adapter<WebHttp> {
@@ -135,6 +141,65 @@ impl ByteStreamPort for CookiePorts {
             opened
         })
     }
+}
+
+/// The blob sync of the replicas. A refused account asks the session endpoint, as the
+/// collaboration ports do.
+impl BlobPort for CookiePorts {
+    fn upload<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        key: &'a str,
+        mime: &'a str,
+        bytes: Vec<u8>,
+    ) -> RemoteFuture<'a, BlobReceipt> {
+        self.prepare(Some(scope));
+        let notices = self.notices.clone();
+        let result = self.adapter.upload(scope, workspace_id, key, mime, bytes);
+        noticed(notices, scope, result)
+    }
+
+    fn download<'a>(
+        &'a mut self,
+        source: &'a AuthorizedBlobSource,
+        key: &'a str,
+    ) -> RemoteFuture<'a, Vec<u8>> {
+        let (AuthorizedBlobSource::Current(address)
+        | AuthorizedBlobSource::History { address, .. }) = source;
+        self.prepare(Some(&address.scope));
+        let notices = self.notices.clone();
+        let result = self.adapter.download(source, key);
+        noticed(notices, &address.scope, result)
+    }
+
+    fn delete<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        key: &'a str,
+    ) -> RemoteFuture<'a, BlobReceipt> {
+        self.prepare(Some(scope));
+        let notices = self.notices.clone();
+        let result = self.adapter.delete(scope, workspace_id, key);
+        noticed(notices, scope, result)
+    }
+}
+
+fn noticed<'a, T: 'a>(
+    notices: SessionNotices,
+    scope: &'a AccountScope,
+    result: RemoteFuture<'a, T>,
+) -> RemoteFuture<'a, T> {
+    Box::pin(async move {
+        let result = result.await;
+        if let Err(error @ (RemoteError::SessionExpired | RemoteError::AccountDeleted)) = &result {
+            notices
+                .borrow_mut()
+                .push((scope.clone(), None, error.clone()));
+        }
+        result
+    })
 }
 
 // Keep the adapter's sign-in flow across calls. Bind a scope before each scoped call.

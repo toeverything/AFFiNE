@@ -31,6 +31,8 @@ pub fn is_web_desktop_public_url(url: &str, origin: &str) -> bool {
 mod http_transport;
 
 #[cfg(target_arch = "wasm32")]
+mod blobs;
+#[cfg(target_arch = "wasm32")]
 mod copy;
 #[cfg(any(target_arch = "wasm32", test))]
 mod copy_subscriptions;
@@ -69,8 +71,9 @@ mod mount {
         doc_sync::SyncWake,
         host::PlatformKind,
         remote::{
-            BlobManagementPort, ByteStreamPort, CatalogPort, OpaqueEventHub, PublicDocAddress,
-            PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
+            BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, OpaqueEventHub,
+            PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
+            RemoteFuture,
         },
     };
     use affine_compat_v027::{
@@ -238,12 +241,24 @@ mod mount {
                         },
                         sign_out_copies: Vec::new(),
                         opaque_events: opaque_events.clone(),
+                        blob_sync: None,
                     };
                     let host = web_host();
                     // The clock ticks the replicas through a host of its own, and the frames
-                    // that the connections receive wake it.
-                    let pump = web_host();
+                    // that the connections receive wake it. It also syncs their blobs.
                     let wake = SyncWake::default();
+                    let blob_ports = (http.clone(), origin.clone(), notices.clone());
+                    let pump = WebHost {
+                        blob_sync: Some((
+                            Rc::new(move || {
+                                let (http, origin, notices) = blob_ports.clone();
+                                Box::new(CookiePorts::new(http, origin, notices).abortable_blobs())
+                                    as Box<dyn BlobPort>
+                            }),
+                            wake.clone(),
+                        )),
+                        ..web_host()
+                    };
                     let wake_on_frames = {
                         let wake = wake.clone();
                         Closure::<dyn FnMut()>::new(move || wake.wake())

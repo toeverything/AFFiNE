@@ -241,11 +241,21 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
         throw error;
       }
       const dbName = formatIdbName(options);
+      let blobUploadRevision = 0;
+      const wakeBlobUploads = () => {
+        blobUploadRevision = (blobUploadRevision + 1) >>> 0;
+        queueWake();
+      };
+      const unsubscribeBlobChanges = storage.subscribeChanges(
+        ({ blobsUpdated }) => {
+          if (blobsUpdated.length) wakeBlobUploads();
+        }
+      );
       // A new leader may send the writes that waited: wake the shell at once.
       const lease = createReplicatorLease({
         dbName,
         locks,
-        onLeadershipChange: queueWake,
+        onLeadershipChange: wakeBlobUploads,
       });
       let socket;
       let generation = 0;
@@ -322,6 +332,7 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
         settleFlush();
         disconnect();
         lease.release();
+        unsubscribeBlobChanges();
         storage.close();
         search?.closeReplica(shellId, dbName);
       };
@@ -403,6 +414,10 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
         hasPendingStorage: () => writes.length > 0,
         persist(ops, acknowledged, acknowledgedDeletes = []) {
           const batch = ops.map(op => {
+            // The upload state of a blob belongs to the server of the replica.
+            if ('blobKey' in op || 'blobReceipt' in op) {
+              return { ...op, blobPeer: origin };
+            }
             if (op.delete) {
               localVersions.delete(op.docId);
               pending.delete(op.docId);
@@ -428,6 +443,14 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
           const blobs = await storage.getAllBlobRecords();
           return blobs.map(({ key, mime, data }) => [key, mime, data]);
         },
+        async readBlob(key) {
+          return (await storage.getBlob(key))?.data ?? null;
+        },
+        async pendingBlobUploads() {
+          const blobs = await storage.listPendingBlobUploads(origin);
+          return blobs.map(({ key, mime, data }) => [key, mime, data]);
+        },
+        blobUploadRevision: () => blobUploadRevision,
       };
     },
   };

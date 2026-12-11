@@ -194,6 +194,10 @@ impl DesktopShellView {
         if self.retry_cloud_link_route() || projected {
             self.sync_editors(cx);
             cx.notify();
+        } else if self.cloud.binding.is_some()
+            && self.editor_host.sync_fetched_blobs(&self.state.store, cx)
+        {
+            cx.notify();
         }
         self.save_bound_cloud_route();
         for (scope, workspace, error) in errors {

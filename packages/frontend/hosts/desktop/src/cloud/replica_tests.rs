@@ -7,8 +7,9 @@
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, atomic::Ordering, mpsc},
     task::Context as TaskContext,
+    time::Duration,
 };
 
 use affine_client::{EditorDocMode, auth::AuthEffect};
@@ -429,16 +430,25 @@ fn a_tick_that_waits_while_sync_stops_sends_nothing() {
     let mut replica = host.0.replicas.borrow_mut().remove(&key).expect("replica");
     let epoch = replica.epoch();
     let started = epoch.load(Ordering::Acquire);
-    // The tick waits for the session that this test holds while sync stops.
-    let held = workspace.session.lock().expect("session");
-    assert_eq!(replica.tick(NOW), None);
+    // The replica stays on its owner thread. Both the tick and stop wait for the session lock.
     std::thread::scope(|threads| {
-        let stopping = threads.spawn(|| replica.stop(NOW));
-        while epoch.load(Ordering::Acquire) == started {
-            std::thread::yield_now();
-        }
-        drop(held);
-        stopping.join().expect("stop").expect("stopped");
+        let (locked, ready) = mpsc::channel();
+        let session = &workspace.session;
+        let holder = threads.spawn(move || {
+            let _held = session.lock().expect("session");
+            locked.send(()).expect("report the lock");
+            let deadline = crate::platform::unix_ms() + 5_000;
+            while epoch.load(Ordering::Acquire) == started {
+                assert!(crate::platform::unix_ms() < deadline, "stop did not start");
+                std::thread::yield_now();
+            }
+        });
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("session locked");
+        assert_eq!(replica.tick(NOW), None);
+        replica.stop(NOW).expect("stopped");
+        holder.join().expect("release the session lock");
     });
     replica.settle().expect("the late tick");
     server.answer();
@@ -512,7 +522,7 @@ fn windows_that_tick_during_a_running_tick_wake_no_clock_and_a_wake_during_it_wa
     assert!(settle(&mut host, &server).is_empty());
     let tick_all = || {
         for replica in shared.replicas.borrow_mut().values_mut() {
-            assert!(replica.tick_sync(NOW, true).is_none());
+            assert!(replica.tick_sync(&[], NOW, true).is_none());
         }
     };
     let settle_all = || {

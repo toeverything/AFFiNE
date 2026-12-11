@@ -9,7 +9,10 @@
 //! leaves first, and the host can then release its hydrated document.
 
 mod awareness;
+mod blob_fetch;
 mod blob_queue;
+#[cfg(test)]
+mod blob_queue_tests;
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -19,7 +22,10 @@ use affine_store::{
 };
 
 pub use awareness::{AWARENESS_MIN_INTERVAL_MS, AwarenessBridge, Collaborator};
-pub use blob_queue::{BlobPassReport, BlobSyncQueue};
+pub use blob_fetch::{
+    FetchedBlobs, blobs_to_download, blobs_to_upload, snapshot_blob_keys, sniff_blob_mime,
+};
+pub use blob_queue::{BlobPassReport, BlobSyncAccess, BlobSyncQueue, LocalBlobReader, tick_waker};
 
 use crate::{ClientError, ClientResult, remote::DocumentPeer, session::WorkspaceSession};
 

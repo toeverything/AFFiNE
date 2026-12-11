@@ -18,7 +18,7 @@ use affine_client::{
     auth::{AuthEffect, CredentialVault, NativeCredential, NativeRefresh, TokenStamp, VaultError},
     doc_sync::SyncWake,
     enable_cloud::SourceFuture,
-    remote::{OpaqueEventHub, RemoteError},
+    remote::{BlobPort, OpaqueEventHub, RemoteError},
     search::BlockSearchHit,
 };
 use affine_compat_v027::sync::is_reserved_event;
@@ -38,7 +38,7 @@ use super::{
 };
 use crate::{platform::unix_ms, search::BlockSearchService};
 
-type Key = (AccountScope, String);
+pub(super) type Key = (AccountScope, String);
 
 /// The cloud state that every window of the process shares.
 pub struct CloudShared {
@@ -378,21 +378,32 @@ impl Drop for ReleaseWaiters<'_> {
     }
 }
 
+/// Makes the blob port of a replica pass.
+pub(crate) type BlobPorts = Rc<dyn Fn() -> Box<dyn BlobPort>>;
+
 pub struct NativeCloudHost(
     pub(crate) Rc<CloudShared>,
     BTreeMap<AccountScope, TokenStamp>,
+    /// The ports of the blob sync. Only the host of the replica clock has them.
+    Option<BlobPorts>,
 );
 
 impl NativeCloudHost {
     pub(super) fn new(shared: Rc<CloudShared>) -> Self {
-        Self(shared, BTreeMap::new())
+        Self(shared, BTreeMap::new(), None)
+    }
+
+    /// Sync the blobs of the replicas that this host ticks through `ports`.
+    pub(super) fn with_blob_ports(mut self, ports: BlobPorts) -> Self {
+        self.2 = Some(ports);
+        self
     }
 }
 
 impl DesktopCloudHost for NativeCloudHost {
     fn tick_web_workspace(
         &mut self,
-        _visible: Option<(&AccountScope, &str, &[String])>,
+        visible: Option<(&AccountScope, &str, &[String])>,
         sends: &dyn Fn(&AccountScope, &str) -> bool,
         now_ms: i64,
     ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
@@ -405,6 +416,7 @@ impl DesktopCloudHost for NativeCloudHost {
                 errors.push((scope.clone(), None, error.clone()));
             }
         }
+        let mut blob_ticks = Vec::new();
         for (key, replica) in shared.replicas.borrow_mut().iter_mut() {
             let (scope, id) = key;
             let mut allow_network = sending.contains(key);
@@ -426,10 +438,26 @@ impl DesktopCloudHost for NativeCloudHost {
                     eprintln!("AFFiNE could not resume a cloud workspace: {error:#}");
                 }
             }
-            if let Some(error) = replica.tick_sync(now_ms, allow_network)
-                && error != RemoteError::SessionExpired
-            {
-                errors.push((scope.clone(), Some(id.clone()), error));
+            let docs = visible
+                .filter(|(account, workspace, _)| *account == scope && *workspace == id)
+                .map_or(&[][..], |(_, _, docs)| docs);
+            if let Some(error) = replica.tick_sync(docs, now_ms, allow_network) {
+                allow_network = false;
+                if error != RemoteError::SessionExpired {
+                    errors.push((scope.clone(), Some(id.clone()), error));
+                }
+            }
+            if self.2.is_some() {
+                blob_ticks.push((key.clone(), allow_network));
+            }
+        }
+        if let Some(ports) = &self.2 {
+            for (key, sends) in blob_ticks {
+                if let Some(error) =
+                    Replica::tick_blobs(shared, &key, sends, ports.as_ref(), now_ms)
+                {
+                    errors.push((key.0, Some(key.1), error));
+                }
             }
         }
         errors

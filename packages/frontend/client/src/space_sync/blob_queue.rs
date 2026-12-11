@@ -4,20 +4,52 @@
 //! upload and after a download, and accepts only a receipt for the same account, workspace, and
 //! key. Blob receipts are tracked apart from document receipts: a blob that is not uploaded keeps
 //! [`WorkspaceSession::sync_status`] at `Syncing`.
+//!
+//! A pass takes work from the session under its lock and runs requests without the lock.
+//! Each result goes back into the session before the queue polls another request.
+//! A host polls the queue at each tick with a waker that starts the next tick.
+//! A stop cancels the outstanding request. It keeps the results already in the session.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+};
 
-use affine_store::{AccountScope, DocRoute, blob::matches_blob_sha256};
+use affine_store::{AccountScope, DocAddress, DocRoute, blob::matches_blob_sha256};
 
 use crate::{
     ClientError, ClientResult,
     blob_ingest::BlobUploadState,
-    remote::{AuthorizedBlobSource, BlobPort, BlobReceiptKind, RemoteError},
+    doc_sync::SyncWake,
+    remote::{AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind, RemoteError},
     session::WorkspaceSession,
 };
 
 const RETRY_BASE_MS: i64 = 500;
 const RETRY_MAX_MS: i64 = 30_000;
+
+/// A waker that starts a sync tick, so the tick polls the blob request that ended.
+pub fn tick_waker(wake: SyncWake) -> Waker {
+    struct TickWaker(SyncWake);
+    impl std::task::Wake for TickWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.wake();
+        }
+    }
+    Waker::from(Arc::new(TickWaker(wake)))
+}
+
+/// The local blob store of a replica: SQLite on the native hosts, IndexedDB on the Web.
+pub trait LocalBlobReader {
+    /// The stored bytes of `key`, or `None` when the store has none or cannot read them.
+    fn read_blob<'a>(
+        &'a mut self,
+        key: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + 'a>>;
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BlobPassReport {
@@ -27,13 +59,87 @@ pub struct BlobPassReport {
     pub corrupt: Vec<String>,
     /// Blobs that wait for their retry time.
     pub deferred: usize,
+    /// Blobs that a document refers to and that came from the local store or the server.
+    pub fetched: Vec<String>,
     /// The error that stopped the pass. Account errors go to the auth coordinator.
     pub stopped: Option<RemoteError>,
 }
 
-#[derive(Debug, Default)]
+/// The requests that the host allows for this replica.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum BlobSyncAccess {
+    Paused,
+    ReadOnly,
+    ReadWrite,
+}
+
+enum BlobWork {
+    Upload {
+        key: String,
+        mime: String,
+        bytes: Arc<Vec<u8>>,
+    },
+    Download {
+        key: String,
+        address: DocAddress,
+    },
+}
+
+enum Fetched {
+    Stored(Vec<u8>),
+    Server(Vec<u8>),
+}
+
+enum TransferResult {
+    Upload(Result<BlobReceipt, RemoteError>),
+    Download(Result<Fetched, RemoteError>),
+}
+
+type Ports = (Box<dyn BlobPort>, Box<dyn LocalBlobReader>);
+type Request = Pin<Box<dyn Future<Output = (Ports, TransferResult)>>>;
+
+struct Transfer {
+    key: String,
+    uploading: bool,
+    request: Request,
+}
+
+struct RunningPass {
+    scope: AccountScope,
+    workspace_id: String,
+    remaining: VecDeque<BlobWork>,
+    transfer: Transfer,
+}
+
+impl RunningPass {
+    fn belongs_to(&self, session: &WorkspaceSession) -> bool {
+        session.sync_scope.as_ref() == Some(&self.scope) && session.space_id == self.workspace_id
+    }
+}
+
+#[derive(Default)]
 pub struct BlobSyncQueue {
     retry: BTreeMap<String, (u32, i64)>,
+    fetch_retry: BTreeMap<String, (u32, i64)>,
+    running: Option<RunningPass>,
+}
+
+impl std::fmt::Debug for BlobSyncQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlobSyncQueue")
+            .field("retry", &self.retry)
+            .field("fetch_retry", &self.fetch_retry)
+            .field("running", &self.running.is_some())
+            .finish()
+    }
+}
+
+/// Whether an error ends the pass: the next pass runs when the account or the network allows.
+fn stops_pass(error: &RemoteError) -> bool {
+    !matches!(
+        error,
+        RemoteError::Protocol(_) | RemoteError::UnsupportedServerVersion
+    )
 }
 
 impl BlobSyncQueue {
@@ -41,105 +147,291 @@ impl BlobSyncQueue {
         Self::default()
     }
 
-    /// Upload every blob of `session` that is not uploaded and is due.
-    pub async fn upload_pending(
+    /// Whether a pass waits for a request.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Cancel the outstanding request and leave its upload queued.
+    pub fn stop(&mut self, session: Option<&mut WorkspaceSession>) {
+        if let (Some(pass), Some(session)) = (self.running.take(), session)
+            && pass.belongs_to(session)
+            && pass.transfer.uploading
+        {
+            set_state(session, &pass.transfer.key, BlobUploadState::Queued);
+        }
+    }
+
+    /// Send the requests that `access` permits and apply each result as soon as it arrives.
+    /// A replica without the write lease can still read local and remote blobs.
+    pub fn poll(
+        &mut self,
+        session: &Mutex<WorkspaceSession>,
+        access: BlobSyncAccess,
+        ports: impl FnOnce() -> Ports,
+        waker: &Waker,
+        now_ms: i64,
+    ) -> ClientResult<Option<BlobPassReport>> {
+        let lock = || {
+            session
+                .lock()
+                .map_err(|_| ClientError::Store("Cannot read the workspace".into()))
+        };
+        if let Some(pass) = &self.running {
+            let mut session = lock()?;
+            if !pass.belongs_to(&session) {
+                self.stop(None);
+                return Ok(None);
+            }
+            if access == BlobSyncAccess::Paused
+                || (access == BlobSyncAccess::ReadOnly && pass.transfer.uploading)
+            {
+                self.stop(Some(&mut session));
+            }
+        }
+        if access == BlobSyncAccess::Paused {
+            return Ok(None);
+        }
+
+        let mut report = BlobPassReport::default();
+        if self.running.is_none() {
+            let mut session = lock()?;
+            let Some(scope) = session.sync_scope.clone() else {
+                return Ok(None);
+            };
+            let workspace_id = session.space_id.clone();
+            let mut remaining = self.plan(&mut session, access, now_ms, &mut report);
+            let Some(item) = remaining.pop_front() else {
+                return Ok((report != BlobPassReport::default()).then_some(report));
+            };
+            let transfer = start_transfer(&mut session, item, ports(), &scope, &workspace_id);
+            self.running = Some(RunningPass {
+                scope,
+                workspace_id,
+                remaining,
+                transfer,
+            });
+        }
+        let mut completed = false;
+        let mut cx = Context::from_waker(waker);
+        while let Some(pass) = self.running.as_mut() {
+            let Poll::Ready((ports, result)) = pass.transfer.request.as_mut().poll(&mut cx) else {
+                break;
+            };
+            let mut session = lock()?;
+            let Some(mut pass) = self.running.take().filter(|p| p.belongs_to(&session)) else {
+                break;
+            };
+            completed = true;
+            self.apply(&mut session, &pass, result, now_ms, &mut report);
+            if report.stopped.is_some() {
+                break;
+            }
+            if let Some(item) = pass.remaining.pop_front() {
+                pass.transfer =
+                    start_transfer(&mut session, item, ports, &pass.scope, &pass.workspace_id);
+                self.running = Some(pass);
+            }
+        }
+        Ok((completed || report != BlobPassReport::default()).then_some(report))
+    }
+
+    /// Plan due uploads first, then the reads of blobs that the open documents need.
+    fn plan(
         &mut self,
         session: &mut WorkspaceSession,
-        port: &mut dyn BlobPort,
+        access: BlobSyncAccess,
         now_ms: i64,
-    ) -> ClientResult<BlobPassReport> {
-        let scope = session
-            .sync_scope
-            .clone()
-            .ok_or(ClientError::MissingDocumentPeer)?;
-        let workspace_id = session.space_id.clone();
-        let mut report = BlobPassReport::default();
-        let keys: Vec<String> = session
-            .blobs
-            .iter()
-            .filter(|(_, (record, _))| record.upload_state != BlobUploadState::Uploaded)
-            .map(|(key, _)| key.clone())
-            .collect();
-        // A blob that left the session or finished starts without a wait when it comes back.
-        self.retry.retain(|key, _| keys.binary_search(key).is_ok());
-        for key in keys {
-            if self.retry.get(&key).is_some_and(|(_, at)| now_ms < *at) {
+        report: &mut BlobPassReport,
+    ) -> VecDeque<BlobWork> {
+        let mut work = VecDeque::new();
+        if access == BlobSyncAccess::ReadWrite {
+            let keys = super::blob_fetch::blobs_to_upload(&session.blobs);
+            self.retry.retain(|key, _| keys.binary_search(key).is_ok());
+            for key in keys {
+                if self.retry.get(&key).is_some_and(|(_, at)| now_ms < *at) {
+                    report.deferred += 1;
+                    continue;
+                }
+                let Some((record, bytes)) = session.blobs.get_mut(&key) else {
+                    continue;
+                };
+                if !matches_blob_sha256(&key, bytes) {
+                    record.upload_state = BlobUploadState::Failed;
+                    self.schedule_upload(&key, now_ms);
+                    report.corrupt.push(key);
+                    continue;
+                }
+                work.push_back(BlobWork::Upload {
+                    key,
+                    mime: record.mime_type.clone(),
+                    bytes: bytes.clone(),
+                });
+            }
+        }
+        let missing = session.missing_blobs();
+        self.fetch_retry.retain(|key, _| missing.contains_key(key));
+        for (key, doc_id) in missing {
+            if self
+                .fetch_retry
+                .get(&key)
+                .is_some_and(|(_, at)| now_ms < *at)
+            {
                 report.deferred += 1;
-                continue;
+            } else if let Some(address) = session.doc_address(&doc_id) {
+                work.push_back(BlobWork::Download { key, address });
             }
-            let Some((record, bytes)) = session.blobs.get_mut(&key) else {
-                continue;
-            };
-            if !matches_blob_sha256(&key, bytes) {
-                record.upload_state = BlobUploadState::Failed;
-                let at = now_ms.saturating_add(self.backoff_ms(&key));
-                self.schedule(&key, at);
-                report.corrupt.push(key);
-                continue;
+        }
+        work
+    }
+
+    fn apply(
+        &mut self,
+        session: &mut WorkspaceSession,
+        pass: &RunningPass,
+        result: TransferResult,
+        now_ms: i64,
+        report: &mut BlobPassReport,
+    ) {
+        let key = &pass.transfer.key;
+        match result {
+            TransferResult::Upload(Ok(receipt))
+                if receipt.scope == pass.scope
+                    && receipt.workspace_id == pass.workspace_id
+                    && receipt.key == *key
+                    && receipt.kind == BlobReceiptKind::Uploaded =>
+            {
+                session.record_blob_receipt(key, now_ms);
+                self.retry.remove(key);
+                report.uploaded.push(key.clone());
             }
-            record.upload_state = BlobUploadState::Uploading;
-            let mime = record.mime_type.clone();
-            let bytes = bytes.as_ref().clone();
-            let result = port.upload(&scope, &workspace_id, &key, &mime, bytes).await;
-            let accepted = match result {
-                Ok(receipt) => {
-                    receipt.scope == scope
-                        && receipt.workspace_id == workspace_id
-                        && receipt.key == key
-                        && receipt.kind == BlobReceiptKind::Uploaded
+            TransferResult::Upload(Ok(_)) => {
+                set_state(session, key, BlobUploadState::Failed);
+                self.schedule_upload(key, now_ms);
+            }
+            TransferResult::Upload(Err(error)) => {
+                let state = if stops_pass(&error) {
+                    BlobUploadState::Queued
+                } else {
+                    BlobUploadState::Failed
+                };
+                set_state(session, key, state);
+                retry_after_error(&mut self.retry, key, now_ms, error, report);
+            }
+            TransferResult::Download(Err(error)) => {
+                retry_after_error(&mut self.fetch_retry, key, now_ms, error, report);
+            }
+            TransferResult::Download(Ok(fetched)) => {
+                let (bytes, from_server) = match fetched {
+                    Fetched::Stored(bytes) => (bytes, false),
+                    Fetched::Server(bytes) => (bytes, true),
+                };
+                if session.store_fetched_blob(key, bytes, from_server) {
+                    self.fetch_retry.remove(key);
+                    report.fetched.push(key.clone());
+                } else {
+                    let at = now_ms.saturating_add(backoff_ms(&self.fetch_retry, key));
+                    schedule(&mut self.fetch_retry, key, at);
                 }
-                Err(err) => {
-                    self.set_state(session, &key, BlobUploadState::Queued);
-                    let retry_after = match &err {
-                        RemoteError::RateLimited {
-                            retry_after_ms: Some(ms),
-                        } => i64::try_from(*ms).unwrap_or(RETRY_MAX_MS),
-                        _ => self.backoff_ms(&key),
+            }
+        }
+    }
+
+    fn schedule_upload(&mut self, key: &str, now_ms: i64) {
+        let at = now_ms.saturating_add(backoff_ms(&self.retry, key));
+        schedule(&mut self.retry, key, at);
+    }
+}
+
+fn set_state(session: &mut WorkspaceSession, key: &str, state: BlobUploadState) {
+    if let Some((record, _)) = session.blobs.get_mut(key) {
+        record.upload_state = state;
+    }
+}
+
+fn backoff_ms(retry: &BTreeMap<String, (u32, i64)>, key: &str) -> i64 {
+    let attempts = retry.get(key).map_or(0, |(n, _)| *n).min(16);
+    RETRY_BASE_MS
+        .saturating_mul(1_i64 << attempts)
+        .min(RETRY_MAX_MS)
+}
+
+fn schedule(retry: &mut BTreeMap<String, (u32, i64)>, key: &str, at_ms: i64) {
+    let entry = retry.entry(key.to_string()).or_insert((0, at_ms));
+    entry.0 = entry.0.saturating_add(1);
+    entry.1 = at_ms;
+}
+
+fn retry_after_error(
+    retry: &mut BTreeMap<String, (u32, i64)>,
+    key: &str,
+    now_ms: i64,
+    error: RemoteError,
+    report: &mut BlobPassReport,
+) {
+    let delay = match error {
+        RemoteError::RateLimited {
+            retry_after_ms: Some(ms),
+        } => i64::try_from(ms).unwrap_or(i64::MAX),
+        _ => backoff_ms(retry, key),
+    };
+    schedule(retry, key, now_ms.saturating_add(delay));
+    if stops_pass(&error) {
+        report.stopped = Some(error);
+    }
+}
+
+fn start_transfer(
+    session: &mut WorkspaceSession,
+    work: BlobWork,
+    mut ports: Ports,
+    scope: &AccountScope,
+    workspace_id: &str,
+) -> Transfer {
+    match work {
+        BlobWork::Upload { key, mime, bytes } => {
+            set_state(session, &key, BlobUploadState::Uploading);
+            let (scope, workspace_id, name) = (scope.clone(), workspace_id.to_owned(), key.clone());
+            Transfer {
+                key,
+                uploading: true,
+                request: Box::pin(async move {
+                    let result = ports
+                        .0
+                        .upload(&scope, &workspace_id, &name, &mime, bytes.as_ref().clone())
+                        .await;
+                    (ports, TransferResult::Upload(result))
+                }),
+            }
+        }
+        BlobWork::Download { key, address } => {
+            let (scope, name) = (scope.clone(), key.clone());
+            Transfer {
+                key,
+                uploading: false,
+                request: Box::pin(async move {
+                    let result = if let Some(bytes) = ports.1.read_blob(&name).await
+                        && matches_blob_sha256(&name, &bytes)
+                    {
+                        Ok(Fetched::Stored(bytes))
+                    } else {
+                        let source = AuthorizedBlobSource::Current(address);
+                        BlobSyncQueue::download_verified(ports.0.as_mut(), &scope, &source, &name)
+                            .await
+                            .map(Fetched::Server)
+                            .map_err(|error| match error {
+                                ClientError::Remote(error) => error,
+                                other => RemoteError::Protocol(other.to_string()),
+                            })
                     };
-                    self.schedule(&key, now_ms.saturating_add(retry_after));
-                    if matches!(
-                        err,
-                        RemoteError::Protocol(_) | RemoteError::UnsupportedServerVersion
-                    ) {
-                        self.set_state(session, &key, BlobUploadState::Failed);
-                        continue;
-                    }
-                    report.stopped = Some(err);
-                    break;
-                }
-            };
-            if accepted {
-                session.mark_blob_uploaded(&key);
-                self.retry.remove(&key);
-                report.uploaded.push(key);
-            } else {
-                self.set_state(session, &key, BlobUploadState::Failed);
-                let at = now_ms.saturating_add(self.backoff_ms(&key));
-                self.schedule(&key, at);
+                    (ports, TransferResult::Download(result))
+                }),
             }
         }
-        Ok(report)
     }
+}
 
-    fn set_state(&self, session: &mut WorkspaceSession, key: &str, state: BlobUploadState) {
-        if let Some((record, _)) = session.blobs.get_mut(key) {
-            record.upload_state = state;
-        }
-    }
-
-    fn backoff_ms(&self, key: &str) -> i64 {
-        let attempts = self.retry.get(key).map_or(0, |(n, _)| *n).min(16);
-        RETRY_BASE_MS
-            .saturating_mul(1_i64 << attempts)
-            .min(RETRY_MAX_MS)
-    }
-
-    fn schedule(&mut self, key: &str, at_ms: i64) {
-        let entry = self.retry.entry(key.to_string()).or_insert((0, at_ms));
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = at_ms;
-    }
-
+impl BlobSyncQueue {
     /// Download a blob through a source that belongs to `scope` and check its content hash.
     pub async fn download_verified(
         port: &mut dyn BlobPort,
@@ -159,189 +451,5 @@ impl BlobSyncQueue {
             return Err(RemoteError::Protocol("blob content does not match its key".into()).into());
         }
         Ok(bytes)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use affine_store::{DocAddress, WorkspaceResource};
-
-    use super::*;
-    use crate::{
-        blob_ingest::{PickedMediaInput, prepare_ingested_blob},
-        session::WorkspaceSyncStatus,
-        space_sync::tests::cloud_session,
-        test_ports::{MemoryBlobs, RecordingPeer, block_on, scope},
-    };
-
-    fn add_blob(session: &mut WorkspaceSession, bytes: &[u8], corrupt: bool) -> String {
-        let input = PickedMediaInput {
-            filename: "a.bin".into(),
-            mime_type: "application/octet-stream".into(),
-            bytes: bytes.to_vec(),
-            dimensions: None,
-            caption: String::new(),
-        };
-        let record = prepare_ingested_blob(&input, 0).unwrap();
-        let key = record.key.clone();
-        let stored = if corrupt {
-            b"tampered".to_vec()
-        } else {
-            bytes.to_vec()
-        };
-        session
-            .blobs
-            .insert(key.clone(), (record, std::sync::Arc::new(stored)));
-        key
-    }
-
-    #[test]
-    fn uploads_retry_with_backoff_and_keep_the_workspace_syncing_until_done() {
-        let peer = RecordingPeer::default();
-        let mut session = cloud_session(&peer);
-        let mut keys: Vec<String> = [b"one".as_slice(), b"two"]
-            .into_iter()
-            .map(|bytes| add_blob(&mut session, bytes, false))
-            .collect();
-        keys.sort();
-        let corrupt = add_blob(&mut session, b"three", true);
-        let mut port = MemoryBlobs::default();
-        let mut queue = BlobSyncQueue::new();
-
-        // The first upload fails and stops the pass.
-        port.errors.push_back(RemoteError::TransientNetwork);
-        let report = block_on(queue.upload_pending(&mut session, &mut port, 0)).unwrap();
-        assert_eq!(report.stopped, Some(RemoteError::TransientNetwork));
-        assert!(report.uploaded.is_empty());
-        assert_eq!(
-            session.sync_status(),
-            WorkspaceSyncStatus::Syncing { pending_updates: 3 }
-        );
-
-        let report = block_on(queue.upload_pending(&mut session, &mut port, 100)).unwrap();
-        assert_eq!(report.deferred, 1);
-        assert_eq!(report.corrupt, vec![corrupt.clone()]);
-        assert_eq!(report.uploaded.len(), 1);
-
-        let report =
-            block_on(queue.upload_pending(&mut session, &mut port, RETRY_BASE_MS)).unwrap();
-        assert_eq!(report.uploaded.len(), 1);
-        for key in &keys {
-            assert_eq!(
-                session.blob_record(key).map(|r| r.upload_state),
-                Some(BlobUploadState::Uploaded)
-            );
-            assert!(port.stored.contains_key(&("ws-1".to_string(), key.clone())));
-        }
-        // A blob whose bytes do not match its hash never leaves the device.
-        assert!(!port.stored.keys().any(|(_, key)| key == &corrupt));
-        assert_eq!(
-            session.sync_status(),
-            WorkspaceSyncStatus::Syncing { pending_updates: 1 }
-        );
-    }
-
-    #[test]
-    fn a_corrupt_blob_waits_for_its_retry_and_a_removed_blob_drops_its_wait() {
-        let peer = RecordingPeer::default();
-        let mut session = cloud_session(&peer);
-        let key = add_blob(&mut session, b"one", true);
-        let mut port = MemoryBlobs::default();
-        let mut queue = BlobSyncQueue::new();
-        let pass = |queue: &mut BlobSyncQueue,
-                    session: &mut WorkspaceSession,
-                    port: &mut MemoryBlobs,
-                    now_ms: i64| {
-            block_on(queue.upload_pending(session, port, now_ms)).unwrap()
-        };
-
-        // The hash is checked once per retry time, not on each pass.
-        let report = pass(&mut queue, &mut session, &mut port, 0);
-        assert_eq!(report.corrupt, vec![key.clone()]);
-        let report = pass(&mut queue, &mut session, &mut port, RETRY_BASE_MS - 1);
-        assert_eq!((report.corrupt.len(), report.deferred), (0, 1));
-        let report = pass(&mut queue, &mut session, &mut port, RETRY_BASE_MS);
-        assert_eq!(report.corrupt, vec![key.clone()]);
-        assert_eq!(queue.retry.get(&key).map(|(n, _)| *n), Some(2));
-
-        // Repaired bytes go up at the retry time.
-        session.blobs.get_mut(&key).unwrap().1 = std::sync::Arc::new(b"one".to_vec());
-        let report = pass(&mut queue, &mut session, &mut port, RETRY_BASE_MS * 3);
-        assert_eq!(report.uploaded, vec![key.clone()]);
-        assert!(queue.retry.is_empty());
-
-        // A blob removed while it waits loses its wait and goes up at once when it returns.
-        let other = add_blob(&mut session, b"two", true);
-        pass(&mut queue, &mut session, &mut port, 0);
-        assert!(queue.retry.contains_key(&other));
-        let (record, _) = session.blobs.remove(&other).unwrap();
-        pass(&mut queue, &mut session, &mut port, 1);
-        assert!(queue.retry.is_empty());
-        session.blobs.insert(
-            other.clone(),
-            (record, std::sync::Arc::new(b"two".to_vec())),
-        );
-        let report = pass(&mut queue, &mut session, &mut port, 2);
-        assert_eq!(report.uploaded, vec![other]);
-    }
-
-    #[test]
-    fn a_receipt_for_another_blob_does_not_complete_the_upload() {
-        let peer = RecordingPeer::default();
-        let mut session = cloud_session(&peer);
-        let key = add_blob(&mut session, b"one", false);
-        let mut port = MemoryBlobs {
-            wrong_receipt: true,
-            ..Default::default()
-        };
-        let mut queue = BlobSyncQueue::new();
-        let report = block_on(queue.upload_pending(&mut session, &mut port, 0)).unwrap();
-        assert!(report.uploaded.is_empty());
-        assert_eq!(
-            session.blob_record(&key).map(|r| r.upload_state),
-            Some(BlobUploadState::Failed)
-        );
-        port.wrong_receipt = false;
-        let report =
-            block_on(queue.upload_pending(&mut session, &mut port, RETRY_BASE_MS)).unwrap();
-        assert_eq!(report.uploaded, vec![key]);
-        assert_eq!(session.sync_status(), WorkspaceSyncStatus::Synced);
-    }
-
-    #[test]
-    fn downloads_check_the_account_and_the_content_hash() {
-        let alice = scope("alice");
-        let key = affine_store::blob::compute_blob_key(b"image");
-        let mut port = MemoryBlobs::default();
-        port.stored
-            .insert(("ws-1".into(), key.clone()), b"image".to_vec());
-        port.stored
-            .insert(("ws-1".into(), "bad".into()), b"image".to_vec());
-        let source = |user: &str| {
-            AuthorizedBlobSource::Current(DocAddress {
-                scope: scope(user),
-                route: DocRoute::Workspace {
-                    id: "ws-1".into(),
-                    resource: WorkspaceResource::Page("p1".into()),
-                },
-            })
-        };
-        let fetch = |port: &mut MemoryBlobs, user: &str, key: &str| {
-            block_on(BlobSyncQueue::download_verified(
-                port,
-                &alice,
-                &source(user),
-                key,
-            ))
-        };
-        assert_eq!(fetch(&mut port, "alice", &key), Ok(b"image".to_vec()));
-        assert_eq!(
-            fetch(&mut port, "bob", &key),
-            Err(ClientError::SyncOriginMismatch)
-        );
-        assert!(matches!(
-            fetch(&mut port, "alice", "bad"),
-            Err(ClientError::Remote(RemoteError::Protocol(_)))
-        ));
     }
 }

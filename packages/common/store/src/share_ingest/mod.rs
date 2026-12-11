@@ -15,7 +15,6 @@ mod receipts;
 mod sqlite_exec;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     address::ParsedUrl,
@@ -92,28 +91,9 @@ pub struct ShareIngestOutcome {
     pub blob_keys: Vec<String>,
 }
 
-/// Encodes a 32-byte SHA-256 digest as 44-character padded base64url (`[A-Za-z0-9_-]{43}=`),
-/// matching BlockSuite `0.27.5` `sha()` / `blobSync.set` (`import.ts:212`).
-pub fn sha256_base64url(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(44);
-    let mut i = 0usize;
-    while i + 3 <= 32 {
-        let n = ((digest[i] as u32) << 16) | ((digest[i + 1] as u32) << 8) | (digest[i + 2] as u32);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push(TABLE[(n & 0x3f) as usize] as char);
-        i += 3;
-    }
-    let rem = ((digest[30] as u32) << 16) | ((digest[31] as u32) << 8);
-    out.push(TABLE[((rem >> 18) & 0x3f) as usize] as char);
-    out.push(TABLE[((rem >> 12) & 0x3f) as usize] as char);
-    out.push(TABLE[((rem >> 6) & 0x3f) as usize] as char);
-    out.push('=');
-    out
-}
+/// The blob key of `bytes` (`crate::blob::compute_blob_key`), as `blobSync.set` of BlockSuite
+/// `0.27.5` (`import.ts:212`) writes it.
+pub use crate::blob::compute_blob_key as sha256_base64url;
 
 /// Reconcile `(rootTitle, pageTitle, importTitle)` 1:1 with `0.27.5` `reconcileShareTitles`
 /// (`share-block-plan.ts:53-70`): empty titles remain `""`, never falling back to `doc_id`.

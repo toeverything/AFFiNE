@@ -26,6 +26,8 @@ Quick Search of the Workbench asks `searchBlocks(workspaceId, query)` of the des
 
 `createWebHttpTransport` gives `request` for complete responses and `openStream` for streamed ones. Both send same-origin requests only and follow no redirect. A transport with a credentials mode strips the credential headers of the caller. `openStream` returns `{ head, read, cancel }` at once. `head` resolves with the status and the headers, `read()` resolves each body chunk as it arrives and `null` at the end, and `cancel()` aborts the fetch, also before `head` resolves. A stream has no time limit.
 
+`startRequest` gives the blob queue a complete response and a cancel function. Its request has a 15-second deadline.
+
 ## Storage invariants
 
 - Keep the database name of a local space `local:${type}:${id}` (the `0.27.5` name). A cloud space with an `account` uses `${flavour}@${formatAccountScope(account)}:${type}:${id}`, so two servers or two users never share a database. The scope holds the canonical origin (lower-case scheme and host, no default port) and the user ID.
@@ -33,6 +35,10 @@ Quick Search of the Workbench asks `searchBlocks(workspaceId, query)` of the des
 
 - Keep startup reads free of `getAll` over `updates`, `snapshots`, and `blobData` in the lazy mode. Find records with key cursors and read only the values that the first screen needs.
 - Post `changes` messages on `idb:${dbName}` with document and blob IDs only, never frames or blob bytes.
+- A cloud replica store keeps its upload state in `blobSync` by server origin.
+  The replica stores the bytes and pending state with its document write. The same queue writes the receipt.
+  At open, `listPendingBlobUploads` reads the pending blobs. `readBlob` checks the store before the replica asks the server.
+  Each live tab reads blobs, and only the holder of the Web Lock uploads them.
 
 - Only the holder of the Web Lock `affine:replicator:${dbName}` may start outbound cloud replication writes. Without Web Locks, replication is read-only. Local edits and IndexedDB change notifications continue.
 - Keep only the cookie credential marker and session metadata in the credential vault. Commit generation comparisons and updates in one IndexedDB transaction. Use the account Web Lock when available. Bind writes and deletes to the revision of the loaded snapshot. A call without a snapshot requires one known revision since the last successful change. Keep the session revision and at most 32 retired epochs after logout. Remove the session record and credential marker.

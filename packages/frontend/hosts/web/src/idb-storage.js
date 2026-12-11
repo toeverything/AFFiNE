@@ -462,7 +462,7 @@ function requestToPromise(request) {
 
 const WEB_DESKTOP_PENDING_PEER = 'web-desktop-pending';
 
-/** @typedef {{ docId: string, bin: Uint8Array, pendingWrite?: [string, number] } | { docId: string, delete: true, pendingWrite?: [string, number] } | { docId: string, acknowledgedWrites: [string, number][], deleteReceipt?: true } | { blobKey: string, data: Uint8Array } | { blobKey: string, removed: true }} DocOp */
+/** @typedef {{ docId: string, bin: Uint8Array, pendingWrite?: [string, number] } | { docId: string, delete: true, pendingWrite?: [string, number] } | { docId: string, acknowledgedWrites: [string, number][], deleteReceipt?: true } | { blobKey: string, data: Uint8Array, mime?: string, blobPeer?: string, blobSync?: 'pending' | 'uploaded' } | { blobKey: string, removed: true } | { blobReceipt: string, blobPeer: string, uploadedAt: number }} DocOp */
 
 /**
  * The part of a `DocOp` that changes the unacknowledged writers of its
@@ -1570,7 +1570,7 @@ export function createIdbWorkspaceStorage(options) {
       const write = docWrites[i];
       if (write.state !== 'failed') continue;
       write.ops = write.ops.filter(
-        op => 'blobKey' in op || !deleted.has(op.docId)
+        op => 'blobKey' in op || 'blobReceipt' in op || !deleted.has(op.docId)
       );
       if (!write.ops.length) {
         write.state = 'committed';
@@ -1591,14 +1591,25 @@ export function createIdbWorkspaceStorage(options) {
     }
     const stores = ['updates', 'snapshots', 'clocks'];
     if (ops.some(op => 'blobKey' in op)) stores.push('blobs', 'blobData');
+    if (ops.some(op => 'blobPeer' in op)) stores.push('blobSync');
     if (markers.size) stores.push('peerClocks');
     const tx = db.transaction(stores, 'readwrite');
     const updatesStore = tx.objectStore('updates');
     const snapshotsStore = tx.objectStore('snapshots');
     const clocksStore = tx.objectStore('clocks');
+    /** @type {Array<{ peer: string, key: string }>} */
+    const pendingBlobs = [];
     try {
       for (const op of ops) {
         if ('acknowledgedWrites' in op) continue;
+        if ('blobReceipt' in op) {
+          tx.objectStore('blobSync').put({
+            peer: op.blobPeer,
+            key: op.blobReceipt,
+            uploadedAt: new Date(op.uploadedAt),
+          });
+          continue;
+        }
         if ('blobKey' in op && 'removed' in op) {
           tx.objectStore('blobs').delete(op.blobKey);
           tx.objectStore('blobData').delete(op.blobKey);
@@ -1607,12 +1618,23 @@ export function createIdbWorkspaceStorage(options) {
         if ('blobKey' in op) {
           tx.objectStore('blobs').put({
             key: op.blobKey,
-            mime: 'application/octet-stream',
+            mime: op.mime ?? 'application/octet-stream',
             size: op.data.byteLength,
             createdAt: new Date(now()),
             deletedAt: null,
           });
           tx.objectStore('blobData').put({ key: op.blobKey, data: op.data });
+          if (op.blobPeer) {
+            const marker = { peer: op.blobPeer, key: op.blobKey };
+            if (op.blobSync === 'uploaded') {
+              tx.objectStore('blobSync').put({
+                ...marker,
+                uploadedAt: new Date(now()),
+              });
+            } else {
+              pendingBlobs.push(marker);
+            }
+          }
           continue;
         }
         if ('delete' in op) {
@@ -1650,8 +1672,20 @@ export function createIdbWorkspaceStorage(options) {
           }
         }
       }
-      if (typeof tx.commit === 'function') {
-        tx.commit();
+      if (pendingBlobs.length) {
+        // Read after the receipt writes, including receipts in the same batch.
+        const sync = tx.objectStore('blobSync');
+        let waiting = pendingBlobs.length;
+        for (const marker of pendingBlobs) {
+          const current = sync.get([marker.peer, marker.key]);
+          current.onsuccess = () => {
+            if (!current.result) sync.put({ ...marker, uploadedAt: null });
+            waiting -= 1;
+            if (!waiting) tx.commit?.();
+          };
+        }
+      } else {
+        tx.commit?.();
       }
     } catch (error) {
       try {
@@ -2878,6 +2912,46 @@ export function createIdbWorkspaceStorage(options) {
   }
 
   /**
+   * Reads the metadata and bytes of each live blob whose upload to `peer`
+   * waits for a receipt.
+   *
+   * @param {string} peer
+   * @returns {Promise<Array<{ key: string, mime: string, data: Uint8Array }>>}
+   */
+  async function listPendingBlobUploads(peer) {
+    const conn = await openIfExists();
+    if (!conn) return [];
+    const tx = conn.transaction(['blobSync', 'blobs', 'blobData'], 'readonly');
+    const done = transactionDone(tx);
+    /** @type {Array<{ key: string, mime: string, data: Uint8Array }>} */
+    const blobs = [];
+    const metaStore = tx.objectStore('blobs');
+    const dataStore = tx.objectStore('blobData');
+    const rows = tx.objectStore('blobSync').index('peer').getAll(peer);
+    rows.onsuccess = () => {
+      for (const { key, uploadedAt } of rows.result) {
+        if (uploadedAt) continue;
+        const meta = metaStore.get(key);
+        meta.onsuccess = () => {
+          if (!meta.result || meta.result.deletedAt) return;
+          const payload = dataStore.get(key);
+          payload.onsuccess = () => {
+            if (payload.result) {
+              blobs.push({
+                key,
+                mime: meta.result.mime,
+                data: payload.result.data,
+              });
+            }
+          };
+        };
+      }
+    };
+    await done;
+    return blobs;
+  }
+
+  /**
    * @param {string} peer
    * @param {string} key
    * @param {Date | null} uploadedAt
@@ -3048,6 +3122,7 @@ export function createIdbWorkspaceStorage(options) {
     deleteBlob,
     getBlobUploadedAt,
     setBlobUploadedAt,
+    listPendingBlobUploads,
     getDocIndexedClock,
     setDocIndexedClock,
     subscribeDocUpdate,

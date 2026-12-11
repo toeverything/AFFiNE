@@ -58,6 +58,17 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
   `AwarenessBridge` publishes local presence at most once per 60 ms and keeps remote presence in memory only.
   While the peer is not ready, presence waits and keeps its reannouncement for the reconnect.
   `BlobSyncQueue` checks the SHA-256 key before an upload and after a download. It accepts only a receipt for the same account, workspace, and key.
+  `BlobSyncQueue::poll` takes due uploads and missing blobs under the session lock. It sends the requests without the lock.
+  It checks the local store for a missing blob before it asks the server.
+  It checks the account and workspace and applies each result under the lock.
+  A stop cancels the outstanding request. A read-only replica can fetch blobs.
+
+  The session stores the blobs of this device with their upload states.
+  It keeps bytes from SQLite, IndexedDB, and the server in `FetchedBlobs`.
+  Pure functions derive the uploads and downloads. Editors show `displayable_blob`.
+  The SQLite flush stores fetched blobs as uploaded and records receipts.
+  A new SQLite session restores unconfirmed uploads.
+
 - `enable_cloud/` moves a local workspace into a new cloud workspace and never writes to the local workspace.
   The create request carries a seed, which is the local root and one transient edit by a fresh random client.
   `prepare_create` returns the snapshot to store before the request goes out.

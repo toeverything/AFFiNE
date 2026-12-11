@@ -30,12 +30,13 @@ impl PreparedMedia {
         let spec = match record.kind {
             PickedMediaKind::Image => {
                 let (width, height) = record.dimensions?;
-                BlockSpec::Image {
+                BlockSpec::SizedImage {
                     source_id: record.key.clone(),
                     caption: self.caption.clone(),
                     width: f64::from(width),
                     height: f64::from(height),
                     xywh: None,
+                    size: i64::try_from(record.byte_size).unwrap_or(i64::MAX),
                 }
             }
             PickedMediaKind::Attachment => BlockSpec::Attachment {
@@ -88,5 +89,51 @@ impl PreparedMedia {
                 .map(|commit| commit.update)
                 .unwrap_or_else(|| page.encode_update_v1().unwrap_or_default()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{PickedMediaInput, prepare_ingested_blob};
+    use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+
+    use super::PreparedMedia;
+
+    #[test]
+    fn inserted_media_blocks_store_the_byte_size_of_their_blob() {
+        for (mime, dimensions) in [("image/png", Some((2, 3))), ("application/pdf", None)] {
+            let input = PickedMediaInput {
+                filename: "file".into(),
+                mime_type: mime.into(),
+                bytes: vec![7; 1234],
+                dimensions,
+                caption: String::new(),
+            };
+            let media = PreparedMedia {
+                record: prepare_ingested_blob(&input, 5).unwrap(),
+                cache: None,
+                caption: String::new(),
+                replace: None,
+            };
+            let mut page = PageDocSession::new("doc", 7).unwrap();
+            page.add_block(
+                "page",
+                BlockSpec::Page {
+                    title: "Media".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            let inserted = media.insert_block(&mut page, "media").unwrap();
+            let snapshot = page.read_page_snapshot().unwrap();
+            let block = snapshot.block(&inserted.block_id).unwrap();
+            assert_eq!(
+                block.props.get("prop:size"),
+                Some(&serde_json::json!(1234)),
+                "{mime}"
+            );
+        }
     }
 }

@@ -144,6 +144,19 @@ impl DesktopDocStore {
         writer.session.lock().ok()?.doc_update_v1(doc_id)
     }
 
+    /// The connected session of `workspace_id` and the latest shell time of its writer, when
+    /// the session syncs with a document peer.
+    pub(crate) fn synced_session(
+        &self,
+        workspace_id: &str,
+    ) -> Option<(Arc<Mutex<WorkspaceSession>>, i64)> {
+        let writer = self
+            .writer
+            .as_ref()
+            .filter(|writer| writer.workspace_id == workspace_id && writer.syncs())?;
+        Some((writer.session.clone(), writer.last_ms))
+    }
+
     /// The connected session writer when it belongs to the active workspace.
     pub(crate) fn active_writer(&mut self) -> Option<&mut SessionWriter> {
         let active = &self.workspaces[self.active_workspace_idx].id;

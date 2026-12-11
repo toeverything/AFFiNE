@@ -13,6 +13,7 @@ use affine_client::{
         AuthorizedBlobSource, BlobPort, DocumentPeer, PeerInput, PeerTransportAction, PushUpdate,
         RemoteError, RemoteFuture,
     },
+    space_sync::{BlobPassReport, BlobSyncAccess, BlobSyncQueue, LocalBlobReader},
 };
 use affine_compat_v027::{
     CompatV027Adapter,
@@ -1198,7 +1199,9 @@ impl RawHttpTransport for BlobTransport {
                                 && value == "Bearer native-fixture")
                     );
                     let parts: Vec<_> = url.path_segments().unwrap().collect();
-                    let key = (parts[2].into(), parts.last().unwrap().to_string());
+                    // Both servers decode the padding of a SHA-256 key in a path segment.
+                    let name = parts.last().unwrap().replace("%3D", "=");
+                    let key = (parts[2].into(), name);
                     blobs
                         .get(&key)
                         .map_or((404, Vec::new()), |bytes| (200, bytes.clone()))
@@ -1353,7 +1356,136 @@ async fn blob_exchange(version: u8, fixture: Option<&LiveFixture>) {
             "{outside:?}"
         );
     }
+    // A live server reads a blob only for a document that it holds and that refers to it.
+    if fixture.is_none() {
+        queue_round_trip(&account, &workspace, web, native).await;
+    }
     server.finish("blob_exchange");
+}
+
+/// A local blob store with nothing in it.
+struct EmptyStore;
+
+impl LocalBlobReader for EmptyStore {
+    fn read_blob<'a>(
+        &'a mut self,
+        _: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u8>>> + 'a>> {
+        Box::pin(async { None })
+    }
+}
+
+/// Run one blob pass of `session` with `port` to its end.
+async fn blob_pass(
+    queue: &mut BlobSyncQueue,
+    session: &Mutex<WorkspaceSession>,
+    port: Box<dyn BlobPort>,
+) -> BlobPassReport {
+    let mut port = Some(port);
+    std::future::poll_fn(|cx| {
+        match queue
+            .poll(
+                session,
+                BlobSyncAccess::ReadWrite,
+                || (port.take().expect("one pass"), Box::new(EmptyStore)),
+                cx.waker(),
+                2_000,
+            )
+            .expect("poll blob queue")
+        {
+            Some(report) => std::task::Poll::Ready(report),
+            None => {
+                assert!(queue.is_running(), "the test must queue blob work");
+                std::task::Poll::Pending
+            }
+        }
+    })
+    .await
+}
+
+/// A blob that one device adds goes up through its blob queue, and a document on another device
+/// that refers to it brings it down once through that device's queue.
+async fn queue_round_trip(
+    account: &AccountScope,
+    workspace: &str,
+    web: CompatV027Adapter<BlobTransport>,
+    native: CompatV027Adapter<BlobTransport>,
+) {
+    let session = |client: u64| {
+        let mut session = WorkspaceSession::new(
+            workspace,
+            &account.user_id,
+            client,
+            HostKind::Native,
+            SERVER,
+            account.origin.as_str(),
+            1_000,
+        )
+        .unwrap();
+        session
+            .bind_document_peer(Box::new(LegacyDocumentPeer::new(
+                account.clone(),
+                SpaceKind::Workspace(workspace.into()),
+                IdConverter::new(workspace),
+            )))
+            .unwrap();
+        Mutex::new(session)
+    };
+    let image = [PNG.as_slice(), b"queue round trip"].concat();
+    let key = compute_blob_key(&image);
+    let (web_session, native_session) = (session(401), session(402));
+    assert!(
+        web_session
+            .lock()
+            .unwrap()
+            .queue_editor_blob(&key, Arc::new(image.clone()), "image/png", 1_500)
+            .unwrap()
+    );
+    let report = blob_pass(&mut BlobSyncQueue::new(), &web_session, Box::new(web)).await;
+    assert_eq!(report.uploaded.as_slice(), std::slice::from_ref(&key));
+
+    let doc = {
+        let mut session = native_session.lock().unwrap();
+        let (doc, _) = session
+            .create_document("Shared", EditorDocMode::Page, None, 1_600)
+            .unwrap();
+        let doc = doc.id.as_str().to_owned();
+        let mut editor = PageDocSession::new(&doc, 403).unwrap();
+        editor
+            .apply_remote_update_v1(&session.doc_update_v1(&doc).unwrap())
+            .unwrap();
+        let vector = editor.encode_state_vector_v1().unwrap();
+        editor
+            .add_block(
+                "shared-image",
+                BlockSpec::Image {
+                    source_id: key.clone(),
+                    caption: String::new(),
+                    width: 1.0,
+                    height: 1.0,
+                    xywh: None,
+                },
+                Some("note-1"),
+                None,
+                1_700,
+            )
+            .unwrap();
+        session
+            .merge_local_doc_update(&doc, &editor.encode_diff_v1(&vector).unwrap(), 1_700)
+            .unwrap();
+        doc
+    };
+    let mut queue = BlobSyncQueue::new();
+    let report = blob_pass(&mut queue, &native_session, Box::new(native)).await;
+    assert_eq!(
+        report.fetched.as_slice(),
+        std::slice::from_ref(&key),
+        "{doc}"
+    );
+    let mut session = native_session.lock().unwrap();
+    assert_eq!(session.displayable_blob(&key).as_deref(), Some(&image));
+    assert!(session.blob_record(&key).is_none());
+    assert_eq!(session.take_unpersisted_fetched_blobs().len(), 1);
 }
 
 #[tokio::test]

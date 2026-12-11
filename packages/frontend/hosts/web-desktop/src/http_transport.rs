@@ -18,6 +18,17 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn request(this: &WebHttpTransport, options: &Object) -> Result<Promise, JsValue>;
 
+    #[wasm_bindgen(method, catch, js_name = startRequest)]
+    fn start_request(this: &WebHttpTransport, options: &Object) -> Result<WebRequest, JsValue>;
+
+    type WebRequest;
+
+    #[wasm_bindgen(method, getter)]
+    fn result(this: &WebRequest) -> Promise;
+
+    #[wasm_bindgen(method, js_name = cancel)]
+    fn cancel_request(this: &WebRequest);
+
     #[wasm_bindgen(method, catch, js_name = openStream)]
     fn open_stream(this: &WebHttpTransport, options: &Object) -> Result<WebStreamBody, JsValue>;
 
@@ -32,6 +43,14 @@ extern "C" {
 
     #[wasm_bindgen(method)]
     fn cancel(this: &WebStreamBody);
+}
+
+struct CancelRequest(WebRequest);
+
+impl Drop for CancelRequest {
+    fn drop(&mut self) {
+        self.0.cancel_request();
+    }
 }
 
 /// Cancels its fetch when dropped, also before the response head arrives.
@@ -63,18 +82,19 @@ impl ChunkSource for WebChunks {
 pub(crate) struct WebHttp {
     pub transport: WebHttpTransport,
     pub account: Rc<RefCell<Option<String>>>,
+    pub abort_on_drop: bool,
 }
 
 impl RawHttpTransport for WebHttpTransport {
     fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
-        request_http(self, request, None)
+        request_http(self, request, None, false)
     }
 }
 
 impl RawHttpTransport for WebHttp {
     fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
         let account = self.account.borrow().clone();
-        request_http(&self.transport, request, account)
+        request_http(&self.transport, request, account, self.abort_on_drop)
     }
 }
 
@@ -106,6 +126,7 @@ fn request_http<'a>(
     transport: &'a WebHttpTransport,
     request: RawHttpRequest,
     account_id: Option<String>,
+    abort_on_drop: bool,
 ) -> RemoteFuture<'a, RawHttpResponse> {
     Box::pin(async move {
         let options = request_options(request)?;
@@ -113,12 +134,20 @@ fn request_http<'a>(
             Reflect::set(&options, &"accountId".into(), &id.as_str().into())
                 .map_err(|_| bridge_error())?;
         }
-        let promise = transport
-            .request(&options)
-            .map_err(|_| RemoteError::TransientNetwork)?;
-        let response = JsFuture::from(promise)
-            .await
-            .map_err(|_| RemoteError::TransientNetwork)?;
+        let response = if abort_on_drop {
+            let pending = CancelRequest(
+                transport
+                    .start_request(&options)
+                    .map_err(|_| RemoteError::TransientNetwork)?,
+            );
+            JsFuture::from(pending.0.result()).await
+        } else {
+            let promise = transport
+                .request(&options)
+                .map_err(|_| RemoteError::TransientNetwork)?;
+            JsFuture::from(promise).await
+        }
+        .map_err(|_| RemoteError::TransientNetwork)?;
         decode_response(response)
     })
 }

@@ -171,20 +171,18 @@ pub(super) fn author_share_blocks_idempotent(
                             session
                                 .add_block(
                                     &block_id,
-                                    BlockSpec::Image {
+                                    BlockSpec::SizedImage {
                                         source_id: content_key.clone(),
                                         caption: String::new(),
                                         width: 0.0,
                                         height: 0.0,
                                         xywh: None,
+                                        size: data.len() as i64,
                                     },
                                     Some(note_id),
                                     None,
                                     ts,
                                 )
-                                .map_err(|e| StoreError::YOcto(e.to_string()))?;
-                            session
-                                .set_block_size_bytes(&block_id, data.len() as i64, ts)
                                 .map_err(|e| StoreError::YOcto(e.to_string()))?;
                         }
                         _ => {

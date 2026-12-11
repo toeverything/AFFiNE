@@ -1,4 +1,8 @@
-//! Queued upload blobs that the session holds and SQLite does not hold yet.
+//! Queued upload blobs that the session holds and SQLite does not hold yet, and the blobs and
+//! upload receipts that the blob sync of a cloud session brings.
+
+#[cfg(feature = "cloud-sync")]
+use std::sync::Arc;
 
 use affine_store::sqlite::SetBlob;
 
@@ -27,9 +31,6 @@ impl SqliteWorkspaceStore {
         for key in &stale {
             session.unpersisted_blobs.remove(key);
         }
-        if keys.is_empty() {
-            return Ok(());
-        }
         let peer = Self::resolve_session_peer(session, peer);
         let mut rest = keys.as_slice();
         while !rest.is_empty() {
@@ -57,7 +58,87 @@ impl SqliteWorkspaceStore {
             }
             rest = tail;
         }
+        // A receipt can arrive before the bytes reach SQLite. Write the bytes first.
+        #[cfg(feature = "cloud-sync")]
+        self.persist_fetched_blobs(session, &peer).await?;
         Ok(())
+    }
+}
+
+#[cfg(feature = "cloud-sync")]
+impl SqliteWorkspaceStore {
+    /// Store the blobs that the session fetched from the server as uploaded to `peer`, and
+    /// record the upload receipts of the session. A failed write keeps them for the next flush.
+    async fn persist_fetched_blobs(
+        &self,
+        session: &mut WorkspaceSession,
+        peer: &str,
+    ) -> ClientResult<()> {
+        let blobs = session.take_unpersisted_fetched_blobs();
+        let receipts = session.take_unrecorded_blob_receipts();
+        if blobs.is_empty() && receipts.is_empty() {
+            return Ok(());
+        }
+        let written = self.write_fetched_blobs(&blobs, &receipts, peer).await;
+        if written.is_err() {
+            session.requeue_blob_writes(&blobs, &receipts);
+        }
+        written
+    }
+
+    async fn write_fetched_blobs(
+        &self,
+        blobs: &[(String, Arc<Vec<u8>>)],
+        receipts: &[(String, i64)],
+        peer: &str,
+    ) -> ClientResult<()> {
+        if !blobs.is_empty() {
+            let batch = blobs
+                .iter()
+                .map(|(key, data)| SetBlob {
+                    key: key.clone(),
+                    mime: crate::space_sync::sniff_blob_mime(data).to_owned(),
+                    data: data.as_ref().clone(),
+                })
+                .collect();
+            self.storage.set_blobs_batch(batch).await?;
+        }
+        if peer.trim().is_empty() {
+            return Ok(());
+        }
+        // A fetched blob is on the server already, so it never goes up from this store.
+        let uploaded = blobs
+            .iter()
+            .map(|(key, _)| (key.as_str(), 0))
+            .chain(receipts.iter().map(|(key, at)| (key.as_str(), *at)));
+        for (key, at_ms) in uploaded {
+            self.storage
+                .set_blob_uploaded_at(peer, key, Some(super::millis_to_naive_utc(at_ms)))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Put each blob that this store holds and `peer` has not confirmed back into the upload
+    /// queue of `session`, as a cold start does.
+    pub async fn restore_pending_blob_uploads(
+        &self,
+        session: &mut WorkspaceSession,
+        now_ms: i64,
+    ) -> ClientResult<usize> {
+        let peer = Self::resolve_session_peer(session, None);
+        if peer.trim().is_empty() {
+            return Ok(0);
+        }
+        let mut restored = 0;
+        for pending in self.storage.list_pending_blob_uploads(&peer).await? {
+            if let Some(blob) = self.storage.get_blob(&pending.key).await?
+                && session.restore_pending_upload(&pending.key, &blob.mime, blob.data, now_ms)
+            {
+                restored += 1;
+            }
+        }
+        Ok(restored)
     }
 }
 
@@ -114,6 +195,40 @@ mod tests {
             );
             assert_eq!(session.unpersisted_blob_keys().count(), 0);
         }
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    #[tokio::test]
+    async fn a_receipt_can_arrive_before_the_first_sqlite_flush() {
+        let store = SqliteWorkspaceStore::open_in_memory("ws-early-blob-receipt")
+            .await
+            .expect("open store");
+        let mut session = store
+            .load_workspace_session("user", 3, HostKind::Native, "", "", 1_000)
+            .await
+            .expect("load session");
+        let bytes = b"the server replied before SQLite wrote".to_vec();
+        let key = compute_blob_key(&bytes);
+        session
+            .queue_blob_upload(&key, bytes.clone(), "application/octet-stream", 1_001)
+            .expect("queue blob");
+        session.record_blob_receipt(&key, 1_002);
+        assert!(store.get_blob(&key).await.expect("read blob").is_none());
+        store
+            .flush_session_mutations(&mut session, Some("cloud"), 1_003)
+            .await
+            .expect("flush");
+        assert_eq!(
+            store.get_blob(&key).await.expect("read blob").unwrap().data,
+            bytes
+        );
+        assert!(
+            store
+                .pending_blob_uploads("cloud")
+                .await
+                .expect("pending uploads")
+                .is_empty()
+        );
     }
 
     #[test]

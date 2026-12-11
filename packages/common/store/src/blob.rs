@@ -1,16 +1,18 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use sha2::{Digest, Sha256};
 
-/// Compute the canonical content-addressed blob key (base64url-no-pad SHA-256) for `bytes`.
+/// Compute the canonical content-addressed blob key of `bytes`: the SHA-256 digest in padded
+/// base64url, 44 characters with one trailing `=`. This is the key that `sha()` of BlockSuite
+/// `0.27.5` (`blocksuite/framework/global/src/utils/crypto.ts`) writes.
 pub fn compute_blob_key(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    URL_SAFE_NO_PAD.encode(digest)
+    URL_SAFE.encode(Sha256::digest(bytes))
 }
 
-/// Check a blob key against its SHA-256 digest with or without base64url padding.
+/// Check a blob key against the SHA-256 digest of `bytes`. The key can be the padded 44-character
+/// form or the 43-character form without padding that older native builds wrote.
 pub fn matches_blob_sha256(key: &str, bytes: &[u8]) -> bool {
-    let digest_key = compute_blob_key(bytes);
-    key.strip_suffix('=').unwrap_or(key) == digest_key
+    let canonical = compute_blob_key(bytes);
+    key == canonical || canonical.strip_suffix('=') == Some(key)
 }
 
 /// Compute the 64-character lowercase hexadecimal SHA-256 digest of `bytes`.
@@ -108,11 +110,36 @@ pub enum BlobSource {
 mod tests {
     use super::*;
 
+    /// Version 1 of the blob key contract: the output of BlockSuite `0.27.5` `sha()` for each input.
+    /// These keys are on disk and on the server. Never change them.
+    const BLOB_KEY_CONTRACT_V1: [(&[u8], &str); 3] = [
+        (b"", "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU="),
+        (b"abc", "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0="),
+        (
+            b"hello world",
+            "uU0nuZNNPgilLlLX2n2r-sSE7-N6U4DukIj3rOLvzek=",
+        ),
+    ];
+
     #[test]
-    fn blob_sha256_accepts_both_encodings_and_rejects_other_keys() {
+    fn blob_keys_match_the_v1_contract_and_reads_accept_both_lengths() {
+        for (bytes, key) in BLOB_KEY_CONTRACT_V1 {
+            assert_eq!(compute_blob_key(bytes), key);
+            assert_eq!(key.len(), 44);
+            assert!(matches_blob_sha256(key, bytes), "{key}");
+            assert!(matches_blob_sha256(&key[..43], bytes), "{key}");
+        }
+        let every_byte: Vec<u8> = (0..=255).collect();
+        assert_eq!(
+            compute_blob_key(&every_byte),
+            "QK_y6dLYki5Hr9RkjmlnSXFYeF-9Hahw5xECZr-USIA="
+        );
+    }
+
+    #[test]
+    fn blob_sha256_accepts_only_the_digest_with_or_without_padding() {
         let bytes = b"abc";
         let key = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0";
-        assert_eq!(compute_blob_key(bytes), key);
         for (candidate, expected) in [
             (key.to_string(), true),
             (format!("{key}="), true),

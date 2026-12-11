@@ -131,6 +131,14 @@ export function createWebHttpTransport({
         if (timeout) clearTimeout(timer);
       }
     },
+    startRequest(options) {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), 15_000);
+      const result = this.request({ ...options, signal: abort.signal }).finally(
+        () => clearTimeout(timer)
+      );
+      return { result, cancel: () => abort.abort() };
+    },
     /**
      * Send a request and give its body as it arrives. `head` resolves with the status and the
      * headers, `read()` resolves the next chunk, or `null` after the last one, and `cancel()`

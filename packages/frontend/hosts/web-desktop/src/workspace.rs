@@ -8,8 +8,10 @@ use std::{
 use affine_client::{
     ClientError, ClientResult, WorkspaceSession, WorkspaceSyncStatus,
     auth::AuthEffect,
+    doc_sync::SyncWake,
     enable_cloud::SourceFuture,
-    remote::{OpaqueEventHub, OpaqueLinkGuard, RemoteError},
+    remote::{BlobPort, OpaqueEventHub, OpaqueLinkGuard, RemoteError},
+    space_sync::{BlobSyncAccess, BlobSyncQueue, tick_waker},
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_desktop::{
@@ -54,7 +56,13 @@ pub(crate) struct Replica {
     deleted: BTreeSet<String>,
     pending_ops: Array,
     storage_failed: bool,
+    /// The blob uploads and downloads of the replica.
+    blobs: BlobSyncQueue,
+    pending_blob_uploads: crate::blobs::PendingUploads,
 }
+
+/// Makes the blob port of a replica pass.
+pub(crate) type BlobPorts = Rc<dyn Fn() -> Box<dyn BlobPort>>;
 
 impl Replica {
     fn lock_error<T>(_: T) -> ClientError {
@@ -95,6 +103,7 @@ impl Replica {
                 receipt.is_some(),
             ));
         }
+        crate::blobs::queue_blob_writes(&mut session, &self.pending_ops);
         for id in session.drain_pending_deleted_docs() {
             self.unpushed.remove(&id);
             self.pending_ops
@@ -132,6 +141,45 @@ impl Replica {
             WorkspaceSyncStatus::PermissionRevoked => Err(RemoteError::PermissionRevoked.into()),
             _ => Ok(()),
         }
+    }
+
+    /// Read blobs in each active tab. Only the tab with the write lease uploads them.
+    fn tick_blobs(
+        &mut self,
+        sends: bool,
+        ports: &BlobPorts,
+        wake: &SyncWake,
+        now: i64,
+    ) -> Option<RemoteError> {
+        let io = self.io.clone();
+        let access = if !sends || !self.active {
+            BlobSyncAccess::Paused
+        } else if io.can_write() {
+            BlobSyncAccess::ReadWrite
+        } else {
+            BlobSyncAccess::ReadOnly
+        };
+        let waker = tick_waker(wake.clone());
+        if access == BlobSyncAccess::ReadWrite {
+            self.pending_blob_uploads
+                .poll(&io, &self.session, &waker, now);
+        }
+        let report = self
+            .blobs
+            .poll(
+                &self.session,
+                access,
+                || (ports(), Box::new(crate::blobs::StoredBlobs(io))),
+                &waker,
+                now,
+            )
+            .ok()??;
+        if !report.uploaded.is_empty() || !report.fetched.is_empty() {
+            waker.wake();
+        }
+        report
+            .stopped
+            .filter(|error| *error == RemoteError::PermissionRevoked)
     }
 
     fn pending(&self) -> ClientResult<usize> {
@@ -310,6 +358,9 @@ pub(crate) struct WebHost {
     pub sign_out_copies: Vec<WebSignOutCopy>,
     /// The custom events of the connections of every replica.
     pub opaque_events: OpaqueEventHub,
+    /// The ports and the clock wake of the blob sync. Only the host of the replica clock has
+    /// them.
+    pub blob_sync: Option<(BlobPorts, SyncWake)>,
 }
 
 impl DesktopCloudHost for WebHost {
@@ -353,6 +404,7 @@ impl DesktopCloudHost for WebHost {
                             replica.events.set_enabled(false);
                             let mut session =
                                 replica.session.lock().map_err(Replica::lock_error)?;
+                            replica.blobs.stop(Some(&mut session));
                             replica.socket.stop(&mut session, now)?;
                         }
                     }
@@ -465,7 +517,7 @@ impl DesktopCloudHost for WebHost {
             .map_err(browser_error)?;
             let io: WorkspaceIo = into_workspace_io(io_value)?;
             let now = js_sys::Date::now() as i64;
-            let open = (|| {
+            let open = (|| -> ClientResult<DesktopCloudWorkspace> {
                 let unpushed: BTreeMap<_, _> = io
                     .unpushed_docs()
                     .iter()
@@ -519,6 +571,8 @@ impl DesktopCloudHost for WebHost {
                         deleted,
                         pending_ops: Array::new(),
                         storage_failed: false,
+                        blobs: BlobSyncQueue::new(),
+                        pending_blob_uploads: Default::default(),
                     },
                 );
                 Ok(replica)
@@ -526,7 +580,9 @@ impl DesktopCloudHost for WebHost {
             if open.is_err() {
                 let _ = io.close();
             }
-            open
+            let replica = open?;
+            crate::blobs::restore_pending_uploads(&io, &replica.session, now).await;
+            Ok(replica)
         })
     }
 
@@ -583,9 +639,14 @@ impl DesktopCloudHost for WebHost {
             let docs = visible
                 .filter(|(account, workspace, _)| *account == scope && *workspace == id)
                 .map_or(&[][..], |(_, _, docs)| docs);
-            if let Err(ClientError::Remote(error)) =
-                replica.tick_sending(docs, sends(scope, id), now)
+            let sending = sends(scope, id);
+            let sync = replica.tick_sending(docs, sending, now);
+            if let Some((ports, wake)) = &self.blob_sync
+                && let Some(error) = replica.tick_blobs(sending && sync.is_ok(), ports, wake, now)
             {
+                errors.push((scope.clone(), Some(id.clone()), error));
+            }
+            if let Err(ClientError::Remote(error)) = sync {
                 let workspace = (error != RemoteError::SessionExpired).then(|| id.clone());
                 errors.push((scope.clone(), workspace, error));
             }
