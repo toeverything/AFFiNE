@@ -120,11 +120,11 @@ async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<Workspace
         .context("failed to read SQLite workspace space_id")?
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("SQLite workspace has no stored space_id"))?;
-    let blobs = storage
-        .list_blobs()
+    let blob_count = storage
+        .count_blobs()
         .await
-        .context("failed to list SQLite blobs")?;
-
+        .context("failed to count SQLite blobs")?;
+    let blob_count = usize::try_from(blob_count)?;
     let root_bytes = storage
         .get_doc_readonly(&space_id)
         .await
@@ -152,7 +152,7 @@ async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<Workspace
             userdata.push((table, source_doc_id, bytes));
         }
     }
-    Ok((space_id, root_bytes, db_tables, userdata, blobs.len()))
+    Ok((space_id, root_bytes, db_tables, userdata, blob_count))
 }
 
 fn is_readonly_shm_error(err: &anyhow::Error) -> bool {

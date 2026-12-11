@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::poll_fn;
 
 use chrono::NaiveDateTime;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
@@ -11,6 +12,13 @@ use crate::error::{StoreError, StoreResult};
 
 /// Rows in one multi-row blob upsert (4 bound values each, below the 999 limit).
 const BLOB_UPSERT_CHUNK: usize = 200;
+
+/// The count and total size of non-deleted blobs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlobStats {
+    pub count: u64,
+    pub total_bytes: u64,
+}
 
 /// Upsert `blobs` in input order and clear their soft-delete timestamps.
 ///
@@ -327,6 +335,49 @@ impl SqliteDocStorage {
             .collect()
     }
 
+    /// Count non-deleted blobs.
+    pub async fn count_blobs(&self) -> StoreResult<u64> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM blobs WHERE deleted_at IS NULL")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// Get the blob count and the sum of positive sizes.
+    pub async fn get_blob_stats(&self) -> StoreResult<BlobStats> {
+        let stats = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN size > 0 THEN size ELSE 0 END), 0) \
+             FROM blobs WHERE deleted_at IS NULL",
+        )
+        .fetch_one(&self.pool)
+        .await;
+        match stats {
+            Ok((count, total_bytes)) => Ok(BlobStats {
+                count: u64::try_from(count).unwrap_or(0),
+                total_bytes: u64::try_from(total_bytes).unwrap_or(0),
+            }),
+            Err(sqlx::Error::Database(err)) if err.message().contains("integer overflow") => {
+                let mut sizes = sqlx::query_scalar::<_, i64>(
+                    "SELECT CASE WHEN size > 0 THEN size ELSE 0 END \
+                     FROM blobs WHERE deleted_at IS NULL",
+                )
+                .fetch(&self.pool);
+                let mut count = 0u64;
+                let mut total_bytes = 0u64;
+                while let Some(size) = poll_fn(|cx| sizes.as_mut().poll_next(cx)).await {
+                    count += 1;
+                    total_bytes = total_bytes
+                        .checked_add(u64::try_from(size?).unwrap_or(0))
+                        .ok_or_else(|| {
+                            sqlx::Error::InvalidArgument("total blob size exceeds u64::MAX".into())
+                        })?;
+                }
+                Ok(BlobStats { count, total_bytes })
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
     /// Record or clear the `uploaded_at` timestamp for `(peer, blob_id)` in `peer_blob_sync`.
     pub async fn set_blob_uploaded_at(
         &self,
@@ -398,6 +449,119 @@ impl SqliteDocStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn blob_count_and_stats_on_read_only_handles() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().unwrap();
+        let dir = std::env::temp_dir().join(format!("affine-store-blob-stats-{nonce:x}"));
+        std::fs::create_dir(&dir).unwrap();
+        let timestamp = "2000-01-01 00:00:00";
+        let cases = [
+            ("empty", &[][..], 0, Some(0), false),
+            (
+                "positive",
+                &[(7i64, timestamp, None)][..],
+                1,
+                Some(7),
+                false,
+            ),
+            (
+                "deleted",
+                &[(7, timestamp, None), (21, timestamp, Some(timestamp))][..],
+                1,
+                Some(7),
+                false,
+            ),
+            (
+                "non-positive",
+                &[
+                    (7, timestamp, None),
+                    (-4, timestamp, None),
+                    (0, timestamp, None),
+                ][..],
+                3,
+                Some(7),
+                false,
+            ),
+            (
+                "invalid-timestamp",
+                &[(7, "invalid timestamp", None)][..],
+                1,
+                Some(7),
+                true,
+            ),
+            (
+                "sum-above-i64-max",
+                &[
+                    (i64::MAX, timestamp, None),
+                    (1, timestamp, None),
+                    (-4, timestamp, None),
+                    (0, timestamp, None),
+                    (9, timestamp, Some(timestamp)),
+                ][..],
+                4,
+                Some((i64::MAX as u64) + 1),
+                false,
+            ),
+            (
+                "sum-above-u64-max",
+                &[
+                    (i64::MAX, timestamp, None),
+                    (i64::MAX, timestamp, None),
+                    (2, timestamp, None),
+                ][..],
+                3,
+                None,
+                false,
+            ),
+        ];
+        for (name, rows, count, total_bytes, invalid_timestamp) in cases {
+            let path = dir.join(format!("{name}.db"));
+            let writer = SqliteDocStorage::open_single_file(&path).await.unwrap();
+            for (key, &(size, created_at, deleted_at)) in rows.iter().enumerate() {
+                sqlx::query(
+                    "INSERT INTO blobs (key, data, mime, size, created_at, deleted_at) \
+                     VALUES (?, x'', 'image/png', ?, ?, ?)",
+                )
+                .bind(key.to_string())
+                .bind(size)
+                .bind(created_at)
+                .bind(deleted_at)
+                .execute(&writer.pool)
+                .await
+                .unwrap();
+            }
+            writer.close().await;
+
+            let path = path.to_string_lossy();
+            let readers = [
+                SqliteDocStorage::open_read_only(path.as_ref()),
+                SqliteDocStorage::open_backup_immutable(path.as_ref()).unwrap(),
+            ];
+            for reader in readers {
+                assert_eq!(reader.count_blobs().await.unwrap(), count, "{name}");
+                let stats = reader.get_blob_stats().await;
+                if let Some(total_bytes) = total_bytes {
+                    assert_eq!(stats.unwrap(), BlobStats { count, total_bytes }, "{name}");
+                } else {
+                    assert!(matches!(
+                        stats,
+                        Err(StoreError::Sqlx(sqlx::Error::InvalidArgument(message)))
+                            if message == "total blob size exceeds u64::MAX"
+                    ));
+                }
+                if invalid_timestamp {
+                    assert!(matches!(
+                        reader.list_blobs().await,
+                        Err(StoreError::Sqlx(sqlx::Error::ColumnDecode { index, .. }))
+                            if index.contains("created_at")
+                    ));
+                }
+                reader.close().await;
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn blob_crud_soft_delete_release_and_peer_sync_clock() {

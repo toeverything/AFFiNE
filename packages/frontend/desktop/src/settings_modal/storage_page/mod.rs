@@ -217,12 +217,11 @@ impl SettingsModal {
                                     let db = affine_store::sqlite::SqliteDocStorage::open_read_only(
                                         path.to_string_lossy(),
                                     );
-                                    let blobs = db.list_blobs().await?;
-                                    let bytes = blobs
-                                        .iter()
-                                        .filter_map(|blob| usize::try_from(blob.size).ok())
-                                        .sum();
-                                    Ok::<_, anyhow::Error>((blobs.len(), bytes))
+                                    let stats = db.get_blob_stats().await?;
+                                    Ok::<_, anyhow::Error>((
+                                        usize::try_from(stats.count)?,
+                                        usize::try_from(stats.total_bytes)?,
+                                    ))
                                 })
                             })
                             .await;
