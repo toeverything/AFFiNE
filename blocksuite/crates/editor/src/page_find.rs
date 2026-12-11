@@ -6,6 +6,7 @@ use blocksuite_playground_doc::{
     text_search::TextSearch,
 };
 use ui::{AnyElement, div, prelude::*, px};
+use unicode_segmentation::UnicodeSegmentation;
 use y_octo::RelativePosition;
 
 use crate::{
@@ -39,14 +40,68 @@ pub enum FindUpdate {
     Replacement,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct FindOptions {
+    pub match_case: bool,
+    pub whole_word: bool,
+}
+
+pub(crate) struct FindText {
+    search: TextSearch,
+    whole_word: bool,
+    boundaries: Vec<bool>,
+}
+
+impl FindText {
+    pub(crate) fn new(query: &str, options: FindOptions) -> Self {
+        Self {
+            search: TextSearch::new(query, options.match_case),
+            whole_word: options.whole_word,
+            boundaries: Vec::new(),
+        }
+    }
+
+    pub(crate) fn matches(&mut self, text: &str, mut hit: impl FnMut(Range<usize>)) {
+        if !self.whole_word {
+            self.search.matches(text, hit);
+            return;
+        }
+        let boundaries = &mut self.boundaries;
+        let mut ready = false;
+        self.search.matches_where(text, |range| {
+            if !ready {
+                boundaries.clear();
+                boundaries.resize(text.len() + 1, false);
+                let ascii = text.is_ascii();
+                let mut offset = 0;
+                for word in text.split_word_bounds() {
+                    boundaries[offset] = true;
+                    offset += if ascii {
+                        word.len()
+                    } else {
+                        word.encode_utf16().count()
+                    };
+                }
+                boundaries[offset] = true;
+                ready = true;
+            }
+            let accepted = boundaries[range.start] && boundaries[range.end];
+            if accepted {
+                hit(range);
+            }
+            accepted
+        });
+    }
+}
+
 #[derive(Default)]
 pub struct PageFind {
     page: Option<(String, u64)>,
     layout: Option<Rc<FlowLayout>>,
     query: String,
-    match_case: bool,
+    options: FindOptions,
     title_visible: bool,
-    search: Option<TextSearch>,
+    search: Option<FindText>,
     hits: Vec<Hit>,
     block_starts: Vec<usize>,
     previous_hits: Vec<Hit>,
@@ -66,7 +121,17 @@ impl PageFind {
         query: &str,
         match_case: bool,
     ) -> FindUpdate {
-        self.sync_with_document(snapshot, revision, layout, query, match_case, None)
+        self.sync_with_document(
+            snapshot,
+            revision,
+            layout,
+            query,
+            FindOptions {
+                match_case,
+                whole_word: false,
+            },
+            None,
+        )
     }
 
     pub fn sync_with_document(
@@ -75,12 +140,12 @@ impl PageFind {
         revision: u64,
         layout: &Rc<FlowLayout>,
         query: &str,
-        match_case: bool,
+        options: FindOptions,
         document: Option<&PageDocSession>,
     ) -> FindUpdate {
         let doc_id = &snapshot.doc_id;
         let same_page = self.page.as_ref().is_some_and(|(id, _)| id == doc_id);
-        let same_query = self.query == query && self.match_case == match_case;
+        let same_query = self.query == query && self.options == options;
         let same_layout = self
             .layout
             .as_ref()
@@ -112,8 +177,8 @@ impl PageFind {
         }
         if query_changed {
             self.query.replace_range(.., query);
-            self.match_case = match_case;
-            self.search = (!query.is_empty()).then(|| TextSearch::new(query, match_case));
+            self.options = options;
+            self.search = (!query.is_empty()).then(|| FindText::new(query, options));
         }
 
         let old_layout = self.layout.replace(Rc::clone(layout));
@@ -539,7 +604,7 @@ fn add_block_hits<'a>(
     index: usize,
     snapshot: &'a PageSnapshot,
     title_visible: bool,
-    search: &mut TextSearch,
+    search: &mut FindText,
     tables: &mut TableSearch<'a>,
     hits: &mut Vec<Hit>,
 ) {

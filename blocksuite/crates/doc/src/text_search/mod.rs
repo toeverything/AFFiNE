@@ -32,6 +32,14 @@ impl TextSearch {
     }
 
     pub fn matches(&mut self, source: &str, mut found: impl FnMut(Range<usize>)) {
+        self.matches_where(source, |range| {
+            found(range);
+            true
+        });
+    }
+
+    /// Skip past accepted matches. Test overlapping starts when a candidate is rejected.
+    pub fn matches_where(&mut self, source: &str, mut accept: impl FnMut(Range<usize>) -> bool) {
         if self.needle.is_empty() || source.is_empty() {
             return;
         }
@@ -44,13 +52,11 @@ impl TextSearch {
                 self.folded.make_ascii_lowercase();
                 &self.folded
             };
-            for (start, matched) in text.match_indices(&self.needle) {
-                found(start..start + matched.len());
-            }
+            literal_matches(text, &self.needle, true, accept);
             return;
         }
         if self.literal {
-            literal_matches(source, &self.needle, found);
+            literal_matches(source, &self.needle, false, accept);
             return;
         }
         if source
@@ -60,7 +66,7 @@ impl TextSearch {
             self.folded.clear();
             self.folded.push_str(source);
             self.folded.make_ascii_lowercase();
-            literal_matches(&self.folded, &self.needle, found);
+            literal_matches(&self.folded, &self.needle, false, accept);
             return;
         }
 
@@ -84,8 +90,8 @@ impl TextSearch {
             if let (Some(&from), Some(&to)) = (self.offsets.get(start), self.offsets.get(end))
                 && from != usize::MAX
                 && to != usize::MAX
+                && accept(from..to)
             {
-                found(from..to);
                 cursor = end;
             } else if let Some(ch) = self
                 .folded
@@ -101,17 +107,42 @@ impl TextSearch {
     }
 }
 
-fn literal_matches(text: &str, needle: &str, mut found: impl FnMut(Range<usize>)) {
-    let mut previous_end = 0;
+fn literal_matches(
+    text: &str,
+    needle: &str,
+    ascii: bool,
+    mut accept: impl FnMut(Range<usize>) -> bool,
+) {
+    let len = if ascii {
+        needle.len()
+    } else {
+        needle.encode_utf16().count()
+    };
+    let mut cursor = 0;
     let mut offset = 0;
-    let len = needle.encode_utf16().count();
-    for (start, matched) in text.match_indices(needle) {
-        offset += text
-            .get(previous_end..start)
-            .map_or(0, |gap| gap.encode_utf16().count());
-        found(offset..offset + len);
-        offset += len;
-        previous_end = start + matched.len();
+    'restart: loop {
+        let mut previous_end = cursor;
+        for (relative, matched) in text[cursor..].match_indices(needle) {
+            let start = cursor + relative;
+            let gap = &text[previous_end..start];
+            offset += if ascii {
+                gap.len()
+            } else {
+                gap.encode_utf16().count()
+            };
+            if accept(offset..offset + len) {
+                previous_end = start + matched.len();
+                offset += len;
+            } else {
+                let Some(first) = matched.chars().next() else {
+                    break 'restart;
+                };
+                cursor = start + first.len_utf8();
+                offset += first.len_utf16();
+                continue 'restart;
+            }
+        }
+        break;
     }
 }
 

@@ -132,6 +132,123 @@ fn node_style_changes(
     changes
 }
 
+struct BranchCleanup<'a> {
+    map_id: &'a str,
+    removals: Vec<String>,
+    upserts: Vec<(String, MindmapNodeSpec)>,
+}
+
+fn plan_branch_cleanup<'a>(
+    elements: &'a [SurfaceElement],
+    source: &str,
+    destination: Option<&str>,
+    moving: &BTreeSet<String>,
+    is_unlocked: impl Fn(&str) -> bool,
+) -> Option<Vec<BranchCleanup<'a>>> {
+    let mut plan = Vec::new();
+    for element in elements {
+        if element.id == source
+            || Some(element.id.as_str()) == destination
+            || !matches!(element.kind, SurfaceElementKind::Mindmap(_))
+        {
+            continue;
+        }
+        // The typed tree hides duplicate memberships and their parent links.
+        let Some(children) = element
+            .props
+            .get("children")
+            .and_then(serde_json::Value::as_object)
+        else {
+            continue;
+        };
+        let removals: Vec<_> = moving
+            .iter()
+            .filter(|id| children.contains_key(*id))
+            .cloned()
+            .collect();
+        if removals.is_empty() {
+            continue;
+        }
+        if !is_unlocked(&element.id) {
+            return None;
+        }
+
+        let parent_of = |id: &str| {
+            children
+                .get(id)?
+                .get("parent")?
+                .as_str()
+                .filter(|id| !id.is_empty())
+        };
+        let mut upserts = Vec::new();
+        for (id, node) in children {
+            if moving.contains(id) {
+                continue;
+            }
+            let Some(parent) = parent_of(id).filter(|parent| moving.contains(*parent)) else {
+                continue;
+            };
+            if !is_unlocked(id) {
+                return None;
+            }
+            let mut ancestor = Some(parent);
+            for _ in &removals {
+                let Some(removed) = ancestor.filter(|ancestor| moving.contains(*ancestor)) else {
+                    break;
+                };
+                ancestor = parent_of(removed);
+            }
+            let parent = ancestor
+                .filter(|ancestor| {
+                    *ancestor != id
+                        && !moving.contains(*ancestor)
+                        && children.contains_key(*ancestor)
+                })
+                .map(str::to_owned);
+            upserts.push((
+                id.clone(),
+                MindmapNodeSpec {
+                    index: node
+                        .get("index")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("a0")
+                        .into(),
+                    parent,
+                    collapsed: node
+                        .get("collapsed")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                },
+            ));
+        }
+
+        // If the old root moved, let one surviving branch root keep the others attached.
+        let surviving_root = children
+            .keys()
+            .find(|id| !moving.contains(*id) && parent_of(id).is_none())
+            .or_else(|| {
+                upserts
+                    .iter()
+                    .find(|(_, node)| node.parent.is_none())
+                    .map(|(id, _)| id)
+            })
+            .cloned();
+        if let Some(root) = surviving_root {
+            for (id, node) in &mut upserts {
+                if *id != root && node.parent.is_none() {
+                    node.parent = Some(root.clone());
+                }
+            }
+        }
+        plan.push(BranchCleanup {
+            map_id: &element.id,
+            removals,
+            upserts,
+        });
+    }
+    Some(plan)
+}
+
 impl PlaygroundView {
     pub(in crate::edgeless) fn begin_mindmap_branch_drag(
         &mut self,
@@ -178,7 +295,7 @@ impl PlaygroundView {
                 })
         };
         let groups = page_group_parents(&snapshot);
-        let is_unlocked = |id| surface_element_unlocked(elements, &groups, id);
+        let is_unlocked = |id: &str| surface_element_unlocked(elements, &groups, id);
         let original = maps(&drag.source_map_id)?;
         if groups
             .get(drag.source_map_id.as_str())
@@ -197,11 +314,29 @@ impl PlaygroundView {
             return None;
         }
 
+        let target_map = match &drag.target {
+            MindmapBranchDrop::Attach { map_id, .. } => Some(map_id.as_str()),
+            _ => None,
+        };
+        let crosses_maps = target_map != Some(drag.source_map_id.as_str());
+        let (remove, cleanup) = if crosses_maps {
+            (
+                moving.iter().cloned().collect::<Vec<_>>(),
+                plan_branch_cleanup(
+                    elements,
+                    &drag.source_map_id,
+                    target_map,
+                    &moving,
+                    is_unlocked,
+                )?,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut source = original.clone();
         let mut target_delta = Vec::new();
         let mut destination = None;
         let mut detach = None;
-        let mut remove = Vec::new();
         match &drag.target {
             MindmapBranchDrop::Stay => return None,
             MindmapBranchDrop::Detach => {
@@ -235,7 +370,6 @@ impl PlaygroundView {
                     children,
                 };
                 detach = Some((id, index, spec, detached, origin));
-                remove.extend(moving.iter().cloned());
             }
             MindmapBranchDrop::Attach {
                 map_id,
@@ -276,7 +410,6 @@ impl PlaygroundView {
                     }
                     target.nodes.get_mut(parent_id)?.collapsed = false;
                     destination = Some((map_id.clone(), target));
-                    remove.extend(moving.iter().cloned());
                 }
                 if same {
                     target_delta.push((drag.source_id.clone(), detail(&new_node)));
@@ -342,6 +475,14 @@ impl PlaygroundView {
                     &[]
                 };
                 page.apply_mindmap_children_delta(sid, &drag.source_map_id, own_delta, &remove)?;
+                for cleanup in &cleanup {
+                    page.apply_mindmap_children_delta(
+                        sid,
+                        cleanup.map_id,
+                        &cleanup.upserts,
+                        &cleanup.removals,
+                    )?;
+                }
                 if let Some((target, _)) = &destination {
                     page.apply_mindmap_children_delta(sid, target, &target_delta, &[])?;
                 }
@@ -457,6 +598,270 @@ mod tests {
                     if parent == "mm-root" {
                         assert!(map.nodes["mm-c1"].index > map.nodes["mm-c2"].index);
                     }
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn mindmap_conflict_redrag_preserves_forks_and_respects_map_and_group_locks() {
+        for lock in [None, Some("mm-c"), Some("outer-c")] {
+            let (_, app, win, headless) = start_edgeless_toolbar_view();
+            let nodes = |parent: &str| {
+                [
+                    (
+                        "mm-c1".into(),
+                        MindmapNodeSpec {
+                            index: "a1".into(),
+                            parent: Some(parent.into()),
+                            collapsed: false,
+                        },
+                    ),
+                    (
+                        "mm-c2".into(),
+                        MindmapNodeSpec {
+                            index: "a2".into(),
+                            parent: Some("mm-c1".into()),
+                            collapsed: false,
+                        },
+                    ),
+                ]
+            };
+            let assert_owners = |page: &PageDocSession, wire: &[&str], projected: &str| {
+                let snapshot = page.read_page_snapshot().unwrap();
+                let BlockContent::Surface { elements, .. } =
+                    &snapshot.block("surf").unwrap().content
+                else {
+                    panic!("expected surface");
+                };
+                for node in ["mm-c1", "mm-c2"] {
+                    let raw: Vec<_> = elements
+                        .iter()
+                        .filter(|element| {
+                            element
+                                .props
+                                .get("children")
+                                .is_some_and(|children| children.get(node).is_some())
+                        })
+                        .map(|element| element.id.as_str())
+                        .collect();
+                    assert_eq!(raw, wire);
+                    let visible: Vec<_> = elements.iter()
+                    .filter(|element| matches!(&element.kind, SurfaceElementKind::Mindmap(map) if map.nodes.contains_key(node)))
+                    .map(|element| element.id.as_str())
+                    .collect();
+                    assert_eq!(visible, [projected]);
+                }
+            };
+
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    let page = view.page_mut().unwrap();
+                    page.structural_edit(200, |page| {
+                        page.apply_mindmap_children_delta("surf", "mm-1", &nodes("mm-root"), &[])?;
+                        for (map, root, xywh, shape_index, map_index) in [
+                            ("mm-b", "root-b", "[120,440,140,52]", "aA", "aB"),
+                            ("mm-c", "root-c", "[120,650,140,52]", "aC", "aD"),
+                            ("mm-d", "root-d", "[950,470,140,52]", "aE", "aF"),
+                        ] {
+                            page.add_surface_element(
+                                "surf",
+                                root,
+                                shape_index,
+                                SurfaceElementSpec::Shape {
+                                    shape_type: "rect".into(),
+                                    xywh: xywh.into(),
+                                    seed: 31,
+                                    filled: true,
+                                    text: None,
+                                },
+                                200,
+                            )?;
+                            page.add_surface_element(
+                                "surf",
+                                map,
+                                map_index,
+                                SurfaceElementSpec::Mindmap {
+                                    seed: 32,
+                                    style: 1,
+                                    layout_type: 0,
+                                    children: vec![(
+                                        root.into(),
+                                        MindmapNodeSpec {
+                                            index: "a0".into(),
+                                            parent: None,
+                                            collapsed: false,
+                                        },
+                                    )],
+                                },
+                                200,
+                            )?;
+                        }
+                        for (id, index, child) in
+                            [("inner-c", "aG", "mm-c"), ("outer-c", "aH", "inner-c")]
+                        {
+                            page.add_surface_element(
+                                "surf",
+                                id,
+                                index,
+                                SurfaceElementSpec::Group {
+                                    title: String::new(),
+                                    seed: 33,
+                                    children: vec![child.into()],
+                                },
+                                200,
+                            )?;
+                        }
+                        if let Some(id) = lock {
+                            page.set_surface_element_field(
+                                "surf",
+                                id,
+                                "lockedBySelf",
+                                SessionValue::Any(Any::True),
+                                200,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                    let seed = page.encode_update_v1().unwrap();
+                    for (client, map, root) in [(3101, "mm-b", "root-b"), (3102, "mm-c", "root-c")]
+                    {
+                        let mut peer = PageDocSession::new(page.guid(), client).unwrap();
+                        peer.apply_remote_update_v1(&seed).unwrap();
+                        let commit = peer
+                            .structural_edit(300, |peer| {
+                                peer.apply_mindmap_children_delta(
+                                    "surf",
+                                    "mm-1",
+                                    &[],
+                                    &["mm-c1".into(), "mm-c2".into()],
+                                )?;
+                                peer.apply_mindmap_children_delta("surf", map, &nodes(root), &[])?;
+                                if map == "mm-c" {
+                                    let mut extra = Vec::new();
+                                    for (id, index, xywh, parent) in [
+                                        ("fork", "aI", "[400,650,140,52]", "mm-c2"),
+                                        ("fork-leaf", "aJ", "[550,650,140,52]", "fork"),
+                                    ] {
+                                        peer.add_surface_element(
+                                            "surf",
+                                            id,
+                                            index,
+                                            SurfaceElementSpec::Shape {
+                                                shape_type: "rect".into(),
+                                                xywh: xywh.into(),
+                                                seed: 34,
+                                                filled: true,
+                                                text: None,
+                                            },
+                                            300,
+                                        )?;
+                                        extra.push((
+                                            id.into(),
+                                            MindmapNodeSpec {
+                                                index: index.into(),
+                                                parent: Some(parent.into()),
+                                                collapsed: false,
+                                            },
+                                        ));
+                                    }
+                                    peer.apply_mindmap_children_delta("surf", map, &extra, &[])?;
+                                }
+                                Ok(())
+                            })
+                            .unwrap()
+                            .unwrap();
+                        page.apply_remote_update_v1(&commit.update).unwrap();
+                    }
+                    assert_owners(page, &["mm-b", "mm-c"], "mm-b");
+                    if lock.is_some() {
+                        page.stop_capturing().unwrap();
+                        page.set_surface_element_field(
+                            "surf",
+                            "root-d",
+                            "rotate",
+                            SessionValue::Any(Any::Integer(10)),
+                            400,
+                        )
+                        .unwrap();
+                        page.stop_capturing().unwrap();
+                    }
+                    view.refresh_document();
+                    cx.notify();
+                })
+            })
+            .unwrap();
+
+            frame(&app, win, &headless);
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    let center = |id: &str| {
+                        view.edgeless
+                            .authoring
+                            .painted_items
+                            .iter()
+                            .find(|item| item.id == id)
+                            .unwrap()
+                            .rect
+                            .center()
+                    };
+                    let start = pointer(view, window, center("mm-c1"));
+                    let end = pointer(view, window, center("root-d"));
+                    let revision = view.doc_rev();
+                    let page = view.page().unwrap();
+                    let before = page.encode_update_v1().unwrap();
+                    let history = (page.can_undo(), page.can_redo());
+                    view.on_edgeless_left_down(&press(start, 1), window, cx);
+                    view.on_edgeless_pointer_move(
+                        &MouseMoveEvent {
+                            position: end,
+                            pressed_button: Some(ui::MouseButton::Left),
+                            modifiers: Default::default(),
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(matches!(&view.edgeless.authoring.gesture,
+                    Some(EdgelessGesture::DragMindmapBranch(drag))
+                        if drag.source_map_id == "mm-b" && matches!(&drag.target,
+                            MindmapBranchDrop::Attach { map_id, parent_id, .. }
+                                if map_id == "mm-d" && parent_id == "root-d")));
+                    view.on_edgeless_left_up(&release(end), window, cx);
+                    if let Some(lock) = lock {
+                        let page = view.page().unwrap();
+                        assert_eq!(view.doc_rev(), revision, "{lock}");
+                        assert_eq!(page.encode_update_v1().unwrap(), before, "{lock}");
+                        assert_eq!((page.can_undo(), page.can_redo()), history, "{lock}");
+                        assert_owners(page, &["mm-b", "mm-c"], "mm-b");
+                        view.history(false, window, cx).unwrap();
+                        let (_, marker) =
+                            find_surface_element(view.page_snapshot().unwrap(), "root-d").unwrap();
+                        assert_eq!(marker.rotate, 0.0, "{lock}");
+                        assert_owners(view.page().unwrap(), &["mm-b", "mm-c"], "mm-b");
+                        return;
+                    }
+                    assert_eq!(view.doc_rev(), revision + 1);
+                    assert_owners(view.page().unwrap(), &["mm-d"], "mm-d");
+                    let (_, destination) =
+                        find_surface_element(view.page_snapshot().unwrap(), "mm-d").unwrap();
+                    assert_eq!(destination.props["children"]["mm-c1"]["parent"], "root-d");
+                    let assert_fork = |view: &PlaygroundView, parent: &str| {
+                        let (_, former_owner) =
+                            find_surface_element(view.page_snapshot().unwrap(), "mm-c").unwrap();
+                        let children = &former_owner.props["children"];
+                        assert_eq!(children["fork"]["parent"], parent);
+                        assert_eq!(children["fork-leaf"]["parent"], "fork");
+                    };
+                    assert_fork(view, "root-c");
+                    view.history(false, window, cx).unwrap();
+                    assert_owners(view.page().unwrap(), &["mm-b", "mm-c"], "mm-b");
+                    assert_fork(view, "mm-c2");
+                    view.history(true, window, cx).unwrap();
+                    assert_owners(view.page().unwrap(), &["mm-d"], "mm-d");
+                    assert_fork(view, "root-c");
                 })
             })
             .unwrap();

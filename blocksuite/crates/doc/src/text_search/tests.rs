@@ -21,3 +21,26 @@ fn literal_matches_preserve_source_utf16_boundaries() {
         assert_eq!(actual, expected, "{text:?} / {query:?}");
     }
 }
+
+#[test]
+fn rejected_candidates_keep_overlapping_utf16_starts() {
+    for (text, query, match_case, rejected, expected) in [
+        ("xcat cat cat cat", "cat cat", false, 1..8, 5..12),
+        ("🚀中中中中", "中中", true, 2..4, 3..5),
+        ("ß ß ß ß", "SS SS", false, 0..3, 2..5),
+    ] {
+        let mut seen = Vec::new();
+        let mut actual = Vec::new();
+        TextSearch::new(query, match_case).matches_where(text, |range| {
+            seen.push(range.clone());
+            if range == rejected {
+                false
+            } else {
+                actual.push(range);
+                true
+            }
+        });
+        assert_eq!(seen, [rejected, expected.clone()], "{text:?}");
+        assert_eq!(actual, [expected], "{text:?}");
+    }
+}

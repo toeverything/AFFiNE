@@ -21,6 +21,8 @@ use super::{
 const PANEL: &str = "overlay.page_find";
 const FONT_SIZE: f32 = 15.0;
 const BUTTON_WIDTH: f32 = 30.0;
+const COMPACT_BUTTON_WIDTH: f32 = 24.0;
+const MIN_QUERY_WIDTH: f32 = 72.0;
 const ROW_GAP: f32 = 4.0;
 
 #[derive(Clone, Copy)]
@@ -251,7 +253,8 @@ pub struct FindBarLayout {
     pub status: String,
     pub count: (usize, usize),
     pub match_case: bool,
-    pub whole_word: Option<bool>,
+    pub whole_word: bool,
+    pub edgeless: bool,
     pub width: f32,
     pub right: f32,
     pub top: f32,
@@ -281,41 +284,34 @@ pub fn find_bar(
     } else {
         Some(editor_find_bar_count(locale, &count.0, &count.1))
     };
-    let count_width = badge
-        .as_ref()
-        .map_or(0.0, |text| 12.0 + text.len() as f32 * 7.0 + ROW_GAP);
-    let toggle_width = if layout.can_replace {
-        BUTTON_WIDTH + ROW_GAP
-    } else {
-        0.0
-    };
-    let word_width = layout.whole_word.map_or(0.0, |_| BUTTON_WIDTH + ROW_GAP);
-    let room = (layout.width - count_width - 190.0 - toggle_width - word_width).max(1.0);
     let focused = input.read(cx).focus.is_focused(window);
     let field = input_field(
         input.clone(),
         "pf-query",
         ui::snap_id!("overlay.page_find.query"),
-        if layout.whole_word.is_some() {
+        if layout.edgeless {
             Key::EditorFindBarFindInEdgeless
         } else {
             Key::EditorFindBarFindInPage
         }
         .t(locale),
-        room,
         palette,
-        window,
         cx,
     );
     let replace_open = replacement.is_some();
 
+    let button_width = if layout.width < 340.0 {
+        COMPACT_BUTTON_WIDTH
+    } else {
+        BUTTON_WIDTH
+    };
     let keys_dispatch = dispatch.clone();
     let button =
         |id: &'static str, snapshot: SnapshotId, label, action, content, active, enabled: bool| {
             let dispatch = dispatch.clone();
             div()
                 .id(id)
-                .w(px(BUTTON_WIDTH))
+                .w(px(button_width))
                 .h(px(30.0))
                 .flex_none()
                 .flex()
@@ -426,7 +422,7 @@ pub fn find_bar(
         })
         .snapshot(
             ui::snap_id!("overlay.page_find"),
-            Some(if layout.whole_word.is_some() {
+            Some(if layout.edgeless {
                 crate::edgeless::EDGELESS_VIEWPORT_ID
             } else {
                 crate::block_flow::PAGE_SURFACE_ID
@@ -436,7 +432,7 @@ pub fn find_bar(
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(px(MIN_QUERY_WIDTH))
                 .overflow_hidden()
                 .flex()
                 .items_center()
@@ -456,11 +452,12 @@ pub fn find_bar(
         )
         .children(badge.map(|badge| {
             div()
-                .flex_none()
-                .w(px(count_width - ROW_GAP))
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .px(px(6.0))
+                .truncate()
                 .text_size(px(12.0))
-                .flex()
-                .justify_center()
+                .text_align(ui::TextAlign::Center)
                 .text_color(palette.text_secondary)
                 .snapshot(ui::snap_id!("overlay.page_find.count"), Some(PANEL))
                 .snapshot_text(badge.as_str())
@@ -475,17 +472,15 @@ pub fn find_bar(
             match_case,
             true,
         ))
-        .children(layout.whole_word.map(|active| {
-            button(
-                "pf-whole-word",
-                ui::snap_id!("overlay.page_find.whole_word"),
-                Key::EditorFindBarMatchWholeWord.t(locale),
-                FindBarAction::ToggleWholeWord,
-                div().underline().child("ab").into_any_element(),
-                active,
-                true,
-            )
-        }))
+        .child(button(
+            "pf-whole-word",
+            ui::snap_id!("overlay.page_find.whole_word"),
+            Key::EditorFindBarMatchWholeWord.t(locale),
+            FindBarAction::ToggleWholeWord,
+            div().underline().child("ab").into_any_element(),
+            layout.whole_word,
+            true,
+        ))
         .child(button(
             "pf-previous",
             ui::snap_id!("overlay.page_find.previous"),
@@ -521,9 +516,7 @@ pub fn find_bar(
             "pf-replacement",
             ui::snap_id!("overlay.page_find.replacement"),
             Key::EditorFindBarReplaceWith.t(locale),
-            (layout.width - 170.0).max(1.0),
             palette,
-            window,
             cx,
         );
         let replace_button = |id: &'static str, snapshot: SnapshotId, label, action| {
@@ -533,6 +526,7 @@ pub fn find_bar(
                 .flex_none()
                 .px(px(6.0))
                 .py(px(5.0))
+                .whitespace_nowrap()
                 .rounded(px(4.0))
                 .text_size(px(12.0))
                 .text_color(palette.text_primary)
@@ -605,46 +599,22 @@ fn input_field(
     id: &'static str,
     snapshot: SnapshotId,
     placeholder: &'static str,
-    room: f32,
     palette: &Palette,
-    window: &mut Window,
-    cx: &mut ui::App,
+    cx: &ui::App,
 ) -> AnyElement {
     let state = input.read(cx);
     let focus = state.focus.clone();
-    let focused = focus.is_focused(window);
     let shown: ui::SharedString = state.field.text().into();
-    let styled_input = paint_single_line_input_inner_sized(
-        &state.field,
-        &shown,
-        SingleLineInputSpec {
-            text_room: room,
-            inner_height: 30.0,
-            caret_height: 18.0,
-            caret_top: 6.0,
-            placeholder,
-            focused,
-        },
-        FONT_SIZE,
-        palette,
-        window,
-    );
-    let (selection, reversed) = state.field.shown_selection();
-    let caret = if reversed {
-        selection.start
-    } else {
-        selection.end
-    };
-    let line = Rc::new(styled_input.line);
-    let caret_x = line.x_for_index(utf16_to_byte(&shown, caret));
-    let scroll = single_line_scroll_x(line.width().into(), caret_x.into(), room);
+    let text = shown.clone();
+    let palette = *palette;
     let paint_input = input.clone();
     let click_input = input.clone();
     let register_focus = focus.clone();
     let keys = input.clone();
     div()
         .id(id)
-        .relative()
+        .flex_1()
+        .min_w(px(0.0))
         .track_focus(&focus)
         .cursor(ui::CursorStyle::IBeam)
         .text_size(px(FONT_SIZE))
@@ -664,10 +634,35 @@ fn input_field(
             });
             cx.stop_propagation();
         })
-        .child(styled_input.inner)
         .child(
             canvas(
-                move |bounds, _, cx| {
+                move |bounds, window, cx| {
+                    let state = paint_input.read(cx);
+                    let room = f32::from(bounds.size.width).max(1.0);
+                    let styled = paint_single_line_input_inner_sized(
+                        &state.field,
+                        &text,
+                        SingleLineInputSpec {
+                            text_room: room,
+                            inner_height: 30.0,
+                            caret_height: 18.0,
+                            caret_top: 6.0,
+                            placeholder,
+                            focused: state.focus.is_focused(window),
+                        },
+                        FONT_SIZE,
+                        &palette,
+                        window,
+                    );
+                    let (selection, reversed) = state.field.shown_selection();
+                    let caret = if reversed {
+                        selection.start
+                    } else {
+                        selection.end
+                    };
+                    let line = Rc::new(styled.line);
+                    let caret_x = line.x_for_index(utf16_to_byte(&text, caret));
+                    let scroll = single_line_scroll_x(line.width().into(), caret_x.into(), room);
                     paint_input.update(cx, |state, _| {
                         state.geometry = Some(InputGeometry {
                             bounds,
@@ -675,9 +670,12 @@ fn input_field(
                             scroll,
                         });
                     });
-                    paint_input
+                    let mut inner = styled.inner.into_any_element();
+                    inner.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                    (paint_input, inner)
                 },
-                move |bounds, entity, window, cx| {
+                move |bounds, (entity, mut inner), window, cx| {
+                    inner.paint(window, cx);
                     window.handle_input(
                         &register_focus,
                         ElementInputHandler::new(bounds, entity),
@@ -685,10 +683,8 @@ fn input_field(
                     );
                 },
             )
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .size_full(),
+            .w_full()
+            .h(px(30.0)),
         )
         .snapshot(snapshot, Some(PANEL))
         .snapshot_text(shown.as_str())

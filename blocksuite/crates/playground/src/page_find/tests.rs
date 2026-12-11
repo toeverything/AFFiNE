@@ -147,7 +147,7 @@ fn key(session: &Session, key: &str, modifiers: Modifiers) -> bool {
     })
 }
 
-fn find_shortcut(session: &Session) {
+pub(super) fn find_shortcut(session: &Session) {
     assert!(key(
         session,
         "f",
@@ -159,7 +159,7 @@ fn find_shortcut(session: &Session) {
     session.frame();
 }
 
-fn set_query(session: &Session, query: &str) {
+pub(super) fn set_query(session: &Session, query: &str) {
     session.app.update(|cx| {
         session
             .window
@@ -174,7 +174,7 @@ fn set_query(session: &Session, query: &str) {
     });
 }
 
-fn fixture(line_count: usize) -> DocState {
+pub(super) fn fixture(line_count: usize) -> DocState {
     let mut state = DocState::new("page-find-tests", 41).unwrap();
     state
         .workspace
@@ -525,7 +525,7 @@ fn replace_fixture(count: usize) -> DocState {
     doc
 }
 
-fn open_replace_shortcut(session: &Session) {
+pub(super) fn open_replace_shortcut(session: &Session) {
     let (key_name, modifiers) = session.app.update(|cx| {
         let command = Modifiers {
             platform: true,
@@ -559,7 +559,7 @@ fn open_replace_shortcut(session: &Session) {
     );
 }
 
-fn set_replacement(session: &Session, text: &str) {
+pub(super) fn set_replacement(session: &Session, text: &str) {
     session.app.update(|cx| {
         session
             .window

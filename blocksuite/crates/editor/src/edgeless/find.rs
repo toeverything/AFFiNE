@@ -1,14 +1,15 @@
 use std::{collections::BTreeSet, ops::Range};
 
-use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText, SurfaceElementKind},
-    text_search::TextSearch,
+use blocksuite_playground_doc::read::{
+    BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText, SurfaceElementKind,
 };
 
-use unicode_segmentation::UnicodeSegmentation;
 use y_octo::{TextDeltaOp, TextInsert};
 
-use crate::rich_text::RichParagraph;
+use crate::{
+    page_find::{FindOptions, FindText},
+    rich_text::RichParagraph,
+};
 
 use super::spatial_blocks;
 
@@ -58,9 +59,13 @@ impl EdgelessFind {
             && let Some(root) = &snapshot.root
         {
             let mut scanner = FindScanner {
-                search: TextSearch::new(query, match_case),
-                whole_word: self.whole_word,
-                boundaries: Vec::new(),
+                search: FindText::new(
+                    query,
+                    FindOptions {
+                        match_case,
+                        whole_word,
+                    },
+                ),
                 hits: &mut self.hits,
             };
             scanner.scan(root);
@@ -109,9 +114,7 @@ impl EdgelessFind {
 }
 
 struct FindScanner<'a> {
-    search: TextSearch,
-    whole_word: bool,
-    boundaries: Vec<bool>,
+    search: FindText,
     hits: &'a mut Vec<EdgelessFindHit>,
 }
 
@@ -253,22 +256,8 @@ impl FindScanner<'_> {
         cell: Option<&(String, String)>,
         text: &str,
     ) {
-        let whole_word = self.whole_word;
-        let boundaries = &mut self.boundaries;
         let hits = &mut self.hits;
-        let mut boundaries_ready = false;
         self.search.matches(text, |range| {
-            if whole_word {
-                if !boundaries_ready {
-                    fill_word_boundaries(text, boundaries);
-                    boundaries_ready = true;
-                }
-                if !boundaries.get(range.start).copied().unwrap_or(false)
-                    || !boundaries.get(range.end).copied().unwrap_or(false)
-                {
-                    return;
-                }
-            }
             hits.push(EdgelessFindHit {
                 element: element.to_owned(),
                 block: block.map(str::to_owned),
@@ -279,36 +268,14 @@ impl FindScanner<'_> {
     }
 }
 
-fn fill_word_boundaries(text: &str, boundaries: &mut Vec<bool>) {
-    boundaries.clear();
-    boundaries.resize(text.len() + 1, false);
-    let mut offset = 0;
-    if text.is_ascii() {
-        for word in text.split_word_bounds() {
-            if let Some(slot) = boundaries.get_mut(offset) {
-                *slot = true;
-            }
-            offset += word.len();
-        }
-    } else {
-        for word in text.split_word_bounds() {
-            if let Some(slot) = boundaries.get_mut(offset) {
-                *slot = true;
-            }
-            offset += word.encode_utf16().count();
-        }
-    }
-    if let Some(slot) = boundaries.get_mut(offset) {
-        *slot = true;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use blocksuite_playground_doc::{
         schema::{BlockSpec, ListType, ParagraphType, SurfaceElementSpec},
         session::PageDocSession,
+        text_search::TextSearch,
     };
+    use unicode_segmentation::UnicodeSegmentation;
     use y_octo::{Any, TypePath, TypeTarget};
 
     use super::*;

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use blocksuite_editor::{
     block_flow::{FlowLayout, PageViewport},
     overlays::{EaseOut, FindBarAction, FindBarInput, FindBarLayout, find_bar},
-    page_find::{FindUpdate, PageFind},
+    page_find::{FindOptions, FindUpdate, PageFind},
 };
 use ui::{AnyElement, AppContext, Context, Entity, KeyDownEvent, Window};
 
@@ -18,6 +18,7 @@ pub(crate) struct OpenPageFind {
     matches: PageFind,
     pub(crate) canvas: crate::edgeless_find::CanvasFind,
     pub(crate) match_case: bool,
+    whole_word: bool,
     scroll: Option<EaseOut>,
 }
 
@@ -78,6 +79,7 @@ impl PlaygroundView {
                 matches: PageFind::default(),
                 canvas: Default::default(),
                 match_case: false,
+                whole_word: false,
                 scroll: None,
             }));
         }
@@ -164,16 +166,26 @@ impl PlaygroundView {
         else {
             return;
         };
-        if matches!(action, FindBarAction::ToggleCase) {
-            find.match_case = !find.match_case;
-            find.report = None;
+        match action {
+            FindBarAction::ToggleCase => {
+                find.match_case = !find.match_case;
+                find.report = None;
+            }
+            FindBarAction::ToggleWholeWord => {
+                find.whole_word = !find.whole_word;
+                find.report = None;
+            }
+            _ => {}
         }
         find.matches.sync_with_document(
             snapshot,
             self.doc_rev,
             &layout,
             find.input.read(cx).query(),
-            find.match_case,
+            FindOptions {
+                match_case: find.match_case,
+                whole_word: find.whole_word,
+            },
             self.page_id
                 .as_deref()
                 .and_then(|id| self.state.workspace.page(id)),
@@ -227,7 +239,10 @@ impl PlaygroundView {
             self.doc_rev,
             layout,
             find.input.read(cx).query(),
-            find.match_case,
+            FindOptions {
+                match_case: find.match_case,
+                whole_word: find.whole_word,
+            },
             self.page_id
                 .as_deref()
                 .and_then(|id| self.state.workspace.page(id)),
@@ -370,7 +385,12 @@ impl PlaygroundView {
                     find.matches.count()
                 },
                 match_case: find.match_case,
-                whole_word: canvas.then_some(find.canvas.whole_word),
+                whole_word: if canvas {
+                    find.canvas.whole_word
+                } else {
+                    find.whole_word
+                },
+                edgeless: canvas,
                 width: (viewport_width - right - 8.0).clamp(0.0, 400.0),
                 right,
                 top: self.find_top(),
@@ -386,3 +406,6 @@ impl PlaygroundView {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_whole_word;
