@@ -269,7 +269,7 @@ impl HostSyncBridge {
         #[cfg(feature = "block-search")]
         self.search
             .sync_discards(&self.base_dir, &mut shell.state.block_search);
-        self.select_restored(shell, now_ms);
+        self.select_restored(shell);
         if let Some(deferred) = shell.take_deferred_switch() {
             self.pending_switch = Some(deferred);
         }
@@ -304,7 +304,7 @@ impl HostSyncBridge {
             let Some(shown) = shown.clone() else {
                 return false;
             };
-            select_key(shell, &shown, now_ms);
+            select_key(shell, &shown);
             self.last_selected = Some(shown.clone());
             if connected {
                 return true;
@@ -312,13 +312,13 @@ impl HostSyncBridge {
             desired = shown;
         }
         // A waiting switch selects its workspace now: the shell connects only the selected one.
-        select_key(shell, &desired, now_ms);
+        select_key(shell, &desired);
         if self.detach(shell, now_ms, true).is_err() {
             if let Some(shown) = &shown {
                 if shown != &desired {
                     self.pending_switch = Some(desired);
                 }
-                select_key(shell, shown, now_ms);
+                select_key(shell, shown);
             }
             return true;
         }
@@ -326,7 +326,7 @@ impl HostSyncBridge {
         if self.open(shell, desired.clone(), now_ms, cx).is_err() {
             self.unavailable = Some(desired);
             if let Some(shown) = shown.filter(|_| !unmountable) {
-                select_key(shell, &shown, now_ms);
+                select_key(shell, &shown);
                 self.last_selected = Some(shown.clone());
                 let _ = self.open(shell, shown, now_ms, cx);
             }
@@ -471,7 +471,7 @@ impl HostSyncBridge {
             return open_reader_link(shell, link, cx);
         };
         let key = WorkspaceKey::of(&shell.state.workspace_store[idx]);
-        shell.state.select_workspace(idx, now_ms as f64);
+        shell.state.select_workspace(idx, shell.state.last_now_ms);
         self.pending_doc = Some((key, doc_id.clone(), *mode));
         self.reconcile(shell, now_ms, cx);
         self.open_pending_doc(shell);

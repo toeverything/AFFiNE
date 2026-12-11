@@ -88,7 +88,7 @@ pub(super) fn linked_workspace(
 }
 
 /// Select the listed workspace `key` in the shell.
-pub(super) fn select_key(shell: &mut MobileShellView, key: &WorkspaceKey, now_ms: i64) {
+pub(super) fn select_key(shell: &mut MobileShellView, key: &WorkspaceKey) {
     if let Some(idx) = shell
         .state
         .workspace_store
@@ -96,7 +96,7 @@ pub(super) fn select_key(shell: &mut MobileShellView, key: &WorkspaceKey, now_ms
         .position(|ws| &WorkspaceKey::of(ws) == key)
         && shell.state.active_workspace_idx != idx
     {
-        shell.state.select_workspace(idx, now_ms as f64);
+        shell.state.select_workspace(idx, shell.state.last_now_ms);
     }
 }
 

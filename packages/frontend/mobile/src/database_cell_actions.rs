@@ -143,17 +143,6 @@ impl MobileShellView {
             })
     }
 
-    /// The time that a document edit stores: the host clock of the connected workspace, else
-    /// the start of today on the scheduler clock.
-    fn doc_edit_time_ms(&self, now_ms: f64) -> i64 {
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(connection) = &self.connection {
-            return (connection.now_ms)();
-        }
-        crate::views::journal_day_start_ms(&self.state.today_date)
-            .saturating_add(now_ms.max(0.0) as i64)
-    }
-
     /// Write `edit` to cell `column` of `row` in the document of the row as one atomic CRDT
     /// transaction, through the cached document state that the bridge commits like an editor
     /// edit. The shell keeps no undo history for that document. A document that only the store

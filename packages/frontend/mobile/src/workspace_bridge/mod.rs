@@ -381,9 +381,9 @@ impl MobileWorkspaceBridge {
     ) -> ClientResult<()> {
         self.sync_from_state(state, now_ms)?;
         let _ = self.session.open_document(doc_id)?;
-        self.sync_root_and_folders_into_state(state, now_ms);
+        self.sync_root_and_folders_into_state(state);
         self.sync_single_doc_into_state(state, doc_id, true);
-        state.open_document(doc_id, now_ms as f64);
+        state.open_document(doc_id, state.last_now_ms);
         Ok(())
     }
 

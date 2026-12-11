@@ -26,6 +26,34 @@ use super::host_calls::{HostCallKind, HostCalls};
 /// The Socket.IO endpoint of a server.
 pub const SOCKET_PATH: &str = "/socket.io/?EIO=4&transport=websocket";
 
+/// Whether a request or a socket may go to `url`. The manifest lets Android send plain HTTP,
+/// so the transport applies the server policy of the client itself: plain `http://` and
+/// `ws://` reach only the loopback and private hosts that
+/// [`affine_client::validate_server_endpoint`] accepts on Android. A credential of an older
+/// install for a public plain HTTP server never leaves the device.
+pub(crate) fn permits_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
+        return true;
+    }
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("ws") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    affine_client::validate_server_endpoint(
+        affine_client::PlatformKind::Android,
+        &format!("http://{authority}"),
+    )
+    .is_ok()
+}
+
+fn refused(url: &str) -> RemoteError {
+    let origin = url.split(['?', '#']).next().unwrap_or_default();
+    RemoteError::Protocol(format!("plain HTTP to a public host is refused: {origin}"))
+}
+
 pub struct AndroidHttpTransport {
     host: Arc<HostCalls>,
 }
@@ -50,6 +78,9 @@ pub(crate) fn method_name(method: ApiHttpMethod) -> &'static str {
 impl RawHttpTransport for AndroidHttpTransport {
     fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
         Box::pin(async move {
+            if !permits_url(&request.url) {
+                return Err(refused(&request.url));
+            }
             let reply = self
                 .host
                 .call(HostCallKind::Http {
@@ -76,6 +107,9 @@ impl RawHttpTransport for AndroidHttpTransport {
 impl RawStreamTransport for AndroidHttpTransport {
     fn open_stream(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, ByteStream> {
         Box::pin(async move {
+            if !permits_url(&request.url) {
+                return Err(refused(&request.url));
+            }
             let pending = self
                 .host
                 .open_stream(
@@ -137,13 +171,18 @@ impl WsBridge {
             match action {
                 PeerTransportAction::Open { headers } => {
                     self.close(key);
+                    let url = Self::socket_url(&key.scope.origin);
+                    // The peer times out and backs off as it does for a socket that fails.
+                    if !permits_url(&url) {
+                        continue;
+                    }
                     self.next_connection = self.next_connection.saturating_add(1);
                     let connection = self.next_connection;
                     self.sockets
                         .insert(connection, (key.clone(), peer.connection_epoch()));
                     self.host.post(HostCallKind::WsOpen {
                         connection,
-                        url: Self::socket_url(&key.scope.origin),
+                        url,
                         headers,
                     });
                 }
@@ -261,6 +300,53 @@ mod tests {
                 });
             assert_eq!(response.map(|r| r.status), expected, "status {status}");
         }
+    }
+
+    #[test]
+    fn plain_http_reaches_only_loopback_and_private_hosts() {
+        for (url, permitted) in [
+            ("https://app.affine.pro/api/workspaces", true),
+            ("wss://app.affine.pro/socket.io/", true),
+            ("http://localhost:3010/api/auth/session", true),
+            ("http://127.0.0.1:3010/api", true),
+            ("http://[::1]:3010/api", true),
+            ("http://192.168.1.20:3010/api", true),
+            ("ws://10.0.0.5:3010/socket.io/", true),
+            ("http://notes.example.com/api/auth/session", false),
+            ("http://8.8.8.8:3010/api", false),
+            ("ws://notes.example.com/socket.io/", false),
+            ("HTTP://172.32.0.1/api", false),
+            ("ftp://192.168.1.20/", false),
+        ] {
+            assert_eq!(permits_url(url), permitted, "{url}");
+        }
+
+        // A refused request and socket never reach the host.
+        let host = Arc::new(HostCalls::default());
+        let mut transport = AndroidHttpTransport::new(host.clone());
+        let request = RawHttpRequest {
+            method: ApiHttpMethod::Get,
+            url: "http://notes.example.com/api/auth/session".into(),
+            headers: vec![("authorization".into(), "Bearer legacy".into())],
+            body: None,
+            credentials_mode: affine_compat_v027::http::CredentialsMode::Omit,
+        };
+        let sent = futures::executor::block_on(transport.send(request));
+        let refusal = sent.err();
+        assert!(
+            matches!(refusal, Some(RemoteError::Protocol(_))),
+            "{refusal:?}"
+        );
+        let public = PeerKey {
+            scope: AccountScope {
+                origin: CanonicalOrigin::parse("http://notes.example.com").expect("origin"),
+                user_id: "legacy".into(),
+            },
+            workspace_id: "ws".into(),
+        };
+        let mut peer = connected_peer(&public, "token");
+        WsBridge::new(host.clone()).pump(&public, &mut peer);
+        assert!(calls(&host).is_empty());
     }
 
     const HANDSHAKE: &str =

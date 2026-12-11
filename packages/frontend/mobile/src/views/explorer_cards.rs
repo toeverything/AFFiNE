@@ -490,8 +490,7 @@ impl MobileShellView {
                         locale,
                         &doc.display_title(locale),
                     );
-                    let now_ms = super::journal_day_start_ms(&self.state.today_date)
-                        .saturating_add(now.max(0.0) as i64);
+                    let now_ms = self.doc_edit_time_ms(now);
                     let updated_ms = ws
                         .docs()
                         .iter()

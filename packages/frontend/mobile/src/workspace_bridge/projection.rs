@@ -52,11 +52,7 @@ impl MobileWorkspaceBridge {
     /// Pages that left the root document (for example after a permanent delete in another
     /// session) leave the shell with their cached bytes; shell-only drafts that never reached
     /// the root document stay. The first projection evicts non-session showcase docs.
-    pub(super) fn sync_root_and_folders_into_state(
-        &mut self,
-        state: &mut MobileAppState,
-        now_ms: i64,
-    ) {
+    pub(super) fn sync_root_and_folders_into_state(&mut self, state: &mut MobileAppState) {
         let (root_rev, folders_rev, props_rev, favorites_rev, custom_props_rev) = {
             let dir = self.session.directory().lock_directory();
             let db = dir.db();
@@ -157,7 +153,7 @@ impl MobileWorkspaceBridge {
                 .cloned()
                 .collect();
             if !removed.is_empty() {
-                state.forget_docs(&removed, now_ms as f64);
+                state.forget_docs(&removed, state.last_now_ms);
                 self.forget_bridged_docs(&removed);
             }
         }
@@ -308,8 +304,8 @@ impl MobileWorkspaceBridge {
         let _ = self.sync_from_state(state, now_ms);
         let status = self.session.sync_status();
         state.set_sync_status(status);
-        state.apply_bridge_sync_status(status, now_ms as f64);
-        self.sync_root_and_folders_into_state(state, now_ms);
+        state.apply_bridge_sync_status(status, state.last_now_ms);
+        self.sync_root_and_folders_into_state(state);
 
         let dirty_docs: Vec<(String, u64)> = self
             .session

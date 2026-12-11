@@ -331,6 +331,8 @@ pub struct MobileAppState {
     pub focused_a11y_id: Option<String>,
     pub sheet_motion: Sheet,
     pub tab_anim_start_ms: f64,
+    /// The last scheduler time that the shell saw. Motion that a store or sync write starts,
+    /// such as a sheet that closes, starts here, never at the time the write stores.
     pub(crate) last_now_ms: f64,
     pub page_overlay_active: bool,
     pub explorer_scroll_y: f32,

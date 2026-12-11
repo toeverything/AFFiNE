@@ -93,7 +93,7 @@ impl HostSyncBridge {
     }
 
     /// Select the cloud workspace of the last session once the shell lists it.
-    pub(super) fn select_restored(&mut self, shell: &mut MobileShellView, now_ms: i64) {
+    pub(super) fn select_restored(&mut self, shell: &mut MobileShellView) {
         let Some(key) = &self.restore else {
             return;
         };
@@ -107,7 +107,7 @@ impl HostSyncBridge {
         };
         self.restore = None;
         if shell.state.active_workspace_idx != idx {
-            shell.state.select_workspace(idx, now_ms as f64);
+            shell.state.select_workspace(idx, shell.state.last_now_ms);
         }
     }
 

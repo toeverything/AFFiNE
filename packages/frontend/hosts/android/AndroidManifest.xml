@@ -6,7 +6,8 @@
   <application
     android:allowBackup="false"
     android:enableOnBackInvokedCallback="true"
-    android:label="AFFiNE">
+    android:label="AFFiNE"
+    android:usesCleartextTraffic="true">
     <provider
       android:name=".CaptureProvider"
       android:authorities="app.affine.pro.host.capture"

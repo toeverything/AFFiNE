@@ -99,15 +99,16 @@ impl MobileWorkspaceBridge {
         intent_id: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<EditorDocSummary> {
+        let link_id = folder_id
+            .map(|_| crate::state_ops::random_entity_id("l"))
+            .transpose()
+            .map_err(|err| ClientError::Store(err.to_string()))?;
         let (summary, pending) = self.create_and_open_document(state, title, intent_id, now_ms)?;
         self.session.enqueue_pending_persist_updates(pending);
-        if let Some(fid) = folder_id {
+        if let (Some(fid), Some(link_id)) = (folder_id, link_id) {
             let doc_id = summary.id.as_str().to_string();
             let folder_row = {
                 let ws = state.active_workspace_mut();
-                let seq = ws.next_doc_seq;
-                ws.next_doc_seq += 1;
-                let link_id = format!("l-{}-new-{seq}", ws.scope.workspace_id);
                 let max_idx = ws
                     .folder_rows
                     .iter()
@@ -474,7 +475,7 @@ impl MobileWorkspaceBridge {
             return Ok(false);
         }
         let _ = self.session.trash_document(doc_id, now_ms)?;
-        let trashed = state.move_doc_to_trash_scoped(ws_id, doc_id, now_ms as f64);
+        let trashed = state.move_doc_to_trash_scoped(ws_id, doc_id, state.last_now_ms);
         self.sync_into_state(state, now_ms);
         Ok(trashed)
     }
@@ -501,7 +502,7 @@ impl MobileWorkspaceBridge {
             return Ok(false);
         }
         let _ = self.session.delete_document_permanently(doc_id, now_ms)?;
-        let deleted = state.delete_doc_permanently_scoped(ws_id, doc_id, now_ms as f64);
+        let deleted = state.delete_doc_permanently_scoped(ws_id, doc_id, state.last_now_ms);
         if deleted {
             self.forget_bridged_docs([&doc_id.to_string()]);
         }

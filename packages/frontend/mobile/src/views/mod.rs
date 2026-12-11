@@ -319,7 +319,9 @@ impl MobileShellView {
     pub(crate) fn now_ms(&mut self, cx: &Context<Self>) -> f64 {
         let now = cx.background_executor().now();
         let origin = *self.clock_origin.get_or_insert(now);
-        now.saturating_duration_since(origin).as_secs_f64() * 1000.0
+        let now_ms = now.saturating_duration_since(origin).as_secs_f64() * 1000.0;
+        self.state.last_now_ms = self.state.last_now_ms.max(now_ms);
+        now_ms
     }
 
     /// Control-key handler of the active text field (`Backspace`, `Delete`, `Escape`, caret

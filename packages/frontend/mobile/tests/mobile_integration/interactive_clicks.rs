@@ -880,7 +880,7 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
     let t = TestApp::launch(390, 844, Locale::ZhHans);
 
     // 1. Create doc from Home `+` button -> empty stored title, localized display_title,
-    //    workspace-scoped id, Origin::Direct(AllDocs).
+    //    random id, Origin::Direct(AllDocs).
     t.click_id("mobile.tab.new_page");
     let (route1, stored_title1, display_zh, display_en, origin1) = t
         .app
@@ -909,7 +909,10 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
             })
         })
         .unwrap();
-    assert_eq!(route1, "doc-ws-mobile-rust-new-1");
+    assert!(
+        route1.starts_with("doc-") && route1.len() > "doc-".len(),
+        "{route1}"
+    );
     assert!(
         stored_title1.is_empty(),
         "new doc stored title must stay empty so locale switches update display_title"
@@ -927,9 +930,8 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
             t.window_handle.update(cx, |_, window, _| {
                 let snap = window.frame_snapshot();
                 (
-                    snap.elements.contains_key(
-                        "mobile.explorer.doc.14:ws-mobile-rustdoc-ws-mobile-rust-new-1",
-                    ),
+                    snap.elements
+                        .contains_key(&format!("mobile.explorer.doc.14:ws-mobile-rust{route1}")),
                     snap.elements
                         .contains_key("mobile.explorer.doc.14:ws-mobile-rustdoc-journal"),
                 )
@@ -979,7 +981,7 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
             })
         })
         .unwrap();
-    assert_eq!(route2, "doc-ws-mobile-rust-new-2");
+    assert!(route2.starts_with("doc-") && route2 != route1, "{route2}");
     assert!(matches!(origin2, Origin::Placement { .. }));
     let idx = folder_index.expect("new folder doc must be linked under f-eng");
     assert!(
@@ -3889,6 +3891,106 @@ fn bridged_write_actions_reject_read_only_and_unknown_roles() {
             })
             .unwrap()
     });
+}
+
+#[test]
+fn bridged_trash_and_delete_confirmations_store_the_write_and_close_their_sheet() {
+    use affine_client::{EditorDocMode, HostKind, WorkspaceSession};
+    use affine_mobile::MobileWorkspaceBridge;
+
+    const WS: &str = "ws-mobile-rust";
+    let mut session = WorkspaceSession::new(
+        WS,
+        "reviewer",
+        42,
+        HostKind::Native,
+        "local",
+        "https://example.org",
+        100,
+    )
+    .unwrap();
+    let doc = session
+        .create_document("Doomed", EditorDocMode::Page, None, 120)
+        .unwrap()
+        .0
+        .id
+        .as_str()
+        .to_owned();
+    let t = TestApp::launch(390, 844, Locale::En);
+    t.app
+        .update(|cx| {
+            t.window_handle.update(cx, |view, _, _| {
+                view.attach_workspace_bridge(MobileWorkspaceBridge::new(session), 160)
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    let settle = || {
+        for _ in 0..24 {
+            t.platform.advance_clock(Duration::from_millis(16));
+            t.platform.run_until_parked();
+            t.headless_win.request_frame();
+        }
+    };
+    let scoped = affine_mobile::encode_scoped_doc_target(WS, &doc);
+    for kind in ["trash", "delete"] {
+        t.app
+            .update(|cx| {
+                t.window_handle.update(cx, |view, _, cx| {
+                    let now = view.clock_ms(cx);
+                    let opened = match kind {
+                        "trash" => view.state.request_trash_doc_scoped(WS, &doc, None, now),
+                        _ => view.state.request_delete_doc_scoped(WS, &doc, None, now),
+                    };
+                    assert!(opened, "{kind}");
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        settle();
+        t.click_id_with_advance(&format!("app.sheet.{kind}_confirm.{scoped}"), 0);
+        settle();
+        let (sheet, animating, panel, stored) = t
+            .app
+            .update(|cx| {
+                t.window_handle.update(cx, |view, window, cx| {
+                    let now = view.clock_ms(cx);
+                    // The trash date that the store holds, on the scale of real dates.
+                    let stored = view
+                        .workspace_bridge()
+                        .unwrap()
+                        .session()
+                        .directory()
+                        .lock_directory()
+                        .db()
+                        .root()
+                        .list_pages()
+                        .unwrap()
+                        .into_iter()
+                        .find(|page| page.id == doc)
+                        .map(|page| {
+                            page.trashed
+                                && page.trash_date_ms.is_some_and(|ms| ms > 1_700_000_000_000)
+                        });
+                    (
+                        view.state.active_sheet,
+                        view.state.has_active_animation(now),
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .contains_key("mobile.sheet.panel"),
+                        stored,
+                    )
+                })
+            })
+            .unwrap();
+        let expected = if kind == "trash" { Some(true) } else { None };
+        assert_eq!(
+            (sheet, animating, panel, stored),
+            (MobileSheet::None, false, false, expected),
+            "{kind}"
+        );
+    }
 }
 
 #[test]

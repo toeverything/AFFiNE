@@ -169,7 +169,6 @@ pub struct WorkspaceData {
     pub(crate) recent_doc_ids: Vec<String>,
     pub(crate) catalog_read_only: bool,
     pub(crate) doc_roles: BTreeMap<String, DocRole>,
-    pub next_doc_seq: u64,
     pub sync_status: WorkspaceSyncStatus,
     pub collapsed_folders: BTreeSet<String>,
     /// Authoritative Yjs V1 CRDT state bytes per document id (single persistence/reload source of truth).
@@ -218,7 +217,6 @@ impl WorkspaceData {
             recent_doc_ids: Vec::new(),
             catalog_read_only: false,
             doc_roles: BTreeMap::new(),
-            next_doc_seq: 1,
             sync_status: WorkspaceSyncStatus::Offline,
             collapsed_folders: BTreeSet::new(),
             doc_crdt_updates: BTreeMap::new(),

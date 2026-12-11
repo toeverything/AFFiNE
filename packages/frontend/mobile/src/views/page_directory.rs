@@ -338,6 +338,7 @@ pub(super) fn drain_editor_events(
                 if state.active_workspace_read_only() {
                     continue;
                 }
+                let updated_at_ms = state.scheduler_doc_time_ms(now_ms);
                 let ws = state.active_workspace_mut();
                 if ws.doc(&id).is_none() {
                     ws.docs_mut().push(MobileDocRecord {
@@ -345,7 +346,7 @@ pub(super) fn drain_editor_events(
                         title,
                         body_preview: String::new(),
                         tags: Vec::new(),
-                        updated_at_ms: (now_ms as i64).max(1_764_002_000),
+                        updated_at_ms,
                         is_favorite: false,
                         trashed: false,
                         journal_date: None,

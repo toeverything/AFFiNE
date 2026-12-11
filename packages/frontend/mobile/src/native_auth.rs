@@ -1,11 +1,34 @@
 //! Forward native sign-in actions to the host authentication worker.
 
-use affine_client::{AccountAccess, SignInStep, auth::CaptchaGate};
+use std::time::Duration;
+
+use affine_client::{
+    AccountAccess, SignInStep,
+    auth::CaptchaGate,
+    remote::{RemoteError, RemoteWorkspace},
+};
 use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::Value;
 use ui::Context;
 
-use crate::{MobileSheet, MobileShellView, state::SignInField};
+use crate::{
+    MobileSheet, MobileShellView,
+    cloud_actions::HostCheckout,
+    collab_actions::{HostTurn, wait_for_host},
+    state::SignInField,
+};
+
+/// The wait before the second read of a workspace list after a transient failure. Each
+/// further read waits twice as long, up to `CATALOG_LONGEST_WAIT`.
+const CATALOG_RETRY: Duration = Duration::from_secs(1);
+/// The longest wait between two reads, also for a longer `Retry-After` of the server.
+const CATALOG_LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// How many times a sign-in reads the workspace list before it waits for the next sign-in or
+/// launch.
+const CATALOG_READS: u32 = 5;
+/// How many host waits (3 s each) a sign-in spends on the host that other requests hold,
+/// apart from the reads.
+const CATALOG_HOST_WAITS: u32 = 10;
 
 pub enum NativeAuthAction {
     OAuth(String),
@@ -314,44 +337,95 @@ impl MobileShellView {
         true
     }
 
+    /// Read the workspace list of `scope` and add its workspaces beside the ones the shell lists.
+    /// A sign-in starts other reads (the inbox, a second account event), so the read waits for
+    /// the host that one of them holds, and reads again after a transient failure, while the
+    /// same sign-in of the account stays active. A late answer of an earlier sign-in changes
+    /// nothing.
     fn refresh_native_catalog(&self, scope: AccountScope, cx: &mut Context<Self>) {
         let Some(shared) = self.cloud_host.clone() else {
             return;
         };
+        let epoch = self.state.cloud.session_epoch_for(&scope);
+        let mut first = HostCheckout::take(&shared);
         cx.spawn(async move |view, cx| {
-            let Some(mut checkout) = crate::cloud_actions::HostCheckout::take(&shared) else {
-                return;
-            };
-            let Some(port) = checkout.as_mut().and_then(|host| host.catalog_port()) else {
-                return;
-            };
-            let Ok(workspaces) = port.list_workspaces(&scope).await else {
-                return;
-            };
-            drop(checkout);
-            let _ = view.update(cx, |shell, cx| {
-                if shell.state.cloud.effective_access(&scope) == AccountAccess::Active {
-                    for workspace in workspaces {
-                        shell.state.add_joined_workspace(
-                            &scope,
-                            &workspace.id,
-                            Some(workspace.name),
-                        );
-                        if let Some(stored) =
-                            shell.state.workspace_store.iter_mut().find(|stored| {
-                                stored.scope.workspace_id == workspace.id
-                                    && crate::state::workspace_account_scope(stored).as_ref()
-                                        == Some(&scope)
-                            })
-                        {
-                            stored.catalog_read_only = workspace.read_only;
-                        }
-                    }
-                    cx.notify();
+            let current = |shell: &mut MobileShellView| shell.catalog_reader_current(&scope, epoch);
+            let (mut host_waits, mut reads, mut backoff) = (0, 0, CATALOG_RETRY);
+            loop {
+                if !view.update(cx, |shell, _| current(shell)).unwrap_or(false) {
+                    return;
                 }
-            });
+                let mut checkout =
+                    match wait_for_host(first.take(), &shared, &view, cx, current).await {
+                        HostTurn::Ready(checkout) => checkout,
+                        HostTurn::Stale => return,
+                        HostTurn::Busy => {
+                            host_waits += 1;
+                            if host_waits == CATALOG_HOST_WAITS {
+                                return;
+                            }
+                            first = HostCheckout::take(&shared);
+                            continue;
+                        }
+                    };
+                let Some(port) = checkout.as_mut().and_then(|host| host.catalog_port()) else {
+                    return;
+                };
+                let listed = port.list_workspaces(&scope).await;
+                drop(checkout);
+                reads += 1;
+                let wait = match listed {
+                    Ok(workspaces) => {
+                        let _ = view.update(cx, |shell, cx| {
+                            if shell.catalog_reader_current(&scope, epoch) {
+                                shell.add_catalog_workspaces(&scope, workspaces, cx);
+                            }
+                        });
+                        return;
+                    }
+                    Err(RemoteError::TransientNetwork) => backoff,
+                    Err(RemoteError::RateLimited { retry_after_ms }) => retry_after_ms
+                        .map_or(backoff, |ms| {
+                            Duration::from_millis(ms).min(CATALOG_LONGEST_WAIT)
+                        }),
+                    // The authentication worker reports an expired, revoked, or deleted
+                    // account; another failure does not pass with a retry.
+                    Err(_) => return,
+                };
+                if reads == CATALOG_READS {
+                    return;
+                }
+                cx.background_executor().timer(wait).await;
+                backoff = (backoff * 2).min(CATALOG_LONGEST_WAIT);
+                first = HostCheckout::take(&shared);
+            }
         })
         .detach();
+    }
+
+    /// Whether a workspace list read for the sign-in `epoch` of `scope` still applies.
+    fn catalog_reader_current(&self, scope: &AccountScope, epoch: Option<u64>) -> bool {
+        self.state.cloud.effective_access(scope) == AccountAccess::Active
+            && self.state.cloud.session_epoch_for(scope) == epoch
+    }
+
+    fn add_catalog_workspaces(
+        &mut self,
+        scope: &AccountScope,
+        workspaces: Vec<RemoteWorkspace>,
+        cx: &mut Context<Self>,
+    ) {
+        for workspace in workspaces {
+            self.state
+                .add_joined_workspace(scope, &workspace.id, Some(workspace.name));
+            if let Some(stored) = self.state.workspace_store.iter_mut().find(|stored| {
+                stored.scope.workspace_id == workspace.id
+                    && crate::state::workspace_account_scope(stored).as_ref() == Some(scope)
+            }) {
+                stored.catalog_read_only = workspace.read_only;
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -450,6 +524,195 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    /// A workspace list that fails with the queued errors first.
+    #[derive(Clone, Default)]
+    struct Catalog {
+        failures: std::sync::Arc<std::sync::Mutex<Vec<RemoteError>>>,
+        reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl affine_client::remote::CatalogPort for Catalog {
+        fn list_workspaces<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+        ) -> affine_client::remote::RemoteFuture<'a, Vec<RemoteWorkspace>> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let failure = self.failures.lock().unwrap().pop();
+            Box::pin(std::future::ready(match failure {
+                Some(error) => Err(error),
+                None => Ok(vec![RemoteWorkspace {
+                    id: "ws-cloud".into(),
+                    name: "Cloud Space".into(),
+                    read_only: false,
+                }]),
+            }))
+        }
+
+        fn create_workspace<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: Option<Vec<u8>>,
+        ) -> affine_client::remote::RemoteFuture<'a, RemoteWorkspace> {
+            Box::pin(std::future::ready(Err(RemoteError::TransientNetwork)))
+        }
+
+        fn delete_workspace<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> affine_client::remote::RemoteFuture<'a, ()> {
+            Box::pin(std::future::ready(Err(RemoteError::TransientNetwork)))
+        }
+
+        fn account_profile<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+        ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::AccountProfile>
+        {
+            Box::pin(std::future::ready(Err(RemoteError::TransientNetwork)))
+        }
+
+        fn quota<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+        ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::Quota> {
+            Box::pin(std::future::ready(Err(RemoteError::TransientNetwork)))
+        }
+    }
+
+    impl crate::state::MobileCloudHost for Catalog {
+        fn catalog_port(&mut self) -> Option<&mut dyn affine_client::remote::CatalogPort> {
+            Some(self)
+        }
+    }
+
+    #[test]
+    fn sign_in_lists_cloud_workspaces_after_held_hosts_failures_and_a_new_sign_in() {
+        let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
+        let alice = AccountScope {
+            origin: origin.clone(),
+            user_id: "alice".into(),
+        };
+        let half_second = std::time::Duration::from_millis(500);
+        let rate_limited = |retry_after_ms| RemoteError::RateLimited { retry_after_ms };
+        // (case, host held until the first half second, sign out and in again while it is held,
+        // failures of the reads (the last one first), half seconds until the list shows, reads)
+        let cases: [(&str, bool, bool, Vec<RemoteError>, Option<u32>, usize); 7] = [
+            ("free host", false, false, vec![], Some(0), 1),
+            ("held host", true, false, vec![], Some(1), 1),
+            ("new sign-in", true, true, vec![], Some(1), 1),
+            (
+                "offline",
+                false,
+                false,
+                vec![RemoteError::TransientNetwork],
+                Some(2),
+                2,
+            ),
+            (
+                "offline twice",
+                false,
+                false,
+                vec![RemoteError::TransientNetwork, rate_limited(None)],
+                Some(6),
+                3,
+            ),
+            (
+                "retry after",
+                false,
+                false,
+                vec![rate_limited(Some(4_000))],
+                Some(8),
+                2,
+            ),
+            (
+                "revoked",
+                false,
+                false,
+                vec![RemoteError::PermissionRevoked],
+                None,
+                1,
+            ),
+        ];
+        for (case, held, sign_in_again, failures, listed_at, reads) in cases {
+            let platform = HeadlessPlatform::new(390, 844, 1.0);
+            let catalog = Catalog::default();
+            *catalog.failures.lock().unwrap() = failures;
+            let read_count = catalog.reads.clone();
+            let window = std::rc::Rc::new(std::cell::Cell::new(None));
+            let out = window.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                crate::register_mobile_fonts(cx).unwrap();
+                let handle = cx
+                    .open_window(WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| {
+                            let mut view = MobileShellView::new(
+                                seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-11"),
+                                cx,
+                            );
+                            view.set_cloud_host(Box::new(catalog));
+                            view
+                        })
+                    })
+                    .unwrap();
+                out.set(Some(handle));
+            });
+            let view = window.take().unwrap();
+            let listed = || {
+                app.update(|cx| {
+                    view.update(cx, |shell, _, _| {
+                        shell
+                            .state
+                            .workspace_store
+                            .iter()
+                            .any(|ws| ws.summary.id == "ws-cloud")
+                    })
+                })
+                .unwrap()
+            };
+            let mut held_host = app
+                .update(|cx| {
+                    view.update(cx, |shell, _, cx| {
+                        let held = held
+                            .then(|| shell.cloud_host.as_ref().and_then(HostCheckout::take))
+                            .flatten();
+                        let event = |access: &str| {
+                            serde_json::json!({
+                                "type": "account", "origin": origin.as_str(),
+                                "userId": alice.user_id, "access": access
+                            })
+                            .to_string()
+                        };
+                        assert!(shell.apply_native_cloud_event(&event("active"), cx));
+                        if sign_in_again {
+                            assert!(shell.apply_native_cloud_event(&event("signed_out"), cx));
+                            assert!(shell.apply_native_cloud_event(&event("active"), cx));
+                        }
+                        held
+                    })
+                })
+                .unwrap();
+            platform.run_until_parked();
+            let mut first_listed = listed().then_some(0);
+            for step in 1..=20 {
+                drop(held_host.take());
+                platform.advance_clock(half_second);
+                platform.run_until_parked();
+                if first_listed.is_none() && listed() {
+                    first_listed = Some(step);
+                }
+            }
+            assert_eq!(first_listed, listed_at, "{case}: half seconds until listed");
+            assert_eq!(
+                read_count.load(std::sync::atomic::Ordering::Relaxed),
+                reads,
+                "{case}: reads"
+            );
+        }
     }
 
     #[test]

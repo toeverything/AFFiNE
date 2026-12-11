@@ -17,6 +17,13 @@ use crate::{
     },
 };
 
+/// A new document, folder, or folder link ID (`<prefix>-<hex>`) from a random 53-bit value of
+/// the platform random source. The old IDs came from a counter that started again at each
+/// launch, so a new item took the ID of an item that an earlier launch created.
+pub(crate) fn random_entity_id(prefix: &str) -> blocksuite_playground_doc::DocResult<String> {
+    blocksuite_playground_doc::try_random_client_id().map(|seed| format!("{prefix}-{seed:x}"))
+}
+
 /// Encode `(ws_id, doc_id)` with an unambiguous byte-length prefix (`"{ws_len}:{ws_id}{doc_id}"`)
 /// so workspace or document IDs containing `.` or `:` never collide.
 pub fn encode_scoped_doc_target(ws_id: &str, doc_id: &str) -> String {
@@ -34,6 +41,12 @@ pub fn decode_scoped_doc_target(raw: &str) -> Option<(&str, &str)> {
 }
 
 impl MobileAppState {
+    /// The time that a document write stores without a host clock: the start of today plus
+    /// the scheduler time.
+    pub(crate) fn scheduler_doc_time_ms(&self, now_ms: f64) -> i64 {
+        crate::views::journal_day_start_ms(&self.today_date).saturating_add(now_ms.max(0.0) as i64)
+    }
+
     pub fn active_workspace_id(&self) -> &str {
         &self.active_workspace().scope.workspace_id
     }
@@ -81,13 +94,15 @@ impl MobileAppState {
         if self.active_workspace_read_only() {
             return String::new();
         }
+        let Ok(doc_id) = random_entity_id("doc") else {
+            return String::new();
+        };
+        let Ok(link_id) = folder_id.map(|_| random_entity_id("l")).transpose() else {
+            return String::new();
+        };
+        let updated_at_ms = self.scheduler_doc_time_ms(now_ms);
         let (doc_id, origin) = {
             let ws = self.active_workspace_mut();
-            let seq = ws.next_doc_seq;
-            ws.next_doc_seq += 1;
-            let ws_id = ws.scope.workspace_id.clone();
-            let doc_id = format!("doc-{ws_id}-new-{seq}");
-            let updated_at_ms = 1_764_001_000 + (now_ms.max(0.0) as i64) + (seq as i64);
             ws.docs_mut().insert(
                 0,
                 MobileDocRecord {
@@ -107,8 +122,7 @@ impl MobileAppState {
             );
             ws.link_graph.replace_edges(&doc_id, Vec::new(), 1);
 
-            let origin = if let Some(fid) = folder_id {
-                let link_id = format!("l-{ws_id}-new-{seq}");
+            let origin = if let (Some(fid), Some(link_id)) = (folder_id, link_id) {
                 let max_idx = ws
                     .folder_rows
                     .iter()
@@ -172,13 +186,12 @@ impl MobileAppState {
             return trashed_id;
         }
         let locale = self.locale();
+        let Ok(doc_id) = random_entity_id("doc") else {
+            return String::new();
+        };
+        let updated_at_ms = self.scheduler_doc_time_ms(now_ms);
         let doc_id = {
             let ws = self.active_workspace_mut();
-            let seq = ws.next_doc_seq;
-            ws.next_doc_seq += 1;
-            let ws_id = ws.scope.workspace_id.clone();
-            let doc_id = format!("doc-{ws_id}-journal-{date}-{seq}");
-            let updated_at_ms = 1_764_001_000 + (now_ms.max(0.0) as i64) + (seq as i64);
             ws.docs_mut().insert(
                 0,
                 MobileDocRecord {
@@ -436,10 +449,10 @@ impl MobileAppState {
         if self.active_workspace_read_only() {
             return String::new();
         }
+        let Ok(fid) = random_entity_id("f") else {
+            return String::new();
+        };
         let ws = self.active_workspace_mut();
-        let seq = ws.next_doc_seq;
-        ws.next_doc_seq += 1;
-        let fid = format!("f-{}-{seq}", ws.scope.workspace_id);
         let max_idx = ws
             .folder_rows
             .iter()
@@ -663,5 +676,63 @@ impl MobileAppState {
     pub fn toggle_experimental_flag(&mut self, flag: ExperimentalFlag) {
         let enabled = !self.settings.flag(flag);
         self.settings.set_flag(flag, enabled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::ThemeMode;
+
+    use crate::{Locale, MobileAppState, seed_showcase_state};
+
+    #[test]
+    fn created_docs_folders_and_links_get_new_ids_on_each_launch_and_dated_times() {
+        let launch = || seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-11");
+        let today_ms = crate::views::journal_day_start_ms("2026-12-11");
+        let link_of = |state: &MobileAppState, doc_id: &str| {
+            state
+                .active_workspace()
+                .folder_rows
+                .iter()
+                .find(|row| row.folder_type == "doc" && row.data == doc_id)
+                .map(|row| row.id.clone())
+        };
+        type Create = fn(&mut MobileAppState) -> String;
+        let creators: [(&str, Create, bool); 3] = [
+            (
+                "doc in a folder",
+                |s| s.create_doc(Some("f-eng"), 2_500.0),
+                true,
+            ),
+            (
+                "journal",
+                |s| s.open_or_create_journal_for_date("2026-12-20", 2_500.0),
+                true,
+            ),
+            ("folder", |s| s.create_folder(None, "New"), false),
+        ];
+        for (case, create, is_doc) in creators {
+            // Two launches start from the same state, as a restarted app does.
+            let (mut first, mut second) = (launch(), launch());
+            let ids = [create(&mut first), create(&mut first), create(&mut second)];
+            assert!(ids.iter().all(|id| !id.is_empty()), "{case}: {ids:?}");
+            assert!(
+                ids[0] != ids[2] && (case == "journal" || ids[0] != ids[1]),
+                "{case}: {ids:?}"
+            );
+            if !is_doc {
+                continue;
+            }
+            assert_eq!(
+                first.doc_by_id(&ids[0]).unwrap().updated_at_ms,
+                today_ms + 2_500,
+                "{case}"
+            );
+            if case == "doc in a folder" {
+                let links = [link_of(&first, &ids[0]), link_of(&second, &ids[2])];
+                assert!(links.iter().all(Option::is_some), "{case}: {links:?}");
+                assert_ne!(links[0], links[1], "{case}");
+            }
+        }
     }
 }

@@ -23,6 +23,16 @@ pub(crate) fn try_workspace_bridge(
 }
 
 impl MobileShellView {
+    /// The time that a document write stores: the host clock of the connected workspace, else
+    /// the start of today on the scheduler clock.
+    pub(crate) fn doc_edit_time_ms(&self, now_ms: f64) -> i64 {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(connection) = &self.connection {
+            return (connection.now_ms)();
+        }
+        self.state.scheduler_doc_time_ms(now_ms)
+    }
+
     /// Whether a host should claim the system back gesture.
     pub fn has_back_destination(&self, allow_sheet: bool) -> bool {
         if self.public_view.is_some() || self.state.active_sheet != crate::MobileSheet::None {
@@ -162,6 +172,7 @@ impl MobileShellView {
         if self.state.active_workspace_read_only() {
             return String::new();
         }
+        let time = self.doc_edit_time_ms(now_ms);
         let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             match bridge.create_and_open_document_in_folder(
@@ -169,7 +180,7 @@ impl MobileShellView {
                 "",
                 folder_id,
                 None,
-                now_ms.max(1.0) as i64,
+                time,
             ) {
                 Ok(summary) => summary.id.as_str().to_string(),
                 Err(_) => String::new(),
@@ -221,7 +232,7 @@ impl MobileShellView {
         if doc_id.is_empty() {
             return false;
         }
-        let _ = self.rename_doc_action(&doc_id, title, now_ms.max(1.0) as i64);
+        let _ = self.rename_doc_action(&doc_id, title, self.doc_edit_time_ms(now_ms));
         true
     }
 
@@ -244,10 +255,11 @@ impl MobileShellView {
                 _ => String::new(),
             };
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .open_or_create_journal(&mut self.state, date, now_ms.max(1.0) as i64)
+                .open_or_create_journal(&mut self.state, date, time)
                 .unwrap_or_default();
         }
         self.state.open_or_create_journal_for_date(date, now_ms)
@@ -263,10 +275,11 @@ impl MobileShellView {
         if !self.state.can_favorite_target(ws_id, target) {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             bridge
-                .toggle_favorite_target(&mut self.state, ws_id, target, now_ms.max(1.0) as i64)
+                .toggle_favorite_target(&mut self.state, ws_id, target, time)
                 .unwrap_or_default()
         } else {
             self.state.toggle_favorite_target_scoped(ws_id, target)
@@ -299,10 +312,11 @@ impl MobileShellView {
         if self.state.active_workspace_read_only() {
             return String::new();
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .create_folder(&mut self.state, parent_id, name, now_ms.max(1.0) as i64)
+                .create_folder(&mut self.state, parent_id, name, time)
                 .unwrap_or_default();
         }
         self.state.create_folder(parent_id, name)
@@ -313,10 +327,11 @@ impl MobileShellView {
         if self.state.active_workspace_read_only() {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .rename_folder(&mut self.state, folder_id, new_name, now_ms.max(1.0) as i64)
+                .rename_folder(&mut self.state, folder_id, new_name, time)
                 .unwrap_or_default();
         }
         self.state.rename_folder(folder_id, new_name)
@@ -327,13 +342,10 @@ impl MobileShellView {
         if self.state.active_workspace_read_only() {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            return match bridge.delete_folder_subtree(
-                &mut self.state,
-                folder_id,
-                now_ms.max(1.0) as i64,
-            ) {
+            return match bridge.delete_folder_subtree(&mut self.state, folder_id, time) {
                 Ok(deleted) => !deleted.is_empty(),
                 Err(_) => false,
             };
@@ -346,10 +358,11 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .restore_document(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .restore_document(&mut self.state, ws_id, doc_id, time)
                 .unwrap_or_default();
         }
         self.state.restore_doc_scoped(ws_id, doc_id)
@@ -360,10 +373,11 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             bridge
-                .trash_document(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .trash_document(&mut self.state, ws_id, doc_id, time)
                 .unwrap_or_default()
         } else {
             self.state.move_doc_to_trash_scoped(ws_id, doc_id, now_ms)
@@ -384,10 +398,11 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         let done = if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             bridge
-                .delete_document_permanently(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .delete_document_permanently(&mut self.state, ws_id, doc_id, time)
                 .unwrap_or_default()
         } else {
             self.state
@@ -410,10 +425,11 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .set_doc_primary_mode(&mut self.state, ws_id, doc_id, mode, now_ms.max(1.0) as i64)
+                .set_doc_primary_mode(&mut self.state, ws_id, doc_id, mode, time)
                 .unwrap_or_default();
         }
         self.state.set_doc_primary_mode_scoped(ws_id, doc_id, mode)
@@ -434,10 +450,11 @@ impl MobileShellView {
         let Some(tags) = self.state.toggled_doc_tags(doc_id, tag_id) else {
             return false;
         };
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .set_doc_tags(&mut self.state, ws_id, doc_id, tags, now_ms.max(1.0) as i64)
+                .set_doc_tags(&mut self.state, ws_id, doc_id, tags, time)
                 .unwrap_or_default();
         }
         self.state.set_doc_tags_scoped(ws_id, doc_id, tags)
@@ -455,11 +472,11 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            let now_ms = now_ms.max(1.0) as i64;
             return bridge
-                .set_doc_property(&mut self.state, ws_id, doc_id, property_id, value, now_ms)
+                .set_doc_property(&mut self.state, ws_id, doc_id, property_id, value, time)
                 .unwrap_or_default();
         }
         self.state
@@ -503,11 +520,11 @@ impl MobileShellView {
         }
         let ws_id = self.state.active_workspace_id().to_string();
         let name = crate::views::property_kind_name(kind, self.state.locale());
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
-            let now_ms = now_ms.max(1.0) as i64;
             return bridge
-                .create_doc_property(&mut self.state, &ws_id, kind, name, now_ms)
+                .create_doc_property(&mut self.state, &ws_id, kind, name, time)
                 .unwrap_or_default();
         }
         // A workspace without a store picks an ID and a free name as the store does.
@@ -531,10 +548,11 @@ impl MobileShellView {
         if !self.state.can_write_doc(ws_id, doc_id) {
             return false;
         }
+        let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
             return bridge
-                .remove_journal_date(&mut self.state, ws_id, doc_id, now_ms.max(1.0) as i64)
+                .remove_journal_date(&mut self.state, ws_id, doc_id, time)
                 .unwrap_or_default();
         }
         self.state.remove_journal_date_scoped(ws_id, doc_id)

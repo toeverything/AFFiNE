@@ -528,7 +528,8 @@ impl EmbeddedPageEditor {
                         shell.page_editor.last_seen_view_sv = sv;
                     }
                     let crdt_rev = sync_playground_edits_back(&mut shell.state, &active_doc_id, pv);
-                    let now_ms = shell.now_ms(cx).max(1.0) as i64;
+                    let ui_now_ms = shell.now_ms(cx);
+                    let now_ms = shell.doc_edit_time_ms(ui_now_ms);
                     if let Some(shared) = &shell.workspace_bridge {
                         let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = if let Some(diff) = maybe_diff.as_deref() {
