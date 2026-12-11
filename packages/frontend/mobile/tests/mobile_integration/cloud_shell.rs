@@ -674,6 +674,68 @@ fn vault_locked_reauth_banner_sign_out_three_choices_and_sealed_evacuation() {
 }
 
 #[test]
+fn access_queries_keep_account_and_workspace_seals_separate() {
+    use AccountAccess::{Active, ReauthRequired, Sealed, SignedOut};
+
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    let account = AccountScope {
+        origin: "https://app.affine.pro".parse().unwrap(),
+        user_id: "alice".into(),
+    };
+    let other_origin = AccountScope {
+        origin: "https://other.example.com".parse().unwrap(),
+        user_id: account.user_id.clone(),
+    };
+    let check = |state: &affine_mobile::MobileAppState, scope, access, workspaces| {
+        assert_eq!(state.cloud.effective_access(scope), access);
+        let sealed = ["ws-1", "ws-2"].map(|id| state.cloud.is_workspace_sealed(scope, id));
+        assert_eq!(sealed, workspaces);
+    };
+
+    check(&state, &account, SignedOut, [false, false]);
+    state.register_signed_in_account(account.clone(), "alice@example.com", "Cloud", 0.0);
+    state.register_signed_in_account(other_origin.clone(), "alice@example.com", "Cloud", 0.0);
+    state.mark_account_reauth_required(&account);
+    assert_eq!(state.cloud.auth.access(&account), SignedOut);
+    check(&state, &account, ReauthRequired, [false, false]);
+
+    block_on(state.cloud.auth.complete_sign_in(
+        &mut MemoryVault::default(),
+        SessionGrant {
+            scope: other_origin.clone(),
+            session: SessionInfo {
+                id: "session-other".into(),
+                ..Default::default()
+            },
+            credentials: SessionCredentials::Tokens {
+                access_token: "access".into(),
+                refresh_token: "refresh".into(),
+                access_expires_at_ms: None,
+            },
+        },
+    ))
+    .unwrap();
+    state.cloud.accounts.get_mut(&other_origin).unwrap().access = Sealed;
+    check(&state, &other_origin, Active, [false, false]);
+    state.cloud.accounts.get_mut(&other_origin).unwrap().access = Active;
+
+    let _ = state
+        .cloud
+        .auth
+        .on_permission_revoked(&account, Some("ws-1"));
+    check(&state, &account, ReauthRequired, [true, false]);
+    check(&state, &other_origin, Active, [false, false]);
+    state.cloud.auth_in_flight = true;
+    check(&state, &account, ReauthRequired, [false, false]);
+    state.revoke_access(&account, Some("ws-2"), 0.0);
+    check(&state, &account, ReauthRequired, [false, true]);
+    state.revoke_access(&account, None, 0.0);
+    check(&state, &account, Sealed, [true, true]);
+    check(&state, &other_origin, Active, [false, false]);
+    assert!(state.cloud.first_reauth_account().is_none());
+}
+
+#[test]
 fn enable_cloud_pending_confirmation_and_awareness_pill_mount_in_shell() {
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     let scope = AccountScope {

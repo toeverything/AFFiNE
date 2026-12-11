@@ -508,7 +508,7 @@ impl CloudShellState {
     }
 
     pub fn effective_access(&self, scope: &AccountScope) -> AccountAccess {
-        if self.shadow_sealed.contains(&(scope.clone(), None)) {
+        if !self.shadow_sealed.is_empty() && self.shadow_sealed.contains(&(scope.clone(), None)) {
             return AccountAccess::Sealed;
         }
         if !self.auth_in_flight {
@@ -526,10 +526,12 @@ impl CloudShellState {
     }
 
     pub fn is_workspace_sealed(&self, scope: &AccountScope, workspace_id: &str) -> bool {
-        self.shadow_sealed.contains(&(scope.clone(), None))
-            || self
-                .shadow_sealed
-                .contains(&(scope.clone(), Some(workspace_id.to_string())))
+        let shadow_sealed = !self.shadow_sealed.is_empty()
+            && (self.shadow_sealed.contains(&(scope.clone(), None))
+                || self
+                    .shadow_sealed
+                    .contains(&(scope.clone(), Some(workspace_id.to_string()))));
+        shadow_sealed
             || self.effective_access(scope) == AccountAccess::Sealed
             || (!self.auth_in_flight
                 && self.auth.workspace_access(scope, workspace_id) == AccountAccess::Sealed)

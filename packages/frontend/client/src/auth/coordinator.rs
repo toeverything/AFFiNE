@@ -151,7 +151,7 @@ impl AuthCoordinator {
     }
 
     pub fn access(&self, scope: &AccountScope) -> AccountAccess {
-        if self.sealed.contains(&(scope.clone(), None)) {
+        if !self.sealed.is_empty() && self.sealed.contains(&(scope.clone(), None)) {
             return AccountAccess::Sealed;
         }
         self.accounts
@@ -161,9 +161,10 @@ impl AuthCoordinator {
 
     /// The access to one workspace. A sealed account seals all of its workspaces.
     pub fn workspace_access(&self, scope: &AccountScope, workspace_id: &str) -> AccountAccess {
-        if self
-            .sealed
-            .contains(&(scope.clone(), Some(workspace_id.to_string())))
+        if !self.sealed.is_empty()
+            && self
+                .sealed
+                .contains(&(scope.clone(), Some(workspace_id.to_string())))
         {
             return AccountAccess::Sealed;
         }
@@ -1316,7 +1317,16 @@ mod tests {
     fn revoked_access_stays_sealed_for_its_account_only() {
         let alice = scope("alice");
         let bob = scope("bob");
+        let other_origin = AccountScope {
+            origin: "https://other.example.com".parse().unwrap(),
+            user_id: alice.user_id.clone(),
+        };
         let (mut auth, mut vault) = signed_in("alice");
+        assert_eq!(auth.workspace_access(&alice, "ws-1"), AccountAccess::Active);
+        assert_eq!(
+            auth.workspace_access(&other_origin, "ws-1"),
+            AccountAccess::SignedOut
+        );
         let effects = auth.on_permission_revoked(&alice, Some("ws-1"));
         let ws = Some("ws-1".to_string());
         assert_eq!(
@@ -1334,6 +1344,10 @@ mod tests {
         );
         assert_eq!(auth.workspace_access(&alice, "ws-1"), AccountAccess::Sealed);
         assert_eq!(auth.workspace_access(&alice, "ws-2"), AccountAccess::Active);
+        assert_eq!(
+            auth.workspace_access(&other_origin, "ws-1"),
+            AccountAccess::SignedOut
+        );
 
         auth.on_permission_revoked(&alice, None);
         block_on(auth.complete_sign_in(&mut vault, grant("bob", "s-b", "a", "r"))).unwrap();
@@ -1353,6 +1367,9 @@ mod tests {
             }]
         );
         assert_eq!(auth.workspace_access(&alice, "ws-1"), AccountAccess::Sealed);
+        assert_eq!(auth.workspace_access(&alice, "ws-2"), AccountAccess::Active);
+        let _ = auth.restore_access(&alice, Some("ws-1"));
+        assert_eq!(auth.workspace_access(&alice, "ws-1"), AccountAccess::Active);
     }
 
     #[cfg(feature = "cloud-sync")]
