@@ -34,7 +34,7 @@ impl FlowPass<'_> {
             (title, self.palette.text_primary)
         };
         let style = InlineStyle::new(
-            self.input.typography.unwrap_or_default().style().family(),
+            self.input.font_family(),
             TITLE_SPEC.font_size,
             TITLE_SPEC.font_weight,
             color,

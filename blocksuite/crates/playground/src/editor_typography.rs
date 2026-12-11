@@ -1,4 +1,4 @@
-use ui::Context;
+use ui::{Context, SharedString};
 
 use crate::{EditorFontStyle, PlaygroundView, block_flow::EditorTypography};
 
@@ -9,11 +9,25 @@ impl PlaygroundView {
 
     pub fn set_editor_font_style(&mut self, style: EditorFontStyle, cx: &mut Context<Self>) {
         if style != self.editor_font_style() {
+            self.set_editor_typography(EditorTypography::new(style, self.editor_font_size()), cx);
+        }
+    }
+
+    pub fn set_editor_typography(&mut self, typography: EditorTypography, cx: &mut Context<Self>) {
+        if typography != self.editor_typography {
             #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-            if style == EditorFontStyle::Serif {
+            if typography.style() == EditorFontStyle::Serif
+                && self.editor_font_style() != EditorFontStyle::Serif
+            {
                 Self::register_editor_serif(cx);
             }
-            self.editor_typography = EditorTypography::new(style, self.editor_font_size());
+            if self
+                .edgeless
+                .set_note_font_family(typography.custom_family().cloned())
+            {
+                self.env_rev = self.env_rev.wrapping_add(1);
+            }
+            self.editor_typography = typography;
             self.layout = None;
             self.images.discard_dirty_tracking();
             cx.notify();
@@ -25,13 +39,12 @@ impl PlaygroundView {
     }
 
     pub fn set_editor_font_size(&mut self, size_px: f32, cx: &mut Context<Self>) {
-        let typography = EditorTypography::new(self.editor_font_style(), size_px);
-        if typography != self.editor_typography {
-            self.editor_typography = typography;
-            self.layout = None;
-            self.images.discard_dirty_tracking();
-            cx.notify();
-        }
+        let typography = self.editor_typography.clone().with_size(size_px);
+        self.set_editor_typography(typography, cx);
+    }
+
+    pub fn editor_font_family(&self) -> SharedString {
+        self.editor_typography.family()
     }
 
     pub fn default_code_line_numbers(&self) -> bool {
@@ -332,6 +345,59 @@ mod tests {
         }
         for (i, a) in equal_size_images.iter().enumerate() {
             assert!(equal_size_images[i + 1..].iter().all(|b| a != b));
+        }
+    }
+
+    #[test]
+    fn changing_the_custom_font_reflows_page_and_edgeless_notes_without_editing_them() {
+        let (app, window, headless) = headless_page();
+        let revision = app
+            .update(|cx| window.read_with(cx, |view, _| view.doc_rev))
+            .unwrap();
+        for mode in [crate::PlaygroundMode::Page, crate::PlaygroundMode::Edgeless] {
+            let mut widths = Vec::new();
+            for family in [
+                EditorFontStyle::Sans.family(),
+                EditorFontStyle::Mono.family(),
+            ] {
+                app.update(|cx| {
+                    window.update(cx, |view, window, cx| {
+                        view.set_mode(mode, window, cx);
+                        view.set_editor_typography(
+                            EditorTypography::new(EditorFontStyle::Custom, 16.0)
+                                .with_custom_family(Some(family.into())),
+                            cx,
+                        );
+                    })
+                })
+                .unwrap();
+                headless.request_frame();
+                widths.push(
+                    app.update(|cx| {
+                        window.read_with(cx, |view, _| {
+                            assert_eq!(view.doc_rev, revision);
+                            let layout = match mode {
+                                crate::PlaygroundMode::Page => view.flow_layout(),
+                                crate::PlaygroundMode::Edgeless => {
+                                    view.edgeless.cached_note_layout("note")
+                                }
+                            };
+                            layout
+                                .unwrap()
+                                .block("p")
+                                .unwrap()
+                                .body
+                                .text
+                                .as_ref()
+                                .unwrap()
+                                .layout
+                                .content_width()
+                        })
+                    })
+                    .unwrap(),
+                );
+            }
+            assert_ne!(widths[0], widths[1], "{mode:?}");
         }
     }
 

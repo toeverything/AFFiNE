@@ -87,9 +87,10 @@ impl ThemePreference {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorFontPreferences {
     pub style: playground::EditorFontStyle,
+    pub(crate) custom_family: Option<ui::SharedString>,
     size: u8,
 }
 
@@ -97,6 +98,7 @@ impl Default for EditorFontPreferences {
     fn default() -> Self {
         Self {
             style: playground::EditorFontStyle::Sans,
+            custom_family: None,
             size: playground::EDITOR_FONT_SIZE_DEFAULT as u8,
         }
     }
@@ -106,7 +108,7 @@ impl EditorFontPreferences {
     pub const SIZES: std::ops::RangeInclusive<u8> =
         playground::EDITOR_FONT_SIZE_MIN as u8..=playground::EDITOR_FONT_SIZE_MAX as u8;
 
-    pub fn size(self) -> u8 {
+    pub fn size(&self) -> u8 {
         self.size
     }
 
@@ -295,6 +297,9 @@ impl DesktopAppState {
         let editor_settings =
             crate::workbench::editor_prefs::load_editor_settings_from(prefs_path.as_deref());
 
+        let editor_font =
+            crate::workbench::editor_prefs::load_editor_font_from(prefs_path.as_deref());
+
         Self {
             theme,
             theme_preference,
@@ -302,7 +307,7 @@ impl DesktopAppState {
             display_language,
             prefs_path,
             default_doc_mode: DocMode::Page,
-            editor_font: EditorFontPreferences::default(),
+            editor_font,
             editor_settings,
             today_date: today_date.to_string(),
             logical_clock_ms: calendar::initial_logical_clock_ms(today_date),
@@ -367,6 +372,7 @@ impl DesktopAppState {
         self.display_language = crate::workbench::preferences::load_language_from(Some(&path));
         self.editor_settings =
             crate::workbench::editor_prefs::load_editor_settings_from(Some(&path));
+        self.editor_font = crate::workbench::editor_prefs::load_editor_font_from(Some(&path));
         self.prefs_path = Some(path);
     }
 

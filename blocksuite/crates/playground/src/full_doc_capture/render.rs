@@ -145,7 +145,7 @@ impl Content {
                     .clone_from(&view.flow.code_preview_blocks);
                 let layout = Rc::new(flow.layout(
                     &FlowInput {
-                        typography: Some(view.editor_typography),
+                        typography: Some(view.editor_typography.clone()),
                         snapshot,
                         width: geometry.column_width,
                         theme: view.theme,

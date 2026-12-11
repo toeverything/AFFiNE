@@ -144,7 +144,7 @@ impl PlaygroundView {
             .as_deref()
             .unwrap_or(&self.default_doc_directory);
         let flow_input = FlowInput {
-            typography: Default::default(),
+            typography: self.edgeless.note_typography(),
             snapshot: &snapshot,
             width: inner_width,
             theme: self.theme,

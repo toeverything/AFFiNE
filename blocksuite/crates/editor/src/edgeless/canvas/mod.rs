@@ -14,10 +14,13 @@ use std::{
 
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode, PageSnapshot};
 use serde_json::Value as JsonValue;
-use ui::{BorderStyle, Bounds, Hsla, Pixels, Point, Size, point, px};
+use ui::{BorderStyle, Bounds, Hsla, Pixels, Point, SharedString, Size, point, px};
 
 use crate::{
-    block_flow::{BlockFlow, CaptionDraft, FlowLayout, ImageSlot, InlineLayout},
+    block_flow::{
+        BlockFlow, CaptionDraft, EDITOR_FONT_SIZE_DEFAULT, EditorFontStyle, EditorTypography,
+        FlowLayout, ImageSlot, InlineLayout,
+    },
     editor_session::{DocPoint, DocumentSelection},
     surface::{SurfaceLayout, WorldBounds},
     theme::{Palette, PlaygroundTheme},
@@ -161,6 +164,7 @@ pub struct EdgelessCanvasState {
     pub(super) prepared_scene: Option<super::CachedSpatialScene>,
     pub(super) group_order: Option<super::CachedGroupOrder>,
     pub(super) note_flows: HashMap<String, CachedNoteFlow>,
+    note_font_family: Option<SharedString>,
     pub(super) text_flows: HashMap<String, CachedNoteFlow>,
     pub(super) surface_block_flows: HashMap<String, CachedNoteFlow>,
     /// Caption being edited in place, laid out into the canvas block it belongs to.
@@ -487,6 +491,28 @@ impl EdgelessCanvasState {
         self.camera.pan_x = pan_x;
         self.camera.pan_y = pan_y;
         self.camera_initialized = true;
+    }
+
+    /// Set the family of note content and invalidate its saved layout.
+    pub fn set_note_font_family(&mut self, family: Option<SharedString>) -> bool {
+        if self.note_font_family == family {
+            return false;
+        }
+        self.note_font_family = family;
+        for note in self.note_flows.values_mut() {
+            note.key.doc_rev = u64::MAX;
+        }
+        self.surfaces = None;
+        self.prepared_scene = None;
+        self.group_order = None;
+        true
+    }
+
+    pub fn note_typography(&self) -> Option<EditorTypography> {
+        self.note_font_family.clone().map(|family| {
+            EditorTypography::new(EditorFontStyle::Custom, EDITOR_FONT_SIZE_DEFAULT)
+                .with_custom_family(Some(family))
+        })
     }
 
     pub fn cached_note_layout(&self, id: &str) -> Option<Rc<FlowLayout>> {

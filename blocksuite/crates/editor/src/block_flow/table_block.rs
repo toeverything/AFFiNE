@@ -19,8 +19,9 @@ use crate::{
 };
 
 use super::{
-    BlockBody, CARD_BLOCK_MARGIN, CodeScroll, FlowKind, FlowPass, FlowRect, FlowTextLayout,
-    InlineAlign, InlineBaseline, InlineStyle, Prim, TextSpec, body::TableCellHit, layout_inline,
+    BlockBody, CARD_BLOCK_MARGIN, CodeScroll, EditorTypography, FlowKind, FlowPass, FlowRect,
+    FlowTextLayout, InlineAlign, InlineBaseline, InlineStyle, Prim, TextSpec, body::TableCellHit,
+    layout_inline,
 };
 
 const DEFAULT_COLUMN_WIDTH: f32 = 120.0;
@@ -88,8 +89,8 @@ impl FlowPass<'_> {
         let family = self
             .container_text_style
             .font_family
-            .as_deref()
-            .unwrap_or_else(|| self.input.typography.unwrap_or_default().style().family());
+            .as_ref()
+            .map_or_else(|| self.input.font_family(), |family| family.clone().into());
         let has_workspace_index =
             !self.input.page_titles.is_empty() || self.input.doc_directory.is_some();
         let paragraph =
@@ -120,7 +121,7 @@ impl FlowPass<'_> {
             Some(weight) if spec.font_weight <= 400.0 => weight,
             _ => spec.font_weight,
         };
-        style.font_family = family.to_owned().into();
+        style.font_family = family;
         style.font_size = spec.font_size;
         style.base_weight = FontWeight(base_weight);
         style.base_italic = self.container_text_style.italic;
@@ -154,7 +155,7 @@ impl FlowPass<'_> {
                 width,
             )));
         }
-        let family = self.input.typography.unwrap_or_default().style().family();
+        let family = self.input.font_family();
         FlowTextLayout::Plain(Rc::new(layout_inline(
             plain,
             &InlineStyle::new(family, spec.font_size, spec.font_weight, ink),
@@ -181,7 +182,8 @@ impl FlowPass<'_> {
         let spec = self
             .input
             .typography
-            .unwrap_or_default()
+            .as_ref()
+            .unwrap_or(&EditorTypography::default())
             .scale_spec(TextSpec {
                 font_size: TYPOGRAPHY.font_sm_px,
                 font_weight: 400.0,

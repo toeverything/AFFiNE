@@ -7,7 +7,7 @@ use ui::{
     App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Point, Render, ShapedLine, Styled, TextAlign, TextRun, UTF16Selection,
-    Window, canvas, div, fill, point, px, size,
+    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::controls::{FocusStop, FocusStops, push_focus_stop};
@@ -27,6 +27,7 @@ pub(crate) struct SettingsTextInput {
     bounds: Option<Bounds<Pixels>>,
     stop_bounds: Rc<Cell<Bounds<Pixels>>>,
     disabled: bool,
+    search: bool,
     /// Shows `•` for each UTF-16 unit, gives the input method only the mask, and copies nothing.
     secret: bool,
     on_change: Option<InputCallback>,
@@ -54,11 +55,20 @@ impl SettingsTextInput {
             bounds: None,
             stop_bounds: Rc::new(Cell::new(Bounds::default())),
             disabled: false,
+            search: false,
             secret: false,
             on_change: None,
             on_submit: None,
             on_cancel: None,
         }
+    }
+
+    pub(super) fn set_search_style(&mut self) {
+        self.search = true;
+    }
+
+    pub(super) fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     pub(super) fn sync(
@@ -154,6 +164,7 @@ impl SettingsTextInput {
         }
 
         match key {
+            "up" | "down" if self.search && !stroke.modifiers.modified() => return,
             "escape" => {
                 if let Some(cancel) = &self.on_cancel {
                     cancel(window, cx);
@@ -331,14 +342,18 @@ impl Render for SettingsTextInput {
             .snapshot_focused(focused)
             .relative()
             .h(px(32.0))
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .bg(palette.bg_elevated)
-            .border_1()
-            .border_color(if focused {
-                palette.accent
-            } else {
-                palette.border
+            .when(self.search, |field| field.min_w_0().flex_1())
+            .when(!self.search, |field| {
+                field
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(palette.bg_elevated)
+                    .border_1()
+                    .border_color(if focused {
+                        palette.accent
+                    } else {
+                        palette.border
+                    })
             })
             .flex()
             .items_center()

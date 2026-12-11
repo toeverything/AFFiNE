@@ -7,13 +7,25 @@ use ui_tokens::{brand_icons, icons};
 
 use super::{
     MODAL_ID, SettingsModal,
+    billing_page::open_external,
     controls::{FocusStops, section},
     navigation::action,
     pages::setting_row,
 };
-use crate::{DesktopFlexExt, DesktopPalette};
+use crate::{DesktopFlexExt, DesktopPalette, cloud::DesktopReleaseChannel};
 
 const APP_VERSION: &str = "0.27.5";
+
+const WHATS_NEW_ID: &str = "desktop.settings.about.whats_new";
+
+fn changelog_url(channel: DesktopReleaseChannel) -> &'static str {
+    match channel {
+        DesktopReleaseChannel::Stable => "https://affine.pro/what-is-new",
+        DesktopReleaseChannel::Beta | DesktopReleaseChannel::Canary => {
+            "https://github.com/toeverything/AFFiNE/releases"
+        }
+    }
+}
 
 struct CommunityItem {
     id: &'static str,
@@ -176,7 +188,29 @@ impl SettingsModal {
             "{}\n{APP_VERSION}",
             Key::SettingsGeneralEditorVersion.t(locale)
         ));
-        let versions = [app_row, editor_row];
+        let mut versions = vec![app_row, editor_row];
+        if cfg!(not(target_arch = "wasm32")) {
+            let label = Key::SettingsAboutChangelogTitle.t(locale);
+            let description = Key::SettingsAboutChangelogDesc.t(locale);
+            versions.push(
+                div().child(
+                    action(WHATS_NEW_ID, palette, stops, window, app, |_, app| {
+                        open_external(changelog_url(DesktopReleaseChannel::build()), app);
+                    })
+                    .snapshot_text(ui::snap_id!("{label}\n{description}"))
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(setting_row(label, description, palette).min_w_0())
+                    .child(
+                        svg()
+                            .data(icons::ARROW_RIGHT_SMALL.svg.as_bytes())
+                            .size(px(24.0))
+                            .flex_shrink(0.0)
+                            .text_color(palette.text_primary),
+                    ),
+                ),
+            );
+        }
         let contact: Vec<_> = [
             (
                 "desktop.settings.about.website",
@@ -245,9 +279,47 @@ impl SettingsModal {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
     use ui_tokens::ThemeMode;
 
+    use super::{WHATS_NEW_ID, changelog_url};
+    use crate::cloud::{DesktopReleaseChannel, ExternalUrlObserver};
+
     use crate::settings_modal::{pages::Page, tests::Session};
+
+    #[test]
+    fn whats_new_opens_the_build_channels_changelog_by_click_and_keyboard() {
+        let app = Session::new(1280, 800, ThemeMode::Light);
+        app.click(Page::About.id());
+        let urls: Rc<RefCell<Vec<String>>> = Rc::default();
+        let observed = urls.clone();
+        app.shell(move |_, _, cx| {
+            cx.set_global(ExternalUrlObserver(Box::new(move |url| {
+                observed.borrow_mut().push(url.to_owned());
+            })));
+        });
+        app.click(WHATS_NEW_ID);
+        assert!(app.press_key("enter"));
+        let url = changelog_url(DesktopReleaseChannel::build());
+        assert_eq!(urls.borrow().as_slice(), [url, url]);
+        for (channel, expected) in [
+            (
+                DesktopReleaseChannel::Stable,
+                "https://affine.pro/what-is-new",
+            ),
+            (
+                DesktopReleaseChannel::Beta,
+                "https://github.com/toeverything/AFFiNE/releases",
+            ),
+            (
+                DesktopReleaseChannel::Canary,
+                "https://github.com/toeverything/AFFiNE/releases",
+            ),
+        ] {
+            assert_eq!(changelog_url(channel), expected);
+        }
+    }
 
     #[test]
     fn about_renders_contact_community_cards_and_legal_rows() {
@@ -267,6 +339,7 @@ mod tests {
                     "desktop.settings.about.version.app",
                     "desktop.settings.about.app_icon",
                     "desktop.settings.about.version.editor",
+                    WHATS_NEW_ID,
                     "desktop.settings.about.website",
                     "desktop.settings.about.community",
                     "desktop.settings.about.github",

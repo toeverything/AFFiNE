@@ -378,6 +378,14 @@ pub enum EquationDraft {
 
 pub use crate::capabilities::FormFactor;
 
+impl FlowInput<'_> {
+    pub(super) fn font_family(&self) -> ui::SharedString {
+        self.typography
+            .as_ref()
+            .map_or_else(|| crate::theme::FONT_SANS.into(), EditorTypography::family)
+    }
+}
+
 /// Everything the layout pass reads besides the window's text system.
 pub struct FlowInput<'a> {
     /// Page text settings. Canvas flows retain their fixed world-space metrics.

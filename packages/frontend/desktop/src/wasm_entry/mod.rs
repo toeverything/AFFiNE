@@ -73,7 +73,11 @@ impl WebDesktopMountOptions {
     ) -> EditorFontPreferences {
         let mut font = EditorFontPreferences::default();
         if let Some(style) = get(EDITOR_FONT_STYLE_KEY) {
-            font.style = playground::EditorFontStyle::from_key(&style);
+            use playground::EditorFontStyle::{Custom, Sans};
+            font.style = match playground::EditorFontStyle::from_key(&style) {
+                Custom => Sans,
+                style => style,
+            };
         }
         if let Some(size) = get(EDITOR_FONT_SIZE_KEY).and_then(|value| value.parse().ok()) {
             font.set_size(size);
@@ -101,7 +105,7 @@ impl WebDesktopMountOptions {
             ),
         };
         state.default_doc_mode = self.default_doc_mode;
-        state.editor_font = self.editor_font;
+        state.editor_font = self.editor_font.clone();
         state.set_theme_preference(self.theme_preference);
         if let Some(index) = self
             .initial_workspace_id
@@ -278,17 +282,13 @@ impl WebDesktopMountOptions {
 const EDITOR_FONT_STYLE_KEY: &str = "affine.desktop.editorFontStyle";
 const EDITOR_FONT_SIZE_KEY: &str = "affine.desktop.editorFontSize";
 
-pub(crate) fn save_editor_font(before: EditorFontPreferences, font: EditorFontPreferences) {
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = (before, font);
-    #[cfg(target_arch = "wasm32")]
-    {
-        if before.style != font.style {
-            web_local_storage_set(EDITOR_FONT_STYLE_KEY, font.style.as_key());
-        }
-        if before.size() != font.size() {
-            web_local_storage_set(EDITOR_FONT_SIZE_KEY, &font.size().to_string());
-        }
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_editor_font(before: &EditorFontPreferences, font: &EditorFontPreferences) {
+    if before.style != font.style {
+        web_local_storage_set(EDITOR_FONT_STYLE_KEY, font.style.as_key());
+    }
+    if before.size() != font.size() {
+        web_local_storage_set(EDITOR_FONT_SIZE_KEY, &font.size().to_string());
     }
 }
 
@@ -1274,6 +1274,7 @@ mod tests {
             (Some("serif"), Some("20"), Serif, 20),
             (Some("mono"), Some("12"), Mono, 12),
             (Some("sans"), Some("24"), Sans, 24),
+            (Some("custom"), Some("18"), Sans, 18),
             (Some("unknown"), Some("25"), Sans, 16),
             (Some("unknown"), Some("11"), Sans, 16),
             (Some("unknown"), Some("NaN"), Sans, 16),

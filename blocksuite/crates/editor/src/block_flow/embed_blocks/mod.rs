@@ -408,7 +408,7 @@ impl FlowPass<'_> {
                 let nested_w = width.max(60.0);
                 let mut nested_flow = super::BlockFlow::new();
                 let nested_input = super::FlowInput {
-                    typography: self.input.typography,
+                    typography: self.input.typography.clone(),
                     snapshot: &target_snap,
                     width: nested_w,
                     theme: self.input.theme,

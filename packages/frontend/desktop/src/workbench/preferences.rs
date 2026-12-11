@@ -261,8 +261,12 @@ impl DesktopShellView {
         self.save_host_preferences(before);
     }
 
-    pub(crate) fn save_editor_font_preference(&self, before: EditorFontPreferences) {
-        crate::wasm_entry::save_editor_font(before, self.state.editor_font);
+    pub(crate) fn save_editor_font_preference(&self, before: &EditorFontPreferences) {
+        let font = &self.state.editor_font;
+        if before == font {
+            return;
+        }
+        super::editor_prefs::save_editor_font_to(self.state.prefs_path.as_deref(), before, font);
     }
 
     pub(crate) fn save_full_width_preference(&self, before: bool) {

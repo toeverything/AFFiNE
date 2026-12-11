@@ -164,10 +164,10 @@ fn set_from_pointer(
 
 fn apply_size(shell: &WeakEntity<DesktopShellView>, size: u8, app: &mut App) {
     let _ = shell.update(app, |shell, cx| {
-        let before = shell.state.editor_font;
+        let before = shell.state.editor_font.clone();
         shell.state.editor_font.set_size(size);
         if shell.state.editor_font != before {
-            shell.save_editor_font_preference(before);
+            shell.save_editor_font_preference(&before);
             cx.notify();
         }
     });

@@ -547,9 +547,9 @@ impl MobileAppState {
                 true
             }
             SettingsGroupId::FontStyle => {
-                use playground::EditorFontStyle::{Mono, Sans, Serif};
+                use playground::EditorFontStyle::{Custom, Mono, Sans, Serif};
                 self.settings.editor_font_style = match self.settings.editor_font_style {
-                    Sans => Serif,
+                    Sans | Custom => Serif,
                     Serif => Mono,
                     Mono => Sans,
                 };
@@ -639,9 +639,9 @@ impl MobileAppState {
             }
             .to_string(),
             SettingsGroupId::FontStyle => {
-                use playground::EditorFontStyle::{Mono, Sans, Serif};
+                use playground::EditorFontStyle::{Custom, Mono, Sans, Serif};
                 match self.settings.editor_font_style {
-                    Sans => Key::MobileAuthFontStyleSans.t(locale),
+                    Sans | Custom => Key::MobileAuthFontStyleSans.t(locale),
                     Serif => Key::MobileAuthFontStyleSerif.t(locale),
                     Mono => Key::MobileAuthFontStyleMono.t(locale),
                 }
@@ -681,9 +681,28 @@ impl MobileAppState {
 
 #[cfg(test)]
 mod tests {
+    use affine_i18n::Key;
+    use playground::EditorFontStyle::{Custom, Mono, Sans, Serif};
     use ui_tokens::ThemeMode;
 
-    use crate::{Locale, MobileAppState, seed_showcase_state};
+    use crate::{Locale, MobileAppState, seed_showcase_state, state::SettingsGroupId};
+
+    #[test]
+    fn font_style_displays_custom_as_sans_and_cycles_the_three_mobile_styles() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-11");
+        let group = SettingsGroupId::FontStyle;
+        for (style, label, next) in [
+            (Custom, Key::MobileAuthFontStyleSans, Serif),
+            (Sans, Key::MobileAuthFontStyleSans, Serif),
+            (Serif, Key::MobileAuthFontStyleSerif, Mono),
+            (Mono, Key::MobileAuthFontStyleMono, Sans),
+        ] {
+            state.settings.editor_font_style = style;
+            assert_eq!(state.setting_value(group), label.t(Locale::En), "{style:?}");
+            assert!(state.activate_setting(group, 0.0));
+            assert_eq!(state.settings.editor_font_style, next);
+        }
+    }
 
     #[test]
     fn created_docs_folders_and_links_get_new_ids_on_each_launch_and_dated_times() {

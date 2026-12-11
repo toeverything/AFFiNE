@@ -558,7 +558,8 @@ pub fn prepare_edgeless_scene(
                     let layout = match state.note_flows.get_mut(&child.id) {
                         Some(c) if c.key == key => c.layout.clone(),
                         _ => {
-                            let fi = flow_input_for(input, inner_w, input.direction);
+                            let mut fi = flow_input_for(input, inner_w, input.direction);
+                            fi.typography = state.note_typography();
                             let e = flow_entry!(state.note_flows, child.id, inner_w, input);
                             e.flow.local_collapsed =
                                 input.local_collapsed.cloned().unwrap_or_default();

@@ -102,7 +102,7 @@ impl<T: Clone> BillingView<T> {
 }
 
 /// Open `url` outside the app. A test or a gallery can watch it through the observer.
-fn open_external(url: &str, app: &mut App) {
+pub(super) fn open_external(url: &str, app: &mut App) {
     if app.has_global::<ExternalUrlObserver>() {
         (app.global::<ExternalUrlObserver>().0)(url);
     }

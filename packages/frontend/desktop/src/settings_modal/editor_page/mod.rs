@@ -9,12 +9,12 @@ mod edgeless_preview;
 mod edgeless_shapes;
 #[cfg(test)]
 mod edgeless_tests;
+mod font_picker;
 
 use std::rc::Rc;
 
 use affine_i18n::Key;
 use affine_store::directory::DocMode;
-use playground::EditorFontStyle::{Mono, Sans, Serif};
 use ui::{
     App, Div, Entity, FontWeight, InteractiveElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
@@ -25,9 +25,10 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::{
     MODAL_ID, SettingsModal,
-    controls::{FocusStops, control_row, focus_stop, picker, section},
+    controls::{FocusStops, button, control_row, focus_stop, picker, section},
     new_doc_default_mode,
     template_picker::toggle_switch_snap,
+    text_input::SettingsTextInput,
 };
 use crate::{
     DesktopAppState, DesktopFlexExt, DesktopPalette, state::NewDocDateTitleFormat,
@@ -395,7 +396,6 @@ impl SettingsModal {
         let default_mode =
             (!state.editor_settings.ask_new_doc_mode).then(|| new_doc_default_mode(state));
         let display_add_icon = state.editor_settings.display_add_icon;
-        let font_style = state.editor_font.style;
         let font_size = state.editor_font.size();
         let full_width = state.full_width_layout();
         let auto_title_new_doc = state.editor_settings.auto_title_new_doc;
@@ -410,45 +410,8 @@ impl SettingsModal {
 
         let menu = date_format_menu_state(window, app);
         let auto_title_menu = menu.clone();
-        let mut general_rows = vec![
-            control_row(
-                Key::SettingsGeneralFontStyle.t(locale),
-                Key::SettingsGeneralFontStyleDesc.t(locale),
-                picker(
-                    &self.shell,
-                    palette,
-                    [
-                        (
-                            "settings-font-sans",
-                            ui::snap_id!("desktop.settings.font.sans"),
-                            Key::SettingsRowFontSans.t(locale),
-                            Sans,
-                            Some(Sans.family()),
-                        ),
-                        (
-                            "settings-font-serif",
-                            ui::snap_id!("desktop.settings.font.serif"),
-                            Key::SettingsRowFontSerif.t(locale),
-                            Serif,
-                            Some(Serif.family()),
-                        ),
-                        (
-                            "settings-font-mono",
-                            ui::snap_id!("desktop.settings.font.mono"),
-                            Key::SettingsRowFontMono.t(locale),
-                            Mono,
-                            Some(Mono.family()),
-                        ),
-                    ],
-                    font_style,
-                    |state, style| state.editor_font.style = style,
-                    stops,
-                    window,
-                    app,
-                ),
-                stacked,
-                palette,
-            ),
+        let mut general_rows = self.font_style_rows(locale, stacked, stops, window, app);
+        general_rows.extend([
             control_row(
                 Key::SettingsGeneralFontSize.t(locale),
                 Key::SettingsGeneralFontSizeDesc.t(locale),
@@ -535,7 +498,7 @@ impl SettingsModal {
                 stacked,
                 palette,
             ),
-        ];
+        ]);
 
         if auto_title_new_doc {
             general_rows.push(control_row(

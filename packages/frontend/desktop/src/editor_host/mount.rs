@@ -114,7 +114,7 @@ impl DesktopEditorHost {
             .unwrap_or_else(|| directory::DesktopDirectory::new(workspace_id.to_owned()));
         directory.refresh_before_mount(store);
         let settings = settings_sync::HostEditorSettings {
-            editor_font: self.host_settings.editor_font,
+            editor_font: self.host_settings.editor_font.clone(),
             hide_code_line_numbers: self.host_settings.hide_code_line_numbers,
             edgeless_defaults: self.host_settings.edgeless_defaults.clone(),
             edgeless_scroll_zoom: self.host_settings.edgeless_scroll_zoom,

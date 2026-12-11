@@ -364,7 +364,12 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     desktop.key("enter");
     desktop.assert_font(Serif, 16);
 
-    desktop.key("tab");
+    for id in ["desktop.settings.font.mono", "desktop.settings.font.custom"] {
+        desktop.key("tab");
+        desktop.inspect(|_, window, _| {
+            assert!(window.frame_snapshot().elements[id].focused);
+        });
+    }
     desktop.key("tab");
     desktop.inspect(|_, window, _| {
         let image = window.render_to_image().unwrap();
@@ -387,7 +392,7 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
 
     desktop.key("shift-tab");
     desktop.inspect(|_, window, _| {
-        assert!(window.frame_snapshot().elements["desktop.settings.font.mono"].focused);
+        assert!(window.frame_snapshot().elements["desktop.settings.font.custom"].focused);
     });
     desktop.key("tab");
     desktop.key("home");
@@ -462,6 +467,7 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
         ("desktop.settings.font.sans", None, true),
         ("desktop.settings.font.serif", None, true),
         ("desktop.settings.font.mono", None, true),
+        ("desktop.settings.font.custom", None, true),
         ("desktop.settings.font.size", Some(4.0), true),
         ("desktop.settings.mode.trigger", None, true),
         ("desktop.settings.editor.auto_title_new_doc", None, false),

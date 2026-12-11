@@ -162,8 +162,7 @@ impl FlowPass<'_> {
             prims.push(ip);
         }
         let content_h = if !title_trimmed.is_empty() {
-            let typography = self.input.typography.unwrap_or_default();
-            let spec = self.input.typography.map_or_else(
+            let spec = self.input.typography.as_ref().map_or_else(
                 || super::paragraph_spec(blocksuite_playground_doc::schema::ParagraphType::Text),
                 |typography| {
                     typography
@@ -171,7 +170,7 @@ impl FlowPass<'_> {
                 },
             );
             let title_style = InlineStyle::new(
-                typography.style().family(),
+                self.input.font_family(),
                 spec.font_size,
                 400.0,
                 self.palette.text_primary,

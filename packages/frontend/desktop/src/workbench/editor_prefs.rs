@@ -2,7 +2,10 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::preferences::prefs_file;
-use crate::state::{EdgelessDefaultTheme, EditorSettings, NewDocDateTitleFormat, OpenLinkMode};
+use crate::state::{
+    EdgelessDefaultTheme, EditorFontPreferences, EditorSettings, NewDocDateTitleFormat,
+    OpenLinkMode,
+};
 use blocksuite_editor::edgeless::EdgelessDefaults;
 
 #[cfg(target_arch = "wasm32")]
@@ -54,6 +57,73 @@ const KEY_EDGELESS_SCROLL_ZOOM: &str = "edgeless_scroll_zoom";
 const KEY_IMAGE_ANTIALIASING: &str = "image_antialiasing";
 #[cfg(not(target_arch = "wasm32"))]
 const KEY_OPEN_LINK_MODE: &str = "open_link_mode";
+
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_FONT_STYLE: &str = "editor_font_style";
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_FONT_SIZE: &str = "editor_font_size";
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_CUSTOM_FONT_FAMILY: &str = "editor_custom_font_family";
+
+pub(crate) fn load_editor_font_from(path: Option<&std::path::Path>) -> EditorFontPreferences {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        EditorFontPreferences::default()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut font = EditorFontPreferences::default();
+        if let Some(path) = path {
+            let prefs = prefs_file::read(path);
+            if let Some(style) = prefs
+                .get(KEY_FONT_STYLE)
+                .and_then(serde_json::Value::as_str)
+            {
+                font.style = playground::EditorFontStyle::from_key(style);
+            }
+            if let Some(size) = prefs
+                .get(KEY_FONT_SIZE)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|size| u8::try_from(size).ok())
+            {
+                font.set_size(size);
+            }
+            font.custom_family = prefs
+                .get(KEY_CUSTOM_FONT_FAMILY)
+                .and_then(serde_json::Value::as_str)
+                .filter(|family| !family.is_empty())
+                .map(ui::SharedString::from);
+        }
+        font
+    }
+}
+
+pub(crate) fn save_editor_font_to(
+    path: Option<&std::path::Path>,
+    before: &EditorFontPreferences,
+    font: &EditorFontPreferences,
+) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        crate::wasm_entry::save_editor_font(before, font);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = path {
+        let mut changes = Vec::with_capacity(3);
+        if before.style != font.style {
+            changes.push((KEY_FONT_STYLE, font.style.as_key().into()));
+        }
+        if before.size() != font.size() {
+            changes.push((KEY_FONT_SIZE, font.size().into()));
+        }
+        if before.custom_family != font.custom_family {
+            changes.push((KEY_CUSTOM_FONT_FAMILY, font.custom_family.as_deref().into()));
+        }
+        let _ = prefs_file::write(path, &changes);
+    }
+}
 
 pub(crate) fn load_open_link_mode_from(path: Option<&std::path::Path>) -> Option<OpenLinkMode> {
     #[cfg(target_arch = "wasm32")]

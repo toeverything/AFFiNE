@@ -21,7 +21,7 @@ impl FlowPass<'_> {
         width: f32,
         align: BlockAlign,
     ) -> BlockBody {
-        let spec = self.input.typography.map_or_else(
+        let spec = self.input.typography.as_ref().map_or_else(
             || paragraph_spec(kind),
             |typography| typography.paragraph_spec(kind),
         );
@@ -97,12 +97,12 @@ impl FlowPass<'_> {
         width: f32,
         align: BlockAlign,
     ) -> BlockBody {
-        let typography = self.input.typography;
+        let typography = self.input.typography.as_ref();
         let spec = typography.map_or_else(
             || paragraph_spec(ParagraphType::Text),
             |typography| typography.paragraph_spec(ParagraphType::Text),
         );
-        let typography = typography.unwrap_or_default();
+        let scale = typography.map_or(1.0, EditorTypography::scale);
         let ink = if kind == ListType::Todo && checked {
             self.palette.text_secondary
         } else {
@@ -117,7 +117,7 @@ impl FlowPass<'_> {
         // Every prefix is placed against the first line of text, never the whole block.
         let prefix_height = match kind {
             ListType::Toggle => line_height,
-            _ => LIST_PREFIX_WIDTH * typography.scale(),
+            _ => LIST_PREFIX_WIDTH * scale,
         };
         let center_y = (prefix_height / 2.0).floor();
 
@@ -144,8 +144,8 @@ impl FlowPass<'_> {
                 // The smaller number shares the baseline of the item's first line.
                 let label = number_prefix(numbered_index, list_depth);
                 let style = InlineStyle::new(
-                    typography.style().family(),
-                    TYPOGRAPHY.font_sm_px * typography.scale(),
+                    self.input.font_family(),
+                    TYPOGRAPHY.font_sm_px * scale,
                     400.0,
                     marker,
                 );
@@ -304,8 +304,13 @@ impl FlowPass<'_> {
         const CODE_COLLAPSED_LINES: usize = 8;
         const COLLAPSED_SCROLLBAR_PADDING: f32 = 8.0;
         let (pad_y, pad_x) = super::code_padding_for_form_factor(self.input.form_factor);
-        let font_size =
-            TYPOGRAPHY.font_base_px * self.input.typography.unwrap_or_default().scale() - 3.0;
+        let font_size = TYPOGRAPHY.font_base_px
+            * self
+                .input
+                .typography
+                .as_ref()
+                .map_or(1.0, EditorTypography::scale)
+            - 3.0;
         let line_height = font_size + 8.0;
         let code_style = InlineStyle::new(FONT_CODE, font_size, 400.0, self.palette.text_primary);
         let number_style =

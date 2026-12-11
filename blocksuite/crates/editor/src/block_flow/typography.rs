@@ -1,4 +1,5 @@
 use blocksuite_playground_doc::schema::ParagraphType;
+use ui::SharedString;
 
 use super::{TextSpec, paragraph_spec};
 use crate::theme::{FONT_CODE, FONT_SANS};
@@ -13,6 +14,7 @@ pub enum EditorFontStyle {
     Sans,
     Serif,
     Mono,
+    Custom,
 }
 
 impl EditorFontStyle {
@@ -21,6 +23,7 @@ impl EditorFontStyle {
             Self::Sans => "sans",
             Self::Serif => "serif",
             Self::Mono => "mono",
+            Self::Custom => "custom",
         }
     }
 
@@ -28,22 +31,24 @@ impl EditorFontStyle {
         match key {
             "serif" => Self::Serif,
             "mono" => Self::Mono,
+            "custom" => Self::Custom,
             _ => Self::Sans,
         }
     }
 
     pub const fn family(self) -> &'static str {
         match self {
-            Self::Sans => FONT_SANS,
+            Self::Sans | Self::Custom => FONT_SANS,
             Self::Serif => "Source Serif 4",
             Self::Mono => FONT_CODE,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EditorTypography {
     style: EditorFontStyle,
+    custom_family: Option<SharedString>,
     size_px: f32,
 }
 
@@ -55,31 +60,57 @@ impl Default for EditorTypography {
 
 impl EditorTypography {
     pub fn new(style: EditorFontStyle, size_px: f32) -> Self {
-        let size_px = if size_px.is_nan() {
+        Self {
+            style,
+            custom_family: None,
+            size_px: EDITOR_FONT_SIZE_DEFAULT,
+        }
+        .with_size(size_px)
+    }
+
+    pub fn with_size(mut self, size_px: f32) -> Self {
+        self.size_px = if size_px.is_nan() {
             EDITOR_FONT_SIZE_DEFAULT
         } else {
             size_px.clamp(EDITOR_FONT_SIZE_MIN, EDITOR_FONT_SIZE_MAX)
         };
-        Self { style, size_px }
+        self
     }
 
-    pub fn style(self) -> EditorFontStyle {
+    pub fn with_custom_family(mut self, family: Option<SharedString>) -> Self {
+        if self.style == EditorFontStyle::Custom {
+            self.custom_family = family;
+        }
+        self
+    }
+
+    pub fn custom_family(&self) -> Option<&SharedString> {
+        self.custom_family.as_ref()
+    }
+
+    pub fn family(&self) -> SharedString {
+        self.custom_family
+            .clone()
+            .unwrap_or_else(|| self.style.family().into())
+    }
+
+    pub fn style(&self) -> EditorFontStyle {
         self.style
     }
 
-    pub fn size_px(self) -> f32 {
+    pub fn size_px(&self) -> f32 {
         self.size_px
     }
 
-    pub fn paragraph_spec(self, kind: ParagraphType) -> TextSpec {
+    pub fn paragraph_spec(&self, kind: ParagraphType) -> TextSpec {
         self.scale_spec(paragraph_spec(kind))
     }
 
-    pub(super) fn scale(self) -> f32 {
+    pub(super) fn scale(&self) -> f32 {
         self.size_px / EDITOR_FONT_SIZE_DEFAULT
     }
 
-    pub(super) fn scale_spec(self, mut spec: TextSpec) -> TextSpec {
+    pub(super) fn scale_spec(&self, mut spec: TextSpec) -> TextSpec {
         let scale = self.scale();
         spec.font_size *= scale;
         spec.line_height *= scale;

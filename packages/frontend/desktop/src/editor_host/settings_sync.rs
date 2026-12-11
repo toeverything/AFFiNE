@@ -1,7 +1,7 @@
 //! Editor language, font, code block line number, Edgeless scroll/defaults, and image antialiasing
 //! sync across mounted views.
 
-use blocksuite_editor::edgeless::EdgelessDefaults;
+use blocksuite_editor::{block_flow::EditorTypography, edgeless::EdgelessDefaults};
 use playground::{PlaygroundMode, PlaygroundView};
 use ui::Context;
 use ui_tokens::ThemeMode;
@@ -29,12 +29,23 @@ impl HostEditorSettings {
         cx: &mut Context<PlaygroundView>,
     ) {
         view.set_locale(self.locale, cx);
-        view.set_editor_font_style(self.editor_font.style, cx);
-        view.set_editor_font_size(f32::from(self.editor_font.size()), cx);
+        view.set_editor_typography(editor_typography(&self.editor_font, cx), cx);
         view.set_default_code_line_numbers(!self.hide_code_line_numbers, cx);
         view.set_edgeless_defaults(self.edgeless_defaults.clone(), cx);
         view.set_edgeless_scroll_zoom(self.edgeless_scroll_zoom);
     }
+}
+
+fn editor_typography(font: &EditorFontPreferences, app: &ui::App) -> EditorTypography {
+    let family = font.custom_family.as_ref().filter(|family| {
+        font.style == playground::EditorFontStyle::Custom
+            && app
+                .text_system()
+                .all_font_names()
+                .iter()
+                .any(|name| name == family.as_ref())
+    });
+    EditorTypography::new(font.style, f32::from(font.size())).with_custom_family(family.cloned())
 }
 
 /// Resolve the rendered theme for `doc_id` in `mode`: Page mode uses `app_theme`, while Edgeless
@@ -61,7 +72,7 @@ impl DesktopEditorHost {
         cx: &mut Context<DesktopShellView>,
     ) {
         self.sync_editor_locale(state.locale(), cx);
-        self.sync_editor_font(state.editor_font, cx);
+        self.sync_editor_font(&state.editor_font, cx);
         self.sync_code_line_numbers(state.editor_settings.code_block_line_numbers, cx);
         self.sync_edgeless_defaults(&state.editor_settings.edgeless_defaults, cx);
         self.sync_edgeless_scroll_zoom(state.editor_settings.edgeless_scroll_zoom, cx);
@@ -117,17 +128,17 @@ impl DesktopEditorHost {
 
     pub(crate) fn sync_editor_font(
         &mut self,
-        font: EditorFontPreferences,
+        font: &EditorFontPreferences,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if self.host_settings.editor_font == font {
+        if &self.host_settings.editor_font == font {
             return;
         }
-        self.host_settings.editor_font = font;
+        self.host_settings.editor_font = font.clone();
+        let typography = editor_typography(font, cx);
         for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
             mounted.entity.update(cx, |view, cx| {
-                view.set_editor_font_style(font.style, cx);
-                view.set_editor_font_size(f32::from(font.size()), cx);
+                view.set_editor_typography(typography.clone(), cx);
             });
         }
     }

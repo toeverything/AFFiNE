@@ -368,7 +368,7 @@ where
             ui::SnapshotId,
             &'static str,
             T,
-            Option<&'static str>,
+            Option<SharedString>,
         ),
     >,
     F: Fn(&mut DesktopAppState, T) + Copy + 'static,
@@ -389,11 +389,11 @@ where
                     let _ = shell.update(app, |view, cx| {
                         let before = (view.state.default_doc_mode, view.state.theme_preference);
                         let before_full_width = view.state.full_width_layout();
-                        let before_font = view.state.editor_font;
+                        let before_font = view.state.editor_font.clone();
                         apply(&mut view.state, value);
                         view.save_preferences(before);
                         view.save_full_width_preference(before_full_width);
-                        view.save_editor_font_preference(before_font);
+                        view.save_editor_font_preference(&before_font);
                         cx.notify();
                     });
                 })),
@@ -587,7 +587,7 @@ struct SwitchItem {
     id: &'static str,
     snap: ui::SnapshotId,
     label: &'static str,
-    font_family: Option<&'static str>,
+    font_family: Option<SharedString>,
     selected: bool,
     focus: Option<FocusStop>,
     /// `None` renders the option read-only.

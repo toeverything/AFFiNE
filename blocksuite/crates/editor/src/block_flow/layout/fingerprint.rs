@@ -32,7 +32,8 @@ impl FlowPass<'_> {
             self.input.env_rev,
             self.input
                 .typography
-                .map(|t| (t.style(), t.size_px().to_bits())),
+                .as_ref()
+                .map(|t| (t.family(), t.size_px().to_bits())),
             self.direction.is_rtl(),
             self.input.form_factor,
             self.input.default_code_line_numbers,
@@ -1576,10 +1577,6 @@ mod tests {
                     utc_offset_minutes: 0,
                     utc_offset_at: None,
                 };
-                let input_b = FlowInput {
-                    snapshot: &snap_b,
-                    ..input_a
-                };
                 let mut flow = BlockFlow::new();
                 let first = flow.layout(&input_a, window);
                 assert_eq!(first.stats.laid_out, 3);
@@ -1593,6 +1590,10 @@ mod tests {
                     .0
                     .as_ptr();
 
+                let input_b = FlowInput {
+                    snapshot: &snap_b,
+                    ..input_a
+                };
                 let second = flow.layout(&input_b, window);
                 assert_eq!(second.stats.laid_out, 1);
                 assert_eq!(second.stats.reused, 2);

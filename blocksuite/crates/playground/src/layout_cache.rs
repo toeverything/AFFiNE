@@ -649,7 +649,7 @@ impl PlaygroundView {
             environment: LayoutEnvironment {
                 width_bits: width.to_bits(),
                 theme: self.theme,
-                typography: self.editor_typography,
+                typography: self.editor_typography.clone(),
                 env_rev: self.env_rev,
                 preview_rev,
                 is_rtl,
@@ -677,7 +677,7 @@ impl PlaygroundView {
             .as_deref()
             .unwrap_or(&self.default_doc_directory);
         let flow_input = FlowInput {
-            typography: Some(self.editor_typography),
+            typography: Some(self.editor_typography.clone()),
             snapshot: &snapshot,
             width,
             theme: self.theme,

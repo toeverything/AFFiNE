@@ -23,16 +23,16 @@ pub(super) use wrap::{CodeLineScratch, layout_highlighted_code_line_with_scratch
 /// Style of a plain, single-style run of text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineStyle {
-    pub family: &'static str,
+    pub family: SharedString,
     pub size: f32,
     pub weight: f32,
     pub color: Hsla,
 }
 
 impl InlineStyle {
-    pub fn new(family: &'static str, size: f32, weight: f32, color: Hsla) -> Self {
+    pub fn new(family: impl Into<SharedString>, size: f32, weight: f32, color: Hsla) -> Self {
         Self {
-            family,
+            family: family.into(),
             size,
             weight,
             color,
@@ -40,7 +40,7 @@ impl InlineStyle {
     }
 
     fn font(&self) -> Font {
-        let mut font = ui::font(self.family);
+        let mut font = ui::font(self.family.clone());
         font.weight = FontWeight(self.weight);
         font.fallbacks = Some(crate::default_font_fallbacks());
         font
