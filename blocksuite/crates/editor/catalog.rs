@@ -760,7 +760,7 @@ pub enum Key {
     EditorEdgelessPresentShowToolbar = 401,
     /// `editor.edgeless_present.stop`: Stop
     EditorEdgelessPresentStop = 402,
-    /// `editor.edgeless_remote_cursor.collaborator`: Collaborator
+    /// `editor.edgeless_remote_cursor.collaborator`: Unknown
     EditorEdgelessRemoteCursorCollaborator = 403,
     /// `editor.edgeless_toolbar.line_width`: Line width
     EditorEdgelessToolbarLineWidth = 405,
@@ -2311,7 +2311,7 @@ const TEXT_EN: &str = concat!(
     "Previous\0",
     "Show toolbar\0",
     "Stop\0",
-    "Collaborator\0",
+    "Unknown\0",
     "{tool}: {color}\0",
     "Line width\0",
     "Diamond\0",

@@ -203,6 +203,14 @@ impl SpaceSyncEngine {
                 joined.push(wire_id);
             }
         }
+        if !joined.is_empty() {
+            self.events.push(SpaceSyncEvent::DocsLeft {
+                doc_ids: joined
+                    .iter()
+                    .map(|id| self.id_converter.local_storage_key(id))
+                    .collect(),
+            });
+        }
         self.leave_wire_docs(&joined, now_ms)
     }
 

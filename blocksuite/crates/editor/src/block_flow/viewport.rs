@@ -5,11 +5,11 @@ use std::{
 };
 
 use ui::{
-    AnyElement, Hsla, ShapedLine, SharedString, TextAlign, Window, canvas, div, point, prelude::*,
-    px,
+    AnyElement, BoxShadow, Hsla, ShapedLine, SharedString, TextAlign, Window, canvas, div, point,
+    prelude::*, px,
 };
 
-use crate::theme::{FONT_SANS, Palette, TYPOGRAPHY};
+use crate::theme::{FONT_SANS, Palette};
 
 use super::*;
 
@@ -36,6 +36,7 @@ pub struct RemotePresence {
     pub name: String,
     pub color: Hsla,
     pub selection: Option<RemoteSelection>,
+    pub blocks: Vec<String>,
 }
 
 /// World-space geometry of a remote collaborator's selection, caret and name tag.
@@ -46,9 +47,13 @@ pub struct PresenceMark {
     /// `(block_id, rect)` for each selection highlight span; code-block spans are
     /// translated by `-scroll_x` before clamping in `page_elements`.
     pub highlights: Vec<(String, FlowRect)>,
-    pub caret_block_id: String,
-    pub caret: FlowRect,
-    pub label: FlowRect,
+    caret: Option<PresenceCaret>,
+}
+
+struct PresenceCaret {
+    block_id: String,
+    rect: FlowRect,
+    label: FlowRect,
     label_text: ShapedLine,
 }
 
@@ -68,8 +73,7 @@ impl FlowLayout {
         for_each_initial_code_scroll_block(layout, visit);
     }
 
-    /// Resolve remote selections against this layout. Collaborators whose selection points
-    /// at a block that is not laid out (or has no text) produce no mark.
+    /// Resolve remote selections against this layout. Skip blocks outside the layout.
     pub fn presence_marks(
         &self,
         presences: &[RemotePresence],
@@ -78,13 +82,49 @@ impl FlowLayout {
     ) -> Vec<PresenceMark> {
         if !presences
             .iter()
-            .any(|presence| presence.selection.is_some())
+            .any(|presence| presence.selection.is_some() || !presence.blocks.is_empty())
         {
             return Vec::new();
         }
         let mut marks = Vec::new();
         for presence in presences {
             let Some(selection) = &presence.selection else {
+                let mut highlights = Vec::new();
+                for id in &presence.blocks {
+                    if let Some(block) = self.block(id)
+                        && !matches!(
+                            block.body.kind,
+                            FlowKind::Code
+                                | FlowKind::Database
+                                | FlowKind::Image
+                                | FlowKind::Attachment
+                                | FlowKind::Bookmark
+                                | FlowKind::SurfaceRef
+                                | FlowKind::EmbedLinkedDoc
+                                | FlowKind::EmbedSyncedDoc
+                                | FlowKind::ExternalEmbed
+                        )
+                    {
+                        highlights.push((id.clone(), block.rect()));
+                    }
+                }
+                let anchor = presence
+                    .blocks
+                    .last()
+                    .and_then(|id| self.block(id))
+                    .map(|block| {
+                        let rect = block.rect();
+                        let caret = FlowRect::new(
+                            rect.right().min(self.width - 2.0).max(0.0),
+                            rect.y,
+                            2.0,
+                            rect.h,
+                        );
+                        (block.block_id.clone(), caret)
+                    });
+                if !highlights.is_empty() || anchor.is_some() {
+                    marks.push(self.presence_mark(presence, anchor, highlights, palette, window));
+                }
                 continue;
             };
             // One pass finds the first text block of each end. The `to` end counts only
@@ -173,31 +213,51 @@ impl FlowLayout {
                 line_height,
             );
 
-            let label_style =
-                InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px, 500.0, palette.on_accent);
-            let max_label = (self.width - 8.0).max(1.0);
-            let label_text = truncate_to_width(window, &presence.name, &label_style, max_label);
-            let label_width = (f32::from(label_text.width()).ceil() + 8.0).min(self.width);
-            // The tag hangs above the caret, shifted left at the column edge and flipped
-            // below the caret when there is no room above.
-            let label_x = caret.x.clamp(0.0, (self.width - label_width).max(0.0));
-            let label_y = if caret.y >= PRESENCE_LABEL_HEIGHT {
-                caret.y - PRESENCE_LABEL_HEIGHT
-            } else {
-                caret.bottom()
-            };
-            marks.push(PresenceMark {
-                client_id: presence.client_id,
-                name: SharedString::from(presence.name.clone()),
-                color: presence.color,
+            marks.push(self.presence_mark(
+                presence,
+                Some((block.block_id.clone(), caret)),
                 highlights,
-                caret_block_id: block.block_id.clone(),
-                caret,
-                label: FlowRect::new(label_x, label_y, label_width, PRESENCE_LABEL_HEIGHT),
-                label_text,
-            });
+                palette,
+                window,
+            ));
         }
         marks
+    }
+
+    fn presence_mark(
+        &self,
+        presence: &RemotePresence,
+        anchor: Option<(String, FlowRect)>,
+        highlights: Vec<(String, FlowRect)>,
+        palette: &Palette,
+        window: &Window,
+    ) -> PresenceMark {
+        let caret = anchor.map(|(block_id, rect)| {
+            let label_style = InlineStyle::new(FONT_SANS, 12.0, 400.0, palette.on_accent);
+            let max_label = (self.width - 8.0).clamp(1.0, 160.0);
+            let label_text = truncate_to_width(window, &presence.name, &label_style, max_label);
+            let label_width = if presence.name.is_empty() {
+                0.0
+            } else {
+                (f32::from(label_text.width()).ceil() + 8.0).min(self.width)
+            };
+            let label_x = (rect.x - 4.0).clamp(0.0, (self.width - label_width).max(0.0));
+            let label_height = PRESENCE_LABEL_HEIGHT + 2.0;
+            let label_y = (rect.y + 4.0 - label_height).max(0.0);
+            PresenceCaret {
+                block_id,
+                rect,
+                label: FlowRect::new(label_x, label_y, label_width, label_height),
+                label_text,
+            }
+        });
+        PresenceMark {
+            client_id: presence.client_id,
+            name: SharedString::from(presence.name.clone()),
+            color: presence.color,
+            highlights,
+            caret,
+        }
     }
 }
 
@@ -296,7 +356,7 @@ pub fn page_elements(
     // The lookup reads only the code blocks that the marks touch. Thus Select All keeps
     // the cost linear in the block count.
     let code_blocks = marked_code_blocks(layout, &marks, paint);
-    for mut mark in marks {
+    for mark in marks {
         let mut resolved_highlights = Vec::with_capacity(mark.highlights.len());
         for (block_id, rect) in &mark.highlights {
             let clamped = if let Some(code) = code_blocks.get(block_id.as_str()) {
@@ -314,20 +374,6 @@ pub fn page_elements(
                 resolved_highlights.push(rect);
             }
         }
-        if let Some(code) = code_blocks.get(mark.caret_block_id.as_str()) {
-            match code.caret(mark.caret) {
-                Some(mut caret) => {
-                    caret.x = caret.x.clamp(0.0, (layout.width - 2.0).max(0.0));
-                    mark.caret = caret;
-                    mark.label.x = caret.x.clamp(0.0, (layout.width - mark.label.w).max(0.0));
-                }
-                None => {
-                    // The caret scrolled out; its name tag goes with it.
-                    mark.caret.w = 0.0;
-                    mark.label.w = 0.0;
-                }
-            }
-        }
         let screen = |rect: &FlowRect| {
             FlowRect::new(
                 viewport.column_x + rect.x,
@@ -338,25 +384,40 @@ pub fn page_elements(
         };
         // Same wash and corner radius as BlockSuite's remote selection rects.
         let highlight = mark.color.opacity(0.2);
-        for rect in &resolved_highlights {
+        for (index, rect) in resolved_highlights.iter().enumerate() {
             if !viewport.intersects(rect) {
                 continue;
             }
-            let rect = screen(rect);
-            elements.push(
-                div()
-                    .absolute()
-                    .left(px(rect.x))
-                    .top(px(rect.y))
-                    .w(px(rect.w))
-                    .h(px(rect.h))
-                    .rounded(px(3.0))
-                    .bg(highlight)
-                    .into_any_element(),
-            );
+            let bounds = screen(rect);
+            let mut hint = div()
+                .absolute()
+                .left(px(bounds.x))
+                .top(px(bounds.y))
+                .w(px(bounds.w))
+                .h(px(bounds.h))
+                .rounded(px(3.0))
+                .bg(highlight);
+            if viewport.fully_visible(rect) {
+                hint = hint.snapshot(
+                    format_args!("page.presence.{}.selection.{index}", mark.client_id),
+                    Some(PAGE_SURFACE_ID),
+                );
+            }
+            elements.push(hint.into_any_element());
         }
-        if mark.caret.w > 0.0 && viewport.intersects(&mark.caret) {
-            let rect = screen(&mark.caret);
+        let Some(mut anchor) = mark.caret else {
+            continue;
+        };
+        if let Some(code) = code_blocks.get(anchor.block_id.as_str()) {
+            let Some(mut caret) = code.caret(anchor.rect) else {
+                continue;
+            };
+            caret.x = caret.x.clamp(0.0, (layout.width - 2.0).max(0.0));
+            anchor.rect = caret;
+            anchor.label.x = caret.x.clamp(0.0, (layout.width - anchor.label.w).max(0.0));
+        }
+        if viewport.intersects(&anchor.rect) {
+            let rect = screen(&anchor.rect);
             let mut caret = div()
                 .absolute()
                 .left(px(rect.x))
@@ -364,7 +425,7 @@ pub fn page_elements(
                 .w(px(rect.w))
                 .h(px(rect.h))
                 .bg(mark.color);
-            if viewport.fully_visible(&mark.caret) {
+            if viewport.fully_visible(&anchor.rect) {
                 caret = caret.snapshot(
                     format_args!("page.presence.{}.caret", mark.client_id),
                     Some(PAGE_SURFACE_ID),
@@ -372,9 +433,9 @@ pub fn page_elements(
             }
             elements.push(caret.into_any_element());
         }
-        if mark.label.w > 0.0 && viewport.intersects(&mark.label) {
-            let rect = screen(&mark.label);
-            let text = mark.label_text.clone();
+        if anchor.label.w > 0.0 && viewport.intersects(&anchor.label) {
+            let rect = screen(&anchor.label);
+            let text = anchor.label_text;
             let mut label = div()
                 .absolute()
                 .left(px(rect.x))
@@ -382,8 +443,16 @@ pub fn page_elements(
                 .w(px(rect.w))
                 .h(px(rect.h))
                 .rounded(px(4.0))
-                .bg(mark.color);
-            if viewport.fully_visible(&mark.label) {
+                .bg(mark.color)
+                .border_1()
+                .border_color(ui::black().opacity(0.2))
+                .shadow(
+                    [BoxShadow::new(px(0.0), px(1.0), ui::black().opacity(0.16))
+                        .blur_radius(px(6.0))]
+                    .into_iter()
+                    .collect(),
+                );
+            if viewport.fully_visible(&anchor.label) {
                 label = label
                     .snapshot(
                         format_args!("page.presence.{}.label", mark.client_id),
@@ -397,7 +466,7 @@ pub fn page_elements(
                         canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| {
-                                let origin = point(bounds.origin.x + px(4.0), bounds.origin.y);
+                                let origin = point(bounds.origin.x + px(3.0), bounds.origin.y);
                                 let _ = text.paint(
                                     origin,
                                     px(PRESENCE_LABEL_HEIGHT),
@@ -625,7 +694,7 @@ fn marked_code_blocks<'a>(
         mark.highlights
             .iter()
             .map(|(block_id, _)| block_id.as_str())
-            .chain([mark.caret_block_id.as_str()])
+            .chain(mark.caret.iter().map(|caret| caret.block_id.as_str()))
     });
     let Some(first) = ids.next() else {
         return HashMap::new();
@@ -675,6 +744,82 @@ mod tests {
                 .as_ref()
                 .map_or_else(Vec::new, |collect| collect(window));
             div().relative().size_full().children(elements)
+        }
+    }
+
+    #[test]
+    fn remote_block_selection_paints_present_blocks_before_the_anchor_arrives() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        let handle = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ViewportProbe::default())
+                })
+            })
+            .unwrap();
+        let headless = platform.windows().pop().unwrap();
+        let palette = PlaygroundTheme::Light.palette();
+        for (blocks, have_p1, highlights, caret) in [
+            (["p0", "p1"], false, 1, false),
+            (["p1", "p0"], false, 1, true),
+            (["p0", "p1"], true, 2, true),
+            (["p1", "p0"], true, 2, true),
+        ] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, window, cx| {
+                        let mut page = large_page();
+                        page.root.as_mut().unwrap().children[0]
+                            .children
+                            .truncate(if have_p1 { 2 } else { 1 });
+                        let layout =
+                            Rc::new(layout_page(&mut BlockFlow::new(), &page, window, None));
+                        assert_eq!(layout.block("p1").is_some(), have_p1);
+                        let presence = RemotePresence {
+                            client_id: 99,
+                            name: "Lin".into(),
+                            color: palette.text_primary,
+                            selection: None,
+                            blocks: blocks.map(String::from).to_vec(),
+                        };
+                        view.0 = Some(Box::new(move |window| {
+                            let marks = layout.presence_marks(
+                                std::slice::from_ref(&presence),
+                                &palette,
+                                window,
+                            );
+                            let viewport = PageViewport {
+                                column_x: 0.0,
+                                height: 600.0,
+                                scroll_y: 0.0,
+                            };
+                            page_elements(&layout, marks, viewport, &PagePaint::default())
+                        }));
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            headless.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let elements = &window.frame_snapshot().elements;
+                        assert_eq!(
+                            elements
+                                .keys()
+                                .filter(|id| id.starts_with("page.presence.99.selection."))
+                                .count(),
+                            highlights
+                        );
+                        assert_eq!(elements.contains_key("page.presence.99.caret"), caret);
+                        assert_eq!(elements.contains_key("page.presence.99.label"), caret);
+                    })
+                    .unwrap();
+            });
         }
     }
 
@@ -775,6 +920,7 @@ mod tests {
                     client_id: 1,
                     name: "Alex".into(),
                     color: palette.text_primary,
+                    blocks: Vec::new(),
                     selection: Some(RemoteSelection {
                         from: RemotePoint {
                             block_id: "code".into(),
@@ -1115,6 +1261,7 @@ mod tests {
             client_id,
             name: format!("Peer {client_id}"),
             color: PlaygroundTheme::Light.palette().text_primary,
+            blocks: Vec::new(),
             selection: Some(RemoteSelection {
                 from: point(from, 0),
                 to: to.map(|to| point(to, 0)),
@@ -1157,11 +1304,8 @@ mod tests {
                         marks
                             .iter()
                             .map(|mark| {
-                                (
-                                    mark.highlights.clone(),
-                                    mark.caret_block_id.clone(),
-                                    mark.caret,
-                                )
+                                let caret = mark.caret.as_ref().unwrap();
+                                (mark.highlights.clone(), caret.block_id.clone(), caret.rect)
                             })
                             .collect()
                     };
@@ -1244,7 +1388,7 @@ mod tests {
                                 mark.highlights
                                     .iter()
                                     .map(|(block_id, _)| block_id.as_str())
-                                    .chain([mark.caret_block_id.as_str()])
+                                    .chain(mark.caret.iter().map(|caret| caret.block_id.as_str()))
                             })
                             .collect();
                         let expected: HashMap<_, _> = all_code

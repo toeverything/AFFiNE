@@ -11,7 +11,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use affine_client::{ClientResult, WorkspaceSession, doc_sync::SyncWake};
+use affine_client::{
+    ClientResult, WorkspaceSession, doc_sync::SyncWake, space_sync::AwarenessWorkspace,
+};
 use blocksuite_playground_doc::session::PageDocSession;
 
 use super::DesktopDocStore;
@@ -44,6 +46,8 @@ pub struct SessionWriter {
     last_ms: i64,
     /// The sync of a cloud workspace takes each queued edit at once.
     wake: Option<SyncWake>,
+    awareness: Option<AwarenessWorkspace>,
+    awareness_name: String,
 }
 
 impl SessionWriter {
@@ -53,6 +57,10 @@ impl SessionWriter {
         pending: PendingUpdates,
         now_ms: i64,
     ) -> Self {
+        let awareness = session
+            .lock()
+            .ok()
+            .and_then(|session| session.awareness_workspace());
         Self {
             workspace_id: workspace_id.into(),
             session,
@@ -60,7 +68,14 @@ impl SessionWriter {
             started: HashSet::new(),
             last_ms: now_ms.max(1),
             wake: None,
+            awareness,
+            awareness_name: String::new(),
         }
+    }
+
+    pub(crate) fn with_awareness_name(mut self, name: String) -> Self {
+        self.awareness_name = name;
+        self
     }
 
     /// Lock the session after merging every queued edit into it.
@@ -99,6 +114,21 @@ impl SessionWriter {
 }
 
 impl DesktopDocStore {
+    pub(crate) fn editor_awareness(&self) -> Option<(&AwarenessWorkspace, SyncWake, &str)> {
+        let writer = self
+            .writer
+            .as_ref()
+            .filter(|writer| writer.workspace_id == self.active_workspace().id)?;
+        let workspace = writer.awareness.as_ref()?;
+        let name = if writer.awareness_name.is_empty() {
+            self.member_display_name(&workspace.account().user_id)
+                .unwrap_or_default()
+        } else {
+            &writer.awareness_name
+        };
+        Some((workspace, writer.wake.clone()?, name))
+    }
+
     /// Make `writer` the single durable writer of its workspace. A writer of a session that
     /// syncs with a document peer wakes the replica clock with each edit from the start.
     pub fn bind_writer(&mut self, mut writer: SessionWriter) {

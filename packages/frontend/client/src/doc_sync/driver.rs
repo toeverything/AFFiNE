@@ -112,6 +112,9 @@ impl WorkspaceSession {
         let events = sync.drain_events();
         let mut first_err: Option<ClientError> = None;
         for ev in &events {
+            if let Some(peer) = self.sync.as_deref_mut() {
+                self.awareness.on_event(peer, ev, now_ms);
+            }
             let res: ClientResult<()> = match ev {
                 PeerSyncEvent::Ready => {
                     self.handle_joined(now_ms);
@@ -212,6 +215,7 @@ impl WorkspaceSession {
                     Ok(())
                 }
                 PeerSyncEvent::Subscribed { .. }
+                | PeerSyncEvent::Unsubscribed { .. }
                 | PeerSyncEvent::AwarenessRequested { .. }
                 | PeerSyncEvent::Awareness { .. } => Ok(()),
             };
@@ -220,6 +224,9 @@ impl WorkspaceSession {
             {
                 first_err = Some(err);
             }
+        }
+        if let Some(peer) = self.sync.as_deref_mut() {
+            self.awareness.tick(peer, now_ms);
         }
         // A receipt lets the updates that waited for it go out in the same flush.
         self.release_held_pushes(now_ms);

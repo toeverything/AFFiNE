@@ -79,6 +79,20 @@ impl PlaygroundView {
             return;
         }
         for gesture in window.take_touch_gestures() {
+            if self.mode == PlaygroundMode::Edgeless {
+                let position = match gesture {
+                    TouchGesture::Tap { position, .. }
+                    | TouchGesture::DoubleTap { position }
+                    | TouchGesture::LongPress { position }
+                    | TouchGesture::LongPressDrag { position }
+                    | TouchGesture::PanUpdate { position, .. } => Some(position),
+                    TouchGesture::PinchUpdate { centroid, .. } => Some(centroid),
+                    _ => None,
+                };
+                if let Some(position) = position {
+                    self.sample_edgeless_awareness_cursor(position, window, cx);
+                }
+            }
             match (self.mode, gesture) {
                 (PlaygroundMode::Page, TouchGesture::PanStart { origin, .. }) => {
                     self.cancel_flings();

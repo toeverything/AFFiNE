@@ -27,6 +27,7 @@ pub use contributions::{
 };
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
+mod editor_awareness;
 mod explorer_model;
 mod export;
 pub use export::{ExportFormat, ExportPayload};

@@ -1,5 +1,6 @@
 //! PlaygroundView glue for `blocksuite_editor::editor_session`.
 
+mod awareness;
 mod block_selection;
 mod clipboard_ops;
 mod commands;
@@ -15,6 +16,7 @@ mod page_edit;
 mod page_ops;
 mod paste_markdown;
 
+pub(crate) use awareness::EmbeddedAwareness;
 pub use blocksuite_editor::editor_session::*;
 #[cfg(test)]
 pub(crate) use commands::{
@@ -288,7 +290,7 @@ impl PlaygroundView {
             return;
         };
         let key = format!("{page_id}:native");
-        let Some(sel) = &self.editor.selection else {
+        let Some(state) = self.awareness_text_selection() else {
             // Nothing is selected any more: peers stop showing this caret, and keep the
             // name and color it had.
             let local = self.state.awareness.local_client_id();
@@ -303,15 +305,28 @@ impl PlaygroundView {
             }
             return;
         };
-        let state = if sel.empty() {
+        let mut payload = self
+            .state
+            .awareness
+            .get_payload(self.state.awareness.local_client_id())
+            .unwrap_or_else(|| {
+                AwarenessPayload::new(
+                    room_client::LOCAL_AWARENESS_NAME,
+                    room_client::LOCAL_AWARENESS_COLOR,
+                )
+            });
+        if payload.set_text_selection(key, state).is_ok() {
+            self.publish_awareness(&payload, cx);
+        }
+    }
+
+    fn awareness_text_selection(&self) -> Option<TextSelectionState> {
+        let sel = self.editor.selection.as_ref()?;
+        Some(if sel.empty() {
             TextSelectionState::caret(&sel.focus.block_id, sel.focus.offset())
         } else {
-            let Some(layout) = self.flow_layout() else {
-                return;
-            };
-            let Some((start, end, _, _, reverse)) = sel.ordered(&layout) else {
-                return;
-            };
+            let layout = self.flow_layout()?;
+            let (start, end, _, _, reverse) = sel.ordered(&layout)?;
             let single = start.block_id == end.block_id;
             let limit = if single {
                 end.offset()
@@ -330,20 +345,7 @@ impl PlaygroundView {
                 length: end.offset(),
             });
             TextSelectionState::range(from, to, reverse)
-        };
-        let mut payload = self
-            .state
-            .awareness
-            .get_payload(self.state.awareness.local_client_id())
-            .unwrap_or_else(|| {
-                AwarenessPayload::new(
-                    room_client::LOCAL_AWARENESS_NAME,
-                    room_client::LOCAL_AWARENESS_COLOR,
-                )
-            });
-        if payload.set_text_selection(key, state).is_ok() {
-            self.publish_awareness(&payload, cx);
-        }
+        })
     }
 
     /// Make `payload` the local awareness state and send it to the room.

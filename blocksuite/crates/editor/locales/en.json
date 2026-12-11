@@ -402,7 +402,7 @@
   "editor.edgeless_present.previous": "Previous",
   "editor.edgeless_present.show_toolbar": "Show toolbar",
   "editor.edgeless_present.stop": "Stop",
-  "editor.edgeless_remote_cursor.collaborator": "Collaborator",
+  "editor.edgeless_remote_cursor.collaborator": "Unknown",
   "editor.edgeless_toolbar.brush_swatch": "{tool}: {color}",
   "editor.edgeless_toolbar.line_width": "Line width",
   "editor.edgeless_toolbar.shape.diamond": "Diamond",

@@ -55,8 +55,10 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
 - `space_sync/` (`cloud-sync` only) owns the workspace peer subscriptions and the user space peer.
   A cold start subscribes to the root, every `db$` table, the favorite table, and the visible pages. At most 16 pages stay subscribed.
   A subscription counts only after the workspace peer accepted it. A later call subscribes the pages that came without a peer.
-  `AwarenessBridge` publishes local presence at most once per 60 ms and keeps remote presence in memory only.
-  While the peer is not ready, presence waits and keeps its reannouncement for the reconnect.
+  `AwarenessBridge` takes and sends presence after the peer confirms the document subscription.
+  Embedded editors group updates in 60 ms intervals and take the last Edgeless pointer of each frame.
+  Presence stays in memory. Losing the subscription clears remote presence. New subscriptions announce the current local state.
+  A tick sends removals of dropped editors before the peer leaves a document.
   `BlobSyncQueue` checks the SHA-256 key before an upload and after a download. It accepts only a receipt for the same account, workspace, and key.
   `BlobSyncQueue::poll` takes due uploads and missing blobs under the session lock. It sends the requests without the lock.
   It checks the local store for a missing blob before it asks the server.

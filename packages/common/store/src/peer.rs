@@ -49,6 +49,9 @@ pub enum PeerSyncEvent {
     Subscribed {
         addresses: Vec<DocAddress>,
     },
+    Unsubscribed {
+        addresses: Vec<DocAddress>,
+    },
     Loaded {
         address: DocAddress,
         diff: DocDiff,

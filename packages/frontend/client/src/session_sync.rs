@@ -11,11 +11,21 @@ use crate::{
     doc_sync::WsEvent,
     remote::{DocumentPeer, PeerInput, PeerTransportAction},
     session::{WorkspaceSession, WorkspaceSyncStatus},
+    space_sync::AwarenessWorkspace,
 };
 
 impl WorkspaceSession {
     pub fn document_peer(&self) -> Option<&dyn DocumentPeer> {
         self.sync.as_deref()
+    }
+
+    /// Get the presence attachment point of this workspace connection.
+    pub fn awareness_workspace(&self) -> Option<AwarenessWorkspace> {
+        self.sync.as_ref()?;
+        Some(
+            self.awareness
+                .workspace(self.sync_scope.clone()?, self.space_id.clone()),
+        )
     }
 
     pub fn doc_address(&self, local_id: &str) -> Option<DocAddress> {
@@ -156,6 +166,10 @@ impl WorkspaceSession {
         self.validate_sync_origin(url)?;
         self.auth.clear_session();
         self.doc_sync.on_disconnected();
+        if let Some(peer) = self.sync.as_deref_mut() {
+            self.awareness
+                .on_event(peer, &PeerSyncEvent::Disconnected, now_ms);
+        }
         self.update_peer_credentials(host, url, now_ms)
     }
 
@@ -373,6 +387,9 @@ impl WorkspaceSession {
         self.validate_sync_origin(url)?;
         let peer = self.sync.as_mut().ok_or(ClientError::MissingDocumentPeer)?;
         let tick = matches!(input, PeerInput::Tick);
+        if tick {
+            self.awareness.close_dropped(peer.as_mut(), now_ms);
+        }
         peer.on_input(input, now_ms)?;
         if tick {
             self.poll_invalidation_repair(now_ms);

@@ -247,12 +247,22 @@ impl DesktopShellView {
         }
         let (now_ms, editor_updates) =
             (self.state.logical_clock_ms, replica.editor_updates.clone());
-        self.state.store.bind_writer(SessionWriter::new(
-            shell_id.clone(),
-            replica.session.clone(),
-            replica.editor_updates,
-            now_ms,
-        ));
+        let awareness_name = self
+            .cloud
+            .accounts
+            .get(&scope)
+            .and_then(|account| account.profile.as_ref())
+            .and_then(|profile| profile.name.clone())
+            .unwrap_or_default();
+        self.state.store.bind_writer(
+            SessionWriter::new(
+                shell_id.clone(),
+                replica.session.clone(),
+                replica.editor_updates,
+                now_ms,
+            )
+            .with_awareness_name(awareness_name),
+        );
         self.cloud.active_scope = Some(scope.clone());
         self.cloud.binding = Some(CloudBinding {
             scope,

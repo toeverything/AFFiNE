@@ -184,6 +184,9 @@ pub enum SpaceSyncEvent {
     DocsJoined {
         doc_ids: Vec<String>,
     },
+    DocsLeft {
+        doc_ids: Vec<String>,
+    },
     DocLoaded {
         doc_id: String,
         missing: Vec<u8>,

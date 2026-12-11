@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use affine_client::space_sync::AwarenessWorkspace;
 use blocksuite_editor::directory::{
     DirectoryError, DocQueryPage, DocQueryRequest, EditorDocDisplay, EditorDocId, EditorDocMode,
     EditorDocPreview, EditorDocSummary, WorkspaceDocDirectory,
@@ -25,6 +26,25 @@ use crate::{
 };
 
 struct ReadonlyPreviewDirectory(directory::DesktopDirectory);
+
+fn bind_awareness(
+    view: &mut PlaygroundView,
+    doc_id: &str,
+    store: &DesktopDocStore,
+    cx: &mut Context<PlaygroundView>,
+) -> Option<AwarenessWorkspace> {
+    let Some((workspace, wake, name)) = store.editor_awareness() else {
+        view.clear_embedded_awareness(cx);
+        return None;
+    };
+    let Ok(editor) = workspace.attach(doc_id, wake) else {
+        view.clear_embedded_awareness(cx);
+        return None;
+    };
+    let (client_id, publish, receive) = editor.into_io();
+    view.set_embedded_awareness(doc_id, name, client_id, publish, receive, cx);
+    Some(workspace.clone())
+}
 
 impl WorkspaceDocDirectory for ReadonlyPreviewDirectory {
     fn query_linked_docs(&self, request: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
@@ -166,7 +186,7 @@ impl DesktopEditorHost {
         let pending_open_cb = pending_open_doc.clone();
         let fullscreen_changed = Rc::new(Cell::new(false));
         let fullscreen_callback = fullscreen_changed.clone();
-        let (view_rev, view_sv) = entity.update(cx, |view, cx| {
+        let (view_rev, view_sv, awareness) = entity.update(cx, |view, cx| {
             view.set_block_link_origin(origin);
             view.set_web_desktop_link_mode(cfg!(target_arch = "wasm32"));
             view.set_embedded_bounds(width, height);
@@ -194,14 +214,20 @@ impl DesktopEditorHost {
                     }
                 });
             });
-            load_doc_into_playground(
+            let (rev, state) = load_doc_into_playground(
                 view,
                 doc_id,
                 workspace_id,
                 &entry.session,
                 Some(initial_blobs),
                 cx,
-            )
+            );
+            view.set_embedded_awareness_active(
+                pane_id.is_none() || pane_id == self.focused_pane,
+                cx,
+            );
+            let awareness = bind_awareness(view, doc_id, store, cx);
+            (rev, state, awareness)
         });
         let last_mode_obs = last_synced_mode.clone();
         let observed_workspace = workspace_id.clone();
@@ -273,6 +299,7 @@ impl DesktopEditorHost {
             last_synced_mode,
             last_slots_fingerprint: None,
             entity,
+            awareness,
             _subscription: subscription,
         })
     }
@@ -299,6 +326,12 @@ impl DesktopEditorHost {
         let readonly = readonly || store.is_readonly_sqlite() || entry.meta.trashed;
         let workspace_id = &store.active_workspace().id;
         let switched_doc = mounted.doc_id != doc_id;
+        let awareness = store.editor_awareness();
+        let awareness_changed = match (&mounted.awareness, &awareness) {
+            (Some(before), Some((after, _, _))) => !before.same_replica(after),
+            (None, None) => false,
+            _ => true,
+        };
         let stale = entry.revision > mounted.last_synced_store_rev;
         let pg_theme = playground_theme_for(theme);
         let entity = mounted.entity.clone();
@@ -310,7 +343,7 @@ impl DesktopEditorHost {
             view.set_mode_immediate(pg_mode, cx);
             view.set_readonly_immediate(readonly, cx);
             view.set_embedded_bounds(width, height);
-            if switched_doc {
+            let sync = if switched_doc {
                 view.clear_wasm_html_embeds();
                 Some(load_doc_into_playground(
                     view,
@@ -334,7 +367,13 @@ impl DesktopEditorHost {
                 ))
             } else {
                 None
+            };
+            if switched_doc || awareness_changed {
+                mounted.awareness = bind_awareness(view, doc_id, store, cx);
+            } else if let Some((_, _, name)) = awareness {
+                view.set_embedded_awareness_name(name, cx);
             }
+            sync
         });
         if let Some((view_rev, view_sv)) = synced {
             if switched_doc {

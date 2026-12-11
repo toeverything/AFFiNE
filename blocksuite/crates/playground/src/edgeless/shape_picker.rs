@@ -97,8 +97,9 @@ impl PlaygroundView {
             },
             cx,
         );
-        // Sync deterministic Edgeless remote presence from room awareness (O(1) no-op when solo).
-        if self.state.awareness.has_remote_clients() {
+        // Skip presence layout when neither the room nor the host has remote state.
+        if self.state.awareness.has_remote_clients() || !self.embedded_remote_awareness().is_empty()
+        {
             self.edgeless.remote_peers = self.edgeless_remote_peers(palette);
         } else if !self.edgeless.remote_peers.is_empty() {
             self.edgeless.remote_peers.clear();

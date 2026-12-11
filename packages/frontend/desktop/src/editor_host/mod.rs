@@ -56,6 +56,7 @@ struct MountedEditor {
     last_synced_mode: Rc<Cell<PlaygroundMode>>,
     last_slots_fingerprint: Option<PageSlotsFingerprint>,
     entity: Entity<PlaygroundView>,
+    awareness: Option<affine_client::space_sync::AwarenessWorkspace>,
     _subscription: ui::Subscription,
 }
 
@@ -470,26 +471,36 @@ impl DesktopEditorHost {
     /// Clear HTML embeds for unrendered panes / closed `PeekView` and shield rendered panes
     /// whenever a top-level workbench modal covers the canvas.
     pub(crate) fn sync_html_embeds(
-        &self,
+        &mut self,
         panes_shielded: bool,
         cx: &mut Context<DesktopShellView>,
     ) {
-        for (pane_id, mounted) in &self.pane_editors {
+        for (pane_id, mounted) in &mut self.pane_editors {
             if self.rendered_panes_this_frame.contains(pane_id) {
                 mounted.entity.update(cx, |view, cx| {
                     view.set_host_embeds_shielded(panes_shielded, cx)
                 });
             } else {
                 mounted.entity.read(cx).clear_wasm_html_embeds();
+                if mounted.awareness.take().is_some() {
+                    mounted
+                        .entity
+                        .update(cx, PlaygroundView::clear_embedded_awareness);
+                }
             }
         }
-        if let Some(mounted) = &self.peek_editor {
+        if let Some(mounted) = &mut self.peek_editor {
             if self.peek_rendered_this_frame {
                 mounted
                     .entity
                     .update(cx, |view, cx| view.set_host_embeds_shielded(false, cx));
             } else {
                 mounted.entity.read(cx).clear_wasm_html_embeds();
+                if mounted.awareness.take().is_some() {
+                    mounted
+                        .entity
+                        .update(cx, PlaygroundView::clear_embedded_awareness);
+                }
             }
         }
     }

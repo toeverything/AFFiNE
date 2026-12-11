@@ -21,6 +21,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sample_edgeless_awareness_cursor(event.position, window, cx);
         if (event.pressed_button.is_some() || self.edgeless.authoring.inline_edit.is_some())
             && self.edgeless.authoring.hovered_item.take().is_some()
         {

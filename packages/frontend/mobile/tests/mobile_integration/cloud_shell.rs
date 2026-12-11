@@ -721,7 +721,7 @@ fn enable_cloud_pending_confirmation_and_awareness_pill_mount_in_shell() {
     struct NoopPeer;
     impl DocumentPeer for NoopPeer {
         fn state(&self) -> affine_store::PeerSyncState {
-            affine_store::PeerSyncState::Offline
+            affine_store::PeerSyncState::Ready
         }
         fn pending_pushes(&self) -> usize {
             0
@@ -794,6 +794,17 @@ fn enable_cloud_pending_confirmation_and_awareness_pill_mount_in_shell() {
         .cloud
         .awareness
         .open(&mut peer, addr.clone(), 10)
+        .unwrap();
+    state
+        .cloud
+        .awareness
+        .on_event(
+            &mut peer,
+            &PeerSyncEvent::Subscribed {
+                addresses: vec![addr.clone()],
+            },
+            10,
+        )
         .unwrap();
     let mut remote_room = RoomAwareness::new(99).unwrap();
     let update_v1 = remote_room

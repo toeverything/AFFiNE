@@ -27,6 +27,7 @@ use crate::{
 impl PlaygroundView {
     /// Replace the shown document, e.g. with one prepared by a host or a test.
     pub fn set_document(&mut self, state: crate::DocState, cx: &mut ui::Context<Self>) {
+        self.clear_embedded_awareness(cx);
         self.dismiss_page_find(None, cx);
         self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, None, Some(cx));
         self.dismiss_all_database_authoring(None, cx);

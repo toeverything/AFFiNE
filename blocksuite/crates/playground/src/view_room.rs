@@ -441,58 +441,61 @@ impl PlaygroundView {
         }
     }
 
+    pub(crate) fn remote_awareness(&self) -> impl Iterator<Item = (u64, &AwarenessPayload)> {
+        let room = &self.state.awareness;
+        room.active_remote_clients()
+            .into_iter()
+            .filter_map(|id| room.get_payload_ref(id).map(|payload| (id, payload)))
+            .chain(
+                self.embedded_remote_awareness()
+                    .iter()
+                    .map(|(id, payload)| (*id, payload)),
+            )
+    }
+
+    pub(crate) fn remote_awareness_color(
+        &self,
+        client_id: u64,
+        color: &str,
+        palette: &Palette,
+    ) -> ui::Hsla {
+        self.theme.css_color(color).unwrap_or_else(|| {
+            self.theme
+                .css_var(presence_color_token(client_id))
+                .unwrap_or(palette.brand)
+        })
+    }
+
     /// Remote collaborators of the shown page, ordered by client id.
     pub(crate) fn remote_presences(&self, palette: &Palette) -> Vec<RemotePresence> {
-        const FALLBACK_COLORS: [&str; 8] = [
-            "--affine-multi-players-purple",
-            "--affine-multi-players-magenta",
-            "--affine-multi-players-red",
-            "--affine-multi-players-orange",
-            "--affine-multi-players-green",
-            "--affine-multi-players-blue",
-            "--affine-multi-players-brown",
-            "--affine-multi-players-grey",
-        ];
-        let awareness = &self.state.awareness;
-        awareness
-            .active_remote_clients()
-            .into_iter()
-            .filter_map(|client_id| {
-                let payload = awareness.get_payload(client_id)?;
-                let color = self.theme.css_color(&payload.color).unwrap_or_else(|| {
-                    let fallback = FALLBACK_COLORS[(client_id % 8) as usize];
-                    self.theme.css_var(fallback).unwrap_or(palette.brand)
-                });
-                Some(RemotePresence {
+        let Some(page_id) = self.page_id.as_deref() else {
+            return Vec::new();
+        };
+        self.remote_awareness()
+            .map(|(client_id, payload)| {
+                let blocks = payload
+                    .page_selections(page_id)
+                    .filter(|selection| {
+                        selection.get("type").and_then(serde_json::Value::as_str) == Some("block")
+                    })
+                    .filter_map(|selection| selection.get("blockId")?.as_str().map(str::to_owned))
+                    .collect();
+                RemotePresence {
                     client_id,
                     name: payload.user.name.clone(),
-                    color,
-                    selection: self.text_selection(&payload),
-                })
+                    color: self.remote_awareness_color(client_id, &payload.color, palette),
+                    selection: Self::text_selection(payload, page_id),
+                    blocks,
+                }
             })
             .collect()
     }
 
-    /// The collaborator's text selection in the shown page, if it has one.
-    fn text_selection(&self, payload: &AwarenessPayload) -> Option<RemoteSelection> {
-        let page_id = self.page_id.as_deref()?;
-        // BlockSuite keys `selectionV2` by `${store.id}:${nanoid()}`, and a bare page id is
-        // accepted too. JS matches entries with `startsWith(store.id)`; splitting at the
-        // last colon is deliberately stricter, so `doc:home` never picks up the selections
-        // of `doc:home2` or `doc:home:archive`, and a selection in another page is never
-        // shown in this one.
+    fn text_selection(payload: &AwarenessPayload, page_id: &str) -> Option<RemoteSelection> {
         let selection = payload
-            .selection_v2
-            .iter()
-            .filter(|(key, _)| {
-                key.as_str() == page_id
-                    || key
-                        .rsplit_once(':')
-                        .is_some_and(|(store, id)| store == page_id && !id.is_empty())
-            })
-            .flat_map(|(_, selections)| selections)
-            .filter_map(|value| serde_json::from_value::<TextSelectionState>(value.clone()).ok())
-            .find(|selection| selection.kind == "text")?;
+            .page_selections(page_id)
+            .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("text"))
+            .find_map(|value| serde_json::from_value::<TextSelectionState>(value.clone()).ok())?;
         let remote_point = |point: TextRangePoint| RemotePoint {
             block_id: point.block_id,
             index: usize::try_from(point.index).unwrap_or(usize::MAX),
@@ -504,6 +507,20 @@ impl PlaygroundView {
             reverse: selection.reverse.unwrap_or(false),
         })
     }
+}
+
+pub(crate) fn presence_color_token(client_id: u64) -> &'static str {
+    const COLORS: [&str; 8] = [
+        "--affine-multi-players-purple",
+        "--affine-multi-players-magenta",
+        "--affine-multi-players-red",
+        "--affine-multi-players-orange",
+        "--affine-multi-players-green",
+        "--affine-multi-players-blue",
+        "--affine-multi-players-brown",
+        "--affine-multi-players-grey",
+    ];
+    COLORS[(client_id % COLORS.len() as u64) as usize]
 }
 
 #[cfg(target_family = "wasm")]

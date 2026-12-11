@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use y_octo::{Awareness, AwarenessEvent, AwarenessState, AwarenessStates};
 
 use crate::{DocError, DocResult, validate_client_id};
@@ -12,7 +13,7 @@ pub const AWARENESS_RENEW_INTERVAL_MS: u64 = 15_000;
 pub const AWARENESS_EXPIRE_TIMEOUT_MS: u64 = 30_000;
 
 /// User descriptor inside BlockSuite's awareness JSON payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AwarenessUser {
     pub name: String,
 }
@@ -64,14 +65,33 @@ impl TextSelectionState {
 
 /// BlockSuite awareness payload matching `RawAwarenessState` in `@blocksuite/store`.
 ///
-/// Top-level `color` is mandatory so `doc-remote-selection.ts` renders remote selections.
+/// The local client always sends a color. A remote client can send its selection before its
+/// identity or color is available.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwarenessPayload {
+    #[serde(default, deserialize_with = "deserialize_user")]
     pub user: AwarenessUser,
+    #[serde(default, deserialize_with = "deserialize_color")]
     pub color: String,
     #[serde(rename = "selectionV2", default)]
     pub selection_v2: BTreeMap<String, Vec<serde_json::Value>>,
+}
+
+fn deserialize_user<'de, D: Deserializer<'de>>(decoder: D) -> Result<AwarenessUser, D::Error> {
+    let user = Value::deserialize(decoder)?;
+    Ok(AwarenessUser {
+        name: user
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into(),
+    })
+}
+
+fn deserialize_color<'de, D: Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
+    let color = Value::deserialize(decoder)?;
+    Ok(color.as_str().unwrap_or_default().into())
 }
 
 impl AwarenessPayload {
@@ -99,6 +119,18 @@ impl AwarenessPayload {
         self.selection_v2
             .insert(store_key.into(), vec![serde_json::to_value(selection)?]);
         Ok(())
+    }
+
+    pub fn page_selections<'a>(&'a self, page_id: &'a str) -> impl Iterator<Item = &'a Value> {
+        self.selection_v2
+            .iter()
+            .filter(move |(key, _)| {
+                key.as_str() == page_id
+                    || key
+                        .rsplit_once(':')
+                        .is_some_and(|(page, suffix)| page == page_id && !suffix.is_empty())
+            })
+            .flat_map(|(_, selections)| selections)
     }
 
     pub fn validate(&self) -> DocResult {
@@ -254,6 +286,27 @@ impl RoomAwareness {
         ids
     }
 
+    pub fn remote_payloads(&self) -> impl Iterator<Item = (u64, &AwarenessPayload)> + Clone {
+        let local = self.local_client_id();
+        self.decoded_payloads
+            .iter()
+            .filter(move |(id, _)| **id != local)
+            .map(|(id, payload)| (*id, payload))
+    }
+
+    /// Forget states from a closed subscription while keeping the local clock for rejoining.
+    pub fn reset_subscription(&mut self) {
+        let local_id = self.inner.local_id();
+        let mut inner = Awareness::new(local_id);
+        if let Some(local) = self.inner.get_states().get(&local_id) {
+            inner.apply_update(AwarenessStates::from([(local_id, local.clone())]));
+        }
+        self.inner = inner;
+        self.last_local_broadcast_ms = None;
+        self.remote_last_seen_ms.clear();
+        self.decoded_payloads.clear();
+    }
+
     /// Advance the deterministic awareness clock to `now_ms`:
     /// - Renews local presence if active and >= 15s since last broadcast.
     /// - Expires remote peers unseen for >= 30s.
@@ -294,7 +347,7 @@ impl RoomAwareness {
                     .inner
                     .get_states()
                     .get(&cid)
-                    .map_or(1, |s| s.clock().saturating_add(1));
+                    .map_or(0, |state| state.clock());
                 removals.insert(cid, AwarenessState::new(next_clock, "null".to_string()));
                 changed_clients.push(cid);
             }
@@ -312,5 +365,58 @@ impl RoomAwareness {
             expired_clients,
             renewed_local,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn js_presence_decodes_partial_identity_without_losing_selections() {
+        let selection = json!({ "type": "block", "blockId": "paragraph" });
+        for (metadata, name, color) in [
+            (json!({}), "", ""),
+            (json!({ "user": { "id": "js" }, "color": null }), "", ""),
+            (json!({ "user": { "name": "Lin" } }), "Lin", ""),
+            (
+                json!({ "color": "var(--affine-multi-players-green)" }),
+                "",
+                "var(--affine-multi-players-green)",
+            ),
+        ] {
+            let mut raw = metadata;
+            raw["selectionV2"] = json!({ "page:js": [selection] });
+            let mut js = Awareness::new(22);
+            js.set_local_state(raw.to_string());
+            let mut room = RoomAwareness::new(11).unwrap();
+            room.apply_update(&js.encode_update(None).unwrap(), 0)
+                .unwrap();
+            let visible = room.get_payload_ref(22).unwrap();
+            assert_eq!(visible.user.name, name);
+            assert_eq!(visible.color, color);
+            assert_eq!(
+                visible.page_selections("page").collect::<Vec<_>>(),
+                [&selection]
+            );
+        }
+    }
+
+    #[test]
+    fn js_peer_can_reappear_at_the_next_clock_after_expiry() {
+        let mut room = RoomAwareness::new(11).unwrap();
+        let mut js = RoomAwareness::new(22).unwrap();
+        let payload = AwarenessPayload::new("Lin", "#18A0FB");
+        let first = js.set_local_payload(&payload, 0).unwrap();
+        room.apply_update(&first, 0).unwrap();
+        room.tick(AWARENESS_EXPIRE_TIMEOUT_MS).unwrap();
+        assert!(room.get_payload_ref(22).is_none());
+        let second = js
+            .set_local_payload(&payload, AWARENESS_EXPIRE_TIMEOUT_MS)
+            .unwrap();
+        room.apply_update(&second, AWARENESS_EXPIRE_TIMEOUT_MS)
+            .unwrap();
+        assert_eq!(room.get_payload_ref(22), Some(&payload));
     }
 }

@@ -186,6 +186,8 @@ pub struct PlaygroundView {
     pub(crate) origin_time: ui::scheduler::Instant,
     pub(crate) pill_motion: Option<Motion>,
     pub(crate) editor: editor_session::EditorSession,
+    pub(crate) embedded_awareness: Option<editor_session::EmbeddedAwareness>,
+    embedded_awareness_active: bool,
     /// Last native axis suffix per table in the current page.
     table_axis_ids: HashMap<String, String>,
     pub(crate) editor_focus: ui::FocusHandle,
@@ -375,6 +377,8 @@ impl PlaygroundView {
             state,
             room,
             editor: Default::default(),
+            embedded_awareness: None,
+            embedded_awareness_active: true,
             table_axis_ids: HashMap::new(),
             editor_focus: cx.focus_handle(),
             context_menu_focus: cx.focus_handle(),
@@ -1651,16 +1655,16 @@ pub(crate) mod tests {
         assert!(caret.y >= intro.y && caret.bottom() <= intro.bottom());
         assert_eq!(
             label.bounds.bottom(),
-            caret.y,
-            "name tag hangs above the caret"
+            caret.y + 4.0,
+            "the name tag overlaps the top of the caret by four pixels"
         );
         assert!(label.bounds.x >= intro.x && label.bounds.right() <= intro.right());
-        // The caret is painted in the collaborator's color.
+        // Sample the caret below the name tag shadow.
         let purple = tokens::LIGHT_THEME
             .color("--affine-multi-players-purple")
             .expect("presence color token");
         assert_color(
-            pixel(&light_image, caret.x, caret.y + caret.height / 2.0),
+            pixel(&light_image, caret.x, caret.bottom() - 2.0),
             token_rgb(purple),
             "remote caret",
         );

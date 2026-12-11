@@ -127,6 +127,8 @@ pub struct WorkspaceSession {
     #[cfg(feature = "cloud-sync")]
     pub(crate) sync: Option<Box<dyn crate::remote::DocumentPeer>>,
     #[cfg(feature = "cloud-sync")]
+    pub(crate) awareness: crate::space_sync::WorkspaceAwareness,
+    #[cfg(feature = "cloud-sync")]
     pub(crate) sync_scope: Option<AccountScope>,
     #[cfg(feature = "cloud-sync")]
     pub(crate) ws_handle: Option<crate::WsHandle>,
@@ -234,6 +236,8 @@ impl WorkspaceSession {
             auth,
             #[cfg(feature = "cloud-sync")]
             sync: None,
+            #[cfg(feature = "cloud-sync")]
+            awareness: Default::default(),
             #[cfg(feature = "cloud-sync")]
             sync_scope,
             #[cfg(feature = "cloud-sync")]

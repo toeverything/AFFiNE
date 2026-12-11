@@ -109,6 +109,7 @@ impl MobileShellView {
         self.prepare_workspace_detach(now_ms)?;
         host.connect(bridge.session_mut(), now_ms)?;
         let synced = bridge.session().document_peer().is_some();
+        let awareness = bridge.session().awareness_workspace();
         self.mount_workspace_bridge(bridge, now_ms);
         self.state.active_workspace_mut().store_backed = true;
         let clock = cx.background_executor().clone();
@@ -123,13 +124,15 @@ impl MobileShellView {
         let work = Arc::new(());
         let identity = Arc::downgrade(&work);
         let wake = SyncWake::default();
+        self.set_editor_awareness_workspace(awareness.map(|workspace| (workspace, wake.clone())));
         let mut waiter = wake.waiter();
         // The CRDT generation that the sync already holds: a newer one is a local edit.
         let seen = Rc::new(Cell::new(self.state.active_workspace().crdt_generation()));
         let edits = synced.then(|| {
             let (wake, seen) = (wake.clone(), seen.clone());
             let shell = cx.entity();
-            cx.observe(&shell, move |shell, _, _| {
+            cx.observe(&shell, move |shell, _, cx| {
+                shell.release_hidden_editor_awareness(cx);
                 let generation = shell.state.active_workspace().crdt_generation();
                 if seen.replace(generation) != generation && shell.workspace_peer_may_push() {
                     wake.wake();
@@ -331,6 +334,7 @@ impl MobileShellView {
     pub fn disconnect_workspace(&mut self, now_ms: i64) -> ClientResult<()> {
         self.prepare_workspace_detach(now_ms)?;
         self.clear_history_revert();
+        self.set_editor_awareness_workspace(None);
         self.connection = None;
         self.workspace_bridge = None;
         Ok(())

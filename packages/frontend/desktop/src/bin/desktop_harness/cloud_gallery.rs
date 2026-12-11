@@ -241,6 +241,13 @@ pub(super) fn run_cloud_gallery(out: PathBuf) -> Result<()> {
         let mut peer = PresencePeer;
         let mut bridge = AwarenessBridge::new(15);
         bridge.open(&mut peer, address.clone(), 0)?;
+        bridge.on_event(
+            &mut peer,
+            &PeerSyncEvent::Subscribed {
+                addresses: vec![address.clone()],
+            },
+            0,
+        )?;
         for (id, name) in [(32, "Alice"), (33, "Bob"), (34, "Carol"), (35, "Dan")] {
             let mut room = RoomAwareness::new(id)?;
             let update = room.set_local_payload(&AwarenessPayload::new(name, "#176b98"), 1)?;

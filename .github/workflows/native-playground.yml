@@ -1615,9 +1615,17 @@ jobs:
         working-directory: packages/frontend
         run: cargo test --locked -p blocksuite-playground-doc --example bs_doc_driver js_authored_surface
 
+      - name: Install Linux fontconfig headers
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" libfontconfig1-dev libfreetype-dev
+
+      - name: Verify cloud awareness over Socket.IO
+        working-directory: packages/frontend
+        run: cargo test --locked -p affine-compat-v027 --test awareness_socket -- --ignored
+
       - name: Lint, format, and typecheck JS room sync
         run: |
           yarn oxlint --deny-warnings \
+            packages/frontend/compat-v027/tests/support/awareness-socket.mjs \
             blocksuite/framework/sync/src/doc/source.ts \
             blocksuite/framework/sync/src/doc/peer.ts \
             blocksuite/framework/sync/src/__tests__/peer.unit.spec.ts \
@@ -1628,6 +1636,7 @@ jobs:
             blocksuite/playground/vite.config.ts \
             blocksuite/playground/vitest.config.ts
           yarn oxfmt --check \
+            packages/frontend/compat-v027/tests/support/awareness-socket.mjs \
             blocksuite/framework/sync/src/doc/source.ts \
             blocksuite/framework/sync/src/doc/peer.ts \
             blocksuite/framework/sync/src/__tests__/peer.unit.spec.ts \

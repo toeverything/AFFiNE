@@ -130,6 +130,12 @@ pub fn peer_event(key: &PeerKey, event: &PeerSyncEvent) -> Value {
                 doc_ids: doc_ids(key, addresses),
             },
         ),
+        PeerSyncEvent::Unsubscribed { addresses } => (
+            "unsubscribed",
+            Detail::Documents {
+                doc_ids: doc_ids(key, addresses),
+            },
+        ),
         PeerSyncEvent::Loaded {
             address,
             diff,
@@ -299,6 +305,13 @@ mod tests {
                 },
                 r#""docIds":["ws",null,"page"],"#,
                 "subscribed",
+            ),
+            (
+                PeerSyncEvent::Unsubscribed {
+                    addresses: vec![page.clone()],
+                },
+                r#""docIds":["page"],"#,
+                "unsubscribed",
             ),
             (
                 PeerSyncEvent::Loaded {

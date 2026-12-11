@@ -23,6 +23,7 @@ use super::page_directory::{
     sync_directory_snapshot,
 };
 use crate::{
+    editor_awareness::PageAwareness,
     state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord, MobileSheet, TocEntry},
     workspace_bridge::blocks_from_snapshot,
 };
@@ -342,6 +343,36 @@ pub(super) struct EmbeddedPageEditor {
     selection_ui: NativeSelectionUi,
     syncing: Rc<std::cell::Cell<bool>>,
     _observer: Option<ui::Subscription>,
+    awareness: PageAwareness,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl super::MobileShellView {
+    pub(crate) fn set_editor_awareness_workspace(
+        &mut self,
+        workspace: Option<(
+            affine_client::space_sync::AwarenessWorkspace,
+            affine_client::doc_sync::SyncWake,
+        )>,
+    ) {
+        self.page_editor.awareness = PageAwareness {
+            workspace: workspace.map(|(workspace, wake)| {
+                (self.state.active_workspace().scope.clone(), workspace, wake)
+            }),
+            doc_id: None,
+        };
+    }
+
+    pub(crate) fn release_hidden_editor_awareness(&mut self, cx: &mut Context<Self>) {
+        let doc = self.page_editor.awareness.doc_id.as_deref();
+        if doc.is_some()
+            && (self.public_view.is_some() || doc != self.state.page_doc_id())
+            && let Some(editor) = &self.page_editor.entity
+        {
+            editor.update(cx, PlaygroundView::clear_embedded_awareness);
+            self.page_editor.awareness.doc_id = None;
+        }
+    }
 }
 
 impl EmbeddedPageEditor {
@@ -364,6 +395,7 @@ impl EmbeddedPageEditor {
         self.loaded_doc = None;
         self.applied_gates = None;
         self.last_seen_view_sv.clear();
+        self.awareness.doc_id = None;
     }
 
     pub(super) fn drain_events(&self, state: &mut MobileAppState, now_ms: f64) {
@@ -584,6 +616,7 @@ impl EmbeddedPageEditor {
             if let Some(reveal) = reveal {
                 reveal.apply(pv, cx);
             }
+            self.awareness.sync(state, doc_id, pv, cx);
             let doc_rev = pv.doc_rev();
             // The state vector only changes together with the document revision.
             let next_sv = (switched_doc

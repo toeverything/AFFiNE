@@ -465,6 +465,7 @@ pub struct RecordingPeer {
     pub awareness_updates: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     /// While set, the peer is offline and refuses awareness like a real peer.
     pub offline: std::sync::Arc<std::sync::Mutex<bool>>,
+    pub unsubscribe_on_tick: std::sync::Arc<std::sync::Mutex<Vec<DocAddress>>>,
 }
 
 impl RecordingPeer {
@@ -482,6 +483,7 @@ impl RecordingPeer {
             events: self.events.clone(),
             awareness_updates: self.awareness_updates.clone(),
             offline: self.offline.clone(),
+            unsubscribe_on_tick: self.unsubscribe_on_tick.clone(),
         }
     }
 
@@ -564,7 +566,14 @@ impl DocumentPeer for RecordingPeer {
         std::mem::take(&mut self.events.lock().unwrap())
     }
 
-    fn on_input(&mut self, _input: PeerInput<'_>, _now_ms: i64) -> RemoteResult<()> {
+    fn on_input(&mut self, input: PeerInput<'_>, now_ms: i64) -> RemoteResult<()> {
+        if matches!(input, PeerInput::Tick) {
+            let addresses = std::mem::take(&mut *self.unsubscribe_on_tick.lock().unwrap());
+            if !addresses.is_empty() {
+                self.unsubscribe(&addresses, now_ms)?;
+                self.push_event(PeerSyncEvent::Unsubscribed { addresses });
+            }
+        }
         Ok(())
     }
 

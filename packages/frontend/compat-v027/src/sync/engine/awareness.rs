@@ -17,6 +17,13 @@ struct AwarenessMessage {
 }
 
 impl SpaceSyncEngine {
+    pub(crate) fn is_subscribed(&self, doc_id: &str) -> bool {
+        self.ensure_ready().is_ok()
+            && self
+                .joined_doc_ids
+                .contains(&self.id_converter.legacy_storage_key(doc_id))
+    }
+
     /// Ask subscribed peers to report their current presence.
     pub fn request_awareness(&mut self, doc_id: &str, now_ms: i64) -> StoreResult<()> {
         self.send_awareness(doc_id, None, now_ms)
@@ -38,9 +45,7 @@ impl SpaceSyncEngine {
         update: Option<&[u8]>,
         now_ms: i64,
     ) -> StoreResult<()> {
-        self.ensure_ready()?;
-        let wire_id = self.id_converter.legacy_storage_key(doc_id);
-        if !self.joined_doc_ids.contains(&wire_id) {
+        if !self.is_subscribed(doc_id) {
             return Err(StoreError::InvalidProtocol(
                 "presence requires a document subscription".into(),
             ));
@@ -48,7 +53,7 @@ impl SpaceSyncEngine {
         let mut payload = json!({
             "spaceType": self.config.space_type,
             "spaceId": self.config.space_id,
-            "docId": wire_id,
+            "docId": self.id_converter.legacy_storage_key(doc_id),
         });
         let event = match update {
             Some(bytes) => {
@@ -69,6 +74,7 @@ impl SpaceSyncEngine {
         };
         if msg.space_id != self.config.space_id
             || msg.space_type != self.config.space_type
+            || self.ensure_ready().is_err()
             || !self.joined_doc_ids.contains(&msg.doc_id)
         {
             return;

@@ -21,7 +21,10 @@ use affine_store::{
     WorkspaceTableKind, workspace_db::WORKSPACE_DB_TABLE_NAMES,
 };
 
-pub use awareness::{AWARENESS_MIN_INTERVAL_MS, AwarenessBridge, Collaborator};
+pub(crate) use awareness::WorkspaceAwareness;
+pub use awareness::{
+    AWARENESS_MIN_INTERVAL_MS, AwarenessBridge, AwarenessEditor, AwarenessWorkspace, Collaborator,
+};
 pub use blob_fetch::{
     FetchedBlobs, blobs_to_download, blobs_to_upload, snapshot_blob_keys, sniff_blob_mime,
 };
@@ -234,7 +237,9 @@ impl DualSpaceSync {
             .as_deref_mut()
             .ok_or(ClientError::MissingDocumentPeer)?;
         if !stale.is_empty() {
+            session.awareness.close_dropped(peer, now_ms);
             peer.unsubscribe(&stale, now_ms)?;
+            session.awareness.unsubscribe(&stale);
             for address in &stale {
                 self.subscribed.remove(address);
             }
@@ -258,7 +263,9 @@ impl DualSpaceSync {
             && let Some(peer) = session.sync.as_deref_mut()
             && !all.is_empty()
         {
+            session.awareness.close_dropped(peer, now_ms);
             peer.unsubscribe(&all, now_ms)?;
+            session.awareness.unsubscribe(&all);
         }
         let setting = self.editor_setting_address();
         self.userspace
@@ -300,6 +307,7 @@ fn event_address(event: &PeerSyncEvent) -> Option<&DocAddress> {
         PeerSyncEvent::RequestFailed { address, .. } => address.as_ref(),
         PeerSyncEvent::Ready
         | PeerSyncEvent::Subscribed { .. }
+        | PeerSyncEvent::Unsubscribed { .. }
         | PeerSyncEvent::Inventory { .. }
         | PeerSyncEvent::Deleted { .. }
         | PeerSyncEvent::Invalidated { .. }

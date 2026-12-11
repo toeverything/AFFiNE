@@ -37,6 +37,9 @@ pub(super) enum OverlayState {
     EdgelessInlineEdit,
     EdgelessAuthoring,
     EdgelessShapePicker,
+    PresenceBaseline,
+    PagePresence,
+    EdgelessPresence,
 }
 
 impl OverlayState {
@@ -94,6 +97,9 @@ impl OverlayState {
             Self::EdgelessInlineEdit => "edgeless_inline_edit",
             Self::EdgelessAuthoring => "edgeless_authoring",
             Self::EdgelessShapePicker => "edgeless_shape_picker",
+            Self::PresenceBaseline => "presence_baseline",
+            Self::PagePresence => "page_presence",
+            Self::EdgelessPresence => "edgeless_presence",
         }
     }
 
@@ -108,6 +114,9 @@ impl OverlayState {
                 Self::CodeCaptionEdit,
                 Self::CodePreviewHover,
                 Self::PhoneCodeToolbar,
+                Self::PresenceBaseline,
+                Self::PagePresence,
+                Self::EdgelessPresence,
             ])
             .find(|state| state.name() == value)
     }
@@ -120,6 +129,7 @@ impl OverlayState {
                 | Self::EdgelessInlineEdit
                 | Self::EdgelessAuthoring
                 | Self::EdgelessShapePicker
+                | Self::EdgelessPresence
         )
     }
 
@@ -191,6 +201,18 @@ impl OverlayState {
                 "chrome.edgeless_toolbar.shape.ellipse",
                 "chrome.edgeless_toolbar.shape.rounded_rect",
             ],
+            Self::PresenceBaseline => &[],
+            Self::PagePresence => &[
+                "page.presence.71.caret",
+                "page.presence.71.label",
+                "page.presence.71.selection.0",
+                "page.presence.72.selection.0",
+            ],
+            Self::EdgelessPresence => &[
+                "edgeless.remote_cursor.71",
+                "edgeless.remote_cursor.71.label",
+                "edgeless.remote_selection.71.collect",
+            ],
         }
     }
 }
@@ -221,6 +243,48 @@ pub(super) fn apply_overlay_state(session: &HeadlessSession, state: OverlayState
     session.frame()?;
     match state {
         OverlayState::Default => {}
+        OverlayState::PresenceBaseline
+        | OverlayState::PagePresence
+        | OverlayState::EdgelessPresence => {
+            session.update(|view, _, cx| {
+                use blocksuite_playground_doc::awareness::{AwarenessPayload, TextRangePoint, TextSelectionState};
+                use serde_json::json;
+
+                view.edit_document(cx, |doc| doc.awareness.reset_subscription());
+                if view.mode() == PlaygroundMode::Edgeless {
+                    view.set_edgeless_camera(0.0, 0.0, 0.75, cx);
+                }
+                if state == OverlayState::PresenceBaseline {
+                    return;
+                }
+                let page = view.active_page_id().expect("showcase page").to_owned();
+                let mut lin = AwarenessPayload::new("Lin", "var(--affine-multi-players-blue)");
+                let mut remotes = Vec::new();
+                if state == OverlayState::EdgelessPresence {
+                    lin.set_selection(&page, vec![
+                        json!({ "type": "cursor", "x": 840, "y": 460 }),
+                        json!({ "type": "surface", "blockId": "surface", "elements": ["collect"], "editing": false }),
+                    ]);
+                } else {
+                    lin.set_text_selection(&page, TextSelectionState::range(
+                        TextRangePoint { block_id: INTRO.to_owned(), index: 4, length: 18 },
+                        None, false,
+                    )).expect("showcase text selection");
+                    let mut sam = AwarenessPayload::new("Sam", "var(--affine-multi-players-green)");
+                    sam.set_selection(&page, vec![json!({ "type": "block", "blockId": HEADING })]);
+                    remotes.push((72, sam));
+                }
+                remotes.insert(0, (71, lin));
+                let mut first = Some(Arc::from(remotes));
+                view.set_embedded_awareness(&page, "", 90, |_| {}, async move || {
+                    match first.take() {
+                        Some(remote) => remote,
+                        None => std::future::pending().await,
+                    }
+                }, cx);
+            })?;
+            session.platform.run_until_parked();
+        }
         OverlayState::PageFind => {
             session.select_text(INTRO, "page")?;
             session

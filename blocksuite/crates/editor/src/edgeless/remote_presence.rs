@@ -2,14 +2,13 @@
 //! real-time mouse arrow cursor, colored name pill, and `3px` colored selection outlines.
 
 use ui::{
-    AnyElement, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, PathBuilder, canvas, div,
-    point, prelude::*, px,
+    AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Edges, Hsla, PathBuilder, ScaledPixels,
+    TransformationMatrix, canvas, div, point, prelude::*, px,
 };
 
 use crate::i18n::{Key, Locale};
-use crate::theme::TYPOGRAPHY;
 
-use super::{EDGELESS_VIEWPORT_ID, EdgelessCamera, SpatialItemInfo, rotated_bounds};
+use super::{EDGELESS_VIEWPORT_ID, EdgelessCamera, SpatialItemInfo, WorldRect, rotated_bounds};
 
 /// Snapshot of one remote collaborator's Edgeless canvas presence derived from awareness.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,72 +37,79 @@ pub fn build_remote_presence_overlay(
     let mut elements = Vec::new();
 
     for peer in peers {
-        // 1. 3px colored selection outlines around remotely selected spatial items.
-        for sel_id in &peer.selected_ids {
-            let Some(item) = painted_items.iter().find(|i| i.id == *sel_id) else {
-                continue;
+        let mut items = peer
+            .selected_ids
+            .iter()
+            .filter_map(|id| painted_items.iter().find(|item| &item.id == id));
+        if let Some(first) = items.next() {
+            let mut rotate = if first.surface_id.is_some() {
+                first.rotate_deg
+            } else {
+                0.0
             };
-            let aabb = rotated_bounds(item.rect, item.rotate_deg);
-            let tl = camera.world_to_screen(point(px(aabb.x), px(aabb.y)), vp_origin);
-            let br = camera.world_to_screen(point(px(aabb.right()), px(aabb.bottom())), vp_origin);
-            let x = f32::from(tl.x);
-            let y = f32::from(tl.y);
-            let w = (f32::from(br.x) - x).max(2.0);
-            let h = (f32::from(br.y) - y).max(2.0);
-            if x + w < 0.0 || y + h < 0.0 || x > viewport_width || y > viewport_height {
-                continue;
+            let mut rect = first.rect;
+            if let Some(second) = items.next() {
+                rect = rotated_bounds(rect, rotate);
+                rotate = 0.0;
+                for item in std::iter::once(second).chain(items) {
+                    let angle = if item.surface_id.is_some() {
+                        item.rotate_deg
+                    } else {
+                        0.0
+                    };
+                    rect = rect.union(rotated_bounds(item.rect, angle));
+                }
             }
-            let peer_color = peer.color;
-            let snap_id = ui::snap_id!("edgeless.remote_selection.{}.{}", peer.client_id, sel_id);
-            let fully_inside =
-                x >= 0.0 && y >= 0.0 && x + w <= viewport_width && y + h <= viewport_height;
-            let mut outline = div()
-                .absolute()
-                .left(px(x.round()))
-                .top(px(y.round()))
-                .w(px(w.round()))
-                .h(px(h.round()))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            window.paint_quad(ui::quad(
-                                bounds,
-                                Corners::all(px(3.0)),
-                                Hsla::transparent_black(),
-                                Edges::all(px(3.0)),
-                                peer_color,
-                                BorderStyle::Solid,
-                            ));
-                        },
-                    )
-                    .size_full(),
-                );
-            if fully_inside {
-                outline = outline.snapshot(snap_id, Some(EDGELESS_VIEWPORT_ID));
-            }
-            elements.push(outline.into_any_element());
-
-            // Small colored owner pill above the top-left corner of the selected item.
-            if !peer.name.is_empty() && y >= 22.0 && x >= 0.0 && x + 80.0 <= viewport_width {
-                let label = peer.name.clone();
-                elements.push(
-                    div()
-                        .absolute()
-                        .left(px(x.round()))
-                        .top(px((y - 20.0).round()))
-                        .px(px(6.0))
-                        .h(px(18.0))
-                        .rounded(px(4.0))
-                        .bg(peer_color)
-                        .flex()
-                        .items_center()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(Hsla::white())
-                        .child(label)
-                        .into_any_element(),
-                );
+            let tl = camera.world_to_screen(point(px(rect.x), px(rect.y)), vp_origin);
+            let visual = WorldRect::new(
+                f32::from(tl.x),
+                f32::from(tl.y),
+                rect.w * camera.zoom,
+                rect.h * camera.zoom,
+            );
+            let viewport = WorldRect::new(0.0, 0.0, viewport_width, viewport_height);
+            let cover = rotated_bounds(visual, rotate);
+            if viewport.intersects(cover) {
+                let peer_color = peer.color;
+                let zoom = camera.zoom;
+                let mut outline = div()
+                    .absolute()
+                    .left(px(visual.x))
+                    .top(px(visual.y))
+                    .w(px(visual.w))
+                    .h(px(visual.h))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let center = bounds.center();
+                                let x = f32::from(center.x);
+                                let y = f32::from(center.y);
+                                let transform = TransformationMatrix::unit()
+                                    .translate(point(ScaledPixels(x), ScaledPixels(y)))
+                                    .rotate(ui::radians(rotate.to_radians()))
+                                    .translate(point(ScaledPixels(-x), ScaledPixels(-y)));
+                                window.with_paint_transformation(transform, |window| {
+                                    window.paint_quad(ui::quad(
+                                        bounds,
+                                        Corners::all(px(4.0 * zoom)),
+                                        Hsla::transparent_black(),
+                                        Edges::all(px(3.0 * zoom)),
+                                        peer_color,
+                                        BorderStyle::Solid,
+                                    ));
+                                });
+                            },
+                        )
+                        .size_full(),
+                    );
+                if viewport.contains_rect(cover) {
+                    outline = outline.snapshot(
+                        ui::snap_id!("edgeless.remote_selection.{}.{}", peer.client_id, first.id),
+                        Some(EDGELESS_VIEWPORT_ID),
+                    );
+                }
+                elements.push(outline.into_any_element());
             }
         }
 
@@ -120,48 +126,61 @@ pub fn build_remote_presence_overlay(
             let name = if peer.name.is_empty() {
                 Key::EditorEdgelessRemoteCursorCollaborator
                     .t(locale)
-                    .to_string()
+                    .to_owned()
             } else {
                 peer.name.clone()
             };
             let snap_id = ui::snap_id!("edgeless.remote_cursor.{}", peer.client_id);
-            let fully_inside = cx >= 0.0
-                && cy >= 0.0
-                && cx + 96.0 <= viewport_width
-                && cy + 36.0 <= viewport_height;
-            let mut cursor_el = div()
+            let mut label = div()
                 .absolute()
-                .left(px(cx))
-                .top(px(cy))
-                .flex()
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| paint_cursor_arrow(bounds, peer_color, window),
-                    )
-                    .w(px(16.0))
-                    .h(px(18.0)),
+                .left(px(cx + 22.0))
+                .top(px(cy + 22.0))
+                .px(px(3.0))
+                .h(px(20.0))
+                .rounded(px(4.0))
+                .bg(peer_color)
+                .border_1()
+                .border_color(ui::black().opacity(0.2))
+                .shadow(
+                    [BoxShadow::new(px(0.0), px(1.0), ui::black().opacity(0.16))
+                        .blur_radius(px(6.0))]
+                    .into_iter()
+                    .collect(),
                 )
-                .child(
-                    div()
-                        .mt(px(12.0))
-                        .px(px(6.0))
-                        .h(px(20.0))
-                        .rounded(px(6.0))
-                        .bg(peer_color)
-                        .flex()
-                        .items_center()
-                        .text_size(px(TYPOGRAPHY.font_xs_px))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(Hsla::white())
-                        .child(name.clone()),
-                );
-            if fully_inside {
+                .truncate()
+                .line_height(px(18.0))
+                .text_size(px(12.0))
+                .text_color(Hsla::white())
+                .child(name.clone());
+            label.style().max_size.width = Some(px(168.0).into());
+            let mut cursor_el = div().absolute().left(px(cx)).top(px(cy)).child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| paint_cursor_arrow(bounds, peer_color, window),
+                )
+                .w(px(24.0))
+                .h(px(24.0)),
+            );
+            if cx >= 0.0 && cy >= 0.0 && cx + 24.0 <= viewport_width && cy + 24.0 <= viewport_height
+            {
                 cursor_el = cursor_el
                     .snapshot(snap_id, Some(EDGELESS_VIEWPORT_ID))
+                    .snapshot_text(name.clone());
+            }
+            if cx + 22.0 >= 0.0
+                && cy + 22.0 >= 0.0
+                && cx + 190.0 <= viewport_width
+                && cy + 42.0 <= viewport_height
+            {
+                label = label
+                    .snapshot(
+                        ui::snap_id!("edgeless.remote_cursor.{}.label", peer.client_id),
+                        Some(EDGELESS_VIEWPORT_ID),
+                    )
                     .snapshot_text(name);
             }
             elements.push(cursor_el.into_any_element());
+            elements.push(label.into_any_element());
         }
     }
 
@@ -169,30 +188,44 @@ pub fn build_remote_presence_overlay(
 }
 
 fn paint_cursor_arrow(bounds: Bounds<ui::Pixels>, color: Hsla, window: &mut ui::Window) {
-    let ox = f32::from(bounds.origin.x);
-    let oy = f32::from(bounds.origin.y);
-    let pts = [
-        (ox + 1.0, oy + 1.0),
-        (ox + 1.0, oy + 15.0),
-        (ox + 5.0, oy + 11.5),
-        (ox + 11.5, oy + 11.0),
-    ];
-    let mut fill_pb = PathBuilder::fill();
-    fill_pb.move_to(point(px(pts[0].0), px(pts[0].1)));
-    for &(x, y) in &pts[1..] {
-        fill_pb.line_to(point(px(x), px(y)));
-    }
-    fill_pb.close();
-    if let Ok(path) = fill_pb.build() {
-        window.paint_path(path, color);
-    }
-    let mut stroke_pb = PathBuilder::stroke(px(1.25));
-    stroke_pb.move_to(point(px(pts[0].0), px(pts[0].1)));
-    for &(x, y) in &pts[1..] {
-        stroke_pb.line_to(point(px(x), px(y)));
-    }
-    stroke_pb.close();
-    if let Ok(path) = stroke_pb.build() {
-        window.paint_path(path, Hsla::white());
+    let at = |x, y| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+
+    // The two paths of MultiCursorDuotoneIcon in @blocksuite/icons 2.2.17.
+    let outer = |path: &mut PathBuilder| {
+        path.move_to(at(3.03, 5.302));
+        path.cubic_bezier_to(at(5.881, 3.232), at(2.752, 3.696), at(4.44, 2.47));
+        path.line_to(at(19.399, 10.372));
+        path.cubic_bezier_to(at(19.071, 13.981), at(20.941, 11.187), at(20.735, 13.458));
+        path.line_to(at(13.545, 15.717));
+        path.cubic_bezier_to(at(12.535, 16.451), at(13.132, 15.847), at(12.774, 16.107));
+        path.line_to(at(9.17, 21.174));
+        path.cubic_bezier_to(at(5.636, 20.37), at(8.158, 22.595), at(5.934, 22.089));
+        path.close();
+    };
+    let inner = |path: &mut PathBuilder| {
+        path.move_to(at(3.523, 5.217));
+        path.cubic_bezier_to(at(5.648, 3.674), at(3.316, 4.02), at(4.574, 3.107));
+        path.line_to(at(19.166, 10.814));
+        path.cubic_bezier_to(at(18.921, 13.504), at(20.315, 11.422), at(20.161, 13.114));
+        path.line_to(at(13.395, 15.24));
+        path.cubic_bezier_to(at(12.127, 16.161), at(12.883, 15.401), at(12.438, 15.724));
+        path.line_to(at(8.764, 20.884));
+        path.cubic_bezier_to(at(6.13, 20.285), at(8.01, 21.943), at(6.352, 21.566));
+        path.close();
+    };
+    for (draw, fill, stroke) in [
+        (&outer as &dyn Fn(&mut PathBuilder), color, color),
+        (&inner, color, ui::black().opacity(0.1)),
+    ] {
+        let mut path = PathBuilder::fill();
+        draw(&mut path);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, fill);
+        }
+        let mut path = PathBuilder::stroke(px(1.0));
+        draw(&mut path);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, stroke);
+        }
     }
 }

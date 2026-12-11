@@ -13,6 +13,7 @@ struct MemoryState {
     reply_missing: bool,
     pushes: Vec<PushUpdate>,
     loads: Vec<DocAddress>,
+    awareness: Vec<Vec<u8>>,
     events: Vec<PeerSyncEvent>,
 }
 
@@ -23,6 +24,7 @@ impl Default for MemoryDocumentPeer {
             reply_missing: false,
             pushes: Vec::new(),
             loads: Vec::new(),
+            awareness: Vec::new(),
             events: Vec::new(),
         })))
     }
@@ -50,6 +52,10 @@ impl MemoryDocumentPeer {
 
     pub fn take_loads(&self) -> Vec<DocAddress> {
         std::mem::take(&mut self.0.lock().unwrap().loads)
+    }
+
+    pub fn take_awareness(&self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.0.lock().unwrap().awareness)
     }
 }
 
@@ -131,6 +137,7 @@ impl DocumentPeer for MemoryDocumentPeer {
         update_v1: Vec<u8>,
         _now_ms: i64,
     ) -> RemoteResult<()> {
+        self.0.lock().unwrap().awareness.push(update_v1.clone());
         self.set_event(PeerSyncEvent::Awareness { address, update_v1 });
         Ok(())
     }

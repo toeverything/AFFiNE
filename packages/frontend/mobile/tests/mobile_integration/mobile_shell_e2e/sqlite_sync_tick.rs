@@ -597,3 +597,182 @@ async fn a_host_wake_and_an_edit_with_a_ready_peer_tick_at_once_and_an_offline_e
     drop((app, window));
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+#[tokio::test]
+async fn a_host_wake_delivers_awareness_to_the_embedded_editor_and_disconnect_clears_it() {
+    use affine_client::auth::AccountAccess;
+    use affine_mobile::state::MobileAccountInfo;
+    use affine_store::PeerSyncEvent;
+    use blocksuite_playground_doc::awareness::{
+        AwarenessPayload, RoomAwareness, TextSelectionState,
+    };
+    use playground::overlays::{ActiveSelection, OverlayEvent};
+
+    let dir = std::env::temp_dir().join(format!("affine-mobile-awareness-{}", std::process::id()));
+    let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WS_ID)
+        .await
+        .unwrap();
+    let mut session = store
+        .load_workspace_session("u-awareness", 102, HostKind::Native, SERVER, WS_URL, 2_000)
+        .await
+        .unwrap();
+    let peer = memory_peer::MemoryDocumentPeer::default();
+    session.bind_document_peer(Box::new(peer.clone())).unwrap();
+    let mut bridge = MobileWorkspaceBridge::new(session);
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+    let scope = AccountScope {
+        origin: WS_URL.parse().unwrap(),
+        user_id: "u-awareness".to_owned(),
+    };
+    {
+        let workspace = state.active_workspace_mut();
+        workspace.scope.account_id = scope.user_id.clone();
+        workspace.scope.server_endpoint = WS_URL.to_owned();
+        workspace.summary.is_cloud = true;
+    }
+    state.cloud.accounts.insert(
+        scope.clone(),
+        MobileAccountInfo {
+            scope,
+            display_name: "Lin".to_owned(),
+            email: "lin@example.com".to_owned(),
+            server_id: SERVER.to_owned(),
+            plan_label: String::new(),
+            access: AccountAccess::Active,
+        },
+    );
+    bridge.sync_into_state(&mut state, 2_000);
+    let (summary, _) = bridge
+        .create_and_open_document(
+            &mut state,
+            "Awareness page",
+            Some("awareness-fixture"),
+            2_001,
+        )
+        .unwrap();
+    let doc_id = summary.id.as_str().to_owned();
+    let address = bridge.session().doc_address(&doc_id).unwrap();
+    let transport = Arc::new(Mutex::new(MemoryHostBridge::new(
+        HostKind::Native,
+        "awareness",
+    )));
+    let host = SqliteSyncHost::new(
+        Arc::new(store),
+        transport,
+        WS_URL.into(),
+        tokio::runtime::Handle::current(),
+    );
+    let (app, platform, window, completed) = mount_connected_shell(state, bridge, None, host);
+    platform.windows()[0].request_frame();
+    let root = app.update(|app| {
+        window
+            .update(app, |view, _, cx| {
+                view.page_editor()
+                    .unwrap()
+                    .read(cx)
+                    .page_snapshot()
+                    .unwrap()
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .id
+                    .clone()
+            })
+            .unwrap()
+    });
+    let wait_for_tick = |previous: i64| {
+        let completed = completed.clone();
+        let platform = platform.clone();
+        async move {
+            platform.advance_clock(Duration::from_millis(16));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while completed.get() <= previous {
+                    platform.run_until_parked();
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("awareness wake did not complete");
+        }
+    };
+    let wake = || {
+        app.update(|app| {
+            window
+                .update(app, |view, _, _| view.wake_workspace_sync())
+                .unwrap();
+        })
+    };
+    let frame_has_caret = || {
+        platform.run_until_parked();
+        platform.windows()[0].request_frame();
+        app.update(|app| {
+            window
+                .update(app, |_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("page.presence.92.caret")
+                })
+                .unwrap()
+        })
+    };
+    // Start the first host tick before injecting peer events.
+    wake();
+    wait_for_tick(0).await;
+    let mut remote = RoomAwareness::new(92).unwrap();
+    let mut payload = AwarenessPayload::new("Sam", "#18A0FB");
+    payload
+        .set_text_selection(&doc_id, TextSelectionState::caret(&root, 2))
+        .unwrap();
+    let update_v1 = remote.set_local_payload(&payload, 0).unwrap();
+    peer.set_state(PeerSyncState::Ready);
+    peer.set_event(PeerSyncEvent::Subscribed {
+        addresses: vec![address.clone()],
+    });
+    peer.set_event(PeerSyncEvent::Awareness { address, update_v1 });
+    let previous = completed.get();
+    wake();
+    wait_for_tick(previous).await;
+    assert!(
+        !peer.take_awareness().is_empty(),
+        "the subscription ACK publishes the initial editor presence"
+    );
+    assert!(frame_has_caret());
+
+    let previous = completed.get();
+    app.update(|app| {
+        window
+            .update(app, |view, window, cx| {
+                let editor = view.page_editor().unwrap().clone();
+                editor.update(cx, |editor, cx| {
+                    editor.dispatch_overlay(
+                        OverlayEvent::SetSelection(Some(ActiveSelection::caret(&root, 3))),
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap()
+    });
+    platform.advance_clock(Duration::from_millis(60));
+    wait_for_tick(previous).await;
+    let mut observer = RoomAwareness::new(93).unwrap();
+    for update in peer.take_awareness() {
+        observer.apply_update(&update, 0).unwrap();
+    }
+    assert!(observer.remote_payloads().any(|(_, payload)| {
+        payload.user.name == "Lin"
+            && payload
+                .page_selections(&doc_id)
+                .any(|selection| selection["from"]["index"] == 3)
+    }));
+
+    peer.set_state(PeerSyncState::Offline);
+    peer.set_event(PeerSyncEvent::Disconnected);
+    let previous = completed.get();
+    wake();
+    wait_for_tick(previous).await;
+    assert!(!frame_has_caret());
+    drop((app, window));
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -238,6 +238,12 @@ impl LegacyDocumentPeer {
                     .filter_map(|id| self.address(id))
                     .collect(),
             },
+            SpaceSyncEvent::DocsLeft { doc_ids } => PeerSyncEvent::Unsubscribed {
+                addresses: doc_ids
+                    .into_iter()
+                    .filter_map(|id| self.address(id))
+                    .collect(),
+            },
             SpaceSyncEvent::DocLoaded {
                 doc_id,
                 missing,
@@ -812,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn userspace_joins_without_root_and_late_subscription_ack_cannot_revive_awareness() {
+    fn userspace_reports_join_and_leave_with_no_awareness_after_a_late_ack() {
         let id = "account";
         let setting = DocAddress {
             scope: scope(),
@@ -869,7 +875,7 @@ mod tests {
                 update_v1: bytes.to_vec()
             }]
         );
-        peer.publish_awareness(setting, bytes.to_vec(), 134)
+        peer.publish_awareness(setting.clone(), bytes.to_vec(), 134)
             .unwrap();
         let (_, presence) = next_request(&mut peer, "space:update-awareness");
         assert_eq!(presence["awarenessUpdate"], "Ef8A");
@@ -877,6 +883,16 @@ mod tests {
             peer.transport_action(EngineIoOutput::SendWsBinary(bytes.to_vec())),
             Some(PeerTransportAction::SendBinary(frame)) if frame == bytes
         ));
+        peer.unsubscribe(std::slice::from_ref(&setting), 135)
+            .unwrap();
+        assert_eq!(
+            peer.drain_events(),
+            vec![PeerSyncEvent::Unsubscribed {
+                addresses: vec![setting]
+            }]
+        );
+        let (_, leave) = next_request(&mut peer, "space:leave-batch");
+        assert_eq!(leave["docIds"], json!(["editorSetting"]));
     }
 
     fn text_frames(peer: &mut LegacyDocumentPeer) -> Vec<String> {
