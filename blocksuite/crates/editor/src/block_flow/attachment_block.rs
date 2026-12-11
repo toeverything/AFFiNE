@@ -1,7 +1,7 @@
 //! Layout and paint builders for `affine:attachment` (`Card view` and `Embed view` PDF preview),
 //! matching BlockSuite `0.27.5` `PDFViewerEmbedded` (`pdf-viewer-embedded.tsx`).
 
-use ui_kit::polychrome_svg::{schedule_dropped_polychrome_svgs, svg_render_image_at_scale};
+use ui_kit::polychrome_svg::{schedule_dropped_polychrome_svgs, svg_render_image_at_size};
 use ui_tokens::file_icons::{FILE_ICON_NONE, file_icon_svg};
 
 use crate::{
@@ -66,7 +66,7 @@ fn attachment_file_icon(
     scale_factor: f32,
 ) -> Prim {
     let svg = attachment_icon_svg(name, mime_type);
-    match svg_render_image_at_scale(svg, scale_factor) {
+    match svg_render_image_at_size(svg, rect.w, rect.h, scale_factor) {
         Some(image) => Prim::Image { rect, image },
         None => Prim::Icon {
             rect,
@@ -577,6 +577,31 @@ mod tests {
                     Prim::Image { .. }
                 ),
                 "{name} should rasterize as a multicolor image"
+            );
+        }
+    }
+
+    #[test]
+    fn attachment_file_icons_fill_their_box_in_device_pixels() {
+        use super::{FlowRect, attachment_file_icon};
+
+        for (side, scale_factor, pixels) in [
+            (40.0, 1.0, 40),
+            (40.0, 2.0, 80),
+            (40.0, 3.0, 120),
+            (24.0, 2.0, 48),
+        ] {
+            let rect = FlowRect::new(0.0, 0.0, side, side);
+            let Prim::Image { image, .. } =
+                attachment_file_icon("report.pdf", "", rect, ui::black(), scale_factor)
+            else {
+                panic!("{side} px at {scale_factor}x should rasterize as an image");
+            };
+            let size = image.size(0);
+            assert_eq!(
+                (size.width.0, size.height.0),
+                (pixels, pixels),
+                "{side} px at {scale_factor}x"
             );
         }
     }

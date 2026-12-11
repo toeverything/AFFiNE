@@ -14,7 +14,8 @@ use ui::{
 use ui_kit::{
     colorful_avatar_image,
     polychrome_svg::{
-        drain_dropped_polychrome_svgs, svg_render_image_at_scale, svg_render_image_cropped_start,
+        drain_dropped_polychrome_svgs, svg_render_image_at_scale, svg_render_image_at_size,
+        svg_render_image_cropped_start,
     },
     raster_cache::{DecodedImageCache, FetchDirective, FetchFailure, MAX_IMAGE_BYTES},
 };
@@ -51,6 +52,36 @@ fn svg_quantizes_and_rounds_up_device_dimensions() {
         );
     }
     assert!(svg_render_image_at_scale("invalid SVG", 1.0).is_none());
+}
+
+#[test]
+fn svg_fills_a_logical_size_shares_equal_device_sizes_and_refuses_invalid_sizes() {
+    for (scale, side) in [(1.0, 40), (1.5, 60), (2.0, 80), (3.0, 120)] {
+        let image = svg_render_image_at_size(SVG, 40.0, 40.0, scale).expect("SVG raster");
+        assert_eq!(dimensions(&image), (side, side), "{scale}x");
+    }
+    let at_scale = svg_render_image_at_scale(SVG, 2.0).unwrap();
+    for (width, height, scale) in [(13.0, 7.0, 2.0), (12.9, 6.6, 2.2)] {
+        let at_size = svg_render_image_at_size(SVG, width, height, scale).unwrap();
+        assert!(
+            Arc::ptr_eq(&at_scale, &at_size),
+            "{width}x{height} at {scale}x"
+        );
+    }
+    for (width, height) in [
+        (0.0, 7.0),
+        (-1.0, 7.0),
+        (f32::NAN, 7.0),
+        (f32::INFINITY, 7.0),
+        (13.0, f32::NAN),
+        (8193.0, 1.0),
+        (2048.0, 2048.0),
+    ] {
+        assert!(
+            svg_render_image_at_size(SVG, width, height, 1.0).is_none(),
+            "{width}x{height}"
+        );
+    }
 }
 
 #[test]

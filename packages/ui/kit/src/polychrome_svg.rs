@@ -33,7 +33,8 @@ impl Hash for Svg {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     svg: Svg,
-    dpr_tenths: u8,
+    width: u32,
+    height: u32,
     skip_px: u32,
 }
 
@@ -156,18 +157,18 @@ impl Cache {
         Some(image)
     }
 
-    fn full_image(&mut self, key: Key, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    fn full_image(&mut self, key: Key) -> Option<Arc<RenderImage>> {
         if let Some(image) = self.get(key) {
             return Some(image);
         }
-        if !self.can_admit(width as usize * height as usize * 4) {
+        if !self.can_admit(key.width as usize * key.height as usize * 4) {
             return None;
         }
         let renderer = SvgRenderer::new(Arc::new(()));
         let svg = renderer.parse_svg(key.svg.0.as_bytes()).ok()?;
         let size = SvgSize::ExactSize(ui::size(
-            DevicePixels::from(width),
-            DevicePixels::from(height),
+            DevicePixels::from(key.width),
+            DevicePixels::from(key.height),
         ));
         self.insert(key, renderer.render_parsed(&svg, size).ok()?)
     }
@@ -186,7 +187,18 @@ fn dpr_tenths(scale_factor: f32) -> u8 {
     }
 }
 
-fn raster_size(svg: &str, dpr_tenths: u8) -> Option<(u32, u32)> {
+/// Get the device pixel size of a logical size at a supported device scale.
+fn device_size(logical_width: f32, logical_height: f32, scale_factor: f32) -> Option<(u32, u32)> {
+    let scale = f32::from(dpr_tenths(scale_factor)) / 10.0;
+    let dimension = |logical: f32| {
+        let value = (logical * scale).ceil();
+        (value.is_finite() && value > 0.0 && value <= 8192.0).then_some(value as u32)
+    };
+    let (width, height) = (dimension(logical_width)?, dimension(logical_height)?);
+    (u64::from(width) * u64::from(height) * 4 <= MAX_BYTES as u64).then_some((width, height))
+}
+
+fn raster_size(svg: &str, scale_factor: f32) -> Option<(u32, u32)> {
     let (_, svg) = svg.split_once("<svg")?;
     let (root, _) = svg.split_once('>')?;
     let (_, view_box) = root.split_once("viewBox")?;
@@ -200,29 +212,52 @@ fn raster_size(svg: &str, dpr_tenths: u8) -> Option<(u32, u32)> {
         .split(|ch: char| ch.is_ascii_whitespace() || ch == ',')
         .filter(|value| !value.is_empty());
     values.nth(1)?;
-    let scale = f32::from(dpr_tenths) / 10.0;
-    let mut dimension = || {
-        let value = (values.next()?.parse::<f32>().ok()? * scale).ceil();
-        (value > 0.0 && value <= 8192.0).then_some(value as u32)
-    };
+    let mut dimension = || values.next()?.parse::<f32>().ok();
     let (width, height) = (dimension()?, dimension()?);
-    (u64::from(width) * u64::from(height) * 4 <= MAX_BYTES as u64).then_some((width, height))
+    device_size(width, height, scale_factor)
 }
 
-/// Get a color SVG at the nearest supported device scale.
-pub fn svg_render_image_at_scale(svg: &'static str, scale_factor: f32) -> Option<Arc<RenderImage>> {
+fn full_image(svg: &'static str, (width, height): (u32, u32)) -> Option<Arc<RenderImage>> {
     let key = Key {
         svg: Svg(svg),
-        dpr_tenths: dpr_tenths(scale_factor),
+        width,
+        height,
         skip_px: 0,
     };
-    CACHE.with_borrow_mut(|cache| {
-        if let Some(image) = cache.get(key) {
-            return Some(image);
-        }
-        let (width, height) = raster_size(svg, key.dpr_tenths)?;
-        cache.full_image(key, width, height)
-    })
+    CACHE.with_borrow_mut(|cache| cache.full_image(key))
+}
+
+/// Get a color SVG at its view box size and the nearest supported device scale.
+pub fn svg_render_image_at_scale(svg: &'static str, scale_factor: f32) -> Option<Arc<RenderImage>> {
+    full_image(svg, raster_size(svg, scale_factor)?)
+}
+
+/// Get a color SVG that fills a logical size at the nearest supported device scale.
+/// Images of the same SVG and the same device pixel size share one cache entry.
+pub fn svg_render_image_at_size(
+    svg: &'static str,
+    logical_width: f32,
+    logical_height: f32,
+    scale_factor: f32,
+) -> Option<Arc<RenderImage>> {
+    full_image(
+        svg,
+        device_size(logical_width, logical_height, scale_factor)?,
+    )
+}
+
+/// Get a color SVG that fills a logical size at the window scale and release evicted atlas
+/// tiles.
+pub fn svg_render_image_sized(
+    svg: &'static str,
+    logical_width: f32,
+    logical_height: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let image = svg_render_image_at_size(svg, logical_width, logical_height, window.scale_factor());
+    drain_dropped_polychrome_svgs(window, cx);
+    image
 }
 
 /// Get a color SVG at the window scale and release evicted atlas tiles.
@@ -249,13 +284,13 @@ pub fn svg_render_image_cropped_start(
     if visible_width >= full_width {
         return svg_render_image_at_scale(svg, scale_factor);
     }
-    let dpr_tenths = dpr_tenths(scale_factor);
-    let (width, height) = raster_size(svg, dpr_tenths)?;
+    let (width, height) = raster_size(svg, scale_factor)?;
     let skip_px = ((1.0 - visible_width / full_width) * width as f32).round() as u32;
     let skip_px = skip_px.min(width - 1);
     let full_key = Key {
         svg: Svg(svg),
-        dpr_tenths,
+        width,
+        height,
         skip_px: 0,
     };
     let key = Key {
@@ -266,7 +301,7 @@ pub fn svg_render_image_cropped_start(
         if let Some(image) = cache.get(key) {
             return Some(image);
         }
-        let full = cache.full_image(full_key, width, height)?;
+        let full = cache.full_image(full_key)?;
         if skip_px == 0 {
             return Some(full);
         }

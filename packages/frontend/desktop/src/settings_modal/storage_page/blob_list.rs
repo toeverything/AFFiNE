@@ -1,6 +1,6 @@
 //! The unused blob list of the workspace storage settings.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 use affine_i18n::Key;
 use ui::{
@@ -38,30 +38,29 @@ const CONFIRM: &str = "desktop.settings.storage.unused_blobs.confirm";
 const CONFIRM_DELETE: &str = "desktop.settings.storage.unused_blobs.confirm_delete";
 const CANCEL_DELETE: &str = "desktop.settings.storage.unused_blobs.cancel_delete";
 
-fn file_preview(kind: &str, palette: DesktopPalette, app: &App) -> ui::AnyElement {
+const FILE_ICON_SIZE: f32 = 40.0;
+
+fn file_preview(
+    kind: &str,
+    palette: DesktopPalette,
+    window: &mut Window,
+    app: &mut App,
+) -> ui::AnyElement {
     use ui::IntoElement as _;
 
-    thread_local! {
-        static IMAGES: RefCell<HashMap<&'static str, Option<Arc<ui::RenderImage>>>> =
-            RefCell::new(HashMap::new());
-    }
-    let source = file_icon_svg(kind);
-    let image = IMAGES.with_borrow_mut(|images| {
-        images
-            .entry(source)
-            .or_insert_with(|| {
-                app.svg_renderer()
-                    .render_single_frame(source.as_bytes(), 2.0)
-                    .ok()
-            })
-            .clone()
-    });
+    let image = ui_kit::polychrome_svg::svg_render_image_sized(
+        file_icon_svg(kind),
+        FILE_ICON_SIZE,
+        FILE_ICON_SIZE,
+        window,
+        app,
+    );
     if let Some(image) = image {
-        ui::img(image).size(px(40.0)).into_any_element()
+        ui::img(image).size(px(FILE_ICON_SIZE)).into_any_element()
     } else {
         ui::svg()
             .data(icons::ATTACHMENT.svg.as_bytes())
-            .size(px(40.0))
+            .size(px(FILE_ICON_SIZE))
             .text_color(palette.text_secondary)
             .into_any_element()
     }
@@ -408,7 +407,7 @@ impl SettingsModal {
                         .justify_center()
                         .rounded(px(6.0))
                         .bg(palette.bg_canvas)
-                        .child(file_preview(kind, palette, app))
+                        .child(file_preview(kind, palette, window, app))
                         .child(
                             ui::svg()
                                 .data(
@@ -622,9 +621,35 @@ impl SettingsModal {
 
 #[cfg(test)]
 mod tests {
-    use ui_tokens::file_icons::{FILE_ICON_JPEG, FILE_ICON_NONE, FILE_ICON_PDF, FILE_ICON_TXT};
+    use std::sync::Arc;
 
-    use super::{UnusedBlob, file_icon_svg};
+    use ui::{AppContext as _, Application, DevicePixels, HeadlessPlatform, WindowOptions};
+    use ui_kit::polychrome_svg::svg_render_image_at_size;
+    use ui_tokens::{
+        ThemeMode,
+        file_icons::{FILE_ICON_JPEG, FILE_ICON_NONE, FILE_ICON_PDF, FILE_ICON_TXT},
+    };
+
+    use super::{FILE_ICON_SIZE, UnusedBlob, file_icon_svg, file_preview};
+
+    const KINDS: [&str; 5] = ["jpeg", "pdf", "txt", "x-unknown", ""];
+
+    fn file_preview_image(kind: &str, scale_factor: f32) -> Arc<ui::RenderImage> {
+        let svg = file_icon_svg(kind);
+        svg_render_image_at_size(svg, FILE_ICON_SIZE, FILE_ICON_SIZE, scale_factor).expect(kind)
+    }
+
+    struct Blank;
+
+    impl ui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut ui::Window,
+            _: &mut ui::Context<Self>,
+        ) -> impl ui::IntoElement {
+            ui::div()
+        }
+    }
 
     #[test]
     fn blob_mime_types_map_to_the_file_icons_used_by_blob_management() {
@@ -643,5 +668,47 @@ mod tests {
             };
             assert_eq!(file_icon_svg(blob.kind()), expected, "{mime}");
         }
+    }
+
+    #[test]
+    fn file_previews_fill_the_icon_box_at_each_device_scale_and_fall_back_to_the_none_icon() {
+        for (scale_factor, side) in [(1.0, 40u32), (2.0, 80), (3.0, 120)] {
+            let size = ui::size(DevicePixels::from(side), DevicePixels::from(side));
+            for kind in KINDS {
+                let image = file_preview_image(kind, scale_factor);
+                let again = file_preview_image(kind, scale_factor);
+                assert!(Arc::ptr_eq(&image, &again), "{kind} {scale_factor}x");
+                assert!(image.size(0) == size, "{kind} {scale_factor}x");
+            }
+        }
+        let unknown = file_preview_image("x-unknown", 2.0);
+        let none = svg_render_image_at_size(FILE_ICON_NONE, FILE_ICON_SIZE, FILE_ICON_SIZE, 2.0)
+            .expect("none icon");
+        let pixels = unknown.as_bytes(0).expect("pixels");
+        assert!(!pixels.is_empty());
+        assert_eq!(pixels, none.as_bytes(0).expect("none pixels"));
+    }
+
+    #[test]
+    fn file_previews_render_in_a_retina_window_from_the_shared_cache() {
+        let platform = HeadlessPlatform::new(320, 240, 2.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let palette = crate::palette_for(ThemeMode::Light);
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| Blank))
+                .expect("window");
+            handle
+                .update(cx, |_, window, cx| {
+                    assert_eq!(window.scale_factor(), 2.0);
+                    for kind in KINDS {
+                        let before = file_preview_image(kind, 2.0);
+                        drop(file_preview(kind, palette, window, cx));
+                        let after = file_preview_image(kind, 2.0);
+                        assert!(Arc::ptr_eq(&before, &after), "{kind}");
+                    }
+                })
+                .expect("window update");
+        });
     }
 }
