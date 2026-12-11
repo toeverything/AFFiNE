@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use affine_client::{
-    AccountAccess, PlatformKind, ServerEntry, SignInStep,
+    AccountAccess, PlatformKind, SignInStep,
     auth::CaptchaGate,
     remote::{RemoteError, RemoteWorkspace},
 };
@@ -61,6 +61,8 @@ impl MobileShellView {
     /// Load the server IDs of the Android shell before the vault publishes its accounts.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn restore_android_cloud_preferences(&mut self, path: std::path::PathBuf) {
+        use affine_client::ServerEntry;
+
         let prefs = ShellPreferencesStore::in_memory();
         prefs.bind_path(path);
         if let Some(entries) = prefs

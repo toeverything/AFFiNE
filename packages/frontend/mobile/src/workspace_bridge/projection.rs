@@ -167,7 +167,8 @@ impl MobileWorkspaceBridge {
         let mut added = Vec::new();
         for page in persisted_pages {
             let updated_at_ms = page.updated_date_ms.unwrap_or(page.create_date_ms);
-            ws.doc_created_ms
+            let previous_created_ms = ws
+                .doc_created_ms
                 .insert(page.id.clone(), page.create_date_ms);
             let journal_date = journals.get(&page.id).cloned();
             let is_favorite = favorites.contains(page.id.as_str());
@@ -184,6 +185,7 @@ impl MobileWorkspaceBridge {
                 };
                 let unchanged = existing.title == title
                     && existing.tags == page.tags
+                    && previous_created_ms == Some(page.create_date_ms)
                     && existing.updated_at_ms == updated_at_ms
                     && existing.is_favorite == is_favorite
                     && existing.trashed == page.trashed

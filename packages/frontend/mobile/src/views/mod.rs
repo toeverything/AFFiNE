@@ -434,6 +434,7 @@ impl Render for MobileShellView {
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
         self.sync_discussion(cx);
+        let _rendering_contributions = self.rendering_contributions();
         self.sync_contributions(cx);
 
         let locale = self.state.locale();
@@ -534,7 +535,6 @@ impl Render for MobileShellView {
         } else {
             0.0
         };
-        let _rendering_contributions = self.rendering_contributions();
         let home_scope =
             (!self.contributions.header_actions.is_empty()).then(|| self.doc_scope(""));
         let mut editor_owns_bottom = false;

@@ -28,7 +28,10 @@ use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons::IconDef};
 
 use doc_directory::LiveDirectory;
-pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
+pub use doc_directory::{
+    CollectionDirectoryEntry, DocDirectoryEntry, DocSyncStatus, ShellDocDirectory,
+    TagDirectoryEntry,
+};
 use editor_actions::AnchoredPanel;
 pub use editor_actions::{BeforeDismissCallback, EditorAction, EditorActionEvent, PanelHandle};
 pub(crate) use editor_actions::{pane_visit_and_mode, render_anchored_panel, run_editor_action};
@@ -685,6 +688,7 @@ impl DesktopShellView {
     /// `connect_editor_actions`, and `render_corner_widget`).
     #[doc(hidden)]
     pub fn sync_contributions_for_frame(&mut self, cx: &mut Context<Self>) {
+        let _rendering = self.rendering_contributions();
         self.sync_contributions(cx);
         let pane_count = self.state.split.panes.len();
         for idx in 0..pane_count {
@@ -702,6 +706,7 @@ impl DesktopShellView {
         self.contributions
             .set_shell_inputs(self.state.theme, locale, cx);
         self.contributions.sync_epoch = self.contributions.sync_epoch.wrapping_add(1);
+        self.sync_live_directory();
         if self.state.split.has_contributed_routes() {
             let active = self.doc_scope("");
             let visible_nav_ids: BTreeSet<&'static str> = self
@@ -777,7 +782,6 @@ impl DesktopShellView {
             live.active = None;
             return;
         }
-        self.sync_live_directory();
         self.sync_live_panes(cx);
         self.close_stale_panel(cx);
         if !self.contributions.actions.is_empty() {

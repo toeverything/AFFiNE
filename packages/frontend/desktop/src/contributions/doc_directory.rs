@@ -16,7 +16,11 @@ use blocksuite_editor::directory::{
 use ui::{App, WeakEntity};
 
 use super::{DocScope, LivePanes};
-use crate::{DesktopShellView, split_view::DocViewMode};
+use crate::{
+    DesktopShellView,
+    doc_store::{DesktopDocStore, DocViews},
+    split_view::DocViewMode,
+};
 
 /// Read-only document summary exposed to contributed views (such as document pickers).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +28,23 @@ pub struct DocDirectoryEntry {
     pub doc_id: String,
     pub title: String,
     pub primary_mode: DocViewMode,
+}
+
+/// A workspace tag and the IDs of its non-trashed documents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagDirectoryEntry {
+    pub id: String,
+    pub name: String,
+    pub color: Option<String>,
+    pub doc_ids: Vec<String>,
+}
+
+/// A workspace collection and the IDs of its non-trashed documents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionDirectoryEntry {
+    pub id: String,
+    pub name: String,
+    pub doc_ids: Vec<String>,
 }
 
 /// Read-only synchronization status of a single document in a workspace.
@@ -47,6 +68,9 @@ pub(super) struct LiveDirectory {
     pub(super) meta_rev: Option<u64>,
     pub(super) accessible: bool,
     pub(super) docs: Vec<DocDirectoryEntry>,
+    group_views: Option<Arc<DocViews>>,
+    tags: Vec<TagDirectoryEntry>,
+    collections: Vec<CollectionDirectoryEntry>,
     cloud_session: Option<Arc<Mutex<WorkspaceSession>>>,
 }
 
@@ -88,6 +112,58 @@ impl ShellDocDirectory {
             && cached.workspace_id == scope.workspace_id
         {
             cached.docs.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Return the tags and their non-trashed members in the active workspace.
+    pub fn list_tags(&self, scope: &DocScope, cx: &App) -> Vec<TagDirectoryEntry> {
+        self.read_groups(
+            scope,
+            cx,
+            |shell| collect_tags(&shell.state.store.views()),
+            |cached| &cached.tags,
+        )
+    }
+
+    /// Return the collections and their non-trashed members in the active workspace.
+    pub fn list_collections(&self, scope: &DocScope, cx: &App) -> Vec<CollectionDirectoryEntry> {
+        self.read_groups(
+            scope,
+            cx,
+            |shell| {
+                let store = &shell.state.store;
+                collect_collections(store, &store.views())
+            },
+            |cached| &cached.collections,
+        )
+    }
+
+    fn read_groups<T: Clone>(
+        &self,
+        scope: &DocScope,
+        cx: &App,
+        read: impl FnOnce(&DesktopShellView) -> Vec<T>,
+        cached_entries: impl FnOnce(&LiveDirectory) -> &[T],
+    ) -> Vec<T> {
+        let Some(shell) = self.shell.upgrade() else {
+            return Vec::new();
+        };
+        if !self.live.borrow().rendering.get() {
+            let shell = shell.read(cx);
+            return if shell.directory_scope_is_accessible(scope) {
+                read(shell)
+            } else {
+                Vec::new()
+            };
+        }
+        let cached = self.directory.borrow();
+        if cached.accessible
+            && cached.account == scope.account
+            && cached.workspace_id == scope.workspace_id
+        {
+            cached_entries(&cached).to_vec()
         } else {
             Vec::new()
         }
@@ -203,12 +279,15 @@ fn doc_mode_to_view_mode(mode: DocMode) -> DocViewMode {
 }
 
 impl DesktopShellView {
-    pub(super) fn read_workspace_docs(&self, scope: &DocScope) -> Vec<DocDirectoryEntry> {
+    fn directory_scope_is_accessible(&self, scope: &DocScope) -> bool {
         let active = self.doc_scope("");
-        if scope.account != active.account
-            || scope.workspace_id != active.workspace_id
-            || !self.workspace_is_accessible(scope)
-        {
+        scope.account == active.account
+            && scope.workspace_id == active.workspace_id
+            && self.workspace_is_accessible(scope)
+    }
+
+    pub(super) fn read_workspace_docs(&self, scope: &DocScope) -> Vec<DocDirectoryEntry> {
+        if !self.directory_scope_is_accessible(scope) {
             return Vec::new();
         }
         self.state
@@ -224,11 +303,7 @@ impl DesktopShellView {
     }
 
     pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
-        let active = self.doc_scope("");
-        if scope.account != active.account
-            || scope.workspace_id != active.workspace_id
-            || !self.workspace_is_accessible(scope)
-        {
+        if !self.directory_scope_is_accessible(scope) {
             return DocSyncStatus::Unavailable;
         }
         let Some(account) = scope.account.as_ref() else {
@@ -275,6 +350,23 @@ impl DesktopShellView {
         if !same_session {
             live.cloud_session = active_session.cloned();
         }
+        if accessible {
+            let store = &self.state.store;
+            let views = store.views();
+            if !live
+                .group_views
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(cached, &views))
+            {
+                live.tags = collect_tags(&views);
+                live.collections = collect_collections(store, &views);
+                live.group_views = Some(views);
+            }
+        } else {
+            live.tags.clear();
+            live.collections.clear();
+            live.group_views = None;
+        }
         if live.meta_rev == Some(meta_rev)
             && live.account.as_ref() == account
             && live.workspace_id == workspace_id
@@ -301,8 +393,36 @@ impl DesktopShellView {
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+fn collect_tags(views: &DocViews) -> Vec<TagDirectoryEntry> {
+    views
+        .tags
+        .iter()
+        .map(|tag| TagDirectoryEntry {
+            id: tag.definition.id.clone(),
+            name: tag.definition.name.clone(),
+            color: (!tag.definition.color.is_empty()).then(|| tag.definition.color.clone()),
+            doc_ids: tag.docs.clone(),
+        })
+        .collect()
+}
+
+fn collect_collections(store: &DesktopDocStore, views: &DocViews) -> Vec<CollectionDirectoryEntry> {
+    store
+        .collections
+        .iter()
+        .enumerate()
+        .map(|(index, collection)| CollectionDirectoryEntry {
+            id: collection.id.clone(),
+            name: collection.name.clone(),
+            doc_ids: views.collection_ids(store, index).to_vec(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
+    #![cfg(not(target_family = "wasm"))]
+
     use std::sync::{Arc, Mutex};
 
     use affine_client::{
@@ -324,6 +444,94 @@ mod tests {
         doc_store::PendingUpdates,
         editor_host::tests::open_test_shell,
     };
+
+    #[test]
+    fn doc_directory_lists_scoped_tag_and_collection_members() {
+        use affine_client::organize::{DropSource, FolderDrop};
+        use affine_store::workspace_db::CollectionFilter;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let (directory, scope, tag_id, collection_id, manual_id, matched_id) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let store = &mut shell.state.store;
+                    let tag_id = store
+                        .create_tag_with_color("Custom Tag", "#2574a9")
+                        .unwrap();
+                    let collection_id = store
+                        .create_collection_returning_id("Custom Collection")
+                        .unwrap();
+                    let manual_id = store.create_doc("Manual entry", DocMode::Page, None, 10);
+                    let matched_id = store.create_doc("Directory match", DocMode::Page, None, 11);
+                    let trashed_id =
+                        store.create_doc("Directory match in trash", DocMode::Page, None, 12);
+                    for id in [&manual_id, &trashed_id] {
+                        assert!(
+                            store.drop_folder_row(DropSource::Doc(id), FolderDrop::Tag(&tag_id))
+                        );
+                    }
+                    let mut collection = store.collection_record(&collection_id).unwrap();
+                    collection.allow_list = vec![manual_id.clone(), trashed_id.clone()];
+                    collection.filters.push(CollectionFilter {
+                        kind: "system".into(),
+                        key: "title".into(),
+                        method: "match".into(),
+                        value: Some("Directory match".into()),
+                    });
+                    assert!(store.update_collection(collection));
+                    assert!(store.trash_doc(&trashed_id, 13));
+
+                    let scope = shell.doc_scope("");
+                    let directory = WindowContributions { shell }.doc_directory();
+                    cx.notify();
+                    (
+                        directory,
+                        scope,
+                        tag_id,
+                        collection_id,
+                        manual_id,
+                        matched_id,
+                    )
+                })
+                .unwrap()
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        let read = |scope| {
+            app.update(|cx| {
+                (
+                    directory.list_tags(scope, cx),
+                    directory.list_collections(scope, cx),
+                )
+            })
+        };
+        let mut foreign_scope = scope.clone();
+        foreign_scope.workspace_id = "other-workspace".into();
+        for rendering in [false, true] {
+            directory.live.borrow().rendering.set(rendering);
+            let (tags, collections) = read(&scope);
+            assert!(tags.contains(&TagDirectoryEntry {
+                id: tag_id.clone(),
+                name: "Custom Tag".into(),
+                color: Some("#2574a9".into()),
+                doc_ids: vec![manual_id.clone()],
+            }));
+            let collection = collections
+                .iter()
+                .find(|entry| entry.id == collection_id)
+                .unwrap();
+            assert_eq!(collection.name, "Custom Collection");
+            let mut doc_ids = collection.doc_ids.clone();
+            doc_ids.sort();
+            let mut expected = [manual_id.clone(), matched_id.clone()];
+            expected.sort();
+            assert_eq!(doc_ids, expected);
+            assert_eq!(read(&foreign_scope), (Vec::new(), Vec::new()));
+        }
+        directory.live.borrow().rendering.set(false);
+    }
 
     #[derive(Default)]
     struct MockNet {

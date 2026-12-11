@@ -1,7 +1,7 @@
 //! Isolated per-workspace data slice with revision-stamped documents and CRDT caches.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -10,7 +10,7 @@ use std::{
 
 use affine_client::{
     BlobUploadState, FolderForestCache, LinkGraph, NavHistory, Scope, WorkspaceSyncStatus,
-    domain::{CollectionRule, PropertyKind},
+    domain::{CollectionRule, CompiledCollection, DocFacts, PropertyKind},
 };
 use affine_i18n::Key;
 use affine_store::{
@@ -73,6 +73,28 @@ pub struct MobileCollection {
     pub id: String,
     pub name: String,
     pub doc_ids: Vec<String>,
+}
+
+fn collection_facts<'a>(d: &'a MobileDocRecord, ws: &'a WorkspaceData) -> DocFacts<'a> {
+    DocFacts {
+        id: &d.id,
+        title: &d.title,
+        tags: &d.tags,
+        mode: match d.primary_mode {
+            DocMode::Page => "page",
+            DocMode::Edgeless => "edgeless",
+        },
+        page_width: ws.doc_page_widths.get(&d.id).map(String::as_str),
+        favorite: d.is_favorite,
+        journal: d.journal_date.is_some(),
+        trashed: d.trashed,
+        created: ws
+            .doc_created_ms
+            .get(&d.id)
+            .copied()
+            .and_then(stored_doc_time),
+        updated: stored_doc_time(d.updated_at_ms),
+    }
 }
 
 /// A workspace property of a type that the shell shows (`text`, `number`, `checkbox`, or
@@ -291,6 +313,32 @@ impl WorkspaceData {
             self.template_docs = targets.templates;
             self.navigation_revision = next_revision();
         }
+    }
+
+    /// Return visible documents that are explicit members or match a saved filter.
+    pub(crate) fn collection_members<'a>(
+        &'a self,
+        collection: &'a MobileCollection,
+    ) -> impl Iterator<Item = &'a MobileDocRecord> {
+        let rules = self
+            .collection_rules
+            .get(&collection.id)
+            .map_or(&[][..], Vec::as_slice);
+        let explicit_ids: HashSet<_> = collection.doc_ids.iter().map(String::as_str).collect();
+        let docs = if explicit_ids.is_empty() && rules.is_empty() {
+            &[][..]
+        } else {
+            self.docs()
+        };
+        let compiled = (!rules.is_empty()).then(|| CompiledCollection::new(rules));
+        let mut scratch = String::new();
+        docs.iter().filter(move |doc| {
+            !doc.trashed
+                && (explicit_ids.contains(doc.id.as_str())
+                    || compiled.as_ref().is_some_and(|rules| {
+                        rules.matches(&collection_facts(doc, self), &mut scratch)
+                    }))
+        })
     }
 
     /// Set the saved filter rules of a workspace collection.

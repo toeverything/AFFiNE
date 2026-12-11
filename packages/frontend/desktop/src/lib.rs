@@ -47,12 +47,13 @@ use ui_tokens::{bundled_font_bytes, bundled_script_font_bytes};
 
 pub use admin_modal::{ADMIN_PAGE_ID_PREFIX, AdminPage, AdminScope};
 pub use contributions::{
-    BeforeDismissCallback, CONTRIBUTED_ID_PREFIX, CornerState, CornerWidget, DocDirectoryEntry,
-    DocScope, DocSyncStatus, EditRejected, EditorAction, EditorActionEvent, EditorError,
-    EditorHandle, EditorSelection, HostAction, HostActionSurface, PageEdit, PanelHandle,
-    ShellConfigure, ShellDocDirectory, ShellEditors, ShellLocale, ShellNavigation,
-    ShellPreferencesStore, ShellTheme, SidebarNavItem, SidebarTab, SidebarTabPlacement,
-    StarterBarAction, TAB_VIEWS_PER_TAB, TextCatalog, WindowContributions, register_text_catalog,
+    BeforeDismissCallback, CONTRIBUTED_ID_PREFIX, CollectionDirectoryEntry, CornerState,
+    CornerWidget, DocDirectoryEntry, DocScope, DocSyncStatus, EditRejected, EditorAction,
+    EditorActionEvent, EditorError, EditorHandle, EditorSelection, HostAction, HostActionSurface,
+    PageEdit, PanelHandle, ShellConfigure, ShellDocDirectory, ShellEditors, ShellLocale,
+    ShellNavigation, ShellPreferencesStore, ShellTheme, SidebarNavItem, SidebarTab,
+    SidebarTabPlacement, StarterBarAction, TAB_VIEWS_PER_TAB, TagDirectoryEntry, TextCatalog,
+    WindowContributions, register_text_catalog,
 };
 pub use doc_store::{
     DerivedWork, DesktopCollection, DesktopDocMeta, DesktopDocStore, DesktopWorkspace,

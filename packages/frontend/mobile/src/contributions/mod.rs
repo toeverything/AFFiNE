@@ -32,7 +32,10 @@ use ui_tokens::{IconDef, ThemeMode};
 
 pub use affine_client::PickedMediaInput;
 use doc_directory::LiveDirectory;
-pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
+pub use doc_directory::{
+    CollectionDirectoryEntry, DocDirectoryEntry, DocSyncStatus, ShellDocDirectory,
+    TagDirectoryEntry,
+};
 use editor_actions::BoundEditorActions;
 pub use editor_actions::MobileEditorAction;
 pub(crate) use editor_actions::{EDGELESS_SELECTION_A11Y_PREFIX, edgeless_selection_a11y_id};
@@ -307,7 +310,9 @@ impl<'a> WindowContributions<'a> {
     /// Read-only document directory handle for the active workspace.
     pub fn doc_directory(&self) -> ShellDocDirectory {
         let contributions = &self.shell.contributions;
-        contributions.directory_used.set(true);
+        if !contributions.directory_used.replace(true) {
+            self.shell.sync_live_directory();
+        }
         ShellDocDirectory::new(
             contributions.shell.clone(),
             contributions.live.clone(),
@@ -569,7 +574,12 @@ impl MobileShellView {
             return false;
         };
         let scope = self.doc_scope(doc_id);
-        if !action.shows(&scope, cx) {
+        let visible = {
+            self.sync_live_directory();
+            let _rendering = self.rendering_contributions();
+            action.shows(&scope, cx)
+        };
+        if !visible {
             return false;
         }
         let run = action.run.clone();
@@ -596,7 +606,12 @@ impl MobileShellView {
             return false;
         };
         let scope = self.doc_scope(doc_id);
-        if !action.shows(&scope, cx) {
+        let visible = {
+            self.sync_live_directory();
+            let _rendering = self.rendering_contributions();
+            action.shows(&scope, cx)
+        };
+        if !visible {
             return false;
         }
         let run = action.run.clone();
@@ -620,7 +635,12 @@ impl MobileShellView {
             return false;
         };
         let scope = self.doc_scope(doc_id);
-        if !action.shows(&scope, cx) {
+        let visible = {
+            self.sync_live_directory();
+            let _rendering = self.rendering_contributions();
+            action.shows(&scope, cx)
+        };
+        if !visible {
             return false;
         }
         let run = action.run.clone();

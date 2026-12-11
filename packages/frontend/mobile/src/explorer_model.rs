@@ -6,10 +6,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use affine_client::{
-    FolderForestState, NavTarget,
-    domain::{CompiledCollection, DocFacts},
-};
+use affine_client::{FolderForestState, NavTarget};
 use affine_i18n::Key;
 use ui::SharedString;
 use ui_kit::{VirtualList, VirtualWindow};
@@ -195,47 +192,6 @@ fn folder_row(id: &str, name: &str, depth: usize) -> ExplorerRow {
     }
 }
 
-fn collection_matcher<'a>(
-    ws: &'a WorkspaceData,
-    col: &'a MobileCollection,
-) -> Option<(HashSet<&'a str>, Option<CompiledCollection<'a>>)> {
-    let saved_rules = ws
-        .collection_rules
-        .get(&col.id)
-        .map_or(&[][..], Vec::as_slice);
-    if saved_rules.is_empty() && col.doc_ids.is_empty() {
-        return None;
-    }
-    let allow_ids: HashSet<&str> = col.doc_ids.iter().map(String::as_str).collect();
-    let compiled = (!saved_rules.is_empty()).then(|| CompiledCollection::new(saved_rules));
-    Some((allow_ids, compiled))
-}
-
-fn collection_facts<'a>(
-    d: &'a crate::state::MobileDocRecord,
-    ws: &'a crate::state::WorkspaceData,
-) -> DocFacts<'a> {
-    DocFacts {
-        id: &d.id,
-        title: &d.title,
-        tags: &d.tags,
-        mode: match d.primary_mode {
-            crate::state::DocMode::Page => "page",
-            crate::state::DocMode::Edgeless => "edgeless",
-        },
-        page_width: ws.doc_page_widths.get(&d.id).map(String::as_str),
-        favorite: d.is_favorite,
-        journal: d.journal_date.is_some(),
-        trashed: d.trashed,
-        created: ws
-            .doc_created_ms
-            .get(&d.id)
-            .copied()
-            .and_then(crate::state::stored_doc_time),
-        updated: crate::state::stored_doc_time(d.updated_at_ms),
-    }
-}
-
 fn build_model(
     state: &MobileAppState,
     target: &NavTarget,
@@ -256,21 +212,6 @@ fn build_model(
             .filter(|d| keep(d))
             .map(|d| doc_row(ws, d, locale))
             .collect()
-    };
-    let collection_doc_count = |col: &MobileCollection| -> usize {
-        let Some((allow_ids, compiled)) = collection_matcher(ws, col) else {
-            return 0;
-        };
-        let mut scratch = String::new();
-        docs.iter()
-            .filter(|doc| {
-                !doc.trashed
-                    && (allow_ids.contains(doc.id.as_str())
-                        || compiled
-                            .as_ref()
-                            .is_some_and(|c| c.matches(&collection_facts(doc, ws), &mut scratch)))
-            })
-            .count()
     };
     let mut model = match target {
         NavTarget::Folder(folder_id) => {
@@ -312,7 +253,7 @@ fn build_model(
                     id: SharedString::from(format!("mobile.explorer.collection.{}", col.id)),
                     label: SharedString::from(col.name.as_str()),
                     depth: 0,
-                    count: collection_doc_count(col),
+                    count: ws.collection_members(col).count(),
                     action: RowAction::Navigate(NavTarget::Collection(col.id.clone())),
                 })
                 .collect();
@@ -326,18 +267,7 @@ fn build_model(
         NavTarget::Collection(col_id) => {
             let col = ws.collections.iter().find(|c| c.id == *col_id);
             let rows = col.map_or_else(Vec::new, |c| {
-                let Some((allow_ids, compiled)) = collection_matcher(ws, c) else {
-                    return Vec::new();
-                };
-                let mut scratch = String::new();
-                docs.iter()
-                    .filter(|doc| {
-                        !doc.trashed
-                            && (allow_ids.contains(doc.id.as_str())
-                                || compiled.as_ref().is_some_and(|comp| {
-                                    comp.matches(&collection_facts(doc, ws), &mut scratch)
-                                }))
-                    })
+                ws.collection_members(c)
                     .map(|doc| doc_row(ws, doc, locale))
                     .collect()
             });
