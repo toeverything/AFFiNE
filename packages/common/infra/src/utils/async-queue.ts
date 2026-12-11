@@ -16,27 +16,38 @@ export class AsyncQueue<T> {
     abort?: AbortSignal,
     dequeue: (arr: T[]) => T | undefined = a => a.shift()
   ): Promise<T> {
+    if (abort?.aborted) {
+      throw abort.reason;
+    }
+
     const update = dequeue(this._queue);
     if (update) {
       return update;
     } else {
+      if (abort?.aborted) {
+        throw abort.reason;
+      }
+
       if (!this._waitForUpdate) {
         this._waitForUpdate = new Promise(resolve => {
           this._resolveUpdate = resolve;
         });
       }
 
-      await Promise.race([
-        this._waitForUpdate,
-        new Promise((_, reject) => {
-          if (abort?.aborted) {
-            reject(abort?.reason);
-          }
-          abort?.addEventListener('abort', () => {
-            reject(abort.reason);
-          });
-        }),
-      ]);
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          this._waitForUpdate,
+          new Promise((_, reject) => {
+            onAbort = () => reject(abort?.reason);
+            abort?.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) {
+          abort?.removeEventListener('abort', onAbort);
+        }
+      }
 
       return this.next(abort, dequeue);
     }
