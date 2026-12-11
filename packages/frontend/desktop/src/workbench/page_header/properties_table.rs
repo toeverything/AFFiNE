@@ -149,16 +149,16 @@ pub(super) fn slot(
     let Some(state) = state else {
         let height = expected_height(None, &[]);
         let content = closed_content_key(target, theme, locale);
-        let snapshot = TableSnapshot {
-            workspace: shell.state.store.active_workspace().id.clone(),
-            theme,
-            locale,
-            default_mode: None,
-            effective_full_width: false,
-            tags: Rc::from([]),
-            backlinks: None,
-        };
         let slot = target.slot(height, content, cx, move |target, shell| {
+            let snapshot = TableSnapshot {
+                workspace: String::new(),
+                theme,
+                locale,
+                default_mode: None,
+                effective_full_width: false,
+                tags: Rc::from([]),
+                backlinks: None,
+            };
             Table::new(target, &snapshot, shell).render(None, &[])
         });
         return (slot, true);
@@ -185,14 +185,24 @@ pub(super) fn slot(
         .get_doc(&target.doc_id)
         .map(|entry| entry.meta.default_mode);
     let effective_full_width = shell.state.store.effective_page_full_width(&target.doc_id);
-    let key = (
-        shell.state.store.active_workspace().id.clone(),
-        target.pane_id,
-        target.tab_id,
-        target.doc_id.clone(),
-    );
-
-    let entry = shell.page_header_expanded.entry(key.clone()).or_default();
+    let ws_id = shell.state.store.active_workspace().id.as_str();
+    let entry = if let Some((_, entry)) =
+        shell
+            .page_header_expanded
+            .iter_mut()
+            .find(|((ws, p, t, d), _)| {
+                *p == target.pane_id && *t == target.tab_id && ws == ws_id && d == &target.doc_id
+            }) {
+        entry
+    } else {
+        let key = (
+            ws_id.to_owned(),
+            target.pane_id,
+            target.tab_id,
+            target.doc_id.clone(),
+        );
+        shell.page_header_expanded.entry(key).or_default()
+    };
     let store = &shell.state.store;
     let (backlinks, db_settled) =
         store.database_backlink_rows(&target.doc_id, &mut entry.database_backlinks.borrow_mut());
@@ -224,7 +234,7 @@ pub(super) fn slot(
     );
 
     let snapshot = TableSnapshot {
-        workspace: key.0.clone(),
+        workspace: store.active_workspace().id.clone(),
         theme,
         locale,
         default_mode,

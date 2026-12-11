@@ -22,29 +22,60 @@ use crate::{
 impl DesktopShellView {
     /// Whether the active cloud workspace is currently write-fenced (e.g. during move/leave).
     pub fn is_workspace_write_fenced(&self) -> bool {
-        self.active_cloud_workspace()
-            .is_some_and(|(scope, remote_id, _, _)| {
-                self.cloud.is_workspace_write_fenced(&scope, &remote_id)
-            })
+        use affine_client::auth::AccountAccess;
+        let Some(binding) = self
+            .cloud
+            .active_cloud_binding(&self.state.store.active_workspace().id)
+        else {
+            return false;
+        };
+        if self
+            .cloud
+            .write_fenced_workspaces
+            .iter()
+            .any(|(scope, id)| scope == &binding.scope && id == &binding.remote_id)
+        {
+            return true;
+        }
+        if matches!(
+            self.cloud.access(&binding.scope),
+            AccountAccess::Sealed | AccountAccess::SignedOut
+        ) {
+            return true;
+        }
+        self.cloud
+            .workspace_access
+            .iter()
+            .find(|((scope, id), _)| scope == &binding.scope && id == &binding.remote_id)
+            .is_some_and(|(_, access)| *access == AccountAccess::Sealed)
     }
 
     /// Whether the active cloud workspace is read-only by server role or account access.
     pub fn is_cloud_workspace_readonly(&self) -> bool {
         use affine_client::auth::AccountAccess;
-        let Some((scope, remote_id, _, _)) = self.active_cloud_workspace() else {
+        let Some(binding) = self
+            .cloud
+            .active_cloud_binding(&self.state.store.active_workspace().id)
+        else {
             return false;
         };
         let catalog_readonly = self
             .cloud
             .accounts
-            .get(&scope)
-            .and_then(|acct| acct.workspaces.iter().find(|ws| ws.id == remote_id))
+            .get(&binding.scope)
+            .and_then(|acct| acct.workspaces.iter().find(|ws| ws.id == binding.remote_id))
             .is_some_and(|ws| ws.read_only);
+        let workspace_access = self
+            .cloud
+            .workspace_access
+            .iter()
+            .find(|((scope, id), _)| scope == &binding.scope && id == &binding.remote_id)
+            .map(|(_, access)| access);
         let access_blocked = matches!(
-            self.cloud.workspace_access.get(&(scope.clone(), remote_id)),
+            workspace_access,
             Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
         ) || matches!(
-            self.cloud.access.get(&scope),
+            self.cloud.access.get(&binding.scope),
             Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
         );
         catalog_readonly || access_blocked
@@ -86,8 +117,10 @@ impl DesktopShellView {
     /// Pure view-session read-only lock state for a single pane/tab/doc instance (never written
     /// to CRDT).
     pub fn is_pane_locked(&self, pane_id: PaneId, tab_id: u64, doc_id: &str) -> bool {
+        let ws_id = self.state.store.active_workspace().id.as_str();
         self.locked_panes
-            .contains(&self.pane_doc_key(pane_id, tab_id, doc_id))
+            .iter()
+            .any(|(ws, p, t, d)| *p == pane_id && *t == tab_id && ws == ws_id && d == doc_id)
     }
 
     /// Effective fail-closed read-only state:
@@ -149,9 +182,11 @@ impl DesktopShellView {
         tab_id: u64,
         doc_id: &str,
     ) -> Option<PropertiesTableState> {
+        let ws_id = self.state.store.active_workspace().id.as_str();
         self.page_header_expanded
-            .get(&self.pane_doc_key(pane_id, tab_id, doc_id))
-            .map(|entry| entry.state)
+            .iter()
+            .find(|((ws, p, t, d), _)| *p == pane_id && *t == tab_id && ws == ws_id && d == doc_id)
+            .map(|(_, entry)| entry.state)
     }
 
     pub(super) fn set_properties_table(
@@ -828,5 +863,148 @@ mod tests {
                 })
                 .expect("toggle")
         });
+    }
+
+    #[test]
+    fn permission_and_properties_table_truth_table_across_cloud_states() {
+        let cases = [
+            (
+                false,
+                false,
+                AccountAccess::Active,
+                None,
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                true,
+                false,
+                AccountAccess::Active,
+                None,
+                false,
+                true,
+                true,
+                false,
+            ),
+            (
+                false,
+                true,
+                AccountAccess::Active,
+                None,
+                true,
+                false,
+                true,
+                false,
+            ),
+            (
+                false,
+                false,
+                AccountAccess::Sealed,
+                None,
+                true,
+                true,
+                true,
+                false,
+            ),
+            (
+                false,
+                false,
+                AccountAccess::SignedOut,
+                None,
+                true,
+                true,
+                true,
+                false,
+            ),
+            (
+                false,
+                false,
+                AccountAccess::VaultLocked,
+                None,
+                false,
+                true,
+                true,
+                false,
+            ),
+            (
+                false,
+                false,
+                AccountAccess::Active,
+                Some(AccountAccess::Sealed),
+                true,
+                true,
+                true,
+                false,
+            ),
+            (
+                false,
+                false,
+                AccountAccess::Active,
+                Some(AccountAccess::VaultLocked),
+                false,
+                true,
+                true,
+                false,
+            ),
+            (
+                false,
+                false,
+                AccountAccess::Active,
+                None,
+                false,
+                false,
+                false,
+                true,
+            ),
+        ];
+
+        for (
+            read_only,
+            write_fenced,
+            access,
+            ws_access,
+            exp_fenced,
+            exp_cloud_ro,
+            exp_ws_ro,
+            trash_doc,
+        ) in cases
+        {
+            let (app, view, _session, scope, remote_id, doc_id) =
+                open_bound_cloud_shell(read_only, write_fenced, access);
+            app.update(|cx| {
+                view.update(cx, |shell, _| {
+                    if let Some(ws_acc) = ws_access {
+                        shell
+                            .cloud
+                            .workspace_access
+                            .insert((scope.clone(), remote_id.clone()), ws_acc);
+                    }
+                    if trash_doc && let Some(entry) = shell.state.store.docs.get_mut(&doc_id) {
+                        entry.meta.trashed = true;
+                    }
+                    let pane = shell.state.split.active().id;
+                    let tab = shell.state.split.active().active_tab().id;
+                    assert_eq!(shell.is_workspace_write_fenced(), exp_fenced);
+                    assert_eq!(shell.is_cloud_workspace_readonly(), exp_cloud_ro);
+                    assert_eq!(shell.is_workspace_readonly(), exp_ws_ro);
+                    let exp_can_edit = !exp_ws_ro && !trash_doc;
+                    assert_eq!(shell.can_edit_doc(&doc_id), exp_can_edit);
+                    assert!(!shell.is_pane_locked(pane, tab, &doc_id));
+                    assert_eq!(shell.is_pane_readonly(pane, tab, &doc_id), !exp_can_edit);
+                    assert!(shell.properties_table(pane, tab, &doc_id).is_none());
+                    let table_state = crate::workbench::page_header::PropertiesTableState {
+                        section_collapsed: false,
+                        show_hidden: false,
+                    };
+                    shell.set_properties_table(pane, tab, &doc_id, Some(table_state));
+                    assert!(matches!(
+                        shell.properties_table(pane, tab, &doc_id),
+                        Some(s) if !s.section_collapsed && !s.show_hidden
+                    ));
+                });
+            });
+        }
     }
 }
