@@ -55,11 +55,16 @@ impl std::fmt::Display for ControlKey<'_> {
     }
 }
 
-pub(super) const KINDS: [(&str, &str, IconDef); 4] = [
-    ("text", "Text", icons::TEXT),
-    ("number", "Number", icons::NUMBER),
-    ("checkbox", "Checkbox", icons::CHECKBOX_CHECKED_LINEAR),
-    ("date", "Date", icons::DATE_TIME),
+/// The custom property types with the key of their name and their icon.
+pub(super) const KINDS: [(&str, Key, IconDef); 4] = [
+    ("text", Key::DocPageHeaderPropText, icons::TEXT),
+    ("number", Key::DocPageHeaderPropNumber, icons::NUMBER),
+    (
+        "checkbox",
+        Key::DocPageHeaderPropCheckbox,
+        icons::CHECKBOX_CHECKED_LINEAR,
+    ),
+    ("date", Key::DocPageHeaderPropDate, icons::DATE_TIME),
 ];
 
 pub(super) fn property_type_icon(id: &str) -> IconDef {
@@ -86,15 +91,42 @@ pub(super) struct Row<'a> {
     pub(super) info: &'a DocCustomPropertyInfoRow,
     value: &'a str,
     pub(super) label: &'a str,
+    /// The property type: `text`, `number`, `checkbox`, or `date`.
     pub(super) kind: &'static str,
+    /// The name of the property type in the shell language.
+    pub(super) type_label: &'static str,
     pub(super) icon: IconDef,
 }
 
-impl Row<'_> {
+impl<'a> Row<'a> {
+    pub(super) fn new(
+        info: &'a DocCustomPropertyInfoRow,
+        value: &'a str,
+        locale: ui_i18n::Locale,
+    ) -> Option<Self> {
+        let (kind, type_key, icon) = KINDS
+            .iter()
+            .find(|(kind, _, _)| *kind == info.property_type)?;
+        let type_label = type_key.t(locale);
+        let label = info
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(type_label);
+        Some(Self {
+            info,
+            value,
+            label,
+            kind,
+            type_label,
+            icon: *icon,
+        })
+    }
+
     pub(super) fn hidden(self) -> bool {
         match self.info.show.as_deref() {
             Some("always-hide") => true,
-            Some("hide-when-empty") => self.kind != "Checkbox" && self.value.is_empty(),
+            Some("hide-when-empty") => self.kind != "checkbox" && self.value.is_empty(),
             _ => false,
         }
     }
@@ -104,8 +136,8 @@ pub(super) struct Panel<'a> {
     pub(super) properties: &'a Properties,
     pub(super) target: &'a super::PropertyTarget,
     pub(super) controls: Entity<Controls>,
-    stops: &'a mut Vec<PropertyFocusStop>,
-    window: &'a mut Window,
+    pub(super) stops: &'a mut Vec<PropertyFocusStop>,
+    pub(super) window: &'a mut Window,
     pub(super) app: &'a mut App,
 }
 
@@ -128,29 +160,7 @@ impl Properties {
         let rows = rows
             .iter()
             .filter(|(info, _)| info.is_deleted != Some(true))
-            .filter_map(|(info, value)| {
-                let (property_type, kind, icon) = KINDS
-                    .iter()
-                    .find(|(kind, _, _)| *kind == info.property_type)?;
-                let type_label = match *property_type {
-                    "number" => Key::DocPageHeaderPropNumber.t(locale),
-                    "checkbox" => Key::DocPageHeaderPropCheckbox.t(locale),
-                    "date" => Key::DocPageHeaderPropDate.t(locale),
-                    _ => Key::DocPageHeaderPropText.t(locale),
-                };
-                let label = info
-                    .name
-                    .as_deref()
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(type_label);
-                Some(Row {
-                    info,
-                    value,
-                    label,
-                    kind,
-                    icon: *icon,
-                })
-            })
+            .filter_map(|(info, value)| Row::new(info, value, locale))
             .collect::<Vec<_>>();
         let ordered = super::row_order::merge(builtins, &rows);
         let mut stops = Vec::new();
@@ -166,7 +176,7 @@ impl Properties {
         (rows, footer, stops)
     }
 
-    fn custom_key<'a>(
+    pub(super) fn custom_key<'a>(
         &self,
         target: &super::PropertyTarget,
         key: impl Into<ControlKey<'a>>,
@@ -177,7 +187,7 @@ impl Properties {
 }
 
 impl Panel<'_> {
-    fn shell_state(&self) -> &crate::DesktopAppState {
+    pub(super) fn shell_state(&self) -> &crate::DesktopAppState {
         &self.properties.shell.read(self.app).state
     }
 
@@ -249,17 +259,8 @@ impl Panel<'_> {
                 Menu::Add => Some(self.add_menu(rows)),
                 Menu::Edit(ref id) => custom(id).map(|row| self.edit_menu(row)),
                 Menu::Delete(ref id) => custom(id).map(|row| self.delete_menu(row)),
-                Menu::Date { ref id, month } => custom(id).map(|row| {
-                    let save = self.value_commit(id);
-                    let calendar = self.date_menu(row.value, save.clone(), month);
-                    let (clear, stop) =
-                        self.control("date.clear", Key::DocPageHeaderEmpty.t(locale), None);
-                    let controls = self.controls.clone();
-                    calendar.child(activate(clear, stop, move |window, app| {
-                        save(String::new(), app);
-                        close_menu(&controls, window, app);
-                    }))
-                }),
+                Menu::Date { ref id, month } => custom(id)
+                    .map(|row| self.custom_date_menu(row.value, self.value_commit(id), month)),
                 Menu::Journal(month) => self
                     .shell_state()
                     .store
@@ -370,7 +371,7 @@ impl Panel<'_> {
         let name = name.text_color(palette.text_muted);
         let mut value = div().flex().items_start().min_w_0();
         let value_id = ControlKey::Field(id, "value");
-        if row.kind == "Checkbox" {
+        if row.kind == "checkbox" {
             let checked = row.value == "true";
             let checkbox = if checked {
                 icon(icons::CHECKBOX_CHECKED_SOLID, palette.accent)
@@ -387,7 +388,7 @@ impl Panel<'_> {
                 value = value.child(checkbox);
             }
         } else if writable {
-            let hint = if row.kind == "Date" {
+            let hint = if row.kind == "date" {
                 "YYYY-MM-DD"
             } else {
                 Key::DocPageHeaderEmpty.t(locale)
@@ -397,10 +398,10 @@ impl Panel<'_> {
                 row.value,
                 hint,
                 Some(self.value_commit(id)),
-                row.kind == "Text",
+                row.kind == "text",
             );
             value = value.child(div().flex_1().min_w_0().child(field));
-            if row.kind == "Date" {
+            if row.kind == "date" {
                 let today = &self.shell_state().today_date;
                 let month = date_month(row.value)
                     .or_else(|| date_month(today))
@@ -445,6 +446,17 @@ impl Panel<'_> {
                 false
             })
         })
+    }
+
+    pub(super) fn custom_date_menu(&mut self, value: &str, save: Commit, ordinal: i32) -> Div {
+        let locale = self.shell_state().locale();
+        let calendar = self.date_menu(value, save.clone(), ordinal);
+        let (clear, stop) = self.control("date.clear", Key::DocPageHeaderEmpty.t(locale), None);
+        let controls = self.controls.clone();
+        calendar.child(activate(clear, stop, move |window, app| {
+            save(String::new(), app);
+            close_menu(&controls, window, app);
+        }))
     }
 
     fn date_menu(&mut self, value: &str, save: Commit, ordinal: i32) -> Div {
@@ -560,7 +572,7 @@ impl Panel<'_> {
                 PropertyInput::new(
                     text.to_owned(),
                     hint,
-                    format!("{prefix}.custom.{key}"),
+                    ui::snap_id!("{prefix}.custom.{key}"),
                     palette,
                     commit,
                     multiline,

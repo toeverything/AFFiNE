@@ -5,6 +5,8 @@ mod focus;
 mod input_line;
 mod links;
 mod menu_scroll;
+mod page_header_date;
+mod page_header_edit;
 mod property_input;
 mod row_order;
 mod tag_input;
@@ -27,6 +29,7 @@ use ui::{
 use super::{button, created_at, resolve_tag_color, section_title, update_tag};
 use crate::{
     DesktopFlexExt, DesktopPalette,
+    doc_store::{DatabaseBacklink, DatabaseBacklinks},
     settings_modal::page_width_picker,
     split_view::PaneId,
     views_extra::normalize_timestamp,
@@ -34,12 +37,17 @@ use crate::{
 };
 use focus::{PropertyFocusStop, mount_properties_focus};
 use links::{LinkSection, backlinks_height};
+pub(crate) use menu_scroll::PageHeaderMenuScroll;
+pub(crate) use page_header_edit::render_page_header_property_editor;
+pub(crate) use property_input::PropertyValueField;
 use tag_picker::{TagEdit, Tags, apply_tag_edit};
 
 #[derive(Clone)]
 pub(super) enum PropertiesLocation {
     Inspector,
     PageInformation(FocusHandle),
+    /// The properties table below the page title, which shows only the database backlinks.
+    PageHeader,
 }
 
 impl PropertiesLocation {
@@ -48,11 +56,19 @@ impl PropertiesLocation {
     }
 
     pub(super) fn parent_snapshot(&self) -> &'static str {
-        ["desktop.header.dialog", "desktop.inspector"][usize::from(self.is_inspector())]
+        match self {
+            Self::Inspector => "desktop.inspector",
+            Self::PageInformation(_) => "desktop.header.dialog",
+            Self::PageHeader => "desktop.workbench",
+        }
     }
 
     fn snapshot_prefix(&self) -> &'static str {
-        ["desktop.header.info", "desktop.inspector"][usize::from(self.is_inspector())]
+        match self {
+            Self::Inspector => "desktop.inspector",
+            Self::PageInformation(_) => "desktop.header.info",
+            Self::PageHeader => "desktop.page_header",
+        }
     }
 
     fn restore_focus(&self, window: &mut Window, app: &mut App) {
@@ -79,6 +95,104 @@ pub(crate) fn render_doc_info_body(
         accepts_input,
         palette,
     ))
+}
+
+/// The linked rows prepared with the page slot, and their cache for expanded cells.
+#[derive(Clone)]
+pub(crate) struct PageHeaderBacklinks {
+    pub(crate) rows: Rc<[DatabaseBacklink]>,
+    pub(crate) cache: Rc<RefCell<DatabaseBacklinks>>,
+}
+
+/// `DocDatabaseBacklinkInfo` at the end of the page header table: the database rows of other
+/// documents that link to `doc`, with the cells and controls of the properties sidebar. `pane` is
+/// the pane and the tab that show the table.
+pub(crate) fn render_page_header_database_backlinks(
+    shell: Entity<DesktopShellView>,
+    doc: String,
+    workspace: String,
+    pane: (PaneId, u64),
+    palette: DesktopPalette,
+    backlinks: PageHeaderBacklinks,
+) -> impl IntoElement {
+    let target = PropertyTarget {
+        workspace: workspace.clone(),
+        pane: Some(pane),
+        doc: doc.clone(),
+    };
+    ui::ViewElement::new(PageHeaderDatabaseBacklinks {
+        properties: Properties::new(
+            shell,
+            doc,
+            workspace,
+            "desktop.page_header.database".into(),
+            PropertiesLocation::PageHeader,
+            true,
+            palette,
+        ),
+        target,
+        backlinks,
+    })
+}
+
+/// A date value in the page header opens the calendar of the properties sidebar.
+pub(crate) fn render_page_header_date_value(
+    shell: Entity<DesktopShellView>,
+    doc: String,
+    workspace: String,
+    pane: (PaneId, u64),
+    palette: DesktopPalette,
+    (id, value): (String, String),
+    commit: property_input::Commit,
+) -> impl IntoElement {
+    let target = PropertyTarget {
+        workspace: workspace.clone(),
+        pane: Some(pane),
+        doc: doc.clone(),
+    };
+    ui::ViewElement::new(page_header_date::DateValue {
+        properties: Properties::new(
+            shell,
+            doc,
+            workspace,
+            "desktop.page_header.date".into(),
+            PropertiesLocation::PageHeader,
+            true,
+            palette,
+        ),
+        target,
+        id,
+        value,
+        commit,
+    })
+}
+
+struct PageHeaderDatabaseBacklinks {
+    properties: Properties,
+    target: PropertyTarget,
+    backlinks: PageHeaderBacklinks,
+}
+
+impl RenderOnce for PageHeaderDatabaseBacklinks {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let writable = !self.target.is_readonly(self.properties.shell.read(app));
+        let mut stops = Vec::new();
+        let rows = self.properties.database_backlinks(
+            writable,
+            &self.target,
+            &mut stops,
+            Some(self.backlinks),
+            window,
+            app,
+        );
+        div().w_full().children(rows.map(|rows| {
+            if writable {
+                guard_readonly(rows, self.target.clone(), &self.properties.shell)
+            } else {
+                rows
+            }
+        }))
+    }
 }
 
 pub(super) struct Properties {
@@ -299,7 +413,7 @@ impl RenderOnce for Properties {
             app,
         );
         let database_backlinks =
-            self.database_backlinks(writable, &target, &mut stops, window, app);
+            self.database_backlinks(writable, &target, &mut stops, None, window, app);
         let state_ref = self.shell.read(app);
         let store = &state_ref.state.store;
         let Some(entry) = store.get_doc(&self.doc) else {

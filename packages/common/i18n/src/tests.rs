@@ -55,3 +55,71 @@ fn native_builds_bundle_every_pool() {
         assert_eq!(install_pool(locale, b"not a pool"), Ok(()), "{locale:?}");
     }
 }
+
+#[test]
+fn page_header_and_properties_texts_resolve_in_every_locale() {
+    let keys = [
+        Key::DesktopTabMenuPin,
+        Key::DesktopTabMenuUnpin,
+        Key::DesktopTabMenuDuplicate,
+        Key::DesktopTabMenuSeparate,
+        Key::DesktopTabMenuClose,
+        Key::DesktopTabMenuCloseOthers,
+        Key::ShellWorkbenchOpenInSplitView,
+        Key::ShellWorkbenchPageNotFound,
+        Key::DocPropertiesTypeHere,
+        Key::DocHistoryUnnamed,
+        Key::DesktopMenuProperties,
+        Key::DocPageHeaderEmpty,
+        Key::DocPageHeaderUntitled,
+        Key::SettingsWorkspacePropertyType,
+        Key::SettingsWorkspaceAdded,
+        Key::SettingsWorkspaceDeleteProperty,
+        Key::SettingsWorkspaceCancel,
+        Key::SettingsWorkspaceVisibilityAlwaysShow,
+        Key::SettingsWorkspaceVisibilityHideWhenEmpty,
+        Key::SettingsWorkspaceVisibilityAlwaysHide,
+    ];
+    for locale in Locale::ALL {
+        for key in keys {
+            assert!(!key.t(locale).trim().is_empty(), "{key:?} {locale:?}");
+        }
+    }
+}
+
+#[test]
+fn page_header_texts_use_the_expected_translations() {
+    for (key, locale, expected) in [
+        (
+            Key::ShellWorkbenchPageNotFound,
+            Locale::En,
+            "Page not found",
+        ),
+        (
+            Key::ShellWorkbenchPageNotFound,
+            Locale::ZhHans,
+            "404 - 页面未找到",
+        ),
+        (
+            Key::ShellWorkbenchPageNotFound,
+            Locale::Ja,
+            "ページが見つかりません",
+        ),
+        (
+            Key::ShellWorkbenchPageNotFound,
+            Locale::De,
+            "Seite nicht gefunden",
+        ),
+        (Key::ShellWorkbenchPageNotFound, Locale::ZhTw, "找不到頁面"),
+        (Key::DesktopTabMenuPin, Locale::ZhHans, "固定标签页"),
+        (
+            Key::DesktopTabMenuCloseOthers,
+            Locale::Fr,
+            "Fermer les autres onglets",
+        ),
+        (Key::DocPropertiesTypeHere, Locale::Ja, "ここに入力..."),
+        (Key::DocHistoryUnnamed, Locale::ZhHans, "未命名"),
+    ] {
+        assert_eq!(key.t(locale), expected, "{key:?} {locale:?}");
+    }
+}

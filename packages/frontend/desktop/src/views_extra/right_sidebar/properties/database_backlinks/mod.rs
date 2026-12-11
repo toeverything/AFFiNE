@@ -6,6 +6,7 @@ mod options;
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
+use affine_i18n::Key;
 use blocksuite_editor::{
     block_flow::civil_from_days,
     database::{column_icon_name, parse_date_input_ms},
@@ -74,20 +75,33 @@ impl Properties {
         writable: bool,
         target: &PropertyTarget,
         stops: &mut Vec<PropertyFocusStop>,
+        prepared: Option<super::PageHeaderBacklinks>,
         window: &mut Window,
         app: &mut App,
     ) -> Option<Div> {
-        let cache = window.use_keyed_state(self.database_key(target, "rows"), app, |_, _| {
-            RefCell::new(Default::default())
-        });
+        let (prepared, cache) = match prepared {
+            Some(prepared) => (Some(prepared.rows), prepared.cache),
+            None => (
+                None,
+                window
+                    .use_keyed_state(self.database_key(target, "rows"), app, |_, _| {
+                        Rc::new(RefCell::new(Default::default()))
+                    })
+                    .read(app)
+                    .clone(),
+            ),
+        };
         let sections =
             window.use_keyed_state(self.database_key(target, "sections"), app, |_, _| {
                 Sections::default()
             });
         let (rows, settled, mut cells) = {
             let store = &self.shell.read(app).state.store;
-            let mut cache = cache.read(app).borrow_mut();
-            let (rows, settled) = store.database_backlink_rows(&self.doc, &mut cache);
+            let mut cache = cache.borrow_mut();
+            let (rows, settled) = match prepared {
+                Some(rows) => (rows, true),
+                None => store.database_backlink_rows(&self.doc, &mut cache),
+            };
             let open = &sections.read(app).open;
             let cells: Vec<_> = rows
                 .iter()
@@ -143,6 +157,10 @@ impl Properties {
 }
 
 impl Panel<'_> {
+    fn locale(&self) -> ui_i18n::Locale {
+        self.properties.shell.read(self.app).state.locale()
+    }
+
     /// One collapsible row section, with `cells` when the row is expanded.
     fn section(
         &mut self,
@@ -157,10 +175,11 @@ impl Panel<'_> {
         let stop = self.focus_stop((key, "header"));
         let focused = stop.handle.is_focused(self.window);
         let name = if row.database_name.is_empty() {
-            "unnamed".to_owned()
+            Key::DocHistoryUnnamed.t(self.locale()).to_owned()
         } else {
             row.database_name.clone()
         };
+        let label = Key::DesktopMenuProperties.t(self.locale());
         let sections = self.sections.clone();
         let toggle_key = key.clone();
         let toggle = Rc::new(move |app: &mut App| {
@@ -177,7 +196,7 @@ impl Panel<'_> {
         let trigger = div()
             .id(&stop.handle)
             .snapshot(ui::snap_id!("{prefix}.database.{key}"), parent)
-            .snapshot_text(format!("{name} properties"))
+            .snapshot_text(format!("{name} {label}"))
             .snapshot_focused(focused)
             .track_focus(&stop.set_tab_stop(tab_stop))
             .tab_stop(tab_stop)
@@ -210,7 +229,7 @@ impl Panel<'_> {
                         palette.text_secondary
                     })
                     .child(div().min_w(px(40.0)).truncate().child(name))
-                    .child(div().flex_shrink(0.0).child("properties")),
+                    .child(div().flex_shrink(0.0).child(label)),
             )
             .child(
                 icon(
@@ -266,7 +285,7 @@ impl Panel<'_> {
         let stop = self.focus_stop((key, "ref"));
         let focused = stop.handle.is_focused(self.window);
         let title = if row.doc_title.is_empty() {
-            "Untitled".to_owned()
+            Key::DocPageHeaderUntitled.t(self.locale()).to_owned()
         } else {
             row.doc_title.clone()
         };
@@ -438,7 +457,7 @@ impl Panel<'_> {
                     .map(|ms| format_date(ms, &zone))
                     .unwrap_or_default();
                 if !self.writable {
-                    return plain_value(text, palette);
+                    return plain_value(text, Key::DocPageHeaderEmpty.t(self.locale()), palette);
                 }
                 let save = self.commit(row, &column.id, move |text| parse_date(&text, &zone));
                 self.input(&format!("{key}.value"), &text, "YYYY-MM-DD", save, false)
@@ -453,19 +472,19 @@ impl Panel<'_> {
                 ) = match kind {
                     "number" => (
                         value.as_f64().map(format_number).unwrap_or_default(),
-                        "Empty",
+                        Key::DocPageHeaderEmpty.t(self.locale()),
                         false,
                         parse_number,
                     ),
                     _ => (
                         value.as_str().unwrap_or_default().to_owned(),
-                        "Empty",
+                        Key::DocPageHeaderEmpty.t(self.locale()),
                         true,
                         |text| Some(DatabaseCellEdit::RichText(text)),
                     ),
                 };
                 if !self.writable {
-                    return plain_value(text, palette);
+                    return plain_value(text, Key::DocPageHeaderEmpty.t(self.locale()), palette);
                 }
                 let save = self.commit(row, &column.id, edit);
                 self.input(&format!("{key}.value"), &text, hint, save, multiline)
@@ -602,7 +621,7 @@ impl Panel<'_> {
         commit: Commit,
         multiline: bool,
     ) -> Entity<PropertyInput> {
-        let snapshot = format!(
+        let snapshot = ui::snap_id!(
             "{}.database.{id}",
             self.properties.location.snapshot_prefix()
         );
@@ -715,8 +734,8 @@ fn parse_date(text: &str, zone: &LocalZone) -> Option<DatabaseCellEdit> {
         .map(|ms| DatabaseCellEdit::Value(DatabaseCellSpec::Integer(ms)))
 }
 
-/// A read-only cell value, or a muted `Empty`.
-fn plain_value(text: String, palette: DesktopPalette) -> ui::AnyElement {
+/// A read-only cell value, or the muted `empty` text.
+fn plain_value(text: String, empty_text: &'static str, palette: DesktopPalette) -> ui::AnyElement {
     let empty = text.is_empty();
     div()
         .min_h(px(30.0))
@@ -727,7 +746,7 @@ fn plain_value(text: String, palette: DesktopPalette) -> ui::AnyElement {
         } else {
             palette.text_primary
         })
-        .child(if empty { "Empty".to_owned() } else { text })
+        .child(if empty { empty_text.to_owned() } else { text })
         .into_any_element()
 }
 

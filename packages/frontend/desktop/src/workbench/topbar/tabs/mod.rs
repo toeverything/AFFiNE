@@ -1633,6 +1633,50 @@ mod tests {
     }
 
     #[test]
+    fn tab_menu_labels_follow_the_shell_language() {
+        use affine_i18n::Key;
+        use ui_i18n::Locale;
+        for (language, locale) in [("zh-Hans", Locale::ZhHans), ("en", Locale::En)] {
+            let shell = Shell::with_tabs(3);
+            shell.update(|shell, _, cx| {
+                shell.state.display_language = language.into();
+                cx.notify();
+            });
+            shell.frame();
+            let check = |item, key: Key| {
+                let id = format!("desktop.app_tabs.menu.{item}");
+                let text = shell.update(|_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .get(&id)
+                        .and_then(|element| element.text.clone())
+                });
+                assert_eq!(text.as_deref(), Some(key.t(locale)), "{id} {language}");
+            };
+            let tab = "desktop.app_tabs.tab.0";
+            shell.press(tab, MouseButton::Right);
+            for (item, key) in [
+                ("pin", Key::DesktopTabMenuPin),
+                ("duplicate", Key::DesktopTabMenuDuplicate),
+                ("split", Key::ShellWorkbenchOpenInSplitView),
+                ("close", Key::DesktopTabMenuClose),
+                ("close_others", Key::DesktopTabMenuCloseOthers),
+            ] {
+                check(item, key);
+            }
+            shell.click("desktop.app_tabs.menu.pin");
+            shell.press(tab, MouseButton::Right);
+            check("unpin", Key::DesktopTabMenuUnpin);
+            shell.click("desktop.app_tabs.menu.unpin");
+            shell.press(tab, MouseButton::Right);
+            shell.click("desktop.app_tabs.menu.split");
+            shell.press("desktop.app_tabs.tab.0.view.1", MouseButton::Right);
+            check("separate", Key::DesktopTabMenuSeparate);
+        }
+    }
+
+    #[test]
     fn tab_menu_rows_keep_one_line_and_a_resize_closes_it_without_taking_the_focus() {
         let mut shell = Shell::with_tabs(3);
         let tab = "desktop.app_tabs.tab.0";

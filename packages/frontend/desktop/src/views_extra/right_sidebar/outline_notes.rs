@@ -98,15 +98,15 @@ pub(super) fn note_card(
 pub(super) fn note_preview_excerpt(
     store: &crate::doc_store::DesktopDocStore,
     note: &BlockNode,
-    untitled: &str,
+    locale: Locale,
 ) -> String {
     for child in &note.children {
         let text = match &child.content {
             BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
-                expand_rich_text_plain(store, text, untitled)
+                expand_rich_text_plain(store, text, locale)
             }
             BlockContent::Code { text, .. } => text.lines().next().unwrap_or_default().to_owned(),
-            BlockContent::Database(db) => expand_rich_text_plain(store, &db.title, untitled),
+            BlockContent::Database(db) => expand_rich_text_plain(store, &db.title, locale),
             _ => String::new(),
         };
         let trimmed = text.trim();

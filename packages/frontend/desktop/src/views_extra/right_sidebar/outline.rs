@@ -579,7 +579,6 @@ impl RenderOnce for OutlinePanel {
 
         if sorting_enabled {
             let shell_read = self.shell.read(app);
-            let untitled = Key::DocPageHeaderUntitled.t(locale);
             if let Some(root) = shell_read
                 .state
                 .store
@@ -599,7 +598,7 @@ impl RenderOnce for OutlinePanel {
                             *visible += 1;
                             *visible
                         });
-                        let excerpt = note_preview_excerpt(&shell_read.state.store, note, untitled);
+                        let excerpt = note_preview_excerpt(&shell_read.state.store, note, locale);
                         Some(note_card(&note.id, number, mode, excerpt, locale, palette))
                     })
                     .collect::<Vec<_>>();

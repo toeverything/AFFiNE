@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use ui::{App, Div, Entity, InteractiveElement, ParentElement, Styled, div, px};
 use ui_tokens::{
     ThemeMode,
@@ -12,20 +13,28 @@ use super::{
     row_order::OrderedRow,
 };
 
-const VISIBILITY: [(&str, &str, IconDef); 3] = [
-    ("always-show", "Always show", icons::VIEW),
-    ("hide-when-empty", "Hide when empty", icons::INVISIBLE),
-    ("always-hide", "Always hide", icons::INVISIBLE),
+const VISIBILITY: [(&str, IconDef); 3] = [
+    ("always-show", icons::VIEW),
+    ("hide-when-empty", icons::INVISIBLE),
+    ("always-hide", icons::INVISIBLE),
 ];
 
 impl Panel<'_> {
     pub(super) fn add_menu(&mut self, rows: &[OrderedRow<'_>]) -> Div {
-        let input = self.input("create.name", "", "Property name", None, false);
+        let locale = self.shell_state().locale();
+        let input = self.input(
+            "create.name",
+            "",
+            Key::DocHistoryUnnamed.t(locale),
+            None,
+            false,
+        );
         let mut menu = self
             .menu("create")
             .child(self.name_field(input.clone()))
-            .child(self.menu_label("Type"));
-        for (kind, label, glyph) in KINDS {
+            .child(self.menu_label(Key::SettingsWorkspacePropertyType.t(locale)));
+        for (kind, key, glyph) in KINDS {
+            let label = key.t(locale);
             let (button, stop) = self.control(&format!("create.{kind}"), label, Some(glyph));
             let controls = self.controls.clone();
             let input = input.clone();
@@ -72,11 +81,12 @@ impl Panel<'_> {
     }
 
     pub(super) fn edit_menu(&mut self, row: Row<'_>) -> Div {
+        let locale = self.shell_state().locale();
         let edit = self.edit(&row.info.id);
         let field = self.input(
             &format!("{}.edit.name", row.info.id),
             row.label,
-            "Property name",
+            Key::DocHistoryUnnamed.t(locale),
             Some(Rc::new(move |value, app| {
                 edit(Some(&value), None, false, app)
             })),
@@ -85,8 +95,12 @@ impl Panel<'_> {
         let mut menu = self
             .menu("edit")
             .child(self.name_field(field))
-            .child(self.menu_label(&format!("Type  {}", row.kind)))
-            .child(self.menu_label("Visibility"));
+            .child(self.menu_label(&format!(
+                "{}  {}",
+                Key::SettingsWorkspacePropertyType.t(locale),
+                row.type_label
+            )))
+            .child(self.menu_separator());
         let palette = self.properties.palette;
         let theme = if palette.bg_canvas.l < 0.5 {
             ThemeMode::Dark
@@ -96,7 +110,8 @@ impl Panel<'_> {
         let tokens = crate::theme_tokens_for(theme);
         let icon_primary =
             crate::theme_color(tokens, "--affine-v2-icon-primary", tokens.text_secondary);
-        for (mode, label, glyph) in VISIBILITY {
+        for (mode, glyph) in VISIBILITY {
+            let label = crate::locale_format::property_visibility_label(locale, Some(mode));
             let selected = row.info.show.as_deref().unwrap_or("always-show") == mode;
             let color = if selected {
                 palette.accent
@@ -134,7 +149,11 @@ impl Panel<'_> {
                 edit(None, Some(mode), false, app);
             }));
         }
-        let (button, stop) = self.danger_control("delete", "Delete property", Some(icons::DELETE));
+        let (button, stop) = self.danger_control(
+            "delete",
+            Key::SettingsWorkspaceDeleteProperty.t(locale),
+            Some(icons::DELETE),
+        );
         let controls = self.controls.clone();
         let id = row.info.id.clone();
         menu.child(activate(button, stop, move |window, app| {
@@ -149,14 +168,26 @@ impl Panel<'_> {
     }
 
     pub(super) fn delete_menu(&mut self, row: Row<'_>) -> Div {
-        let (button, stop) =
-            self.danger_control("delete.confirm", "Delete property", Some(icons::DELETE));
+        let locale = self.shell_state().locale();
+        let (button, stop) = self.danger_control(
+            "delete.confirm",
+            Key::SettingsWorkspaceDeleteProperty.t(locale),
+            Some(icons::DELETE),
+        );
         let controls = self.controls.clone();
         let edit = self.edit(&row.info.id);
-        let (cancel, cancel_stop) = self.control("delete.cancel", "Cancel", None);
+        let (cancel, cancel_stop) = self.control(
+            "delete.cancel",
+            Key::SettingsWorkspaceCancel.t(locale),
+            None,
+        );
         let cancel_controls = controls.clone();
         self.menu("delete")
-            .child(self.menu_label("Delete this property from all documents?"))
+            .child(
+                self.menu_label(&affine_i18n::settings_workspace_delete_property_desc(
+                    locale, &row.label,
+                )),
+            )
             .child(activate(button, stop, move |window, app| {
                 close_menu(&controls, window, app);
                 edit(None, None, true, app);
@@ -164,6 +195,15 @@ impl Panel<'_> {
             .child(activate(cancel, cancel_stop, move |window, app| {
                 close_menu(&cancel_controls, window, app);
             }))
+    }
+
+    /// `MenuSeparator`: an 8 px tall row with a line across its middle.
+    fn menu_separator(&self) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .h(px(8.0))
+            .child(div().h(px(1.0)).w_full().bg(self.properties.palette.border))
     }
 
     fn name_field(&mut self, input: Entity<PropertyInput>) -> Div {

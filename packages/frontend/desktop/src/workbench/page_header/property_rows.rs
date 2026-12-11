@@ -30,8 +30,16 @@ pub(super) enum RowValue {
     EdgelessTheme(SharedString),
     Author(Option<SharedString>),
     Checkbox(bool),
-    /// A custom text, number, or date value, which the properties sidebar edits.
-    Custom(SharedString),
+    /// A custom text, number, or date value, which the row edits in place.
+    Custom(CustomKind, SharedString),
+}
+
+/// The type of a custom property that the table edits as text.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum CustomKind {
+    Text,
+    Number,
+    Date,
 }
 
 pub(super) struct PropertyRow {
@@ -131,12 +139,14 @@ pub(super) fn build_property_rows(
                 ),
                 "pageWidth" => RowValue::PageWidth,
                 "checkbox" => RowValue::Checkbox(value == "true"),
-                "text" | "number" | "date" => RowValue::Custom(value.to_owned().into()),
+                "text" => RowValue::Custom(CustomKind::Text, value.to_owned().into()),
+                "number" => RowValue::Custom(CustomKind::Number, value.to_owned().into()),
+                "date" => RowValue::Custom(CustomKind::Date, value.to_owned().into()),
                 _ => return None,
             };
             let empty = match &value {
                 RowValue::Tags => store.views().defined_doc_tags(&meta.tags).is_empty(),
-                RowValue::Text(text) | RowValue::Custom(text) => text.is_empty(),
+                RowValue::Text(text) | RowValue::Custom(_, text) => text.is_empty(),
                 RowValue::Journal(date) => date.is_none(),
                 RowValue::Author(author) => author.is_none(),
                 RowValue::Template(checked) => !checked,
@@ -389,11 +399,8 @@ mod tests {
         let mut cache = CustomPropertyRowsCache::default();
         let (initial, settled) = property_rows(store, &mut cache, DOC, "2026-12-07", &|_| 0);
         assert!(settled);
-        assert!(
-            initial
-                .iter()
-                .any(|row| row.id.as_ref() == id && row.value == RowValue::Custom("7".into()))
-        );
+        assert!(initial.iter().any(|row| row.id.as_ref() == id
+            && row.value == RowValue::Custom(CustomKind::Number, "7".into())));
 
         let (locked_tx, locked_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -413,19 +420,13 @@ mod tests {
         writer.join().expect("writer join");
 
         assert!(!settled);
-        assert!(
-            cached
-                .iter()
-                .any(|row| row.id.as_ref() == id && row.value == RowValue::Custom("7".into()))
-        );
+        assert!(cached.iter().any(|row| row.id.as_ref() == id
+            && row.value == RowValue::Custom(CustomKind::Number, "7".into())));
 
         let (updated, settled) = property_rows(store, &mut cache, DOC, "2026-12-07", &|_| 0);
         assert!(settled);
-        assert!(
-            updated
-                .iter()
-                .any(|row| row.id.as_ref() == id && row.value == RowValue::Custom("42".into()))
-        );
+        assert!(updated.iter().any(|row| row.id.as_ref() == id
+            && row.value == RowValue::Custom(CustomKind::Number, "42".into())));
     }
 
     #[test]

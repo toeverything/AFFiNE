@@ -202,7 +202,7 @@ impl Panel<'_> {
         let search = self.input(
             &format!("{key}.search.{epoch}"),
             "",
-            "Select an option or create one",
+            Key::DocPropertiesTypeHere.t(locale),
             Rc::new(|_, _| false),
             false,
         );
@@ -279,7 +279,7 @@ impl Panel<'_> {
                     palette,
                 ))
                 .child(div().flex_1())
-                .children(checked.then(|| icon(icons::DONE, palette.text_primary)));
+                .children(checked.then(|| icon(icons::DONE, palette.accent)));
             let (more, more_stop) = {
                 let sections = self.sections.clone();
                 let id = option.id.clone();
@@ -434,7 +434,7 @@ impl Panel<'_> {
         let name = self.input(
             &format!("{base}.name"),
             &option.value,
-            "Option name",
+            Key::DocPageHeaderUntitled.t(self.locale()),
             rename,
             false,
         );
@@ -676,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn option_picker_fits_within_viewport_margin_and_shows_done_and_more_controls() {
+    fn option_picker_fits_within_viewport_margin_and_shows_accent_done_and_more_controls() {
         let key = "doc-arch/db-picker-test/row-sync";
         for (theme, theme_tag) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
             for (in_dialog, vp_w, vp_h, tag) in [
@@ -782,6 +782,42 @@ mod tests {
                     "{theme_tag} {tag}: option controls pick={pick:?} more={more:?} clipped outside picker={picker:?}"
                 );
 
+                if tag == "inspector-320" {
+                    let image = app.update(|cx| {
+                        handle
+                            .update(cx, |_, win, _| {
+                                win.render_to_image().expect("option picker")
+                            })
+                            .expect("view")
+                    });
+                    let palette = crate::palette_for(theme);
+                    let rgb = |color: ui::Hsla| {
+                        let color: ui::Rgba = color.into();
+                        [color.r, color.g, color.b].map(|c| c * 255.0)
+                    };
+                    let background = rgb(palette.bg_elevated);
+                    let accent = rgb(palette.accent);
+                    let delta = std::array::from_fn::<_, 3, _>(|c| accent[c] - background[c]);
+                    let length2 = delta.iter().map(|v| v * v).sum::<f32>();
+                    let right = (pick.x + pick.width) as u32;
+                    let has_accent = (pick.y as u32..(pick.y + pick.height) as u32).any(|y| {
+                        (right.saturating_sub(24)..right).any(|x| {
+                            let pixel = image.get_pixel(x, y);
+                            let offset = std::array::from_fn::<_, 3, _>(|c| {
+                                f32::from(pixel[c]) - background[c]
+                            });
+                            // The thin check can cover only part of a pixel.
+                            let coverage =
+                                (0..3).map(|c| offset[c] * delta[c]).sum::<f32>() / length2;
+                            (0.25..=1.05).contains(&coverage)
+                                && (0..3).all(|c| (offset[c] - coverage * delta[c]).abs() <= 12.0)
+                        })
+                    });
+                    assert!(
+                        has_accent,
+                        "{theme_tag}: selected option check uses the accent"
+                    );
+                }
                 if matches!(tag, "inspector-320" | "pageinfo-640") {
                     save_evidence(&app, handle, &format!("after-picker-{tag}-{theme_tag}.png"));
                 }

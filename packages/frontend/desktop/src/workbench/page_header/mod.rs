@@ -4,12 +4,15 @@
 //! The icon and the table are host slots of the editor page column, so they scroll with the page
 //! and use its content width. The `Use this template` banner stays above the editor.
 
+mod create_property_menu;
 pub(crate) mod doc_icon;
 mod icon_picker;
 mod properties_table;
 pub(crate) mod property_cells;
 mod property_rows;
 mod shell_ops;
+#[cfg(test)]
+mod table_edit_tests;
 mod tag_picker;
 
 use affine_i18n::Key;
@@ -17,7 +20,11 @@ pub(crate) use property_cells::set_doc_journal_date;
 pub(crate) use property_rows::doc_date_label;
 pub(in crate::workbench) use shell_ops::render_topbar_lock_control;
 
-use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 use playground::PageSlot;
 use ui::{
@@ -27,7 +34,10 @@ use ui::{
 };
 
 use super::DesktopShellView;
-use crate::{DesktopFlexExt, DesktopPalette, split_view::PaneId, theme_color, theme_tokens_for};
+use crate::{
+    DesktopFlexExt, DesktopPalette, doc_store::DatabaseBacklinks, split_view::PaneId, theme_color,
+    theme_tokens_for,
+};
 
 pub(crate) const TEMPLATE_BANNER_HEIGHT: f32 = 40.0;
 
@@ -45,6 +55,7 @@ pub(in crate::workbench) struct PropertiesTableState {
 pub(in crate::workbench) struct PropertiesTableEntry {
     state: PropertiesTableState,
     cached: Option<properties_table::CachedPropertyRows>,
+    database_backlinks: Rc<RefCell<DatabaseBacklinks>>,
 }
 
 /// One host `PageSlot` paired with its `(expected_height.ceil().to_bits(), content_key)`
@@ -203,8 +214,9 @@ impl HeaderTarget {
             )
             .on_click(move |_, window, app| {
                 let _ = shell.update(app, |this, cx| {
+                    let is_icon = matches!(kind, PageHeaderOverlayKind::Icon);
                     let overlay = PageHeaderOverlay::new(
-                        kind,
+                        kind.clone(),
                         this.state.store.active_workspace().id.clone(),
                         target.pane_id,
                         target.tab_id,
@@ -212,7 +224,7 @@ impl HeaderTarget {
                         anchor.get(),
                         this.new_page_header_search(cx),
                     );
-                    if matches!(kind, PageHeaderOverlayKind::Icon) && overlay.is_current(this) {
+                    if is_icon && overlay.is_current(this) {
                         icon_picker::prepare(this, &overlay, cx);
                     }
                     this.open_page_header_overlay(overlay, window, cx);
@@ -227,7 +239,7 @@ pub(crate) fn emoji_font() -> ui::Font {
     font
 }
 
-/// Overlay popover opened from the Page Header (Icon Picker or Tag Picker).
+/// A popover opened from the page header.
 pub(crate) struct PageHeaderOverlay {
     pub(crate) workspace_id: String,
     pub(crate) pane_id: PaneId,
@@ -239,13 +251,20 @@ pub(crate) struct PageHeaderOverlay {
     search: Entity<icon_picker::PickerSearch>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PageHeaderOverlayKind {
     Icon,
     Tag,
+    CreateProperty,
+    EditProperty(SharedString),
 }
 
 impl PageHeaderOverlay {
+    /// The controls of a popover live for one opening.
+    pub(crate) fn instance_id(&self) -> ui::EntityId {
+        self.search.entity_id()
+    }
+
     fn new(
         kind: PageHeaderOverlayKind,
         workspace_id: String,
@@ -352,9 +371,9 @@ fn render_template_banner(
         .into_any_element()
 }
 
-/// Render the floating Icon Picker or Tag Picker overlay at the shell root.
+/// Render the popover of the page header at the shell root.
 pub(crate) fn render_page_header_overlay(
-    shell: &DesktopShellView,
+    shell: &mut DesktopShellView,
     viewport: (f32, f32),
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -363,10 +382,32 @@ pub(crate) fn render_page_header_overlay(
     if !overlay.is_current(shell) {
         return None;
     }
-    match overlay.kind {
+    match &overlay.kind {
         PageHeaderOverlayKind::Icon => icon_picker::render(shell, overlay, palette, cx),
         PageHeaderOverlayKind::Tag => {
             Some(tag_picker::render(shell, overlay, viewport, palette, cx))
+        }
+        PageHeaderOverlayKind::CreateProperty => {
+            let overlay = shell.page_header_overlay.take()?;
+            let menu = create_property_menu::render(shell, &overlay, viewport, palette, cx);
+            shell.page_header_overlay = Some(overlay);
+            Some(menu)
+        }
+        PageHeaderOverlayKind::EditProperty(id) => {
+            let (rows, _) = shell
+                .page_header_property_rows
+                .entry(overlay.doc_id.clone())
+                .or_default()
+                .resolve(&shell.state.store, &overlay.doc_id);
+            let (info, _) = rows.iter().find(|(row, _)| row.id == id.as_ref())?;
+            Some(create_property_menu::render_editor(
+                shell,
+                overlay,
+                info.clone(),
+                viewport,
+                palette,
+                cx,
+            ))
         }
     }
 }

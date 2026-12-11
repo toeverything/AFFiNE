@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use affine_i18n::Key;
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText},
     refs::extract_outbound_doc_refs,
@@ -10,6 +11,7 @@ use ui::{
     Div, ElementId, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 use y_octo::{Any, TextDeltaOp, TextInsert};
 
@@ -58,11 +60,13 @@ fn block_is_in_edgeless_only_note(snapshot: &PageSnapshot, block_id: &str) -> bo
 }
 
 /// Expand `rich.delta` into human-readable plain text by resolving inline `@Doc` references
-/// (`attributes.reference.pageId`) and inline `latex` equations.
+/// (`attributes.reference.pageId`) and inline `latex` equations. A reference shows the title of
+/// its document, `Untitled` for an empty title, and `Page not found` for a document that is gone
+/// or in the trash.
 pub(crate) fn expand_rich_text_plain(
     store: &DesktopDocStore,
     rich: &RichText,
-    untitled: &str,
+    locale: Locale,
 ) -> String {
     if rich.delta.is_empty() {
         return rich.plain.clone();
@@ -80,12 +84,12 @@ pub(crate) fn expand_rich_text_plain(
                     Some(entry) if !entry.meta.trashed => {
                         let trimmed = entry.meta.title.trim();
                         if trimmed.is_empty() {
-                            untitled
+                            Key::DocPageHeaderUntitled.t(locale)
                         } else {
                             trimmed
                         }
                     }
-                    _ => "Deleted doc",
+                    _ => Key::ShellWorkbenchPageNotFound.t(locale),
                 };
                 out.push_str(label);
                 continue;
@@ -102,18 +106,52 @@ pub(crate) fn expand_rich_text_plain(
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn missing_document_references_follow_the_shell_language() {
+        let state =
+            crate::DesktopAppState::seed_showcase(ui_tokens::ThemeMode::Light, "2026-12-07");
+        let mut reference = y_octo::AHashMap::default();
+        reference.insert("pageId".into(), Any::String("missing-doc".into()));
+        let rich = RichText {
+            plain: " ".into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(" ".into()),
+                format: Some(BTreeMap::from([(
+                    "reference".into(),
+                    Any::Object(Box::new(reference)),
+                )])),
+            }],
+        };
+        for (locale, expected) in [
+            (Locale::En, "Page not found"),
+            (Locale::ZhHans, "404 - 页面未找到"),
+        ] {
+            assert_eq!(
+                expand_rich_text_plain(&state.store, &rich, locale),
+                expected
+            );
+        }
+    }
+}
+
 fn block_preview_text(
     store: &DesktopDocStore,
     node: &BlockNode,
     fallback_title: &str,
-    untitled: &str,
+    locale: Locale,
 ) -> String {
     let raw = match &node.content {
         BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
-            expand_rich_text_plain(store, text, untitled)
+            expand_rich_text_plain(store, text, locale)
         }
-        BlockContent::Frame { title, .. } => expand_rich_text_plain(store, title, untitled),
-        BlockContent::Database(db) => expand_rich_text_plain(store, &db.title, untitled),
+        BlockContent::Frame { title, .. } => expand_rich_text_plain(store, title, locale),
+        BlockContent::Database(db) => expand_rich_text_plain(store, &db.title, locale),
         BlockContent::Code { text, .. } => text.lines().next().unwrap_or_default().to_owned(),
         BlockContent::Latex { latex } => latex.clone(),
         BlockContent::EmbedLinkedDoc { caption, .. }
@@ -134,7 +172,7 @@ pub(super) fn collect_backlink_excerpts(
     source_doc_id: &str,
     target_doc_id: &str,
     fallback_title: &str,
-    untitled: &str,
+    locale: Locale,
 ) -> Vec<BacklinkExcerpt> {
     let Some(entry) = store.get_doc(source_doc_id) else {
         return Vec::new();
@@ -150,7 +188,7 @@ pub(super) fn collect_backlink_excerpts(
         let Some(node) = entry.snapshot.block(&edge.source_block_id) else {
             continue;
         };
-        let preview = block_preview_text(store, node, fallback_title, untitled);
+        let preview = block_preview_text(store, node, fallback_title, locale);
         if preview.is_empty() {
             continue;
         }

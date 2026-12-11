@@ -152,6 +152,12 @@ impl Properties {
             (PropertiesLocation::PageInformation(_), LinkDirection::Outgoing) => {
                 "desktop.header.info.outgoing."
             }
+            (PropertiesLocation::PageHeader, LinkDirection::Backlinks) => {
+                "desktop.page_header.backlink."
+            }
+            (PropertiesLocation::PageHeader, LinkDirection::Outgoing) => {
+                "desktop.page_header.outgoing."
+            }
         };
         let id = &doc.id;
         row.snapshot(

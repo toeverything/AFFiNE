@@ -410,13 +410,7 @@ fn collect_backlink_items(
         .unwrap_or(Key::DocPageHeaderUntitled.t(locale));
     for meta in store.backlinks_for(doc_id) {
         if seen.insert(meta.id.clone()) {
-            let excerpts = collect_backlink_excerpts(
-                store,
-                &meta.id,
-                doc_id,
-                target_title,
-                Key::DocPageHeaderUntitled.t(locale),
-            );
+            let excerpts = collect_backlink_excerpts(store, &meta.id, doc_id, target_title, locale);
             rows.push(FooterLinkItem {
                 id: meta.id.clone(),
                 title: meta.title.clone(),
@@ -1101,7 +1095,7 @@ mod tests {
                 "doc-arch",
                 "doc-sync",
                 "Offline Sync Protocol v1",
-                "Untitled",
+                Locale::En,
             );
             assert!(
                 excerpts.iter().any(|e| {

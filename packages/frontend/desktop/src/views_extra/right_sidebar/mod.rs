@@ -20,7 +20,11 @@ use std::{cell::Cell, rc::Rc};
 
 use affine_i18n::Key;
 use frame_title_input::FrameTitleInput;
-pub(crate) use properties::render_doc_info_body;
+pub(crate) use properties::{
+    PageHeaderBacklinks, PageHeaderMenuScroll, PropertyValueField, render_doc_info_body,
+    render_page_header_database_backlinks, render_page_header_date_value,
+    render_page_header_property_editor,
+};
 use reorder::{ReorderList, frame_order_updates, write_frame_order};
 
 use ui::{

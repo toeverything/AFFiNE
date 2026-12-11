@@ -18,7 +18,7 @@ use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
-    HeaderTarget, KeyedPageSlot, PropertiesTableEntry, PropertiesTableState,
+    HeaderTarget, KeyedPageSlot, PageHeaderOverlayKind, PropertiesTableEntry, PropertiesTableState,
     property_cells::{Edit, row_icon, toggle_icon},
     property_rows::{PropertyRow, build_property_rows, resolve_custom_rows},
 };
@@ -26,13 +26,13 @@ use crate::{
     DesktopFlexExt, DocInspectorTab,
     doc_store::{CustomRows, DesktopDocStore},
     theme_color, theme_tokens_for,
-    views_extra::LocalZone,
+    views_extra::{LocalZone, PageHeaderBacklinks, render_page_header_database_backlinks},
     workbench::DesktopShellView,
 };
 
 pub(super) const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 8.0;
-const NAME_WIDTH: f32 = 160.0;
+pub(super) const NAME_WIDTH: f32 = 160.0;
 pub(super) const CELL_PADDING: f32 = 4.0;
 /// Space of the 0.5 px web line, on the pixel grid.
 const DIVIDER_HEIGHT: f32 = 1.0;
@@ -57,11 +57,13 @@ pub(super) struct TagChipSnapshot {
 
 /// Pre-snapshotted render inputs for `WorkspacePropertiesTable`.
 pub(super) struct TableSnapshot {
+    pub(super) workspace: String,
     pub(super) theme: ThemeMode,
     pub(super) locale: Locale,
     pub(super) default_mode: Option<DocMode>,
     pub(super) effective_full_width: bool,
     pub(super) tags: Rc<[TagChipSnapshot]>,
+    backlinks: Option<PageHeaderBacklinks>,
 }
 
 /// Cached expanded/collapsed property rows, measured height, and content key for one open table.
@@ -148,11 +150,13 @@ pub(super) fn slot(
         let height = expected_height(None, &[]);
         let content = closed_content_key(target, theme, locale);
         let snapshot = TableSnapshot {
+            workspace: shell.state.store.active_workspace().id.clone(),
             theme,
             locale,
             default_mode: None,
             effective_full_width: false,
             tags: Rc::from([]),
+            backlinks: None,
         };
         let slot = target.slot(height, content, cx, move |target, shell| {
             Table::new(target, &snapshot, shell).render(None, &[])
@@ -175,7 +179,6 @@ pub(super) fn slot(
         (Rc::from([]), 0, true)
     };
 
-    let doc_meta_hash = doc_meta_hash(&shell.state.store, &target.doc_id);
     let default_mode = shell
         .state
         .store
@@ -189,9 +192,21 @@ pub(super) fn slot(
         target.doc_id.clone(),
     );
 
+    let entry = shell.page_header_expanded.entry(key.clone()).or_default();
+    let store = &shell.state.store;
+    let (backlinks, db_settled) =
+        store.database_backlink_rows(&target.doc_id, &mut entry.database_backlinks.borrow_mut());
+    let mut backlink_key = DefaultHasher::new();
+    for row in backlinks.iter() {
+        let revision = store.docs.get(&row.doc_id).map(|source| source.revision);
+        (&row.key, &row.database_name, &row.doc_title, revision).hash(&mut backlink_key);
+    }
+    let backlink_key = backlink_key.finish();
+    let doc_meta_hash = ui::hash(&(doc_meta_hash(store, &target.doc_id), backlink_key));
+    let settled = settled && db_settled;
     let (rows, tags, height, content) = resolve_table_rows(
-        shell.page_header_expanded.entry(key).or_default(),
-        &shell.state.store,
+        entry,
+        store,
         &shell.local_zone,
         &definitions,
         rows_builds,
@@ -205,14 +220,20 @@ pub(super) fn slot(
         target,
         state,
         doc_meta_hash,
+        backlink_key,
     );
 
     let snapshot = TableSnapshot {
+        workspace: key.0.clone(),
         theme,
         locale,
         default_mode,
         effective_full_width,
         tags,
+        backlinks: (!backlinks.is_empty()).then(|| PageHeaderBacklinks {
+            rows: backlinks,
+            cache: entry.database_backlinks.clone(),
+        }),
     };
     let slot = target.slot(height, content, cx, move |target, shell| {
         Table::new(target, &snapshot, shell).render(Some(state), &rows)
@@ -237,6 +258,7 @@ fn resolve_table_rows(
     target: &HeaderTarget,
     state: PropertiesTableState,
     doc_meta_hash: u64,
+    backlink_key: u64,
 ) -> (Rc<[PropertyRow]>, Rc<[TagChipSnapshot]>, f32, u64) {
     let meta_rev = store.derived.meta_rev;
     if settled
@@ -290,6 +312,7 @@ fn resolve_table_rows(
         effective_full_width,
         &rows,
         &tags,
+        backlink_key,
     );
     if settled {
         if let Some(cached) = entry.cached.as_mut() {
@@ -398,6 +421,7 @@ fn content_key(
     effective_full_width: bool,
     rows: &[PropertyRow],
     tags: &[TagChipSnapshot],
+    backlink_key: u64,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     (
@@ -418,6 +442,7 @@ fn content_key(
         (&row.id, &row.label, &row.value, row.hidden).hash(&mut hasher);
     }
     tags.hash(&mut hasher);
+    backlink_key.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -480,7 +505,23 @@ impl<'a> Table<'a> {
                         .child(self.section_header(state))
                         .children((!state.section_collapsed).then(|| self.section(state, rows))),
                 )
-                .child(self.divider().mt(px(ROW_GAP)));
+                .child(self.divider().mt(px(ROW_GAP)))
+                .children(
+                    self.snapshot
+                        .backlinks
+                        .clone()
+                        .zip(self.shell.upgrade())
+                        .map(|(backlinks, shell)| {
+                            render_page_header_database_backlinks(
+                                shell,
+                                self.target.doc_id.clone(),
+                                self.snapshot.workspace.clone(),
+                                (self.target.pane_id, self.target.tab_id),
+                                self.target.palette,
+                                backlinks,
+                            )
+                        }),
+                );
         }
         root.into_any_element()
     }
@@ -547,7 +588,7 @@ impl<'a> Table<'a> {
         })
     }
 
-    pub(super) fn open_sidebar_on_click(&self, element: Stateful<Div>) -> Stateful<Div> {
+    fn open_sidebar_on_click(&self, element: Stateful<Div>) -> Stateful<Div> {
         let pane_id = self.target.pane_id;
         let shell = self.shell.clone();
         element.cursor_pointer().on_click(move |_, _, app| {
@@ -662,8 +703,19 @@ impl<'a> Table<'a> {
         icon: icons::IconDef,
     ) -> Stateful<Div> {
         let hover = self.target.palette.hover_overlay;
+        self.action_button_style(self.part(part), label, icon)
+            .hover(move |style| style.bg(hover))
+    }
+
+    /// The content and box of an action button. The caller gives it its hover background.
+    fn action_button_style(
+        &self,
+        button: Stateful<Div>,
+        label: impl Into<SharedString>,
+        icon: icons::IconDef,
+    ) -> Stateful<Div> {
         let label = label.into();
-        self.part(part)
+        button
             .snapshot_text(label.clone())
             .flex()
             .flex_shrink(0.0)
@@ -674,24 +726,30 @@ impl<'a> Table<'a> {
             .pr(px(8.0))
             .rounded(px(4.0))
             .text_color(self.text_tertiary)
-            .hover(move |style| style.bg(hover))
             .child(row_icon(icon, self.icon_secondary))
             .child(label)
     }
 
-    /// Both actions open the properties sidebar, which creates and arranges properties.
+    /// `Add property` opens the menu of the property types, and `Config properties` opens the
+    /// properties sidebar, which arranges the properties.
     fn actions(&self) -> Div {
         const GROUP: &str = "page-header-property-actions";
         let mut actions = div().group(GROUP).flex().w_full().pt(px(2.0));
         if !self.target.readonly {
+            let trigger = self.target.picker_trigger(
+                self.target.element_id("properties.add"),
+                self.target.snapshot("properties.add"),
+                PageHeaderOverlayKind::CreateProperty,
+                self.shell,
+            );
             let add = self
-                .action_button(
-                    "properties.add",
+                .action_button_style(
+                    trigger,
                     Key::DocPageHeaderAddProperty.t(self.locale),
                     icons::PLUS,
                 )
                 .w(px(NAME_WIDTH));
-            actions = actions.child(self.open_sidebar_on_click(add));
+            actions = actions.child(add);
         }
         let config = self
             .action_button(
@@ -706,17 +764,6 @@ impl<'a> Table<'a> {
     }
 
     fn row(&self, row: &PropertyRow) -> Div {
-        let name = div()
-            .flex()
-            .flex_shrink(0.0)
-            .items_center()
-            .gap(px(6.0))
-            .w(px(NAME_WIDTH))
-            .h(px(ROW_HEIGHT))
-            .p(px(CELL_PADDING))
-            .text_color(self.text_tertiary)
-            .child(row_icon(row.icon, self.icon_secondary))
-            .child(div().flex_1().min_w_0().truncate().child(row.label.clone()));
         div()
             .snapshot(
                 self.target.snapshot_prop(&row.id),
@@ -727,7 +774,7 @@ impl<'a> Table<'a> {
             .gap(px(4.0))
             .w_full()
             .min_h(px(ROW_HEIGHT))
-            .child(name)
+            .child(self.property_name(row))
             .child(self.value(row))
     }
 }
@@ -1052,6 +1099,7 @@ mod tests {
                             show_hidden: true,
                         },
                         unsettled_hash,
+                        0,
                     );
                     assert!(
                         !rows.is_empty(),

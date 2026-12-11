@@ -2,8 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::{
-    App, Bounds, Div, ElementId, FocusHandle, InteractiveElement, ParentElement, Pixels, Styled,
-    Window, canvas, div, px,
+    App, Bounds, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, Stateful, Styled, Window, canvas, div, px,
 };
 
 use super::PropertyFocusStop;
@@ -15,11 +15,31 @@ struct MenuScroll {
     focused: Rc<Cell<Option<FocusHandle>>>,
 }
 
+pub(crate) struct PageHeaderMenuScroll {
+    pub(crate) id: ElementId,
+    pub(crate) content: Stateful<Div>,
+    pub(crate) width: Pixels,
+    pub(crate) max_height: Pixels,
+}
+
+impl RenderOnce for PageHeaderMenuScroll {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        scroll_menu(
+            self.id,
+            self.content,
+            Vec::new(),
+            (self.width, self.max_height),
+            window,
+            app,
+        )
+    }
+}
+
 /// `content` in a viewport `width` wide and at most `max_height` tall (less in a short window)
 /// that the wheel scrolls and that keeps the focused stop in view.
 pub(super) fn scroll_menu(
     id: ElementId,
-    content: Div,
+    content: impl IntoElement + InteractiveElement,
     stops: Vec<PropertyFocusStop>,
     (width, max_height): (Pixels, Pixels),
     window: &mut Window,

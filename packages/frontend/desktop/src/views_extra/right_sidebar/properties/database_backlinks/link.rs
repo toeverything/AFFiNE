@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use affine_i18n::Key;
 use blocksuite_playground_doc::{
     read::{DatabaseCellValue, DatabaseColumn},
     schema::DatabaseCellSpec,
@@ -50,7 +51,8 @@ impl Panel<'_> {
                 });
                 saved
             });
-            let field = self.input(&format!("{key}.value"), &url, "Empty", close, false);
+            let empty = Key::DocPageHeaderEmpty.t(self.locale());
+            let field = self.input(&format!("{key}.value"), &url, empty, close, false);
             let handle = field.read(self.app).focus_stop().handle;
             let focused = handle.is_focused(self.window);
             if seen && !focused {
@@ -81,7 +83,8 @@ impl Panel<'_> {
             .min_h(px(30.0))
             .px(px(6.0));
         if url.is_empty() {
-            cell = cell.child(div().flex_1().text_color(palette.text_muted).child("Empty"));
+            let empty = Key::DocPageHeaderEmpty.t(self.locale());
+            cell = cell.child(div().flex_1().text_color(palette.text_muted).child(empty));
         } else {
             let label = url
                 .strip_prefix("https://")

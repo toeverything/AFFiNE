@@ -1,5 +1,6 @@
 //! The context menu of an app tab, with the items of the web desktop tab menu.
 
+use affine_i18n::Key;
 use ui::{
     AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseDownEvent,
     ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled, Window, anchored,
@@ -110,30 +111,38 @@ fn groups(
     shell: &DesktopShellView,
     tab: u64,
     wide: bool,
-) -> Option<Vec<Vec<(Action, &'static str, &'static str)>>> {
+) -> Option<Vec<Vec<(Action, &'static str, Key)>>> {
     let split = &shell.state.split;
     let pane = &split.panes[0];
     let pinned = pane.tabs[pane.tab_index(tab)?].pinned;
     let split_view = if !split.app_tab_split_panes(tab).is_empty() {
-        Some((Action::Separate, "separate", "Separate tabs"))
+        Some((Action::Separate, "separate", Key::DesktopTabMenuSeparate))
     } else {
-        wide.then_some((Action::OpenInSplitView, "split", "Open in split view"))
+        wide.then_some((
+            Action::OpenInSplitView,
+            "split",
+            Key::ShellWorkbenchOpenInSplitView,
+        ))
     };
     let mut groups = vec![
         vec![
             if pinned {
-                (Action::Pin(false), "unpin", "Unpin tab")
+                (Action::Pin(false), "unpin", Key::DesktopTabMenuUnpin)
             } else {
-                (Action::Pin(true), "pin", "Pin tab")
+                (Action::Pin(true), "pin", Key::DesktopTabMenuPin)
             },
-            (Action::Duplicate, "duplicate", "Duplicate tab"),
+            (Action::Duplicate, "duplicate", Key::DesktopTabMenuDuplicate),
         ],
         split_view.into_iter().collect(),
     ];
     if pane.tabs.len() > 1 {
         groups.push(vec![
-            (Action::Close, "close", "Close tab"),
-            (Action::CloseOthers, "close_others", "Close other tabs"),
+            (Action::Close, "close", Key::DesktopTabMenuClose),
+            (
+                Action::CloseOthers,
+                "close_others",
+                Key::DesktopTabMenuCloseOthers,
+            ),
         ]);
     }
     groups.retain(|group| !group.is_empty());
@@ -162,6 +171,7 @@ pub(super) fn render_tab_menu(
         return None;
     }
     let groups = groups(shell, tab, f32::from(viewport.width) >= SPLIT_BREAKPOINT)?;
+    let locale = shell.state.locale();
     let mut panel = div()
         .id("desktop.app_tabs.menu")
         .snapshot(
@@ -204,6 +214,7 @@ pub(super) fn render_tab_menu(
             );
         }
         for (action, id, label) in group {
+            let label = label.t(locale);
             let (state, shell) = (state.clone(), shell_entity.clone());
             panel = panel.child(
                 div()

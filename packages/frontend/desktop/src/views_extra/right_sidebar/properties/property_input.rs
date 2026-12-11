@@ -16,12 +16,57 @@ const LINE_HEIGHT: Pixels = px(22.0);
 
 pub(super) type Commit = std::rc::Rc<dyn Fn(String, &mut ui::App) -> bool>;
 
+/// A custom property value field of another table, the field that the properties sidebar edits a
+/// `text`, `number`, or `date` value with. It keeps its text under `key` and calls `commit` with
+/// a changed text on `Enter` or when it loses the focus.
+pub(crate) struct PropertyValueField {
+    pub(crate) key: ui::ElementId,
+    pub(crate) value: String,
+    pub(crate) placeholder: &'static str,
+    pub(crate) snapshot: ui::SnapshotId,
+    pub(crate) palette: DesktopPalette,
+    pub(crate) multiline: bool,
+    pub(crate) commit: Commit,
+}
+
+impl ui::RenderOnce for PropertyValueField {
+    fn render(self, window: &mut Window, app: &mut ui::App) -> impl IntoElement {
+        let Self {
+            key,
+            value,
+            placeholder,
+            snapshot,
+            palette,
+            multiline,
+            commit,
+        } = self;
+        let field = window.use_keyed_state(key, app, |_, cx| {
+            PropertyInput::new(
+                value.clone(),
+                placeholder,
+                snapshot.clone(),
+                palette,
+                Some(commit),
+                multiline,
+                cx,
+            )
+        });
+        field.update(app, |field, _| {
+            field.palette = palette;
+            field.placeholder = placeholder;
+            field.snapshot = snapshot;
+            field.sync_source(&value, window);
+        });
+        field
+    }
+}
+
 pub(super) struct PropertyInput {
     buffer: Utf16ImeBuffer,
     focus: PropertyFocusStop,
     source: String,
     placeholder: &'static str,
-    snapshot: String,
+    snapshot: ui::SnapshotId,
     commit: Option<Commit>,
     blur: Option<Subscription>,
     palette: DesktopPalette,
@@ -66,7 +111,7 @@ impl PropertyInput {
     pub(super) fn new(
         text: String,
         placeholder: &'static str,
-        snapshot: String,
+        snapshot: ui::SnapshotId,
         palette: DesktopPalette,
         commit: Option<Commit>,
         multiline: bool,
@@ -433,8 +478,8 @@ impl Render for PropertyInput {
             self.single_line_field(focused, cx).into_any_element()
         };
         let field = div()
-            .id(ui::SharedString::from(self.snapshot.clone()))
-            .snapshot(ui::snap_id!("{}", self.snapshot), None)
+            .id(&self.focus.handle)
+            .snapshot(self.snapshot.clone(), None)
             .snapshot_focused(focused)
             .track_focus(&focus)
             .tab_stop(tab_stop)
@@ -623,7 +668,7 @@ mod tests {
                                 PropertyInput::new(
                                     String::new(),
                                     "Empty",
-                                    "probe.input".into(),
+                                    ui::snap_id!("probe.input"),
                                     crate::palette_for(ThemeMode::Light),
                                     None,
                                     multiline,

@@ -20,7 +20,11 @@ pub(crate) use journals::{LocalZone, render_journals};
 pub(crate) use outline_rail::render_outline_rail;
 pub(crate) use public_reader::render_public_doc_reader;
 pub use right_sidebar::WORKBENCH_SIDEBAR_WIDTH;
-pub(crate) use right_sidebar::{render_doc_info_body, render_doc_inspector};
+pub(crate) use right_sidebar::{
+    PageHeaderBacklinks, PageHeaderMenuScroll, PropertyValueField, render_doc_info_body,
+    render_doc_inspector, render_page_header_database_backlinks, render_page_header_date_value,
+    render_page_header_property_editor,
+};
 use scroll::vertical_scroll;
 pub(crate) use trash::{
     TRASH_FOOTER_HEIGHT, capture_trash_confirm_key, has_active_trash_confirm, render_trash_footer,

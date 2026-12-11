@@ -13,13 +13,16 @@ use ui_tokens::icons;
 
 use super::{
     PageHeaderOverlayKind,
-    properties_table::{CELL_PADDING, ROW_HEIGHT, TOGGLE_CLOSED, Table, TagChipSnapshot},
-    property_rows::{PropertyRow, RowValue},
+    properties_table::{
+        CELL_PADDING, NAME_WIDTH, ROW_HEIGHT, TOGGLE_CLOSED, Table, TagChipSnapshot,
+    },
+    property_rows::{CustomKind, PropertyRow, RowValue},
 };
 use crate::{
     DesktopFlexExt,
     doc_store::{DesktopDocStore, PageWidth},
     theme_color, theme_shadow, theme_tokens_for,
+    views_extra::{PropertyValueField, render_page_header_date_value},
 };
 
 const TAG_HEIGHT: f32 = 22.0;
@@ -29,6 +32,45 @@ const TAG_REMOVE_SIZE: f32 = 24.0;
 pub(super) type Edit = Rc<dyn Fn(&mut DesktopDocStore, &str) -> bool>;
 
 impl<'a> Table<'a> {
+    pub(super) fn property_name(&self, row: &PropertyRow) -> impl IntoElement {
+        let can_edit = !self.target.readonly
+            && matches!(row.value, RowValue::Custom(..) | RowValue::Checkbox(_));
+        let id = &row.id;
+        let element = self
+            .target
+            .keyed_element_id("page_header.property_name", id.clone());
+        let name = if can_edit {
+            let snapshot = if self.target.pane_idx == 0 {
+                ui::snap_id!("desktop.page_header.prop.{id}.name")
+            } else {
+                ui::snap_id!(
+                    "desktop.pane.{}.page_header.prop.{id}.name",
+                    self.target.pane_idx
+                )
+            };
+            self.target
+                .picker_trigger(
+                    element,
+                    snapshot,
+                    PageHeaderOverlayKind::EditProperty(id.clone()),
+                    self.shell,
+                )
+                .rounded(px(4.0))
+        } else {
+            div().id(element)
+        };
+        name.flex()
+            .flex_shrink(0.0)
+            .items_center()
+            .gap(px(6.0))
+            .w(px(NAME_WIDTH))
+            .h(px(ROW_HEIGHT))
+            .p(px(CELL_PADDING))
+            .text_color(self.text_tertiary)
+            .child(row_icon(row.icon, self.icon_secondary))
+            .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
+    }
+
     pub(super) fn value(&self, row: &PropertyRow) -> AnyElement {
         let editable = !self.target.readonly;
         // As `DesktopTagsInlineEditor`, the whole value of an editable Tags row opens the picker.
@@ -94,14 +136,18 @@ impl<'a> Table<'a> {
                 }
                 .into_any_element()
             }
-            RowValue::Custom(text) => {
-                let cell = hoverable(cell).child(self.text_or_empty(text));
-                if editable {
-                    self.open_sidebar_on_click(cell).into_any_element()
-                } else {
-                    cell.into_any_element()
-                }
+            RowValue::Custom(kind, text) if editable => self.custom_field(row, *kind, text),
+            RowValue::Custom(CustomKind::Date, date) => {
+                let value = crate::locale_format::calendar_date(self.locale, date)
+                    .unwrap_or_default()
+                    .into();
+                hoverable(cell)
+                    .child(self.text_or_empty(&value))
+                    .into_any_element()
             }
+            RowValue::Custom(_, text) => hoverable(cell)
+                .child(self.text_or_empty(text))
+                .into_any_element(),
             RowValue::Journal(date) => {
                 let cell = hoverable(cell)
                     .child(self.checkbox(date.is_some()))
@@ -225,6 +271,90 @@ impl<'a> Table<'a> {
                     .into_any_element()
             }
         }
+    }
+
+    /// The editable values of a page use the fields and calendar of the properties sidebar.
+    fn custom_field(&self, row: &PropertyRow, kind: CustomKind, text: &SharedString) -> AnyElement {
+        let (target, shell, id) = (self.target.clone(), self.shell.clone(), row.id.to_string());
+        let workspace = self.snapshot.workspace.clone();
+        let commit = Rc::new(move |value: String, app: &mut ui::App| {
+            shell
+                .update(app, |this, cx| {
+                    if this.state.store.active_workspace().id != workspace
+                        || this.is_pane_readonly(target.pane_id, target.tab_id, &target.doc_id)
+                    {
+                        return false;
+                    }
+                    this.sync_editors(cx);
+                    let changed =
+                        this.state
+                            .store
+                            .set_custom_property_value(&target.doc_id, &id, &value);
+                    if changed {
+                        this.flush_persistence();
+                        cx.notify();
+                    }
+                    changed
+                })
+                .unwrap_or(false)
+        });
+        let snapshot = if self.target.pane_idx == 0 {
+            ui::snap_id!("desktop.page_header.prop.{}.input", row.id)
+        } else {
+            ui::snap_id!(
+                "desktop.pane.{}.page_header.prop.{}.input",
+                self.target.pane_idx,
+                row.id
+            )
+        };
+        let key = ui::ElementId::NamedInteger(
+            SharedString::new_static("page-header-property-value"),
+            ui::hash(&(
+                self.target.pane_id,
+                self.target.tab_id,
+                self.snapshot.workspace.as_str(),
+                self.target.doc_id.as_str(),
+                row.id.as_ref(),
+            )),
+        );
+        let field = match kind {
+            CustomKind::Date => self.shell.upgrade().map(|shell| {
+                render_page_header_date_value(
+                    shell,
+                    self.target.doc_id.clone(),
+                    self.snapshot.workspace.clone(),
+                    (self.target.pane_id, self.target.tab_id),
+                    self.target.palette,
+                    (row.id.to_string(), text.to_string()),
+                    commit,
+                )
+                .into_any_element()
+            }),
+            CustomKind::Text | CustomKind::Number => Some(
+                ui::ViewElement::new(PropertyValueField {
+                    key,
+                    value: text.to_string(),
+                    placeholder: Key::DocPageHeaderEmpty.t(self.locale),
+                    snapshot,
+                    palette: self.target.palette,
+                    multiline: kind == CustomKind::Text,
+                    commit,
+                })
+                .into_any_element(),
+            ),
+        };
+        div()
+            .id(self
+                .target
+                .keyed_element_id("page_header.prop_value", row.id.clone()))
+            .snapshot(
+                self.target.snapshot_prop_value(&row.id),
+                Some("desktop.workbench"),
+            )
+            .flex_1()
+            .min_w_0()
+            .children(field)
+            .into_any_element()
     }
 
     fn text_or_empty(&self, text: &SharedString) -> Div {

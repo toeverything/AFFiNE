@@ -88,9 +88,10 @@ impl Properties {
         let shell = self.shell.clone();
         let (doc, workspace) = (self.doc.clone(), self.workspace.clone());
         let location = self.location.clone();
-        let id = match location {
-            PropertiesLocation::Inspector => "desktop.inspector.tag.add",
-            PropertiesLocation::PageInformation(_) => "desktop.header.info.tag.add",
+        let snapshot = match location {
+            PropertiesLocation::Inspector => ui::snap_id!("desktop.inspector.tag.add"),
+            PropertiesLocation::PageInformation(_) => ui::snap_id!("desktop.header.info.tag.add"),
+            PropertiesLocation::PageHeader => ui::snap_id!("desktop.page_header.tag.add"),
         };
         let toggle = move |window: &mut Window, app: &mut App| {
             let input = if picker.read(app).input.is_none() {
@@ -139,8 +140,8 @@ impl Properties {
         let palette = self.palette;
         let can_tab = is_closed && self.accepts_input;
         let trigger = div()
-            .id(id)
-            .snapshot(id, Some(self.location.parent_snapshot()))
+            .id(&stop.handle)
+            .snapshot(snapshot, Some(self.location.parent_snapshot()))
             .snapshot_text(label)
             .snapshot_focused(stop.handle.is_focused(window))
             .track_focus(&stop.handle.clone().tab_stop(can_tab))
@@ -487,9 +488,10 @@ impl Render for TagInput {
             self.focus.handle.focus(window, cx);
             window.request_virtual_keyboard();
         }
-        let id = match self.location {
-            PropertiesLocation::Inspector => "desktop.inspector.tag.input",
-            PropertiesLocation::PageInformation(_) => "desktop.header.info.tag.input",
+        let snapshot = match self.location {
+            PropertiesLocation::Inspector => ui::snap_id!("desktop.inspector.tag.input"),
+            PropertiesLocation::PageInformation(_) => ui::snap_id!("desktop.header.info.tag.input"),
+            PropertiesLocation::PageHeader => ui::snap_id!("desktop.page_header.tag.input"),
         };
         let (selection, _) = self.buffer.shown_selection();
         let marked = self.buffer.marked_range();
@@ -506,8 +508,8 @@ impl Render for TagInput {
         };
         let line_focus = focus.clone();
         div()
-            .id(id)
-            .snapshot(id, Some(self.location.parent_snapshot()))
+            .id(&self.focus.handle)
+            .snapshot(snapshot, Some(self.location.parent_snapshot()))
             .snapshot_text(shown_text)
             .snapshot_focused(focus.is_focused(window))
             .track_focus(&focus)

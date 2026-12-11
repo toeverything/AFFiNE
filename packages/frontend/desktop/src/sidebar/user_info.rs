@@ -260,7 +260,7 @@ fn user_info_menu(
         .children(admin.then(|| {
             menu_action_row(
                 "sidebar-user-admin",
-                ui_tokens::icons::SETTINGS.svg.as_bytes(),
+                ui_tokens::icons::ADMIN.svg.as_bytes(),
                 Key::SettingsAdminTitle.t(locale),
                 palette.text_secondary,
                 palette.text_primary,
@@ -820,6 +820,8 @@ mod tests {
                             view.cloud
                                 .access
                                 .insert(scope.clone(), AccountAccess::Active);
+                            view.cloud.session_epochs.insert(scope.clone(), 1);
+                            view.cloud.admin_viewers.insert(scope.clone(), (1, true));
                             view.cloud.accounts.entry(scope).or_default().profile =
                                 Some(AccountProfile {
                                     id: "lin".into(),
@@ -854,6 +856,7 @@ mod tests {
                         let frame = window.frame_snapshot();
                         for (id, label) in [
                             ("sidebar-user-settings", "Account Settings"),
+                            ("sidebar-user-admin", "Admin Panel"),
                             ("sidebar-user-sign-out", "Sign out"),
                         ] {
                             assert_eq!(frame.elements[id].text.as_deref(), Some(label));
