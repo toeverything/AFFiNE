@@ -149,11 +149,15 @@ impl PlaygroundView {
             .map(Cow::Borrowed)
     }
     pub(crate) fn preedit_snapshot(&self) -> Option<PageSnapshot> {
-        if self.has_inline_preedit()
-            && let Some(mut snap) = self.page_snapshot().cloned()
-            && self.apply_inline_preedit_to_snapshot(&mut snap)
+        if self.inline_preedit_needs_snapshot()
+            && let Some(snapshot) = self.page_snapshot()
         {
-            return Some(snap);
+            let mut snapshot = clone_inline_preedit_snapshot(snapshot);
+            if self.apply_table_cell_preedit_to_snapshot(&mut snapshot)
+                || self.apply_database_cell_preedit_to_snapshot(&mut snapshot)
+            {
+                return Some(snapshot);
+            }
         }
         let pre = self.editor.preedit.as_ref()?;
         let (start, end) = self.composition_endpoints()?;
@@ -762,24 +766,46 @@ impl PlaygroundView {
     }
 }
 
+fn clone_inline_preedit_snapshot(snapshot: &PageSnapshot) -> PageSnapshot {
+    #[cfg(test)]
+    tests::INLINE_SNAPSHOT_CLONES.with(|count| count.set(count.get() + 1));
+    snapshot.clone()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        time::Duration,
+    };
 
-    use blocksuite_playground_doc::schema::{BlockSpec, ListType, ParagraphType};
+    use blocksuite_editor::database::{ActiveCellEditor, ColumnMenuState};
+    use blocksuite_playground_doc::{
+        read::{BlockContent, DatabaseCellValue, PageSnapshot},
+        schema::{
+            BlockSpec, DatabaseCellSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec,
+            ListType, ParagraphType,
+        },
+    };
+    use serde_json::json;
     use ui::{
-        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowHandle,
-        WindowOptions, point, px, size,
+        AppContext as _, Application, Bounds, EntityInputHandler as _, HeadlessPlatform,
+        WindowBounds, WindowHandle, WindowOptions, point, px, size,
     };
     use y_octo::{Any, SessionValue, TextDeltaOp, TextInsert};
 
     use crate::{
         DocState, HOME_PAGE_ID, PlaygroundOptions, PlaygroundView,
         block_flow::{FlowLayout, FlowRect},
-        editor_session::{DocPoint, DocumentSelection},
-        overlays::{self, TextSelectionStyle},
+        editor_session::{DocPoint, DocumentSelection, text_content},
+        overlays::{self, InlineTargetEnd, TextSelectionStyle},
         theme::register_bundled_fonts,
     };
+
+    thread_local! {
+        pub(super) static INLINE_SNAPSHOT_CLONES: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// Line boxes from the full UTF-16 length of every block that is not the last selected
     /// one, with the Page rules (`mark_empty`) or the Edgeless rules (2 px minimum width).
@@ -957,6 +983,290 @@ mod tests {
             .next()
             .expect("headless window");
         (app, window, headless)
+    }
+
+    fn preedit_doc(paragraphs: u64) -> DocState {
+        let mut doc = DocState::new("preedit", 43).expect("document");
+        doc.workspace
+            .create_page(HOME_PAGE_ID, "Preedit", 1)
+            .expect("page");
+        let page = doc.workspace.ensure_page(HOME_PAGE_ID).expect("page");
+        let mut add = |id, spec, parent| {
+            page.add_block(id, spec, parent, None, 1).expect("block");
+        };
+        add(
+            "root",
+            BlockSpec::Page {
+                title: "Preedit".into(),
+            },
+            None,
+        );
+        add("note", BlockSpec::Note { xywh: None }, Some("root"));
+        let paragraph = |text: &str| BlockSpec::Paragraph {
+            paragraph_type: ParagraphType::Text,
+            text: text.into(),
+        };
+        for index in 0..paragraphs {
+            page.add_block(
+                &format!("p{index}"),
+                paragraph("Body text"),
+                Some("note"),
+                None,
+                index + 2,
+            )
+            .expect("paragraph");
+        }
+        let columns = ["number", "link", "select", "rich-text"].map(|kind| DatabaseColumnSpec {
+            id: kind.into(),
+            column_type: kind.into(),
+            name: kind.into(),
+            data: json!({}),
+        });
+        page.add_block(
+            "db",
+            BlockSpec::Database(DatabaseSpec {
+                title: "Tasks".into(),
+                columns: columns.into(),
+                views: vec![DatabaseViewSpec {
+                    id: "view".into(),
+                    name: "Table".into(),
+                    mode: "table".into(),
+                    raw: json!({}),
+                }],
+                cells: [(
+                    "row".into(),
+                    [(
+                        "rich-text".into(),
+                        DatabaseCellSpec::RichText("Cell text".into()),
+                    )]
+                    .into(),
+                )]
+                .into(),
+            }),
+            Some("note"),
+            None,
+            paragraphs + 2,
+        )
+        .expect("database");
+        page.add_block(
+            "row",
+            paragraph("Row title"),
+            Some("db"),
+            None,
+            paragraphs + 3,
+        )
+        .expect("database row");
+        page.add_block(
+            "table",
+            BlockSpec::Table {
+                rows: vec![vec!["Table text".into()]],
+            },
+            Some("note"),
+            None,
+            paragraphs + 4,
+        )
+        .expect("table");
+        page.stop_capturing().expect("end document setup");
+        doc
+    }
+
+    fn database_cell(column: &str, text: &str) -> ActiveCellEditor {
+        ActiveCellEditor {
+            row_id: "row".into(),
+            column_id: column.into(),
+            col_type: column.into(),
+            draft: text.into(),
+            error: None,
+            select_filter: String::new(),
+            calendar_day_index: None,
+        }
+    }
+
+    #[test]
+    fn non_rich_database_preedit_reuses_snapshot_for_120_updates() {
+        let (app, window, _) = open_view(PlaygroundOptions::default(), 960, 640);
+        app.update(|cx| {
+            window
+                .update(cx, |view, w, cx| {
+                    view.set_document(preedit_doc(1_000), cx);
+                    let base = view.shared_page_snapshot().expect("base snapshot");
+                    assert_eq!(base.block_count(), 1_005);
+                    let mut copies = 0;
+                    let mut elapsed = Duration::ZERO;
+                    for (field, initial, marks) in [
+                        ("title", "Tasks", ["任务", "任务表"]),
+                        ("column", "number", ["数量", "总数量"]),
+                        ("number", "", ["12", "123"]),
+                        (
+                            "link",
+                            "",
+                            ["https://example.com", "https://example.com/task"],
+                        ),
+                        ("select", "", ["开", "开始"]),
+                    ] {
+                        view.update_database_authoring(
+                            "db",
+                            |auth| match field {
+                                "title" => auth.title_editing = true,
+                                "column" => {
+                                    auth.column_menu = Some(ColumnMenuState {
+                                        column_id: "number".into(),
+                                        rename_draft: initial.into(),
+                                        type_submenu_open: false,
+                                    });
+                                }
+                                _ => auth.active_cell = Some(database_cell(field, initial)),
+                            },
+                            cx,
+                        );
+                        for update in 0..24 {
+                            let text = marks[update % marks.len()];
+                            view.replace_and_mark_text_in_range(
+                                Some(0..initial.len()),
+                                text,
+                                None,
+                                w,
+                                cx,
+                            );
+                            assert!(view.has_inline_preedit(), "{field}");
+                            let input = &view
+                                .database_input
+                                .as_ref()
+                                .expect("database input")
+                                .anchored
+                                .input;
+                            assert_eq!(input.display_text(), text, "{field}");
+                            let before = INLINE_SNAPSHOT_CLONES.with(Cell::get);
+                            let start = ui::clock_now();
+                            let shown = view
+                                .preedit_snapshot_rc()
+                                .unwrap_or_else(|| Rc::clone(&base));
+                            elapsed += ui::clock_now().duration_since(start);
+                            copies += INLINE_SNAPSHOT_CLONES.with(Cell::get) - before;
+                            assert!(Rc::ptr_eq(&base, &shown), "{field}");
+                            assert!(Rc::ptr_eq(
+                                &base,
+                                &view.shared_page_snapshot().expect("base snapshot")
+                            ));
+                        }
+                        assert!(view.finish_inline_targets(
+                            InlineTargetEnd::DiscardPreedit,
+                            Some(w),
+                            Some(cx),
+                        ));
+                        assert!(!view.has_inline_preedit());
+                    }
+                    eprintln!(
+                        "120 updates: {copies} snapshot copies, {:.6} ms",
+                        elapsed.as_secs_f64() * 1_000.0
+                    );
+                    assert_eq!(copies, 0);
+                })
+                .expect("check database preedit");
+        });
+    }
+
+    #[test]
+    fn preedit_snapshot_overlays_rich_database_and_table_cells_and_body_text() {
+        let (app, window, headless) = open_view(PlaygroundOptions::default(), 960, 640);
+        app.update(|cx| {
+            window
+                .update(cx, |view, _, cx| view.set_document(preedit_doc(1), cx))
+                .expect("set document");
+        });
+        headless.request_frame();
+        app.update(|cx| {
+            window
+                .update(cx, |view, w, cx| {
+                    const MARK: &str = "字";
+                    let cell_text = |snapshot: &PageSnapshot| {
+                        let BlockContent::Database(db) =
+                            &snapshot.block("db").expect("database").content
+                        else {
+                            panic!("expected a database");
+                        };
+                        let Some(DatabaseCellValue::RichText(cell)) = db.cell("row", "rich-text")
+                        else {
+                            panic!("expected a rich-text cell");
+                        };
+                        cell.plain.clone()
+                    };
+                    for (end, stored) in [
+                        (InlineTargetEnd::DiscardPreedit, "Cell text"),
+                        (InlineTargetEnd::CommitPreedit, "Cell 字"),
+                    ] {
+                        view.update_database_authoring(
+                            "db",
+                            |auth| auth.active_cell = Some(database_cell("rich-text", "Cell text")),
+                            cx,
+                        );
+                        view.replace_and_mark_text_in_range(Some(5..9), MARK, None, w, cx);
+                        let base = view.shared_page_snapshot().expect("base snapshot");
+                        let shown = view.preedit_snapshot_rc().expect("rich-text preedit");
+                        assert!(!Rc::ptr_eq(&base, &shown));
+                        assert_eq!(cell_text(&base), "Cell text");
+                        assert_eq!(cell_text(&shown), "Cell 字");
+                        assert!(view.finish_inline_targets(end, Some(w), Some(cx)));
+                        assert!(view.preedit_snapshot_rc().is_none());
+                        assert_eq!(cell_text(view.page_snapshot().expect("snapshot")), stored);
+                    }
+                    view.history(false, w, cx).expect("undo database edit");
+                    assert_eq!(
+                        cell_text(view.page_snapshot().expect("snapshot")),
+                        "Cell text"
+                    );
+                    view.history(true, w, cx).expect("redo database edit");
+                    assert_eq!(
+                        cell_text(view.page_snapshot().expect("snapshot")),
+                        "Cell 字"
+                    );
+
+                    let table = |snapshot: &PageSnapshot| {
+                        let BlockContent::Table(table) =
+                            &snapshot.block("table").expect("table").content
+                        else {
+                            panic!("expected a table");
+                        };
+                        table
+                            .cells
+                            .iter()
+                            .next()
+                            .map(|(key, cell)| (key.clone(), cell.text.plain.clone()))
+                            .expect("table cell")
+                    };
+                    let ((row, column), _) = table(view.page_snapshot().expect("snapshot"));
+                    view.focus_table_cell("table".into(), row, column, None, w, cx);
+                    view.replace_and_mark_text_in_range(Some(6..10), MARK, None, w, cx);
+                    let shown = view.preedit_snapshot_rc().expect("table preedit");
+                    assert_eq!(table(&shown).1, "Table 字");
+                    assert_eq!(
+                        table(view.page_snapshot().expect("snapshot")).1,
+                        "Table text"
+                    );
+                    assert!(view.finish_inline_targets(
+                        InlineTargetEnd::DiscardPreedit,
+                        Some(w),
+                        Some(cx)
+                    ));
+
+                    view.select_document_range(
+                        DocumentSelection::caret(DocPoint::new("p0", 5)),
+                        w,
+                        cx,
+                    );
+                    view.replace_and_mark_text_in_range(Some(5..9), MARK, None, w, cx);
+                    let shown = view.preedit_snapshot_rc().expect("body preedit");
+                    assert_eq!(
+                        text_content(shown.block("p0").expect("paragraph")),
+                        Some("Body 字")
+                    );
+                    assert_eq!(view.block_text("p0"), Some("Body text"));
+                    view.clear_composition(w, cx);
+                    assert!(view.preedit_snapshot_rc().is_none());
+                    assert_eq!(view.block_text("p0"), Some("Body text"));
+                })
+                .expect("check rich cell, table cell, and body preedit");
+        });
     }
 
     /// Run `f` on the showcase page, then on `selection_doc`.

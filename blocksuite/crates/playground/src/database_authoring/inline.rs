@@ -81,22 +81,15 @@ impl PlaygroundView {
                 .is_some_and(|d| d.anchored.input.composing())
     }
 
-    /// Whether any active inline target (`table_cell` or `database_input`) has a live IME preedit
-    /// patched into `snapshot`.
-    pub(crate) fn apply_inline_preedit_to_snapshot(
-        &self,
-        snapshot: &mut blocksuite_playground_doc::read::PageSnapshot,
-    ) -> bool {
-        (self
-            .table_cell
+    /// Whether the page snapshot needs an inline preedit for a table or rich-text cell.
+    pub(crate) fn inline_preedit_needs_snapshot(&self) -> bool {
+        self.table_cell
             .as_ref()
-            .is_some_and(|c| c.input.composing())
-            && self.apply_table_cell_preedit_to_snapshot(snapshot))
-            || (self
-                .database_input
-                .as_ref()
-                .is_some_and(|d| d.anchored.input.composing())
-                && self.apply_database_cell_preedit_to_snapshot(snapshot))
+            .is_some_and(|cell| cell.input.composing())
+            || self.database_input.as_ref().is_some_and(|session| {
+                matches!(session.target, DatabaseInlineTarget::LiveRichCell { .. })
+                    && session.anchored.input.composing()
+            })
     }
 
     /// Block id of whichever `affine:database` block currently has an open authoring popover or
