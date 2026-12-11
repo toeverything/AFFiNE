@@ -4,7 +4,9 @@
 
 use std::{
     collections::BTreeMap,
+    hint::black_box,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use affine_client::{HostKind, WorkspaceSession};
@@ -77,16 +79,23 @@ fn add_database(
     columns: Vec<DatabaseColumnSpec>,
     (target, rows): (&str, &[String]),
 ) -> Result<()> {
-    let mut reference = AHashMap::default();
-    reference.insert("type".to_owned(), Any::String("LinkedPage".into()));
-    reference.insert("pageId".to_owned(), Any::String(target.into()));
-    let format = BTreeMap::from([("reference".to_owned(), Any::Object(Box::new(reference)))]);
+    let rows: Vec<_> = rows.iter().map(|row| (row.as_str(), target)).collect();
+    add_database_with_row_targets(store, doc, (db, title), columns, &rows)
+}
+
+fn add_database_with_row_targets(
+    store: &mut DesktopDocStore,
+    doc: &str,
+    (db, title): (&str, &str),
+    columns: Vec<DatabaseColumnSpec>,
+    rows: &[(&str, &str)],
+) -> Result<()> {
     let cells = rows
         .iter()
-        .map(|row| {
+        .map(|&(row, _)| {
             let values =
                 BTreeMap::from([("col-estimate".to_owned(), DatabaseCellSpec::Number(3.0))]);
-            (row.clone(), values)
+            (row.to_owned(), values)
         })
         .collect();
     remote_edit(store, doc, 0x7e57, |replica, note| {
@@ -103,7 +112,12 @@ fn add_database(
         };
         let result = replica.structural_edit(100, |page| {
             page.add_block(db, BlockSpec::Database(spec), Some(note), None, 101)?;
-            for row in rows {
+            for &(row, target) in rows {
+                let mut reference = AHashMap::default();
+                reference.insert("type".to_owned(), Any::String("LinkedPage".into()));
+                reference.insert("pageId".to_owned(), Any::String(target.into()));
+                let format =
+                    BTreeMap::from([("reference".to_owned(), Any::Object(Box::new(reference)))]);
                 let text = BlockSpec::Paragraph {
                     paragraph_type: ParagraphType::Text,
                     text: String::new(),
@@ -113,7 +127,7 @@ fn add_database(
                     &TypeTarget::Path(TypePath::root("blocks").key(row).key("prop:text")),
                     &[TextDeltaOp::Insert {
                         insert: TextInsert::Text(" ".into()),
-                        format: Some(format.clone()),
+                        format: Some(format),
                     }],
                 )?;
             }
@@ -230,9 +244,153 @@ fn database_backlink_rows_count_self_references_and_refresh_after_edits() -> Res
     Ok(())
 }
 
+#[test]
+fn database_backlink_rows_limit_candidates_before_filtering_hidden_columns() -> Result<()> {
+    for hidden_count in [99, 100] {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+        let hidden: Vec<_> = (0..hidden_count).map(|i| format!("hidden-{i}")).collect();
+        add_database(
+            &mut store,
+            "doc-arch",
+            ("db-hidden", "Hidden"),
+            vec![column("col-title", "title", "Title")],
+            (TARGET, &hidden),
+        )?;
+        let shown = ["row-first", "row-second"];
+        add_database(
+            &mut store,
+            "doc-board",
+            ("db-shown", "Shown"),
+            shown_columns(),
+            (TARGET, &shown.map(str::to_owned)),
+        )?;
+        let (rows, settled) = store.database_backlink_rows(TARGET, &mut Default::default());
+        assert!(settled);
+        let ids: Vec<_> = rows.iter().map(|row| row.row_id.as_str()).collect();
+        assert_eq!(ids, shown[..100 - hidden_count]);
+    }
+    Ok(())
+}
+
 fn allocated_bytes<T>(run: impl FnOnce() -> T) -> (T, u64) {
     let (output, stats) = crate::alloc::measure(run);
     (output, stats.bytes)
+}
+
+#[test]
+fn database_backlink_rows_match_literal_targets_and_follow_source_lifecycle() -> Result<()> {
+    let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+    for (doc, rows) in [
+        ("doc-board", &[("row-board", "doc-sync#block")][..]),
+        (
+            "doc-arch",
+            &[
+                ("row-z-exact", TARGET),
+                ("row-a-query", "doc-sync?mode=page"),
+                ("row-suffix", "doc-sync-suffix"),
+                ("row-percent-question", "doc-sync%3Ffoo"),
+                ("row-percent-hash", "doc-sync%23bar"),
+            ][..],
+        ),
+    ] {
+        add_database_with_row_targets(
+            &mut store,
+            doc,
+            ("db-links", "Links"),
+            shown_columns(),
+            rows,
+        )?;
+    }
+
+    for (target, expected) in [
+        ("doc-sync-suffix", &[("doc-arch", "row-suffix")][..]),
+        (
+            "doc-sync%3Ffoo",
+            &[("doc-arch", "row-percent-question")][..],
+        ),
+        ("doc-sync%23bar", &[("doc-arch", "row-percent-hash")][..]),
+        ("doc-sync?mode=page", &[][..]),
+        ("doc-sync#block", &[][..]),
+    ] {
+        let (rows, settled) = store.database_backlink_rows(target, &mut Default::default());
+        assert!(settled, "{target}");
+        let actual: Vec<_> = rows
+            .iter()
+            .map(|row| (row.doc_id.as_str(), row.row_id.as_str()))
+            .collect();
+        assert_eq!(actual, expected, "{target}");
+    }
+
+    let all = [
+        ("doc-arch", "row-z-exact"),
+        ("doc-arch", "row-a-query"),
+        ("doc-board", "row-board"),
+    ];
+    let mut cache = Default::default();
+    let mut assert_rows = |store: &DesktopDocStore, expected: &[(&str, &str)]| {
+        let (rows, settled) = store.database_backlink_rows(TARGET, &mut cache);
+        assert!(settled);
+        let actual: Vec<_> = rows
+            .iter()
+            .map(|row| (row.doc_id.as_str(), row.row_id.as_str()))
+            .collect();
+        assert_eq!(actual, expected);
+    };
+    assert_rows(&store, &all);
+    assert!(store.trash_doc(TARGET, NOW));
+    assert_rows(&store, &all);
+    assert!(store.permanently_delete_doc(TARGET));
+    assert!(!store.docs.contains_key(TARGET));
+    assert_rows(&store, &all);
+    assert!(store.trash_doc("doc-arch", NOW));
+    assert_rows(&store, &all[2..]);
+    assert!(store.restore_doc("doc-arch", NOW));
+    assert_rows(&store, &all);
+    assert!(store.trash_doc("doc-arch", NOW));
+    assert!(store.permanently_delete_doc("doc-arch"));
+    assert!(!store.docs.contains_key("doc-arch"));
+    assert_rows(&store, &all[2..]);
+    Ok(())
+}
+
+#[test]
+fn database_backlink_cold_row_allocations_stay_flat_as_the_workspace_grows() -> Result<()> {
+    let (mut state, docs) = workspace(2, 1)?;
+    let store = &mut state.store;
+    let mut measurements = Vec::new();
+    for unrelated in [50, 5_000] {
+        for _ in store.docs.len()..unrelated + docs.len() {
+            let id = store.create_doc("Unrelated", DocMode::Page, None, NOW);
+            assert!(!id.is_empty());
+        }
+        assert_eq!(store.docs.len(), unrelated + docs.len());
+        let ((rows, settled), bytes) =
+            allocated_bytes(|| store.database_backlink_rows(TARGET, &mut Default::default()));
+        assert!(settled);
+        let source_ids: Vec<_> = rows.iter().map(|row| &row.doc_id).collect();
+        assert_eq!(source_ids, docs.iter().collect::<Vec<_>>());
+        println!("Cold rows with {unrelated} unrelated documents: {bytes} B");
+        if !cfg!(debug_assertions) {
+            const QUERIES: u32 = 1_000;
+            let mut samples = [0.0; 5];
+            for sample in &mut samples {
+                let start = Instant::now();
+                for _ in 0..QUERIES {
+                    black_box(store.database_backlink_rows(TARGET, &mut Default::default()));
+                }
+                *sample = start.elapsed().as_secs_f64() * 1_000.0;
+            }
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "Cold rows with {unrelated} unrelated documents: {:.3} ms per {QUERIES} queries, median of {} samples ({samples:?})",
+                samples[2],
+                samples.len()
+            );
+        }
+        measurements.push(bytes);
+    }
+    assert!(measurements[0].abs_diff(measurements[1]) < 4_096);
+    Ok(())
 }
 
 #[test]

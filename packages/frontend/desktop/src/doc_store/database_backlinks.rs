@@ -273,23 +273,35 @@ impl DesktopDocStore {
         &self,
         target: &str,
     ) -> (Vec<DatabaseBacklink>, Vec<(String, u64)>) {
+        let (source_ids, fallback) =
+            match self.link_graph.inbound_source_ids_for_base_target(target) {
+                Some(mut ids) => {
+                    // The link graph omits self-links, but they count toward the limit.
+                    if self.docs.contains_key(target) {
+                        ids.insert(target);
+                    }
+                    (ids, None)
+                }
+                None => (BTreeSet::new(), Some(self.docs.values())),
+            };
+        let entries = source_ids
+            .into_iter()
+            .filter_map(|id| self.docs.get(id))
+            .chain(fallback.into_iter().flatten().filter(|entry| {
+                entry.meta.id == target
+                    || self
+                        .link_graph
+                        .outbound_edges(&entry.meta.id)
+                        .iter()
+                        .any(|edge| edge.target_doc_id.split(['?', '#']).next() == Some(target))
+            }));
         let mut found = Vec::new();
         let mut sources = Vec::new();
         let mut candidates = 0;
-        for entry in self.docs.values() {
+        for entry in entries {
             if entry.meta.trashed {
                 continue;
             }
-            let has_outbound = entry.meta.id != target
-                && self
-                    .link_graph
-                    .outbound_edges(&entry.meta.id)
-                    .iter()
-                    .any(|edge| edge.target_doc_id.split(['?', '#']).next() == Some(target));
-            if entry.meta.id != target && !has_outbound {
-                continue;
-            }
-            // For `target` itself, the link graph omits self-links; track its revision anyway.
             sources.push((entry.meta.id.clone(), entry.revision));
             let remaining = MAX_DATABASE_BACKLINK_CANDIDATES - candidates;
             for candidate in

@@ -190,6 +190,31 @@ impl LinkGraph {
         self.reverse.get(target_doc_id).map_or(&[], Vec::as_slice)
     }
 
+    /// Get the source IDs of links to `target`, in document ID order.
+    /// A link can have a `#` or `?` suffix. Return `None` if `target` contains either delimiter.
+    pub fn inbound_source_ids_for_base_target<'a>(
+        &'a self,
+        target: &str,
+    ) -> Option<BTreeSet<&'a str>> {
+        if target.contains(['?', '#']) {
+            return None;
+        }
+        let mut sources = BTreeSet::new();
+        let mut add_sources = |edges: &'a [DocRefEdge]| {
+            sources.extend(edges.iter().map(|edge| edge.source_doc_id.as_str()));
+        };
+        add_sources(self.inbound_edges(target));
+        // Each upper bound uses the ASCII character after the delimiter.
+        for (delimiter, next) in [('#', '$'), ('?', '@')] {
+            let lower = format!("{target}{delimiter}");
+            let upper = format!("{target}{next}");
+            for (_, edges) in self.reverse.range(lower..upper) {
+                add_sources(edges);
+            }
+        }
+        Some(sources)
+    }
+
     pub fn indexed_clock(&self, doc_id: &str) -> Option<u64> {
         self.indexed_clocks.get(doc_id).copied()
     }
@@ -361,6 +386,65 @@ mod tests {
                 children: Vec::new(),
             }),
             detached: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn inbound_source_ranges_match_the_forward_scan() {
+        let links: &[(&str, &[&str])] = &[
+            ("source-z", &["doc-é", "doc-é?mode=page"]),
+            (
+                "source-a",
+                &["doc-é#block?mode=page", "doc-é?mode=page#block"],
+            ),
+            ("source-b", &["doc-é?", "doc-é#", "doc-é#🦀"]),
+            ("source-c", &["doc-é-suffix", "doc-é%3Ffoo", "doc-é%23bar"]),
+            ("source-d", &["doc-é$", "doc-é@", "doc-ê#block"]),
+            ("source-e", &["#block", "?mode=page"]),
+        ];
+        let mut graph = LinkGraph::new();
+        for &(source, targets) in links {
+            let edges = targets
+                .iter()
+                .flat_map(|target| {
+                    extract_outbound_doc_refs(&snapshot_with_link(source, Some(target)))
+                })
+                .collect();
+            graph.replace_edges(source, edges, 1);
+        }
+        for target in [
+            "doc-é",
+            "doc-é-suffix",
+            "doc-é%3Ffoo",
+            "doc-é%23bar",
+            "doc-é$",
+            "doc-é@",
+            "doc-ê",
+            "missing",
+            "",
+        ] {
+            let expected = links
+                .iter()
+                .map(|&(source, _)| source)
+                .filter(|source| {
+                    graph
+                        .outbound_edges(source)
+                        .iter()
+                        .any(|edge| edge.target_doc_id.split(['?', '#']).next() == Some(target))
+                })
+                .collect();
+            assert_eq!(
+                graph.inbound_source_ids_for_base_target(target),
+                Some(expected),
+                "{target}"
+            );
+        }
+        for target in ["doc-é?mode=page", "doc-é#block"] {
+            assert_eq!(
+                graph.inbound_source_ids_for_base_target(target),
+                None,
+                "{target}"
+            );
         }
     }
 
