@@ -107,15 +107,15 @@ impl Workspace {
             if frames.is_empty() {
                 return None;
             }
-            let mut root = WorkspaceSession::new(self.id.as_str(), READER_CLIENT_ID).ok()?;
-            for frame in frames {
-                root.apply_root_update_v1(frame).ok()?;
-            }
-            let pages = root.list_pages().ok()?;
+            let pages = WorkspaceSession::read_active_page_ids_v1(
+                self.id.as_str(),
+                READER_CLIENT_ID,
+                frames,
+            )
+            .ok()?;
             Some(
                 pages
                     .into_iter()
-                    .map(|page| page.id)
                     .filter(|id| {
                         id != &self.id && !id.starts_with("db$") && !id.starts_with("userdata$")
                     })
@@ -138,10 +138,8 @@ impl Workspace {
             if frames.is_empty() {
                 return None;
             }
-            let mut page = PageDocSession::new(doc_id, READER_CLIENT_ID).ok()?;
-            for frame in frames {
-                page.apply_remote_update_v1(frame).ok()?;
-            }
+            let page = PageDocSession::from_searchable_updates_v1(doc_id, READER_CLIENT_ID, frames)
+                .ok()?;
             searchable_blocks(&page).ok()
         })()
         .unwrap_or_default();

@@ -19,6 +19,24 @@ struct CachedWorkspacePages {
     active: Vec<PageMeta>,
 }
 
+fn workspace_pages_target(root: &DocSession<()>) -> DocResult<Option<TypeTarget>> {
+    let Some(meta_id) = root.resolve_path(&TypePath::root("meta")) else {
+        return Ok(None);
+    };
+    if root.type_status(&meta_id).kind != Some(YTypeKind::Map) {
+        return Err(DocError::InvalidState(
+            "workspace meta is not a Y.Map".into(),
+        ));
+    }
+    match root.get_map_value(&TypeTarget::Identity(meta_id), "pages")? {
+        None => Ok(None),
+        Some(SessionReadValue::Array(pages_id)) => Ok(Some(TypeTarget::Identity(pages_id))),
+        Some(_) => Err(DocError::InvalidState(
+            "workspace meta.pages is not a Y.Array".into(),
+        )),
+    }
+}
+
 /// Multi-document workspace session owning the root room `DocSession` (`meta`, `spaces`)
 /// and per-page [`PageDocSession`]s.
 pub struct WorkspaceSession {
@@ -55,6 +73,48 @@ impl WorkspaceSession {
             pages_cache: RefCell::new(None),
             full_width_cache: RefCell::new(None),
         })
+    }
+
+    /// Read the IDs of active pages from V1 frames of the workspace root.
+    pub fn read_active_page_ids_v1(
+        workspace_id: impl Into<String>,
+        client_id: u64,
+        frames: &[&[u8]],
+    ) -> DocResult<Vec<String>> {
+        let client_id = validate_client_id(client_id)?;
+        let options = DocOptions::from_identity(client_id, workspace_id.into()).auto_gc(false);
+        let mut root = DocSession::<()>::with_config(
+            options,
+            SessionConfig {
+                undo: SessionUndoConfig::Disabled,
+            },
+        );
+        root.ensure_root("meta", YTypeKind::Map)?;
+        for frame in frames {
+            root.apply_update_v1(frame)?;
+        }
+        let Some(pages) = workspace_pages_target(&root)? else {
+            return Ok(Vec::new());
+        };
+        let items = root.read_array(&pages)?;
+        let mut active = Vec::with_capacity(items.len());
+        for item in items {
+            let SessionReadValue::Map(map_id) = item else {
+                continue;
+            };
+            let target = TypeTarget::Identity(map_id);
+            if let Some(SessionReadValue::Any(Any::String(id))) =
+                root.get_map_value(&target, "id")?
+                && !id.is_empty()
+                && !matches!(
+                    root.get_map_value(&target, "trash")?,
+                    Some(SessionReadValue::Any(Any::True))
+                )
+            {
+                active.push(id);
+            }
+        }
+        Ok(active)
     }
 
     pub fn room(&self) -> &str {
@@ -303,35 +363,13 @@ impl WorkspaceSession {
     }
 
     fn decode_workspace_pages(&self) -> DocResult<CachedWorkspacePages> {
-        let Some(meta_id) = self.root.resolve_path(&TypePath::root("meta")) else {
+        let Some(pages) = workspace_pages_target(&self.root)? else {
             return Ok(CachedWorkspacePages {
                 all: Vec::new(),
                 active: Vec::new(),
             });
         };
-        if self.root.type_status(&meta_id).kind != Some(YTypeKind::Map) {
-            return Err(DocError::InvalidState(
-                "workspace meta is not a Y.Map".into(),
-            ));
-        }
-        let pages_id = match self
-            .root
-            .get_map_value(&TypeTarget::Identity(meta_id), "pages")?
-        {
-            None => {
-                return Ok(CachedWorkspacePages {
-                    all: Vec::new(),
-                    active: Vec::new(),
-                });
-            }
-            Some(SessionReadValue::Array(pages_id)) => pages_id,
-            Some(_) => {
-                return Err(DocError::InvalidState(
-                    "workspace meta.pages is not a Y.Array".into(),
-                ));
-            }
-        };
-        let items = self.root.read_array(&TypeTarget::Identity(pages_id))?;
+        let items = self.root.read_array(&pages)?;
         let mut all = Vec::with_capacity(items.len());
         let mut active = Vec::with_capacity(items.len());
         for item in items {

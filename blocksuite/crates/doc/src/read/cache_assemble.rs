@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     BlockContent, BlockNode, DatabaseCellValue, DatabaseData, DatabaseRow, MAX_BLOCK_DEPTH,
-    NoteDisplayMode, PageSnapshot, RichText, SurfaceRefRegistration,
+    NoteDisplayMode, PageSnapshot, RichText, SurfaceRefRegistration, TableCell, TableData,
     cache::{decode_surface_element, snapshot_reader},
 };
 
@@ -527,10 +527,25 @@ fn project_database_searchable<'a>(
 
 fn project_content_searchable(content: &BlockContent) -> BlockContent {
     match content {
-        BlockContent::Divider
-        | BlockContent::Bookmark { .. }
-        | BlockContent::Latex { .. }
-        | BlockContent::Table(_) => content.clone(),
+        BlockContent::Divider | BlockContent::Bookmark { .. } | BlockContent::Latex { .. } => {
+            content.clone()
+        }
+        BlockContent::Table(table) => BlockContent::Table(TableData {
+            rows: table.rows.clone(),
+            columns: table.columns.clone(),
+            cells: table
+                .cells
+                .iter()
+                .map(|(key, cell)| {
+                    (
+                        key.clone(),
+                        TableCell {
+                            text: plain_rich_text(&cell.text),
+                        },
+                    )
+                })
+                .collect(),
+        }),
         BlockContent::Page { title } => BlockContent::Page {
             title: plain_rich_text(title),
         },

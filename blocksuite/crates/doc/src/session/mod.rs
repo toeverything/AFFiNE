@@ -268,6 +268,26 @@ impl PageDocSession {
         Self::with_undo(page_id.into(), client_id, true)
     }
 
+    /// Open a page from V1 frames for one search snapshot.
+    pub fn from_searchable_updates_v1(
+        page_id: impl Into<String>,
+        client_id: u64,
+        frames: &[&[u8]],
+    ) -> DocResult<Self> {
+        let client_id = validate_client_id(client_id)?;
+        let options = DocOptions::from_identity(client_id, page_id.into()).auto_gc(false);
+        let mut page = Self::without_undo(DocSession::with_config(
+            options,
+            SessionConfig {
+                undo: SessionUndoConfig::Disabled,
+            },
+        ))?;
+        for frame in frames {
+            page.session.apply_update_v1(frame)?;
+        }
+        Ok(page)
+    }
+
     fn with_undo(page_id: String, client_id: u64, enable_undo: bool) -> DocResult<Self> {
         let client_id = validate_client_id(client_id)?;
         let options = DocOptions::from_identity(client_id, page_id).auto_gc(enable_undo);
@@ -290,24 +310,24 @@ impl PageDocSession {
         Self::from_session(session, false)
     }
 
-    fn from_session(
-        mut session: DocSession<SelectionSnapshot>,
-        enable_undo: bool,
-    ) -> DocResult<Self> {
-        let blocks_target = TypeTarget::from(session.ensure_root("blocks", YTypeKind::Map)?);
-        let undo_stack_id = if enable_undo {
-            session.create_undo_stack(
-                std::slice::from_ref(&blocks_target),
+    fn from_session(session: DocSession<SelectionSnapshot>, enable_undo: bool) -> DocResult<Self> {
+        let mut page = Self::without_undo(session)?;
+        if enable_undo {
+            page.undo_stack_id = page.session.create_undo_stack(
+                std::slice::from_ref(&page.blocks_target),
                 DEFAULT_UNDO_CAPTURE_TIMEOUT_MS,
                 &[SessionTxOrigin::Tracked],
-            )?
-        } else {
-            UndoStackId(u32::MAX)
-        };
+            )?;
+        }
+        Ok(page)
+    }
+
+    fn without_undo(mut session: DocSession<SelectionSnapshot>) -> DocResult<Self> {
+        let blocks_target = TypeTarget::from(session.ensure_root("blocks", YTypeKind::Map)?);
         Ok(Self {
             instance_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             session,
-            undo_stack_id,
+            undo_stack_id: UndoStackId(u32::MAX),
             blocks_target,
             registration_order: RefCell::default(),
             surface_element_order: RefCell::new(BTreeMap::new()),

@@ -280,15 +280,25 @@ impl SnapshotReader<'_> {
         block_id: &str,
         entries: &BTreeMap<String, SessionReadValue>,
     ) -> DocResult<TableData> {
-        self.read_table_with_props(block_id, entries, None)
+        self.read_table_mode::<true>(block_id, entries, None)
     }
 
     fn read_table_with_props(
         &self,
         block_id: &str,
         entries: &BTreeMap<String, SessionReadValue>,
-        mut props: Option<&mut BTreeMap<String, JsonValue>>,
+        props: Option<&mut BTreeMap<String, JsonValue>>,
     ) -> DocResult<TableData> {
+        self.read_table_mode::<true>(block_id, entries, props)
+    }
+
+    pub(super) fn read_table_mode<const FULL: bool>(
+        &self,
+        block_id: &str,
+        entries: &BTreeMap<String, SessionReadValue>,
+        props: Option<&mut BTreeMap<String, JsonValue>>,
+    ) -> DocResult<TableData> {
+        let mut props = if FULL { props } else { None };
         let session = self.page.inner();
         let mut flat_rows: BTreeMap<String, TableRow> = BTreeMap::new();
         let mut flat_cols: BTreeMap<String, TableColumn> = BTreeMap::new();
@@ -366,10 +376,10 @@ impl SnapshotReader<'_> {
                         props_map.insert(key.clone(), json);
                         rich
                     } else {
-                        self.rich_text(Some(value))?
+                        self.rich_text_mode::<FULL>(Some(value))?
                     };
                     cells.insert((row_id.to_string(), col_id.to_string()), TableCell { text });
-                } else {
+                } else if FULL {
                     non_text_flat_cells.push((row_id, col_id));
                 }
             }
@@ -378,7 +388,7 @@ impl SnapshotReader<'_> {
         let mut rows: Vec<TableRow> = flat_rows
             .into_iter()
             .map(|(phys, row)| {
-                if phys != row.row_id {
+                if FULL && phys != row.row_id {
                     raw_extra_rows.push(phys);
                 }
                 row
@@ -391,14 +401,16 @@ impl SnapshotReader<'_> {
         {
             for (key, value) in session.read_map(&TypeTarget::Identity(rows_id.clone()))? {
                 let SessionReadValue::Map(row_map) = value else {
-                    raw_extra_rows.push(key);
+                    if FULL {
+                        raw_extra_rows.push(key);
+                    }
                     continue;
                 };
                 let target = TypeTarget::Identity(row_map);
                 let row_id = string(session.get_map_value(&target, "rowId")?.as_ref())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| key.clone());
-                if row_id != key {
+                if FULL && row_id != key {
                     raw_extra_rows.push(key);
                 }
                 let order =
@@ -417,7 +429,7 @@ impl SnapshotReader<'_> {
         let mut columns: Vec<TableColumn> = flat_cols
             .into_iter()
             .map(|(phys, col)| {
-                if phys != col.column_id {
+                if FULL && phys != col.column_id {
                     raw_extra_cols.push(phys);
                 }
                 col
@@ -430,14 +442,16 @@ impl SnapshotReader<'_> {
         {
             for (key, value) in session.read_map(&TypeTarget::Identity(cols_id.clone()))? {
                 let SessionReadValue::Map(col_map) = value else {
-                    raw_extra_cols.push(key);
+                    if FULL {
+                        raw_extra_cols.push(key);
+                    }
                     continue;
                 };
                 let target = TypeTarget::Identity(col_map);
                 let column_id = string(session.get_map_value(&target, "columnId")?.as_ref())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| key.clone());
-                if column_id != key {
+                if FULL && column_id != key {
                     raw_extra_cols.push(key);
                 }
                 let order =
@@ -491,7 +505,8 @@ impl SnapshotReader<'_> {
                                         }
                                         other => {
                                             cell_json.insert(ck, self.page.export_y_value(&other)?);
-                                            cell_text = self.rich_text(Some(&other))?;
+                                            cell_text =
+                                                self.rich_text_mode::<FULL>(Some(&other))?;
                                         }
                                     }
                                 } else {
@@ -503,14 +518,14 @@ impl SnapshotReader<'_> {
                         } else {
                             let target = TypeTarget::Identity(cell_map);
                             let field = session.get_map_value(&target, "text")?;
-                            self.rich_text(field.as_ref())?
+                            self.rich_text_mode::<FULL>(field.as_ref())?
                         }
                     }
                     SessionReadValue::Any(Any::String(s)) => {
                         if let Some(map) = cells_json.as_mut() {
                             map.insert(key, JsonValue::String(s.clone()));
                         }
-                        self.rich_text(Some(&SessionReadValue::Any(Any::String(s))))?
+                        self.rich_text_mode::<FULL>(Some(&SessionReadValue::Any(Any::String(s))))?
                     }
                     other => {
                         if let Some(map) = cells_json.as_mut() {
@@ -534,7 +549,7 @@ impl SnapshotReader<'_> {
             );
         }
 
-        if !shadowed_rows && !shadowed_cols && !shadowed_cells {
+        if FULL && !shadowed_rows && !shadowed_cols && !shadowed_cells {
             use std::collections::HashSet;
             let known_rows: HashSet<&str> = rows.iter().map(|r| r.row_id.as_str()).collect();
             let known_cols: HashSet<&str> = columns.iter().map(|c| c.column_id.as_str()).collect();

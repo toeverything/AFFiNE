@@ -531,12 +531,7 @@ impl SnapshotReader<'_> {
         let opt = |k| FULL.then(|| get(k)).transpose().map(Option::flatten);
         let req_s = |k| Ok::<_, crate::DocError>(string(get(k)?.as_deref()));
         let opt_s = |k| Ok::<_, crate::DocError>(string(opt(k)?.as_deref()));
-        let mode = if FULL {
-            SnapshotReadMode::Full
-        } else {
-            SnapshotReadMode::Searchable
-        };
-        let rich = |k| self.rich_text_with_mode(get(k)?.as_deref(), mode);
+        let rich = |k| self.rich_text_mode::<FULL>(get(k)?.as_deref());
         Ok(match flavour {
             "affine:page" => BlockContent::Page {
                 title: rich("prop:title")?,
@@ -619,10 +614,12 @@ impl SnapshotReader<'_> {
                 background_color: FULL.then(|| Self::callout_background(props)).flatten(),
             },
             "affine:table" => BlockContent::Table(match entries {
-                BlockEntries::Loaded(b) => self.read_table(id, &b.entries)?,
-                BlockEntries::Live(t) => {
-                    self.read_table(id, &self.page.inner().read_map(t)?.into_iter().collect())?
-                }
+                BlockEntries::Loaded(b) => self.read_table_mode::<FULL>(id, &b.entries, None)?,
+                BlockEntries::Live(t) => self.read_table_mode::<FULL>(
+                    id,
+                    &self.page.inner().read_map(t)?.into_iter().collect(),
+                    None,
+                )?,
             }),
             "affine:attachment" => BlockContent::Attachment {
                 name: req_s("prop:name")?.unwrap_or_default(),
@@ -681,7 +678,7 @@ impl SnapshotReader<'_> {
     }
 
     pub(super) fn rich_text(&self, value: Option<&SessionReadValue>) -> DocResult<RichText> {
-        self.rich_text_with_mode(value, SnapshotReadMode::Full)
+        self.rich_text_mode::<true>(value)
     }
 
     pub(super) fn rich_text_with_mode(
@@ -689,11 +686,21 @@ impl SnapshotReader<'_> {
         value: Option<&SessionReadValue>,
         mode: SnapshotReadMode,
     ) -> DocResult<RichText> {
-        let (s, full) = (self.page.inner(), mode == SnapshotReadMode::Full);
+        match mode {
+            SnapshotReadMode::Full => self.rich_text_mode::<true>(value),
+            SnapshotReadMode::Searchable => self.rich_text_mode::<false>(value),
+        }
+    }
+
+    fn rich_text_mode<const FULL: bool>(
+        &self,
+        value: Option<&SessionReadValue>,
+    ) -> DocResult<RichText> {
+        let s = self.page.inner();
         Ok(match value {
             Some(SessionReadValue::Text(id)) => {
                 let t = TypeTarget::Identity(id.clone());
-                if full {
+                if FULL {
                     coalesce_delta(s.read_text_delta(&t)?)
                 } else {
                     RichText {
@@ -704,7 +711,7 @@ impl SnapshotReader<'_> {
             }
             Some(SessionReadValue::Any(Any::String(text))) if !text.is_empty() => RichText {
                 plain: text.clone(),
-                delta: full
+                delta: FULL
                     .then(|| {
                         vec![TextDeltaOp::Insert {
                             insert: TextInsert::Text(text.clone()),
