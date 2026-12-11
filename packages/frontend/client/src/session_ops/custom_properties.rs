@@ -29,6 +29,7 @@ impl WorkspaceSession {
 
     pub fn can_create_workspace_property(kind: &str) -> bool {
         is_custom_kind(kind)
+            || kind == "updatedBy"
             || Self::BUILTIN_PROPERTIES
                 .iter()
                 .any(|(id, _, _)| *id == kind)
@@ -168,30 +169,19 @@ impl WorkspaceSession {
     ) -> ClientResult<Option<(String, Vec<u8>)>> {
         let name = name.trim();
         if name.is_empty()
-            || !(is_custom_kind(kind) || before && Self::can_create_workspace_property(kind))
+            || !Self::can_create_workspace_property(kind)
+            || !(before || is_custom_kind(kind) || matches!(kind, "template" | "updatedBy"))
         {
             return Ok(None);
         }
         let rows = Self::custom_property_definitions(db);
         let unique_id = Self::workspace_property_unique_id(kind);
-        let default = Self::BUILTIN_PROPERTIES
-            .iter()
-            .find(|(id, _, _)| *id == kind);
         let default_row = rows.iter().find(|row| row.id == kind);
         if unique_id.is_some() && default_row.is_none_or(|row| row.is_deleted != Some(true)) {
             return Ok(None);
         }
         let active = || rows.iter().filter(|row| row.is_deleted != Some(true));
-        let implicit_name = default.is_some()
-            && default_row.is_none_or(|row| {
-                row.is_deleted != Some(true)
-                    && row.property_type == kind
-                    && row.name.as_deref().is_none_or(str::is_empty)
-            });
-        let taken = |candidate: &str| {
-            (implicit_name && candidate == name)
-                || active().any(|row| row.name.as_deref() == Some(candidate))
-        };
+        let taken = |candidate: &str| active().any(|row| row.name.as_deref() == Some(candidate));
         let unique_name = if taken(name) {
             let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
             let suffix = name[stem.len()..].parse::<u64>().ok();
@@ -419,7 +409,7 @@ mod tests {
             rows.iter()
                 .map(|row| (row.id.as_str(), row.name.as_deref()))
                 .collect::<Vec<_>>(),
-            [(&*second, Some("Journal 3")), (&*first, Some("Journal 2"))]
+            [(&*second, Some("Journal 2")), (&*first, Some("Journal"))]
         );
         assert!(rows[0].index < rows[1].index);
         assert!(rows[1].index.as_deref().unwrap() < "a0000001");
@@ -435,6 +425,93 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(row.is_deleted, Some(kind != "tags"));
+        }
+    }
+
+    #[test]
+    fn property_names_use_only_explicit_names_of_live_definitions() {
+        for (stored, deleted, expected) in [
+            (None, false, ["Project", "Project 2"]),
+            (Some("Project"), false, ["Project 2", "Project 3"]),
+            (Some("Project"), true, ["Project", "Project 2"]),
+        ] {
+            let mut db = WorkspaceDb::new("workspace", "user", 1);
+            if let Some(name) = stored {
+                db.upsert_db_row(
+                    INFO,
+                    &json!({
+                        "id": "template", "type": "template", "name": name, "isDeleted": deleted,
+                        "index": "a00000031",
+                    }),
+                )
+                .unwrap();
+            }
+            for name in expected {
+                let (id, _) =
+                    WorkspaceSession::create_custom_property_in(&mut db, "Project", "template")
+                        .unwrap()
+                        .expect("new template");
+                let row = db
+                    .db_table(INFO)
+                    .unwrap()
+                    .get_row::<DocCustomPropertyInfoRow>(&id)
+                    .unwrap()
+                    .expect("definition");
+                assert_eq!(
+                    row.name.as_deref(),
+                    Some(name),
+                    "stored={stored:?} deleted={deleted}"
+                );
+            }
+            if let Some(name) = stored {
+                let row = db
+                    .db_table(INFO)
+                    .unwrap()
+                    .get_row::<DocCustomPropertyInfoRow>("template")
+                    .unwrap()
+                    .expect("existing template");
+                assert_eq!(row.name.as_deref(), Some(name));
+                assert_eq!(row.is_deleted, Some(deleted));
+            }
+        }
+    }
+
+    #[test]
+    fn last_editor_definitions_can_repeat_but_document_values_remain_read_only() {
+        let mut db = WorkspaceDb::new("workspace", "user", 1);
+        assert!(WorkspaceSession::can_create_workspace_property("updatedBy"));
+        assert_eq!(
+            WorkspaceSession::workspace_property_unique_id("updatedBy"),
+            None
+        );
+        let (first, _) = WorkspaceSession::create_workspace_property_before_in(
+            &mut db,
+            "Last edited by",
+            "updatedBy",
+        )
+        .unwrap()
+        .expect("first definition");
+        let (second, _) =
+            WorkspaceSession::create_custom_property_in(&mut db, "Last edited by", "updatedBy")
+                .unwrap()
+                .expect("second definition");
+        assert_ne!(first, second);
+        let rows = WorkspaceSession::custom_property_definitions(&db);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.id.as_str(), row.name.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (first.as_str(), Some("Last edited by")),
+                (second.as_str(), Some("Last edited by 2"))
+            ]
+        );
+        for id in [first, second] {
+            assert!(
+                WorkspaceSession::set_custom_property_value_in(&mut db, "doc", &id, "member")
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 

@@ -1,14 +1,20 @@
 use std::rc::Rc;
 
 use affine_i18n::Key;
-use ui::{App, Div, Entity, InteractiveElement, ParentElement, Styled, div, px};
+use ui::{
+    Anchor, AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    anchored, deferred, div, point, px,
+};
 use ui_tokens::{
     ThemeMode,
     icons::{self, IconDef},
 };
 
 use super::{
-    custom_rows::{KINDS, Menu, Panel, Row, activate, close_menu, icon, property_type_icon},
+    custom_rows::{
+        ControlKey, KINDS, Menu, Panel, Row, activate, close_menu, discard_menu, icon,
+        property_type_icon,
+    },
     property_input::PropertyInput,
     row_order::OrderedRow,
 };
@@ -20,6 +26,113 @@ const VISIBILITY: [(&str, IconDef); 3] = [
 ];
 
 impl Panel<'_> {
+    pub(super) fn render_menu<'a>(
+        &mut self,
+        rows: &[OrderedRow<'a>],
+        visible: impl Iterator<Item = OrderedRow<'a>> + Clone,
+        writable: bool,
+    ) -> Option<AnyElement> {
+        let state = self.controls.read(self.app);
+        let (open, anchor) = state.menu.clone()?;
+        let menu_focus = state.menu_focus.clone().expect("sidebar menu focus");
+        let locale = self.shell_state().locale();
+        let first_menu_stop = self.stops.len();
+        let custom = |id: &str| {
+            visible.clone().find_map(|row| match row {
+                OrderedRow::Custom(row) if row.info.id == id => Some(row),
+                OrderedRow::Metadata(row) if row.id == id => Row::new(row.definition?, "", locale),
+                _ => None,
+            })
+        };
+        let content = writable
+            .then(|| match open {
+                Menu::Add => Some(self.add_menu(rows)),
+                Menu::Edit(ref id) => custom(id).map(|row| self.edit_menu(row)),
+                Menu::Delete(ref id) => custom(id).map(|row| self.delete_menu(row)),
+                Menu::Date { ref id, month } => custom(id)
+                    .map(|row| self.custom_date_menu(row.value, self.value_commit(id), month)),
+                Menu::Journal(month) => self
+                    .shell_state()
+                    .store
+                    .get_doc(&self.properties.doc)
+                    .and_then(|entry| entry.meta.journal_date.clone())
+                    .filter(|_| {
+                        visible.clone().any(
+                            |row| matches!(row, OrderedRow::Metadata(row) if row.kind == "journal"),
+                        )
+                    })
+                    .map(|date| self.date_menu(&date, self.metadata_commit("journal"), month)),
+            })
+            .flatten();
+        let Some(content) = content else {
+            discard_menu(&self.controls, self.app);
+            if menu_focus.contains_focused(self.window, self.app)
+                || anchor.handle.is_focused(self.window)
+            {
+                if let Some(stop) = self.stops.last().filter(|_| writable) {
+                    stop.handle.focus(self.window, self.app);
+                } else {
+                    self.window.blur(self.app);
+                }
+            }
+            return None;
+        };
+        let bounds = anchor.bounds.get()?;
+        let content = if open == Menu::Add {
+            super::menu_scroll::scroll_menu(
+                self.properties.custom_key(self.target, "add-scroll"),
+                content,
+                self.stops[first_menu_stop..].to_vec(),
+                (self.menu_width(), px(260.0)),
+                self.window,
+                self.app,
+            )
+        } else {
+            content
+        };
+        for stop in &mut self.stops[first_menu_stop..] {
+            stop.bounds = anchor.bounds.clone();
+        }
+        if let Some(index) = self.stops[..first_menu_stop]
+            .iter()
+            .position(|stop| stop.handle == anchor.handle)
+        {
+            let count = self.stops.len() - first_menu_stop;
+            self.stops[index + 1..].rotate_right(count);
+        }
+        let controls = self.controls.clone();
+        let popup = anchored()
+            .attach(bounds, Anchor::BottomLeft)
+            .offset(point(px(0.0), px(4.0)))
+            .child(content.track_focus(&menu_focus).on_mouse_down_out(
+                move |event, window, app| {
+                    if !anchor
+                        .bounds
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        close_menu(&controls, window, app);
+                    }
+                },
+            ));
+        Some(deferred(popup).priority(2).into_any_element())
+    }
+
+    pub(super) fn editable_name(&mut self, id: &str, label: &str, icon: IconDef) -> Div {
+        // The focus border and padding align the icon with a read-only name.
+        div().text_color(self.properties.palette.text_muted).child(
+            self.menu_trigger(
+                ControlKey::Field(id, "name"),
+                label,
+                icon,
+                Menu::Edit(id.to_owned()),
+            )
+            .w_full()
+            .min_h(px(super::ROW_HEIGHT))
+            .px(px(super::CELL_PADDING - 1.0)),
+        )
+    }
+
     pub(super) fn add_menu(&mut self, rows: &[OrderedRow<'_>]) -> Div {
         let locale = self.shell_state().locale();
         let input = self.input(
@@ -33,7 +146,14 @@ impl Panel<'_> {
             .menu("create")
             .child(self.name_field(input.clone()))
             .child(self.menu_label(Key::SettingsWorkspacePropertyType.t(locale)));
-        for (kind, key, glyph) in KINDS {
+        for (kind, key, glyph) in KINDS.into_iter().chain([
+            (
+                "updatedBy",
+                Key::SettingsWorkspacePropertyKindsLastEditedBy,
+                icons::MEMBER,
+            ),
+            ("template", Key::DocPageHeaderTemplate, icons::TEMPLATE),
+        ]) {
             let label = key.t(locale);
             let (button, stop) = self.control(&format!("create.{kind}"), label, Some(glyph));
             let controls = self.controls.clone();
@@ -46,21 +166,25 @@ impl Panel<'_> {
                 let name = if name.trim().is_empty() { label } else { &name };
                 let created = shell.update(app, |shell, cx| {
                     if target.is_readonly(shell) {
-                        return false;
+                        return None;
                     }
-                    let created = shell
-                        .state
-                        .store
-                        .create_custom_property(&doc, name, kind)
-                        .is_some();
-                    if created {
-                        shell.flush_persistence();
-                        cx.notify();
-                    }
-                    created
+                    let id = shell.state.store.create_custom_property(&doc, name, kind)?;
+                    shell.flush_persistence();
+                    cx.notify();
+                    Some(id)
                 });
-                if created {
-                    close_menu(&controls, window, app);
+                if let Some(id) = created {
+                    if matches!(kind, "template" | "updatedBy") {
+                        controls.update(app, |state, cx| {
+                            if let Some((menu, anchor)) = &mut state.menu {
+                                *menu = Menu::Edit(id);
+                                anchor.handle.focus(window, cx);
+                                cx.notify();
+                            }
+                        });
+                    } else {
+                        close_menu(&controls, window, app);
+                    }
                 }
             }));
         }
@@ -92,6 +216,9 @@ impl Panel<'_> {
             })),
             false,
         );
+        self.controls.update(self.app, |state, _| {
+            state.rename = Some(field.downgrade());
+        });
         let mut menu = self
             .menu("edit")
             .child(self.name_field(field))
@@ -144,8 +271,11 @@ impl Panel<'_> {
             };
             let controls = self.controls.clone();
             let edit = self.edit(&row.info.id);
+            let keep_open = matches!(row.kind, "template" | "updatedBy");
             menu = menu.child(activate(button, stop, move |window, app| {
-                close_menu(&controls, window, app);
+                if !keep_open {
+                    close_menu(&controls, window, app);
+                }
                 edit(None, Some(mode), false, app);
             }));
         }

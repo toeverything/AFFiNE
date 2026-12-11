@@ -52,6 +52,10 @@ impl DesktopDocStore {
         self.doc_metadata_text(doc_id, "createdBy")
     }
 
+    pub(crate) fn doc_updated_by(&self, doc_id: &str) -> Option<String> {
+        self.doc_metadata_text(doc_id, "updatedBy")
+    }
+
     pub(crate) fn set_member_labels(
         &mut self,
         labels: impl IntoIterator<Item = (String, String)>,
@@ -168,43 +172,50 @@ impl DesktopDocStore {
         }
     }
 
-    /// Hash `isTemplate`, `createdBy`, and `edgelessColorTheme` of `doc_id` as `bool`,
-    /// `Option<&str>`, and `Option<&str>`, under one workspace read lock.
-    /// A missing table or row hashes as `(false, None, None)`.
+    /// Hash the template flag, author IDs, and Edgeless theme under one workspace read lock.
     pub(crate) fn hash_doc_properties_meta(
         &self,
         doc_id: &str,
         state: &mut impl std::hash::Hasher,
     ) {
-        let read = |db: &WorkspaceDb| -> (bool, Option<String>, Option<String>) {
+        let read = |db: &WorkspaceDb| {
             let Some(table) = db.db_table(DOC_PROPERTIES) else {
-                return (false, None, None);
+                return (false, None, None, None);
             };
             let is_template = table.get_row_bool(doc_id, "isTemplate") == Some(true);
             let mut created_by = None;
+            let mut updated_by = None;
             let mut theme = None;
             table.for_each_selected_row_field(&[doc_id], |_, key, read| match key {
                 "createdBy" => created_by = read(),
+                "updatedBy" => updated_by = read(),
                 "edgelessColorTheme" => theme = read(),
                 _ => {}
             });
-            (is_template, created_by, theme)
+            (is_template, created_by, updated_by, theme)
         };
-        let (is_template, created_by, theme) = self
+        let (is_template, created_by, updated_by, theme) = self
             .try_read_connected_property_db(read)
             .unwrap_or_else(|| read(self.directory.db()));
-        (is_template, created_by.as_deref(), theme.as_deref()).hash(state);
+        (
+            is_template,
+            created_by.as_deref(),
+            updated_by.as_deref(),
+            theme.as_deref(),
+        )
+            .hash(state);
     }
 
-    /// Borrow `isTemplate`, `createdBy`, and `edgelessColorTheme` from a `db$docProperties` row.
+    /// Borrow the template flag, author IDs, and Edgeless theme from a document property row.
     #[cfg(test)]
     pub(crate) fn doc_properties_meta(
         row: Option<&JsonValue>,
-    ) -> (bool, Option<&str>, Option<&str>) {
+    ) -> (bool, Option<&str>, Option<&str>, Option<&str>) {
         let field = |key| row.and_then(|row| row.get(key));
         (
             field("isTemplate").and_then(JsonValue::as_bool) == Some(true),
             field("createdBy").and_then(JsonValue::as_str),
+            field("updatedBy").and_then(JsonValue::as_str),
             field("edgelessColorTheme").and_then(JsonValue::as_str),
         )
     }
@@ -792,7 +803,7 @@ mod tests {
                 .upsert_db_row(
                     DOC_PROPERTIES,
                     &json!({
-                        "id": doc_id, "isTemplate": template, "createdBy": "author",
+                        "id": doc_id, "isTemplate": template, "createdBy": "author", "updatedBy": "editor",
                         "edgelessColorTheme": "dark", "bystander": "x".repeat(8192),
                     }),
                 )
@@ -830,7 +841,8 @@ mod tests {
                 assert_eq!(actual.0, expected.0, "{id}");
                 assert_eq!(store.doc_is_template(id), tuple.0);
                 assert_eq!(store.doc_created_by(id).as_deref(), tuple.1);
-                assert_eq!(store.doc_edgeless_color_theme(id).as_deref(), tuple.2);
+                assert_eq!(store.doc_updated_by(id).as_deref(), tuple.2);
+                assert_eq!(store.doc_edgeless_color_theme(id).as_deref(), tuple.3);
             }
         };
         compare_to_raw(&store);

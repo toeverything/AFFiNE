@@ -778,26 +778,46 @@ fn template_property_filter_uses_document_metadata_and_keeps_its_definition_id()
     let settings = Shell::open_at_height(state, 800);
     settings.click("desktop.sidebar.settings");
     settings.click("desktop.settings.properties");
+    let before = settings.update(|view, _, _| view.state.store.workspace_custom_properties());
     settings.click("desktop.settings.properties.add");
     settings.click("desktop.settings.properties.create.template");
     let id = settings.update(|view, _, _| {
-        view.state
+        let created = view
+            .state
             .store
             .workspace_custom_properties()
             .into_iter()
-            .find(|row| row.name.as_deref() == Some("Template 2"))
-            .expect("template definition")
-            .id
+            .find(|row| before.iter().all(|old| old.id != row.id))
+            .expect("template definition");
+        assert_eq!(created.property_type, "template");
+        assert_eq!(created.name.as_deref(), Some("Template"));
+        created.id
     });
+    settings.click(&format!("desktop.settings.properties.item.{id}.more"));
+    settings.click("desktop.settings.properties.menu.name");
+    settings.key("ctrl-a");
+    settings.type_text("Project template");
+    settings.key("enter");
+    settings.key("escape");
     settings.key("escape");
     settings.click("desktop.sidebar.all_docs");
     assert!(settings.contains("desktop.list.doc.doc-arch"));
     assert!(settings.contains("desktop.list.doc.doc-sync"));
     settings.click("desktop.explorer.pinned.add");
     settings.click("desktop.explorer.pinned.filter");
-    let option = "desktop.explorer.filters.menu.item.7";
-    assert_eq!(settings.text(option).as_deref(), Some("Template 2"));
-    settings.click(option);
+    let option = settings.update(|_, window, _| {
+        window
+            .frame_snapshot()
+            .elements
+            .iter()
+            .find_map(|(id, element)| {
+                (id.starts_with("desktop.explorer.filters.menu.item.")
+                    && element.text.as_deref() == Some("Project template"))
+                .then(|| id.clone())
+            })
+            .expect("new template filter")
+    });
+    settings.click(&option);
     assert!(settings.contains("desktop.list.doc.doc-arch"));
     assert!(!settings.contains("desktop.list.doc.doc-sync"));
     settings.key("escape");

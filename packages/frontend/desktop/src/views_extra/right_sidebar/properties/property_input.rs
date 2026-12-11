@@ -155,13 +155,17 @@ impl PropertyInput {
         self.buffer.clone().into_committed_text()
     }
 
+    pub(super) fn discard_draft(&mut self) {
+        self.buffer = Utf16ImeBuffer::new(self.source.clone(), self.multiline);
+    }
+
     fn commit(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(commit) = &self.commit {
             let text = self.text();
             if text != self.source && commit(text.clone(), cx) {
                 self.source = text;
             }
-            self.buffer = Utf16ImeBuffer::new(self.source.clone(), self.multiline);
+            self.discard_draft();
         }
         self.changed(window, cx);
     }

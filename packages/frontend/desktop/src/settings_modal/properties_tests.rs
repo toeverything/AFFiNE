@@ -37,13 +37,20 @@ fn definition(app: &Session, id: &str) -> DocCustomPropertyInfoRow {
 }
 
 fn create_property(app: &Session, kind: &str, name: &str) -> String {
+    let before = definitions(app);
     app.click(ADD);
     app.click(&format!("desktop.settings.properties.create.{kind}"));
     let row = definitions(app)
         .into_iter()
-        .find(|row| row.name.as_deref() == Some(name))
+        .find(|row| {
+            row.is_deleted != Some(true)
+                && before
+                    .iter()
+                    .all(|old| old.id != row.id || old.is_deleted == Some(true))
+        })
         .expect("new property");
     assert_eq!(row.property_type, kind);
+    assert_eq!(row.name.as_deref(), Some(name));
     assert!(!has(app, CREATE_MENU));
     row.id
 }
@@ -377,11 +384,9 @@ fn workspace_properties_keep_journal_instances_independent_and_restore_tags() {
             }
         });
         capture("add-property");
-        app.click("desktop.settings.properties.create.journal");
-        let journal = definitions(&app)
-            .into_iter()
-            .find(|row| row.name.as_deref() == Some("Journal 2"))
-            .expect("second Journal");
+        app.press_key("escape");
+        let created = create_property(&app, "journal", "Journal");
+        let journal = definition(&app, &created);
         let id = journal.id.as_str();
         assert_ne!(id, "journal");
         assert_eq!(journal.property_type, "journal");
@@ -429,7 +434,7 @@ fn workspace_properties_keep_journal_instances_independent_and_restore_tags() {
         app.click(Page::Properties.id());
         let more = format!("{}.more", row(id));
         app.click(&more);
-        replace_name(&app, "Journal 2", "Work journal");
+        replace_name(&app, "Journal", "Work journal");
         assert!(app.press_key("enter"));
         assert_eq!(definition(&app, id).name.as_deref(), Some("Work journal"));
         assert_eq!(definition(&app, "journal").name, None);
@@ -478,7 +483,11 @@ fn author_rows_localize_and_filters_pick_named_members_only() {
     const DOC: &str = "doc-sync";
     const AUTHOR: &str = "opaque-member-187";
     let app = open_properties();
-    let id = create_property(&app, "createdBy", "Created by 2");
+    let id = create_property(&app, "createdBy", "Created by");
+    app.click(&format!("desktop.settings.properties.item.{id}.more"));
+    replace_name(&app, "Created by", "Document author");
+    assert!(app.press_key("enter"));
+    assert!(app.press_key("escape"));
     let header = format!("desktop.page_header.prop.{id}.value");
     let sidebar = format!("desktop.inspector.value.{id}");
     let text =
@@ -528,7 +537,7 @@ fn author_rows_localize_and_filters_pick_named_members_only() {
     app.click("desktop.explorer.pinned.add");
     app.click("desktop.explorer.pinned.filter");
     assert!(option("Created by").is_none());
-    assert!(option("Created by 2").is_none());
+    assert!(option("Document author").is_none());
     assert!(option("Template").is_some());
     assert!(option("Edgeless theme").is_some());
     app.press_key("escape");
@@ -570,7 +579,7 @@ fn author_rows_localize_and_filters_pick_named_members_only() {
         app.click("desktop.explorer.pinned.add");
     }
     app.click("desktop.explorer.pinned.filter");
-    app.click(&option("Created by 2").expect("creator property"));
+    app.click(&option("Document author").expect("creator property"));
     assert!(option(AUTHOR).is_none());
     app.click(&option("Lin Chen").expect("named member"));
     assert_eq!(
@@ -615,8 +624,8 @@ fn both_document_surfaces_persist_typed_theme_and_width_controls() {
     use crate::doc_store::PageWidth;
     const DOC: &str = "doc-sync";
     let app = open_properties();
-    let theme = create_property(&app, "edgelessTheme", "Edgeless theme 2");
-    let width = create_property(&app, "pageWidth", "Page width 2");
+    let theme = create_property(&app, "edgelessTheme", "Edgeless theme");
+    let width = create_property(&app, "pageWidth", "Page width");
     app.shell(|view, _, cx| {
         view.state.close_modal();
         view.state

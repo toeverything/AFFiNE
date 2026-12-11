@@ -387,7 +387,22 @@ fn property_menu_renames_reveals_and_deletes_a_checkbox_in_both_views() {
         app.click(&custom("visibility.always-hide"));
         assert!(!app.contains(&name));
         app.click(&custom("add"));
-        app.click(&custom(&format!("show.{id}")));
+        let reveal = custom(&format!("show.{id}"));
+        app.update(|_, window, _| {
+            let row = &window.frame_snapshot().elements[&reveal];
+            assert!(row.bounds.bottom() > row.content_mask.bottom(), "{row:?}");
+        });
+        let first = app.bounds(&custom("create.text"));
+        app.scroll(first.x + 20.0, first.y + 10.0, -300.0);
+        app.update(|_, window, _| {
+            let row = &window.frame_snapshot().elements[&reveal];
+            assert!(row.bounds.y >= row.content_mask.y - 0.5, "{row:?}");
+            assert!(
+                row.bounds.bottom() <= row.content_mask.bottom() + 0.5,
+                "{row:?}"
+            );
+        });
+        app.click(&reveal);
         assert!(app.contains(&name));
         assert_eq!(row().0.show.as_deref(), Some("always-show"));
 
@@ -518,10 +533,24 @@ fn short_add_property_menu_reveals_the_last_hidden_item_by_tab_and_wheel() {
             let first = app.bounds("desktop.header.info.custom.create.text");
             app.scroll(first.x + 20.0, first.y + 10.0, -900.0);
         } else {
-            for _ in 0..23 {
+            for entry in [
+                "create.name",
+                "create.text",
+                "create.number",
+                "create.checkbox",
+                "create.date",
+                "create.updatedBy",
+                "create.template",
+            ] {
                 app.key("tab");
+                let id = format!("desktop.header.info.custom.{entry}");
+                assert!(app.is_highlighted(&id), "{id}");
             }
-            assert!(app.is_highlighted(target));
+            for i in 1..=18 {
+                app.key("tab");
+                let id = format!("desktop.header.info.custom.show.hidden-{i:02}");
+                assert!(app.is_highlighted(&id), "{id}");
+            }
             app.key("shift-tab");
             assert!(app.is_highlighted("desktop.header.info.custom.show.hidden-17"));
             app.key("tab");

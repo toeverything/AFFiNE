@@ -11,7 +11,8 @@ use crate::{
     workbench::{
         DesktopShellView,
         page_header::property_cells::{
-            PropertyRadioOption, property_checkbox, property_radio_group, set_doc_journal_date,
+            LastEditor, PropertyRadioOption, property_checkbox, property_radio_group,
+            set_doc_journal_date,
         },
     },
 };
@@ -26,6 +27,7 @@ pub(super) struct MetadataRow<'a> {
     pub(super) id: &'a str,
     pub(super) kind: &'static str,
     pub(super) label: &'a str,
+    pub(super) definition: Option<&'a DocCustomPropertyInfoRow>,
     index: &'a str,
     hidden: bool,
 }
@@ -78,6 +80,7 @@ pub(super) fn metadata_rows<'a>(
                 row.name.as_deref(),
                 row.index.as_deref().unwrap_or_default(),
                 row.show.as_deref(),
+                Some(row),
             )
         });
     let defaults = SYSTEM_PROPERTIES
@@ -85,11 +88,15 @@ pub(super) fn metadata_rows<'a>(
         .filter(|(id, _, show)| {
             *show != "always-hide" && definitions.iter().all(|(row, _)| row.id != *id)
         })
-        .map(|(id, index, show)| (id, id, None, index, Some(show)));
+        .map(|(id, index, show)| (id, id, None, index, Some(show), None));
     stored
         .chain(defaults)
-        .filter_map(|(id, kind, name, index, show)| {
-            let &(kind, _, _) = SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == kind)?;
+        .filter_map(|(id, kind, name, index, show, definition)| {
+            let kind = if kind == "updatedBy" {
+                "updatedBy"
+            } else {
+                SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == kind)?.0
+            };
             let (label, populated) = match kind {
                 "tags" => (
                     Key::DocPageHeaderTags.t(locale),
@@ -100,9 +107,10 @@ pub(super) fn metadata_rows<'a>(
                     Key::DocPageHeaderJournal.t(locale),
                     meta.journal_date.is_some(),
                 ),
-                "template" => (
-                    Key::DocPageHeaderTemplate.t(locale),
-                    store.doc_is_template(doc),
+                "template" => (Key::DocPageHeaderTemplate.t(locale), true),
+                "updatedBy" => (
+                    Key::SettingsWorkspacePropertyKindsLastEditedBy.t(locale),
+                    true,
                 ),
                 "createdAt" => (Key::DocPageHeaderCreated.t(locale), has_created),
                 "updatedAt" => (
@@ -128,6 +136,7 @@ pub(super) fn metadata_rows<'a>(
                 kind,
                 index,
                 label: name.filter(|name| !name.is_empty()).unwrap_or(label),
+                definition: definition.filter(|_| matches!(kind, "template" | "updatedBy")),
                 hidden: show == Some("always-hide")
                     || show == Some("hide-when-empty") && !populated,
             })
@@ -231,6 +240,19 @@ impl Panel<'_> {
                     value = value.child(check).children(display_date);
                 }
                 Some(value)
+            }
+            "updatedBy" => {
+                let editor = LastEditor::read(store, &self.properties.doc);
+                let prefix = self.properties.location.snapshot_prefix();
+                Some(
+                    editor
+                        .render(locale, self.properties.palette)
+                        .snapshot(
+                            ui::snap_id!("{prefix}.value.{id}"),
+                            Some(self.properties.location.parent_snapshot()),
+                        )
+                        .snapshot_text(editor.label(locale).to_owned()),
+                )
             }
             "template" => {
                 let checked = store.doc_is_template(&self.properties.doc);

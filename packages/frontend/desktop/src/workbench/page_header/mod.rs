@@ -402,14 +402,27 @@ pub(crate) fn render_page_header_overlay(
                 .entry(overlay.doc_id.clone())
                 .or_default()
                 .resolve(&shell.state.store, &overlay.doc_id);
-            let (info, _) = rows.iter().find(|(row, _)| row.id == id.as_ref())?;
+            let info = shell
+                .properties_table(overlay.pane_id, overlay.tab_id, &overlay.doc_id)
+                .filter(|state| !state.section_collapsed)
+                .and_then(|state| {
+                    let displayed = property_rows::build_property_rows(
+                        &shell.state.store,
+                        &rows,
+                        &overlay.doc_id,
+                        &shell.state.today_date,
+                        shell.state.locale(),
+                        &|ms| shell.local_zone.offset_minutes(ms),
+                    );
+                    displayed.iter().find(|row| {
+                        row.id == *id && row.editable_name && row.is_visible(state.show_hidden)
+                    })?;
+                    rows.iter()
+                        .find(|(row, _)| row.id == id.as_ref())
+                        .map(|(info, _)| info.clone())
+                });
             Some(create_property_menu::render_editor(
-                shell,
-                overlay,
-                info.clone(),
-                viewport,
-                palette,
-                cx,
+                shell, overlay, info, viewport, palette, cx,
             ))
         }
     }

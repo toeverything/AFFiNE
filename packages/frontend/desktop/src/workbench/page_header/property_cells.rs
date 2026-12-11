@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     DesktopFlexExt,
-    doc_store::{DesktopDocStore, PageWidth},
+    doc_store::{DesktopDocStore, PageWidth, WorkspaceKind},
     theme_color, theme_shadow, theme_tokens_for,
     views_extra::{PropertyValueField, render_page_header_date_value},
 };
@@ -31,10 +31,61 @@ const TAG_REMOVE_SIZE: f32 = 24.0;
 
 pub(super) type Edit = Rc<dyn Fn(&mut DesktopDocStore, &str) -> bool>;
 
+#[derive(Clone, Debug, Hash, PartialEq)]
+pub(crate) enum LastEditor {
+    Local,
+    NoRecord,
+    Unknown,
+    Member(SharedString),
+}
+
+impl LastEditor {
+    pub(crate) fn read(store: &DesktopDocStore, doc_id: &str) -> Self {
+        if store.active_workspace().kind == WorkspaceKind::Local {
+            return Self::Local;
+        }
+        let Some(id) = store.doc_updated_by(doc_id).filter(|id| !id.is_empty()) else {
+            return Self::NoRecord;
+        };
+        let Some(name) = store.member_display_name(&id) else {
+            return Self::Unknown;
+        };
+        Self::Member(SharedString::from(name.to_owned()))
+    }
+
+    pub(crate) fn label(&self, locale: ui_i18n::Locale) -> &str {
+        match self {
+            Self::Local => Key::DocPageHeaderLocalUser.t(locale),
+            Self::NoRecord => Key::DocPageHeaderNoRecord.t(locale),
+            Self::Unknown => Key::CollabDiscussionUnknownUser.t(locale),
+            Self::Member(name) => name,
+        }
+    }
+
+    pub(crate) fn render(&self, locale: ui_i18n::Locale, palette: crate::DesktopPalette) -> Div {
+        const SIZE: f32 = 20.0;
+        let mut row = div().flex().items_center().min_w_0().gap(px(4.0));
+        if let Self::Member(name) = self {
+            row = row.child(ui_kit::render_colorful_avatar(
+                name,
+                SIZE,
+                SIZE / 2.0,
+                palette.bg_canvas.l < 0.5,
+                palette.hover_overlay,
+            ));
+        }
+        row.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(self.label(locale).to_owned()),
+        )
+    }
+}
+
 impl<'a> Table<'a> {
     pub(super) fn property_name(&self, row: &PropertyRow) -> impl IntoElement {
-        let can_edit = !self.target.readonly
-            && matches!(row.value, RowValue::Custom(..) | RowValue::Checkbox(_));
+        let can_edit = !self.target.readonly && row.editable_name;
         let id = &row.id;
         let element = self
             .target
@@ -136,6 +187,10 @@ impl<'a> Table<'a> {
                 }
                 .into_any_element()
             }
+            RowValue::LastEditor(editor) => cell
+                .snapshot_text(editor.label(self.locale).to_owned())
+                .child(editor.render(self.locale, self.target.palette))
+                .into_any_element(),
             RowValue::Custom(kind, text) if editable => self.custom_field(row, *kind, text),
             RowValue::Custom(CustomKind::Date, date) => {
                 let value = crate::locale_format::calendar_date(self.locale, date)

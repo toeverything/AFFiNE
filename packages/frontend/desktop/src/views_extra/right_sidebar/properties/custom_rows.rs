@@ -4,9 +4,8 @@ use affine_i18n::Key;
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
 use blocksuite_editor::database::{days_from_civil, weekday_from_days};
 use ui::{
-    Anchor, App, Div, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
-    point, px, svg,
+    App, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
 use ui_tokens::icons::{self, IconDef};
 
@@ -84,14 +83,26 @@ pub(super) enum Menu {
 pub(super) struct Controls {
     expanded: bool,
     pub(super) menu: Option<(Menu, PropertyFocusStop)>,
+    pub(super) menu_focus: Option<FocusHandle>,
+    pub(super) rename: Option<WeakEntity<PropertyInput>>,
+}
+
+pub(super) fn discard_menu(controls: &Entity<Controls>, app: &mut App) {
+    let rename = controls.update(app, |state, _| {
+        state.menu = None;
+        state.rename.take()
+    });
+    if let Some(field) = rename.and_then(|field| field.upgrade()) {
+        field.update(app, |field, _| field.discard_draft());
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Row<'a> {
     pub(super) info: &'a DocCustomPropertyInfoRow,
-    value: &'a str,
+    pub(super) value: &'a str,
     pub(super) label: &'a str,
-    /// The property type: `text`, `number`, `checkbox`, or `date`.
+    /// The property type used by the value or definition editor.
     pub(super) kind: &'static str,
     /// The name of the property type in the shell language.
     pub(super) type_label: &'static str,
@@ -104,10 +115,24 @@ impl<'a> Row<'a> {
         value: &'a str,
         locale: ui_i18n::Locale,
     ) -> Option<Self> {
-        let (kind, type_key, icon) = KINDS
-            .iter()
-            .find(|(kind, _, _)| *kind == info.property_type)?;
-        let type_label = type_key.t(locale);
+        let (kind, type_label, icon) = match info.property_type.as_str() {
+            "template" => (
+                "template",
+                Key::DocPageHeaderTemplate.t(locale),
+                icons::TEMPLATE,
+            ),
+            "updatedBy" => (
+                "updatedBy",
+                Key::SettingsWorkspacePropertyKindsLastEditedBy.t(locale),
+                icons::MEMBER,
+            ),
+            _ => {
+                let &(kind, key, icon) = KINDS
+                    .iter()
+                    .find(|(kind, _, _)| *kind == info.property_type)?;
+                (kind, key.t(locale), icon)
+            }
+        };
         let label = info
             .name
             .as_deref()
@@ -119,7 +144,7 @@ impl<'a> Row<'a> {
             label,
             kind,
             type_label,
-            icon: *icon,
+            icon,
         })
     }
 
@@ -153,13 +178,16 @@ impl Properties {
         window: &mut Window,
         app: &mut App,
     ) -> (Vec<RenderedRow<'a>>, Div, Vec<PropertyFocusStop>) {
-        let controls = window.use_keyed_state(self.custom_key(target, "state"), app, |_, _| {
-            Controls::default()
-        });
+        let controls =
+            window.use_keyed_state(self.custom_key(target, "state"), app, |_, cx| Controls {
+                menu_focus: Some(cx.focus_handle()),
+                ..Controls::default()
+            });
         let locale = self.shell.read(app).state.locale();
         let rows = rows
             .iter()
             .filter(|(info, _)| info.is_deleted != Some(true))
+            .filter(|(info, _)| !matches!(info.property_type.as_str(), "template" | "updatedBy"))
             .filter_map(|(info, value)| Row::new(info, value, locale))
             .collect::<Vec<_>>();
         let ordered = super::row_order::merge(builtins, &rows);
@@ -197,16 +225,11 @@ impl Panel<'_> {
         writable: bool,
         tag_stop: Option<PropertyFocusStop>,
     ) -> (Vec<RenderedRow<'a>>, Div) {
-        let (expanded, menu) = {
-            let controls = self.controls.read(self.app);
-            (controls.expanded, controls.menu.clone())
-        };
-        let menu = menu.filter(|_| writable);
+        let expanded = self.controls.read(self.app).expanded;
         let locale = self.shell_state().locale();
-        let ordered = rows
-            .iter()
-            .copied()
-            .filter(|row| expanded || !row.hidden())
+        let visible = rows.iter().copied().filter(|row| expanded || !row.hidden());
+        let ordered = visible
+            .clone()
             .map(|row| match row {
                 OrderedRow::Metadata(builtin) => {
                     if builtin.kind == "tags" {
@@ -215,12 +238,27 @@ impl Panel<'_> {
                     if let Some(value) = self.metadata_value(builtin, writable, locale) {
                         let prefix = self.properties.location.snapshot_prefix();
                         let parent = self.properties.location.parent_snapshot();
-                        let prop = super::property(
-                            property_type_icon(builtin.kind),
-                            builtin.label,
-                            value,
-                            self.properties.palette,
-                        )
+                        let palette = self.properties.palette;
+                        let prop = if writable && let Some(definition) = builtin.definition {
+                            let name = self.editable_name(
+                                &definition.id,
+                                builtin.label,
+                                property_type_icon(builtin.kind),
+                            );
+                            super::property_row(
+                                name,
+                                value
+                                    .p(px(super::CELL_PADDING))
+                                    .text_color(palette.text_primary),
+                            )
+                        } else {
+                            super::property(
+                                property_type_icon(builtin.kind),
+                                builtin.label,
+                                value,
+                                palette,
+                            )
+                        }
                         .snapshot(
                             ui::snap_id!("{prefix}.builtin.{}", builtin.id),
                             Some(parent),
@@ -243,68 +281,7 @@ impl Panel<'_> {
                 Menu::Add,
             ));
         }
-        if let Some((open, anchor)) = menu {
-            let anchor_index = self
-                .stops
-                .iter()
-                .position(|stop| stop.handle == anchor.handle);
-            let first_menu_stop = self.stops.len();
-            let custom = |id: &str| {
-                rows.iter().find_map(|row| match row {
-                    OrderedRow::Custom(row) if row.info.id == id => Some(*row),
-                    _ => None,
-                })
-            };
-            let content = match open {
-                Menu::Add => Some(self.add_menu(rows)),
-                Menu::Edit(ref id) => custom(id).map(|row| self.edit_menu(row)),
-                Menu::Delete(ref id) => custom(id).map(|row| self.delete_menu(row)),
-                Menu::Date { ref id, month } => custom(id)
-                    .map(|row| self.custom_date_menu(row.value, self.value_commit(id), month)),
-                Menu::Journal(month) => self
-                    .shell_state()
-                    .store
-                    .get_doc(&self.properties.doc)
-                    .and_then(|e| e.meta.journal_date.clone())
-                    .map(|date| self.date_menu(&date, self.metadata_commit("journal"), month)),
-            };
-            if let Some((content, bounds)) = content.zip(anchor.bounds.get()) {
-                let menu_width = self.menu_width();
-                let content = if open == Menu::Add {
-                    super::menu_scroll::scroll_menu(
-                        self.properties.custom_key(self.target, "add-scroll"),
-                        content,
-                        self.stops[first_menu_stop..].to_vec(),
-                        (menu_width, px(260.0)),
-                        self.window,
-                        self.app,
-                    )
-                } else {
-                    content
-                };
-                for stop in &mut self.stops[first_menu_stop..] {
-                    stop.bounds = anchor.bounds.clone();
-                }
-                if let Some(index) = anchor_index {
-                    let count = self.stops.len() - first_menu_stop;
-                    self.stops[index + 1..].rotate_right(count);
-                }
-                let controls = self.controls.clone();
-                let anchor_bounds = anchor.bounds.clone();
-                let popup = anchored()
-                    .attach(bounds, Anchor::BottomLeft)
-                    .offset(point(px(0.0), px(4.0)))
-                    .child(content.on_mouse_down_out(move |event, window, app| {
-                        if !anchor_bounds
-                            .get()
-                            .is_some_and(|b| b.contains(&event.position))
-                        {
-                            close_menu(&controls, window, app);
-                        }
-                    }));
-                body = body.child(deferred(popup).priority(2));
-            }
-        }
+        body = body.children(self.render_menu(rows, visible, writable));
         let hidden = rows.iter().filter(|row| row.hidden()).count();
         if hidden != 0 {
             let locale = self.shell_state().locale();
@@ -340,19 +317,7 @@ impl Panel<'_> {
         let palette = self.properties.palette;
         let locale = self.shell_state().locale();
         let name = if writable {
-            // The one-pixel focus border and three pixels of padding place the icon at the
-            // cell padding of a read-only name.
-            div().child(
-                self.menu_trigger(
-                    ControlKey::Field(id, "name"),
-                    row.label,
-                    row.icon,
-                    Menu::Edit(id.clone()),
-                )
-                .w_full()
-                .min_h(px(super::ROW_HEIGHT))
-                .px(px(super::CELL_PADDING - 1.0)),
-            )
+            self.editable_name(id, row.label, row.icon)
         } else {
             let label = div()
                 .flex_1()
@@ -426,7 +391,7 @@ impl Panel<'_> {
         super::property_row(name, value)
     }
 
-    fn value_commit(&self, id: &str) -> Commit {
+    pub(super) fn value_commit(&self, id: &str) -> Commit {
         let shell = self.properties.shell.clone();
         let target = self.target.clone();
         let doc = self.properties.doc.clone();
@@ -459,7 +424,7 @@ impl Panel<'_> {
         }))
     }
 
-    fn date_menu(&mut self, value: &str, save: Commit, ordinal: i32) -> Div {
+    pub(super) fn date_menu(&mut self, value: &str, save: Commit, ordinal: i32) -> Div {
         let year = ordinal.div_euclid(12);
         let month = ordinal.rem_euclid(12) as u32 + 1;
         let first = days_from_civil(year, month, 1);
@@ -585,7 +550,7 @@ impl Panel<'_> {
         field
     }
 
-    fn menu_width(&self) -> ui::Pixels {
+    pub(super) fn menu_width(&self) -> ui::Pixels {
         px(220.0_f32.min(f32::from(self.window.viewport_size().width).max(0.0)))
     }
 

@@ -186,7 +186,10 @@ pub(super) fn render(
                             return;
                         }
                         if let Some(id) = this.create_page_header_property(name, kind, cx)
-                            && matches!(kind, "text" | "number" | "checkbox" | "date")
+                            && matches!(
+                                kind,
+                                "text" | "number" | "checkbox" | "date" | "template" | "updatedBy"
+                            )
                             && let Some(overlay) = &mut this.page_header_overlay
                         {
                             overlay.kind = PageHeaderOverlayKind::EditProperty(id.into());
@@ -227,7 +230,7 @@ pub(super) fn render(
 pub(super) fn render_editor(
     shell: &DesktopShellView,
     overlay: &PageHeaderOverlay,
-    info: DocCustomPropertyInfoRow,
+    info: Option<DocCustomPropertyInfoRow>,
     (vp_w, vp_h): (f32, f32),
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
@@ -281,7 +284,7 @@ fn dismiss_layer(content: AnyElement, cx: &Context<DesktopShellView>) -> AnyElem
 
 impl DesktopShellView {
     /// Add a property of type `kind` named `name` to the workspace, as `CreatePropertyMenuItems`
-    /// with `at="after"` does. The store places a built-in type before the other properties.
+    /// with `at="after"` does for custom fields and templates.
     fn create_page_header_property(
         &mut self,
         name: &str,
@@ -290,11 +293,12 @@ impl DesktopShellView {
     ) -> Option<String> {
         self.sync_editors(cx);
         let store = &mut self.state.store;
-        let created = if SYSTEM_PROPERTIES.iter().any(|(id, _, _)| *id == kind) {
-            store.create_workspace_property_before(name, kind)
-        } else {
-            store.create_workspace_custom_property(name, kind)
-        };
+        let created =
+            if kind != "template" && SYSTEM_PROPERTIES.iter().any(|(id, _, _)| *id == kind) {
+                store.create_workspace_property_before(name, kind)
+            } else {
+                store.create_workspace_custom_property(name, kind)
+            };
         let id = created?;
         self.flush_persistence();
         cx.notify();

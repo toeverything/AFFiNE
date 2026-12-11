@@ -1,6 +1,8 @@
 //! The `Add property` menu, the value fields, and the database backlinks of the page header
 //! table against `WorkspacePropertiesTable` of JS `0.27.5`.
 
+mod properties;
+
 use std::collections::BTreeMap;
 
 use blocksuite_playground_doc::schema::{
@@ -157,6 +159,17 @@ impl Shell {
         self.frame();
     }
 
+    fn selected_text(&self) -> String {
+        let mut window = self.window.clone();
+        let mut handler = window.take_input_handler().expect("focused text input");
+        let selection = handler.selected_text_range(false).expect("selection");
+        let text = handler
+            .text_for_range(selection.range, &mut None)
+            .expect("text");
+        window.set_input_handler(handler);
+        text
+    }
+
     /// Open the table with every property shown.
     fn open_table(&self) {
         self.click(TOGGLE);
@@ -189,7 +202,6 @@ fn add_property_menu_orders_types_and_opens_the_new_property_editor() {
         shell.text(&format!("{MENU}.header")).as_deref(),
         Some("TYPE")
     );
-    // `WorkspacePropertyTypes` without `updatedBy`, which the workspace session cannot create.
     assert_eq!(
         shell.children(MENU),
         [
@@ -200,6 +212,7 @@ fn add_property_menu_orders_types_and_opens_the_new_property_editor() {
             "checkbox",
             "date",
             "createdBy",
+            "updatedBy",
             "updatedAt",
             "createdAt",
             "docPrimaryMode",

@@ -17,6 +17,8 @@ use crate::{
     workbench::DesktopShellView,
 };
 
+use super::property_cells::LastEditor;
+
 const DAY_MS: i64 = 86_400_000;
 
 #[derive(Clone, Debug, Hash, PartialEq)]
@@ -29,6 +31,7 @@ pub(super) enum RowValue {
     PageWidth,
     EdgelessTheme(SharedString),
     Author(Option<SharedString>),
+    LastEditor(LastEditor),
     Checkbox(bool),
     /// A custom text, number, or date value, which the row edits in place.
     Custom(CustomKind, SharedString),
@@ -48,6 +51,13 @@ pub(super) struct PropertyRow {
     pub(super) icon: IconDef,
     pub(super) value: RowValue,
     pub(super) hidden: bool,
+    pub(super) editable_name: bool,
+}
+
+impl PropertyRow {
+    pub(super) fn is_visible(&self, show_hidden: bool) -> bool {
+        show_hidden || !self.hidden
+    }
 }
 
 /// Resolve custom property definitions for `doc_id`, returning `(definitions, builds, settled)`.
@@ -96,15 +106,17 @@ pub(super) fn build_property_rows(
                 row.index.as_deref().unwrap_or_default(),
                 row.show.as_deref(),
                 value.as_str(),
+                true,
             )
         });
     let defaults = SYSTEM_PROPERTIES
         .into_iter()
         .filter(|(id, _, _)| definitions.iter().all(|(row, _)| row.id != *id))
-        .map(|(id, index, show)| (id, id, None, index, Some(show), ""));
+        .map(|(id, index, show)| (id, id, None, index, Some(show), "", false));
+    let last_editor = std::cell::OnceCell::new();
     let mut rows: Vec<_> = stored
         .chain(defaults)
-        .filter_map(|(id, kind, name, index, show, value)| {
+        .filter_map(|(id, kind, name, index, show, value, stored)| {
             let fallback = match kind {
                 "tags" => Key::DocPageHeaderTags.t(locale),
                 "docPrimaryMode" => Key::DocPageHeaderDocMode.t(locale),
@@ -131,6 +143,11 @@ pub(super) fn build_property_rows(
                         .doc_author_label(doc_id, locale)
                         .map(|name| SharedString::from(name.to_owned())),
                 ),
+                "updatedBy" => RowValue::LastEditor(
+                    last_editor
+                        .get_or_init(|| LastEditor::read(store, doc_id))
+                        .clone(),
+                ),
                 "edgelessTheme" => RowValue::EdgelessTheme(
                     store
                         .doc_edgeless_color_theme(doc_id)
@@ -149,7 +166,6 @@ pub(super) fn build_property_rows(
                 RowValue::Text(text) | RowValue::Custom(_, text) => text.is_empty(),
                 RowValue::Journal(date) => date.is_none(),
                 RowValue::Author(author) => author.is_none(),
-                RowValue::Template(checked) => !checked,
                 RowValue::PageWidth => meta.page_width.is_none(),
                 _ => false,
             };
@@ -162,6 +178,14 @@ pub(super) fn build_property_rows(
                         |name| name.to_owned().into(),
                     ),
                     icon: DesktopShellView::workspace_property_icon(kind),
+                    editable_name: stored
+                        && matches!(
+                            value,
+                            RowValue::Custom(..)
+                                | RowValue::Checkbox(_)
+                                | RowValue::Template(_)
+                                | RowValue::LastEditor(_)
+                        ),
                     value,
                     hidden: show == Some("always-hide") || show == Some("hide-when-empty") && empty,
                 },

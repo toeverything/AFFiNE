@@ -449,7 +449,14 @@ fn content_key(
     )
         .hash(&mut hasher);
     for row in rows {
-        (&row.id, &row.label, &row.value, row.hidden).hash(&mut hasher);
+        (
+            &row.id,
+            &row.label,
+            &row.value,
+            row.hidden,
+            row.editable_name,
+        )
+            .hash(&mut hasher);
     }
     tags.hash(&mut hasher);
     backlink_key.hash(&mut hasher);
@@ -674,7 +681,7 @@ impl<'a> Table<'a> {
         let show_all = state.show_hidden || hidden == 0;
         let mut section = div().flex().flex_col().w_full().gap(px(ROW_GAP)).children(
             rows.iter()
-                .filter(|row| show_all || !row.hidden)
+                .filter(|row| row.is_visible(state.show_hidden))
                 .map(|row| self.row(row)),
         );
         if show_all {
@@ -1157,10 +1164,12 @@ mod tests {
             finish(&|hasher| {
                 store.doc_is_template(doc).hash(hasher);
                 store.doc_created_by(doc).hash(hasher);
+                store.doc_updated_by(doc).hash(hasher);
                 store.doc_edgeless_color_theme(doc).hash(hasher);
             })
         };
-        let empty = finish(&|hasher| (false, None::<&str>, None::<&str>).hash(hasher));
+        let empty =
+            finish(&|hasher| (false, None::<&str>, None::<&str>, None::<&str>).hash(hasher));
 
         let mut store = DesktopDocStore::seed_showcase("2026-12-02");
         let db = store.directory.db_mut();
@@ -1169,7 +1178,7 @@ mod tests {
         }
         db.upsert_db_row(
             table,
-            &json!({"id": "doc-odd", "isTemplate": "true", "createdBy": 5, "edgelessColorTheme": null}),
+            &json!({"id": "doc-odd", "isTemplate": "true", "createdBy": 5, "updatedBy": 7, "edgelessColorTheme": null}),
         )
         .unwrap();
         for doc in ["doc-missing", "doc-empty", "doc-odd"] {
@@ -1182,8 +1191,10 @@ mod tests {
         for (field, value) in [
             ("isTemplate", json!(true)),
             ("createdBy", json!("u-alice")),
+            ("updatedBy", json!("u-bob")),
             ("edgelessColorTheme", json!("dark")),
             ("createdBy", json!("u-bob")),
+            ("updatedBy", json!("u-alice")),
             ("edgelessColorTheme", json!("light")),
             ("isTemplate", json!(false)),
         ] {
@@ -1198,10 +1209,15 @@ mod tests {
             previous = hash;
         }
 
-        let row = json!({"isTemplate": true, "createdBy": "u-alice", "edgelessColorTheme": "dark"});
-        let (is_template, created_by, theme) = DesktopDocStore::doc_properties_meta(Some(&row));
+        let row = json!({"isTemplate": true, "createdBy": "u-alice", "updatedBy": "u-bob", "edgelessColorTheme": "dark"});
+        let (is_template, created_by, updated_by, theme) =
+            DesktopDocStore::doc_properties_meta(Some(&row));
         assert!(is_template);
-        for (read, field) in [(created_by, "createdBy"), (theme, "edgelessColorTheme")] {
+        for (read, field) in [
+            (created_by, "createdBy"),
+            (updated_by, "updatedBy"),
+            (theme, "edgelessColorTheme"),
+        ] {
             let stored = row[field].as_str().unwrap();
             assert!(
                 std::ptr::eq(read.unwrap(), stored),
@@ -1210,7 +1226,7 @@ mod tests {
         }
         assert_eq!(
             DesktopDocStore::doc_properties_meta(None),
-            (false, None, None)
+            (false, None, None, None)
         );
     }
 
