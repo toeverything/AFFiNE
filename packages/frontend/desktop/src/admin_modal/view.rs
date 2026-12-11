@@ -16,7 +16,9 @@ use super::{
     signing_keys_page,
 };
 use crate::{
-    DesktopFlexExt, DesktopPalette, DesktopShellView, rgba_to_hsla,
+    DesktopFlexExt, DesktopPalette, DesktopShellView,
+    motion::OverlayTransform,
+    rgba_to_hsla,
     settings_modal::{FocusStops, ScrollRegion, scroll_area},
     workbench::backdrop,
 };
@@ -285,6 +287,23 @@ impl RenderOnce for AdminModal {
                     }),
             );
         let dismiss_shell = shell.clone();
+        let mask = backdrop(
+            "desktop.admin.backdrop",
+            DesktopPalette {
+                scrim: rgba_to_hsla(theme.background_modal),
+                ..palette
+            },
+            move |_, window, app| {
+                let _ = dismiss_shell.update(app, |view, cx| view.dismiss_admin_modal(window, cx));
+            },
+        )
+        .into_any_element();
+        let (mask_style, card_style) = crate::motion::modal_enter_styles(
+            MODAL_ID,
+            ui_kit::motion::MODAL_FADE_SCALE,
+            window,
+            app,
+        );
         // The root holds the focus, the keys, the font, and the text color of the panel and of
         // the dialog over a page, which sits beside the panel.
         div()
@@ -312,18 +331,8 @@ impl RenderOnce for AdminModal {
                     app.stop_propagation();
                 }
             })
-            .child(backdrop(
-                "desktop.admin.backdrop",
-                DesktopPalette {
-                    scrim: rgba_to_hsla(theme.background_modal),
-                    ..palette
-                },
-                move |_, window, app| {
-                    let _ =
-                        dismiss_shell.update(app, |view, cx| view.dismiss_admin_modal(window, cx));
-                },
-            ))
-            .child(modal)
+            .child(mask_style.wrap(mask, OverlayTransform::MASK_FADE))
+            .child(card_style.wrap(modal.into_any_element(), OverlayTransform::MODAL_FADE_SCALE))
             // The dialog over a page covers the whole window, as the portal of the `0.27` dialog
             // does, so the frame of the panel draws no edge around it.
             .children(overlay)

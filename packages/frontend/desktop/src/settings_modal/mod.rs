@@ -17,6 +17,8 @@ mod backup_tests;
 mod billing_format;
 mod billing_page;
 mod confirm_card;
+#[cfg(test)]
+mod confirm_tests;
 mod controls;
 mod editor_page;
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +72,7 @@ use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::DesktopDocStore,
     draft_store::{ComposerDraftStore, DesktopDraftBackend},
+    motion::OverlayTransform,
     rgba_to_hsla,
     state::ThemePreference,
     workbench::{DesktopShellView, backdrop},
@@ -319,13 +322,19 @@ impl RenderOnce for SettingsModal {
             (None, None)
         };
         let storage_open = storage_overlay.is_some();
-        let modal = div()
-            .id(MODAL_ID)
-            .snapshot(MODAL_ID, Some("desktop.shell.root"))
-            .relative()
-            .w(px(width))
-            .h(px(height))
+        // The root holds the focus, the keys, the font, and the text color of the dialog and of
+        // the confirmations over it, which sit beside the dialog and cover the whole window.
+        let root = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
             .track_focus(&self.focus)
+            .font_family(FONT_SANS)
+            .text_color(palette.text_primary)
             .capture_key_down(move |event, window, app| {
                 let m = &event.keystroke.modifiers;
                 if event.keystroke.key == "tab"
@@ -397,7 +406,13 @@ impl RenderOnce for SettingsModal {
                     window.prevent_default();
                     app.stop_propagation();
                 }
-            })
+            });
+        let modal = div()
+            .id(MODAL_ID)
+            .snapshot(MODAL_ID, Some("desktop.shell.root"))
+            .relative()
+            .w(px(width))
+            .h(px(height))
             .occlude()
             .overflow_hidden()
             .rounded(px(12.0))
@@ -405,73 +420,71 @@ impl RenderOnce for SettingsModal {
             .border_1()
             .border_color(palette.border)
             .shadow(crate::theme_shadow(mode, "--affine-popover-shadow"))
-            .font_family(FONT_SANS)
-            .text_color(palette.text_primary)
             .flex();
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(backdrop(
-                "desktop.settings.backdrop",
-                DesktopPalette {
-                    scrim: rgba_to_hsla(theme.background_modal),
-                    ..palette
-                },
-                dismiss(shell.clone()),
-            ))
-            .child(
-                (if compact {
-                    modal.flex_col()
-                } else {
-                    modal.flex_row()
+        let mask = backdrop(
+            "desktop.settings.backdrop",
+            DesktopPalette {
+                scrim: rgba_to_hsla(theme.background_modal),
+                ..palette
+            },
+            dismiss(shell.clone()),
+        );
+        let (mask_style, card_style) = crate::motion::modal_enter_styles(
+            MODAL_ID,
+            ui_kit::motion::MODAL_FADE_SCALE,
+            window,
+            app,
+        );
+        let card = (if compact {
+            modal.flex_col()
+        } else {
+            modal.flex_row()
+        })
+        .child(nav)
+        .child(pane)
+        .child(
+            button("desktop.settings.close")
+                .track_focus(&close_focus)
+                .snapshot_focused(close_focus.is_focused(window))
+                .border_1()
+                .border_color(ui::transparent_black())
+                .focus_visible(move |style| style.border_color(palette.accent))
+                .hover(move |style| style.bg(palette.hover_overlay))
+                .absolute()
+                .top(px(14.0))
+                .right(px(14.0))
+                .size(px(28.0))
+                .justify_center()
+                .on_mouse_down(ui::MouseButton::Left, move |_, window, app| {
+                    window.focus(&close_down, app);
                 })
-                .child(nav)
-                .child(pane)
-                .children(delete_overlay)
-                .children(backup_overlay)
-                .children(storage_overlay)
-                .children(revoke_overlay)
-                .children(account_overlay)
+                .on_click(dismiss(shell))
+                .on_key_down(move |event, window, app| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        let _ =
+                            close_key_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
+                        window.prevent_default();
+                        app.stop_propagation();
+                    }
+                })
                 .child(
-                    button("desktop.settings.close")
-                        .track_focus(&close_focus)
-                        .snapshot_focused(close_focus.is_focused(window))
-                        .border_1()
-                        .border_color(ui::transparent_black())
-                        .focus_visible(move |style| style.border_color(palette.accent))
-                        .hover(move |style| style.bg(palette.hover_overlay))
-                        .absolute()
-                        .top(px(14.0))
-                        .right(px(14.0))
-                        .size(px(28.0))
-                        .justify_center()
-                        .on_mouse_down(ui::MouseButton::Left, move |_, window, app| {
-                            window.focus(&close_down, app);
-                        })
-                        .on_click(dismiss(shell))
-                        .on_key_down(move |event, window, app| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                && !event.keystroke.modifiers.modified()
-                            {
-                                let _ = close_key_shell
-                                    .update(app, |view, cx| view.dismiss_modal(window, cx));
-                                window.prevent_default();
-                                app.stop_propagation();
-                            }
-                        })
-                        .child(
-                            svg()
-                                .data(ui_tokens::icons::CLOSE.svg.as_bytes())
-                                .size(px(20.0))
-                                .text_color(palette.text_primary),
-                        ),
+                    svg()
+                        .data(ui_tokens::icons::CLOSE.svg.as_bytes())
+                        .size(px(20.0))
+                        .text_color(palette.text_primary),
                 ),
-            )
+        );
+        root.child(mask_style.wrap(mask.into_any_element(), OverlayTransform::MASK_FADE))
+            .child(card_style.wrap(card.into_any_element(), OverlayTransform::MODAL_FADE_SCALE))
+            // Each confirmation covers the whole window, so the edge and the shadow of the dialog
+            // darken under its backdrop.
+            .children(delete_overlay)
+            .children(backup_overlay)
+            .children(storage_overlay)
+            .children(revoke_overlay)
+            .children(account_overlay)
     }
 }
 

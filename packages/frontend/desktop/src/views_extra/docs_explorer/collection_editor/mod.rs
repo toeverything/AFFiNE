@@ -29,6 +29,7 @@ use super::{
 use crate::{
     DesktopFlexExt as _, DesktopPalette,
     doc_store::DesktopDocStore,
+    motion::OverlayTransform,
     state::CollectionEditor,
     views_extra::{
         button, button_with_fill, display_time, max_width, selection_icon, vertical_scroll,
@@ -375,6 +376,23 @@ impl DesktopShellView {
             ))
             .child(body)
             .children(menu);
+        let mask = div()
+            .id("desktop.collection_editor.backdrop")
+            .snapshot(
+                "desktop.collection_editor.backdrop",
+                Some("desktop.shell.root"),
+            )
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(palette.scrim)
+            .into_any_element();
+        let (mask_style, card_style) = crate::motion::modal_enter_styles(
+            "desktop.collection_editor",
+            ui_kit::motion::MODAL_FADE_SCALE,
+            window,
+            cx,
+        );
         let layer = div()
             .id("desktop.collection_editor.layer")
             .track_focus(focus)
@@ -387,19 +405,8 @@ impl DesktopShellView {
             .justify_center()
             .font_family(FONT_SANS)
             .text_color(palette.text_primary)
-            .child(
-                div()
-                    .id("desktop.collection_editor.backdrop")
-                    .snapshot(
-                        "desktop.collection_editor.backdrop",
-                        Some("desktop.shell.root"),
-                    )
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(palette.scrim),
-            )
-            .child(card);
+            .child(mask_style.wrap(mask, OverlayTransform::MASK_FADE))
+            .child(card_style.wrap(card.into_any_element(), OverlayTransform::MODAL_FADE_SCALE));
         Some(
             ui::deferred(
                 ui::anchored()

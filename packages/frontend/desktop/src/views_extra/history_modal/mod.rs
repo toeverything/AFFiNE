@@ -11,8 +11,12 @@ use ui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use crate::{DesktopFlexExt, DesktopPalette, DesktopShellView, cloud::view::action_button};
+use crate::{
+    DesktopFlexExt, DesktopPalette, DesktopShellView, cloud::view::action_button,
+    motion::OverlayTransform,
+};
 
+const MODAL_ID: &str = "history-modal";
 const MODAL_SNAPSHOT_ID: &str = "desktop.history.modal";
 const HEADER_HEIGHT: f32 = 52.0;
 const FOOTER_HEIGHT: f32 = 68.0;
@@ -144,7 +148,7 @@ pub(crate) fn render_history_modal(
         );
 
     let panel = div()
-        .id("history-modal")
+        .id(MODAL_ID)
         .snapshot(
             ui::snap_id!("{MODAL_SNAPSHOT_ID}"),
             Some("desktop.shell.root"),
@@ -261,25 +265,30 @@ pub(crate) fn render_history_modal(
             )
         });
 
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .snapshot(
-                        ui::snap_id!("desktop.history.backdrop"),
-                        Some("desktop.shell.root"),
-                    )
-                    .occlude()
-                    .bg(palette.scrim),
-            )
-            .child(panel)
-            .into_any_element(),
-    )
+    let mask = div()
+        .absolute()
+        .inset_0()
+        .snapshot(
+            ui::snap_id!("desktop.history.backdrop"),
+            Some("desktop.shell.root"),
+        )
+        .occlude()
+        .bg(palette.scrim)
+        .into_any_element();
+    let panel = panel.into_any_element();
+    Some(crate::motion::modal_enter_layer(
+        MODAL_ID,
+        ui_kit::motion::MODAL_FADE_SCALE,
+        move |mask_style, card_style, _, _| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mask_style.wrap(mask, OverlayTransform::MASK_FADE))
+                .child(card_style.wrap(panel, OverlayTransform::MODAL_FADE_SCALE))
+                .into_any_element()
+        },
+    ))
 }

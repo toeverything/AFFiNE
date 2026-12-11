@@ -10,6 +10,7 @@ use ui::{
 use crate::{
     CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView,
     cloud::{InviteOutcomeKind, view::action_button},
+    motion::OverlayTransform,
     workbench::backdrop,
 };
 
@@ -361,25 +362,30 @@ pub(crate) fn render_invite_modal(
         .child(body);
     panel.style().max_size.height = Some(px((height - 32.0).max(0.0)).into());
 
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                backdrop(
-                    "invite-backdrop",
-                    palette,
-                    cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx)),
-                )
-                .snapshot(
-                    ui::snap_id!("desktop.invite.backdrop"),
-                    Some("desktop.shell.root"),
-                ),
-            )
-            .child(panel)
-            .into_any_element(),
+    let mask = backdrop(
+        "invite-backdrop",
+        palette,
+        cx.listener(|shell, _, _, cx| shell.close_invite_modal(cx)),
     )
+    .snapshot(
+        ui::snap_id!("desktop.invite.backdrop"),
+        Some("desktop.shell.root"),
+    )
+    .into_any_element();
+    let panel = panel.into_any_element();
+    Some(crate::motion::modal_enter_layer(
+        MODAL_ID,
+        ui_kit::motion::MODAL_FADE_SCALE,
+        move |mask_style, card_style, _, _| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mask_style.wrap(mask, OverlayTransform::MASK_FADE))
+                .child(card_style.wrap(panel, OverlayTransform::MODAL_FADE_SCALE))
+                .into_any_element()
+        },
+    ))
 }

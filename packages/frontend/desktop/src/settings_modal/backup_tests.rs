@@ -228,7 +228,7 @@ fn frame(app: &Session) -> FrameSnapshot {
     app.shell(|_, window, _| window.frame_snapshot().clone())
 }
 
-fn choose_row_action(app: &Session, action: &str) {
+pub(super) fn choose_row_action(app: &Session, action: &str) {
     app.click("desktop.settings.backup.item.0.more");
     app.run_until_parked();
     app.click(&format!("desktop.settings.backup.item.0.{action}"));
@@ -236,6 +236,11 @@ fn choose_row_action(app: &Session, action: &str) {
 
 fn text_of(snap: &FrameSnapshot, id: &str) -> String {
     snap.elements[id].text.clone().unwrap_or_default()
+}
+
+pub(super) fn session_with_archived_workspace() -> Session {
+    let port = MockArchivePort::with_items(vec![archived("alpha", "Alpha Archive", 1, 4, 8192)]);
+    session_with_port(&port, false)
 }
 
 fn session_with_port(port: &MockArchivePort, web_chrome: bool) -> Session {

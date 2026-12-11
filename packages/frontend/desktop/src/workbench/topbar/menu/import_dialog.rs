@@ -278,31 +278,7 @@ fn pick(
     let complete =
         move |outcome: anyhow::Result<Vec<SourceFile>>, window: &mut Window, cx: &mut ui::App| {
             let _ = view.update(cx, |shell, cx| {
-                let readonly = shell.is_workspace_readonly();
-                let Some(overlay) = &mut shell.header_overlay else {
-                    return;
-                };
-                let OverlayKind::Import(state) = &mut overlay.kind else {
-                    return;
-                };
-                if !Rc::ptr_eq(&state.ticket, &ticket)
-                    || shell.state.store.active_workspace().id != workspace
-                    || readonly
-                {
-                    return;
-                }
-                state.busy = false;
-                cx.notify();
-                let files = match outcome {
-                    Ok(files) if files.is_empty() => return,
-                    Ok(files) => files,
-                    Err(error) => {
-                        let locale = shell.state.locale();
-                        show_error(Key::ShellSurfaceImportFailed.t(locale), error, window, cx);
-                        return;
-                    }
-                };
-                complete_import(shell, format, files, window, cx);
+                finish_pick(shell, (&ticket, &workspace), format, outcome, window, cx);
             });
         };
     #[cfg(not(target_arch = "wasm32"))]
@@ -312,6 +288,43 @@ fn pick(
         let _ = label;
         choose_files(format, window, cx, complete);
     }
+}
+
+/// Take the files of the import that `ticket` started. A dialog that a later pick replaced
+/// takes nothing. A workspace that became read-only meanwhile ends the pick and imports nothing.
+fn finish_pick(
+    shell: &mut DesktopShellView,
+    (ticket, workspace): (&Rc<()>, &str),
+    format: ImportFormat,
+    outcome: anyhow::Result<Vec<SourceFile>>,
+    window: &mut Window,
+    cx: &mut Context<DesktopShellView>,
+) {
+    let readonly = shell.is_workspace_readonly();
+    let Some(overlay) = &mut shell.header_overlay else {
+        return;
+    };
+    let OverlayKind::Import(state) = &mut overlay.kind else {
+        return;
+    };
+    if !Rc::ptr_eq(&state.ticket, ticket) || shell.state.store.active_workspace().id != workspace {
+        return;
+    }
+    state.busy = false;
+    cx.notify();
+    if readonly {
+        return;
+    }
+    let files = match outcome {
+        Ok(files) if files.is_empty() => return,
+        Ok(files) => files,
+        Err(error) => {
+            let locale = shell.state.locale();
+            show_error(Key::ShellSurfaceImportFailed.t(locale), error, window, cx);
+            return;
+        }
+    };
+    complete_import(shell, format, files, window, cx);
 }
 
 pub(super) fn complete_import(
@@ -452,6 +465,88 @@ mod tests {
                         assert_eq!(tooltip.text.as_deref(), Some(expected));
                         assert!(tooltip.bounds.width <= 288.0);
                         assert!(tooltip.bounds.height >= 44.0);
+                    })
+                    .unwrap()
+            });
+        }
+    }
+
+    #[test]
+    fn pick_answer_clears_busy_when_workspace_turned_readonly() {
+        use ui::{Application, HeadlessPlatform, WindowOptions};
+
+        for (readonly, files, busy_after, docs_added) in [
+            (true, 1, false, 0),
+            (false, 0, false, 0),
+            (false, 1, false, 1),
+        ] {
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let window = app.update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        DesktopShellView::new(
+                            crate::DesktopAppState::seed_showcase(
+                                ui_tokens::ThemeMode::Light,
+                                "2026-12-02",
+                            ),
+                            cx,
+                        )
+                    })
+                })
+                .unwrap()
+            });
+            app.update(|cx| {
+                window
+                    .update(cx, |shell, window, cx| {
+                        shell.show_doc_import(window, cx);
+                        pick(shell, ImportFormat::Markdown, "Markdown", window, cx);
+                        let (ticket, workspace) = match &shell.header_overlay {
+                            Some(HeaderOverlay {
+                                target,
+                                kind: OverlayKind::Import(state),
+                            }) => {
+                                assert!(state.busy, "a pick marks the dialog busy");
+                                (state.ticket.clone(), target.workspace.clone())
+                            }
+                            _ => panic!("the import dialog is open"),
+                        };
+                        if readonly {
+                            shell
+                                .state
+                                .store
+                                .set_workspace_frozen(Some(workspace.clone()));
+                            assert!(shell.is_workspace_readonly());
+                        }
+                        let docs = shell.state.store.visible_docs().len();
+                        let outcome = Ok((0..files)
+                            .map(|_| SourceFile {
+                                name: "note.md".into(),
+                                bytes: b"# Imported".to_vec(),
+                            })
+                            .collect());
+                        finish_pick(
+                            shell,
+                            (&ticket, &workspace),
+                            ImportFormat::Markdown,
+                            outcome,
+                            window,
+                            cx,
+                        );
+                        let busy = match &shell.header_overlay {
+                            Some(HeaderOverlay {
+                                kind: OverlayKind::Import(state),
+                                ..
+                            }) => state.busy,
+                            _ => false,
+                        };
+                        assert_eq!(busy, busy_after, "readonly={readonly} files={files}");
+                        assert_eq!(
+                            shell.state.store.visible_docs().len() - docs,
+                            docs_added,
+                            "readonly={readonly} files={files}"
+                        );
                     })
                     .unwrap()
             });

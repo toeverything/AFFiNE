@@ -261,12 +261,14 @@ impl PropertyInput {
         let entity = cx.entity();
         let layout_entity = entity.clone();
         let palette = self.palette;
-        let focus = self.focus.handle.clone();
+        let focus = self.focus.effective_handle();
         canvas(
             move |bounds, window, cx| layout_entity.read(cx).line(bounds, window),
             move |bounds, layout, window, cx| {
                 entity.update(cx, |field, _| field.bounds = Some(bounds));
-                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                if focus.tab_stop {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                }
 
                 let selection = if focused { selection.clone() } else { 0..0 };
                 layout.paint(selection, marked.clone(), focused, palette, window, cx);
@@ -324,7 +326,7 @@ impl PropertyInput {
         let content = ui::StyledText::new(text).with_highlights(marked.or(selection));
         let layout = content.layout().clone();
         let entity = cx.entity();
-        let focus = self.focus.handle.clone();
+        let focus = self.focus.effective_handle();
         let accent = self.palette.accent;
         let dragging = self.dragging;
         let on_move = cx.listener(|field, event: &MouseMoveEvent, window, cx| {
@@ -585,5 +587,80 @@ impl EntityInputHandler for PropertyInput {
         bounds
             .contains(&position)
             .then(|| self.index_at(bounds, position, window))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{
+        AppContext as _, Application, Entity, HeadlessPlatform, IntoElement, ParentElement as _,
+        PlatformWindow as _, Styled as _, div, px,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::PropertyInput;
+
+    struct Host(Entity<PropertyInput>);
+
+    impl ui::Render for Host {
+        fn render(&mut self, _: &mut ui::Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+            div().w(px(320.0)).child(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_field_without_its_tab_stop_takes_no_text_input() {
+        for multiline in [false, true] {
+            for enabled in [true, false] {
+                let platform = HeadlessPlatform::new(480, 240, 1.0);
+                let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+                let (handle, field) = app.update(|cx| {
+                    crate::register_desktop_fonts(cx).expect("desktop fonts");
+                    let mut field = None;
+                    let handle = cx
+                        .open_window(ui::WindowOptions::default(), |_, cx| {
+                            let input = cx.new(|cx| {
+                                PropertyInput::new(
+                                    String::new(),
+                                    "Empty",
+                                    "probe.input".into(),
+                                    crate::palette_for(ThemeMode::Light),
+                                    None,
+                                    multiline,
+                                    cx,
+                                )
+                            });
+                            field = Some(input.clone());
+                            cx.new(|_| Host(input))
+                        })
+                        .expect("probe window");
+                    (handle, field.expect("field"))
+                });
+                let mut window = platform.windows().pop().expect("headless window");
+                app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            let focus = field.read(cx).focus.clone();
+                            focus.enabled.set(enabled);
+                            window.focus(&focus.handle, cx);
+                        })
+                        .expect("focus field");
+                });
+                window.request_frame();
+                let handler = window.take_input_handler();
+                assert_eq!(
+                    handler.is_some(),
+                    enabled,
+                    "multiline={multiline}: only a field with its tab stop takes the input method"
+                );
+                if let Some(mut handler) = handler {
+                    handler.replace_text_in_range(None, "ab");
+                    window.set_input_handler(handler);
+                }
+                let text = app.update(|cx| field.read(cx).text());
+                let want = if enabled { "ab" } else { "" };
+                assert_eq!(text, want, "multiline={multiline} enabled={enabled}");
+            }
+        }
     }
 }

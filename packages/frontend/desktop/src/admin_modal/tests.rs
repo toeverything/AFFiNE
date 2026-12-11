@@ -1061,6 +1061,23 @@ mod cases {
     }
 
     #[test]
+    fn the_dialog_enters_on_the_modal_curve_and_shows_at_once_without_motion() {
+        let shell = Shell::new();
+        shell.update(|view, _, cx| view.read_admin_viewer(scope("lin"), cx));
+        crate::motion::modal_enter_tests::EnterProbe {
+            platform: &shell.platform,
+            app: &shell.app,
+            handle: &shell.handle,
+            window: &shell.window,
+            card: crate::admin_modal::view::MODAL_ID,
+            title: Some("desktop.admin.title"),
+            open: &|view, _, cx| view.open_admin_panel(cx),
+            close: &|view, window, cx| view.dismiss_modal(window, cx),
+        }
+        .check("admin");
+    }
+
+    #[test]
     fn the_seats_count_every_account_whatever_the_search() {
         let shell = Shell::new();
         shell.server.0.borrow_mut().seat_limit = Some(2);

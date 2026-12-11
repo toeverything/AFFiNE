@@ -1,6 +1,8 @@
 //! Motion policy and frame scheduling for the desktop shell.
 
 pub(crate) mod anchored_overlay;
+#[cfg(test)]
+pub(crate) mod modal_enter_tests;
 
 use ui::{
     AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, Empty, Entity, Global,

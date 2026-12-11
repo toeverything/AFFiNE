@@ -18,7 +18,9 @@ use super::{
     CloudDialog,
     sign_in_style::{SignInTokens, sign_in_logo},
 };
-use crate::{CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView};
+use crate::{
+    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView, motion::OverlayTransform,
+};
 
 pub(super) const MODAL_ID: &str = "desktop.shell.cloud_dialog";
 
@@ -353,20 +355,27 @@ impl RenderOnce for CloudModal {
             panel = panel.child(content);
         }
         panel.style().max_size.height = Some(px(height).into());
+        let mask = crate::workbench::backdrop(
+            "desktop.shell.cloud_backdrop",
+            palette,
+            move |_, _, app| {
+                let _ = dismiss.update(app, |shell, cx| shell.leave_cloud_dialog(cx));
+            },
+        );
+        let (mask_style, card_style) = crate::motion::modal_enter_styles(
+            MODAL_ID,
+            ui_kit::motion::MODAL_FADE_SCALE,
+            window,
+            app,
+        );
         div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
             .justify_center()
-            .child(crate::workbench::backdrop(
-                "desktop.shell.cloud_backdrop",
-                palette,
-                move |_, _, app| {
-                    let _ = dismiss.update(app, |shell, cx| shell.leave_cloud_dialog(cx));
-                },
-            ))
-            .child(panel)
+            .child(mask_style.wrap(mask.into_any_element(), OverlayTransform::MASK_FADE))
+            .child(card_style.wrap(panel.into_any_element(), OverlayTransform::MODAL_FADE_SCALE))
     }
 }
 
