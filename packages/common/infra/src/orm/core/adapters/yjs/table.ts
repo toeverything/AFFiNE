@@ -1,4 +1,4 @@
-import { pick } from 'lodash-es';
+import { isObject, pick } from 'lodash-es';
 import {
   type AbstractType,
   type Doc,
@@ -69,7 +69,7 @@ export class YjsTableAdapter implements TableAdapter {
           // skip undefined fields, avoid unexpected override
           continue;
         }
-        record.set(key, data[key]);
+        this.setField(record, key, data[key]);
       }
 
       record.delete(this.deleteFlagKey);
@@ -278,7 +278,11 @@ export class YjsTableAdapter implements TableAdapter {
   }
 
   private setField(ty: AbstractType<any>, field: string, value: any) {
-    YMap.prototype.set.call(ty, field, value);
+    // setting the same primitive again still leaves a tombstone in the doc.
+    // objects are always written, the stored one may have been mutated in place
+    if (isObject(value) || YMap.prototype.get.call(ty, field) !== value) {
+      YMap.prototype.set.call(ty, field, value);
+    }
   }
 
   private isEmpty(ty: AbstractType<any>) {
