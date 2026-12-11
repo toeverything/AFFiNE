@@ -8,18 +8,49 @@ use std::{
     sync::Arc,
 };
 
+use affine_client::AccountAccess;
 use blocksuite_playground_doc::{DocResult, read::PageSnapshot, session::PageDocSession};
-use playground::{EditRejected, EditorSelection, PageEdit, PlaygroundView};
-use ui::{App, Entity, EntityId, WeakEntity, Window};
+use playground::{
+    EditRejected, EditorSelection, HostActionHandler, HostActions, PageEdit, PlaygroundMode,
+    PlaygroundView,
+};
+use ui::{App, Context, Entity, EntityId, WeakEntity, Window};
 
-use super::DocScope;
-use crate::{DesktopShellView, split_view::PaneId};
+use super::{DocScope, EditorAction, run_editor_action};
+use crate::{
+    DesktopShellView,
+    split_view::{DocViewMode, PaneId},
+};
+
+/// Actual `Copy` state read from a mounted `PlaygroundView`, tracked alongside shell pane state
+/// so in-place document, mode, or read-only updates between `sync_contributions` and
+/// `connect_editor_actions` always trigger re-evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EditorViewState {
+    pub(crate) page_generation: u64,
+    pub(crate) mode: PlaygroundMode,
+    pub(crate) page_readonly: bool,
+    pub(crate) edgeless_readonly: bool,
+}
+
+impl Default for EditorViewState {
+    fn default() -> Self {
+        Self {
+            page_generation: 0,
+            mode: PlaygroundMode::Page,
+            page_readonly: false,
+            edgeless_readonly: false,
+        }
+    }
+}
 
 /// The document editor that a pane shows.
 #[derive(Clone)]
 pub(crate) struct LivePane {
     pub(crate) editor: WeakEntity<PlaygroundView>,
     pub(crate) editor_id: EntityId,
+    pub(crate) editor_state: EditorViewState,
+    pub(crate) mode: DocViewMode,
     pub(crate) scope: DocScope,
     /// The account cannot edit the document, it is in the trash, the workspace is a read-only
     /// file, or the pane is locked.
@@ -27,6 +58,22 @@ pub(crate) struct LivePane {
     /// The tab and the navigation entry that show the document. A new visit of the same
     /// document is another entry.
     visit: (u64, u64),
+    /// Revision bumped whenever this pane's editor, actual view state, mode, scope, visit, or
+    /// read-only state changes.
+    pub(crate) scope_revision: u64,
+}
+
+/// The editor, actual view state, mode, action revision, scope revision, frame sync epoch, and
+/// visibility mask last bound to one pane's editor.
+pub(crate) struct BoundPaneActions {
+    pub(crate) editor: WeakEntity<PlaygroundView>,
+    pub(crate) editor_id: EntityId,
+    pub(crate) editor_state: EditorViewState,
+    pub(crate) mode: DocViewMode,
+    pub(crate) actions_revision: u64,
+    pub(crate) scope_revision: u64,
+    pub(crate) synced_epoch: u64,
+    pub(crate) visible: Vec<bool>,
 }
 
 /// What the panes showed when the shell last read them. A handle reads it only while the
@@ -35,6 +82,7 @@ pub(crate) struct LivePane {
 pub(crate) struct LivePanes {
     pub(crate) active: Option<PaneId>,
     pub(crate) panes: LivePaneMap,
+    pub(crate) next_scope_revision: u64,
     pub(super) rendering: Rc<Cell<bool>>,
 }
 
@@ -50,6 +98,10 @@ impl LivePaneMap {
         self.position(id).ok().map(|index| &self.0[index].1)
     }
 
+    pub(crate) fn get_mut(&mut self, id: &PaneId) -> Option<&mut LivePane> {
+        self.position(id).ok().map(|index| &mut self.0[index].1)
+    }
+
     pub(crate) fn insert(&mut self, id: PaneId, pane: LivePane) -> Option<LivePane> {
         match self.position(&id) {
             Ok(index) => Some(std::mem::replace(&mut self.0[index].1, pane)),
@@ -62,6 +114,18 @@ impl LivePaneMap {
 
     pub(crate) fn remove(&mut self, id: &PaneId) -> Option<LivePane> {
         self.position(id).ok().map(|index| self.0.remove(index).1)
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(PaneId) -> bool) {
+        self.0.retain(|(id, _)| keep(*id));
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn id_at(&self, index: usize) -> PaneId {
+        self.0[index].0
     }
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = &PaneId> {
@@ -95,6 +159,59 @@ impl DesktopShellView {
         Rendering(rendering)
     }
 
+    fn is_active_cloud_readonly_or_fenced(&self) -> bool {
+        let ws_id = self.state.store.active_workspace().id.as_str();
+        let Some(binding) = self.cloud.active_cloud_binding(ws_id) else {
+            return false;
+        };
+        let scope = &binding.scope;
+        let remote_id = binding.remote_id.as_str();
+        if self
+            .cloud
+            .write_fenced_workspaces
+            .iter()
+            .any(|(s, id)| s == scope && id == remote_id)
+        {
+            return true;
+        }
+        if matches!(
+            self.cloud.access(scope),
+            AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked
+        ) {
+            return true;
+        }
+        if self.cloud.workspace_access.iter().any(|((s, id), access)| {
+            s == scope
+                && id == remote_id
+                && matches!(
+                    access,
+                    AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked
+                )
+        }) {
+            return true;
+        }
+        self.cloud
+            .accounts
+            .get(scope)
+            .and_then(|acct| acct.workspaces.iter().find(|ws| ws.id == remote_id))
+            .is_some_and(|ws| ws.read_only)
+    }
+
+    pub(super) fn is_pane_readonly_fast(&self, pane_id: PaneId, tab_id: u64, doc_id: &str) -> bool {
+        let ws_id = self.state.store.active_workspace().id.as_str();
+        self.state.store.is_readonly_sqlite()
+            || self.is_active_cloud_readonly_or_fenced()
+            || !self
+                .state
+                .store
+                .get_doc(doc_id)
+                .is_some_and(|entry| !entry.meta.trashed)
+            || self
+                .locked_panes
+                .iter()
+                .any(|(ws, p, t, d)| *p == pane_id && *t == tab_id && d == doc_id && ws == ws_id)
+    }
+
     /// The document editor that `pane_id` shows now.
     pub(crate) fn live_pane(&self, pane_id: PaneId) -> Option<LivePane> {
         let editor = self.editor_host.pane_entity(pane_id)?;
@@ -105,27 +222,247 @@ impl DesktopShellView {
         Some(LivePane {
             editor_id: editor.entity_id(),
             editor: editor.downgrade(),
+            editor_state: EditorViewState::default(),
+            mode: pane.active_mode(),
             scope: self.doc_scope(doc_id),
-            readonly: self.is_pane_readonly(pane_id, tab, doc_id)
-                || self.state.store.is_readonly_sqlite(),
+            readonly: self.is_pane_readonly_fast(pane_id, tab, doc_id),
             visit: (tab, entry),
+            scope_revision: 0,
         })
     }
 
-    /// Record what every pane shows.
-    pub(crate) fn sync_live_panes(&mut self) {
-        let mut panes = LivePaneMap::default();
-        for pane in &self.state.split.panes {
-            if let Some(live) = self.live_pane(pane.id) {
-                panes.insert(pane.id, live);
+    /// Bind the visible editor actions from `self.contributions.visible_buf` to `editor` for
+    /// `pane_id`, clearing any previously bound live editor entity for that pane first.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_pane_editor_actions(
+        &mut self,
+        pane_id: PaneId,
+        editor: &Entity<PlaygroundView>,
+        editor_id: EntityId,
+        editor_state: EditorViewState,
+        mode: DocViewMode,
+        actions_revision: u64,
+        scope_revision: u64,
+        sync_epoch: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prev) = self.contributions.bound.get(&pane_id)
+            && prev.editor_id != editor_id
+            && let Some(old_editor) = prev.editor.upgrade()
+        {
+            old_editor.update(cx, |view, _| {
+                view.set_host_actions(HostActions::default(), None)
+            });
+        }
+        let actions = &self.contributions.actions;
+        let visible_buf = &self.contributions.visible_buf;
+        let shown = |surface: fn(&EditorAction) -> bool| {
+            (actions.iter().zip(visible_buf.iter()))
+                .filter(|(action, shown)| **shown && surface(action))
+                .map(|(action, _)| action.action)
+                .collect::<Vec<_>>()
+        };
+        let host_actions = HostActions {
+            format_toolbar: shown(|action| action.format_toolbar),
+            slash_menu: shown(|action| action.slash_menu),
+            empty_paragraph: shown(|action| action.empty_paragraph).first().copied(),
+            edgeless_selection: shown(|action| action.edgeless_selection),
+            code_block_toolbar: shown(|action| action.code_block_toolbar),
+            image_block_toolbar: shown(|action| action.image_block_toolbar),
+        };
+        let has_any = !host_actions.format_toolbar.is_empty()
+            || !host_actions.slash_menu.is_empty()
+            || host_actions.empty_paragraph.is_some()
+            || !host_actions.edgeless_selection.is_empty()
+            || !host_actions.code_block_toolbar.is_empty()
+            || !host_actions.image_block_toolbar.is_empty();
+        let entry = self
+            .contributions
+            .bound
+            .entry(pane_id)
+            .or_insert_with(|| BoundPaneActions {
+                editor: editor.downgrade(),
+                editor_id,
+                editor_state,
+                mode,
+                actions_revision,
+                scope_revision,
+                synced_epoch: sync_epoch,
+                visible: Vec::new(),
+            });
+        entry.editor = editor.downgrade();
+        entry.editor_id = editor_id;
+        entry.editor_state = editor_state;
+        entry.mode = mode;
+        entry.actions_revision = actions_revision;
+        entry.scope_revision = scope_revision;
+        entry.synced_epoch = sync_epoch;
+        entry.visible.clear();
+        entry
+            .visible
+            .extend_from_slice(&self.contributions.visible_buf);
+        let handler: Option<HostActionHandler> = has_any.then(|| {
+            let shell = cx.weak_entity();
+            let handler: HostActionHandler = Rc::new(move |event, cx| {
+                run_editor_action(&shell, pane_id, event, cx);
+            });
+            handler
+        });
+        editor.update(cx, |view, _| view.set_host_actions(host_actions, handler));
+    }
+
+    /// Clear host actions and handler from one pane's previously bound editor, if still live.
+    pub(crate) fn clear_pane_bound_editor_actions(
+        &mut self,
+        pane_id: PaneId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(bound) = self.contributions.bound.remove(&pane_id)
+            && let Some(editor) = bound.editor.upgrade()
+        {
+            editor.update(cx, |view, _| {
+                view.set_host_actions(HostActions::default(), None)
+            });
+        }
+    }
+
+    /// Clear host actions and handlers from every bound editor and empty the binding table.
+    pub(crate) fn clear_all_bound_editor_actions(&mut self, cx: &mut Context<Self>) {
+        if self.contributions.bound.is_empty() {
+            return;
+        }
+        let stale = std::mem::take(&mut self.contributions.bound);
+        for (_, bound) in stale {
+            if let Some(editor) = bound.editor.upgrade() {
+                editor.update(cx, |view, _| {
+                    view.set_host_actions(HostActions::default(), None)
+                });
             }
         }
-        self.contributions
-            .bound
-            .retain(|pane, _| panes.get(pane).is_some());
+    }
+
+    /// Update one pane's `LivePane` entry in place with zero heap allocations when unchanged.
+    /// Returns whether `live.panes` changed.
+    pub(crate) fn sync_live_pane(&mut self, pane_id: PaneId, cx: &Context<Self>) -> bool {
+        let pane_info = self
+            .state
+            .split
+            .panes
+            .iter()
+            .find(|pane| pane.id == pane_id)
+            .and_then(|pane| {
+                let doc_id = pane.active_route().doc_id()?;
+                let editor = self.editor_host.pane_entity(pane_id)?;
+                let tab = pane.active_tab().id;
+                let entry = pane.history.current().map_or(0, |entry| entry.seq);
+                Some((doc_id, editor, (tab, entry), pane.active_mode()))
+            });
+        let Some((doc_id, editor, visit, mode)) = pane_info else {
+            return self
+                .contributions
+                .live
+                .borrow_mut()
+                .panes
+                .remove(&pane_id)
+                .is_some();
+        };
+        let editor_id = editor.entity_id();
+        let view = editor.read(cx);
+        let editor_state = EditorViewState {
+            page_generation: view.page_generation(),
+            mode: view.mode(),
+            page_readonly: view.page_readonly(),
+            edgeless_readonly: view.edgeless_readonly(),
+        };
+        let (account, workspace_id) = self.active_workspace_scope_parts();
+        let readonly = self.is_pane_readonly_fast(pane_id, visit.0, doc_id);
         let mut live = self.contributions.live.borrow_mut();
-        live.panes = panes;
-        live.active = Some(self.state.split.active().id);
+        let next_rev = live.next_scope_revision.wrapping_add(1);
+        if let Some(existing) = live.panes.get_mut(&pane_id)
+            && existing.editor_id == editor_id
+            && existing.visit == visit
+            && existing.scope.account.as_ref() == account
+            && existing.scope.workspace_id == workspace_id
+            && existing.scope.doc_id == doc_id
+        {
+            if existing.readonly == readonly
+                && existing.editor_state == editor_state
+                && existing.mode == mode
+            {
+                return false;
+            }
+            existing.readonly = readonly;
+            existing.editor_state = editor_state;
+            existing.mode = mode;
+            existing.scope_revision = next_rev;
+            live.next_scope_revision = next_rev;
+            return true;
+        }
+        live.next_scope_revision = next_rev;
+        live.panes.insert(
+            pane_id,
+            LivePane {
+                editor_id,
+                editor: editor.downgrade(),
+                editor_state,
+                mode,
+                scope: DocScope {
+                    account: account.cloned(),
+                    workspace_id: workspace_id.to_owned(),
+                    doc_id: doc_id.to_owned(),
+                },
+                readonly,
+                visit,
+                scope_revision: next_rev,
+            },
+        );
+        true
+    }
+
+    /// Record what every pane shows in place without reallocating unchanged panes.
+    pub(crate) fn sync_live_panes(&mut self, cx: &mut Context<Self>) {
+        let active_id = self.state.split.active().id;
+        {
+            let mut live = self.contributions.live.borrow_mut();
+            live.panes.retain(|pane_id| {
+                self.state
+                    .split
+                    .panes
+                    .iter()
+                    .find(|pane| pane.id == pane_id)
+                    .is_some_and(|pane| {
+                        pane.active_route().doc_id().is_some()
+                            && self.editor_host.pane_entity(pane.id).is_some()
+                    })
+            });
+            live.active = Some(active_id);
+        }
+        let pane_count = self.state.split.panes.len();
+        for idx in 0..pane_count {
+            let pane_id = self.state.split.panes[idx].id;
+            self.sync_live_pane(pane_id, cx);
+        }
+        let has_stale_bound = !self.contributions.bound.is_empty() && {
+            let live = self.contributions.live.borrow();
+            self.contributions
+                .bound
+                .keys()
+                .any(|pane_id| live.panes.get(pane_id).is_none())
+        };
+        if has_stale_bound {
+            let stale_ids: Vec<PaneId> = {
+                let live = self.contributions.live.borrow();
+                self.contributions
+                    .bound
+                    .keys()
+                    .copied()
+                    .filter(|pane_id| live.panes.get(pane_id).is_none())
+                    .collect()
+            };
+            for pane_id in stale_ids {
+                self.clear_pane_bound_editor_actions(pane_id, cx);
+            }
+        }
     }
 }
 

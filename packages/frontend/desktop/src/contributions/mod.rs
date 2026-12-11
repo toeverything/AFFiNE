@@ -23,7 +23,7 @@ use std::{
 
 use affine_client::{AccountAccess, remote::OpaqueEventHub};
 use affine_store::AccountScope;
-use ui::{AnyView, App, AppContext as _, Context, Entity, EntityId, WeakEntity};
+use ui::{AnyView, App, AppContext as _, Context, Entity, WeakEntity};
 use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons::IconDef};
 
@@ -32,7 +32,7 @@ pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
 use editor_actions::AnchoredPanel;
 pub use editor_actions::{BeforeDismissCallback, EditorAction, EditorActionEvent, PanelHandle};
 pub(crate) use editor_actions::{pane_visit_and_mode, render_anchored_panel, run_editor_action};
-pub(crate) use editor_handle::LivePanes;
+pub(crate) use editor_handle::{BoundPaneActions, LivePanes};
 pub use editor_handle::{EditorError, EditorHandle, ShellEditors};
 pub(crate) use navigation::render_corner_widget;
 pub use navigation::{CornerState, CornerWidget, ShellNavigation};
@@ -254,7 +254,10 @@ impl WindowContributions<'_> {
     /// Read-only document directory handle for the active workspace.
     pub fn doc_directory(&self) -> ShellDocDirectory {
         let contributions = &self.shell.contributions;
-        contributions.directory_used.set(true);
+        let first_use = !contributions.directory_used.replace(true);
+        if first_use {
+            self.shell.sync_live_directory();
+        }
         ShellDocDirectory::new(
             contributions.shell.clone(),
             contributions.live.clone(),
@@ -352,8 +355,14 @@ pub(crate) struct Contributions {
     live: Rc<RefCell<LivePanes>>,
     live_directory: Rc<RefCell<LiveDirectory>>,
     directory_used: Cell<bool>,
-    /// The editor, action revision, and visibility mask that each pane editor got.
-    bound: BTreeMap<PaneId, (EntityId, u64, Vec<bool>)>,
+    /// The editor, action revision, scope revision, sync epoch, and visibility mask that each
+    /// pane editor got.
+    bound: BTreeMap<PaneId, BoundPaneActions>,
+    /// Reusable visibility scratch buffer for `sync_pane_editor_actions`.
+    visible_buf: Vec<bool>,
+    /// Incremented on each `sync_contributions` frame pass to deduplicate same-frame
+    /// `connect_editor_actions` evaluation when the pane editor and state are unchanged.
+    sync_epoch: u64,
     panel: Option<AnchoredPanel>,
     panel_ids: u64,
     /// The pane whose editor takes the focus again at the next render.
@@ -381,6 +390,8 @@ impl Contributions {
             live_directory: Default::default(),
             directory_used: Cell::new(false),
             bound: BTreeMap::new(),
+            visible_buf: Vec::new(),
+            sync_epoch: 0,
             panel: None,
             panel_ids: 0,
             refocus: None,
@@ -577,15 +588,21 @@ impl DesktopShellView {
         configure(&mut WindowContributions { shell: self });
     }
 
+    /// Borrow the active workspace's account scope and workspace ID without allocating.
+    pub(super) fn active_workspace_scope_parts(&self) -> (Option<&AccountScope>, &str) {
+        let ws = self.state.store.active_workspace();
+        match self.cloud.active_cloud_binding(&ws.id) {
+            Some(binding) => (Some(&binding.scope), binding.remote_id.as_str()),
+            None => (None, ws.id.as_str()),
+        }
+    }
+
     /// The scope of `doc_id` in the active workspace.
     pub(crate) fn doc_scope(&self, doc_id: &str) -> DocScope {
-        let (account, workspace_id) = match self.active_cloud_workspace() {
-            Some((account, workspace_id, ..)) => (Some(account), workspace_id),
-            None => (None, self.state.store.active_workspace().id.clone()),
-        };
+        let (account, workspace_id) = self.active_workspace_scope_parts();
         DocScope {
-            account,
-            workspace_id,
+            account: account.cloned(),
+            workspace_id: workspace_id.to_owned(),
             doc_id: doc_id.to_owned(),
         }
     }
@@ -608,31 +625,41 @@ impl DesktopShellView {
         }
     }
 
-    pub(super) fn workspace_is_accessible(&self, scope: &DocScope) -> bool {
-        match &scope.account {
-            None => (self.state.store.workspaces.iter()).any(|ws| ws.id == scope.workspace_id),
+    pub(super) fn workspace_is_accessible_parts(
+        &self,
+        account: Option<&AccountScope>,
+        workspace_id: &str,
+    ) -> bool {
+        match account {
+            None => (self.state.store.workspaces.iter()).any(|ws| ws.id == workspace_id),
             Some(account) => {
-                let workspace = (account.clone(), scope.workspace_id.clone());
                 !matches!(
                     self.cloud.access(account),
                     AccountAccess::Sealed | AccountAccess::SignedOut
-                ) && self.cloud.workspace_access.get(&workspace) != Some(&AccountAccess::Sealed)
-                    && (self.cloud.accounts.get(account)).is_some_and(|known| {
-                        known
-                            .workspaces
-                            .iter()
-                            .any(|ws| ws.id == scope.workspace_id)
-                    })
+                ) && !self.cloud.workspace_access.iter().any(|((a, ws), access)| {
+                    a == account && ws == workspace_id && *access == AccountAccess::Sealed
+                }) && (self.cloud.accounts.get(account))
+                    .is_some_and(|known| known.workspaces.iter().any(|ws| ws.id == workspace_id))
             }
         }
+    }
+
+    pub(super) fn workspace_is_accessible(&self, scope: &DocScope) -> bool {
+        self.workspace_is_accessible_parts(scope.account.as_ref(), &scope.workspace_id)
     }
 
     /// Whether a contributed view of `scope`, built in the sign-in `epoch`, may stay: its
     /// account keeps the same sign-in and its access, its workspace still exists, and a
     /// document of the active workspace is neither deleted nor in the trash.
-    fn keeps_tab_view(&self, scope: &DocScope, epoch: Option<u64>, active: &DocScope) -> bool {
+    fn keeps_tab_view(
+        &self,
+        scope: &DocScope,
+        epoch: Option<u64>,
+        active_account: Option<&AccountScope>,
+        active_workspace_id: &str,
+    ) -> bool {
         let other_workspace =
-            scope.account != active.account || scope.workspace_id != active.workspace_id;
+            scope.account.as_ref() != active_account || scope.workspace_id != active_workspace_id;
         self.scope_epoch(scope) == epoch
             && self.workspace_is_accessible(scope)
             && (other_workspace
@@ -641,11 +668,30 @@ impl DesktopShellView {
 
     /// Whether a left-sidebar contributed nav view may stay cached: it belongs to the active
     /// workspace and account, keeps the same sign-in epoch, and the workspace stays accessible.
-    fn keeps_nav_view(&self, scope: &DocScope, epoch: Option<u64>, active: &DocScope) -> bool {
-        scope.account == active.account
-            && scope.workspace_id == active.workspace_id
+    fn keeps_nav_view(
+        &self,
+        scope: &DocScope,
+        epoch: Option<u64>,
+        active_account: Option<&AccountScope>,
+        active_workspace_id: &str,
+    ) -> bool {
+        scope.account.as_ref() == active_account
+            && scope.workspace_id == active_workspace_id
             && self.scope_epoch(scope) == epoch
             && self.workspace_is_accessible(scope)
+    }
+
+    /// Run the per-frame contribution synchronization pass (`sync_contributions`, per-pane
+    /// `connect_editor_actions`, and `render_corner_widget`).
+    #[doc(hidden)]
+    pub fn sync_contributions_for_frame(&mut self, cx: &mut Context<Self>) {
+        self.sync_contributions(cx);
+        let pane_count = self.state.split.panes.len();
+        for idx in 0..pane_count {
+            let pane_id = self.state.split.panes[idx].id;
+            self.connect_editor_actions(pane_id, cx);
+        }
+        let _ = render_corner_widget(self, pane_count.saturating_sub(1), cx);
     }
 
     /// Bring the contributions in line with the shell before it renders: the theme and the
@@ -655,8 +701,9 @@ impl DesktopShellView {
         let locale = self.state.locale();
         self.contributions
             .set_shell_inputs(self.state.theme, locale, cx);
-        let active = self.doc_scope("");
+        self.contributions.sync_epoch = self.contributions.sync_epoch.wrapping_add(1);
         if self.state.split.has_contributed_routes() {
+            let active = self.doc_scope("");
             let visible_nav_ids: BTreeSet<&'static str> = self
                 .contributions
                 .shown_nav_items(&active, cx)
@@ -670,36 +717,59 @@ impl DesktopShellView {
                 self.state.split.sync_app_tab();
             }
         }
-        if !self.contributions.tabs.is_empty() {
+        if self
+            .contributions
+            .tabs
+            .iter()
+            .any(|(_, views)| !views.is_empty())
+        {
             let mut tabs = std::mem::take(&mut self.contributions.tabs);
+            let (active_account, active_workspace_id) = self.active_workspace_scope_parts();
             for (_, views) in &mut tabs {
-                views.retain(|view| self.keeps_tab_view(&view.scope, view.epoch, &active));
+                views.retain(|view| {
+                    self.keeps_tab_view(
+                        &view.scope,
+                        view.epoch,
+                        active_account,
+                        active_workspace_id,
+                    )
+                });
             }
             self.contributions.tabs = tabs;
         }
-        if !self.contributions.nav_items.is_empty() {
-            let mounted: BTreeSet<PaneId> =
-                self.state.split.mounted_pane_ids().into_iter().collect();
+        if self
+            .contributions
+            .nav_items
+            .iter()
+            .any(|(_, views)| !views.is_empty())
+        {
+            let mounted = self.state.split.mounted_pane_ids();
             let mut nav_items = std::mem::take(&mut self.contributions.nav_items);
+            let (active_account, active_workspace_id) = self.active_workspace_scope_parts();
             for (_, views) in &mut nav_items {
                 views.retain(|view| {
                     mounted.contains(&view.pane_id)
-                        && self.keeps_nav_view(&view.scope, view.epoch, &active)
+                        && self.keeps_nav_view(
+                            &view.scope,
+                            view.epoch,
+                            active_account,
+                            active_workspace_id,
+                        )
                 });
             }
             self.contributions.nav_items = nav_items;
         }
         if let Some((widget, mut cached)) = self.contributions.corner_widget.take() {
-            if cached
-                .as_ref()
-                .is_some_and(|view| !self.keeps_nav_view(&view.scope, view.epoch, &active))
-            {
+            let (active_account, active_workspace_id) = self.active_workspace_scope_parts();
+            if cached.as_ref().is_some_and(|view| {
+                !self.keeps_nav_view(&view.scope, view.epoch, active_account, active_workspace_id)
+            }) {
                 cached = None;
             }
             self.contributions.corner_widget = Some((widget, cached));
         }
         if self.contributions.is_empty() {
-            self.contributions.bound.clear();
+            self.clear_all_bound_editor_actions(cx);
             let mut live = self.contributions.live.borrow_mut();
             if !live.panes.is_empty() {
                 live.panes.clear();
@@ -708,20 +778,16 @@ impl DesktopShellView {
             return;
         }
         self.sync_live_directory();
-        self.sync_live_panes();
+        self.sync_live_panes(cx);
         self.close_stale_panel(cx);
         if !self.contributions.actions.is_empty() {
-            let panes: Vec<PaneId> = self
-                .contributions
-                .live
-                .borrow()
-                .panes
-                .keys()
-                .copied()
-                .collect();
-            for pane_id in panes {
+            let pane_count = self.contributions.live.borrow().panes.len();
+            for idx in 0..pane_count {
+                let pane_id = self.contributions.live.borrow().panes.id_at(idx);
                 self.sync_pane_editor_actions(pane_id, cx);
             }
+        } else {
+            self.clear_all_bound_editor_actions(cx);
         }
     }
 }

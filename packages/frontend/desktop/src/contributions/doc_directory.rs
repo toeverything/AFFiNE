@@ -42,11 +42,11 @@ pub enum DocSyncStatus {
 
 #[derive(Default)]
 pub(super) struct LiveDirectory {
-    account: Option<AccountScope>,
-    workspace_id: String,
-    meta_rev: Option<u64>,
-    accessible: bool,
-    docs: Vec<DocDirectoryEntry>,
+    pub(super) account: Option<AccountScope>,
+    pub(super) workspace_id: String,
+    pub(super) meta_rev: Option<u64>,
+    pub(super) accessible: bool,
+    pub(super) docs: Vec<DocDirectoryEntry>,
     cloud_session: Option<Arc<Mutex<WorkspaceSession>>>,
 }
 
@@ -245,11 +245,14 @@ impl DesktopShellView {
         eval_cloud_doc_sync_status(&binding.session, doc_id)
     }
 
-    pub(super) fn sync_live_directory(&mut self) {
-        let active = self.doc_scope("");
-        let accessible = self.workspace_is_accessible(&active);
+    pub(super) fn sync_live_directory(&self) {
+        if !self.contributions.directory_used.get() {
+            return;
+        }
+        let (account, workspace_id) = self.active_workspace_scope_parts();
+        let accessible = self.workspace_is_accessible_parts(account, workspace_id);
         let meta_rev = self.state.store.derived.meta_rev;
-        let active_session = if accessible && let Some(account) = active.account.as_ref() {
+        let active_session = if accessible && let Some(account) = account {
             let active_shell_id = &self.state.store.active_workspace().id;
             self.cloud
                 .binding
@@ -257,7 +260,7 @@ impl DesktopShellView {
                 .filter(|binding| {
                     binding.shell_id == *active_shell_id
                         && binding.scope == *account
-                        && binding.remote_id == active.workspace_id
+                        && binding.remote_id == workspace_id
                 })
                 .map(|binding| &binding.session)
         } else {
@@ -273,30 +276,28 @@ impl DesktopShellView {
             live.cloud_session = active_session.cloned();
         }
         if live.meta_rev == Some(meta_rev)
-            && live.account == active.account
-            && live.workspace_id == active.workspace_id
+            && live.account.as_ref() == account
+            && live.workspace_id == workspace_id
             && live.accessible == accessible
         {
             return;
         }
-        live.account = active.account;
-        live.workspace_id = active.workspace_id;
+        live.account = account.cloned();
+        live.workspace_id.clear();
+        live.workspace_id.push_str(workspace_id);
         live.meta_rev = Some(meta_rev);
         live.accessible = accessible;
-        live.docs = if accessible {
-            self.state
-                .store
-                .visible_docs()
-                .into_iter()
-                .map(|meta| DocDirectoryEntry {
-                    doc_id: meta.id.clone(),
-                    title: meta.title.clone(),
-                    primary_mode: doc_mode_to_view_mode(meta.default_mode),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        live.docs.clear();
+        if accessible {
+            live.docs
+                .extend(self.state.store.visible_docs().into_iter().map(|meta| {
+                    DocDirectoryEntry {
+                        doc_id: meta.id.clone(),
+                        title: meta.title.clone(),
+                        primary_mode: doc_mode_to_view_mode(meta.default_mode),
+                    }
+                }));
+        }
     }
 }
 

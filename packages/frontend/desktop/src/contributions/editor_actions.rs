@@ -7,7 +7,7 @@ use std::{
 
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use playground::PlaygroundView;
-use playground::{HostAction, HostActionEvent, HostActionHandler, HostActionSurface, HostActions};
+use playground::{HostAction, HostActionEvent, HostActionSurface};
 use ui::{
     AnyElement, AnyView, App, Bounds, ContentMask, Context, Display, Element, ElementId, Entity,
     EntityId, FlexDirection, FocusHandle, GlobalElementId, InspectorElementId, KeyDownEvent,
@@ -212,77 +212,88 @@ impl DesktopShellView {
         if self.contributions.is_empty() {
             return;
         }
-        let editor = self.editor_host.pane_entity(pane_id);
-        let editor_id = editor.as_ref().map(Entity::entity_id);
-        let needs_live_sync = (self.contributions.live.borrow().panes.get(&pane_id))
-            .map(|pane| pane.editor_id)
-            != editor_id;
-        if needs_live_sync {
-            let shown = self.live_pane(pane_id);
-            let mut live = self.contributions.live.borrow_mut();
-            match shown {
-                Some(pane) => live.panes.insert(pane_id, pane),
-                None => live.panes.remove(&pane_id),
-            };
-            drop(live);
+        if self.sync_live_pane(pane_id, cx) {
             self.close_stale_panel(cx);
         }
         self.sync_pane_editor_actions(pane_id, cx);
     }
 
     /// Push the visible editor actions of `pane_id` to its `PlaygroundView` when the editor,
-    /// action set, or per-action visibility changed.
+    /// page generation, view mode, action set, or per-action visibility changed.
     pub(crate) fn sync_pane_editor_actions(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
         if self.contributions.actions.is_empty() {
+            self.clear_pane_bound_editor_actions(pane_id, cx);
             return;
         }
-        let Some((editor, editor_id, scope)) = self
-            .contributions
-            .live
-            .borrow()
-            .panes
-            .get(&pane_id)
-            .and_then(|pane| Some((pane.editor.upgrade()?, pane.editor_id, pane.scope.clone())))
-        else {
-            return;
-        };
-        let visible: Vec<bool> = (self.contributions.actions.iter())
-            .map(|action| action.shows(&scope, cx))
-            .collect();
-        let bound = (editor_id, self.contributions.actions_revision, visible);
-        if self.contributions.bound.get(&pane_id) == Some(&bound) {
-            return;
-        }
-        let actions = &self.contributions.actions;
-        let shown = |surface: fn(&EditorAction) -> bool| {
-            (actions.iter().zip(bound.2.iter()))
-                .filter(|(action, shown)| **shown && surface(action))
-                .map(|(action, _)| action.action)
-                .collect::<Vec<_>>()
-        };
-        let host_actions = HostActions {
-            format_toolbar: shown(|action| action.format_toolbar),
-            slash_menu: shown(|action| action.slash_menu),
-            empty_paragraph: shown(|action| action.empty_paragraph).first().copied(),
-            edgeless_selection: shown(|action| action.edgeless_selection),
-            code_block_toolbar: shown(|action| action.code_block_toolbar),
-            image_block_toolbar: shown(|action| action.image_block_toolbar),
-        };
-        let has_any = !host_actions.format_toolbar.is_empty()
-            || !host_actions.slash_menu.is_empty()
-            || host_actions.empty_paragraph.is_some()
-            || !host_actions.edgeless_selection.is_empty()
-            || !host_actions.code_block_toolbar.is_empty()
-            || !host_actions.image_block_toolbar.is_empty();
-        self.contributions.bound.insert(pane_id, bound);
-        let handler: Option<HostActionHandler> = has_any.then(|| {
-            let shell = cx.weak_entity();
-            let handler: HostActionHandler = Rc::new(move |event, cx| {
-                run_editor_action(&shell, pane_id, event, cx);
+        let actions_revision = self.contributions.actions_revision;
+        let sync_epoch = self.contributions.sync_epoch;
+        let (editor, editor_id, editor_state, mode, scope_revision, unchanged) = {
+            let live = self.contributions.live.borrow();
+            let Some(pane) = live.panes.get(&pane_id) else {
+                drop(live);
+                self.clear_pane_bound_editor_actions(pane_id, cx);
+                return;
+            };
+            if pane.readonly {
+                drop(live);
+                self.clear_pane_bound_editor_actions(pane_id, cx);
+                return;
+            }
+            if let Some(bound) = self.contributions.bound.get(&pane_id)
+                && bound.editor_id == pane.editor_id
+                && bound.editor_state == pane.editor_state
+                && bound.mode == pane.mode
+                && bound.actions_revision == actions_revision
+                && bound.scope_revision == pane.scope_revision
+                && bound.synced_epoch == sync_epoch
+            {
+                return;
+            }
+            let Some(editor) = pane.editor.upgrade() else {
+                drop(live);
+                self.clear_pane_bound_editor_actions(pane_id, cx);
+                return;
+            };
+            self.contributions.visible_buf.clear();
+            for action in &self.contributions.actions {
+                self.contributions
+                    .visible_buf
+                    .push(action.shows(&pane.scope, cx));
+            }
+            let unchanged = self.contributions.bound.get(&pane_id).is_some_and(|bound| {
+                bound.editor_id == pane.editor_id
+                    && bound.actions_revision == actions_revision
+                    && bound.visible.as_slice() == self.contributions.visible_buf.as_slice()
             });
-            handler
-        });
-        editor.update(cx, |view, _| view.set_host_actions(host_actions, handler));
+            (
+                editor,
+                pane.editor_id,
+                pane.editor_state,
+                pane.mode,
+                pane.scope_revision,
+                unchanged,
+            )
+        };
+        if unchanged {
+            if let Some(bound) = self.contributions.bound.get_mut(&pane_id) {
+                bound.editor_state = editor_state;
+                bound.mode = mode;
+                bound.scope_revision = scope_revision;
+                bound.synced_epoch = sync_epoch;
+            }
+            return;
+        }
+        self.apply_pane_editor_actions(
+            pane_id,
+            &editor,
+            editor_id,
+            editor_state,
+            mode,
+            actions_revision,
+            scope_revision,
+            sync_epoch,
+            cx,
+        );
     }
 
     /// Close the panel `id`. Returns whether it was open.

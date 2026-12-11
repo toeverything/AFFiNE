@@ -172,6 +172,7 @@ pub(crate) fn render_corner_widget(
     trailing_pane_idx: usize,
     cx: &mut Context<DesktopShellView>,
 ) -> Option<AnyElement> {
+    shell.contributions.corner_widget.as_ref()?;
     let scope = shell.doc_scope("");
     let epoch = shell.scope_epoch(&scope);
     let active_sidebar_tab = match (

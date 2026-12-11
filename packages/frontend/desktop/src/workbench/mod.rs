@@ -96,7 +96,8 @@ pub struct DesktopShellView {
     pub(crate) page_header_focus: FocusHandle,
     header_overlay: Option<HeaderOverlay>,
     pub(crate) page_header_overlay: Option<page_header::PageHeaderOverlay>,
-    locked_panes: std::collections::BTreeSet<(String, crate::split_view::PaneId, u64, String)>,
+    pub(crate) locked_panes:
+        std::collections::BTreeSet<(String, crate::split_view::PaneId, u64, String)>,
     page_header_expanded: page_header::OpenPropertiesTables,
     pub(crate) page_footer_expanded: std::collections::BTreeSet<(String, String)>,
     pub(crate) page_footer_cache: std::cell::RefCell<page_footer::PageFooterCache>,
