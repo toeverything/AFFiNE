@@ -11,7 +11,8 @@
 //! A stop cancels the outstanding request. It keeps the results already in the session.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    borrow::BorrowMut,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -82,6 +83,8 @@ enum BlobWork {
     Download {
         key: String,
         address: DocAddress,
+        document: String,
+        read_local: bool,
     },
 }
 
@@ -100,8 +103,26 @@ type Request = Pin<Box<dyn Future<Output = (Ports, TransferResult)>>>;
 
 struct Transfer {
     key: String,
-    uploading: bool,
+    document: Option<String>,
     request: Request,
+}
+
+#[derive(Clone, Copy)]
+enum BlobDocuments<'a> {
+    Open,
+    Visible {
+        doc: Option<&'a str>,
+        cache_ready: bool,
+    },
+}
+
+impl BlobDocuments<'_> {
+    fn allows(self, document: &str) -> bool {
+        match self {
+            Self::Open => true,
+            Self::Visible { doc, .. } => doc == Some(document),
+        }
+    }
 }
 
 struct RunningPass {
@@ -109,6 +130,16 @@ struct RunningPass {
     workspace_id: String,
     remaining: VecDeque<BlobWork>,
     transfer: Transfer,
+}
+
+type CacheRead = Pin<Box<dyn Future<Output = Vec<(String, Vec<u8>)>>>>;
+
+struct VisibleCache {
+    scope: AccountScope,
+    workspace: String,
+    document: String,
+    checked: BTreeSet<String>,
+    read: Option<CacheRead>,
 }
 
 impl RunningPass {
@@ -122,6 +153,7 @@ pub struct BlobSyncQueue {
     retry: BTreeMap<String, (u32, i64)>,
     fetch_retry: BTreeMap<String, (u32, i64)>,
     running: Option<RunningPass>,
+    visible_cache: Option<VisibleCache>,
 }
 
 impl std::fmt::Debug for BlobSyncQueue {
@@ -150,13 +182,22 @@ impl BlobSyncQueue {
     /// Whether a pass waits for a request.
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+            || self
+                .visible_cache
+                .as_ref()
+                .is_some_and(|cache| cache.read.is_some())
     }
 
     /// Cancel the outstanding request and leave its upload queued.
     pub fn stop(&mut self, session: Option<&mut WorkspaceSession>) {
+        self.visible_cache = None;
+        self.stop_network(session);
+    }
+
+    fn stop_network(&mut self, session: Option<&mut WorkspaceSession>) {
         if let (Some(pass), Some(session)) = (self.running.take(), session)
             && pass.belongs_to(session)
-            && pass.transfer.uploading
+            && pass.transfer.document.is_none()
         {
             set_state(session, &pass.transfer.key, BlobUploadState::Queued);
         }
@@ -172,21 +213,160 @@ impl BlobSyncQueue {
         waker: &Waker,
         now_ms: i64,
     ) -> ClientResult<Option<BlobPassReport>> {
+        self.poll_documents(session, access, BlobDocuments::Open, ports, waker, now_ms)
+    }
+
+    /// Read the visible document's cached blobs independently of remote transfers.
+    /// Upload as usual. `None` skips downloads.
+    pub fn poll_visible(
+        &mut self,
+        session: &Mutex<impl BorrowMut<WorkspaceSession>>,
+        access: BlobSyncAccess,
+        visible: Option<&str>,
+        ports: impl Fn() -> Ports,
+        waker: &Waker,
+        now_ms: i64,
+    ) -> ClientResult<Option<BlobPassReport>> {
+        let (cache_ready, cached) =
+            self.poll_visible_cache(session, access, visible, &ports, waker)?;
+        let mut report = self.poll_documents(
+            session,
+            access,
+            BlobDocuments::Visible {
+                doc: visible,
+                cache_ready,
+            },
+            ports,
+            waker,
+            now_ms,
+        )?;
+        if !cached.is_empty() {
+            report
+                .get_or_insert_with(BlobPassReport::default)
+                .fetched
+                .extend(cached);
+        }
+        Ok(report)
+    }
+
+    fn poll_visible_cache(
+        &mut self,
+        session: &Mutex<impl BorrowMut<WorkspaceSession>>,
+        access: BlobSyncAccess,
+        visible: Option<&str>,
+        ports: &impl Fn() -> Ports,
+        waker: &Waker,
+    ) -> ClientResult<(bool, Vec<String>)> {
+        let Some(doc) = visible.filter(|_| access != BlobSyncAccess::Paused) else {
+            self.visible_cache = None;
+            return Ok((true, Vec::new()));
+        };
         let lock = || {
             session
                 .lock()
                 .map_err(|_| ClientError::Store("Cannot read the workspace".into()))
         };
-        if let Some(pass) = &self.running {
+        let mut held = lock()?;
+        let workspace: &mut WorkspaceSession = (*held).borrow_mut();
+        let Some(scope) = &workspace.sync_scope else {
+            self.visible_cache = None;
+            return Ok((true, Vec::new()));
+        };
+        if self.visible_cache.as_ref().is_none_or(|cache| {
+            &cache.scope != scope || cache.workspace != workspace.space_id || cache.document != doc
+        }) {
+            self.visible_cache = Some(VisibleCache {
+                scope: scope.clone(),
+                workspace: workspace.space_id.clone(),
+                document: doc.to_owned(),
+                checked: BTreeSet::new(),
+                read: None,
+            });
+        }
+        let Some(cache) = &mut self.visible_cache else {
+            return Ok((true, Vec::new()));
+        };
+        let mut cached = Vec::new();
+        loop {
+            if let Some(read) = cache.read.as_mut() {
+                drop(held);
+                let result = read.as_mut().poll(&mut Context::from_waker(waker));
+                let Poll::Ready(bytes) = result else {
+                    return Ok((false, cached));
+                };
+                cache.read = None;
+                held = lock()?;
+                let workspace: &mut WorkspaceSession = (*held).borrow_mut();
+                if workspace.sync_scope.as_ref() != Some(&cache.scope)
+                    || workspace.space_id != cache.workspace
+                {
+                    self.visible_cache = None;
+                    return Ok((false, cached));
+                }
+                for (key, bytes) in bytes {
+                    if workspace.store_fetched_blob(&key, bytes, false) {
+                        cached.push(key);
+                    }
+                }
+            }
+            let workspace: &mut WorkspaceSession = (*held).borrow_mut();
+            let missing = workspace.missing_blobs(Some(doc));
+            cache.checked.retain(|key| missing.contains_key(key));
+            let keys: Vec<_> = missing
+                .into_keys()
+                .filter(|key| cache.checked.insert(key.clone()))
+                .collect();
+            if keys.is_empty() {
+                return Ok((true, cached));
+            }
+            let (_, mut store) = ports();
+            cache.read = Some(Box::pin(async move {
+                let mut found = Vec::new();
+                for key in keys {
+                    if let Some(bytes) = store.read_blob(&key).await {
+                        found.push((key, bytes));
+                    }
+                }
+                found
+            }));
+        }
+    }
+
+    fn poll_documents(
+        &mut self,
+        session: &Mutex<impl BorrowMut<WorkspaceSession>>,
+        access: BlobSyncAccess,
+        docs: BlobDocuments<'_>,
+        ports: impl FnOnce() -> Ports,
+        waker: &Waker,
+        now_ms: i64,
+    ) -> ClientResult<Option<BlobPassReport>> {
+        let lock = || {
+            session
+                .lock()
+                .map_err(|_| ClientError::Store("Cannot read the workspace".into()))
+        };
+        if let Some(pass) = &mut self.running {
             let mut session = lock()?;
-            if !pass.belongs_to(&session) {
-                self.stop(None);
+            let session: &mut WorkspaceSession = (*session).borrow_mut();
+            if !pass.belongs_to(session) {
+                self.stop_network(None);
                 return Ok(None);
             }
             if access == BlobSyncAccess::Paused
-                || (access == BlobSyncAccess::ReadOnly && pass.transfer.uploading)
+                || (access == BlobSyncAccess::ReadOnly && pass.transfer.document.is_none())
+                || pass
+                    .transfer
+                    .document
+                    .as_deref()
+                    .is_some_and(|doc| !docs.allows(doc))
             {
-                self.stop(Some(&mut session));
+                self.stop_network(Some(session));
+            } else if matches!(docs, BlobDocuments::Visible { .. }) {
+                pass.remaining.retain(|item| match item {
+                    BlobWork::Upload { .. } => true,
+                    BlobWork::Download { document, .. } => docs.allows(document),
+                });
             }
         }
         if access == BlobSyncAccess::Paused {
@@ -196,15 +376,16 @@ impl BlobSyncQueue {
         let mut report = BlobPassReport::default();
         if self.running.is_none() {
             let mut session = lock()?;
+            let session: &mut WorkspaceSession = (*session).borrow_mut();
             let Some(scope) = session.sync_scope.clone() else {
                 return Ok(None);
             };
             let workspace_id = session.space_id.clone();
-            let mut remaining = self.plan(&mut session, access, now_ms, &mut report);
+            let mut remaining = self.plan(session, access, docs, now_ms, &mut report);
             let Some(item) = remaining.pop_front() else {
                 return Ok((report != BlobPassReport::default()).then_some(report));
             };
-            let transfer = start_transfer(&mut session, item, ports(), &scope, &workspace_id);
+            let transfer = start_transfer(session, item, ports(), &scope, &workspace_id);
             self.running = Some(RunningPass {
                 scope,
                 workspace_id,
@@ -219,17 +400,18 @@ impl BlobSyncQueue {
                 break;
             };
             let mut session = lock()?;
-            let Some(mut pass) = self.running.take().filter(|p| p.belongs_to(&session)) else {
+            let session: &mut WorkspaceSession = (*session).borrow_mut();
+            let Some(mut pass) = self.running.take().filter(|p| p.belongs_to(session)) else {
                 break;
             };
             completed = true;
-            self.apply(&mut session, &pass, result, now_ms, &mut report);
+            self.apply(session, &pass, result, now_ms, &mut report);
             if report.stopped.is_some() {
                 break;
             }
             if let Some(item) = pass.remaining.pop_front() {
                 pass.transfer =
-                    start_transfer(&mut session, item, ports, &pass.scope, &pass.workspace_id);
+                    start_transfer(session, item, ports, &pass.scope, &pass.workspace_id);
                 self.running = Some(pass);
             }
         }
@@ -241,6 +423,7 @@ impl BlobSyncQueue {
         &mut self,
         session: &mut WorkspaceSession,
         access: BlobSyncAccess,
+        docs: BlobDocuments<'_>,
         now_ms: i64,
         report: &mut BlobPassReport,
     ) -> VecDeque<BlobWork> {
@@ -269,8 +452,22 @@ impl BlobSyncQueue {
                 });
             }
         }
-        let missing = session.missing_blobs();
-        self.fetch_retry.retain(|key, _| missing.contains_key(key));
+        let missing = match docs {
+            BlobDocuments::Open => session.missing_blobs(None),
+            BlobDocuments::Visible { doc: Some(doc), .. } => session.missing_blobs(Some(doc)),
+            BlobDocuments::Visible { doc: None, .. } => BTreeMap::new(),
+        };
+        self.fetch_retry
+            .retain(|key, (_, at)| now_ms < *at || missing.contains_key(key));
+        if matches!(
+            docs,
+            BlobDocuments::Visible {
+                cache_ready: false,
+                ..
+            }
+        ) {
+            return work;
+        }
         for (key, doc_id) in missing {
             if self
                 .fetch_retry
@@ -279,7 +476,12 @@ impl BlobSyncQueue {
             {
                 report.deferred += 1;
             } else if let Some(address) = session.doc_address(&doc_id) {
-                work.push_back(BlobWork::Download { key, address });
+                work.push_back(BlobWork::Download {
+                    key,
+                    address,
+                    document: doc_id,
+                    read_local: matches!(docs, BlobDocuments::Open),
+                });
             }
         }
         work
@@ -394,7 +596,7 @@ fn start_transfer(
             let (scope, workspace_id, name) = (scope.clone(), workspace_id.to_owned(), key.clone());
             Transfer {
                 key,
-                uploading: true,
+                document: None,
                 request: Box::pin(async move {
                     let result = ports
                         .0
@@ -404,13 +606,19 @@ fn start_transfer(
                 }),
             }
         }
-        BlobWork::Download { key, address } => {
+        BlobWork::Download {
+            key,
+            address,
+            document,
+            read_local,
+        } => {
             let (scope, name) = (scope.clone(), key.clone());
             Transfer {
                 key,
-                uploading: false,
+                document: Some(document),
                 request: Box::pin(async move {
-                    let result = if let Some(bytes) = ports.1.read_blob(&name).await
+                    let result = if read_local
+                        && let Some(bytes) = ports.1.read_blob(&name).await
                         && matches_blob_sha256(&name, &bytes)
                     {
                         Ok(Fetched::Stored(bytes))

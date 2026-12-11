@@ -6,14 +6,14 @@
 use std::sync::Arc;
 
 use affine_client::remote::{
-    AcceptInviteOutcome, AccountProfile, ByteStream, ByteStreamPort, CatalogPort, Comment,
-    CommentChangePage, CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput,
-    DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot, DocPublicationPort,
-    DocShareState, InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
-    MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, Notification, NotificationsPort,
-    Page, PageQuery, PublicDocSummary, PublicDocViewMode, Quota, RemoteError, RemoteFuture,
-    RemoteWorkspace, Reply, ServerProbe, ServerProbePort, StreamRequest, WorkspaceCapabilities,
-    WorkspaceMembersPort, WorkspaceRole,
+    AcceptInviteOutcome, AccountProfile, AuthorizedBlobSource, BlobPort, BlobReceipt, ByteStream,
+    ByteStreamPort, CatalogPort, Comment, CommentChangePage, CommentTarget, CommentsPort,
+    CreateCommentInput, CreateReplyInput, DocHistoryEntry, DocHistoryPage, DocHistoryPort,
+    DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo, InviteLinkTtl,
+    InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberPage, MemberQuery,
+    MemberUserId, Notification, NotificationsPort, Page, PageQuery, PublicDocSummary,
+    PublicDocViewMode, Quota, RemoteError, RemoteFuture, RemoteWorkspace, Reply, ServerProbe,
+    ServerProbePort, StreamRequest, WorkspaceCapabilities, WorkspaceMembersPort, WorkspaceRole,
 };
 use affine_compat_v027::CompatV027Adapter;
 use affine_mobile::state::MobileCloudHost;
@@ -638,6 +638,54 @@ impl NotificationsPort for IosCloudMobileHost {
 
     fn read_all_notifications<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, bool> {
         scoped!(self.run_scoped(scope) read_all_notifications())
+    }
+}
+
+impl BlobPort for IosCloudMobileHost {
+    fn upload<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        key: &'a str,
+        mime: &'a str,
+        bytes: Vec<u8>,
+    ) -> RemoteFuture<'a, BlobReceipt> {
+        let (scope, workspace_id, key, mime) = (
+            scope.clone(),
+            workspace_id.to_owned(),
+            key.to_owned(),
+            mime.to_owned(),
+        );
+        self.run_scoped(scope.clone(), move |adapter| {
+            Box::pin(async move {
+                adapter
+                    .upload(&scope, &workspace_id, &key, &mime, bytes)
+                    .await
+            })
+        })
+    }
+
+    fn download<'a>(
+        &'a mut self,
+        source: &'a AuthorizedBlobSource,
+        key: &'a str,
+    ) -> RemoteFuture<'a, Vec<u8>> {
+        let (AuthorizedBlobSource::Current(address)
+        | AuthorizedBlobSource::History { address, .. }) = source;
+        let scope = address.scope.clone();
+        let (source, key) = (source.clone(), key.to_owned());
+        self.run_scoped(scope, move |adapter| {
+            Box::pin(async move { adapter.download(&source, &key).await })
+        })
+    }
+
+    fn delete<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        workspace_id: &'a str,
+        key: &'a str,
+    ) -> RemoteFuture<'a, BlobReceipt> {
+        scoped!(self.run_scoped(scope) delete(workspace_id, key))
     }
 }
 

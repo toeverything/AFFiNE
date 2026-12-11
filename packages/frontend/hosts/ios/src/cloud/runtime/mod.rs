@@ -2372,7 +2372,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_binder_shares_the_runtime_peer_with_the_workspace_session() {
+    fn shell_binder_wakes_on_inbound_frames_and_shares_the_runtime_peer() {
         use affine_client::remote::PushUpdate;
         use affine_mobile::host_sync_bridge::CloudTarget;
         use affine_store::{LocalSeq, PushIntent};
@@ -2415,10 +2415,12 @@ mod tests {
         // The binder attaches the peer of the workspace session to the worker, which opens its
         // socket with the token of the account.
         let mut binder = shell_cloud_binder();
+        let wake = affine_client::doc_sync::SyncWake::default();
         let mut binding = binder(&CloudTarget {
             scope: &a,
             space_id: "shared",
             server_id: "affine-cloud",
+            wake: &wake,
         })
         .expect("binding");
         server.serve(&host, |e| kind(e) == "syncPeers" && e["count"] == 1);
@@ -2442,26 +2444,68 @@ mod tests {
         }
         barrier(&runtime, &mut server, &host, NOW + 1);
 
-        // A remote invalidation reaches the shell event and the session's peer alike.
+        let join = server
+            .sockets
+            .iter()
+            .find_map(|call| match call {
+                HostCallKind::WsSendText { text, .. } => {
+                    let (ack, payload) = text.strip_prefix("42")?.split_once('[')?;
+                    payload.starts_with(r#""space:join-batch""#).then_some(ack)
+                }
+                _ => None,
+            })
+            .expect("join request");
         runtime.send(
             CloudCommand::Socket {
                 connection: socket,
-                frame: WsFrame::Text(
-                    r#"42["space:broadcast-doc-invalidation",{"spaceType":"workspace","spaceId":"shared","inventoryChanged":true}]"#.into(),
-                ),
+                frame: WsFrame::Text(format!(
+                    r#"43{join}[{{"data":{{"success":true,"clientId":"peer","protocolVersion":1}}}}]"#,
+                )),
             },
             NOW + 2,
         );
-        server.serve(&host, |e| {
-            kind(e) == "peerEvent" && e["event"] == "invalidated"
-        });
-        let events = binding.peer.drain_events();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, PeerSyncEvent::Invalidated { .. })),
-            "{events:?}"
-        );
+        barrier(&runtime, &mut server, &host, NOW + 2);
+        assert!(binding.peer.drain_events().contains(&PeerSyncEvent::Ready));
+
+        let mut waiter = wake.waiter();
+        for (kind_name, frame) in [
+            (
+                "invalidated",
+                r#"42["space:broadcast-doc-invalidation",{"spaceType":"workspace","spaceId":"shared","inventoryChanged":true}]"#,
+            ),
+            (
+                "remoteUpdate",
+                r#"42["space:broadcast-doc-updates",{"spaceType":"workspace","spaceId":"shared","docId":"shared","updates":["AQID"],"timestamp":10001}]"#,
+            ),
+            (
+                "awareness",
+                r#"42["space:broadcast-awareness-update",{"spaceType":"workspace","spaceId":"shared","docId":"shared","awarenessUpdate":"AQID"}]"#,
+            ),
+        ] {
+            runtime.send(
+                CloudCommand::Socket {
+                    connection: socket,
+                    frame: WsFrame::Text(frame.into()),
+                },
+                NOW + 2,
+            );
+            // This event is emitted after the runtime queued and signaled the session event.
+            runtime.send(CloudCommand::OpenUrl("affine://barrier".into()), NOW + 2);
+            let events = server.serve(&host, |e| kind(e) == "error" && e["command"] == "openUrl");
+            assert!(
+                events
+                    .iter()
+                    .any(|e| kind(e) == "peerEvent" && e["event"] == kind_name),
+                "{events:?}"
+            );
+            assert!(waiter.take(), "{kind_name} did not wake the shell");
+            assert!(binding.peer.drain_events().iter().any(|event| matches!(
+                (kind_name, event),
+                ("invalidated", PeerSyncEvent::Invalidated { .. })
+                    | ("remoteUpdate", PeerSyncEvent::Updated { .. })
+                    | ("awareness", PeerSyncEvent::Awareness { .. })
+            )));
+        }
 
         // A push of the session lands in the peer that the worker drives.
         binding

@@ -133,6 +133,8 @@ pub struct MobileWorkspaceBridge {
     stored_blobs: HashSet<String>,
     #[cfg(not(target_family = "wasm"))]
     rejected_picked_blobs: BTreeSet<String>,
+    #[cfg(not(target_family = "wasm"))]
+    cloud_blob_uploads: Option<blobs::CloudBlobUploads>,
 }
 
 impl MobileWorkspaceBridge {
@@ -158,6 +160,8 @@ impl MobileWorkspaceBridge {
             stored_blobs: HashSet::new(),
             #[cfg(not(target_family = "wasm"))]
             rejected_picked_blobs: BTreeSet::new(),
+            #[cfg(not(target_family = "wasm"))]
+            cloud_blob_uploads: None,
         }
     }
 
@@ -314,6 +318,7 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<Vec<PeerSyncEvent>> {
         self.store_pending_blobs(store).await?;
+        self.restore_blob_uploads(store, now_ms).await?;
         store
             .on_sync_tick(&mut self.session, host, ws_url, now_ms)
             .await
@@ -424,6 +429,8 @@ impl MobileWorkspaceBridge {
 }
 
 mod blobs;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use blobs::CloudBlobSync;
 mod collections;
 mod ops;
 mod projection;

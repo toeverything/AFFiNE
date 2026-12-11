@@ -184,6 +184,7 @@ fn same_workspace_id_accounts_links_and_ticks_in_flight_never_cross_writes() {
                 peer: Box::new(peer),
                 transport: transport.clone(),
                 url: url.into(),
+                blob_ports: None,
                 release: Some(Box::new(move || released.borrow_mut().push(user))),
             })
         }));

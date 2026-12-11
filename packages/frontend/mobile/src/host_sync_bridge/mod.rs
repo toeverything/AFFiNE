@@ -26,7 +26,9 @@ use std::{
 
 use affine_client::{
     ClientError, ClientResult, DEFAULT_CLOUD_SERVER_ID, DirectKind, HostBridge, HostKind, Origin,
-    Scope, SqliteSyncHost, SqliteWorkspaceStore, WsHandle, remote::DocumentPeer,
+    Scope, SqliteSyncHost, SqliteWorkspaceStore, WsHandle,
+    doc_sync::SyncWake,
+    remote::{BlobPort, DocumentPeer},
 };
 use affine_store::AccountScope;
 use ui::Context;
@@ -71,6 +73,8 @@ pub struct CloudTarget<'a> {
     pub scope: &'a AccountScope,
     pub space_id: &'a str,
     pub server_id: &'a str,
+    /// Signals when the bound peer has events for this workspace session.
+    pub wake: &'a SyncWake,
 }
 
 /// The document peer and the transport that the host binds to one cloud workspace.
@@ -79,12 +83,16 @@ pub struct CloudBinding {
     pub transport: Arc<Mutex<dyn HostBridge + Send>>,
     /// Sync endpoint of the server.
     pub url: String,
+    /// Makes a scoped blob port for each sync pass.
+    pub blob_ports: Option<CloudBlobPorts>,
     /// Runs after the shell left the workspace and its store closed.
     pub release: Option<Box<dyn FnOnce()>>,
 }
 
 /// Binds a cloud workspace for a mount. `None` keeps it unmounted.
 pub type CloudBinder = Box<dyn FnMut(&CloudTarget<'_>) -> Option<CloudBinding>>;
+
+pub type CloudBlobPorts = Box<dyn Fn() -> Box<dyn BlobPort>>;
 
 /// A local workspace that the host lists in the shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -501,6 +509,7 @@ impl HostSyncBridge {
 mod tests {
     use std::{
         cell::{Cell, RefCell},
+        collections::VecDeque,
         rc::Rc,
     };
 
@@ -568,11 +577,19 @@ mod tests {
         }
     }
 
-    struct NoopDocumentPeer;
+    #[derive(Default)]
+    struct NoopDocumentPeer {
+        offline: bool,
+        hold_tick: Option<(std::sync::mpsc::Sender<i64>, std::sync::mpsc::Receiver<()>)>,
+    }
 
     impl DocumentPeer for NoopDocumentPeer {
         fn state(&self) -> PeerSyncState {
-            PeerSyncState::Ready
+            if self.offline {
+                PeerSyncState::Offline
+            } else {
+                PeerSyncState::Ready
+            }
         }
         fn pending_pushes(&self) -> usize {
             0
@@ -618,7 +635,13 @@ mod tests {
         fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
             Vec::new()
         }
-        fn on_input(&mut self, _input: PeerInput<'_>, _now_ms: i64) -> RemoteResult<()> {
+        fn on_input(&mut self, input: PeerInput<'_>, now_ms: i64) -> RemoteResult<()> {
+            if matches!(input, PeerInput::Tick)
+                && let Some((entered, release)) = self.hold_tick.take()
+            {
+                entered.send(now_ms).unwrap();
+                let _ = release.recv();
+            }
             Ok(())
         }
         fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
@@ -626,7 +649,824 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cloud_blobs_wait_for_retry_after_and_reopen_from_sqlite_without_another_download() {
+        use affine_client::{
+            remote::{
+                AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind, RemoteError,
+                RemoteFuture,
+            },
+            space_sync::BlobSyncAccess,
+        };
+        use affine_store::{DocRoute, WorkspaceResource, blob::compute_blob_key};
+        use std::cell::Cell;
+
+        use crate::workspace_bridge::CloudBlobSync;
+
+        const SPACE: &str = "blob-workspace";
+        const USER: &str = "blob-user";
+        const SERVER: &str = "cloud";
+        const ORIGIN: &str = "https://example.com";
+        const REMOTE: &[u8] = b"remote file";
+        const LOCAL: &[u8] = b"local file";
+        const FIRST: i64 = 1_000;
+        const DUE: i64 = 5_000;
+
+        #[derive(Clone, Default)]
+        struct Port {
+            uploads: Rc<Cell<usize>>,
+            downloads: Rc<Cell<usize>>,
+        }
+
+        impl BlobPort for Port {
+            fn upload<'a>(
+                &'a mut self,
+                scope: &'a AccountScope,
+                workspace_id: &'a str,
+                key: &'a str,
+                mime: &'a str,
+                bytes: Vec<u8>,
+            ) -> RemoteFuture<'a, BlobReceipt> {
+                assert_eq!((scope.user_id.as_str(), workspace_id), (USER, SPACE));
+                assert_eq!(scope.origin.as_str(), ORIGIN);
+                assert_eq!(key, compute_blob_key(LOCAL));
+                assert_eq!(
+                    (mime, bytes.as_slice()),
+                    ("application/octet-stream", LOCAL)
+                );
+                let sent = self.uploads.get();
+                self.uploads.set(sent + 1);
+                Box::pin(async move {
+                    if sent == 0 {
+                        return Err(RemoteError::RateLimited {
+                            retry_after_ms: Some(4_000),
+                        });
+                    }
+                    Ok(BlobReceipt {
+                        scope: scope.clone(),
+                        workspace_id: workspace_id.into(),
+                        key: key.into(),
+                        kind: BlobReceiptKind::Uploaded,
+                    })
+                })
+            }
+
+            fn download<'a>(
+                &'a mut self,
+                source: &'a AuthorizedBlobSource,
+                key: &'a str,
+            ) -> RemoteFuture<'a, Vec<u8>> {
+                let AuthorizedBlobSource::Current(address) = source else {
+                    panic!("live page");
+                };
+                assert_eq!(address.scope.user_id, USER);
+                assert_eq!(address.scope.origin.as_str(), ORIGIN);
+                assert_eq!(
+                    address.route,
+                    DocRoute::Workspace {
+                        id: SPACE.into(),
+                        resource: WorkspaceResource::Page("visible".into()),
+                    }
+                );
+                assert_eq!(key, compute_blob_key(REMOTE));
+                self.downloads.set(self.downloads.get() + 1);
+                Box::pin(async { Ok(REMOTE.to_vec()) })
+            }
+
+            fn delete<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+                _: &'a str,
+            ) -> RemoteFuture<'a, BlobReceipt> {
+                panic!("the workspace deletes no files")
+            }
+        }
+
+        let dir = std::env::temp_dir().join(affine_client::random_uuid_v4().unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let port = Port::default();
+        let key = compute_blob_key(REMOTE);
+        let local_key = compute_blob_key(LOCAL);
+        for cold in [false, true] {
+            let store = Arc::new(
+                runtime
+                    .block_on(SqliteWorkspaceStore::open(&dir, "workspace", SERVER, SPACE))
+                    .unwrap(),
+            );
+            let mut session = runtime
+                .block_on(store.load_workspace_session(
+                    USER,
+                    23,
+                    HostKind::Native,
+                    SERVER,
+                    ORIGIN,
+                    FIRST,
+                ))
+                .unwrap();
+            session
+                .bind_document_peer(Box::new(NoopDocumentPeer::default()))
+                .unwrap();
+            for (doc, key) in [
+                ("visible", key.clone()),
+                ("hidden", compute_blob_key(b"hidden file")),
+            ] {
+                let mut page = PageDocSession::new(doc, 24).unwrap();
+                page.add_block("page", BlockSpec::Page { title: doc.into() }, None, None, 1)
+                    .unwrap();
+                page.add_block(
+                    "note",
+                    BlockSpec::Note { xywh: None },
+                    Some("page"),
+                    None,
+                    1,
+                )
+                .unwrap();
+                page.add_block(
+                    "image",
+                    BlockSpec::Image {
+                        source_id: key,
+                        caption: String::new(),
+                        width: 1.0,
+                        height: 1.0,
+                        xywh: None,
+                    },
+                    Some("note"),
+                    None,
+                    1,
+                )
+                .unwrap();
+                session.register_loaded_doc(doc, page);
+            }
+            let mut bridge = MobileWorkspaceBridge::new(session);
+            bridge.enable_blob_sync();
+            let mut workspace = WorkspaceData::empty(
+                Scope::new(USER, ORIGIN, SPACE),
+                WorkspaceSummary {
+                    id: SPACE.into(),
+                    name: SPACE.into(),
+                    doc_count: 2,
+                    is_cloud: true,
+                },
+                Locale::En,
+            );
+            if !cold {
+                workspace.put_local_blob(&local_key, "application/octet-stream", LOCAL.to_vec());
+                bridge.queue_local_blobs(&workspace);
+            }
+            runtime
+                .block_on(bridge.on_sync_tick(&store, &mut NoSocket, ORIGIN, FIRST))
+                .unwrap();
+            let wake = SyncWake::default();
+            let mut waiter = wake.waiter();
+            let mut sync = CloudBlobSync::new(
+                Box::new({
+                    let port = port.clone();
+                    move || Box::new(port.clone())
+                }),
+                wake,
+                SqliteSyncHost::new(
+                    store.clone(),
+                    Arc::new(Mutex::new(NoSocket)),
+                    ORIGIN.into(),
+                    runtime.handle().clone(),
+                ),
+            );
+            let access = BlobSyncAccess::ReadWrite;
+            let mut pass = |time| sync.poll(&mut bridge, access, None, time).unwrap();
+            assert!(!pass(FIRST));
+            assert!(!pass(DUE - 1));
+            assert_eq!(port.uploads.get(), if cold { 2 } else { 1 });
+            assert_eq!(pass(DUE), !cold);
+            assert_eq!(port.uploads.get(), 2);
+            assert_eq!(port.downloads.get(), usize::from(cold));
+            if !sync
+                .poll(&mut bridge, access, Some("visible"), DUE)
+                .unwrap()
+            {
+                let woke = runtime
+                    .block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            waiter.wait_or(std::future::pending()),
+                        )
+                        .await
+                    })
+                    .unwrap();
+                assert!(woke);
+                assert!(
+                    sync.poll(&mut bridge, access, Some("visible"), DUE)
+                        .unwrap()
+                );
+            }
+            runtime
+                .block_on(bridge.commit_to_store(&store, DUE))
+                .unwrap();
+            let got = sync.project(&mut bridge, &mut workspace, Some("visible"));
+            assert_eq!(got, [(key.clone(), Arc::new(REMOTE.to_vec()))]);
+            assert_eq!(port.downloads.get(), 1);
+            assert_eq!(
+                runtime
+                    .block_on(store.get_blob(&key))
+                    .unwrap()
+                    .unwrap()
+                    .data,
+                REMOTE
+            );
+            let peer = affine_store::sqlite::resolve_peer_key(
+                Some(&AccountScope {
+                    origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+                    user_id: USER.into(),
+                }),
+                None,
+                SERVER,
+            );
+            assert!(
+                runtime
+                    .block_on(store.pending_blob_uploads(&peer))
+                    .unwrap()
+                    .is_empty()
+            );
+            runtime.block_on(store.checkpoint()).unwrap();
+            runtime.block_on(store.close());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const BLOB_SPACE: &str = "blob-wake-workspace";
+    const BLOB_PAGE: &str = "cached-page";
+    const BLOB_USER: &str = "blob-wake-user";
+    const BLOB_SERVER: &str = "blob-wake-server";
+    const BLOB_ORIGIN: &str = "https://example.com";
+    const BLOB_TIME: i64 = 1_000;
+
+    #[derive(Clone, Default)]
+    struct BlobTestPort {
+        uploads: Rc<Cell<usize>>,
+        downloads: Rc<Cell<usize>>,
+        download_responses: Rc<RefCell<VecDeque<RemoteResult<Vec<u8>>>>>,
+        reply:
+            Rc<RefCell<Option<tokio::sync::oneshot::Receiver<affine_client::remote::RemoteError>>>>,
+    }
+
+    impl BlobPort for BlobTestPort {
+        fn upload<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: Vec<u8>,
+        ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::BlobReceipt> {
+            self.uploads.set(self.uploads.get() + 1);
+            let reply = self.reply.take();
+            Box::pin(async move {
+                Err(match reply {
+                    Some(reply) => reply.await.unwrap(),
+                    None => affine_client::remote::RemoteError::TransientNetwork,
+                })
+            })
+        }
+
+        fn download<'a>(
+            &'a mut self,
+            _: &'a affine_client::remote::AuthorizedBlobSource,
+            _: &'a str,
+        ) -> affine_client::remote::RemoteFuture<'a, Vec<u8>> {
+            self.downloads.set(self.downloads.get() + 1);
+            let result = self
+                .download_responses
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Err(affine_client::remote::RemoteError::TransientNetwork));
+            Box::pin(async move { result })
+        }
+
+        fn delete<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a str,
+        ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::BlobReceipt> {
+            panic!("no deletes")
+        }
+    }
+
+    struct BlobMount {
+        platform: Rc<HeadlessPlatform>,
+        app: ui::ApplicationHandle,
+        window: ui::WindowHandle<MobileShellView>,
+        completed: Rc<Cell<usize>>,
+    }
+
+    impl BlobMount {
+        fn update<T>(
+            &self,
+            run: impl FnOnce(&mut MobileShellView, &mut Context<MobileShellView>) -> T,
+        ) -> T {
+            self.app
+                .update(|cx| self.window.update(cx, |shell, _, cx| run(shell, cx)))
+                .unwrap()
+        }
+
+        fn wait_for(&self, runtime: &tokio::runtime::Runtime, check: impl Fn() -> bool) {
+            runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                    loop {
+                        self.platform.run_until_parked();
+                        if check() {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the sync task did not reach the expected state");
+            });
+        }
+    }
+
+    fn seed_blob_mount(
+        runtime: &tokio::runtime::Runtime,
+        dir: &Path,
+        uploads: u8,
+        cached: Option<&[u8]>,
+    ) {
+        use affine_store::{blob::compute_blob_key, sqlite::SetBlob};
+        let db = resolve_workspace_db_path(dir, "workspace", BLOB_SERVER, BLOB_SPACE).unwrap();
+        let key = cached.map(compute_blob_key);
+        seed_page_database(runtime.handle(), &db, BLOB_SPACE, BLOB_PAGE, key.as_deref());
+        runtime.block_on(async {
+            let store = SqliteWorkspaceStore::open(dir, "workspace", BLOB_SERVER, BLOB_SPACE)
+                .await
+                .unwrap();
+            for n in 0..uploads {
+                let data = vec![n, 1, 2];
+                store
+                    .storage()
+                    .set_blob(SetBlob {
+                        key: compute_blob_key(&data),
+                        data,
+                        mime: "application/octet-stream".into(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            if let (Some(key), Some(bytes)) = (key, cached) {
+                let scope = AccountScope {
+                    origin: CanonicalOrigin::parse(BLOB_ORIGIN).unwrap(),
+                    user_id: BLOB_USER.into(),
+                };
+                let peer = affine_store::sqlite::resolve_peer_key(Some(&scope), None, BLOB_SERVER);
+                store
+                    .storage()
+                    .set_blob(SetBlob {
+                        key: key.clone(),
+                        data: bytes.to_vec(),
+                        mime: "image/png".into(),
+                    })
+                    .await
+                    .unwrap();
+                store
+                    .mark_blob_uploaded(&peer, &key, BLOB_TIME)
+                    .await
+                    .unwrap();
+            }
+            store.close().await;
+        });
+    }
+
+    fn mount_blob_test(
+        runtime: &tokio::runtime::Runtime,
+        dir: &Path,
+        peer: NoopDocumentPeer,
+        port: BlobTestPort,
+        pending_edit: bool,
+    ) -> BlobMount {
+        let store = Arc::new(
+            runtime
+                .block_on(SqliteWorkspaceStore::open(
+                    dir,
+                    "workspace",
+                    BLOB_SERVER,
+                    BLOB_SPACE,
+                ))
+                .unwrap(),
+        );
+        let mut session = runtime
+            .block_on(store.load_workspace_session(
+                BLOB_USER,
+                101,
+                HostKind::Native,
+                BLOB_SERVER,
+                BLOB_ORIGIN,
+                BLOB_TIME,
+            ))
+            .unwrap();
+        session.bind_document_peer(Box::new(peer)).unwrap();
+        if pending_edit {
+            let (_, updates) = session
+                .create_document(
+                    "Local edit",
+                    affine_client::EditorDocMode::Page,
+                    Some("local-edit"),
+                    BLOB_TIME,
+                )
+                .unwrap();
+            session.enqueue_pending_persist_updates(updates);
+        }
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        bridge.enable_blob_sync();
+        runtime
+            .block_on(bridge.restore_blob_uploads(&store, BLOB_TIME))
+            .unwrap();
+        let host = SqliteSyncHost::new(
+            store,
+            Arc::new(Mutex::new(NoSocket)),
+            BLOB_ORIGIN.into(),
+            runtime.handle().clone(),
+        );
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(BLOB_ORIGIN).unwrap(),
+            user_id: BLOB_USER.into(),
+        };
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-10");
+        state.workspace_store = vec![WorkspaceData::empty(
+            Scope::new(BLOB_USER, BLOB_ORIGIN, BLOB_SPACE),
+            WorkspaceSummary {
+                id: BLOB_SPACE.into(),
+                name: "Cloud".into(),
+                doc_count: 1,
+                is_cloud: true,
+            },
+            Locale::En,
+        )];
+        state.active_workspace_idx = 0;
+        state.register_signed_in_account(scope, "lin@example.com", "Cloud", 0.0);
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let window = Rc::new(RefCell::new(None));
+        let slot = window.clone();
+        let completed = Rc::new(Cell::new(0));
+        let counter = completed.clone();
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            register_mobile_fonts(cx).unwrap();
+            let mounted = cx
+                .open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let mut shell = MobileShellView::new(state, cx);
+                        shell
+                            .connect_host_workspace(
+                                bridge,
+                                host,
+                                BLOB_TIME,
+                                (
+                                    SyncWake::default(),
+                                    Some(Box::new(move || Box::new(port.clone()))),
+                                ),
+                                move |result| {
+                                    result.unwrap();
+                                    counter.set(counter.get() + 1);
+                                },
+                                cx,
+                            )
+                            .unwrap();
+                        shell
+                    })
+                })
+                .unwrap();
+            *slot.borrow_mut() = Some(mounted);
+        });
+        let window = window.borrow_mut().take().unwrap();
+        let mount = BlobMount {
+            platform,
+            app,
+            window,
+            completed,
+        };
+        mount.platform.run_until_parked();
+        mount
+    }
+
+    #[test]
+    fn offline_page_wake_reads_a_cached_blob_despite_31_pending_uploads_and_keeps_explicit_flush() {
+        let dir = std::env::temp_dir().join(affine_client::random_uuid_v4().unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let bytes = sample_png_input().bytes;
+        let key = affine_store::blob::compute_blob_key(&bytes);
+        seed_blob_mount(&runtime, &dir, 31, Some(&bytes));
+        let port = BlobTestPort::default();
+        let mount = mount_blob_test(
+            &runtime,
+            &dir,
+            NoopDocumentPeer {
+                offline: true,
+                ..Default::default()
+            },
+            port.clone(),
+            true,
+        );
+        mount.update(|shell, cx| {
+            shell.state.open_document(BLOB_PAGE, 0.0);
+            shell.hydrate_connected_doc(BLOB_PAGE, BLOB_TIME).unwrap();
+            cx.notify();
+        });
+        mount.platform.run_until_parked();
+        mount
+            .platform
+            .advance_clock(std::time::Duration::from_millis(16));
+        mount.wait_for(&runtime, || {
+            mount.update(|shell, _| {
+                shell
+                    .state
+                    .active_workspace()
+                    .local_blobs()
+                    .get(&key)
+                    .is_some_and(|blob| *blob.bytes == bytes)
+            })
+        });
+        mount.platform.windows()[0].request_frame();
+        assert_eq!(
+            mount.update(|shell, cx| {
+                shell
+                    .page_editor()
+                    .and_then(|editor| editor.read(cx).document().blobs.get(&key))
+                    .cloned()
+            }),
+            Some(Arc::new(bytes))
+        );
+        assert!(
+            port.uploads.get() > 0,
+            "the unavailable runtime refused a queued upload"
+        );
+        assert_eq!(port.downloads.get(), 0);
+        assert_eq!(
+            mount.completed.get(),
+            0,
+            "the blob wake did not run a document tick"
+        );
+        assert!(mount.update(|shell, _| shell.flush_connected_workspace(BLOB_TIME).unwrap()) > 0);
+        drop(mount);
+        runtime.block_on(async {
+            let store = SqliteWorkspaceStore::open(&dir, "workspace", BLOB_SERVER, BLOB_SPACE)
+                .await
+                .unwrap();
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse(BLOB_ORIGIN).unwrap(),
+                user_id: BLOB_USER.into(),
+            };
+            let peer = affine_store::sqlite::resolve_peer_key(Some(&scope), None, BLOB_SERVER);
+            assert_eq!(store.pending_blob_uploads(&peer).await.unwrap().len(), 31);
+            store.close().await;
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rate_limit_completed_during_a_slow_document_tick_uses_the_completion_clock() {
+        use affine_client::remote::RemoteError;
+        use std::{sync::mpsc, time::Duration};
+
+        let dir = std::env::temp_dir().join(affine_client::random_uuid_v4().unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        seed_blob_mount(&runtime, &dir, 1, None);
+        let (response, reply) = tokio::sync::oneshot::channel();
+        let port = BlobTestPort::default();
+        port.reply.replace(Some(reply));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let mount = mount_blob_test(
+            &runtime,
+            &dir,
+            NoopDocumentPeer {
+                hold_tick: Some((entered, held)),
+                ..Default::default()
+            },
+            port.clone(),
+            false,
+        );
+
+        mount.update(|shell, cx| {
+            shell.state.open_document(BLOB_PAGE, 0.0);
+            cx.notify();
+        });
+        mount.platform.run_until_parked();
+        assert_eq!(port.uploads.get(), 1);
+
+        mount.update(|shell, _| shell.wake_workspace_sync());
+        mount.platform.advance_clock(Duration::from_millis(16));
+        mount.platform.run_until_parked();
+        assert_eq!(
+            started.recv_timeout(Duration::from_secs(4)).unwrap(),
+            BLOB_TIME + 16
+        );
+        mount.platform.advance_clock(Duration::from_millis(300));
+        response
+            .send(RemoteError::RateLimited {
+                retry_after_ms: Some(4_000),
+            })
+            .unwrap();
+        mount.platform.advance_clock(Duration::from_millis(200));
+        release.send(()).unwrap();
+        mount.wait_for(&runtime, || mount.completed.get() == 1);
+
+        mount
+            .platform
+            .scheduler()
+            .clock()
+            .advance(Duration::from_millis(3_500));
+        mount.wait_for(&runtime, || mount.completed.get() == 2);
+        assert_eq!(
+            port.uploads.get(),
+            1,
+            "the deadline at tick start is too early"
+        );
+
+        mount.update(|shell, _| shell.wake_workspace_sync());
+        mount
+            .platform
+            .scheduler()
+            .clock()
+            .advance(Duration::from_millis(500));
+        mount.wait_for(&runtime, || mount.completed.get() == 3);
+        assert_eq!(
+            port.uploads.get(),
+            2,
+            "the completion-based deadline has arrived"
+        );
+        drop(mount);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_visible_blob_download_keeps_retry_after_when_leaving_and_returning_to_its_page() {
+        use affine_client::{
+            remote::RemoteError,
+            space_sync::{BlobSyncAccess, BlobSyncQueue, LocalBlobReader},
+        };
+        use std::{future::Future, pin::Pin, task::Waker};
+
+        struct Cache(Option<(String, Vec<u8>)>);
+
+        impl LocalBlobReader for Cache {
+            fn read_blob<'a>(
+                &'a mut self,
+                key: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + 'a>> {
+                let bytes = self
+                    .0
+                    .as_ref()
+                    .filter(|(stored, _)| stored == key)
+                    .map(|(_, bytes)| bytes.clone());
+                Box::pin(async move { bytes })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(affine_client::random_uuid_v4().unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let bytes = sample_png_input().bytes;
+        let key = affine_store::blob::compute_blob_key(&bytes);
+        let other_bytes = b"other page file".to_vec();
+        let other_key = affine_store::blob::compute_blob_key(&other_bytes);
+        let other_page = "another-page";
+        let db = resolve_workspace_db_path(&dir, "workspace", BLOB_SERVER, BLOB_SPACE).unwrap();
+        seed_page_database(runtime.handle(), &db, BLOB_SPACE, BLOB_PAGE, Some(&key));
+        seed_page_database(
+            runtime.handle(),
+            &db,
+            BLOB_SPACE,
+            other_page,
+            Some(&other_key),
+        );
+        let store = runtime
+            .block_on(SqliteWorkspaceStore::open(
+                &dir,
+                "workspace",
+                BLOB_SERVER,
+                BLOB_SPACE,
+            ))
+            .unwrap();
+        let limited = RemoteError::RateLimited {
+            retry_after_ms: Some(4_000),
+        };
+        let mut observed = Vec::new();
+        for (away, cached) in [
+            (Some(other_page), false),
+            (None, false),
+            (Some(other_page), true),
+        ] {
+            let session = runtime.block_on(async {
+                let mut session = store
+                    .load_workspace_session(
+                        BLOB_USER,
+                        101,
+                        HostKind::Native,
+                        BLOB_SERVER,
+                        BLOB_ORIGIN,
+                        BLOB_TIME,
+                    )
+                    .await
+                    .unwrap();
+                for page in [BLOB_PAGE, other_page] {
+                    store
+                        .open_or_hydrate_document(&mut session, page, BLOB_TIME)
+                        .await
+                        .unwrap();
+                }
+                Mutex::new(session)
+            });
+            let other_get = away.is_some() && !cached;
+            let port = BlobTestPort::default();
+            {
+                let mut responses = port.download_responses.borrow_mut();
+                responses.push_back(Err(limited.clone()));
+                if other_get {
+                    responses.push_back(Ok(other_bytes.clone()));
+                }
+                responses.push_back(Ok(bytes.clone()));
+            }
+            let mut queue = BlobSyncQueue::new();
+            let mut poll = |page, now_ms| {
+                queue
+                    .poll_visible(
+                        &session,
+                        BlobSyncAccess::ReadWrite,
+                        page,
+                        || {
+                            (
+                                Box::new(port.clone()),
+                                Box::new(Cache(
+                                    cached.then(|| (other_key.clone(), other_bytes.clone())),
+                                )),
+                            )
+                        },
+                        Waker::noop(),
+                        now_ms,
+                    )
+                    .unwrap()
+                    .unwrap_or_default()
+            };
+
+            assert_eq!(poll(Some(BLOB_PAGE), 1_000).stopped, Some(limited.clone()));
+            let first = port.downloads.get();
+            let other = poll(away, 2_000);
+            let other_gets = usize::from(other_get);
+            assert_eq!(port.downloads.get(), first + other_gets);
+            assert_eq!(
+                other.fetched.as_slice(),
+                away.map(|_| other_key.clone()).as_slice()
+            );
+            let page_gets = || port.downloads.get() - other_gets;
+            let left = page_gets();
+            poll(Some(BLOB_PAGE), 3_000);
+            let returned = page_gets();
+            poll(Some(BLOB_PAGE), 4_999);
+            let before_deadline = page_gets();
+            poll(Some(BLOB_PAGE), 5_000);
+            observed.push((
+                away,
+                cached,
+                [first, left, returned, before_deadline, page_gets()],
+            ));
+        }
+        runtime.block_on(store.close());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            observed,
+            [
+                (Some(other_page), false, [1, 1, 1, 1, 2]),
+                (None, false, [1, 1, 1, 1, 2]),
+                (Some(other_page), true, [1, 1, 1, 1, 2]),
+            ],
+            "page A GET counts at 1, 2, 3, 4.999 and 5 seconds"
+        );
+    }
+
     fn seed_page_db(runtime: &tokio::runtime::Handle, db: &Path, workspace: &str, doc: &str) {
+        seed_page_database(runtime, db, workspace, doc, None);
+    }
+
+    fn seed_page_database(
+        runtime: &tokio::runtime::Handle,
+        db: &Path,
+        workspace: &str,
+        doc: &str,
+        image: Option<&str>,
+    ) {
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         runtime.block_on(async {
             let storage = SqliteDocStorage::new(db.to_string_lossy());
@@ -663,6 +1503,22 @@ mod tests {
                 3,
             )
             .unwrap();
+            if let Some(key) = image {
+                page.add_block(
+                    "image",
+                    BlockSpec::Image {
+                        source_id: key.into(),
+                        caption: String::new(),
+                        width: 1.0,
+                        height: 1.0,
+                        xywh: None,
+                    },
+                    Some("note"),
+                    None,
+                    4,
+                )
+                .unwrap();
+            }
             let updates = [
                 (workspace, root.encode_update_v1().unwrap()),
                 (doc, page.encode_update_v1().unwrap()),
@@ -791,9 +1647,10 @@ mod tests {
         let mut bridge = HostSyncBridge::new(Box::new(TestRuntime(runtime.clone())), &dir);
         bridge.set_cloud_binder(Box::new(|_target: &CloudTarget<'_>| {
             Some(CloudBinding {
-                peer: Box::new(NoopDocumentPeer),
+                peer: Box::new(NoopDocumentPeer::default()),
                 transport: Arc::new(Mutex::new(NoSocket)),
                 url: "https://app.affine.pro".into(),
+                blob_ports: None,
                 release: None,
             })
         }));

@@ -67,6 +67,15 @@ impl SqliteWorkspaceStore {
 
 #[cfg(feature = "cloud-sync")]
 impl SqliteWorkspaceStore {
+    /// Write only received blob bytes and upload receipts. A document save has its own cadence.
+    pub async fn flush_cloud_blob_results(
+        &self,
+        session: &mut WorkspaceSession,
+    ) -> ClientResult<()> {
+        let peer = Self::resolve_session_peer(session, None);
+        self.persist_fetched_blobs(session, &peer).await
+    }
+
     /// Store the blobs that the session fetched from the server as uploaded to `peer`, and
     /// record the upload receipts of the session. A failed write keeps them for the next flush.
     async fn persist_fetched_blobs(

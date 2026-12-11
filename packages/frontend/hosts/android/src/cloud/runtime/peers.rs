@@ -17,15 +17,18 @@ use affine_client::{
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_mobile::host_sync_bridge::{CloudBinder, CloudBinding, CloudTarget, NoSocket};
-use affine_mobile_cloud::auth::{PeerAuth, sync_event, sync_state};
+use affine_mobile_cloud::{
+    auth::{PeerAuth, sync_event, sync_state},
+    inbox::PeerInbox,
+};
 use affine_store::{
     AccountScope, DocAddress, IdConverter, PeerSyncEvent, PeerSyncState, SpaceKind,
 };
 use serde_json::json;
 
 use super::{
-    CloudDispatch, PeerKey, Worker, WorkerMsg, WsFrame, active_opaque_events, current_dispatch,
-    events,
+    AndroidCloudMobileHost, CloudDispatch, PeerKey, Worker, WorkerMsg, WsFrame,
+    active_opaque_events, current_dispatch, events,
 };
 
 impl Worker {
@@ -184,7 +187,7 @@ impl Worker {
         let Some(slot) = self.peers.get(key).cloned() else {
             return;
         };
-        let events = {
+        let (events, wake) = {
             let mut held = lock(&slot);
             let events: Vec<_> = held
                 .peer
@@ -194,11 +197,16 @@ impl Worker {
                 .collect();
             held.auth.collect_rejection();
             // The map and this call hold the slot. A third holder is the workspace session.
-            if Arc::strong_count(&slot) > 2 {
-                held.inbox.extend(events.iter().cloned());
-            }
-            events
+            let wake = if Arc::strong_count(&slot) > 2 {
+                held.inbox.extend(&events)
+            } else {
+                None
+            };
+            (events, wake)
         };
+        if let Some(wake) = wake {
+            wake();
+        }
         if lock(&slot).auth.rejected().is_some() {
             set_opaque_link_enabled(&slot, false);
         }
@@ -359,7 +367,7 @@ pub(crate) struct PeerSlot {
     peer: LegacyDocumentPeer,
     auth: PeerAuth<TokenStamp>,
     /// Events for the workspace session that holds the slot.
-    inbox: Vec<PeerSyncEvent>,
+    inbox: PeerInbox,
     /// Dropping this guard closes the custom event link immediately on release, seal, or sign-out.
     opaque_guard: Option<OpaqueLinkGuard>,
 }
@@ -411,7 +419,7 @@ pub(super) fn new_slot_with_link(key: &PeerKey, link: OpaqueEventLink) -> Shared
         .with_opaque_events(link)
         .with_auth_signal(Arc::new(move |_| notify())),
         auth,
-        inbox: Vec::new(),
+        inbox: PeerInbox::default(),
         opaque_guard,
     }))
 }
@@ -516,7 +524,7 @@ impl DocumentPeer for RuntimePeer {
             // Without a runtime no worker drains the peer.
             return held.peer.drain_events();
         }
-        std::mem::take(&mut held.inbox)
+        held.inbox.drain()
     }
 
     fn on_input(&mut self, _input: PeerInput<'_>, _now_ms: i64) -> RemoteResult<()> {
@@ -538,6 +546,8 @@ pub fn shell_cloud_binder() -> CloudBinder {
             workspace_id: target.space_id.to_owned(),
         };
         let slot = new_slot(&key);
+        let wake = target.wake.clone();
+        lock(&slot).inbox.set_wake(Arc::new(move || wake.wake()));
         let mut peer = RuntimePeer {
             key: key.clone(),
             slot: slot.clone(),
@@ -548,6 +558,7 @@ pub fn shell_cloud_binder() -> CloudBinder {
             peer: Box::new(peer),
             transport: Arc::new(Mutex::new(NoSocket)),
             url: target.scope.origin.as_str().to_owned(),
+            blob_ports: Some(Box::new(|| Box::new(AndroidCloudMobileHost::active()))),
             release: Some(Box::new(move || {
                 if let Some(dispatch) = current_dispatch() {
                     dispatch.send_msg(WorkerMsg::ReleasePeer { key, slot });

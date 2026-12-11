@@ -199,6 +199,7 @@ impl HostSyncBridge {
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(|| DEFAULT_CLOUD_SERVER_ID.to_owned())
         });
+        let wake = SyncWake::default();
         let binding = match (&key.account, &server_id) {
             (Some(scope), Some(server_id)) => Some(
                 self.binder
@@ -208,6 +209,7 @@ impl HostSyncBridge {
                             scope,
                             space_id: &key.space_id,
                             server_id,
+                            wake: &wake,
                         })
                     })
                     .ok_or_else(|| {
@@ -216,11 +218,12 @@ impl HostSyncBridge {
             ),
             _ => None,
         };
-        let (url, transport, peer, release) = match binding {
-            Some(b) => (b.url, b.transport, Some(b.peer), b.release),
+        let (url, transport, peer, blob_ports, release) = match binding {
+            Some(b) => (b.url, b.transport, Some(b.peer), b.blob_ports, b.release),
             None => (
                 String::new(),
                 Arc::new(Mutex::new(NoSocket)) as Arc<Mutex<dyn HostBridge + Send>>,
+                None,
                 None,
                 None,
             ),
@@ -263,10 +266,11 @@ impl HostSyncBridge {
             session.bind_document_peer(peer)?;
         }
         let ticks = self.ticks.clone();
-        shell.connect_workspace(
+        shell.connect_host_workspace(
             MobileWorkspaceBridge::new(session),
             sync.clone(),
             now_ms,
+            (wake, blob_ports),
             move |result| {
                 if result.is_ok() {
                     *ticks.lock().unwrap_or_else(|e| e.into_inner()) += 1;

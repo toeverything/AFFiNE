@@ -11,7 +11,10 @@ use std::{
 };
 
 use affine_store::blob::matches_blob_sha256;
-use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
+use blocksuite_playground_doc::{
+    read::{BlockContent, PageSnapshot},
+    session::PageDocSession,
+};
 
 use crate::{
     ClientResult,
@@ -89,6 +92,14 @@ pub fn blobs_to_download(
     local: &BTreeMap<String, (IngestedBlobRecord, Arc<Vec<u8>>)>,
     fetched: &BTreeMap<String, Arc<Vec<u8>>>,
 ) -> BTreeMap<String, String> {
+    missing_from_refs(refs.iter(), local, fetched)
+}
+
+fn missing_from_refs<'a>(
+    refs: impl Iterator<Item = (&'a String, &'a (u64, BTreeSet<String>))>,
+    local: &BTreeMap<String, (IngestedBlobRecord, Arc<Vec<u8>>)>,
+    fetched: &BTreeMap<String, Arc<Vec<u8>>>,
+) -> BTreeMap<String, String> {
     let mut missing = BTreeMap::new();
     for (doc_id, (_, keys)) in refs {
         for key in keys {
@@ -108,9 +119,27 @@ impl WorkspaceSession {
             .or_else(|| self.fetched_blobs.bytes.get(key).cloned())
     }
 
+    /// The bytes that this session holds for the visible document.
+    pub fn displayable_doc_blobs(&mut self, doc_id: &str) -> Vec<(String, Arc<Vec<u8>>)> {
+        self.refresh_blob_refs(Some(doc_id));
+        self.fetched_blobs
+            .refs
+            .get(doc_id)
+            .into_iter()
+            .flat_map(|(_, keys)| keys)
+            .filter_map(|key| self.displayable_blob(key).map(|bytes| (key.clone(), bytes)))
+            .collect()
+    }
+
     /// A number that changes whenever a fetched blob comes in.
     pub fn fetched_blob_revision(&self) -> u64 {
         self.fetched_blobs.revision
+    }
+
+    /// Whether a cloud blob or its upload receipt still needs a store write.
+    pub fn has_pending_blob_writes(&self) -> bool {
+        !self.fetched_blobs.unpersisted.is_empty()
+            || !self.fetched_blobs.unrecorded_receipts.is_empty()
     }
 
     /// The blobs that this session read from its store or fetched from the server.
@@ -194,31 +223,42 @@ impl WorkspaceSession {
 
     /// Read the blob keys of each open document whose revision changed, and drop the keys of
     /// the documents that closed.
-    pub(crate) fn refresh_blob_refs(&mut self) {
+    fn refresh_blob_refs(&mut self, visible: Option<&str>) {
         let refs = &mut self.fetched_blobs.refs;
         refs.retain(|doc_id, _| self.open_docs.contains_key(doc_id));
-        for (doc_id, page) in &self.open_docs {
+        let mut refresh = |doc_id: &String, page: &PageDocSession| {
             let revision = page.revision();
             if refs.get(doc_id).is_some_and(|(seen, _)| *seen == revision) {
-                continue;
+                return;
             }
             let keys = page
                 .read_page_snapshot_arc()
                 .map(|snapshot| snapshot_blob_keys(&snapshot))
                 .unwrap_or_default();
             refs.insert(doc_id.clone(), (revision, keys));
+        };
+        if let Some(id) = visible {
+            if let Some((id, page)) = self.open_docs.get_key_value(id) {
+                refresh(id, page);
+            }
+        } else {
+            for (id, page) in &self.open_docs {
+                refresh(id, page);
+            }
         }
     }
 
     /// Each blob that an open document refers to and that neither source holds, with the
     /// document that authorizes its read.
-    pub(crate) fn missing_blobs(&mut self) -> BTreeMap<String, String> {
-        self.refresh_blob_refs();
-        blobs_to_download(
-            &self.fetched_blobs.refs,
-            &self.blobs,
-            &self.fetched_blobs.bytes,
-        )
+    pub(crate) fn missing_blobs(&mut self, visible: Option<&str>) -> BTreeMap<String, String> {
+        self.refresh_blob_refs(visible);
+        let refs = &self.fetched_blobs.refs;
+        let local = &self.blobs;
+        let fetched = &self.fetched_blobs.bytes;
+        match visible {
+            Some(id) => missing_from_refs(refs.get_key_value(id).into_iter(), local, fetched),
+            None => blobs_to_download(refs, local, fetched),
+        }
     }
 
     /// Take the blobs of this device that the local store must write, with their media types.

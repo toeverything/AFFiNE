@@ -2,16 +2,24 @@
 
 use crate::{
     MobileShellView, MobileWorkspaceBridge,
-    host_sync_bridge::WorkspaceKey,
+    host_sync_bridge::{CloudBlobPorts, WorkspaceKey},
     shell_actions::try_workspace_bridge,
     state::{MobileAppState, WorkspaceData, workspace_account_scope},
+    workspace_bridge::CloudBlobSync,
 };
-use affine_client::{ClientError, ClientResult, SqliteSyncHost, doc_sync::SyncWake};
+use affine_client::{
+    AccountAccess, ClientError, ClientResult, SqliteSyncHost,
+    doc_sync::{SyncWaiter, SyncWake},
+    space_sync::BlobSyncAccess,
+};
 use affine_store::{AccountScope, PeerSyncEvent, PeerSyncState};
 use std::{
     cell::Cell,
+    future::{Future, pending, poll_fn},
+    pin::pin,
     rc::Rc,
     sync::{Arc, Weak},
+    task::Poll,
     time::Duration,
 };
 use ui::Context;
@@ -33,6 +41,7 @@ pub(crate) struct ConnectedWorkspace {
     /// A local edit of a workspace with a ready document peer or a host signal starts the next
     /// tick at once. The timer only keeps the connection alive and retries.
     wake: SyncWake,
+    blob_wake: Option<SyncWake>,
     /// Only a workspace that syncs with a document peer watches its edits: a local one keeps
     /// the timed save.
     _edits: Option<ui::Subscription>,
@@ -90,12 +99,41 @@ fn current_connection<'a>(
     })
 }
 
+/// Blob work can run before the timed save without consuming the document wake or its timer.
+async fn wait_for_sync(
+    docs: &mut SyncWaiter,
+    blobs: &mut SyncWaiter,
+    timer: impl Future<Output = ()>,
+) -> (bool, bool) {
+    let mut docs = pin!(docs.wait_or(timer));
+    let mut blobs = pin!(blobs.wait_or(pending()));
+    poll_fn(|cx| {
+        if let Poll::Ready(woken) = docs.as_mut().poll(cx) {
+            return Poll::Ready((true, woken));
+        }
+        blobs.as_mut().poll(cx).map(|woken| (false, woken))
+    })
+    .await
+}
+
 impl MobileShellView {
     pub fn connect_workspace(
+        &mut self,
+        bridge: MobileWorkspaceBridge,
+        host: SqliteSyncHost,
+        now_ms: i64,
+        completed: impl FnMut(ClientResult<Vec<PeerSyncEvent>>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> ClientResult<()> {
+        self.connect_host_workspace(bridge, host, now_ms, Default::default(), completed, cx)
+    }
+
+    pub(crate) fn connect_host_workspace(
         &mut self,
         mut bridge: MobileWorkspaceBridge,
         host: SqliteSyncHost,
         now_ms: i64,
+        (wake, blob_ports): (SyncWake, Option<CloudBlobPorts>),
         mut completed: impl FnMut(ClientResult<Vec<PeerSyncEvent>>) + 'static,
         cx: &mut Context<Self>,
     ) -> ClientResult<()> {
@@ -108,6 +146,12 @@ impl MobileShellView {
         }
         self.prepare_workspace_detach(now_ms)?;
         host.connect(bridge.session_mut(), now_ms)?;
+        let blob_wake = SyncWake::default();
+        let mut blob_waiter = blob_wake.waiter();
+        let mut blobs = blob_ports.map(|ports| {
+            bridge.enable_blob_sync();
+            CloudBlobSync::new(ports, blob_wake.clone(), host.clone())
+        });
         let synced = bridge.session().document_peer().is_some();
         let awareness = bridge.session().awareness_workspace();
         self.mount_workspace_bridge(bridge, now_ms);
@@ -123,17 +167,40 @@ impl MobileShellView {
         };
         let work = Arc::new(());
         let identity = Arc::downgrade(&work);
-        let wake = SyncWake::default();
         self.set_editor_awareness_workspace(awareness.map(|workspace| (workspace, wake.clone())));
         let mut waiter = wake.waiter();
+        if wake.generation() != 0 {
+            // The host can receive events before the shell finishes mounting.
+            wake.wake();
+        }
+        if blobs.is_some() && self.visible_blob_page().is_some() {
+            blob_wake.wake();
+        }
         // The CRDT generation that the sync already holds: a newer one is a local edit.
         let seen = Rc::new(Cell::new(self.state.active_workspace().crdt_generation()));
         let edits = synced.then(|| {
             let (wake, seen) = (wake.clone(), seen.clone());
+            let blob_wake = blob_wake.clone();
+            let watches_page = blobs.is_some();
+            let mut visible = self.visible_blob_page().map(str::to_owned);
+            let mut access = BlobSyncAccess::Paused;
             let shell = cx.entity();
             cx.observe(&shell, move |shell, _, cx| {
                 shell.release_hidden_editor_awareness(cx);
                 let generation = shell.state.active_workspace().crdt_generation();
+                let mut blob_changed = false;
+                if watches_page {
+                    let page = shell.visible_blob_page();
+                    if page != visible.as_deref() {
+                        visible = page.map(str::to_owned);
+                        blob_changed = true;
+                    }
+                    let next = shell.workspace_blob_access();
+                    blob_changed |= next != std::mem::replace(&mut access, next);
+                }
+                if blob_changed {
+                    blob_wake.wake();
+                }
                 if seen.replace(generation) != generation && shell.workspace_peer_may_push() {
                     wake.wake();
                 }
@@ -146,78 +213,172 @@ impl MobileShellView {
             now_ms: Box::new(sync_time.clone()),
             work,
             deferred: None,
-            wake,
+            wake: wake.clone(),
+            blob_wake: blobs.is_some().then(|| blob_wake.clone()),
             _edits: edits,
             _timer: cx.spawn(async move |view, cx| {
                 let mut woken = false;
+                let mut last_tick = start;
                 loop {
-                    // A wake ticks at once; wakes during the next frame join the tick after it.
                     if woken {
                         clock.timer(WAKE_SPACING).await;
                     }
-                    woken = waiter.wait_or(clock.timer(SqliteSyncHost::INTERVAL)).await;
-                    let time = sync_time();
-                    let Ok(Some(prepared)) = view.update(cx, |shell, _| {
-                        let connection = current_connection(shell, &identity)?;
-                        let shared = shell.workspace_bridge.as_ref()?;
-                        if connection.has_pending_work() {
-                            return Some(Ok(None));
-                        }
-                        let Ok(mut bridge) = try_workspace_bridge(shared) else {
-                            return Some(Ok(None));
+                    let until_tick = SqliteSyncHost::INTERVAL
+                        .saturating_sub(clock.now().saturating_duration_since(last_tick));
+                    let (docs, woke) =
+                        wait_for_sync(&mut waiter, &mut blob_waiter, clock.timer(until_tick)).await;
+                    woken = woke;
+                    let mut ticked = None;
+                    let mut result = None;
+                    if docs {
+                        last_tick = clock.now();
+                        let time = sync_time();
+                        let Ok(Some(prepared)) = view.update(cx, |shell, _| {
+                            let connection = current_connection(shell, &identity)?;
+                            let shared = shell.workspace_bridge.as_ref()?;
+                            if connection.has_pending_work() {
+                                return Some(Ok(None));
+                            }
+                            let Ok(mut bridge) = try_workspace_bridge(shared) else {
+                                return Some(Ok(None));
+                            };
+                            let merged = bridge.sync_from_state(&shell.state, time);
+                            Some(
+                                merged.map(|_| Some((Arc::clone(shared), connection.work.clone()))),
+                            )
+                        }) else {
+                            break;
                         };
-                        let merged = bridge.sync_from_state(&shell.state, time);
-                        Some(merged.map(|_| Some((Arc::clone(shared), connection.work.clone()))))
-                    }) else {
-                        break;
-                    };
-                    let (ticked, result) = match prepared {
-                        Ok(Some((bridge, work))) => {
-                            let result = host
-                                .run_tick(
-                                    Arc::clone(&bridge),
-                                    move |bridge, runtime, store, transport, url| {
-                                        runtime.block_on(
-                                            bridge.on_sync_tick(store, transport, url, time),
-                                        )
-                                    },
-                                )
-                                .await;
-                            (Some((bridge, work)), result)
+                        match prepared {
+                            Ok(Some((bridge, work))) => {
+                                result = Some(
+                                    host.run_tick(
+                                        Arc::clone(&bridge),
+                                        move |bridge, runtime, store, transport, url| {
+                                            runtime.block_on(
+                                                bridge.on_sync_tick(store, transport, url, time),
+                                            )
+                                        },
+                                    )
+                                    .await,
+                                );
+                                ticked = Some((bridge, work));
+                            }
+                            Ok(None) => continue,
+                            Err(error) => result = Some(Err(error)),
                         }
-                        Ok(None) => continue,
-                        Err(error) => (None, Err(error)),
-                    };
-                    if view
-                        .update(cx, |shell, cx| {
-                            // Project only into the binding that ran this tick, and repaint only
-                            // when the projection changed something the shell shows.
-                            if current_connection(shell, &identity).is_some()
-                                && let Some(bridge) = &shell.workspace_bridge
-                                && ticked.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(t, bridge))
+                        last_tick = clock.now();
+                    }
+                    let projected = view.update(cx, |shell, cx| {
+                        let work = current_connection(shell, &identity)?.work.clone();
+                        let shared = shell.workspace_bridge.as_ref()?;
+                        let Ok(mut bridge) = try_workspace_bridge(shared) else {
+                            return Some(None);
+                        };
+                        let time = sync_time();
+                        let mut changed = false;
+                        if ticked.as_ref().is_some_and(|(t, _)| Arc::ptr_eq(t, shared)) {
+                            changed = bridge.sync_into_state(&mut shell.state, time);
+                            seen.set(shell.state.active_workspace().crdt_generation());
+                        }
+                        let mut fetched = Vec::new();
+                        let mut needs_flush = false;
+                        if let Some(blobs) = &mut blobs {
+                            let access = shell.workspace_blob_access();
+                            let page = shell.visible_blob_page().map(str::to_owned);
+                            if access != BlobSyncAccess::Paused
+                                && !bridge.session().has_pending_blob_writes()
                             {
-                                let changed = bridge
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .sync_into_state(&mut shell.state, time);
-                                // The projection is no local edit: it wakes no tick.
-                                seen.set(shell.state.active_workspace().crdt_generation());
-                                let resumed = shell.maybe_resume_waiting_sign_out(cx);
-                                if changed || resumed {
-                                    cx.notify();
+                                fetched = blobs.project(
+                                    &mut bridge,
+                                    shell.state.active_workspace_mut(),
+                                    page.as_deref(),
+                                );
+                            }
+                            if result.as_ref().is_none_or(Result::is_ok)
+                                || access == BlobSyncAccess::Paused
+                            {
+                                match blobs.poll(&mut bridge, access, page.as_deref(), time) {
+                                    Ok(true) if bridge.session().has_pending_blob_writes() => {
+                                        needs_flush = true;
+                                    }
+                                    Ok(true) if access != BlobSyncAccess::Paused => {
+                                        fetched.extend(blobs.project(
+                                            &mut bridge,
+                                            shell.state.active_workspace_mut(),
+                                            page.as_deref(),
+                                        ));
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => result = Some(Err(error)),
                                 }
                             }
-                        })
-                        .is_err()
-                    {
+                        }
+                        let save = needs_flush.then(|| (Arc::clone(shared), work));
+                        drop(bridge);
+                        if !fetched.is_empty()
+                            && let Some(editor) = shell.page_editor()
+                            && editor.read(cx).active_page_id() == shell.state.page_doc_id()
+                        {
+                            editor.update(cx, |editor, cx| {
+                                editor.edit_document(cx, |doc| doc.blobs.extend_synced(fetched));
+                            });
+                        }
+                        let resumed = shell.maybe_resume_waiting_sign_out(cx);
+                        if changed || resumed {
+                            cx.notify();
+                        }
+                        Some(save)
+                    });
+                    let Ok(Some(save)) = projected else {
                         break;
+                    };
+                    if let Some((bridge, work)) = save {
+                        let saved = host
+                            .run_local(bridge, move |bridge, runtime, store| {
+                                let _work = work;
+                                runtime
+                                    .block_on(store.flush_cloud_blob_results(bridge.session_mut()))
+                            })
+                            .await;
+                        match saved {
+                            Ok(()) => blob_wake.wake(),
+                            Err(error) => result = Some(Err(error)),
+                        }
                     }
                     drop(ticked);
-                    completed(result);
+                    if let Some(result) = result {
+                        completed(result);
+                    }
                 }
             }),
         });
         Ok(())
+    }
+
+    fn workspace_blob_access(&self) -> BlobSyncAccess {
+        let Some(account) = self.connection.as_ref().and_then(|c| c.account.as_ref()) else {
+            return BlobSyncAccess::Paused;
+        };
+        if self.state.cloud.effective_access(account) != AccountAccess::Active
+            || self
+                .state
+                .cloud
+                .is_workspace_sealed(account, self.state.active_workspace_id())
+        {
+            BlobSyncAccess::Paused
+        } else if self.state.active_workspace_read_only() {
+            BlobSyncAccess::ReadOnly
+        } else {
+            BlobSyncAccess::ReadWrite
+        }
+    }
+
+    fn visible_blob_page(&self) -> Option<&str> {
+        if self.public_view.is_some() {
+            return None;
+        }
+        self.state.page_doc_id()
     }
 
     /// Whether a local edit has a ready peer to go to now. An offline peer gets the edit at the
@@ -267,6 +428,12 @@ impl MobileShellView {
                 .map(|_| ())
         })?;
         bridge.sync_into_state(&mut self.state, now_ms);
+        drop(bridge);
+        if self.visible_blob_page() == Some(doc_id)
+            && let Some(wake) = &connection.blob_wake
+        {
+            wake.wake();
+        }
         Ok(true)
     }
 
@@ -319,14 +486,23 @@ impl MobileShellView {
         };
         bridge.queue_local_blobs(ws);
         let work = connection.work.clone();
+        let wake = connection
+            .account
+            .is_some()
+            .then(|| connection.wake.clone());
         let (host, bridge) = (connection.host.clone(), Arc::clone(shared));
         cx.spawn(async move |_, _| {
-            let _ = host
+            let result = host
                 .run_local(bridge, move |bridge, runtime, store| {
                     let _work = work;
                     runtime.block_on(bridge.store_pending_blobs(store))
                 })
                 .await;
+            if result.is_ok()
+                && let Some(wake) = wake
+            {
+                wake.wake();
+            }
         })
         .detach();
     }

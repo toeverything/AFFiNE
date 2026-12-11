@@ -40,6 +40,15 @@ impl SqliteSyncHost {
         (!storage.is_read_only() && path != ":memory:").then_some(path)
     }
 
+    /// Read a blob on the store runtime without taking the session or transport lock.
+    pub async fn read_blob(&self, key: &str) -> ClientResult<Option<Vec<u8>>> {
+        let (store, key) = (self.store.clone(), key.to_owned());
+        self.runtime
+            .spawn(async move { Ok(store.get_blob(&key).await?.map(|blob| blob.data)) })
+            .await
+            .map_err(|e| ClientError::Store(e.to_string()))?
+    }
+
     pub fn connect(&self, session: &mut WorkspaceSession, now_ms: i64) -> ClientResult<()> {
         if session.space_id() != self.store.space_id() || self.store.storage().is_read_only() {
             return Err(ClientError::Store(
