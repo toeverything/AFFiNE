@@ -184,6 +184,9 @@ impl MobileAppState {
         sources.sort_by(|a, b| a.0.cmp(b.0));
         let mut scan = DatabaseBacklinkScan::new(target);
         for (doc_id, source) in sources {
+            if scan.is_full() {
+                break;
+            }
             match source {
                 Source::Cached(update) => scan.scan_update(doc_id, update),
                 Source::Stored(candidates) => scan.push(candidates.clone()),
@@ -852,5 +855,159 @@ mod tests {
         assert!(state.can_write_doc(&ws_id, trashed));
         assert!(!state.can_edit_doc_properties(&ws_id, trashed));
         assert!(!state.toggle_doc_property_edit("status"));
+    }
+
+    #[test]
+    fn database_backlinks_merge_interleaved_cached_and_stored_across_limit_and_stop_early() {
+        use std::collections::BTreeMap;
+
+        use affine_client::doc_backlinks::{
+            DatabaseBacklinkScan, MAX_DATABASE_BACKLINK_CANDIDATES, doc_candidates_limited,
+            shown_cells_calls,
+        };
+        use blocksuite_playground_doc::{
+            client_id_from_seed,
+            schema::{BlockSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec},
+            session::PageDocSession,
+        };
+        use serde_json::json;
+
+        use crate::state::{DocMode, MobileDocRecord};
+
+        let make_db_update =
+            |doc_id: &str, db_title: &str, target: &str, rows: usize, seed: u64| {
+                let mut page =
+                    PageDocSession::new(doc_id, client_id_from_seed(seed)).expect("page");
+                page.add_block(
+                    "root",
+                    BlockSpec::Page {
+                        title: doc_id.into(),
+                    },
+                    None,
+                    None,
+                    1,
+                )
+                .expect("root");
+                page.add_block(
+                    "note",
+                    BlockSpec::Note { xywh: None },
+                    Some("root"),
+                    None,
+                    2,
+                )
+                .expect("note");
+                page.add_block(
+                    "db-1",
+                    BlockSpec::Database(DatabaseSpec {
+                        title: db_title.into(),
+                        columns: vec![DatabaseColumnSpec {
+                            id: "col-status".into(),
+                            column_type: "rich-text".into(),
+                            name: "Status".into(),
+                            data: json!({}),
+                        }],
+                        views: vec![DatabaseViewSpec {
+                            id: "view-1".into(),
+                            name: "Table".into(),
+                            mode: "table".into(),
+                            raw: json!({"columns": []}),
+                        }],
+                        cells: BTreeMap::new(),
+                    }),
+                    Some("note"),
+                    None,
+                    3,
+                )
+                .expect("db");
+                for idx in 0..rows {
+                    page.add_block(
+                        &format!("row-{idx:03}"),
+                        BlockSpec::EmbedLinkedDoc {
+                            page_id: target.into(),
+                            style: "horizontal".into(),
+                            caption: String::new(),
+                        },
+                        Some("db-1"),
+                        None,
+                        4 + idx as u64,
+                    )
+                    .expect("row");
+                }
+                page.encode_update_v1().expect("encode")
+            };
+
+        let cases = [
+            // (doc_id, is_cached, rows, is_template)
+            ("doc-01", true, 30usize, false),
+            ("doc-02", false, 40usize, false),
+            ("doc-03", true, 20usize, false),
+            ("doc-04", false, 20usize, false), // crosses 100: keeps first 10
+            ("doc-05", true, 5usize, false),   // cached after 100: must not scan
+            ("doc-06", false, 5usize, false),  // stored after 100: must not push/clone
+        ];
+
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        let target = "doc-arch";
+        let mut stored = Vec::new();
+        let mut reference_scan = DatabaseBacklinkScan::new(target);
+
+        for (idx, (doc_id, is_cached, rows, is_template)) in cases.iter().enumerate() {
+            let ws = state.active_workspace_mut();
+            ws.docs_mut().push(MobileDocRecord {
+                id: (*doc_id).into(),
+                title: (*doc_id).into(),
+                body_preview: String::new(),
+                tags: Vec::new(),
+                updated_at_ms: 1_000,
+                is_favorite: false,
+                trashed: false,
+                journal_date: None,
+                primary_mode: DocMode::Page,
+                clock: 1,
+                outgoing_edges: Vec::new(),
+                blocks: Vec::new(),
+            });
+            if *is_template {
+                ws.template_docs.insert((*doc_id).into());
+            }
+            let bytes = make_db_update(
+                doc_id,
+                &format!("DB {doc_id}"),
+                target,
+                *rows,
+                idx as u64 + 10,
+            );
+            if *is_cached {
+                ws.set_doc_crdt_update(doc_id, bytes.clone());
+                reference_scan.scan_update(doc_id, &bytes);
+            } else {
+                let candidates = doc_candidates_limited(
+                    target,
+                    doc_id,
+                    &bytes,
+                    MAX_DATABASE_BACKLINK_CANDIDATES,
+                );
+                reference_scan.push(candidates.clone());
+                stored.push(((*doc_id).into(), candidates));
+            }
+        }
+
+        let expected =
+            reference_scan.into_rows(|id| state.active_workspace().template_docs.contains(id));
+        let calls_before = shown_cells_calls();
+        let got = state.database_backlinks_with(target, &stored);
+        let calls_after = shown_cells_calls();
+
+        assert_eq!(got, expected);
+        assert_eq!(got.len(), MAX_DATABASE_BACKLINK_CANDIDATES);
+        // Only the cached rows before the 100-candidate cutoff (`doc-01` 30 + `doc-03` 20 = 50)
+        // project `shown_cells`; `doc-05` after the cutoff is never scanned.
+        assert_eq!(calls_after - calls_before, 50);
+        // `doc-02` (stored) and `doc-04` (stored, 10 rows) appear; `doc-05` (cached) and
+        // `doc-06` (stored) do not.
+        assert!(got.iter().any(|row| row.doc_id == "doc-02"));
+        assert_eq!(got.iter().filter(|row| row.doc_id == "doc-04").count(), 10);
+        assert!(!got.iter().any(|row| row.doc_id == "doc-05"));
+        assert!(!got.iter().any(|row| row.doc_id == "doc-06"));
     }
 }
