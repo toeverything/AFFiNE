@@ -19,7 +19,7 @@ use blocksuite_playground_doc::{
 use crate::StoredDocs;
 
 pub(super) use super::{
-    DesktopDocStore, DocHydrationState, WorkspaceKind,
+    DesktopDocStore, DocHydrationState, DocMap, WorkspaceKind,
     load::{
         self, LoadedWorkspaceMetadata, has_deferred_session_doc, hydrated_doc_entry,
         load_workspace_metadata, record_deferred_session_docs, take_deferred_session_doc_revision,
@@ -235,7 +235,7 @@ impl DesktopDocStore {
             docs: metas,
             folder_rows,
         } = load_workspace_metadata(merged.workspace_db(&space_id, client_id)?)?;
-        let mut docs = BTreeMap::new();
+        let mut docs = DocMap::new();
         let mut deferred_docs = BTreeMap::new();
         for (id, meta) in metas {
             let entry = if let Some(bytes) = merged.pages.remove(&id) {

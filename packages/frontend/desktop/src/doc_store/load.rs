@@ -13,7 +13,7 @@ use anyhow::{Context as _, Result};
 use blocksuite_playground_doc::{read::PageSnapshot, session::PageDocSession};
 
 use super::{
-    DesktopDocMeta, DocHydrationState, LiveDocEntry, PageWidth,
+    DesktopDocMeta, DocHydrationState, DocMap, LiveDocEntry, PageWidth,
     hydration::snapshot_summary,
     mutations::{adopt_client_if_required, sync_entry_links},
     populate_note_and_surface_ids,
@@ -22,7 +22,7 @@ use super::{
 /// Directory, document entries, and folder rows of a stored workspace.
 pub(crate) struct LoadedWorkspace {
     pub directory: WorkspaceDirectory,
-    pub docs: BTreeMap<String, LiveDocEntry>,
+    pub docs: DocMap,
     pub folder_rows: Vec<FolderRow>,
 }
 
@@ -263,10 +263,7 @@ fn doc_favorite_ids(db: &WorkspaceDb) -> HashSet<String> {
 }
 
 /// Update document property metadata fields in place from `db$docProperties`.
-pub(crate) fn project_doc_properties_into(
-    db: &WorkspaceDb,
-    docs: &mut BTreeMap<String, LiveDocEntry>,
-) -> Result<()> {
+pub(crate) fn project_doc_properties_into(db: &WorkspaceDb, docs: &mut DocMap) -> Result<()> {
     let props_by_id = scan_doc_property_flags(db);
     for (id, entry) in docs.iter_mut() {
         let props = props_by_id.get(id).map(|(_, flags)| flags);
@@ -280,7 +277,7 @@ pub(crate) fn project_doc_properties_into(
 }
 
 /// Update document favorite flags in place from `db.favorites()`.
-pub(crate) fn project_favorites_into(db: &WorkspaceDb, docs: &mut BTreeMap<String, LiveDocEntry>) {
+pub(crate) fn project_favorites_into(db: &WorkspaceDb, docs: &mut DocMap) {
     let favorites = doc_favorite_ids(db);
     for (id, entry) in docs.iter_mut() {
         entry.meta.is_favorite = favorites.contains(id.as_str());
@@ -351,7 +348,7 @@ pub(crate) fn load_workspace(db: WorkspaceDb, client_id: u64) -> Result<LoadedWo
         docs: metas,
         folder_rows,
     } = load_workspace_metadata(db)?;
-    let mut docs = BTreeMap::new();
+    let mut docs = DocMap::new();
     for (id, meta) in metas {
         docs.insert(id, unhydrated_doc_entry(meta, client_id)?);
     }

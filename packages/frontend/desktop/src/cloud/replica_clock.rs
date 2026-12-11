@@ -13,7 +13,7 @@ use ui::Context;
 use super::{DesktopCloudHost, web_replica::web_cloud_metadata, web_session::WebSessionSource};
 use crate::{
     DesktopShellView,
-    doc_store::{LoadedWorkspaceMetadata, unhydrated_doc_entry},
+    doc_store::{DocMap, LoadedWorkspaceMetadata, unhydrated_doc_entry},
 };
 
 /// The tick that drives reconnects, heartbeats, and protocol deadlines without a wake.
@@ -283,7 +283,7 @@ impl DesktopShellView {
         {
             let client_id = session.client_id();
             let mut existing_metas = Vec::with_capacity(metas.len());
-            let mut next_docs = BTreeMap::new();
+            let mut next_docs = DocMap::new();
             let mut built = true;
             for (id, meta) in metas {
                 if store.docs.contains_key(&id) {

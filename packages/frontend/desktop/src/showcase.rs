@@ -9,7 +9,7 @@ use blocksuite_playground_doc::{
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use crate::doc_store::{
-    DesktopCollection, DesktopDocMeta, DesktopDocStore, DesktopWorkspace, WorkspaceKind,
+    DesktopCollection, DesktopDocMeta, DesktopDocStore, DesktopWorkspace, DocMap, WorkspaceKind,
     build_basic_doc_session,
 };
 use affine_client::{LinkGraph, WeightedSearchEngine, domain::CollectionRule};
@@ -261,7 +261,7 @@ impl DesktopDocStore {
             active_workspace_idx: 0,
             default_full_width: false,
             directory,
-            docs: BTreeMap::new(),
+            docs: DocMap::new(),
             folder_rows: Vec::new(),
             folder_cache: Default::default(),
             collections: vec![

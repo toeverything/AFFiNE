@@ -8,7 +8,7 @@ use blocksuite_playground_doc::{
 };
 
 use super::{
-    DesktopDocStore, DocHydrationState, LoadedWorkspaceMetadata, MergedWorkspace,
+    DesktopDocStore, DocHydrationState, DocMap, LoadedWorkspaceMetadata, MergedWorkspace,
     load::{
         WorkspaceMetadataProjection, load_workspace_metadata, project_doc_properties_into,
         project_favorites_into, read_folder_rows, read_workspace_metadata,
@@ -216,7 +216,7 @@ impl DesktopDocStore {
             (Some(directory), docs, folder_rows)
         };
         let mut existing_metas = Vec::with_capacity(metas.len());
-        let mut docs = BTreeMap::new();
+        let mut docs = DocMap::new();
         let mut new_client_id = None;
         for (id, meta) in metas {
             if deleted.contains(&id) {

@@ -39,14 +39,15 @@ struct CreateRequest {
 struct Catalog {
     docs: InMemoryDocDirectory,
     meta_revision: Option<u64>,
+    doc_cursor: Option<(u64, u64)>,
     explicit_today: Option<CivilDate>,
     last_today: Option<CivilDate>,
     readonly: bool,
     now_ms: i64,
     pending: VecDeque<CreateRequest>,
     intents: HashMap<String, (EditorDocId, bool)>,
-    /// The snapshot and revision of each visible document that the store loaded.
-    snapshots: HashMap<String, (u64, Arc<PageSnapshot>)>,
+    /// The session instance, revision, and snapshot of each visible document that the store loaded.
+    snapshots: HashMap<String, (u64, u64, Arc<PageSnapshot>)>,
     last_meta: HashMap<String, (EditorDocDisplay, String)>,
     probes: Probes,
     scanned: HashMap<String, ShownReferences>,
@@ -64,6 +65,7 @@ struct Catalog {
 }
 
 struct ShownReferences {
+    instance_id: u64,
     revision: u64,
     synced: Vec<Rc<str>>,
     unresolved_surfaces: Vec<Rc<str>>,
@@ -149,8 +151,17 @@ impl DesktopDirectory {
         catalog.readonly = store.is_readonly_sqlite();
         let revision = store.derived.meta_rev;
         let effective_today = catalog.explicit_today.or_else(|| store.today());
-        let rebuild =
-            catalog.meta_revision != Some(revision) || catalog.last_today != effective_today;
+        let doc_cursor = store.docs.cursor();
+        if catalog.meta_revision == Some(revision)
+            && catalog.last_today == effective_today
+            && catalog.doc_cursor == Some(doc_cursor)
+        {
+            return BTreeSet::new();
+        }
+        let map_changed = catalog.doc_cursor.is_some_and(|(id, _)| id != doc_cursor.0);
+        let rebuild = map_changed
+            || catalog.meta_revision != Some(revision)
+            || catalog.last_today != effective_today;
         let mut changed = BTreeSet::new();
 
         let Catalog {
@@ -163,10 +174,11 @@ impl DesktopDirectory {
             unreported_displays,
             meta_revision,
             last_today,
+            doc_cursor: cached_doc_cursor,
             now_ms,
             ..
         } = &mut *catalog;
-        snapshots.retain(|id, (_, snapshot)| {
+        snapshots.retain(|id, (_, _, snapshot)| {
             if store
                 .get_doc(id)
                 .is_some_and(|entry| entry.is_hydrated() && !entry.meta.trashed)
@@ -207,7 +219,9 @@ impl DesktopDirectory {
             .iter()
             .filter(|(_, entry)| entry.is_hydrated() && !entry.meta.trashed)
         {
-            if let Some((read_at, snapshot)) = snapshots.get(id)
+            let instance_id = entry.session.instance_id();
+            if let Some((read_instance, read_at, snapshot)) = snapshots.get(id)
+                && *read_instance == instance_id
                 && *read_at == entry.revision
             {
                 if rebuild {
@@ -220,7 +234,9 @@ impl DesktopDirectory {
             let snapshot = Arc::new(entry.snapshot.clone());
             update_preview(docs, &entry.meta, entry.revision);
             docs.upsert_snapshot(EditorDocId::new(id), Arc::clone(&snapshot));
-            if let Some((_, previous)) = snapshots.insert(id.clone(), (entry.revision, snapshot)) {
+            if let Some((_, _, previous)) =
+                snapshots.insert(id.clone(), (instance_id, entry.revision, snapshot))
+            {
                 remember_targets(unreported_targets, id, &previous);
             }
         }
@@ -267,6 +283,7 @@ impl DesktopDirectory {
             *meta_revision = Some(revision);
             *last_today = effective_today;
         }
+        *cached_doc_cursor = Some(doc_cursor);
         changed
     }
 
@@ -679,12 +696,14 @@ fn shown_references<'a>(
     id: &str,
 ) -> Option<&'a ShownReferences> {
     let entry = store.get_doc(id).filter(|entry| entry.is_hydrated())?;
+    let instance_id = entry.session.instance_id();
     if scanned
         .get(id)
-        .is_none_or(|shown| shown.revision != entry.revision)
+        .is_none_or(|shown| shown.instance_id != instance_id || shown.revision != entry.revision)
     {
         let snapshot = &entry.snapshot;
         let mut shown = ShownReferences {
+            instance_id,
             revision: entry.revision,
             synced: Vec::new(),
             unresolved_surfaces: Vec::new(),
@@ -2291,5 +2310,479 @@ mod tests {
         drop((platform, app, handle, window));
         sqlite.close().await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "release A/B benchmark"]
+    fn steady_frame_bench() {
+        use crate::doc_store::{DocHydrationState, LiveDocEntry};
+
+        for doc_count in [5_000usize, 10_000] {
+            let mut store = DesktopDocStore::seed_showcase(DATE);
+            let template_id = store.views().visible.first().unwrap().clone();
+            let template = store.docs.get(&template_id).unwrap();
+            let template_meta = template.meta.clone();
+            let template_snapshot = template.snapshot.clone();
+            let template_note = template.note_id.clone();
+            let template_surface = template.surface_id.clone();
+
+            store.docs.clear();
+            for i in 0..doc_count {
+                let id = format!("bench-{i:05}");
+                let mut meta = template_meta.clone();
+                meta.id = id.clone();
+                meta.title = format!("Doc {i}");
+                let session = PageDocSession::new(&id, 1 + i as u64).unwrap();
+                store.docs.insert(
+                    id,
+                    LiveDocEntry {
+                        meta,
+                        session,
+                        note_id: template_note.clone(),
+                        surface_id: template_surface.clone(),
+                        snapshot: template_snapshot.clone(),
+                        revision: 1,
+                        hydration: DocHydrationState::Hydrated,
+                    },
+                );
+            }
+            store.touch_meta();
+
+            let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+            let _ = directory.refresh(&store);
+
+            let start = ui::clock_now();
+            for _ in 0..120 {
+                directory.refresh_before_mount(&store);
+            }
+            let elapsed = start.elapsed();
+            let total_ms = elapsed.as_secs_f64() * 1_000.0;
+            let per_frame_us = (elapsed.as_secs_f64() * 1_000_000.0) / 120.0;
+            eprintln!(
+                "STEADY_BENCH docs={doc_count} frames=120 total_ms={total_ms:.3} per_frame_us={per_frame_us:.3}"
+            );
+        }
+    }
+
+    #[test]
+    fn tier0_steady_frame_skips_doc_scan_and_preserves_readonly_and_pending() {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let ws_id = store.active_workspace().id.clone();
+        let directory = DesktopDirectory::new(ws_id.clone());
+        let _ = directory.refresh(&store);
+
+        let before_cursor = directory.catalog.borrow().doc_cursor;
+        assert_eq!(before_cursor, Some(store.docs.cursor()));
+        assert!(directory.read_store(&store).is_empty());
+
+        store.set_workspace_frozen(Some(ws_id));
+        assert!(directory.read_store(&store).is_empty());
+        assert!(directory.catalog.borrow().readonly);
+        store.set_workspace_frozen(None);
+        assert!(directory.read_store(&store).is_empty());
+        assert!(!directory.catalog.borrow().readonly);
+
+        let doc_id = store.views().visible.first().unwrap().clone();
+        let note_id = store
+            .get_doc(&doc_id)
+            .unwrap()
+            .snapshot
+            .root
+            .iter()
+            .flat_map(|r| r.walk())
+            .find(|n| matches!(n.content, BlockContent::Note { .. }))
+            .unwrap()
+            .id
+            .clone();
+        let update = doc_edit(&store, &doc_id, 99, |page| {
+            page.add_block("p-tier0", paragraph("Updated"), Some(&note_id), None, 200)
+                .unwrap();
+        });
+        assert!(store.apply_remote_doc_update(&doc_id, &update));
+        directory.refresh_before_mount(&store);
+        assert!(directory.read_store(&store).is_empty());
+        assert!(directory.catalog.borrow().unreported.contains(&doc_id));
+        let (changed, _) = directory.refresh_changes(&store);
+        assert!(changed.contains(&doc_id));
+    }
+
+    #[test]
+    fn unrelated_doc_changes_and_favorites_projection_preserve_snapshots_without_spurious_changed()
+    {
+        use crate::doc_store::{DesktopDocMeta, DocHydrationState, LiveDocEntry};
+        use affine_store::directory::DocMode;
+
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let (doc_a, doc_b) = {
+            let views = store.views();
+            let mut ids = views.visible.iter();
+            (ids.next().unwrap().clone(), ids.next().unwrap().clone())
+        };
+        let note_a = store
+            .get_doc(&doc_a)
+            .unwrap()
+            .snapshot
+            .root
+            .iter()
+            .flat_map(|r| r.walk())
+            .find(|n| matches!(n.content, BlockContent::Note { .. }))
+            .unwrap()
+            .id
+            .clone();
+        let embed_update = doc_edit(&store, &doc_a, 71, |page| {
+            page.add_block(
+                "embed-b",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: doc_b.clone(),
+                    caption: String::new(),
+                },
+                Some(&note_a),
+                None,
+                300,
+            )
+            .unwrap();
+        });
+        assert!(store.apply_remote_doc_update(&doc_a, &embed_update));
+
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let _ = directory.refresh(&store);
+        let snap_b_before =
+            Arc::clone(&directory.catalog.borrow().snapshots.get(&doc_b).unwrap().2);
+
+        let mut session_c = PageDocSession::new("unrelated-c", 88).unwrap();
+        let update_c = page_update("unrelated-c", "Doc C", &[("c-p", paragraph("Body C"))]);
+        session_c.apply_remote_update_v1(&update_c).unwrap();
+        let snapshot_c = session_c.read_page_snapshot().unwrap();
+        store.docs.insert(
+            "unrelated-c".into(),
+            LiveDocEntry {
+                meta: DesktopDocMeta {
+                    id: "unrelated-c".into(),
+                    title: "Doc C".into(),
+                    summary: String::new(),
+                    default_mode: DocMode::Page,
+                    page_width: None,
+                    tags: Vec::new(),
+                    is_favorite: false,
+                    trashed: false,
+                    journal_date: None,
+                    updated_at_ms: 0,
+                    outgoing_refs: Vec::new(),
+                },
+                session: session_c,
+                note_id: String::new(),
+                surface_id: String::new(),
+                snapshot: snapshot_c,
+                revision: 1,
+                hydration: DocHydrationState::Hydrated,
+            },
+        );
+        store.touch_meta();
+        let changed = directory.read_store(&store);
+        assert!(changed.contains("unrelated-c"));
+        assert!(!changed.contains(&doc_a));
+        assert!(!changed.contains(&doc_b));
+        assert!(Arc::ptr_eq(
+            &snap_b_before,
+            &directory.catalog.borrow().snapshots.get(&doc_b).unwrap().2
+        ));
+
+        assert!(store.docs.remove("unrelated-c").is_some());
+        store.touch_meta();
+        let changed = directory.read_store(&store);
+        assert!(!changed.contains(&doc_a));
+        assert!(!changed.contains(&doc_b));
+        assert!(Arc::ptr_eq(
+            &snap_b_before,
+            &directory.catalog.borrow().snapshots.get(&doc_b).unwrap().2
+        ));
+
+        for (id, entry) in store.docs.iter_mut() {
+            if id == &doc_a {
+                entry.meta.is_favorite = true;
+            }
+        }
+        let changed = directory.read_store(&store);
+        assert!(changed.is_empty());
+        assert!(Arc::ptr_eq(
+            &snap_b_before,
+            &directory.catalog.borrow().snapshots.get(&doc_b).unwrap().2
+        ));
+    }
+
+    #[tokio::test]
+    async fn same_id_same_revision_replacement_reloads_shown_refs_before_read_store_and_updates_snapshot()
+     {
+        use crate::doc_store::DocMap;
+
+        let initial_blocks = [
+            (
+                SURFACE_TARGET,
+                BlockSpec::Frame {
+                    title: "Old Frame".into(),
+                    xywh: Some("[0,0,100,100]".into()),
+                    presentation_index: None,
+                },
+            ),
+            (
+                "sync-0",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "cold-0000".into(),
+                    caption: String::new(),
+                },
+            ),
+        ];
+        let (mut store, sqlite, dir) =
+            cold_workspace("p1-2-replace", &initial_blocks, 4, true).await;
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        directory.load_known_docs(&mut store, ["open"]);
+        let _ = directory.refresh(&store);
+        assert!(store.get_doc("cold-0000").unwrap().is_hydrated());
+        assert!(!store.get_doc("cold-0001").unwrap().is_hydrated());
+
+        let fixed_revision = store.get_doc("open").unwrap().revision;
+        let make_replacement = |client_id: u64, blocks: &[(&str, BlockSpec)], title: &str| {
+            let mut session = PageDocSession::new("open", client_id).unwrap();
+            let update = page_update("open", title, blocks);
+            session.apply_remote_update_v1(&update).unwrap();
+            let snapshot = session.read_page_snapshot().unwrap();
+            (session, snapshot)
+        };
+
+        // 1. remove + insert at the same revision
+        let (session_1, snapshot_1) = make_replacement(
+            41,
+            &[(
+                "sync-1",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "cold-0001".into(),
+                    caption: String::new(),
+                },
+            )],
+            "Replaced 1",
+        );
+        let mut entry_1 = store.docs.remove("open").unwrap();
+        entry_1.session = session_1;
+        entry_1.snapshot = snapshot_1;
+        entry_1.revision = fixed_revision;
+        store.docs.insert("open".into(), entry_1);
+
+        directory.load_known_docs(&mut store, ["open"]);
+        assert!(store.get_doc("cold-0001").unwrap().is_hydrated());
+        let (changed, _) = directory.refresh_changes(&store);
+        assert!(changed.contains("open"));
+        assert!(
+            directory
+                .catalog
+                .borrow()
+                .previous_targets
+                .get("open")
+                .is_some_and(|set| set.contains(SURFACE_TARGET))
+        );
+
+        // 2. *docs.get_mut("open") = new_entry at the same revision
+        let (session_2, snapshot_2) = make_replacement(
+            42,
+            &[
+                (
+                    SURFACE_TARGET,
+                    BlockSpec::Frame {
+                        title: "Old Frame 2".into(),
+                        xywh: Some("[0,0,100,100]".into()),
+                        presentation_index: None,
+                    },
+                ),
+                (
+                    "sync-2",
+                    BlockSpec::EmbedSyncedDoc {
+                        page_id: "cold-0002".into(),
+                        caption: String::new(),
+                    },
+                ),
+            ],
+            "Replaced 2",
+        );
+        let entry_2 = {
+            let old = store.docs.get("open").unwrap();
+            crate::doc_store::LiveDocEntry {
+                meta: old.meta.clone(),
+                session: session_2,
+                note_id: old.note_id.clone(),
+                surface_id: old.surface_id.clone(),
+                snapshot: snapshot_2,
+                revision: fixed_revision,
+                hydration: old.hydration,
+            }
+        };
+        *store.docs.get_mut("open").unwrap() = entry_2;
+
+        directory.load_known_docs(&mut store, ["open"]);
+        assert!(store.get_doc("cold-0002").unwrap().is_hydrated());
+        let (changed, _) = directory.refresh_changes(&store);
+        assert!(changed.contains("open"));
+
+        // 3. Bucket swap replacing "open" at the same revision
+        let (session_3, snapshot_3) = make_replacement(
+            43,
+            &[(
+                "sync-3",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "cold-0003".into(),
+                    caption: String::new(),
+                },
+            )],
+            "Replaced 3",
+        );
+        let mut replacement = Some((session_3, snapshot_3));
+        let mut swapped = DocMap::new();
+        for (id, mut entry) in std::mem::take(&mut store.docs) {
+            if id == "open"
+                && let Some((session, snapshot)) = replacement.take()
+            {
+                entry.session = session;
+                entry.snapshot = snapshot;
+                entry.revision = fixed_revision;
+            }
+            swapped.insert(id, entry);
+        }
+        store.docs = swapped;
+
+        directory.load_known_docs(&mut store, ["open"]);
+        assert!(store.get_doc("cold-0003").unwrap().is_hydrated());
+        let (changed, _) = directory.refresh_changes(&store);
+        assert!(changed.contains("open"));
+        assert!(
+            directory
+                .catalog
+                .borrow()
+                .previous_targets
+                .get("open")
+                .is_some_and(|set| set.contains(SURFACE_TARGET))
+        );
+
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bucket_swap_with_same_meta_rev_rebuilds_directory_metadata_and_reuses_preserved_snapshots() {
+        use crate::doc_store::DocMap;
+
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let (doc_a, doc_b) = {
+            let views = store.views();
+            let mut ids = views.visible.iter();
+            (ids.next().unwrap().clone(), ids.next().unwrap().clone())
+        };
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let _ = directory.refresh(&store);
+        let snap_b_before =
+            Arc::clone(&directory.catalog.borrow().snapshots.get(&doc_b).unwrap().2);
+
+        let mut swapped = DocMap::new();
+        for (id, mut entry) in std::mem::take(&mut store.docs) {
+            if id == doc_a {
+                entry.meta.title = "Bucket Swapped Title".into();
+            }
+            swapped.insert(id, entry);
+        }
+        store.docs = swapped;
+
+        let changed = directory.read_store(&store);
+        assert!(!changed.contains(&doc_b));
+        assert!(Arc::ptr_eq(
+            &snap_b_before,
+            &directory.catalog.borrow().snapshots.get(&doc_b).unwrap().2
+        ));
+        assert_eq!(
+            directory
+                .catalog
+                .borrow()
+                .docs
+                .get(&EditorDocId::new(&doc_a))
+                .unwrap()
+                .title,
+            "Bucket Swapped Title"
+        );
+    }
+
+    #[test]
+    fn failed_hydration_after_document_loading_advances_cursor_and_refreshes_directory() {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let doc_id = store.views().visible.first().unwrap().clone();
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let _ = directory.refresh(&store);
+        let before_cursor = store.docs.cursor();
+
+        if let Some(entry) = store.docs.get_mut(&doc_id) {
+            entry.hydration = crate::doc_store::DocHydrationState::Unchecked;
+        }
+        let _ = directory.refresh(&store);
+        let mid_cursor = store.docs.cursor();
+        assert!(mid_cursor.1 > before_cursor.1);
+
+        let result = store.hydrate_doc(&doc_id, None);
+        assert!(result.is_err());
+        assert!(store.docs.cursor().1 > mid_cursor.1);
+        assert!(store.get_doc(&doc_id).unwrap().is_loading());
+        let changed = directory.read_store(&store);
+        assert!(changed.is_empty());
+        assert_eq!(
+            directory.catalog.borrow().doc_cursor,
+            Some(store.docs.cursor())
+        );
+    }
+
+    #[test]
+    fn comment_mutation_without_meta_rev_syncs_snapshot_without_clearing_locally_renamed_title() {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let (renamed_id, other_id) = {
+            let views = store.views();
+            let mut ids = views.visible.iter();
+            (ids.next().unwrap().clone(), ids.next().unwrap().clone())
+        };
+        let mut directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let _ = directory.refresh(&store);
+        let meta_rev_before = store.derived.meta_rev;
+
+        directory
+            .rename_doc_title(&EditorDocId::new(&renamed_id), "Locally Renamed")
+            .unwrap();
+        let other_note_id = store
+            .get_doc(&other_id)
+            .unwrap()
+            .snapshot
+            .root
+            .iter()
+            .flat_map(|r| r.walk())
+            .find(|n| matches!(n.content, BlockContent::Note { .. }))
+            .unwrap()
+            .id
+            .clone();
+        let update = doc_edit(&store, &other_id, 55, |page| {
+            page.add_block(
+                "comment-block",
+                paragraph("Comment text"),
+                Some(&other_note_id),
+                None,
+                500,
+            )
+            .unwrap();
+        });
+        assert!(store.apply_remote_doc_update(&other_id, &update));
+        assert_eq!(store.derived.meta_rev, meta_rev_before);
+
+        let changed = directory.refresh(&store);
+        assert!(changed.contains(&other_id));
+        assert_eq!(
+            directory
+                .catalog
+                .borrow()
+                .docs
+                .get(&EditorDocId::new(&renamed_id))
+                .unwrap()
+                .title,
+            "Locally Renamed"
+        );
     }
 }

@@ -420,6 +420,10 @@ impl PageDocSession {
         self.session.guid()
     }
 
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
     pub fn client_id(&self) -> u64 {
         self.session.client()
     }

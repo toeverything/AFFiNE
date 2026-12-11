@@ -203,7 +203,7 @@ impl LiveDocEntry {
 /// Per-workspace physically isolated document and directory state.
 pub struct WorkspaceBucket {
     pub directory: WorkspaceDirectory,
-    pub docs: BTreeMap<String, LiveDocEntry>,
+    pub docs: DocMap,
     pub folder_rows: Vec<FolderRow>,
     pub folder_cache: FolderForestCache,
     pub collections: Vec<DesktopCollection>,
@@ -219,7 +219,7 @@ impl WorkspaceBucket {
         let _ = db.drain_pending_updates();
         Some(Self {
             directory: WorkspaceDirectory::new(db),
-            docs: BTreeMap::new(),
+            docs: DocMap::new(),
             folder_rows: Vec::new(),
             folder_cache: FolderForestCache::default(),
             collections: Vec::new(),
@@ -235,7 +235,7 @@ pub struct DesktopDocStore {
     pub active_workspace_idx: usize,
     pub(crate) default_full_width: bool,
     pub directory: WorkspaceDirectory,
-    pub docs: BTreeMap<String, LiveDocEntry>,
+    pub docs: DocMap,
     pub folder_rows: Vec<FolderRow>,
     pub folder_cache: RefCell<FolderForestCache>,
     pub collections: Vec<DesktopCollection>,
@@ -732,6 +732,8 @@ mod backup;
 mod backup_archive;
 mod comments;
 mod database_backlinks;
+mod doc_map;
+pub use doc_map::DocMap;
 mod explorer_icon;
 mod explorer_prefs;
 mod favorites;

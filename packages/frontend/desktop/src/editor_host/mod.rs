@@ -335,8 +335,7 @@ impl DesktopEditorHost {
             &mut self.today,
             &mut self.last_store_today,
             store,
-        )
-        .clone();
+        );
         directory.load_shown_docs(store, [doc_id], cx);
         directory.refresh_before_mount(store);
     }
