@@ -19,6 +19,8 @@ use super::{
     snap_connector_port_on_items,
 };
 
+use super::mindmap_controls::MindmapNodeControls;
+
 type PolylineAabbCache = (Weak<[SpatialItemInfo]>, Box<[Option<[f32; 4]>]>);
 
 /// Interactive handle on the current Edgeless selection box.
@@ -104,16 +106,16 @@ pub struct SpatialItemInfo {
     pub in_mindmap: bool,
 }
 
-/// Sorted per-frame lookup from mindmap branch node ID to `(collapsed, is_left)`.
+/// Sorted per-frame lookup of mindmap node controls.
 #[derive(Default)]
-pub(super) struct MindmapBranches(Vec<(String, (bool, bool))>);
+pub(super) struct MindmapBranches(Vec<(String, MindmapNodeControls)>);
 
 impl MindmapBranches {
     pub(crate) fn clear(&mut self) {
         self.0.clear();
     }
 
-    pub(super) fn push(&mut self, id: String, value: (bool, bool)) {
+    pub(super) fn push(&mut self, id: String, value: MindmapNodeControls) {
         self.0.push((id, value));
     }
 
@@ -122,7 +124,7 @@ impl MindmapBranches {
         self.0.dedup_by(|a, b| a.0 == b.0);
     }
 
-    pub(super) fn get(&self, id: &str) -> Option<&(bool, bool)> {
+    pub(super) fn get(&self, id: &str) -> Option<&MindmapNodeControls> {
         self.0
             .binary_search_by(|(k, _)| k.as_str().cmp(id))
             .ok()
@@ -154,6 +156,7 @@ pub struct EdgelessAuthoringState {
     /// Display positions of stationary siblings in an auto-laid-out tree during a drag.
     pub stationary_mindmap_nodes: Vec<(String, String, WorldRect, Option<serde_json::Value>)>,
     pub(super) mindmap_branches: MindmapBranches,
+    pub auto_complete_panel: Option<super::AutoCompletePanel>,
     pub quick_connect_hover: Option<QuickConnectHoverState>,
     pub toolbar_hitboxes: Vec<crate::block_flow::FlowRect>,
     pub last_frame_now_ms: f64,

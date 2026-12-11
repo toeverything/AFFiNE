@@ -1,7 +1,9 @@
 //! Connector creation, endpoint handle dragging/rebinding, and label geometry helpers.
 
+use std::collections::HashMap;
+
 use blocksuite_playground_doc::{
-    read::{ConnectorMode, SurfaceConnector, SurfaceElementKind, TextAlign},
+    read::{BlockContent, ConnectorMode, SurfaceConnector, SurfaceElementKind, TextAlign},
     schema::{ConnectorEndpointSpec, SurfaceElementSpec},
 };
 use ui::{Context, FontWeight, Window, px};
@@ -336,3 +338,216 @@ impl PlaygroundView {
         }
     }
 }
+
+fn write_label_placement(
+    page: &mut blocksuite_playground_doc::session::PageDocSession,
+    surface_id: &str,
+    id: &str,
+    placement: super::ConnectorLabelPlacement,
+    anchor: Option<&str>,
+    now_ms: u64,
+) -> blocksuite_playground_doc::DocResult<()> {
+    let mut offset = y_octo::AHashMap::default();
+    offset.insert("distance".into(), Any::Float64(placement.distance.into()));
+    if let Some(anchor) = anchor {
+        offset.insert("anchor".into(), Any::String(anchor.into()));
+    }
+    page.set_surface_element_field(
+        surface_id,
+        id,
+        "labelOffset",
+        SessionValue::Any(Any::Object(Box::new(offset))),
+        now_ms,
+    )?;
+    page.set_surface_element_field(
+        surface_id,
+        id,
+        "labelXYWH",
+        SessionValue::Any(blocksuite_playground_doc::schema::map_array_any(
+            placement
+                .xywh
+                .map(|value| Any::Float64(value.into()))
+                .into(),
+        )),
+        now_ms,
+    )?;
+    Ok(())
+}
+
+impl PlaygroundView {
+    pub(in crate::edgeless) fn connector_label_at(
+        &self,
+        point: (f32, f32),
+    ) -> Option<super::ConnectorLabelDrag> {
+        let authoring = &self.edgeless.authoring;
+        let top = authoring.hit_test_world(point.0, point.1, self.edgeless.camera.zoom);
+        let root = self.snapshot.as_deref()?.root.as_ref()?;
+        let mut connectors = None;
+        for item in authoring.painted_items.iter().rev() {
+            if item.kind == SpatialItemKind::Connector
+                && !item.locked
+                && let Some(&(surface, connector)) = connectors
+                    .get_or_insert_with(|| {
+                        let mut by_id = HashMap::new();
+                        for child in &root.children {
+                            if let BlockContent::Surface { elements, .. } = &child.content {
+                                for element in elements {
+                                    if let SurfaceElementKind::Connector(connector) = &element.kind
+                                    {
+                                        by_id
+                                            .entry(element.id.as_str())
+                                            .or_insert((child.id.as_str(), connector));
+                                    }
+                                }
+                            }
+                        }
+                        by_id
+                    })
+                    .get(item.id.as_str())
+                && connector.label_display
+                && !connector.text.plain.is_empty()
+                && let Some([_, _, w, h]) = connector.label_xywh
+            {
+                let (x, y) = connector_label_anchor_point(
+                    &item.polyline,
+                    item.rect.center(),
+                    connector.mode,
+                    connector.label_offset.distance,
+                );
+                let rect = [x - w / 2.0, y - h / 2.0, w, h];
+                let (px, py) = (f64::from(point.0), f64::from(point.1));
+                if (rect[0]..=rect[0] + w).contains(&px) && (rect[1]..=rect[1] + h).contains(&py) {
+                    return Some(super::ConnectorLabelDrag {
+                        id: item.id.clone(),
+                        surface_id: surface.into(),
+                        mode: connector.mode,
+                        start: point,
+                        rect,
+                        preview: None,
+                    });
+                }
+            }
+            if top.is_some_and(|hit| hit.id == item.id) {
+                return None;
+            }
+        }
+        None
+    }
+
+    pub(in crate::edgeless) fn edgeless_start_connector_label(
+        &mut self,
+        surface_id: &str,
+        id: &str,
+        connector: &SurfaceConnector,
+        info: &super::SpatialItemInfo,
+        click: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Option<super::WorldRect> {
+        let ((x, y), distance) = super::project_connector_label(
+            &info.polyline,
+            connector.mode,
+            (f64::from(click.0), f64::from(click.1)),
+        )?;
+        let [_, _, w, h] = connector.label_xywh.unwrap_or([0.0, 0.0, 16.0, 16.0]);
+        let xywh = [x - w / 2.0, y - h / 2.0, w, h];
+        let now_ms = self.now_ms(cx) as u64;
+        let page = self.page_mut().ok()?;
+        page.stop_capturing().ok()?;
+        let commit = page
+            .structural_edit(now_ms, |page| {
+                page.set_surface_element_field(
+                    surface_id,
+                    id,
+                    "text",
+                    SessionValue::Text(Vec::new()),
+                    now_ms,
+                )?;
+                write_label_placement(
+                    page,
+                    surface_id,
+                    id,
+                    super::ConnectorLabelPlacement { xywh, distance },
+                    Some(&connector.label_offset.anchor),
+                    now_ms,
+                )
+            })
+            .ok()
+            .flatten()?;
+        self.did_edgeless_doc_commit(commit, cx);
+        let [x, y, w, h] = xywh.map(|value| value as f32);
+        Some(super::WorldRect::new(x, y, w, h))
+    }
+
+    pub(in crate::edgeless) fn edgeless_finish_connector_label_drag(
+        &mut self,
+        drag: super::ConnectorLabelDrag,
+        pointer: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        if self.is_edgeless_write_readonly() {
+            return;
+        }
+        let Some(item) = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .find(|item| item.id == drag.id && !item.locked)
+        else {
+            return;
+        };
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let Some((surface, element)) = find_surface_element(snapshot, &drag.id) else {
+            return;
+        };
+        let SurfaceElementKind::Connector(connector) = &element.kind else {
+            return;
+        };
+        if surface != drag.surface_id
+            || connector.mode != drag.mode
+            || !connector.label_display
+            || connector.text.plain.is_empty()
+        {
+            return;
+        }
+        let [_, _, width, height] = connector.label_xywh.unwrap_or(drag.rect);
+        let Some(mut placement) =
+            drag.placement(&item.polyline, pointer, self.edgeless.camera.zoom)
+        else {
+            return;
+        };
+        if (placement.distance - connector.label_offset.distance).abs() < 1e-8 {
+            return;
+        }
+        let [x, y, old_width, old_height] = placement.xywh;
+        placement.xywh = [
+            x + (old_width - width) / 2.0,
+            y + (old_height - height) / 2.0,
+            width,
+            height,
+        ];
+        let now_ms = self.now_ms(cx) as u64;
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, |page| {
+                write_label_placement(page, &drag.surface_id, &drag.id, placement, None, now_ms)
+            })
+            .ok()
+            .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+use super::{
+    canvas_interaction_tests::{pointer, press, release},
+    edgeless_toolbar_tests::start_edgeless_toolbar_view,
+};
+
+#[cfg(test)]
+mod label_gesture_tests;

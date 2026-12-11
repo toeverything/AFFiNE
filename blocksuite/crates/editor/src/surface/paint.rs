@@ -46,6 +46,13 @@ pub(super) struct Item {
     pub(super) stroke_width: f32,
 }
 
+#[derive(Default)]
+pub(super) struct ItemPaint<'a> {
+    pub suppress_label: bool,
+    pub label_shift: Option<(f32, f32)>,
+    pub mindmap_branch: Option<&'a crate::edgeless::MindmapDragPaint>,
+}
+
 impl Item {
     pub(super) fn empty(id: Rc<str>, e: &SurfaceElement, b: WorldBounds) -> Self {
         let rotate_locally = matches!(
@@ -135,16 +142,20 @@ impl Item {
         &self,
         offset: TransformationMatrix,
         viewport: Option<Bounds<Pixels>>,
-        suppress_label: bool,
+        paint: ItemPaint<'_>,
         window: &mut Window,
         cx: &mut App,
     ) {
         window.with_paint_transformation(offset.compose(self.path_transform), |window| {
             if let Some(edges) = &self.mindmap {
-                edges.paint(viewport, window);
+                edges.paint(viewport, paint.mindmap_branch, window);
             }
             for (path, color) in self.paths.iter() {
-                if let Some(hole) = self.path_cutout {
+                if let Some(mut hole) = self.path_cutout {
+                    if let Some((dx, dy)) = paint.label_shift {
+                        hole.xywh[0] += f64::from(dx);
+                        hole.xywh[1] += f64::from(dy);
+                    }
                     for bounds in outside_rect(path.bounds, hole.ui()) {
                         window.with_local_paint_mask(ui::ContentMask { bounds }, |window| {
                             window.paint_path(path, *color);
@@ -155,8 +166,15 @@ impl Item {
                 }
             }
         });
-        if !suppress_label && let Some(label) = &self.label {
-            window.with_paint_transformation(offset.compose(self.transform), |window| {
+        if !paint.suppress_label
+            && let Some(label) = &self.label
+        {
+            let mut label_transform = offset.compose(self.transform);
+            if let Some((dx, dy)) = paint.label_shift {
+                label_transform =
+                    label_transform.translate(ui::point(ScaledPixels(dx), ScaledPixels(dy)));
+            }
+            window.with_paint_transformation(label_transform, |window| {
                 if let Some((pill, color)) = label.pill {
                     window.paint_quad(ui::fill(pill.ui(), color).corner_radii(px(5.)));
                 }
@@ -344,7 +362,13 @@ pub fn paint_surface(
         .visible_items()
         .filter(|item| item.bounds.intersects(&viewport_world))
     {
-        item.paint(offset, Some(viewport_world), false, window, cx);
+        item.paint(
+            offset,
+            Some(viewport_world),
+            ItemPaint::default(),
+            window,
+            cx,
+        );
     }
 }
 
@@ -361,7 +385,7 @@ pub(crate) fn paint_surface_transformed(
         .inverse()
         .map(|inverse| inverse.map_bounds_pixels(viewport));
     for item in layout.visible_items() {
-        item.paint(matrix, viewport, false, window, cx);
+        item.paint(matrix, viewport, ItemPaint::default(), window, cx);
     }
 }
 

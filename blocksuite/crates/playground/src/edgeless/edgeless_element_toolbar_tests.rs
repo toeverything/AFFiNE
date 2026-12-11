@@ -13,7 +13,7 @@ use super::edgeless_toolbar_tests::start_edgeless_toolbar_view;
 
 #[test]
 fn first_frame_element_toolbar_after_quick_connect_note_slice_and_mindmap() {
-    // 1. Default Edgeless showcase: quick-connect click + drag onto empty canvas mount Element
+    // 1. Default Edgeless showcase: a quick-connect click mounts Element
     //    Toolbar on Frame 1 immediately without waiting for a second frame.
     let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
     let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {

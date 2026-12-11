@@ -15,7 +15,7 @@ mod render;
 mod selection_sync;
 mod summary;
 mod typography;
-mod widgets;
+pub(super) mod widgets;
 
 pub use more_menu::EdgelessMoreDocActions;
 pub use palettes::{

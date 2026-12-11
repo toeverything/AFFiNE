@@ -55,6 +55,11 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.edgeless.authoring.auto_complete_panel.is_some()
+            && self.release_quick_connect_panel(event.position, window, cx)
+        {
+            return;
+        }
         let Some(gesture) = self.edgeless.authoring.gesture.take() else {
             return;
         };
@@ -63,6 +68,21 @@ impl PlaygroundView {
         let stationary = std::mem::take(&mut self.edgeless.authoring.stationary_mindmap_nodes);
         let now_ms = self.now_ms(cx) as u64;
         match gesture {
+            EdgelessGesture::DragMindmapBranch(mut drag) => {
+                let (origin, _) = self.canvas_rect(window);
+                let point = self.edgeless.camera.screen_to_world(event.position, origin);
+                drag.update((point.x.into(), point.y.into()), self.edgeless.camera.zoom);
+                self.finish_mindmap_branch_drag(*drag, cx);
+            }
+            EdgelessGesture::DragConnectorLabel(drag) => {
+                let (origin, _) = self.canvas_rect(window);
+                let point = self.edgeless.camera.screen_to_world(event.position, origin);
+                self.edgeless_finish_connector_label_drag(
+                    drag,
+                    (point.x.into(), point.y.into()),
+                    cx,
+                );
+            }
             EdgelessGesture::Pan { moved, .. } => {
                 if self.edgeless_readonly && !moved {
                     let (vp_origin, _) = self.canvas_rect(window);
@@ -786,22 +806,12 @@ mod tests {
                         let start = pointer(v, w, (x, y));
                         let end = pointer(v, w, (x + 63., y + 37.));
                         v.on_edgeless_left_down(&press(start, 1), w, cx);
-                        assert!(
-                            matches!(
-                                &v.edgeless.authoring.gesture,
-                                Some(EdgelessGesture::DragSelection { initial, .. })
-                                    if initial.iter().any(|item| item.id == "mm-leaf")
-                            ),
-                            "{edit:?}"
-                        );
                         if branch_drag {
-                            assert!(
-                                v.edgeless
-                                    .authoring
-                                    .stationary_mindmap_nodes
-                                    .iter()
-                                    .any(|(_, id, _, _)| id == "mm-c2")
-                            );
+                            assert!(matches!(&v.edgeless.authoring.gesture,
+                                Some(EdgelessGesture::DragMindmapBranch(drag)) if drag.moving.contains("mm-leaf")));
+                        } else {
+                            assert!(matches!(&v.edgeless.authoring.gesture,
+                                Some(EdgelessGesture::DragSelection { initial, .. }) if initial.iter().any(|item| item.id == "mm-leaf")), "{edit:?}");
                         }
                         v.on_edgeless_pointer_move(
                             &ui::MouseMoveEvent {

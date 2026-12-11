@@ -48,6 +48,28 @@ pub(super) fn subtree_ids(
     nodes
 }
 
+pub(super) fn surface_element_unlocked(
+    elements: &[SurfaceElement],
+    groups: &HashMap<&str, &SurfaceElement>,
+    id: &str,
+) -> bool {
+    if !elements
+        .iter()
+        .any(|element| element.id == id && !element.locked_by_self)
+    {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    let mut node = id;
+    while let Some(group) = groups.get(node) {
+        if group.locked_by_self || !seen.insert(group.id.as_str()) {
+            return false;
+        }
+        node = &group.id;
+    }
+    true
+}
+
 pub(super) fn page_group_parents(snapshot: &PageSnapshot) -> HashMap<&str, &SurfaceElement> {
     let mut group_parents = HashMap::new();
     for node in snapshot.root.iter().flat_map(|root| &root.children) {

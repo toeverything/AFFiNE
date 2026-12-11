@@ -52,7 +52,9 @@ mod label_hit;
 #[cfg(test)]
 mod linked_doc_conversion_tests;
 mod lock_ops;
+mod mindmap_branch_drag;
 mod mindmap_layout;
+mod mindmap_node_style;
 pub(crate) use mindmap_layout::{add_default_mindmap_shapes, measure_mindmap_child_width};
 mod mindmap_ops;
 #[cfg(test)]
@@ -70,6 +72,7 @@ pub(crate) use paste_url::linked_card_url;
 mod present;
 mod present_toolbar;
 mod quick_connect;
+mod quick_connect_panel;
 mod remote_presence;
 mod shape_picker;
 mod ungroup_ops;
@@ -575,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn branch_drag_preserves_stationary_layout_and_concurrent_moves() {
+    fn branch_detach_previews_without_layout_writes_and_preserves_concurrent_moves() {
         use super::{
             canvas_interaction_tests::{pointer, press, release},
             edgeless_toolbar_tests::start_edgeless_toolbar_view,
@@ -629,15 +632,17 @@ mod tests {
                 })
             };
             hw.request_frame();
-            let (before, end) = app
+            let (before, end, dy) = app
                 .update(|cx| {
                     win.update(cx, |v, w, cx| {
                         let before = rects(v);
                         let expected = origin.map_or((670., 555.), |n| (n + 340., n + 46.5));
                         assert_eq!((before[1].x, before[1].y), expected);
                         let (x, y) = before[2].center();
+                        let bottom = before.iter().map(|rect| rect.bottom()).fold(y, f32::max);
+                        let drop_y = bottom + 110.;
                         let start = pointer(v, w, (x, y));
-                        let end = pointer(v, w, (x + 54., y + 72.));
+                        let end = pointer(v, w, (x + 54., drop_y));
                         v.on_edgeless_left_down(&press(start, 1), w, cx);
                         v.on_edgeless_pointer_move(
                             &ui::MouseMoveEvent {
@@ -648,79 +653,76 @@ mod tests {
                             w,
                             cx,
                         );
-                        (before, end)
-                    })
-                })
-                .unwrap();
-            hw.request_frame();
-            let live = app
-                .update(|cx| {
-                    win.update(cx, |v, w, cx| {
-                        let live = rects(v);
-                        assert_eq!(live[..2], before[..2]);
-                        assert_ne!(live[2], before[2]);
-                        if peer_move {
-                            let page = v.page_mut().unwrap();
-                            let mut peer = blocksuite_playground_doc::session::PageDocSession::new(
-                                page.guid(),
-                                33105,
-                            )
-                            .unwrap();
-                            peer.apply_remote_update_v1(&page.encode_update_v1().unwrap())
-                                .unwrap();
-                            let commit = peer
-                                .set_surface_element_field(
-                                    "surf",
-                                    "mm-c2",
-                                    "xywh",
-                                    y_octo::SessionValue::Any(y_octo::Any::String(
-                                        "[1110,924,140,48]".into(),
-                                    )),
-                                    450,
-                                )
-                                .unwrap()
-                                .unwrap();
-                            page.apply_remote_update_v1(&commit.update).unwrap();
-                            v.refresh_document();
-                            assert_eq!(
-                                super::find_surface_element(v.page_snapshot().unwrap(), "mm-c2")
-                                    .unwrap()
-                                    .1
-                                    .props["xywh"],
-                                "[1110,924,140,48]"
-                            );
-                        }
-                        v.on_edgeless_left_up(&release(end), w, cx);
-                        live
+                        (before, end, drop_y - y)
                     })
                 })
                 .unwrap();
             hw.request_frame();
             app.update(|cx| {
+                win.update(cx, |v, w, cx| {
+                    assert_eq!(rects(v), before);
+                    assert!(matches!(
+                        &v.edgeless.authoring.gesture,
+                        Some(super::EdgelessGesture::DragMindmapBranch(drag))
+                            if drag.target == super::MindmapBranchDrop::Detach
+                    ));
+                    if origin.is_none() {
+                        let (_, element) =
+                            super::find_surface_element(v.page_snapshot().unwrap(), "mm-c2")
+                                .unwrap();
+                        assert_eq!(element.props["xywh"], explicit);
+                    }
+                    if peer_move {
+                        let page = v.page_mut().unwrap();
+                        let mut peer = blocksuite_playground_doc::session::PageDocSession::new(
+                            page.guid(),
+                            33105,
+                        )
+                        .unwrap();
+                        peer.apply_remote_update_v1(&page.encode_update_v1().unwrap())
+                            .unwrap();
+                        let commit = peer
+                            .set_surface_element_field(
+                                "surf",
+                                "mm-c2",
+                                "xywh",
+                                y_octo::SessionValue::Any(y_octo::Any::String(
+                                    "[1110,924,140,48]".into(),
+                                )),
+                                450,
+                            )
+                            .unwrap()
+                            .unwrap();
+                        page.apply_remote_update_v1(&commit.update).unwrap();
+                        v.refresh_document();
+                        assert_eq!(
+                            super::find_surface_element(v.page_snapshot().unwrap(), "mm-c2")
+                                .unwrap()
+                                .1
+                                .props["xywh"],
+                            "[1110,924,140,48]"
+                        );
+                    }
+                    v.on_edgeless_left_up(&release(end), w, cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            app.update(|cx| {
                 win.update(cx, |v, _, _| {
                     let saved = rects(v);
-                    assert_eq!(saved[0], before[0]);
-                    assert_eq!(saved[2], live[2]);
-                    let expected = if peer_move {
-                        (1110., 924.)
-                    } else {
-                        (before[1].x, before[1].y)
-                    };
-                    assert_eq!((saved[1].x, saved[1].y), expected);
-                    let (_, el) =
-                        super::find_surface_element(v.page_snapshot().unwrap(), "mm-c2").unwrap();
-                    if origin.is_none() {
-                        assert_eq!(el.props["xywh"], explicit);
-                    }
-                    let blocksuite_playground_doc::read::SurfaceElementKind::Shape(shape) =
-                        &el.kind
-                    else {
-                        panic!("expected a mindmap shape")
-                    };
+                    assert_eq!((saved[0].x, saved[0].y), (before[0].x, before[0].y));
                     assert_eq!(
-                        shape.xywh,
-                        [expected.0.into(), expected.1.into(), 140., 48.]
+                        (saved[2].x, saved[2].y),
+                        (before[2].x + 54., before[2].y + dy)
                     );
+                    if peer_move {
+                        assert_eq!((saved[1].x, saved[1].y), (1110., 924.));
+                        let (_, element) =
+                            super::find_surface_element(v.page_snapshot().unwrap(), "mm-c2")
+                                .unwrap();
+                        assert_eq!(element.props["xywh"], "[1110,924,140,48]");
+                    }
                 })
             })
             .unwrap();

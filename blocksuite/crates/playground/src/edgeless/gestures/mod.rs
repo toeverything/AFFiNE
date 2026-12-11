@@ -90,10 +90,10 @@ impl PlaygroundView {
             return;
         }
 
-        let mindmap_button =
-            self.edgeless
-                .authoring
-                .hit_mindmap_button(wx, wy, self.edgeless.camera.zoom);
+        if self.press_quick_connect_panel(event.position, vp_origin, vp_size, cx) {
+            return;
+        }
+        let mindmap_button = self.edgeless.authoring.hit_mindmap_button(wx, wy);
         if self.edgeless.authoring.hovered_item.take().is_some() {
             cx.notify();
         }
@@ -185,6 +185,16 @@ impl PlaygroundView {
 
         match self.edgeless.authoring.tool {
             EdgelessTool::Select => {
+                if !self.is_edgeless_write_readonly()
+                    && let Some(child) = self.edgeless.authoring.hit_mindmap_add(
+                        event.position,
+                        vp_origin,
+                        self.edgeless.camera,
+                    )
+                {
+                    self.edgeless_add_mindmap_node_and_focus(child, window, cx);
+                    return;
+                }
                 if let Some(id) = mindmap_button {
                     self.edgeless_set_selection([id], cx);
                     self.edgeless_toggle_mindmap_collapse(cx);
@@ -302,6 +312,22 @@ impl PlaygroundView {
                     }
                 }
 
+                if !event.modifiers.shift
+                    && !event.modifiers.alt
+                    && !self.is_edgeless_write_readonly()
+                    && let Some(drag) = self.connector_label_at((wx, wy))
+                {
+                    if event.click_count >= 2 {
+                        self.edgeless_begin_inline_edit_at(&drag.id, Some((wx, wy)), window, cx);
+                    } else {
+                        self.edgeless_set_selection([drag.id.clone()], cx);
+                        self.edgeless.authoring.gesture =
+                            Some(EdgelessGesture::DragConnectorLabel(drag));
+                        cx.notify();
+                    }
+                    return;
+                }
+
                 // 2. Top-to-bottom reverse paint-order hit-test.
                 if let Some(hit) = self
                     .edgeless
@@ -337,6 +363,18 @@ impl PlaygroundView {
                     } else if !self.edgeless.authoring.selection.contains(&select_id) {
                         self.edgeless.authoring.selection.clear();
                         self.edgeless.authoring.selection.insert(select_id.clone());
+                    }
+                    if hit.in_mindmap
+                        && !hit.locked
+                        && event.click_count < 2
+                        && self.edgeless.authoring.selection.len() == 1
+                        && self.edgeless.authoring.selection.contains(&hit.id)
+                        && !event.modifiers.shift
+                        && !event.modifiers.alt
+                        && self.begin_mindmap_branch_drag(&hit.id, (wx, wy))
+                    {
+                        cx.notify();
+                        return;
                     }
                     let pending_dblclick = if (event.click_count >= 2 || edit_selected)
                         && !event.modifiers.shift

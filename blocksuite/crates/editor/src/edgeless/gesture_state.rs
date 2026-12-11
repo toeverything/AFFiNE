@@ -94,6 +94,8 @@ pub enum EdgelessGesture {
         snap_port: Option<[f64; 2]>,
         snap_world: Option<(f32, f32)>,
     },
+    DragConnectorLabel(super::ConnectorLabelDrag),
+    DragMindmapBranch(Box<super::MindmapBranchDrag>),
     DrawStroke {
         highlighter: bool,
         points_world: Vec<(f64, f64)>,
@@ -132,8 +134,8 @@ pub struct LiveGeomOverride {
 impl super::EdgelessAuthoringState {
     pub fn pick_hover_item(&self, x: f32, y: f32, zoom: f32) -> Option<&str> {
         if let Some((id, ..)) = self
-            .mindmap_buttons(zoom)
-            .find(|(_, bx, by, _)| (x - bx).hypot(y - by) * zoom <= 12.0)
+            .mindmap_buttons()
+            .find(|(_, rect, _)| super::point_in_rotated_rect(x, y, *rect, 0.0))
         {
             return Some(id);
         }

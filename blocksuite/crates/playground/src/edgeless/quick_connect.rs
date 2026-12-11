@@ -1,6 +1,6 @@
 //! Four-way `auto-complete` quick-connect execution:
 //! click clones the selected Shape in the arrow direction and connects them;
-//! drag connects to an existing hovered item or creates a cloned Shape at the drop point.
+//! drag connects to an existing item or opens the target panel at a free endpoint.
 
 use blocksuite_playground_doc::{
     read::{ConnectorMode, ShapeType, SurfaceElementKind},
@@ -257,8 +257,7 @@ impl PlaygroundView {
     }
 
     /// Commit a `QuickConnect` drag release:
-    /// - if `target_id` is `Some`, connects `source_id` to `target_id`;
-    /// - otherwise clones `source_id` centered at `drop_world` and connects them.
+    /// A free endpoint opens the target panel.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn edgeless_commit_quick_connect(
         &mut self,
@@ -354,20 +353,7 @@ impl PlaygroundView {
             }
             return;
         }
-        let target_rect = WorldRect::new(
-            drop_world.0 - source_item.rect.w * 0.5,
-            drop_world.1 - source_item.rect.h * 0.5,
-            source_item.rect.w,
-            source_item.rect.h,
-        );
-        let _ = self.edgeless_quick_connect_clone_at(
-            source_id,
-            source_surface_id,
-            direction,
-            target_rect,
-            ConnectorMode::Orthogonal,
-            cx,
-        );
+        self.open_quick_connect_panel(&source_item, source_surface_id, direction, drop_world, cx);
     }
 
     fn edgeless_quick_connect_clone_at(

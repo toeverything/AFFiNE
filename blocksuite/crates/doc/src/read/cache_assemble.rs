@@ -266,6 +266,7 @@ fn build_cached_node<'a>(
     assign_numbered_indices(&mut children);
 
     let mut content = leaf.content.clone();
+    super::mindmap_conflicts::project_mindmap_owners(&mut content);
     if let BlockContent::Database(db) = &mut content {
         db.rows = build_database_rows(leaves, &children);
     }
@@ -310,6 +311,7 @@ fn patch_node_from_leaf(node: &mut BlockNode, id: &str, leaf: &CachedLeafBlock) 
     }
 
     let mut next_content = leaf.content.clone();
+    super::mindmap_conflicts::project_mindmap_owners(&mut next_content);
     match (&mut node.content, &mut next_content) {
         (
             BlockContent::List {

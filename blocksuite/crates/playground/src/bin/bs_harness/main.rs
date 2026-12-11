@@ -5,6 +5,7 @@ mod db_visual_evidence;
 mod demo;
 mod dnd_motion_evidence;
 mod edgeless_evidence;
+mod edgeless_interaction_evidence;
 mod edgeless_parity_evidence;
 mod edgeless_selection_evidence;
 mod embed_preview_evidence;
@@ -42,7 +43,7 @@ use playground::{
     room_client::DocState,
 };
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -503,6 +504,14 @@ fn run_command() -> Result<()> {
             let mut options = PlaygroundOptions::default();
             while let Some(arg) = args.next() {
                 match arg.as_str() {
+                    "--edgeless-interaction-evidence" => {
+                        let directory = args.next().context(
+                            "--edgeless-interaction-evidence requires an output directory",
+                        )?;
+                        return edgeless_interaction_evidence::render_edgeless_interactions(
+                            Path::new(&directory),
+                        );
+                    }
                     "--out" => out_png = PathBuf::from(args.next().context("--out requires path")?),
                     "--snapshot" => {
                         out_snapshot =

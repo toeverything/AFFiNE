@@ -103,6 +103,9 @@ impl PlaygroundView {
         }
 
         let (vp_origin, vp_size) = self.canvas_rect(window);
+        if self.hover_quick_connect_panel(event.position, vp_origin, vp_size, cx) {
+            return;
+        }
         let world_pt = self
             .edgeless
             .camera
@@ -164,7 +167,25 @@ impl PlaygroundView {
             None
         };
 
+        let connector_label_preview = match &self.edgeless.authoring.gesture {
+            Some(EdgelessGesture::DragConnectorLabel(drag)) => self
+                .edgeless
+                .authoring
+                .painted_items
+                .iter()
+                .find(|item| item.id == drag.id)
+                .and_then(|item| drag.placement(&item.polyline, (wx, wy), zoom)),
+            _ => None,
+        };
         match self.edgeless.authoring.gesture.as_mut() {
+            Some(EdgelessGesture::DragMindmapBranch(drag)) => {
+                drag.update((wx, wy), zoom);
+                cx.notify();
+            }
+            Some(EdgelessGesture::DragConnectorLabel(drag)) => {
+                drag.preview = connector_label_preview;
+                cx.notify();
+            }
             Some(EdgelessGesture::QuickConnect {
                 start_screen,
                 current_world,
@@ -176,7 +197,7 @@ impl PlaygroundView {
             }) => {
                 let dx = f32::from(event.position.x) - f32::from(start_screen.x);
                 let dy = f32::from(event.position.y) - f32::from(start_screen.y);
-                if dx.hypot(dy) >= 5.0 {
+                if dx.hypot(dy) > 8.0 * zoom {
                     *dragged = true;
                 }
                 *current_world = (wx, wy);

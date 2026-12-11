@@ -13,6 +13,7 @@ pub mod rtl;
 mod shapes;
 mod strokes;
 
+pub(crate) use connector::drag_indicator_path;
 pub use connector::{preview_connector_polyline, preview_curve_cubic, snap_connector_endpoint};
 pub use layout::{SurfaceLayout, layout_surface};
 pub(crate) use layout::{SurfaceSceneInput, layout_surface_in_doc};

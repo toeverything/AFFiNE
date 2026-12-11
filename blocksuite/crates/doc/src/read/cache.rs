@@ -423,7 +423,8 @@ impl SnapshotReader<'_> {
                 props.insert(key.clone(), self.page.export_y_value(value)?);
             }
         }
-        let content = self.read_content(id, block, &props, &children)?;
+        let mut content = self.read_content(id, block, &props, &children)?;
+        super::mindmap_conflicts::project_mindmap_owners(&mut content);
         Ok(Some(BlockNode {
             id: id.to_string(),
             flavour: block.flavour.clone(),

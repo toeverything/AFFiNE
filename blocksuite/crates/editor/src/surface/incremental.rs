@@ -554,31 +554,52 @@ impl MindmapEdges {
             .fold(nodes, |bounds, edge| bounds.union(&edge.bounds))
     }
 
-    pub fn paint(&self, viewport: Option<Bounds<Pixels>>, window: &mut Window) {
-        for edge in self.edges.iter().flatten() {
-            let mut path = edge.path.borrow_mut();
-            // Curve flattening can put the drawn stroke up to its 0.1 px tolerance outside the
-            // exact bounds, so the cull test keeps a pixel of margin.
-            if viewport.is_some_and(|view| !edge.bounds.dilate(px(1.)).intersects(&view)) {
-                path.take();
-                continue;
+    pub fn paint(
+        &self,
+        viewport: Option<Bounds<Pixels>>,
+        drag: Option<&crate::edgeless::MindmapDragPaint>,
+        window: &mut Window,
+    ) {
+        if let Some(drag) = drag {
+            for (index, edge) in self.edges.iter().enumerate() {
+                let Some(edge) = edge else { continue };
+                let node = self.topology.edge_node_id(index);
+                if drag.detached && node == drag.source {
+                    continue;
+                }
+                let opacity = drag.moving.contains(node).then_some(0.3);
+                window.with_element_opacity(opacity, |window| edge.paint(viewport, window));
             }
-            if path.is_none() {
-                let mut builder = PathBuilder::stroke(px(edge.width as f32));
-                edge.contour.emit(&mut builder);
-                *path = builder
-                    .build()
-                    .ok()
-                    .filter(|path| !path.vertices.is_empty());
-            }
-            if let Some(path) = path.as_ref() {
-                window.paint_path(path, edge.color);
+        } else {
+            for edge in self.edges.iter().flatten() {
+                edge.paint(viewport, window);
             }
         }
     }
 }
 
 impl MindmapEdge {
+    fn paint(&self, viewport: Option<Bounds<Pixels>>, window: &mut Window) {
+        let mut path = self.path.borrow_mut();
+        // Curve flattening can put the drawn stroke up to its 0.1 px tolerance outside the
+        // exact bounds, so the cull test keeps a pixel of margin.
+        if viewport.is_some_and(|view| !self.bounds.dilate(px(1.)).intersects(&view)) {
+            path.take();
+            return;
+        }
+        if path.is_none() {
+            let mut builder = PathBuilder::stroke(px(self.width as f32));
+            self.contour.emit(&mut builder);
+            *path = builder
+                .build()
+                .ok()
+                .filter(|path| !path.vertices.is_empty());
+        }
+        if let Some(path) = path.as_ref() {
+            window.paint_path(path, self.color);
+        }
+    }
+
     fn new(
         branch: &Branch,
         endpoints: BranchEndpoints,

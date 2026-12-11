@@ -295,7 +295,7 @@ fn unrelated_drag_reuses_mindmap_meshes() {
 }
 
 #[test]
-fn subtree_drag_updates_cross_branch_connector_and_undo_restores_geometry() {
+fn subtree_detach_retargets_cross_branch_connector_and_undo_restores_geometry() {
     let canvas = Canvas::new(Tree::Small);
     let original = ["audit-1", "audit-3", "audit-2"].map(|id| canvas.rect(id).unwrap());
     let endpoints = || {
@@ -315,23 +315,34 @@ fn subtree_drag_updates_cross_branch_connector_and_undo_restores_geometry() {
     canvas.select("audit-1");
     let start = canvas.position(410., 260.);
     canvas.press(start);
-    let moved = point(start.x + px(25.), start.y + px(36.));
+    let moved = canvas.position(220., 650.);
     canvas.mouse_move(moved, true);
     canvas.frame();
-    let root = canvas.rect("audit-1").unwrap();
-    let dx = root.x - original[0].x;
-    let dy = root.y - original[0].y;
-    assert!(dx > 0. && dy > 0.);
-    let child = original[1];
+    assert!(canvas.update(|view, _, _| matches!(
+        &view.edgeless.authoring.gesture,
+        Some(super::EdgelessGesture::DragMindmapBranch(drag))
+            if drag.target == super::MindmapBranchDrop::Detach
+    )));
     assert_eq!(
-        canvas.rect("audit-3"),
-        Some(WorldRect::new(child.x + dx, child.y + dy, child.w, child.h))
+        ["audit-1", "audit-3", "audit-2"].map(|id| canvas.rect(id).unwrap()),
+        original
     );
-    assert_eq!(canvas.rect("audit-2"), Some(original[2]));
-    let during = endpoints();
-    assert_eq!(during.0, (before.0.0 + dx, before.0.1 + dy));
-    assert_eq!(during.1, before.1);
+    assert_eq!(endpoints(), before);
+    let layout = canvas.update(|view, _, _| view.edgeless.cached_surface_layouts().unwrap());
     canvas.release(moved);
+    assert_eq!(canvas.rect("audit-1").unwrap().x, original[0].x - 190.);
+    assert_eq!(canvas.rect("audit-1").unwrap().y, original[0].y + 390.);
+    let [source, target] = ["audit-3", "audit-2"].map(|id| canvas.rect(id).unwrap());
+    assert_eq!(
+        endpoints(),
+        (
+            (source.right(), source.center().1),
+            (target.right(), target.center().1)
+        )
+    );
+    assert_ne!(endpoints().0, before.0);
+    let after = canvas.update(|view, _, _| view.edgeless.cached_surface_layouts().unwrap());
+    assert!(!Rc::ptr_eq(&layout, &after));
     undo(&canvas.app, canvas.win);
     canvas.frame();
     assert_eq!(

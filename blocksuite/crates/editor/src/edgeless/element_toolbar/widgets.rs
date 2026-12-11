@@ -48,7 +48,7 @@ impl ui::Render for ToolbarTooltipView {
     }
 }
 
-pub(super) fn attach_tooltip(
+pub(in crate::edgeless) fn attach_tooltip(
     mut el: ui::Stateful<ui::Div>,
     label: impl Into<SharedString>,
     palette: &Palette,

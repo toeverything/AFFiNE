@@ -174,6 +174,7 @@ impl PlaygroundView {
                 let Some((surface_id, el)) = find_surface_element(&snapshot, item_id) else {
                     return false;
                 };
+                let mut opened_empty_connector_label = false;
                 let (target, initial, multiline, edit_rect, shape_style) = match &el.kind {
                     SurfaceElementKind::Shape(s) => (
                         LabelTarget::Shape {
@@ -186,7 +187,19 @@ impl PlaygroundView {
                         Some(shape_label_style(s)),
                     ),
                     SurfaceElementKind::Connector(c) => {
-                        let edit_rect = if let Some([lx, ly, lw, lh]) = c.label_xywh
+                        let new_label_rect = if !el.props.contains_key("text")
+                            && let Some(click) = world_pos
+                        {
+                            self.edgeless_start_connector_label(
+                                surface_id, item_id, c, &info, click, cx,
+                            )
+                        } else {
+                            None
+                        };
+                        opened_empty_connector_label = new_label_rect.is_some();
+                        let edit_rect = if let Some(rect) = new_label_rect {
+                            rect
+                        } else if let Some([lx, ly, lw, lh]) = c.label_xywh
                             && lw > 0.0
                             && lh > 0.0
                         {
@@ -273,6 +286,7 @@ impl PlaygroundView {
                     multiline,
                 );
                 label_ed.delta = initial.delta;
+                label_ed.dirty = opened_empty_connector_label;
                 self.edgeless_install_label_toolbar(&mut label_ed, cx);
                 if let Some(style) = shape_style {
                     label_ed = label_ed.with_shape_style(style);
@@ -293,7 +307,7 @@ impl PlaygroundView {
                         editor.select(offset..offset);
                     }
                 }
-                if let Ok(page) = self.page_mut() {
+                if !opened_empty_connector_label && let Ok(page) = self.page_mut() {
                     let _ = page.stop_capturing();
                 }
                 self.focus_edgeless_label_editor(window, cx);

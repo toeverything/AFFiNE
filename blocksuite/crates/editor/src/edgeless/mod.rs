@@ -5,6 +5,7 @@ mod brush_panel;
 mod camera;
 mod canvas;
 mod canvas_paint;
+mod connector_label;
 pub mod defaults;
 mod element_toolbar;
 mod eraser;
@@ -15,6 +16,8 @@ mod gesture_state;
 mod hit_test;
 mod label_editor;
 mod link_picker;
+mod mindmap_controls;
+mod mindmap_drag;
 mod mindmap_nav;
 mod note_slicer;
 mod order;
@@ -23,6 +26,7 @@ mod overlay_label;
 mod overlay_outline;
 mod present;
 mod quick_connect;
+mod quick_connect_panel;
 mod quick_connect_preview;
 mod remote_presence;
 mod scene;
@@ -59,6 +63,7 @@ impl EdgelessCanvasState {
     }
 }
 pub use canvas_paint::{build_edgeless_layer, build_edgeless_layer_prepared, canvas_tool_cursor};
+pub use connector_label::{ConnectorLabelDrag, ConnectorLabelPlacement, project_connector_label};
 pub use defaults::{EdgelessColor, EdgelessDefaults, EdgelessProps, EdgelessPropsKey};
 pub use element_toolbar::{
     AlignOp, BRUSH_LINE_WIDTHS, DEFAULT_HIGHLIGHTER_LINE_WIDTH, DEFAULT_PALETTES,
@@ -92,6 +97,8 @@ pub use label_editor::{
 pub use link_picker::{
     EdgelessLinkPickerHost, LINK_PICKER_LIMIT, LinkPicker, LinkPickerRow, build_link_picker,
 };
+pub(crate) use mindmap_drag::MindmapDragPaint;
+pub use mindmap_drag::{MindmapBranchDrag, MindmapBranchDrop};
 pub use mindmap_nav::{ArrowKey, mindmap_arrow_target};
 pub use note_slicer::{
     NoteSliceBoundary, build_note_slicer_overlay, compute_note_slice_boundary,
@@ -105,6 +112,7 @@ pub use quick_connect::{
     auto_complete_arrow_center, build_auto_complete_arrows, cloned_shape_world_rect,
     cloned_shape_world_rect_avoiding, hit_test_auto_complete_arrow,
 };
+pub use quick_connect_panel::{AutoCompleteChoice, AutoCompletePanel, AutoCompleteTarget};
 pub use quick_connect_preview::{
     QUICK_CONNECT_GHOST_DELAY_MS, QuickConnectHoverState, build_quick_connect_ghost_preview,
 };

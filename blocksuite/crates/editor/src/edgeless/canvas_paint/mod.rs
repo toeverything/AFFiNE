@@ -11,8 +11,8 @@ use crate::block_flow::{BlockPaint, FlowRect};
 
 use super::{
     EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, EdgelessInlineEdit,
-    EdgelessRenderInput, EdgelessTool, FRAME_RADIUS, NOTE_CARD_PADDING, PaintItem,
-    PaintSurfaceBlock, PreparedEdgelessScene, WorldRect, bg_grid_gap,
+    EdgelessRenderInput, EdgelessTool, FRAME_RADIUS, MindmapDragPaint, NOTE_CARD_PADDING,
+    PaintItem, PaintSurfaceBlock, PreparedEdgelessScene, WorldRect, bg_grid_gap,
     build_edgeless_authoring_overlay,
     canvas::{PaintNote, SyncedDocCard},
     canvas_caption_shift, prepare_edgeless_scene, world_rect,
@@ -214,7 +214,10 @@ pub fn build_edgeless_layer_prepared(
         authoring_overlays,
         editing_overlay,
         editing_label_id,
-        erase_targets,
+        connector_label_shift,
+        mindmap_branch,
+        faded_items,
+        faded_opacity,
     ) = if capturing {
         (
             None,
@@ -222,7 +225,10 @@ pub fn build_edgeless_layer_prepared(
             Vec::new(),
             None,
             None,
+            None,
+            None,
             std::collections::HashSet::new(),
+            super::eraser::ERASE_TARGET_OPACITY,
         )
     } else {
         let hovered = super::hovered_frame_for_drag(
@@ -272,13 +278,41 @@ pub fn build_edgeless_layer_prepared(
             Some(EdgelessInlineEdit::Label(ed)) => Some(ed.target.item_id().to_string()),
             _ => None,
         };
-        let erase = match &state.authoring.gesture {
-            Some(super::EdgelessGesture::Erase { targets, .. }) => {
-                targets.iter().cloned().collect()
-            }
-            _ => std::collections::HashSet::new(),
+        let label_shift = match &state.authoring.gesture {
+            Some(super::EdgelessGesture::DragConnectorLabel(drag)) => drag.preview.map(|preview| {
+                (
+                    drag.id.clone(),
+                    (
+                        (preview.xywh[0] - drag.rect[0]) as f32,
+                        (preview.xywh[1] - drag.rect[1]) as f32,
+                    ),
+                )
+            }),
+            _ => None,
         };
-        (hovered, remote, authoring, editing, label_id, erase)
+        let branch = match &state.authoring.gesture {
+            Some(super::EdgelessGesture::DragMindmapBranch(drag)) => drag.paint_state(),
+            _ => None,
+        };
+        let (faded_items, faded_opacity) = match (&state.authoring.gesture, &branch) {
+            (_, Some(drag)) => (drag.moving.iter().cloned().collect(), 0.3),
+            (Some(super::EdgelessGesture::Erase { targets, .. }), _) => (
+                targets.iter().cloned().collect(),
+                super::eraser::ERASE_TARGET_OPACITY,
+            ),
+            _ => (std::collections::HashSet::new(), 1.0),
+        };
+        (
+            hovered,
+            remote,
+            authoring,
+            editing,
+            label_id,
+            label_shift,
+            branch,
+            faded_items,
+            faded_opacity,
+        )
     };
 
     let paint_canvas = canvas(
@@ -397,6 +431,10 @@ pub fn build_edgeless_layer_prepared(
                                 i,
                                 viewport_world,
                                 editing_label_id.as_deref(),
+                                connector_label_shift
+                                    .as_ref()
+                                    .map(|(id, shift)| (id.as_str(), *shift)),
+                                mindmap_branch.as_ref(),
                                 window,
                                 cx,
                             ),
@@ -604,10 +642,19 @@ pub fn build_edgeless_layer_prepared(
                                 }
                             }
                         };
-                        let erase_opacity = (!erase_targets.is_empty()
-                            && erase_targets.contains(id))
-                        .then_some(super::eraser::ERASE_TARGET_OPACITY);
-                        window.with_element_opacity(erase_opacity, paint);
+                        let opacity = (!faded_items.is_empty() && faded_items.contains(id))
+                            .then_some(faded_opacity);
+                        window.with_element_opacity(opacity, paint);
+                    }
+                    if let Some(drag) = &mindmap_branch {
+                        spatial_items::paint_dragged_mindmap_node(
+                            &surfaces,
+                            &order,
+                            drag,
+                            viewport_world,
+                            window,
+                            cx,
+                        );
                     }
                 });
             });

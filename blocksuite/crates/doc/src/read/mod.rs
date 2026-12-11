@@ -99,6 +99,7 @@ mod cache_assemble;
 mod database;
 mod database_views;
 mod heading;
+mod mindmap_conflicts;
 mod rich_blocks;
 pub(crate) use cache::SnapshotReadCache;
 pub(crate) use rich_blocks::detect_table_storage_mode;

@@ -157,6 +157,9 @@ impl PlaygroundView {
         if self.edgeless.authoring.tool == EdgelessTool::Present {
             self.reset_presentation();
         }
+        if tool != EdgelessTool::Select {
+            self.edgeless.authoring.auto_complete_panel = None;
+        }
         self.edgeless.authoring.tool = tool;
     }
 

@@ -486,6 +486,18 @@ fn connector_style_for_path(
     style: MindmapStyle,
     path: &[usize],
 ) -> (ColorValue, f64, ConnectorMode) {
+    mindmap_branch_style(
+        style,
+        path.get(1).copied().unwrap_or(0),
+        path.len().saturating_sub(2),
+    )
+}
+
+pub fn mindmap_branch_style(
+    style: MindmapStyle,
+    branch: usize,
+    depth: usize,
+) -> (ColorValue, f64, ConnectorMode) {
     // `DefaultTheme.StrokeColorShortMap` v2 medium palette tokens from `@blocksuite/affine-model` (`0.27.5`)
     const PURPLE: &str = "--affine-v2-edgeless-palette-medium-purpleMedium";
     const MAGENTA: &str = "--affine-v2-edgeless-palette-medium-magentaMedium";
@@ -497,7 +509,7 @@ fn connector_style_for_path(
     match style {
         MindmapStyle::One => {
             let palette = [PURPLE, MAGENTA, ORANGE, YELLOW, GREEN, "#7ae2d5"];
-            let c = palette[path.get(1).copied().unwrap_or(0) % palette.len()];
+            let c = palette[branch % palette.len()];
             (ColorValue::Single(c.into()), 3.0, ConnectorMode::Curve)
         }
         MindmapStyle::Two => (
@@ -510,13 +522,12 @@ fn connector_style_for_path(
         ),
         MindmapStyle::Three => {
             let palette = [YELLOW, GREEN, "#5cc7ba"];
-            let depth_idx = path.len().saturating_sub(2);
-            let c = palette[depth_idx % palette.len()];
+            let c = palette[depth % palette.len()];
             (ColorValue::Single(c.into()), 2.0, ConnectorMode::Curve)
         }
         MindmapStyle::Four => {
             let palette = [PURPLE, MAGENTA, ORANGE, YELLOW, GREEN, BLUE];
-            let c = palette[path.get(1).copied().unwrap_or(0) % palette.len()];
+            let c = palette[branch % palette.len()];
             (ColorValue::Single(c.into()), 3.0, ConnectorMode::Curve)
         }
     }
@@ -655,6 +666,12 @@ impl MindmapTopology {
                     edge.target.map(|target| order.nodes[target].id.as_str()),
                 ))
             })
+    }
+
+    pub fn edge_node_id(&self, index: usize) -> &str {
+        let order = self.order();
+        let edge = &order.edges[index];
+        &order.nodes[edge.target.unwrap_or(edge.source)].id
     }
 
     pub fn edge_count(&self) -> usize {

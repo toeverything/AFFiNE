@@ -20,7 +20,7 @@ use super::{
     mindmap_layout::{
         collect_mindmap_geometry, compute_relayout_xywh, initial_drag_layout, subtree_ids,
     },
-    next_index_after, next_spatial_index,
+    next_spatial_index,
 };
 
 const MINDMAP_DEFAULT_NODE_W: f64 = 140.0;
@@ -438,14 +438,30 @@ impl PlaygroundView {
                 _ => return false, // Root has no sibling; Enter on root is a no-op.
             }
         };
-        let sibling_max_idx = found
+        let mut siblings = found
             .mindmap
             .nodes
-            .values()
-            .filter(|d| d.parent.as_deref() == Some(parent_id.as_str()))
-            .map(|d| d.index.as_str())
-            .max();
-        let Ok(node_child_idx) = next_index_after(sibling_max_idx) else {
+            .iter()
+            .filter(|(_, d)| d.parent.as_deref() == Some(parent_id.as_str()))
+            .collect::<Vec<_>>();
+        siblings.sort_unstable_by(|(a, first), (b, second)| {
+            first.index.cmp(&second.index).then_with(|| a.cmp(b))
+        });
+        let slot = if add_child {
+            siblings.len()
+        } else if let Some(index) = siblings.iter().position(|(id, _)| *id == &selected.id) {
+            index + 1
+        } else {
+            return false;
+        };
+        let previous = slot
+            .checked_sub(1)
+            .and_then(|slot| siblings.get(slot))
+            .map(|(_, d)| d.index.as_str());
+        let next = siblings.get(slot).map(|(_, d)| d.index.as_str());
+        let Ok(node_child_idx) =
+            blocksuite_playground_doc::fractional_index::generate_key_between(previous, next)
+        else {
             return false;
         };
         let Ok(spatial_idx) = next_spatial_index(&snapshot) else {
@@ -475,6 +491,17 @@ impl PlaygroundView {
         child_upserts.push((new_id.clone(), detail_to_spec(&new_detail)));
         updated_mm.nodes.insert(new_id.clone(), new_detail);
 
+        let style = blocksuite_editor::surface::build_mindmap_tree(&updated_mm)
+            .and_then(|tree| super::mindmap_node_style::mindmap_node_path(&tree.root, &new_id))
+            .map_or_else(
+                || super::mindmap_node_style::mindmap_node_style(updated_mm.style, 0, 1),
+                |(branch, depth)| {
+                    super::mindmap_node_style::mindmap_node_style(updated_mm.style, branch, depth)
+                },
+            );
+        let label = blocksuite_editor::i18n::Key::EditorEdgelessAutoCompleteNewNode
+            .t(self.locale)
+            .to_string();
         let mut rects = found.node_rects.clone();
         rects.insert(
             new_id.clone(),
@@ -507,17 +534,19 @@ impl PlaygroundView {
                         xywh: PageDocSession::format_xywh(new_xywh),
                         seed,
                         filled: true,
-                        text: Some("Node".into()),
+                        text: Some(label.clone()),
                     },
                     now_ms,
                 )?;
-                page.set_surface_element_field(
-                    &surface_id,
-                    &new_id_clone,
-                    "radius",
-                    SessionValue::Any(Any::Float64(0.1.into())),
-                    now_ms,
-                )?;
+                for (field, value) in &style {
+                    page.set_surface_element_field(
+                        &surface_id,
+                        &new_id_clone,
+                        field,
+                        super::mindmap_node_style::style_field(value),
+                        now_ms,
+                    )?;
+                }
                 page.apply_mindmap_children_delta(&surface_id, &mindmap_id, &child_upserts, &[])?;
                 for (nid, xywh) in &relayout {
                     if nid != &new_id_clone {

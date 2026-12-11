@@ -9,7 +9,7 @@ use super::{
         LayeredBounds, WorldBoundsLookup, external_bounds_fingerprint, mindmap_topologies,
         resolve_bounds_with_flag,
     },
-    paint::{Item, Label, layout_group, layout_shape},
+    paint::{Item, ItemPaint, Label, layout_group, layout_shape},
     strokes,
 };
 use crate::PlaygroundTheme;
@@ -111,16 +111,24 @@ impl SurfaceLayout {
         index: usize,
         viewport: Bounds<Pixels>,
         editing_label_id: Option<&str>,
+        label_shift: Option<(&str, (f32, f32))>,
+        mindmap_branch: Option<&crate::edgeless::MindmapDragPaint>,
         window: &mut Window,
         cx: &mut App,
     ) {
         let item = &self.items[index];
         if (!item.group || self.show_group_frames) && item.bounds.intersects(&viewport) {
             let suppress_label = editing_label_id.is_some_and(|id| id == item.id.as_ref());
+            let label_shift =
+                label_shift.and_then(|(id, shift)| (id == item.id.as_ref()).then_some(shift));
             item.paint(
                 TransformationMatrix::unit(),
                 Some(viewport),
-                suppress_label,
+                ItemPaint {
+                    suppress_label,
+                    label_shift,
+                    mindmap_branch,
+                },
                 window,
                 cx,
             );

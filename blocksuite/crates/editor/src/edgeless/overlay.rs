@@ -36,44 +36,12 @@ pub fn build_edgeless_authoring_overlay(
     let brand = palette.brand;
     let white = Hsla::white();
 
-    for (id, x, y, collapsed) in authoring.mindmap_buttons(camera.zoom) {
-        let pos = camera.world_to_screen(point(px(x), px(y)), vp_origin);
-        let (x, y) = (f32::from(pos.x), f32::from(pos.y));
-        if x < 12.0 || y < 12.0 || x + 12.0 > viewport_width || y + 12.0 > viewport_height {
-            continue;
-        }
-        let circle = div()
-            .w(px(16.))
-            .h(px(16.))
-            .rounded(px(8.))
-            .bg(palette.background_secondary)
-            .border_1()
-            .border_color(brand)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(12.))
-            .text_color(brand)
-            .child(if collapsed { "+" } else { "−" });
-        elements.push(
-            div()
-                .absolute()
-                .left(pos.x - px(12.))
-                .top(pos.y - px(12.))
-                .w(px(24.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(circle)
-                .cursor_pointer()
-                .snapshot(
-                    format_args!("edgeless.mindmap.toggle.{id}"),
-                    Some(EDGELESS_VIEWPORT_ID),
-                )
-                .into_any_element(),
-        );
-    }
+    elements.extend(super::mindmap_controls::mindmap_control_elements(
+        authoring,
+        camera,
+        super::WorldRect::new(0.0, 0.0, viewport_width, viewport_height),
+        theme,
+    ));
 
     if let Some(index) = authoring.hovered_outline_index() {
         elements.push(paint_hover_outline(
@@ -699,6 +667,22 @@ pub fn build_edgeless_authoring_overlay(
         elements.push(el);
     }
 
+    if let Some(EdgelessGesture::DragMindmapBranch(drag)) = &authoring.gesture
+        && let Some(indicator) = super::mindmap_drag::mindmap_drop_indicator(drag, camera, brand)
+    {
+        elements.push(indicator);
+    }
+    if let Some(panel) = &authoring.auto_complete_panel {
+        elements.extend(super::quick_connect_panel::build_auto_complete_panel(
+            panel,
+            authoring.props.resolved(),
+            camera,
+            (viewport_width, viewport_height),
+            locale,
+            theme,
+            window,
+        ));
+    }
     elements
 }
 

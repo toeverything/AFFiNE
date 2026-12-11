@@ -513,6 +513,34 @@ pub(super) fn mindmap_route(
     route_ports(mode, a, b, false)
 }
 
+pub(crate) fn drag_indicator_path(
+    mode: ConnectorMode,
+    parent: WorldBounds,
+    target: WorldBounds,
+    left: bool,
+    zoom: f32,
+    project: impl Fn(f32, f32) -> ui::Point<ui::Pixels>,
+) -> Option<ui::Path<ui::Pixels>> {
+    use blocksuite_playground_doc::read::ShapeType::Rect;
+
+    let start = if left { 0.0 } else { 1.0 };
+    let route = mindmap_route(
+        mode,
+        (parent, Rect, P(start, 0.5)),
+        Some((target, Rect)),
+        P(1.0 - start, 0.5),
+    )?;
+    let mut stroke = ui::PathBuilder::stroke(ui::px(3.0 * zoom));
+    route
+        .contour
+        .mapped(|p| {
+            let point = project(p.0 as f32, p.1 as f32);
+            P(f32::from(point.x).into(), f32::from(point.y).into())
+        })
+        .emit(&mut stroke);
+    stroke.build().ok()
+}
+
 fn route_ports(mode: ConnectorMode, a: Port, b: Port, sample_curve: bool) -> Option<Route> {
     if mode == ConnectorMode::Curve {
         let (p, q) = curve_controls(a, b);

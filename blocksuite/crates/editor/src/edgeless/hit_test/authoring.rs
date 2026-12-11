@@ -212,6 +212,7 @@ impl Default for EdgelessAuthoringState {
             hovered_item: None,
             stationary_mindmap_nodes: Vec::new(),
             mindmap_branches: super::MindmapBranches::default(),
+            auto_complete_panel: None,
             quick_connect_hover: None,
             toolbar_hitboxes: Vec::new(),
             last_frame_now_ms: 0.0,
@@ -238,6 +239,7 @@ impl EdgelessAuthoringState {
 
     pub fn reset_transient(&mut self) {
         self.gesture = None;
+        self.auto_complete_panel = None;
         self.space_pan = false;
         self.hover_cursor = None;
     }
@@ -483,54 +485,37 @@ impl EdgelessAuthoringState {
         let Some(tree) = crate::surface::build_mindmap_tree(mm) else {
             return;
         };
-        let mut pending = vec![(&tree.root, tree.right_ids.is_empty())];
-        while let Some((node, left)) = pending.pop() {
-            if !node.children.is_empty() {
-                self.mindmap_branches
-                    .push(node.id.clone(), (node.collapsed, left));
-                pending.extend(node.children.iter().map(|child| {
-                    (
-                        child,
-                        if node.id == tree.root.id {
-                            tree.left_ids.contains(&child.id)
-                        } else {
-                            left
-                        },
-                    )
-                }));
-            }
+        use super::MindmapNodeControls;
+        use blocksuite_playground_doc::read::MindmapLayoutType::{Left, Right};
+
+        let mut pending = vec![(&tree.root, mm.layout_type, 0, 0)];
+        while let Some((node, direction, first_branch, depth)) = pending.pop() {
+            self.mindmap_branches.push(
+                node.id.clone(),
+                MindmapNodeControls {
+                    direction,
+                    root: depth == 0,
+                    child_count: node.children.len(),
+                    collapsed: node.collapsed,
+                    style: mm.style,
+                    first_branch,
+                    depth,
+                },
+            );
+            pending.extend(node.children.iter().enumerate().map(|(index, child)| {
+                if depth == 0 {
+                    let side = if tree.left_ids.contains(&child.id) {
+                        Left
+                    } else {
+                        Right
+                    };
+                    (child, side, index, depth + 1)
+                } else {
+                    (child, direction, first_branch, depth + 1)
+                }
+            }));
         }
         self.mindmap_branches.sort_unstable();
-    }
-
-    pub(crate) fn mindmap_buttons(
-        &self,
-        zoom: f32,
-    ) -> impl Iterator<Item = (&str, f32, f32, bool)> {
-        self.painted_items.iter().filter_map(move |item| {
-            let &(collapsed, left) = self.mindmap_branches.get(&item.id)?;
-            if item.locked
-                || self.inline_edit.is_some()
-                || self.tool != EdgelessTool::Select
-                || (self.hovered_item.as_ref() != Some(&item.id)
-                    && !self.selection.contains(&item.id))
-            {
-                return None;
-            }
-            let offset = 8.0 / zoom;
-            let x = if left {
-                item.rect.x - offset
-            } else {
-                item.rect.right() + offset
-            };
-            Some((item.id.as_str(), x, item.rect.center().1, collapsed))
-        })
-    }
-
-    pub fn hit_mindmap_button(&self, x: f32, y: f32, zoom: f32) -> Option<String> {
-        self.mindmap_buttons(zoom)
-            .find(|(_, bx, by, _)| (x - bx).hypot(y - by) * zoom <= 12.0)
-            .map(|(id, ..)| id.to_owned())
     }
 
     pub(crate) fn hovered_group(&self) -> Option<&str> {
@@ -603,7 +588,9 @@ impl EdgelessAuthoringState {
                 } => Some(edgeless_handle_cursor(*handle, *rotate_deg)),
                 EdgelessGesture::RotateSelection { .. }
                 | EdgelessGesture::Pan { .. }
-                | EdgelessGesture::DragSelection { .. } => Some(CursorStyle::ClosedHand),
+                | EdgelessGesture::DragSelection { .. }
+                | EdgelessGesture::DragMindmapBranch(_)
+                | EdgelessGesture::DragConnectorLabel(_) => Some(CursorStyle::ClosedHand),
                 EdgelessGesture::CreateShape { .. }
                 | EdgelessGesture::CreateFrame { .. }
                 | EdgelessGesture::CreateNote { .. }
@@ -619,6 +606,9 @@ impl EdgelessAuthoringState {
             return Some(CursorStyle::OpenHand);
         }
         if self.tool == EdgelessTool::Select && self.inline_edit.is_none() {
+            if self.hit_mindmap_add(screen_pt, vp_origin, camera).is_some() {
+                return Some(CursorStyle::PointingHand);
+            }
             if let Some(single) = self.single_selected()
                 && hit_test_auto_complete_arrow(single, screen_pt, vp_origin, camera).is_some()
             {

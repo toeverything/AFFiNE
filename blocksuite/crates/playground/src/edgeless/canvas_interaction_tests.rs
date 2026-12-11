@@ -457,7 +457,7 @@ fn group_title_and_intersecting_empty_frame_select_without_capturing_filled_fram
 }
 
 #[test]
-fn dragging_a_collapsed_branch_moves_hidden_descendants_but_leaves_siblings_and_root() {
+fn detaching_a_collapsed_branch_keeps_its_hidden_descendants_and_is_undoable() {
     use blocksuite_playground_doc::read::SurfaceElementKind;
     let (platform, app, win, hw) = start_edgeless_toolbar_view();
     let child = app
@@ -508,12 +508,32 @@ fn dragging_a_collapsed_branch_moves_hidden_descendants_but_leaves_siblings_and_
                 .unwrap()
                 .rect
                 .center();
-            drag(v, w, cx, start, (start.0 + 63., start.1 + 37.));
+            drag(v, w, cx, start, (start.0 + 395., start.1 + 105.));
             let after = positions(v);
-            assert_eq!(after[..2], before[..2]);
+            let snapshot = v.page_snapshot().unwrap();
+            let blocksuite_playground_doc::read::BlockContent::Surface { elements, .. } =
+                &snapshot.block("surf").unwrap().content
+            else {
+                panic!("expected surface");
+            };
+            let maps = elements
+                .iter()
+                .filter_map(|element| match &element.kind {
+                    SurfaceElementKind::Mindmap(map) => Some((element.id.as_str(), map)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(maps.len(), 2);
+            let (_, old) = maps.iter().find(|(id, _)| *id == "mm-1").unwrap();
+            let (_, detached) = maps.iter().find(|(id, _)| *id != "mm-1").unwrap();
+            assert!(old.nodes.contains_key("mm-c2"));
+            assert!(!old.nodes.contains_key("mm-c1"));
+            assert_eq!(detached.nodes["mm-c1"].parent, None);
+            assert!(detached.nodes["mm-c1"].collapsed);
+            assert_eq!(detached.nodes[&child].parent.as_deref(), Some("mm-c1"));
             let dx = after[2][0] - before[2][0];
             let dy = after[2][1] - before[2][1];
-            assert!(dx > 30. && dy > 10.);
+            assert!(dx > 300. && dy > 80.);
             assert_eq!(
                 (after[3][0] - before[3][0], after[3][1] - before[3][1]),
                 (dx, dy)

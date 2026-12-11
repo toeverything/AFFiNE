@@ -147,7 +147,7 @@ impl PreparedEdgelessScene {
                     (text.rect, text.scale, text.rotate_deg, &text.layout, 0.0)
                 }
                 PaintItem::Surface(layer, index) => {
-                    self.surfaces[layer].paint_item(index, viewport, None, window, cx);
+                    self.surfaces[layer].paint_item(index, viewport, None, None, None, window, cx);
                     continue;
                 }
                 PaintItem::SurfaceBlock(i) => {
@@ -195,5 +195,31 @@ impl PreparedEdgelessScene {
                 }
             });
         }
+    }
+}
+
+pub(super) fn paint_dragged_mindmap_node(
+    surfaces: &[crate::surface::SurfaceLayout],
+    order: &[PaintItem],
+    drag: &super::MindmapDragPaint,
+    mut viewport: Bounds<ui::Pixels>,
+    window: &mut Window,
+    cx: &mut ui::App,
+) {
+    if let Some((layer, index)) = order.iter().find_map(|item| match *item {
+        PaintItem::Surface(layer, index) if surfaces[layer].item_id(index) == drag.source => {
+            Some((layer, index))
+        }
+        _ => None,
+    }) {
+        let (dx, dy) = drag.delta;
+        viewport.origin -= point(px(dx), px(dy));
+        let transform =
+            TransformationMatrix::unit().translate(point(ScaledPixels(dx), ScaledPixels(dy)));
+        window.with_element_opacity(Some(0.3), |window| {
+            window.with_paint_transformation(transform, |window| {
+                surfaces[layer].paint_item(index, viewport, None, None, None, window, cx);
+            });
+        });
     }
 }
