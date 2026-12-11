@@ -101,6 +101,8 @@ pub const ZOOM_IN: IconDef = IconDef { name: "ZoomUpIcon", svg: "<svg xmlns=\"ht
 pub const ZOOM_OUT: IconDef = IconDef { name: "ZoomDownIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M11.12 4.89a6.23 6.23 0 1 0 0 12.46 6.23 6.23 0 0 0 0-12.46M3.5 11.12a7.62 7.62 0 1 1 13.47 4.87l4.33 4.33a.69.69 0 1 1-.98.98l-4.33-4.33A7.62 7.62 0 0 1 3.5 11.12m4.15 0c0-.38.31-.69.69-.69h5.54a.69.69 0 1 1 0 1.39H8.35a.69.69 0 0 1-.69-.69\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const PLUS: IconDef = IconDef { name: "PlusIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12 4.5c.46 0 .83.37.83.83v5.83h5.83a.83.83 0 0 1 0 1.67h-5.83v5.83a.83.83 0 0 1-1.67 0v-5.83H5.33a.83.83 0 0 1 0-1.67h5.83V5.33c0-.46.37-.83.83-.83\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const MINUS: IconDef = IconDef { name: "MinusIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M4.5 12c0-.46.37-.83.83-.83h13.33a.83.83 0 0 1 0 1.67H5.33A.83.83 0 0 1 4.5 12\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const SUB_NODE: IconDef = IconDef { name: "SubNodeIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M10.35 11.25a2.75 2.75 0 0 1 2.65-2h5a2.75 2.75 0 1 1 0 5.5h-5a2.75 2.75 0 0 1-2.65-2H2a.75.75 0 0 1 0-1.5zm2.65-.5a1.25 1.25 0 1 0 0 2.5h5a1.25 1.25 0 1 0 0-2.5z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
+pub const SIBLING_NODE: IconDef = IconDef { name: "SiblingNodeIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M10.35 7.25a2.5 2.5 0 0 1 2.4-1.8h5.5a2.5 2.5 0 0 1 0 5h-5.5c-1.1 0-2.04-.71-2.37-1.7H7.24c.47.63.75 1.41.75 2.25v2a2.25 2.25 0 0 0 2.25 2.25h.11a2.5 2.5 0 0 1 2.4-1.8h5.5a2.5 2.5 0 1 1 0 5h-5.5c-1.1 0-2.04-.71-2.37-1.7h-.15A3.75 3.75 0 0 1 6.49 13v-2a2.25 2.25 0 0 0-2.25-2.25H2v-1.5zm2.4-.3a1 1 0 1 0 0 2h5.5a1 1 0 1 0 0-2zm0 8a1 1 0 1 0 0 2h5.5a1 1 0 0 0 0-2z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const DATABASE_TABLE_VIEW: IconDef = IconDef { name: "DatabaseTableViewIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M3.25 6A2.75 2.75 0 0 1 6 3.25h12A2.75 2.75 0 0 1 20.75 6v12A2.75 2.75 0 0 1 18 20.75H6A2.75 2.75 0 0 1 3.25 18zM6 4.75c-.69 0-1.25.56-1.25 1.25v2.25h14.5V6c0-.69-.56-1.25-1.25-1.25zM4.75 18V9.75h3v9.5H6c-.69 0-1.25-.56-1.25-1.25m4.5 1.25H18c.69 0 1.25-.56 1.25-1.25V9.75h-10z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const PROGRESS: IconDef = IconDef { name: "ProgressIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M15 4.25a.75.75 0 0 1 .75.75v1.25H19A2.75 2.75 0 0 1 21.75 9v6A2.75 2.75 0 0 1 19 17.75h-3.25V19a.75.75 0 0 1-1.5 0v-1.25H5A2.75 2.75 0 0 1 2.25 15V9A2.75 2.75 0 0 1 5 6.25h9.25V5a.75.75 0 0 1 .75-.75M5 7.75h9.25v8.5H5c-.69 0-1.25-.56-1.25-1.25V9c0-.69.56-1.25 1.25-1.25m10.75 0v8.5H19c.69 0 1.25-.56 1.25-1.25V9c0-.69-.56-1.25-1.25-1.25zm-3 2.25a.75.75 0 0 0-1.5 0v4a.75.75 0 0 0 1.5 0zM9 9.25a.75.75 0 0 1 .75.75v4a.75.75 0 0 1-1.5 0v-4A.75.75 0 0 1 9 9.25M6.75 10a.75.75 0 0 0-1.5 0v4a.75.75 0 0 0 1.5 0z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
 pub const SINGLE_SELECT: IconDef = IconDef { name: "SingleSelectIcon", svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M3.75 12a8.25 8.25 0 1 1 16.5 0 8.25 8.25 0 0 1-16.5 0M12 2.25c-5.39 0-9.75 4.37-9.75 9.75s4.37 9.75 9.75 9.75 9.75-4.37 9.75-9.75S17.39 2.25 12 2.25m-2.47 8.22a.75.75 0 0 0-1.06 1.06l3 3a.75.75 0 0 0 1.06 0l3-3a.75.75 0 1 0-1.06-1.06L12 12.94z\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>" };
@@ -371,17 +373,18 @@ pub const ALL_ICONS: &[IconDef] = &[
     SEARCH, SELECT,
     SELFHOST, SETTINGS,
     SHAPE, SHARE,
-    SHARE_IOS, SIDEBAR,
-    SIGN_OUT, SINGLE_SELECT_CHECK_SOLID,
-    SINGLE_SELECT, SMILE,
-    SMILE_SOLID, SORT_DOWN,
-    SORT, SORT_UP,
-    SPLIT_VIEW, SQUARE,
-    START_POINT_ARROW, START_POINT_CIRCLE,
-    START_POINT_DIAMOND, START_POINT,
-    START_POINT_TRIANGLE, STOP_AI,
-    STRIKETHROUGH, STYLE_GENERAL,
-    STYLE, STYLE_SCRIBBLE,
+    SHARE_IOS, SIBLING_NODE,
+    SIDEBAR, SIGN_OUT,
+    SINGLE_SELECT_CHECK_SOLID, SINGLE_SELECT,
+    SMILE, SMILE_SOLID,
+    SORT_DOWN, SORT,
+    SORT_UP, SPLIT_VIEW,
+    SQUARE, START_POINT_ARROW,
+    START_POINT_CIRCLE, START_POINT_DIAMOND,
+    START_POINT, START_POINT_TRIANGLE,
+    STOP_AI, STRIKETHROUGH,
+    STYLE_GENERAL, STYLE,
+    STYLE_SCRIBBLE, SUB_NODE,
     TABLE, TAG,
     TAGS, TEX,
     TEMPLATE, TEXT_ALIGN_CENTER,

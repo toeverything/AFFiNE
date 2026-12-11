@@ -106,6 +106,8 @@ const CORE_ICONS = [
   ['ZOOM_OUT', 'ZoomDownIcon'],
   ['PLUS', 'PlusIcon'],
   ['MINUS', 'MinusIcon'],
+  ['SUB_NODE', 'SubNodeIcon'],
+  ['SIBLING_NODE', 'SiblingNodeIcon'],
   // Database column menu & record peek
   ['DATABASE_TABLE_VIEW', 'DatabaseTableViewIcon'],
   ['PROGRESS', 'ProgressIcon'],
