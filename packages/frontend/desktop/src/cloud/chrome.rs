@@ -77,13 +77,14 @@ pub(crate) fn recovery_banner(
                 .into_any_element(),
         );
     }
-    let scope = shell.cloud.binding.as_ref()?.scope.clone();
-    let access = shell
-        .cloud
-        .active_access(&shell.state.store.active_workspace().id)?;
-    if access != AccountAccess::ReauthRequired {
+    let active_shell_id = &shell.state.store.active_workspace().id;
+    let binding = shell.cloud.active_cloud_binding(active_shell_id)?;
+    if shell.cloud.access(&binding.scope) != AccountAccess::ReauthRequired
+        || shell.cloud.active_access(active_shell_id)? != AccountAccess::ReauthRequired
+    {
         return None;
     }
+    let scope = binding.scope.clone();
     let lang = &shell.state.display_language;
     Some(
         div()

@@ -26,6 +26,8 @@ mod members_ops;
 mod migration;
 pub(crate) mod notifications;
 pub mod public_reader;
+#[cfg(test)]
+mod recovery_banner_tests;
 mod replica_clock;
 mod revoke_ops;
 mod settings_ops;
