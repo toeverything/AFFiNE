@@ -8,7 +8,6 @@ use std::{
     sync::Arc,
 };
 
-use affine_client::AccountAccess;
 use blocksuite_playground_doc::{DocResult, read::PageSnapshot, session::PageDocSession};
 use playground::{
     EditRejected, EditorSelection, HostActionHandler, HostActions, PageEdit, PlaygroundMode,
@@ -159,59 +158,6 @@ impl DesktopShellView {
         Rendering(rendering)
     }
 
-    fn is_active_cloud_readonly_or_fenced(&self) -> bool {
-        let ws_id = self.state.store.active_workspace().id.as_str();
-        let Some(binding) = self.cloud.active_cloud_binding(ws_id) else {
-            return false;
-        };
-        let scope = &binding.scope;
-        let remote_id = binding.remote_id.as_str();
-        if self
-            .cloud
-            .write_fenced_workspaces
-            .iter()
-            .any(|(s, id)| s == scope && id == remote_id)
-        {
-            return true;
-        }
-        if matches!(
-            self.cloud.access(scope),
-            AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked
-        ) {
-            return true;
-        }
-        if self.cloud.workspace_access.iter().any(|((s, id), access)| {
-            s == scope
-                && id == remote_id
-                && matches!(
-                    access,
-                    AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked
-                )
-        }) {
-            return true;
-        }
-        self.cloud
-            .accounts
-            .get(scope)
-            .and_then(|acct| acct.workspaces.iter().find(|ws| ws.id == remote_id))
-            .is_some_and(|ws| ws.read_only)
-    }
-
-    pub(super) fn is_pane_readonly_fast(&self, pane_id: PaneId, tab_id: u64, doc_id: &str) -> bool {
-        let ws_id = self.state.store.active_workspace().id.as_str();
-        self.state.store.is_readonly_sqlite()
-            || self.is_active_cloud_readonly_or_fenced()
-            || !self
-                .state
-                .store
-                .get_doc(doc_id)
-                .is_some_and(|entry| !entry.meta.trashed)
-            || self
-                .locked_panes
-                .iter()
-                .any(|(ws, p, t, d)| *p == pane_id && *t == tab_id && d == doc_id && ws == ws_id)
-    }
-
     /// The document editor that `pane_id` shows now.
     pub(crate) fn live_pane(&self, pane_id: PaneId) -> Option<LivePane> {
         let editor = self.editor_host.pane_entity(pane_id)?;
@@ -225,7 +171,7 @@ impl DesktopShellView {
             editor_state: EditorViewState::default(),
             mode: pane.active_mode(),
             scope: self.doc_scope(doc_id),
-            readonly: self.is_pane_readonly_fast(pane_id, tab, doc_id),
+            readonly: self.is_pane_readonly(pane_id, tab, doc_id),
             visit: (tab, entry),
             scope_revision: 0,
         })
@@ -375,7 +321,7 @@ impl DesktopShellView {
             edgeless_readonly: view.edgeless_readonly(),
         };
         let (account, workspace_id) = self.active_workspace_scope_parts();
-        let readonly = self.is_pane_readonly_fast(pane_id, visit.0, doc_id);
+        let readonly = self.is_pane_readonly(pane_id, visit.0, doc_id);
         let mut live = self.contributions.live.borrow_mut();
         let next_rev = live.next_scope_revision.wrapping_add(1);
         if let Some(existing) = live.panes.get_mut(&pane_id)

@@ -1,6 +1,6 @@
 //! Frame-sync regression tests for desktop contributions: same-entity in-place document switches,
 //! mid-frame editor remounts, lazy `LiveDirectory` render-path caching, cross-frame visibility
-//! flips, `is_pane_readonly_fast` parity, and stale editor unbinding.
+//! flips, read-only panes, and stale editor unbinding.
 
 use std::{
     cell::{Cell, RefCell},
@@ -10,7 +10,6 @@ use std::{
 
 use affine_client::{AccountAccess, HostKind, WorkspaceSession, remote::RemoteWorkspace};
 use affine_store::{AccountScope, CanonicalOrigin, directory::DocMode};
-use ui_tokens::ThemeMode;
 
 use super::*;
 use crate::{
@@ -153,7 +152,7 @@ fn same_entity_in_place_doc_switch_rebinds_and_evaluates_shows_on_first_frame() 
         let _rendering = shell.rendering_contributions();
         let mode = shell.state.split.panes[0].active_mode();
         let tab = shell.state.split.panes[0].active_tab().id;
-        let readonly = shell.is_pane_readonly_fast(pane_id, tab, &doc_b);
+        let readonly = shell.is_pane_readonly(pane_id, tab, &doc_b);
         let mounted = shell
             .editor_host
             .ensure_pane_editor(
@@ -372,191 +371,215 @@ fn external_visibility_flip_updates_host_actions_across_frames() {
     });
 }
 
-#[test]
-fn is_pane_readonly_fast_matches_is_pane_readonly_and_unbinds_stale_editors() {
-    let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-11");
-    let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
-    window.request_frame();
-    platform.run_until_parked();
-
-    let (pane_a, pane_b, doc_a) = app.update(|cx| {
-        handle
-            .update(cx, |shell, _, cx| {
-                shell.configure_for_test(|slots| {
-                    slots.add_editor_action(EditorAction {
-                        action: sample_action("contrib.unbind.one"),
-                        format_toolbar: true,
-                        slash_menu: true,
-                        empty_paragraph: false,
-                        edgeless_selection: false,
-                        code_block_toolbar: false,
-                        image_block_toolbar: false,
-                        visible: Some(Rc::new(|_, _| true)),
-                        run: Rc::new(|_, _| None),
-                    });
-                });
-                let doc_a = shell.state.split.panes[0]
-                    .active_route()
-                    .doc_id()
-                    .expect("doc_a")
-                    .to_owned();
-                let scope = shell.state.current_scope();
-                // Open the SAME document in pane B to test per-pane lock isolation.
-                shell.state.split.open_in_split(
-                    scope,
-                    DesktopRoute::Doc(doc_a.clone()),
-                    DocViewMode::Page,
-                );
-                cx.notify();
-                (
-                    shell.state.split.panes[0].id,
-                    shell.state.split.panes[1].id,
-                    doc_a,
-                )
-            })
-            .expect("setup split")
+fn open_split_for_actions(ui: &Ui) -> String {
+    let doc_id = ui.shell(|shell, _, _| {
+        shell.configure_for_test(|slots| {
+            slots.add_editor_action(EditorAction {
+                action: sample_action("contrib.unbind.one"),
+                format_toolbar: true,
+                slash_menu: true,
+                empty_paragraph: false,
+                edgeless_selection: false,
+                code_block_toolbar: false,
+                image_block_toolbar: false,
+                visible: None,
+                run: Rc::new(|_, _| None),
+            });
+        });
+        let doc_id = shell.state.split.panes[0]
+            .active_route()
+            .doc_id()
+            .expect("document")
+            .to_owned();
+        let scope = shell.state.current_scope();
+        shell.state.split.open_in_split(
+            scope,
+            DesktopRoute::Doc(doc_id.clone()),
+            DocViewMode::Page,
+        );
+        doc_id
     });
-    window.request_frame();
-    platform.run_until_parked();
+    ui.frame();
+    doc_id
+}
 
-    app.update(|cx| {
-        handle
-            .update(cx, |shell, _, cx| {
-                let tab_a = shell.state.split.panes[0].active_tab().id;
-                let tab_b = shell.state.split.panes[1].active_tab().id;
-                let editor_a = shell.editor_host.pane_entity(pane_a).expect("editor a");
-                let editor_b = shell.editor_host.pane_entity(pane_b).expect("editor b");
+#[test]
+fn frame_sync_binds_editor_actions_only_to_writable_panes() {
+    let ui = Ui::new();
+    let doc_id = open_split_for_actions(&ui);
 
-                let assert_parity = |shell: &DesktopShellView, label: &str| {
-                    for (pane, tab) in [(pane_a, tab_a), (pane_b, tab_b)] {
-                        let expected = shell.is_pane_readonly(pane, tab, &doc_a)
-                            || shell.state.store.is_readonly_sqlite();
-                        let actual = shell.is_pane_readonly_fast(pane, tab, &doc_a);
-                        assert_eq!(actual, expected, "readonly parity failed for {label}");
-                    }
-                };
+    ui.shell(|shell, _, cx| {
+        let pane_a = shell.state.split.panes[0].id;
+        let pane_b = shell.state.split.panes[1].id;
+        let tab_a = shell.state.split.panes[0].active_tab().id;
+        let editor_a = shell.editor_host.pane_entity(pane_a).expect("first editor");
+        let editor_b = shell
+            .editor_host
+            .pane_entity(pane_b)
+            .expect("second editor");
 
-                // 1. Writable local baseline.
-                assert_parity(shell, "local writable");
-                shell.sync_contributions_for_frame(cx);
-                assert!(editor_a.read(cx).has_host_action_handler());
-                assert!(editor_b.read(cx).has_host_action_handler());
-
-                // 2. Lock pane A only (same doc in pane B stays writable).
-                assert!(shell.toggle_pane_lock(pane_a, tab_a, &doc_a));
-                assert_parity(shell, "pane A locked, pane B unlocked");
-                assert!(shell.is_pane_readonly_fast(pane_a, tab_a, &doc_a));
-                assert!(!shell.is_pane_readonly_fast(pane_b, tab_b, &doc_a));
-                shell.sync_contributions_for_frame(cx);
-                assert!(!editor_a.read(cx).has_host_action_handler());
-                assert!(editor_b.read(cx).has_host_action_handler());
-                assert!(!shell.toggle_pane_lock(pane_a, tab_a, &doc_a));
-                assert_parity(shell, "pane A unlocked");
-
-                // 3. Trash / restore doc A.
-                shell.state.store.trash_doc(&doc_a, 1_700_000_002_000);
-                assert_parity(shell, "doc trashed");
-                shell.sync_contributions_for_frame(cx);
-                assert!(!editor_a.read(cx).has_host_action_handler());
-                assert!(!editor_b.read(cx).has_host_action_handler());
-                shell.state.store.restore_doc(&doc_a, 1_700_000_003_000);
-                assert_parity(shell, "doc restored");
-                shell.sync_contributions_for_frame(cx);
-                assert!(editor_a.read(cx).has_host_action_handler());
-
-                // 4. Cloud writable + sibling read-only/sealed/fenced workspace under same account.
-                let acct = bind_cloud_for_test(
-                    shell,
-                    "https://cloud.example.com/",
-                    "user-1",
-                    "ws-active",
-                    false,
+        let assert_panes = |shell: &mut DesktopShellView,
+                            cx: &mut Context<DesktopShellView>,
+                            case: &str,
+                            readonly: [bool; 2]| {
+            for (pane, readonly) in [pane_a, pane_b].into_iter().zip(readonly) {
+                assert_eq!(
+                    shell.live_pane(pane).expect("live pane").readonly,
+                    readonly,
+                    "{case}, {pane:?}"
                 );
-                shell
-                    .cloud
-                    .accounts
-                    .get_mut(&acct)
-                    .expect("account")
-                    .workspaces
-                    .push(RemoteWorkspace {
-                        id: "ws-other".into(),
-                        name: "Other".into(),
-                        read_only: true,
-                    });
-                shell
-                    .cloud
-                    .workspace_access
-                    .insert((acct.clone(), "ws-other".into()), AccountAccess::Sealed);
-                shell
-                    .cloud
-                    .set_workspace_write_fenced(acct.clone(), "ws-other".into(), true);
-                assert_parity(shell, "cloud active writable with sibling sealed/fenced");
-                assert!(!shell.is_pane_readonly_fast(pane_a, tab_a, &doc_a));
-
-                // 5. Active cloud workspace write-fenced / sealed / account sealed / read-only.
-                shell
-                    .cloud
-                    .set_workspace_write_fenced(acct.clone(), "ws-active".into(), true);
-                assert_parity(shell, "cloud active write-fenced");
-                shell.sync_contributions_for_frame(cx);
-                assert!(!editor_a.read(cx).has_host_action_handler());
-                shell
-                    .cloud
-                    .set_workspace_write_fenced(acct.clone(), "ws-active".into(), false);
-
-                shell
-                    .cloud
-                    .workspace_access
-                    .insert((acct.clone(), "ws-active".into()), AccountAccess::Sealed);
-                assert_parity(shell, "cloud active workspace sealed");
-                shell
-                    .cloud
-                    .workspace_access
-                    .remove(&(acct.clone(), "ws-active".into()));
-
-                shell
-                    .cloud
-                    .access
-                    .insert(acct.clone(), AccountAccess::Sealed);
-                assert_parity(shell, "cloud account sealed");
-                shell
-                    .cloud
-                    .access
-                    .insert(acct.clone(), AccountAccess::Active);
-
-                bind_cloud_for_test(shell, "https://cloud.example.com/", "user-1", "ws-ro", true);
-                assert_parity(shell, "cloud catalog read_only");
-                shell.sync_contributions_for_frame(cx);
-                assert!(!editor_a.read(cx).has_host_action_handler());
-
-                // Switch back to writable cloud workspace -> rebinds both editors.
-                bind_cloud_for_test(
-                    shell,
-                    "https://other.example.com/",
-                    "user-2",
-                    "ws-rw",
-                    false,
+            }
+            shell.sync_contributions_for_frame(cx);
+            for (editor, readonly) in [&editor_a, &editor_b].into_iter().zip(readonly) {
+                let view = editor.read(cx);
+                assert_eq!(view.has_host_action_handler(), !readonly, "{case}");
+                assert_eq!(
+                    view.host_actions().format_toolbar.is_empty(),
+                    readonly,
+                    "{case}"
                 );
-                assert_parity(shell, "cloud writable account 2");
-                shell.sync_contributions_for_frame(cx);
-                assert!(editor_a.read(cx).has_host_action_handler());
-                assert!(editor_b.read(cx).has_host_action_handler());
+                assert_eq!(
+                    view.host_actions().slash_menu.is_empty(),
+                    readonly,
+                    "{case}"
+                );
+            }
+        };
 
-                // 6. Close pane B -> unbinds editor B while pane A stays bound.
-                assert!(shell.state.split.close_pane(1));
-                shell.sync_contributions_for_frame(cx);
-                assert!(!editor_b.read(cx).has_host_action_handler());
-                assert!(editor_b.read(cx).host_actions().format_toolbar.is_empty());
-                assert!(editor_a.read(cx).has_host_action_handler());
+        assert_panes(shell, cx, "local", [false, false]);
+        assert!(shell.toggle_pane_lock(pane_a, tab_a, &doc_id));
+        assert_panes(shell, cx, "first pane locked", [true, false]);
+        assert!(!shell.toggle_pane_lock(pane_a, tab_a, &doc_id));
+        assert_panes(shell, cx, "first pane unlocked", [false, false]);
 
-                // 7. Navigate pane A off document to AllDocs -> unbinds editor A.
-                let nav_scope = shell.state.current_scope();
-                shell.state.split.panes[0].navigate(nav_scope, DesktopRoute::AllDocs, None);
-                shell.sync_contributions_for_frame(cx);
-                assert!(!editor_a.read(cx).has_host_action_handler());
-                assert!(editor_a.read(cx).host_actions().format_toolbar.is_empty());
-            })
-            .expect("parity and unbind regression");
+        shell.state.store.trash_doc(&doc_id, 1_700_000_002_000);
+        assert_panes(shell, cx, "document in trash", [true, true]);
+        shell.state.store.restore_doc(&doc_id, 1_700_000_003_000);
+        assert_panes(shell, cx, "document restored", [false, false]);
+
+        shell.state.store.sqlite_backing = Some(crate::sqlite_loader::SqliteLazyBacking::new(
+            "readonly.affine",
+            "readonly",
+            0,
+        ));
+        assert_panes(shell, cx, "read-only SQLite", [true, true]);
+        shell.state.store.sqlite_backing = None;
+        assert_panes(shell, cx, "writable local workspace", [false, false]);
+
+        let account = bind_cloud_for_test(
+            shell,
+            "https://cloud.example.com/",
+            "user-1",
+            "ws-active",
+            false,
+        );
+        shell
+            .cloud
+            .accounts
+            .get_mut(&account)
+            .expect("account")
+            .workspaces
+            .push(RemoteWorkspace {
+                id: "ws-other".into(),
+                name: "Other".into(),
+                read_only: true,
+            });
+        shell
+            .cloud
+            .workspace_access
+            .insert((account.clone(), "ws-other".into()), AccountAccess::Sealed);
+        shell
+            .cloud
+            .set_workspace_write_fenced(account.clone(), "ws-other".into(), true);
+        assert_panes(shell, cx, "other workspace blocked", [false, false]);
+
+        shell
+            .cloud
+            .set_workspace_write_fenced(account.clone(), "ws-active".into(), true);
+        assert_panes(shell, cx, "active workspace write fence", [true, true]);
+        shell
+            .cloud
+            .set_workspace_write_fenced(account.clone(), "ws-active".into(), false);
+        assert_panes(shell, cx, "write fence removed", [false, false]);
+
+        let active = (account.clone(), "ws-active".to_owned());
+        for (access, readonly) in [
+            (AccountAccess::Active, false),
+            (AccountAccess::ReauthRequired, false),
+            (AccountAccess::VaultLocked, true),
+            (AccountAccess::SignedOut, true),
+            (AccountAccess::Sealed, true),
+        ] {
+            shell.cloud.workspace_access.insert(active.clone(), access);
+            assert_panes(shell, cx, &format!("workspace {access:?}"), [readonly; 2]);
+            shell.cloud.workspace_access.remove(&active);
+            assert_panes(shell, cx, "workspace access cleared", [false, false]);
+
+            shell.cloud.access.insert(account.clone(), access);
+            assert_panes(shell, cx, &format!("account {access:?}"), [readonly; 2]);
+            shell
+                .cloud
+                .access
+                .insert(account.clone(), AccountAccess::Active);
+            assert_panes(shell, cx, "account access restored", [false, false]);
+        }
+
+        let catalog = shell.cloud.accounts.remove(&account).expect("account");
+        assert_panes(shell, cx, "account missing from catalog", [false, false]);
+        shell.cloud.accounts.insert(account.clone(), catalog);
+        shell.cloud.access.remove(&account);
+        assert_panes(shell, cx, "account access missing", [true, true]);
+        shell.cloud.access.insert(account, AccountAccess::Active);
+        assert_panes(shell, cx, "account access restored", [false, false]);
+
+        bind_cloud_for_test(shell, "https://cloud.example.com/", "user-1", "ws-ro", true);
+        assert_panes(shell, cx, "read-only cloud catalog entry", [true, true]);
+        bind_cloud_for_test(
+            shell,
+            "https://other.example.com/",
+            "user-2",
+            "ws-rw",
+            false,
+        );
+        assert_panes(
+            shell,
+            cx,
+            "writable cloud workspace on another account",
+            [false, false],
+        );
+    });
+}
+
+#[test]
+fn frame_sync_unbinds_editor_actions_on_close_and_navigation() {
+    let ui = Ui::new();
+    open_split_for_actions(&ui);
+
+    ui.shell(|shell, _, cx| {
+        let pane_a = shell.state.split.panes[0].id;
+        let pane_b = shell.state.split.panes[1].id;
+        let editor_a = shell.editor_host.pane_entity(pane_a).expect("first editor");
+        let editor_b = shell
+            .editor_host
+            .pane_entity(pane_b)
+            .expect("second editor");
+        shell.sync_contributions_for_frame(cx);
+        assert!(editor_a.read(cx).has_host_action_handler());
+        assert!(editor_b.read(cx).has_host_action_handler());
+
+        assert!(shell.state.split.close_pane(1));
+        shell.sync_contributions_for_frame(cx);
+        assert!(shell.live_pane(pane_b).is_none());
+        assert!(!editor_b.read(cx).has_host_action_handler());
+        assert!(editor_b.read(cx).host_actions().format_toolbar.is_empty());
+        assert!(editor_a.read(cx).has_host_action_handler());
+
+        let scope = shell.state.current_scope();
+        shell.state.split.panes[0].navigate(scope, DesktopRoute::AllDocs, None);
+        shell.sync_contributions_for_frame(cx);
+        assert!(shell.live_pane(pane_a).is_none());
+        assert!(!editor_a.read(cx).has_host_action_handler());
+        assert!(editor_a.read(cx).host_actions().format_toolbar.is_empty());
     });
 }
 
@@ -680,8 +703,7 @@ fn same_entity_mid_frame_unlock_rebinds_without_page_generation_bump() {
         let old_id = editor.entity_id();
         let old_gen = editor.read(cx).page_generation();
 
-        // Simulate shell unlocked (`is_pane_readonly_fast == false`) while PlaygroundView is still
-        // read-only from the previous locked frame.
+        // The shell has unlocked the pane. The editor is still read-only from the last frame.
         editor.update(cx, |view, cx| view.set_page_readonly(true, cx));
         shows_calls.set(0);
         shell.sync_contributions(cx);
