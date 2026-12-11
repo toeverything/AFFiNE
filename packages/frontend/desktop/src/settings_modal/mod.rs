@@ -86,12 +86,18 @@ pub(crate) fn new_doc_default_mode(state: &crate::DesktopAppState) -> DocMode {
     state.default_doc_mode
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SettingsStartPage {
+    Account,
+    About,
+}
+
 pub(super) struct SettingsModal {
     pub(super) shell: Entity<DesktopShellView>,
     focus: FocusHandle,
     pub(super) palette: DesktopPalette,
     pub(super) pref: ThemePreference,
-    opens_account: bool,
+    start_page: Option<SettingsStartPage>,
 }
 
 pub(crate) fn render_settings_modal(
@@ -99,7 +105,7 @@ pub(crate) fn render_settings_modal(
     _store: &DesktopDocStore,
     _draft_store: &ComposerDraftStore<DesktopDraftBackend>,
     focus: &FocusHandle,
-    opens_account: bool,
+    start_page: Option<SettingsStartPage>,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -108,7 +114,7 @@ pub(crate) fn render_settings_modal(
         focus: focus.clone(),
         palette,
         pref,
-        opens_account,
+        start_page,
     })
 }
 
@@ -150,15 +156,18 @@ impl RenderOnce for SettingsModal {
             )
         };
         let opens_members = self.shell.read(app).state().settings_opens_members;
-        let selection = window.use_keyed_state("desktop.settings.selection", app, |_, _| {
-            if self.opens_account {
-                Page::Account
-            } else if opens_members {
-                Page::Members
-            } else {
-                Page::Appearance
-            }
-        });
+        let start = match self.start_page {
+            Some(SettingsStartPage::Account) => Page::Account,
+            Some(SettingsStartPage::About) => Page::About,
+            None if opens_members => Page::Members,
+            None => Page::Appearance,
+        };
+        let selection = window.use_keyed_state("desktop.settings.selection", app, |_, _| start);
+        if matches!(self.start_page, Some(SettingsStartPage::About))
+            && *selection.read(app) != Page::About
+        {
+            navigation::select(&selection, Page::About, app);
+        }
         let visit = billing_page::BillingVisit::keyed(window, app);
         let billing = self.billing_pages(visit.read(app).open, app);
         #[cfg(not(target_arch = "wasm32"))]

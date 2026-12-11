@@ -48,7 +48,7 @@ use crate::{
     pane_render::render_pane_content,
     peek_view::PeekFocus,
     quick_search::{QUICK_SEARCH_HEIGHT, render_quick_search_modal},
-    settings_modal::render_settings_modal,
+    settings_modal::{SettingsStartPage, render_settings_modal},
     sidebar_tree::SidebarRowIndex,
 };
 
@@ -90,7 +90,7 @@ pub struct DesktopShellView {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) quick_search_focus: FocusHandle,
     pub(crate) settings_focus: FocusHandle,
-    settings_open_account: bool,
+    settings_start_page: Option<SettingsStartPage>,
     collection_editor_focus: FocusHandle,
     header_focus: FocusHandle,
     pub(crate) page_header_focus: FocusHandle,
@@ -167,7 +167,7 @@ impl DesktopShellView {
             focus_handle: cx.focus_handle(),
             quick_search_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
-            settings_open_account: false,
+            settings_start_page: None,
             collection_editor_focus: cx.focus_handle(),
             header_focus: cx.focus_handle(),
             page_header_focus: cx.focus_handle(),
@@ -678,7 +678,7 @@ impl Render for DesktopShellView {
                     &self.state.store,
                     &self.state.draft_store,
                     &self.settings_focus,
-                    std::mem::take(&mut self.settings_open_account),
+                    self.settings_start_page.take(),
                     palette,
                     cx,
                 ));
@@ -740,8 +740,19 @@ impl Render for DesktopShellView {
 }
 
 impl DesktopShellView {
+    /// Show Settings and move the shell's focus into the dialog.
+    pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+    }
+
+    /// Show the About page of Settings from the application menu.
+    pub fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_start_page = Some(SettingsStartPage::About);
+        self.open_settings(window, cx);
+    }
+
     pub(crate) fn open_account_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_open_account = true;
+        self.settings_start_page = Some(SettingsStartPage::Account);
         self.open_settings(window, cx);
     }
 

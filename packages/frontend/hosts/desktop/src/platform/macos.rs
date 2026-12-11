@@ -32,7 +32,11 @@ use crate::{
 ui::actions!(
     affine_desktop,
     [
+        About,
         Settings,
+        Hide,
+        HideOthers,
+        ShowAll,
         NewDoc,
         NewWindow,
         NewPage,
@@ -63,6 +67,19 @@ const WINDOW_CONTROLS_INSET: f32 = 82.0;
 /// The open windows with the pool window that each one writes through.
 type Windows = Rc<RefCell<Vec<(AnyWindowHandle, Rc<OnceCell<Running>>)>>>;
 
+enum OpenEvent {
+    Link(DeepLink),
+    Reopen,
+}
+
+fn queue_open_urls(events: &mpsc::UnboundedSender<OpenEvent>, urls: Vec<String>) {
+    for link in urls.iter().filter_map(|url| DeepLink::parse(url)) {
+        if events.unbounded_send(OpenEvent::Link(link)).is_err() {
+            break;
+        }
+    }
+}
+
 /// Start the app and run the AppKit event loop, with `configure` on the shell of each window.
 /// Returns only when the app cannot start.
 pub fn run(args: LaunchArgs, configure: Option<ShellConfigure>) -> Result<()> {
@@ -82,10 +99,16 @@ pub fn run(args: LaunchArgs, configure: Option<ShellConfigure>) -> Result<()> {
     };
     let pool = WorkspaceSessionPool::open(&data_dir, &electron, clock)?;
     let boot = pool.boot(target, ThemeMode::Light)?;
-    let (links, received) = mpsc::unbounded::<Vec<String>>();
+    let (events, received) = mpsc::unbounded();
+    // Workspace links from the command line already go through Boot.
+    if let Some(link @ DeepLink::Authentication { .. }) = args.link {
+        let _ = events.unbounded_send(OpenEvent::Link(link));
+    }
     let app = ui::Application::with_platform(Rc::new(ui::MacPlatform::new(false)));
-    app.on_open_urls(move |urls| {
-        let _ = links.unbounded_send(urls);
+    let urls = events.clone();
+    app.on_open_urls(move |links| queue_open_urls(&urls, links));
+    app.on_reopen(move |_| {
+        let _ = events.unbounded_send(OpenEvent::Reopen);
     });
     app.run(move |cx| {
         if let Err(error) = launch(pool, boot, received, configure, cx) {
@@ -106,7 +129,7 @@ fn system_theme(appearance: WindowAppearance) -> ThemeMode {
 fn launch(
     pool: Rc<WorkspaceSessionPool>,
     boot: Boot,
-    mut received: mpsc::UnboundedReceiver<Vec<String>>,
+    received: mpsc::UnboundedReceiver<OpenEvent>,
     configure: Option<ShellConfigure>,
     cx: &mut App,
 ) -> Result<()> {
@@ -148,38 +171,35 @@ fn launch(
     })
     .detach();
     bind_menus(pool, windows, configure, cx);
+    receive_open_events(received, cx);
+    cx.activate(true);
+    Ok(())
+}
+
+fn receive_open_events(mut received: mpsc::UnboundedReceiver<OpenEvent>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        while let Some(urls) = received.next().await {
-            for link in urls.iter().filter_map(|url| DeepLink::parse(url)) {
-                let target = match link {
-                    DeepLink::Open(target) => target,
-                    DeepLink::Authentication { link, .. } => {
-                        // The window that started the sign-in takes it, also from the back.
-                        let _ = cx.update(|cx| {
-                            let windows = shell_windows(cx);
-                            route_auth_link(&link, &windows, cx)
-                        });
-                        continue;
+        while let Some(event) = received.next().await {
+            let _ = cx.update(|cx| match event {
+                OpenEvent::Link(DeepLink::Open(target)) => {
+                    focus_front_window(cx, |shell, _, cx| {
+                        if open_target(shell, &target) {
+                            shell.sync_editors(cx);
+                            cx.notify();
+                        }
+                    });
+                }
+                OpenEvent::Link(DeepLink::Authentication { link, .. }) => {
+                    // The window that started the sign-in takes it, also from the back.
+                    let windows = shell_windows(cx);
+                    if route_auth_link(&link, &windows, cx) {
+                        cx.activate(true);
                     }
-                };
-                let _ = cx.update(|cx| {
-                    let window = front_window(cx)?;
-                    window
-                        .update(cx, |shell, window, cx| {
-                            if open_target(shell, &target) {
-                                shell.sync_editors(cx);
-                                cx.notify();
-                            }
-                            window.activate_window();
-                        })
-                        .ok()
-                });
-            }
+                }
+                OpenEvent::Reopen => focus_front_window(cx, |_, _, _| {}),
+            });
         }
     })
     .detach();
-    cx.activate(true);
-    Ok(())
 }
 
 /// Open a window with the shell of `boot`. It shares the workspace store of the pool.
@@ -292,9 +312,32 @@ fn closed_or_asked(running: &OnceCell<Running>, window: &mut Window, cx: &mut Ap
     false
 }
 
-/// The active window, else any window of the app.
+/// The active window, the topmost shell, or any open shell when none is on screen.
 fn front_window(cx: &App) -> Option<WindowHandle<DesktopShellView>> {
-    quit::front_window(cx)
+    cx.active_window()
+        .and_then(|window| window.downcast())
+        .or_else(|| {
+            cx.window_stack()?
+                .into_iter()
+                .find_map(|window| window.downcast())
+        })
+        .or_else(|| quit::front_window(cx))
+}
+
+fn focus_front_window(
+    cx: &mut App,
+    act: impl FnOnce(&mut DesktopShellView, &mut Window, &mut ui::Context<DesktopShellView>),
+) {
+    if let Some(window) = front_window(cx)
+        && window
+            .update(cx, |shell, window, cx| {
+                window.activate_window();
+                act(shell, window, cx);
+            })
+            .is_ok()
+    {
+        cx.activate(true);
+    }
 }
 
 /// Ask whether to quit without the changes that the save could not write.
@@ -389,15 +432,15 @@ fn bind_menus(
             eprintln!("AFFiNE could not open a new window: {error:#}");
         }
     });
-    cx.on_action(move |_: &Settings, cx| {
-        on_front_window(cx, |window, cx| {
-            let _ = window.update(cx, |shell, _, cx| {
-                shell.state_mut().open_settings();
-                shell.sync_editors(cx);
-                cx.notify();
-            });
-        });
+    cx.on_action(|_: &About, cx| {
+        cx.defer(|cx| focus_front_window(cx, DesktopShellView::show_about));
     });
+    cx.on_action(|_: &Settings, cx| {
+        cx.defer(|cx| focus_front_window(cx, DesktopShellView::show_settings));
+    });
+    cx.on_action(|_: &Hide, cx| cx.defer(|cx| cx.hide()));
+    cx.on_action(|_: &HideOthers, cx| cx.defer(|cx| cx.hide_other_apps()));
+    cx.on_action(|_: &ShowAll, cx| cx.defer(|cx| cx.unhide_other_apps()));
     cx.on_action(move |_: &QuickSearch, cx| {
         on_front_window(cx, |window, cx| {
             let _ = window.update(cx, |shell, window, cx| shell.open_search(window, cx));
@@ -434,15 +477,26 @@ fn bind_menus(
     cx.on_action(move |_: &SelectAll, cx| keystroke(cx, "cmd-a"));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-n", NewDoc, None),
         KeyBinding::new("cmd-shift-n", NewWindow, None),
         KeyBinding::new("cmd-w", CloseView, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-,", Settings, None),
     ]);
-    cx.set_menus([
+    cx.set_menus(application_menus());
+}
+
+fn application_menus() -> [Menu; 5] {
+    [
         Menu::new("AFFiNE").items([
+            MenuItem::action("About AFFiNE", About),
             MenuItem::action("Settings…", Settings),
+            MenuItem::separator(),
+            MenuItem::action("Hide AFFiNE", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
             MenuItem::action("Quit AFFiNE", Quit),
         ]),
@@ -468,7 +522,7 @@ fn bind_menus(
         Menu::new("View").items([MenuItem::action("Quick Search", QuickSearch)]),
         // AppKit adds the window items to the menu that is named "Window".
         Menu::new("Window"),
-    ]);
+    ]
 }
 
 #[cfg(test)]
@@ -478,6 +532,7 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    use affine_desktop::{DesktopModal, split_view::DesktopRoute};
     use ui::{Application, ApplicationHandle, HeadlessPlatform};
 
     use super::*;
@@ -591,6 +646,119 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn application_menu_keeps_settings_and_the_standard_hide_and_quit_items() {
+        let menus = application_menus();
+        assert_eq!(
+            menus.each_ref().map(|menu| menu.name.as_ref()),
+            ["AFFiNE", "File", "Edit", "View", "Window"]
+        );
+        let labels: Vec<_> = menus[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "About AFFiNE",
+                "Settings…",
+                "Hide AFFiNE",
+                "Hide Others",
+                "Show All",
+                "Quit AFFiNE",
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_menu_and_shortcut_focus_the_dialog_and_about_selects_its_page() {
+        let host = Host::new("settings", 2, None);
+        let back = host.windows.borrow()[0].0;
+        let back = back.downcast::<DesktopShellView>().unwrap();
+        let settings =
+            |shell: &mut DesktopShellView, window: &mut Window, cx: &mut ui::Context<_>| {
+                assert_eq!(shell.state().modal, Some(DesktopModal::Settings));
+                assert!(window.focused(cx).is_some());
+                assert!(
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("desktop.settings.modal")
+                );
+            };
+        for open in [
+            |host: &Host| host.menu(&Settings),
+            |host: &Host| host.key("cmd-,"),
+        ] {
+            let editor_focus = host.shell(|_, window, cx| window.focused(cx));
+            open(&host);
+            host.shell(|shell, window, cx| {
+                settings(shell, window, cx);
+                assert_ne!(window.focused(cx), editor_focus);
+            });
+            assert!(
+                host.app
+                    .update(|cx| back.read(cx).unwrap().state().modal.is_none())
+            );
+            host.key("escape");
+        }
+
+        host.menu(&Settings);
+        host.menu(&About);
+        host.shell(|shell, window, cx| {
+            settings(shell, window, cx);
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .keys()
+                    .any(|id| { id.starts_with("desktop.settings.about.version.") })
+            );
+        });
+    }
+
+    #[test]
+    fn queued_and_live_deep_links_open_in_the_front_window() {
+        let host = Host::new("open-urls", 2, None);
+        let front = host.front();
+        let workspace = host.shell(|shell, _, _| shell.state().store.active_workspace().id.clone());
+        let (send, receive) = mpsc::unbounded();
+        queue_open_urls(
+            &send,
+            vec![format!("affine://example.com/workspace/{workspace}/all")],
+        );
+        host.app.update(|cx| receive_open_events(receive, cx));
+        host.frame();
+        assert_eq!(host.app.update(|cx| cx.active_window()), Some(front.into()));
+        host.shell(|shell, _, _| {
+            assert_eq!(
+                shell.state().split.active().active_route(),
+                &DesktopRoute::AllDocs
+            );
+        });
+
+        queue_open_urls(
+            &send,
+            vec![
+                format!("affine-beta://example.com/workspace/{workspace}/tag/linked"),
+                format!("https://example.com/workspace/{workspace}/all"),
+            ],
+        );
+        send.unbounded_send(OpenEvent::Reopen).unwrap();
+        host.frame();
+        assert_eq!(host.app.update(|cx| cx.active_window()), Some(front.into()));
+        host.shell(|shell, _, _| {
+            assert_eq!(
+                shell.state().split.active().active_route(),
+                &DesktopRoute::Tag("linked".into())
+            );
+        });
     }
 
     #[test]
