@@ -95,7 +95,7 @@ impl PlaygroundView {
                     find.report = Some(report);
                 }
                 if advance {
-                    self.reveal_find_match(layout, window, cx);
+                    self.reveal_find_match(layout, cx);
                 }
                 cx.notify();
             }

@@ -211,7 +211,7 @@ impl PlaygroundView {
                     .and_then(|id| self.state.workspace.page(id)),
             );
         }
-        self.reveal_find_match(&layout, window, cx);
+        self.reveal_find_match(&layout, cx);
         cx.notify();
     }
 
@@ -255,10 +255,10 @@ impl PlaygroundView {
                 {
                     find.report = None;
                 }
-                self.reveal_find_match(layout, window, cx);
+                self.reveal_find_match(layout, cx);
             }
             FindUpdate::Layout => find.scroll = None,
-            FindUpdate::Replacement => self.reveal_find_match(layout, window, cx),
+            FindUpdate::Replacement => self.reveal_find_match(layout, cx),
             FindUpdate::Unchanged => {}
         }
         let now = self.now_ms(cx);
@@ -274,7 +274,7 @@ impl PlaygroundView {
         }
     }
 
-    fn reveal_find_match(&mut self, layout: &FlowLayout, window: &mut Window, cx: &Context<Self>) {
+    fn reveal_find_match(&mut self, layout: &FlowLayout, cx: &Context<Self>) {
         let now = self.now_ms(cx);
         let top = self.find_top();
         let viewport =
@@ -324,9 +324,6 @@ impl PlaygroundView {
             find.scroll = ((target - self.scroll_y).abs() > 0.5).then(|| {
                 EaseOut::with_duration(f64::from(self.scroll_y), f64::from(target), now, 170.0)
             });
-        }
-        if find.scroll.is_some() {
-            window.request_animation_frame();
         }
     }
 

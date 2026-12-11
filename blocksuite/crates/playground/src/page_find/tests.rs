@@ -130,6 +130,97 @@ fn page_find_prefills_navigates_refreshes_and_restores_focus_in_readonly_page() 
     session.view(|view, _| assert!(view.page_readonly()));
 }
 
+#[cfg(test)]
+mod find_scroll {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn page_find_scrolls_after_navigation_whole_word_and_skipped_replace() {
+        let session = open(800, 420, PlaygroundOptions::default());
+        session.view(|view, cx| view.set_document(fixture(64), cx));
+        session.frame();
+        find_shortcut(&session);
+        set_query(&session, "marker");
+        session.frame();
+
+        let scroll_y = || session.view(|view, _| view.scroll_offset());
+        let check_animation = |start, current: usize| {
+            let opening = session.frame().0;
+            assert_eq!(scroll_y(), start);
+            assert_eq!(
+                opening.elements["overlay.page_find.count"].text.as_deref(),
+                Some(format!("{current} / 2").as_str())
+            );
+            let target = session.view(|view, _| {
+                view.page_find
+                    .as_ref()
+                    .unwrap()
+                    .scroll
+                    .unwrap()
+                    .value_at(f64::INFINITY) as f32
+            });
+            assert_ne!(target, start);
+
+            let mut progress = 0.0;
+            for step in [34, 51] {
+                session.advance_clock(Duration::from_millis(step));
+                session.frame();
+                let next = (scroll_y() - start) / (target - start);
+                assert!(next > progress && next < 1.0);
+                progress = next;
+            }
+            session.advance_clock(Duration::from_millis(85));
+            let settled = session.frame().0;
+            assert_eq!(scroll_y(), target);
+            session.view(|view, _| assert!(view.page_find.as_ref().unwrap().scroll.is_none()));
+            assert!(
+                settled
+                    .elements
+                    .contains_key(&format!("page.find.current.{}.0", current - 1))
+            );
+            settled
+        };
+
+        for (direction, current) in [("down", 2), ("up", 1), ("down", 2)] {
+            let start = scroll_y();
+            assert!(key(&session, direction, Modifiers::default()));
+            check_animation(start, current);
+        }
+        let start = scroll_y();
+        let button = session.frame().0.elements["overlay.page_find.whole_word"].bounds;
+        session.headless.simulate_click(ui::point(
+            ui::px(button.x + button.width * 0.5),
+            ui::px(button.y + button.height * 0.5),
+        ));
+        check_animation(start, 1);
+
+        open_replace_shortcut(&session);
+        set_replacement(&session, "updated");
+        session.frame();
+        let start = scroll_y();
+        assert!(key(&session, "down", Modifiers::default()));
+        check_animation(start, 2);
+        let table_y = scroll_y();
+        let revision = session.view(|view, _| view.doc_rev);
+        assert!(key(&session, "enter", Modifiers::default()));
+        let skipped = check_animation(table_y, 1);
+        assert_eq!(
+            skipped.elements["overlay.page_find.replace_status"]
+                .text
+                .as_deref(),
+            Some("Replaced 0, skipped 1 formatted or unsupported match")
+        );
+        assert_eq!(session.view(|view, _| view.doc_rev), revision);
+
+        session.app.update(|cx| cx.set_reduce_motion(true));
+        assert!(key(&session, "down", Modifiers::default()));
+        assert_eq!(scroll_y(), table_y);
+        session.view(|view, _| assert!(view.page_find.as_ref().unwrap().scroll.is_none()));
+    }
+}
+
 fn key(session: &Session, key: &str, modifiers: Modifiers) -> bool {
     session.app.update(|cx| {
         ui::AnyWindowHandle::from(session.window)
