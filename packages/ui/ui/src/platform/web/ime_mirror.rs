@@ -296,7 +296,9 @@ impl ImeMirror {
             let window = Rc::clone(window);
             move || {
                 window.ime_mirror.sync_scheduled.set(false);
-                sync(&window);
+                if !window.pointer_or_touch_active() {
+                    sync(&window);
+                }
             }
         });
         window

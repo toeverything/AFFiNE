@@ -448,8 +448,11 @@ impl WebWindowInner {
                     predicted_position: None,
                     force: None,
                 }));
-            } else {
-                this.pressed_button.set(None);
+            } else if this.pressed_button.replace(None).is_none() {
+                return;
+            }
+            if !this.pointer_or_touch_active() {
+                this.schedule_ime_mirror_sync();
             }
         })
     }
@@ -464,6 +467,10 @@ impl WebWindowInner {
                 event.prevent_default();
             }
         })
+    }
+
+    pub(crate) fn pointer_or_touch_active(&self) -> bool {
+        self.pressed_button.get().is_some() || !self.touch_ids.borrow().is_empty()
     }
 
     /// See [`ImeMirror::schedule_sync`].

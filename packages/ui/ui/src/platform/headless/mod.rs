@@ -137,6 +137,8 @@ struct HeadlessWindowState {
     sprite_atlas: Arc<dyn PlatformAtlas>,
     renderer: Box<dyn PlatformHeadlessRenderer>,
     input_handler: Option<PlatformInputHandler>,
+    #[cfg(test)]
+    text_input_changes: Vec<crate::TextInputStateChange>,
     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
@@ -190,6 +192,8 @@ impl HeadlessWindow {
             sprite_atlas,
             renderer,
             input_handler: None,
+            #[cfg(test)]
+            text_input_changes: Vec::new(),
             input_callback: None,
             request_frame_callback: None,
             resize_callback: None,
@@ -321,6 +325,11 @@ impl PlatformWindow for HeadlessWindow {
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
         self.0.lock().input_handler.take()
+    }
+
+    #[cfg(test)]
+    fn text_input_state_changed(&self, change: crate::TextInputStateChange) {
+        self.0.lock().text_input_changes.push(change);
     }
 
     fn prompt(
@@ -737,5 +746,109 @@ impl Platform for HeadlessPlatform {
 
     fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
         Rc::new(DummyKeyboardMapper)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        App, AppContext, Application, Context, FocusHandle, InputHandler, IntoElement, Render,
+        TextInputStateChange::*, UTF16Selection, Window, WindowOptions, canvas,
+    };
+    use std::ops::Range;
+
+    type TextRange = Option<Range<usize>>;
+    type Selection = Option<UTF16Selection>;
+    type TextBounds = Option<Bounds<Pixels>>;
+
+    struct TextInput;
+    impl InputHandler for TextInput {
+        fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut App) -> Selection {
+            None
+        }
+        fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> TextRange {
+            None
+        }
+        fn text_for_range(
+            &mut self,
+            _: Range<usize>,
+            _: &mut TextRange,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<String> {
+            None
+        }
+        fn replace_text_in_range(&mut self, _: TextRange, _: &str, _: &mut Window, _: &mut App) {}
+        fn replace_and_mark_text_in_range(
+            &mut self,
+            _: TextRange,
+            _: &str,
+            _: TextRange,
+            _: &mut Window,
+            _: &mut App,
+        ) {
+        }
+        fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+        fn bounds_for_range(&mut self, _: Range<usize>, _: &mut Window, _: &mut App) -> TextBounds {
+            None
+        }
+        fn character_index_for_point(
+            &mut self,
+            _: Point<Pixels>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<usize> {
+            None
+        }
+    }
+
+    struct TextInputs([FocusHandle; 2]);
+    impl Render for TextInputs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let inputs = self.0.clone();
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    for focus in &inputs {
+                        window.handle_input(focus, TextInput, cx);
+                    }
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn draw_notifies_platform_when_text_input_focus_changes() -> Result<()> {
+        let platform = HeadlessPlatform::new(32, 24, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        app.update(|cx| {
+            let inputs = [cx.focus_handle(), cx.focus_handle()];
+            let handle = cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| TextInputs(inputs.clone()))
+            })?;
+            let headless = &platform.windows()[0];
+            for (focus, expected) in [
+                (None, &[][..]),
+                (Some(&inputs[0]), &[FocusGained]),
+                (Some(&inputs[0]), &[]),
+                (Some(&inputs[1]), &[SelectionChanged]),
+                (None, &[FocusLost]),
+            ] {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    if let Some(focus) = focus {
+                        window.focus(focus, cx);
+                    } else {
+                        window.blur(cx);
+                    }
+                    window.draw(cx).clear(cx);
+                })?;
+                assert_eq!(
+                    headless.0.lock().text_input_changes.drain(..).as_slice(),
+                    expected
+                );
+            }
+            Ok(())
+        })
     }
 }

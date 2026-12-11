@@ -3389,6 +3389,13 @@ impl Window {
                 } else {
                     TextInputStateChange::FocusLost
                 });
+        } else if cfg!(any(test, target_family = "wasm"))
+            && previous != focused_text_input
+            && focused_text_input.is_some()
+        {
+            // Keep a dismissed software keyboard closed when focus moves between text inputs.
+            self.platform_window
+                .text_input_state_changed(TextInputStateChange::SelectionChanged);
         }
 
         self.layout_engine.as_mut().unwrap().clear();
@@ -7258,5 +7265,58 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
         Ok(())
     } else {
         ELEMENT_ARENA.try_with(|arena| callback(&mut arena.borrow_mut()))
+    }
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+pub(crate) mod web_text_input {
+    use crate::TextInputStateChange::{self, FocusGained, FocusLost};
+
+    pub(crate) struct TextInputUpdate {
+        pub(crate) show_vk: bool,
+        pub(crate) hide_vk: bool,
+        pub(crate) set_read_only: Option<bool>,
+        pub(crate) sync_mirror: bool,
+    }
+
+    pub(crate) fn text_input_update(
+        touch_input: bool,
+        pointer_or_touch_active: bool,
+        change: TextInputStateChange,
+    ) -> TextInputUpdate {
+        TextInputUpdate {
+            show_vk: touch_input && change == FocusGained,
+            hide_vk: touch_input && change == FocusLost,
+            set_read_only: match (touch_input, change) {
+                (false, FocusGained) => Some(false),
+                (false, FocusLost) => Some(true),
+                _ => None,
+            },
+            sync_mirror: !pointer_or_touch_active,
+        }
+    }
+
+    #[test]
+    fn web_text_input_update_covers_all_focus_and_gesture_states() {
+        use crate::TextInputStateChange::{ContentChanged, SelectionChanged};
+        for (touch_input, change, keyboard_and_read_only) in [
+            (false, FocusGained, (false, false, Some(false))),
+            (false, FocusLost, (false, false, Some(true))),
+            (false, SelectionChanged, (false, false, None)),
+            (false, ContentChanged, (false, false, None)),
+            (true, FocusGained, (true, false, None)),
+            (true, FocusLost, (false, true, None)),
+            (true, SelectionChanged, (false, false, None)),
+            (true, ContentChanged, (false, false, None)),
+        ] {
+            for (active, sync_mirror) in [(false, true), (true, false)] {
+                let update = text_input_update(touch_input, active, change);
+                assert_eq!(
+                    (update.show_vk, update.hide_vk, update.set_read_only),
+                    keyboard_and_read_only
+                );
+                assert_eq!(update.sync_mirror, sync_mirror);
+            }
+        }
     }
 }

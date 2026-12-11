@@ -5,6 +5,7 @@ use crate::platform::web::events::{
 use crate::platform::web::ime_mirror::ImeMirror;
 use crate::platform::web::platform::WebWindowLifecycle;
 use crate::platform::web::viewport::WebViewport;
+use crate::window::web_text_input::text_input_update;
 use std::sync::Arc;
 use std::{cell::Cell, cell::RefCell, rc::Rc};
 
@@ -799,42 +800,22 @@ impl PlatformWindow for WebWindow {
     }
 
     fn text_input_state_changed(&self, change: TextInputStateChange) {
-        // React to editability transitions, not each frame: manually dismissing
-        // the keyboard must remain effective until another editing gesture.
-        // On desktop, the DOM input remains the keyboard event receiver even
-        // when GPUI focuses a read-only surface. Blurring it would also disable
-        // hardware shortcuts, unlike a native window.
-        if self.inner.touch_input {
-            match change {
-                TextInputStateChange::FocusGained => self.inner.show_virtual_keyboard(),
-                TextInputStateChange::FocusLost => self.hide_soft_keyboard(),
-                TextInputStateChange::SelectionChanged | TextInputStateChange::ContentChanged => {
-                    if self.inner.pressed_button.get().is_none()
-                        && self.inner.touch_ids.borrow().is_empty()
-                    {
-                        self.inner.schedule_ime_mirror_sync();
-                    }
-                }
-            }
-            return;
+        let gesture_active = self.inner.pointer_or_touch_active();
+        let update = text_input_update(self.inner.touch_input, gesture_active, change);
+        if update.show_vk {
+            self.inner.show_virtual_keyboard();
+        } else if update.hide_vk {
+            self.hide_soft_keyboard();
         }
-        match change {
-            TextInputStateChange::FocusGained => {
-                self.inner.ime_mirror.set_read_only(false);
-                if !self.inner.ime_mirror.is_focused() {
-                    self.inner.focus_ime_mirror();
-                }
+        // On desktop, the DOM input also receives keyboard shortcuts in read-only mode.
+        if let Some(read_only) = update.set_read_only {
+            self.inner.ime_mirror.set_read_only(read_only);
+            if !read_only && !self.inner.ime_mirror.is_focused() {
+                self.inner.focus_ime_mirror();
             }
-            TextInputStateChange::FocusLost => {
-                self.inner.ime_mirror.set_read_only(true);
-            }
-            TextInputStateChange::SelectionChanged | TextInputStateChange::ContentChanged => {
-                if self.inner.pressed_button.get().is_none()
-                    && self.inner.touch_ids.borrow().is_empty()
-                {
-                    self.inner.schedule_ime_mirror_sync();
-                }
-            }
+        }
+        if update.sync_mirror {
+            self.inner.schedule_ime_mirror_sync();
         }
     }
 
