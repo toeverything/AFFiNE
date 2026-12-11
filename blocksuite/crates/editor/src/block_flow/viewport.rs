@@ -5,11 +5,11 @@ use std::{
 };
 
 use ui::{
-    AnyElement, BoxShadow, Hsla, ShapedLine, SharedString, TextAlign, Window, canvas, div, point,
-    prelude::*, px,
+    AnyElement, Hsla, ShapedLine, SharedString, TextAlign, Window, canvas, div, point, prelude::*,
+    px,
 };
 
-use crate::theme::{FONT_SANS, Palette};
+use crate::theme::{FONT_SANS, Palette, presence_name_tag};
 
 use super::*;
 
@@ -253,7 +253,7 @@ impl FlowLayout {
         });
         PresenceMark {
             client_id: presence.client_id,
-            name: SharedString::from(presence.name.clone()),
+            name: SharedString::from(presence.name.as_str()),
             color: presence.color,
             highlights,
             caret,
@@ -436,29 +436,18 @@ pub fn page_elements(
         if anchor.label.w > 0.0 && viewport.intersects(&anchor.label) {
             let rect = screen(&anchor.label);
             let text = anchor.label_text;
-            let mut label = div()
-                .absolute()
+            let mut label = presence_name_tag(mark.color)
                 .left(px(rect.x))
                 .top(px(rect.y))
                 .w(px(rect.w))
-                .h(px(rect.h))
-                .rounded(px(4.0))
-                .bg(mark.color)
-                .border_1()
-                .border_color(ui::black().opacity(0.2))
-                .shadow(
-                    [BoxShadow::new(px(0.0), px(1.0), ui::black().opacity(0.16))
-                        .blur_radius(px(6.0))]
-                    .into_iter()
-                    .collect(),
-                );
+                .h(px(rect.h));
             if viewport.fully_visible(&anchor.label) {
                 label = label
                     .snapshot(
                         format_args!("page.presence.{}.label", mark.client_id),
                         Some(PAGE_SURFACE_ID),
                     )
-                    .snapshot_text(mark.name.as_str());
+                    .snapshot_text(mark.name);
             }
             elements.push(
                 label
@@ -913,12 +902,12 @@ mod tests {
             scroll_y: code.y - PRESENCE_LABEL_HEIGHT,
             height: code.h + 2.0 * PRESENCE_LABEL_HEIGHT,
         };
-        let make_marks = |layout: &FlowLayout, window: &Window| {
+        let make_marks = |layout: &FlowLayout, window: &Window, name: &str| {
             let palette = PlaygroundTheme::Light.palette();
             layout.presence_marks(
                 &[RemotePresence {
                     client_id: 1,
-                    name: "Alex".into(),
+                    name: name.into(),
                     color: palette.text_primary,
                     blocks: Vec::new(),
                     selection: Some(RemoteSelection {
@@ -938,7 +927,7 @@ mod tests {
         let marks = || {
             app.update(|cx| {
                 handle
-                    .update(cx, |_, window, _| make_marks(&layout, window))
+                    .update(cx, |_, window, _| make_marks(&layout, window, "Alex"))
                     .unwrap()
             })
         };
@@ -946,16 +935,22 @@ mod tests {
         let empty = page_elements(&layout, vec![], viewport, &plain_paint).len();
         let marked = page_elements(&layout, marks(), viewport, &plain_paint);
         assert_eq!(marked.len(), empty + 3);
-        let rendered_layout = layout.clone();
-        let marked_frame = collect_frame(Box::new(move |window| {
-            let marks = make_marks(&rendered_layout, window);
-            page_elements(&rendered_layout, marks, viewport, &plain_paint)
-        }));
-        assert!(marked_frame.contains_key("page.presence.1.caret"));
-        assert_eq!(
-            marked_frame["page.presence.1.label"].text.as_deref(),
-            Some("Alex")
-        );
+        for name in ["", "Alex", "A collaborator with a long name that must fit"] {
+            let rendered_layout = layout.clone();
+            let marked_frame = collect_frame(Box::new(move |window| {
+                let marks = make_marks(&rendered_layout, window, name);
+                page_elements(&rendered_layout, marks, viewport, &PagePaint::default())
+            }));
+            assert!(marked_frame.contains_key("page.presence.1.caret"));
+            let label = marked_frame.get("page.presence.1.label");
+            if name.is_empty() {
+                assert!(label.is_none());
+            } else {
+                let label = label.unwrap();
+                assert_eq!(label.text.as_deref(), Some(name));
+                assert!(label.bounds.width <= 168.0);
+            }
+        }
         let mut scrolled_paint = PagePaint::default();
         scrolled_paint.blocks.insert(
             "code".into(),

@@ -2,11 +2,12 @@
 //! real-time mouse arrow cursor, colored name pill, and `3px` colored selection outlines.
 
 use ui::{
-    AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Edges, Hsla, PathBuilder, ScaledPixels,
+    AnyElement, BorderStyle, Bounds, Corners, Edges, Hsla, PathBuilder, ScaledPixels, SharedString,
     TransformationMatrix, canvas, div, point, prelude::*, px,
 };
 
 use crate::i18n::{Key, Locale};
+use crate::theme::presence_name_tag;
 
 use super::{EDGELESS_VIEWPORT_ID, EdgelessCamera, SpatialItemInfo, WorldRect, rotated_bounds};
 
@@ -30,6 +31,24 @@ pub fn build_remote_presence_overlay(
     viewport_height: f32,
     locale: Locale,
 ) -> Vec<AnyElement> {
+    build_remote_presence_overlay_with_lookup(
+        peers,
+        |id| painted_items.iter().find(|item| item.id == id),
+        camera,
+        viewport_width,
+        viewport_height,
+        locale,
+    )
+}
+
+pub(super) fn build_remote_presence_overlay_with_lookup<'a>(
+    peers: &[EdgelessRemotePeer],
+    lookup: impl Fn(&str) -> Option<&'a SpatialItemInfo>,
+    camera: EdgelessCamera,
+    viewport_width: f32,
+    viewport_height: f32,
+    locale: Locale,
+) -> Vec<AnyElement> {
     if peers.is_empty() {
         return Vec::new();
     }
@@ -37,10 +56,7 @@ pub fn build_remote_presence_overlay(
     let mut elements = Vec::new();
 
     for peer in peers {
-        let mut items = peer
-            .selected_ids
-            .iter()
-            .filter_map(|id| painted_items.iter().find(|item| &item.id == id));
+        let mut items = peer.selected_ids.iter().filter_map(|id| lookup(id));
         if let Some(first) = items.next() {
             let mut rotate = if first.surface_id.is_some() {
                 first.rotate_deg
@@ -123,30 +139,17 @@ pub fn build_remote_presence_overlay(
                 continue;
             }
             let peer_color = peer.color;
-            let name = if peer.name.is_empty() {
-                Key::EditorEdgelessRemoteCursorCollaborator
-                    .t(locale)
-                    .to_owned()
+            let name = SharedString::from(if peer.name.is_empty() {
+                Key::EditorEdgelessRemoteCursorCollaborator.t(locale)
             } else {
-                peer.name.clone()
-            };
+                peer.name.as_str()
+            });
             let snap_id = ui::snap_id!("edgeless.remote_cursor.{}", peer.client_id);
-            let mut label = div()
-                .absolute()
+            let mut label = presence_name_tag(peer_color)
                 .left(px(cx + 22.0))
                 .top(px(cy + 22.0))
                 .px(px(3.0))
                 .h(px(20.0))
-                .rounded(px(4.0))
-                .bg(peer_color)
-                .border_1()
-                .border_color(ui::black().opacity(0.2))
-                .shadow(
-                    [BoxShadow::new(px(0.0), px(1.0), ui::black().opacity(0.16))
-                        .blur_radius(px(6.0))]
-                    .into_iter()
-                    .collect(),
-                )
                 .truncate()
                 .line_height(px(18.0))
                 .text_size(px(12.0))

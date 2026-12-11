@@ -15,7 +15,9 @@ use super::{
     PaintItem, PaintSurfaceBlock, PreparedEdgelessScene, WorldRect, bg_grid_gap,
     build_edgeless_authoring_overlay,
     canvas::{PaintNote, SyncedDocCard},
-    canvas_caption_shift, prepare_edgeless_scene, world_rect,
+    canvas_caption_shift, prepare_edgeless_scene,
+    remote_presence::build_remote_presence_overlay_with_lookup,
+    world_rect,
 };
 
 /// Resolve the default canvas hover cursor for active authoring creation tools.
@@ -235,16 +237,24 @@ pub fn build_edgeless_layer_prepared(
             &state.authoring.painted_items,
             state.authoring.gesture.as_ref(),
         );
-        let remote = super::build_remote_presence_overlay(
+        let authoring = &state.authoring;
+        let remote = build_remote_presence_overlay_with_lookup(
             &state.remote_peers,
-            &state.authoring.painted_items,
+            |id| {
+                // The index stores the last item for each ID. Remote selections use the first.
+                if authoring.painted_index_by_id.len() == authoring.painted_items.len() {
+                    authoring.painted_item(id)
+                } else {
+                    authoring.painted_items.iter().find(|item| item.id == id)
+                }
+            },
             camera,
             input.viewport_width,
             input.viewport_height,
             input.locale,
         );
         let authoring = build_edgeless_authoring_overlay(
-            &state.authoring,
+            authoring,
             camera,
             input.viewport_width,
             input.viewport_height,
@@ -704,7 +714,9 @@ mod tests {
     use serde_json::{Value, json};
     use ui::{Application, HeadlessPlatform};
 
-    use super::super::ShapePreset;
+    use super::super::{
+        DragItemInitial, EdgelessCamera, EdgelessGesture, EdgelessRemotePeer, ShapePreset,
+    };
     use super::*;
     use crate::PlaygroundTheme;
 
@@ -877,6 +889,259 @@ mod tests {
 
     fn surface_shape(id: &str, properties: Value) -> SurfaceElement {
         SurfaceElement::from_properties(id.into(), properties, RichText::default())
+    }
+
+    #[derive(Clone, Copy)]
+    enum PresenceItems {
+        Scene,
+        Duplicate,
+        Replaced,
+    }
+
+    struct PresenceView {
+        state: EdgelessCanvasState,
+        snapshot: PageSnapshot,
+        items: PresenceItems,
+    }
+
+    impl ui::Render for PresenceView {
+        fn render(&mut self, window: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+            let theme = PlaygroundTheme::Light;
+            let input = EdgelessRenderInput {
+                snapshot: &self.snapshot,
+                doc_rev: 1,
+                env_rev: 1,
+                preview_rev: 0,
+                preedit_nonce: 0,
+                theme,
+                palette: &theme.palette(),
+                page_titles: &BTreeMap::new(),
+                images: &HashMap::new(),
+                pdf_previews: None,
+                doc_directory: None,
+                viewport_width: 200.0,
+                viewport_height: 200.0,
+                direction: ui::Direction::Ltr,
+                locale: ui_i18n::Locale::En,
+                form_factor: crate::FormFactor::Desktop,
+                utc_offset_minutes: 0,
+                utc_offset_at: None,
+                editing_selection: None,
+                local_collapsed: None,
+                default_code_line_numbers: None,
+            };
+            let scene = prepare_edgeless_scene(&mut self.state, &input, window);
+            let authoring = &mut self.state.authoring;
+            match self.items {
+                PresenceItems::Scene => {}
+                PresenceItems::Duplicate => {
+                    let first = authoring.painted_item("first").unwrap().clone();
+                    let mut last = authoring.painted_item("second").unwrap().clone();
+                    last.id.clone_from(&first.id);
+                    authoring.set_painted_items(
+                        vec![first, last].into(),
+                        Rc::new(HashMap::from([("first".into(), 1)])),
+                    );
+                }
+                PresenceItems::Replaced => {
+                    let mut first = authoring.painted_item("first").unwrap().clone();
+                    let second = authoring.painted_item("second").unwrap().clone();
+                    first.rect.x = 50.0;
+                    authoring.painted_items = vec![second, first].into();
+                }
+            }
+            build_edgeless_layer_prepared(
+                &mut self.state,
+                scene,
+                &input,
+                window,
+                Vec::new(),
+                true,
+                [],
+            )
+        }
+    }
+
+    #[test]
+    fn remote_presence_preserves_selection_order_geometry_and_clipping() {
+        let snapshot = page_with_children(vec![surface_with_shapes(
+            vec![
+                surface_shape(
+                    "first",
+                    json!({"type":"shape","shapeType":"rect","index":"a0","xywh":[30,40,40,20],"rotate":90}),
+                ),
+                surface_shape(
+                    "second",
+                    json!({"type":"shape","shapeType":"ellipse","index":"a1","xywh":[100,80,20,40],"rotate":90}),
+                ),
+            ],
+            vec![],
+        )]);
+        let color = ui::rgb(0x28787a).into();
+        let platform = HeadlessPlatform::new(200, 200, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(
+                    ui::WindowOptions {
+                        window_bounds: Some(ui::WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(200.0), px(200.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        let mut state = EdgelessCanvasState::new();
+                        state.camera_initialized = true;
+                        cx.new(|_| PresenceView {
+                            state,
+                            snapshot,
+                            items: PresenceItems::Scene,
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        let cases = [
+            (
+                PresenceItems::Scene,
+                &["missing"][..],
+                0.0,
+                false,
+                false,
+                None,
+            ),
+            (
+                PresenceItems::Scene,
+                &["missing", "first"],
+                0.0,
+                false,
+                false,
+                Some(("first", [30., 40., 40., 20.], true)),
+            ),
+            (
+                PresenceItems::Scene,
+                &["missing", "second", "first"],
+                0.0,
+                false,
+                false,
+                Some(("second", [40., 30., 90., 80.], false)),
+            ),
+            (
+                PresenceItems::Scene,
+                &["first", "first"],
+                0.0,
+                false,
+                false,
+                Some(("first", [40., 30., 20., 40.], false)),
+            ),
+            (
+                PresenceItems::Duplicate,
+                &["first"],
+                0.0,
+                false,
+                false,
+                Some(("first", [30., 40., 40., 20.], true)),
+            ),
+            (
+                PresenceItems::Replaced,
+                &["first"],
+                0.0,
+                false,
+                false,
+                Some(("first", [50., 40., 40., 20.], true)),
+            ),
+            (
+                PresenceItems::Scene,
+                &["first"],
+                0.0,
+                true,
+                false,
+                Some(("first", [80., 110., 80., 40.], true)),
+            ),
+            (PresenceItems::Scene, &["first"], 55.0, false, false, None),
+            (PresenceItems::Scene, &["first"], 0.0, false, true, None),
+        ];
+        for (items, ids, pan, drag, capture, marker) in cases {
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.items = items;
+                    view.state.camera = EdgelessCamera::new(pan, 0.0, if drag { 2.0 } else { 1.0 });
+                    view.state.capture_keep_ids = capture.then(Default::default);
+                    view.state.remote_peers = vec![EdgelessRemotePeer {
+                        client_id: 7,
+                        name: String::new(),
+                        color,
+                        cursor_world: Some((135.0, 40.0)),
+                        selected_ids: ids.iter().map(|id| (*id).into()).collect(),
+                    }];
+                    view.state.authoring.gesture = drag.then(|| EdgelessGesture::DragSelection {
+                        start_world: (30.0, 40.0),
+                        current_world: (40.0, 55.0),
+                        initial: vec![DragItemInitial {
+                            id: "first".into(),
+                            kind: super::super::SpatialItemKind::Shape,
+                            surface_id: Some("surface".into()),
+                            rect: WorldRect::new(30.0, 40.0, 40.0, 20.0),
+                            rotate_deg: 90.0,
+                            connector_source: None,
+                            connector_target: None,
+                            connector_label_xywh: None,
+                        }],
+                        shift: false,
+                        alt_clone: false,
+                        pending_dblclick: None,
+                    });
+                    cx.notify();
+                })
+            })
+            .unwrap();
+            platform.windows()[0].request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    let selections: Vec<_> = elements
+                        .iter()
+                        .filter(|(id, _)| id.starts_with("edgeless.remote_selection."))
+                        .collect();
+                    let outline = window
+                        .rendered_scene()
+                        .quads
+                        .iter()
+                        .find(|quad| quad.border_color == color);
+                    if let Some((id, [x, y, w, h], rotated)) = marker {
+                        assert_eq!(selections.len(), 1);
+                        let (key, snapshot) = selections[0];
+                        assert_eq!(key, &format!("edgeless.remote_selection.7.{id}"));
+                        assert_eq!(snapshot.bounds, ui::SnapshotRect::new(x, y, w, h));
+                        assert_eq!(
+                            outline.unwrap().transformation == TransformationMatrix::unit(),
+                            !rotated,
+                        );
+                    } else {
+                        assert!(selections.is_empty(), "{ids:?}");
+                        assert_eq!(outline.is_some(), pan != 0.0);
+                    }
+                    if !capture && !drag {
+                        let cursor = &elements["edgeless.remote_cursor.7"];
+                        assert_eq!(
+                            cursor.text.as_deref(),
+                            Some(
+                                crate::i18n::Key::EditorEdgelessRemoteCursorCollaborator
+                                    .t(ui_i18n::Locale::En)
+                            ),
+                        );
+                    } else {
+                        assert!(!elements.contains_key("edgeless.remote_cursor.7"));
+                    }
+                    assert!(!elements.contains_key("edgeless.remote_cursor.7.label"));
+                })
+            })
+            .unwrap();
+        }
     }
 
     #[test]

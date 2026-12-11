@@ -6,13 +6,28 @@
 use std::{borrow::Cow, sync::OnceLock};
 
 use ui::{
-    App, Bounds, BoxShadow, Hsla, Pixels, SharedString, TransformationMatrix, Window, point, px,
+    App, Bounds, BoxShadow, Div, Hsla, Pixels, SharedString, TransformationMatrix, Window, div,
+    point, prelude::*, px,
 };
 
 pub use ui_tokens::{
     DARK_THEME, FONT_CODE, FONT_SANS, IconDef, LIGHT_THEME, TYPOGRAPHY, ThemeMode, ThemeTokens,
     bundled_font_bytes, bundled_script_font_bytes, icon_by_name, icons, tokens,
 };
+
+pub(crate) fn presence_name_tag(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .rounded(px(4.0))
+        .bg(color)
+        .border_1()
+        .border_color(ui::black().opacity(0.2))
+        .shadow(
+            [BoxShadow::new(px(0.0), px(1.0), ui::black().opacity(0.16)).blur_radius(px(6.0))]
+                .into_iter()
+                .collect(),
+        )
+}
 
 /// Registers the tracked repository fonts (`Inter`, `IBM Plex Mono`, `Noto Sans Arabic`,
 /// and `Noto Sans Hebrew`) into the active `TextSystem`.
