@@ -1871,9 +1871,13 @@ impl PlatformWindow for MacWindow {
             .spawn(async move {
                 if !closed.load(Ordering::Acquire) {
                     let window = unsafe { &*window.cast::<NSWindow>() };
-                    if !window.isVisible() {
+                    let was_miniaturized = window.isMiniaturized();
+                    if was_miniaturized || !window.isVisible() {
                         let view = unsafe { &*view.cast::<NSView>() };
                         view.setNeedsDisplay(true);
+                    }
+                    if was_miniaturized {
+                        window.deminiaturize(None);
                     }
                     window.makeKeyAndOrderFront(None);
                 }
