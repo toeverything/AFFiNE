@@ -61,8 +61,8 @@ pub(crate) use doc_info_sheet::{
 };
 pub(crate) use journals::{
     DAY_CELL_H, DAY_TARGET_H, JOURNAL_MONTH_VIEWPORT, JOURNALS_WEEK_STRIP, day_target_inset,
-    format_local_ms, format_utc_ms, journal_day_start_ms, journal_month_viewport_height,
-    month_weeks, shift_iso_date, shift_iso_month, week_days_for_date,
+    format_local_ms, journal_day_start_ms, journal_month_viewport_height, month_weeks,
+    shift_iso_date, shift_iso_month, week_days_for_date,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use native_media::MAX_PICKED_MEDIA_BYTES;
@@ -748,5 +748,222 @@ impl Render for MobileShellView {
 
         root.child(self.a11y_publish_canvas(a11y_bounds, cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod local_time_tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use affine_client::remote::{
+        Comment, CommentDocMode, CommentEntry, DocHistoryEntry, InviteLinkInfo, InviteLinkTtl,
+        Notification, NotificationKind, NotificationLevel, Reply, WorkspaceCapabilities,
+        comment_body,
+    };
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui::{
+        AppContext, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point, size,
+    };
+
+    use super::*;
+    use crate::state::{
+        HistoryPanel, HistoryTab, MembersPanel, MobileSheet, MobileTab, RestoreStep,
+    };
+    use crate::{Locale, build_accessibility_tree, register_mobile_fonts, seed_showcase_state};
+
+    const EARLY_UTC: i64 = 1_763_692_200_000;
+    const LATE_UTC: i64 = 1_764_020_700_000;
+
+    fn timestamp_fixture() -> MobileAppState {
+        let mut state = seed_showcase_state(Locale::En, ui_tokens::ThemeMode::Light, "2025-11-21");
+        state.switch_tab(MobileTab::Explorer, 0.0);
+        for doc in state.active_workspace_mut().docs_mut() {
+            doc.updated_at_ms = EARLY_UTC;
+        }
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://example.com").unwrap(),
+            user_id: "test-user".into(),
+        };
+        state.register_signed_in_account(scope.clone(), "lin@example.com", "Cloud", 0.0);
+        state.discussion.inbox.supported = true;
+        state.follow_inbox_account();
+        let inbox = &mut state.discussion.inbox;
+        inbox.started = true;
+        inbox.loaded = true;
+        inbox.entries.push(Notification {
+            id: "notice".into(),
+            kind: NotificationKind::Comment,
+            level: NotificationLevel::Default,
+            read: false,
+            created_at_ms: EARLY_UTC,
+            updated_at_ms: EARLY_UTC,
+            target: Default::default(),
+        });
+        let entry = |id: &str, updated_at_ms| CommentEntry {
+            id: id.into(),
+            author: None,
+            content: comment_body("Review the plan", None, CommentDocMode::Page),
+            created_at_ms: EARLY_UTC,
+            updated_at_ms,
+        };
+        state.discussion.comments.rows.threads.push(Comment {
+            entry: entry("thread", EARLY_UTC),
+            resolved: false,
+            replies: vec![Reply {
+                entry: entry("reply", LATE_UTC),
+                comment_id: "thread".into(),
+            }],
+        });
+        state.discussion.comments.loaded = true;
+        state.collab.history = Some(HistoryPanel {
+            workspace_id: state.active_workspace_id().into(),
+            doc_id: "doc-arch".into(),
+            scope: scope.clone(),
+            entries: vec![DocHistoryEntry {
+                timestamp_ms: EARLY_UTC,
+                opaque_version_token: "v1".into(),
+                editor_name: Some("Lin".into()),
+                editor_avatar_url: None,
+            }],
+            has_more: false,
+            loaded: true,
+            selected: None,
+            preview: Default::default(),
+            snapshot: None,
+            diff: None,
+            tab: HistoryTab::Preview,
+            restore: RestoreStep::Idle,
+            message: None,
+            queued: false,
+        });
+        state.collab.members = Some(MembersPanel {
+            workspace_id: state.active_workspace_id().into(),
+            workspace_name: "Test workspace".into(),
+            scope,
+            capabilities: Some(WorkspaceCapabilities {
+                users_read: true,
+                users_manage: true,
+                administrators_manage: true,
+                transfer_owner: true,
+                is_owner: true,
+                is_admin: false,
+                seat_limit: None,
+                member_count: 0,
+                is_team: true,
+                is_selfhosted: false,
+            }),
+            members: Vec::new(),
+            total_count: 0,
+            has_more: false,
+            invite_link: Some(InviteLinkInfo {
+                link: "https://example.com/invite/test".into(),
+                expire_at_ms: EARLY_UTC,
+            }),
+            link_ttl: InviteLinkTtl::OneWeek,
+            selected: None,
+            confirm: None,
+            leave: None,
+            message: None,
+        });
+        state
+    }
+
+    #[test]
+    fn explorer_and_sheet_timestamps_follow_the_host_offset_in_frames_and_history_a11y() {
+        let platform = HeadlessPlatform::new(390, 844, 2.0);
+        let handle = Rc::new(Cell::new(None));
+        let window_out = handle.clone();
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            register_mobile_fonts(cx).unwrap();
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(390.0), px(844.0)),
+                ))),
+                ..Default::default()
+            };
+            window_out.set(Some(
+                cx.open_window(options, |_, cx| {
+                    cx.new(|cx| MobileShellView::new(timestamp_fixture(), cx))
+                })
+                .unwrap(),
+            ));
+        });
+        let window = handle.take().unwrap();
+
+        for (offset, early, late) in [
+            (540, "2025-11-21 11:30", "2025-11-25 06:45"),
+            (-300, "2025-11-20 21:30", "2025-11-24 16:45"),
+        ] {
+            let expires = affine_i18n::mobile_collab_invite_link_expires(Locale::En, &early);
+            for (sheet, labels) in [
+                (MobileSheet::None, &[("mobile.explorer.doc.", early)][..]),
+                (
+                    MobileSheet::Notifications,
+                    &[("mobile.sheet.notifications.entry.0.created", early)][..],
+                ),
+                (
+                    MobileSheet::Comments,
+                    &[
+                        ("mobile.sheet.comments.thread.0.updated", early),
+                        ("mobile.sheet.comments.thread.0.reply.0.updated", late),
+                    ][..],
+                ),
+                (
+                    MobileSheet::History,
+                    &[("mobile.sheet.history.entry.0.time", early)][..],
+                ),
+                (
+                    MobileSheet::Members,
+                    &[("mobile.sheet.members.link_expires", expires.as_str())][..],
+                ),
+            ] {
+                app.update(|cx| {
+                    window
+                        .update(cx, |view, _, cx| {
+                            view.state.utc_offset_minutes = offset;
+                            view.state.open_sheet(sheet, 0.0);
+                            view.state.settle_animations(500.0);
+                            cx.notify();
+                        })
+                        .unwrap();
+                });
+                platform.windows()[0].request_frame();
+                platform.run_until_parked();
+
+                app.update(|cx| {
+                    window
+                        .update(cx, |view, window, _| {
+                            let elements = &window.frame_snapshot().elements;
+                            for (id, expected) in labels {
+                                if sheet == MobileSheet::None {
+                                    let timestamps: Vec<_> = elements
+                                        .iter()
+                                        .filter(|(key, _)| key.starts_with(id))
+                                        .map(|(_, snapshot)| snapshot.text.as_deref())
+                                        .collect();
+                                    assert!(!timestamps.is_empty(), "no Explorer card timestamps");
+                                    assert!(
+                                        timestamps.iter().all(|value| *value == Some(*expected))
+                                    );
+                                } else {
+                                    let element = elements.get(*id).unwrap_or_else(|| {
+                                        panic!("{sheet:?} at offset {offset} did not render {id}")
+                                    });
+                                    assert_eq!(element.text.as_deref(), Some(*expected), "{id}");
+                                }
+                            }
+                            if sheet == MobileSheet::History {
+                                let tree = build_accessibility_tree(&mut view.state, 390.0, 844.0);
+                                assert_eq!(
+                                    tree.node("mobile.sheet.history.entry.0").unwrap().name,
+                                    early
+                                );
+                            }
+                        })
+                        .unwrap();
+                });
+            }
+        }
     }
 }

@@ -232,7 +232,7 @@ pub(super) fn append_collab_sheet_a11y_nodes(
             for (idx, entry) in panel.entries.iter().enumerate() {
                 rows.push(row(
                     format!("mobile.sheet.history.entry.{idx}"),
-                    crate::views::format_utc_ms(entry.timestamp_ms),
+                    crate::views::format_local_ms(entry.timestamp_ms, state.utc_offset_minutes),
                     panel.selected == Some(idx),
                 ));
             }

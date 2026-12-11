@@ -10,8 +10,8 @@ use std::collections::HashMap;
 
 use affine_i18n::Key;
 use ui::{
-    Context, Direction, EntityId, FocusHandle, IntoElement, ParentElement, Styled, Window, canvas,
-    div, px,
+    Context, Direction, EntityId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Styled, Window, canvas, div, px,
 };
 use ui_i18n::Locale;
 use ui_kit::{LogicalStyled, VirtualList};
@@ -29,7 +29,7 @@ use super::{
         note, segmented, tappable,
     },
     field_text::LineText,
-    format_utc_ms, row_dir,
+    format_local_ms, row_dir,
     sign_in_sheet::{CloudFieldSpec, render_cloud_field},
 };
 
@@ -131,6 +131,7 @@ pub(super) fn render_members_content(
             ))
             .child(invite_link_card(
                 panel,
+                state.utc_offset_minutes,
                 accepts_input,
                 palette,
                 dir,
@@ -309,6 +310,7 @@ pub(super) fn render_members_content(
 #[allow(clippy::too_many_arguments)]
 fn invite_link_card(
     panel: &MembersPanel,
+    utc_offset_minutes: i32,
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
@@ -319,6 +321,10 @@ fn invite_link_card(
     let mut body = card(palette).p(px(12.0)).gap(px(10.0));
     match &panel.invite_link {
         Some(link) => {
+            let expires = affine_i18n::mobile_collab_invite_link_expires(
+                locale,
+                &format_local_ms(link.expire_at_ms, utc_offset_minutes),
+            );
             body = body
                 .child(
                     div()
@@ -329,14 +335,11 @@ fn invite_link_card(
                         .align_start_for(dir)
                         .child(link.link.clone()),
                 )
-                .child(note(
-                    &affine_i18n::mobile_collab_invite_link_expires(
-                        locale,
-                        &format_utc_ms(link.expire_at_ms),
-                    ),
-                    palette,
-                    dir,
-                ))
+                .child(
+                    note(&expires, palette, dir)
+                        .snapshot(ui::snap_id!("{MEMBERS}.link_expires"), None)
+                        .snapshot_text(expires),
+                )
                 .child(
                     row_dir(dir)
                         .w_full()

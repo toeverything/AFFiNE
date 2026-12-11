@@ -1,6 +1,6 @@
 use blocksuite_playground_doc::{
     DocResult,
-    read::BlockContent,
+    read::{BlockContent, RichText},
     schema::{BlockSpec, ListType, ParagraphType},
 };
 use ui::{Context, Window};
@@ -221,7 +221,26 @@ fn match_inline_markdown(line: &str) -> Option<InlineMatch> {
 }
 
 fn match_bare_url(line: &str, delta: &[TextDeltaOp]) -> Option<InlineMatch> {
-    let candidate = line.rsplit(' ').next()?;
+    let token = line.rsplit(' ').next()?;
+    let trimmed = token.trim_start_matches(['-', '(', '[', '{', '<', '\'', '"', '~']);
+    let mut candidate =
+        trimmed.trim_end_matches([')', ']', '}', '>', '.', ',', ';', ':', '!', '?', '\'', '"']);
+    if trimmed[candidate.len()..].contains(')') {
+        // Keep the closing parentheses that pair with an opening parenthesis in the URL.
+        let mut opens = 0usize;
+        let mut end = candidate.len();
+        for (index, byte) in trimmed.bytes().enumerate() {
+            match byte {
+                b'(' => opens += 1,
+                b')' if opens > 0 => {
+                    opens -= 1;
+                    end = end.max(index + 1);
+                }
+                _ => {}
+            }
+        }
+        candidate = &trimmed[..end];
+    }
     let (scheme, rest) = candidate.split_once("://")?;
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         || rest.is_empty()
@@ -242,35 +261,39 @@ fn match_bare_url(line: &str, delta: &[TextDeltaOp]) -> Option<InlineMatch> {
             url::Url::parse(candidate).ok()?.host_str()?.to_owned()
         }
     };
-    let tld = host.rsplit('.').next()?;
-    if !matches!(
-        tld,
-        "cat"
-            | "co"
-            | "com"
-            | "de"
-            | "dev"
-            | "edu"
-            | "eu"
-            | "gov"
-            | "info"
-            | "io"
-            | "jp"
-            | "me"
-            | "mil"
-            | "moe"
-            | "net"
-            | "org"
-            | "pro"
-            | "ru"
-            | "top"
-            | "uk"
-            | "xyz"
-    ) {
-        return None;
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let address = authority.rsplit('@').next()?.split(':').next()?;
+        // The URL parser expands abbreviated and hexadecimal IPv4 addresses.
+        if address.split('.').count() != 4
+            || !address.split('.').all(|octet| {
+                octet.bytes().all(|byte| byte.is_ascii_digit()) && octet.parse::<u8>().is_ok()
+            })
+        {
+            return None;
+        }
+    } else if host != "localhost" {
+        let (_, tld) = host.rsplit_once('.')?;
+        let valid_labels = host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+        let valid_tld = tld.len() >= 2
+            && (tld.bytes().all(|byte| byte.is_ascii_alphabetic())
+                || tld
+                    .strip_prefix("xn--")
+                    .is_some_and(|payload| payload.len() >= 2 && !payload.starts_with('-')));
+        if !valid_labels || !valid_tld {
+            return None;
+        }
     }
 
-    let start_byte = line.len() - candidate.len();
+    let start_byte = line.len() - trimmed.len();
     let start = line[..start_byte].encode_utf16().count() as u64;
     let length = candidate.encode_utf16().count() as u64;
     let (_, tail) = blocksuite_playground_doc::session::split_delta(delta, start).ok()?;
@@ -295,6 +318,23 @@ fn match_bare_url(line: &str, delta: &[TextDeltaOp]) -> Option<InlineMatch> {
         attrs: TextAttributes::from([("link".into(), Any::String(candidate.into()))]),
         replace_with_embed_space: false,
     })
+}
+
+pub(super) fn bare_url_at_caret(
+    text: &RichText,
+    offset: u64,
+) -> Option<(u64, u64, TextAttributes)> {
+    let end = TextBiIndex::new(&text.plain).utf16_to_utf8_clamped(offset);
+    let before_caret = &text.plain[..end];
+    if before_caret.contains('\n') {
+        return None;
+    }
+    let matched = match_bare_url(before_caret, &text.delta)?;
+    let start = before_caret[..matched.start_byte].encode_utf16().count() as u64;
+    let length = before_caret[matched.start_byte..][..matched.target_bytes]
+        .encode_utf16()
+        .count() as u64;
+    Some((start, length, matched.attrs))
 }
 
 impl PlaygroundView {
@@ -607,7 +647,7 @@ impl PlaygroundView {
                     delete: close_utf16,
                 });
             }
-            match_start_utf16 + target_utf16 + u64::from(!is_enter)
+            offset + pre_insert_utf16 - open_utf16 - close_utf16
         };
 
         let commit = page.apply_text_delta(id, "prop:text", &delta, now)?;
@@ -650,29 +690,109 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bare_url_matches_only_unmarked_http_text_with_a_common_tld() {
-        for (text, mark, expected) in [
-            ("https://example.com/docs", None, Some(0)),
-            ("😀 https://example.org?q=one", None, Some("😀 ".len())),
-            ("http://[invalid", None, None),
-            ("https://localhost", None, None),
-            ("example.com", None, None),
-            ("https://example.com", Some(("code", Any::True)), None),
+    fn bare_url_links_http_hosts_and_keeps_delimiters_out_of_the_mark() {
+        for (text, expected) in [
+            ("https://claude.ai", Some("https://claude.ai")),
+            ("https://linear.app", Some("https://linear.app")),
+            ("https://notion.so", Some("https://notion.so")),
+            ("https://example.cn", Some("https://example.cn")),
+            ("https://example.dev/", Some("https://example.dev/")),
+            ("HTTPS://EXAMPLE.IO", Some("HTTPS://EXAMPLE.IO")),
+            ("https://xn--i-7iq.ws", Some("https://xn--i-7iq.ws")),
+            ("https://example.xn--p1ai", Some("https://example.xn--p1ai")),
+            ("https://example.xn--", None),
+            ("https://example.xn--a", None),
+            ("https://example.xn---abc", None),
+            ("https://example.xn--abc-", None),
+            ("https://.com", None),
+            ("https://foo..com", None),
+            ("https://-a.com", None),
+            ("https://a-.com", None),
+            ("https://a_b.com", None),
+            ("https://新华网.cn/東京", Some("https://新华网.cn/東京")),
+            ("http://127.0.0.1:8080/a", Some("http://127.0.0.1:8080/a")),
             (
-                "https://example.com",
-                Some(("link", Any::String("https://elsewhere.com".into()))),
-                None,
+                "http://255.255.255.255:80",
+                Some("http://255.255.255.255:80"),
             ),
+            ("http://999.0.0.1", None),
+            ("http://127.1", None),
+            (
+                "http://localhost:3000/docs",
+                Some("http://localhost:3000/docs"),
+            ),
+            ("https://localhost", Some("https://localhost")),
+            ("https://localhost:65536", None),
+            (
+                "😀 (https://example.org?q=one),",
+                Some("https://example.org?q=one"),
+            ),
+            (
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                Some("https://en.wikipedia.org/wiki/Rust_(programming_language)"),
+            ),
+            (
+                "(https://example.org/a_(b)),",
+                Some("https://example.org/a_(b)"),
+            ),
+            (
+                "https://example.org/a)_(b).",
+                Some("https://example.org/a)_(b)"),
+            ),
+            (
+                "https://example.org/a_(b_(c.)))!",
+                Some("https://example.org/a_(b_(c.))"),
+            ),
+            ("see https://example.app...?!", Some("https://example.app")),
+            ("https://foo.a", None),
+            ("foo.a", None),
+            ("1.2", None),
+            ("http://1.2", None),
+            ("http://[invalid", None),
+            ("https:///example.com", None),
+            ("https://example.com/path<fragment", None),
+            ("ftp://example.com", None),
+            ("example.com", None),
+            ("ordinary word", None),
         ] {
             let delta = [TextDeltaOp::Insert {
                 insert: TextInsert::Text(text.into()),
-                format: mark.map(|(name, value)| TextAttributes::from([(name.into(), value)])),
+                format: None,
             }];
-            assert_eq!(
-                match_bare_url(text, &delta).map(|matched| matched.start_byte),
-                expected,
-                "{text}"
-            );
+            let linked = match_bare_url(text, &delta).map(|matched| {
+                let label = &text[matched.start_byte..][..matched.target_bytes];
+                assert_eq!(matched.attrs.get("link"), Some(&Any::String(label.into())));
+                assert_eq!(matched.start_byte, text.find(label).unwrap());
+                label
+            });
+            assert_eq!(linked, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn bare_url_rejects_dns_labels_longer_than_63_bytes() {
+        for (label_len, accepted) in [(63, true), (64, false)] {
+            let url = format!("https://{}.com", "a".repeat(label_len));
+            let delta = [TextDeltaOp::Insert {
+                insert: TextInsert::Text(url.clone()),
+                format: None,
+            }];
+            assert_eq!(match_bare_url(&url, &delta).is_some(), accepted, "{url}");
+        }
+    }
+
+    #[test]
+    fn bare_url_keeps_existing_links_and_inline_code() {
+        let text = "https://example.app";
+        for (mark, value) in [
+            ("code", Any::True),
+            ("link", Any::String("https://elsewhere.com".into())),
+        ] {
+            let delta = [TextDeltaOp::Insert {
+                insert: TextInsert::Text(text.into()),
+                format: Some(TextAttributes::from([(mark.into(), value)])),
+            }];
+            assert!(match_bare_url(text, &delta).is_none(), "{mark}");
         }
     }
 }

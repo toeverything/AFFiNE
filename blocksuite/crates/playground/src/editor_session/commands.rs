@@ -488,14 +488,34 @@ impl PlaygroundView {
             let new_id = self.fresh_block_id();
             focus = DocPoint::new(&new_id, 0);
             let locally_collapsed = self.flow.local_collapsed.contains(&id);
-            self.page_mut()?.split_text_block_with_collapsed(
-                &id,
-                &new_id,
-                offset,
-                spec,
-                locally_collapsed,
-                now,
-            )?
+            let link = match &node.content {
+                BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. }
+                    if self.editor.preedit.is_none() =>
+                {
+                    markdown::bare_url_at_caret(text, offset)
+                }
+                _ => None,
+            };
+            let split = |page: &mut PageDocSession| {
+                page.split_text_block_with_collapsed(
+                    &id,
+                    &new_id,
+                    offset,
+                    spec,
+                    locally_collapsed,
+                    now,
+                )
+            };
+            let page = self.page_mut()?;
+            if let Some((start, length, attrs)) = link {
+                page.structural_edit(now, |page| {
+                    page.format_text(&id, "prop:text", start, length, attrs, now)?;
+                    split(page)?;
+                    Ok(())
+                })?
+            } else {
+                split(page)?
+            }
         } else {
             let Some(layout) = self.flow_layout() else {
                 return Ok(());

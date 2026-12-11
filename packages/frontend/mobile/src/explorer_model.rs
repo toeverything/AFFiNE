@@ -92,6 +92,7 @@ pub(crate) struct ExplorerKey {
     target: NavTarget,
     workspace_id: String,
     locale: Locale,
+    utc_offset_minutes: i32,
     docs_rev: u64,
     navigation_rev: u64,
     folders_resolved: bool,
@@ -109,6 +110,7 @@ impl ExplorerKey {
             && self.folder_revision == ws.folder_revision
             && self.folders_resolved == ws.folders_resolved
             && self.locale == state.locale()
+            && self.utc_offset_minutes == state.utc_offset_minutes
             && self.target == *target
             && self.workspace_id == ws.scope.workspace_id
             && self.collapsed == ws.collapsed_folders
@@ -152,6 +154,7 @@ pub(crate) fn explorer_model(state: &mut MobileAppState) -> Arc<ExplorerModel> {
                 target: target.clone(),
                 workspace_id: ws.scope.workspace_id.clone(),
                 locale: state.locale(),
+                utc_offset_minutes: state.utc_offset_minutes,
                 docs_rev: ws.docs_revision(),
                 navigation_rev: ws.navigation_revision,
                 folders_resolved: ws.folders_resolved,

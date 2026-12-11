@@ -162,7 +162,9 @@ fn render_card(
         card_menu_id: ui::SharedString::from(format!("mobile.explorer.card_menu.{}", row.id)),
         updated_label: doc
             .and_then(|d| crate::state::stored_doc_time(d.updated_at_ms))
-            .map(|time| ui::SharedString::from(super::format_utc_ms(time))),
+            .map(|time| {
+                ui::SharedString::from(super::format_local_ms(time, state.utc_offset_minutes))
+            }),
         body_preview: doc.map_or_else(ui::SharedString::default, |d| {
             ui::SharedString::from(d.body_preview.as_str())
         }),
@@ -214,6 +216,9 @@ fn render_card(
                     ui::snap_id!("{}", row.id),
                     Some("mobile.explorer.scroll_viewport"),
                 )
+                .when_some(meta.updated_label.as_deref(), |el, label| {
+                    el.snapshot_text(label)
+                })
             })
             .absolute()
             .top(px(card.top))

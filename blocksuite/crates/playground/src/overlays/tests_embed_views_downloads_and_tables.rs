@@ -1299,6 +1299,12 @@ mod tests {
                 "light-unicode",
                 "https://example.org/東京",
             ),
+            (PlaygroundTheme::Light, "light-app", "https://example.app"),
+            (
+                PlaygroundTheme::Light,
+                "light-paired-parentheses",
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+            ),
         ] {
             let session = open_page(
                 800,
@@ -1340,7 +1346,12 @@ mod tests {
             let markdown = session
                 .view(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
                 .expect("copied Markdown");
-            assert_eq!(markdown, format!("[{url}]({url})"));
+            let expected = if url.contains('(') {
+                format!("[{url}](<{url}>)")
+            } else {
+                format!("[{url}]({url})")
+            };
+            assert_eq!(markdown, expected);
 
             session.undo();
             let text = session.text("url");
@@ -1353,6 +1364,53 @@ mod tests {
             session.undo();
             let text = session.text("url");
             assert_eq!(text.plain, url);
+            assert!(matches!(
+                &text.delta[..],
+                [TextDeltaOp::Insert { format: None, .. }]
+            ));
+        }
+    }
+
+    #[test]
+    fn bare_url_enter_links_before_the_split_and_undo_restores_the_paragraph() {
+        for (url, filename) in [
+            ("https://example.app/東京", "light-app-enter.png"),
+            (
+                "https://example.org/a_(b)",
+                "light-paired-parentheses-enter.png",
+            ),
+        ] {
+            let first = format!("😀 ({url}),");
+            let original = format!("{first} with more text");
+            let session = open_page(800, PlaygroundOptions::default(), |state| {
+                add(home(state), "url", paragraph(&original));
+            });
+            let caret = first.encode_utf16().count();
+            session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection {
+                block_id: "url".into(),
+                start_utf16: caret,
+                end_utf16: caret,
+            })));
+            session.key("enter");
+            let _ = session.settle();
+            save_editor_interaction_evidence(&session, filename);
+            let text = session.text("url");
+            assert_eq!(text.plain, first);
+            assert!(matches!(&text.delta[..], [
+                TextDeltaOp::Insert { insert: y_octo::TextInsert::Text(prefix), format: None },
+                TextDeltaOp::Insert {
+                    insert: y_octo::TextInsert::Text(linked), format: Some(marks),
+                },
+                TextDeltaOp::Insert { insert: y_octo::TextInsert::Text(suffix), format: None },
+            ] if prefix == "😀 (" && linked == url && suffix == "),"
+                && marks.get("link") == Some(&Any::String(url.into()))));
+            let split_id = session.node("n").unwrap().children[1].id.clone();
+            assert_eq!(session.text(&split_id).plain, " with more text");
+
+            session.undo();
+            assert!(session.node(&split_id).is_none());
+            let text = session.text("url");
+            assert_eq!(text.plain, original);
             assert!(matches!(
                 &text.delta[..],
                 [TextDeltaOp::Insert { format: None, .. }]

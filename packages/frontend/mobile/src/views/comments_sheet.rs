@@ -8,8 +8,8 @@ use affine_client::remote::{
 };
 use affine_i18n::Key;
 use ui::{
-    Context, Direction, FocusHandle, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    px,
+    Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, Window, div, px,
 };
 use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
@@ -26,7 +26,7 @@ use super::{
         segmented, tappable,
     },
     field_text::LineText,
-    format_utc_ms, row_dir,
+    format_local_ms, row_dir,
     sign_in_sheet::{CloudFieldSpec, render_cloud_field},
 };
 
@@ -115,6 +115,7 @@ pub(super) fn render_comments_content(
             idx,
             thread,
             &rights,
+            state.utc_offset_minutes,
             palette,
             dir,
             locale,
@@ -169,12 +170,15 @@ fn author_name(author: Option<&CommentAuthor>, locale: Locale) -> &str {
 /// The avatar, name, time, and text of a comment or a reply.
 fn entry_block(
     entry: &CommentEntry,
+    row_id: &str,
     quote: Option<&str>,
+    utc_offset_minutes: i32,
     palette: MobilePalette,
     dir: Direction,
     locale: Locale,
 ) -> ui::Div {
     let name = author_name(entry.author.as_ref(), locale);
+    let updated = SharedString::from(format_local_ms(entry.updated_at_ms, utc_offset_minutes));
     let mut text = column().gap(px(4.0)).flex_1().min_w(px(0.0)).child(
         row_dir(dir)
             .w_full()
@@ -193,7 +197,9 @@ fn entry_block(
                     .flex_shrink(0.0)
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
-                    .child(format_utc_ms(entry.updated_at_ms)),
+                    .snapshot(ui::snap_id!("{row_id}.updated"), None)
+                    .snapshot_text(updated.as_str())
+                    .child(updated),
             ),
     );
     if let Some(quote) = quote {
@@ -319,6 +325,7 @@ fn thread_card(
     idx: usize,
     thread: &Comment,
     rights: &Rights,
+    utc_offset_minutes: i32,
     palette: MobilePalette,
     dir: Direction,
     locale: Locale,
@@ -328,7 +335,9 @@ fn thread_card(
     let id = SharedString::from(format!("{ROOT}.thread.{idx}"));
     let mut head = column().gap(px(6.0)).p(px(12.0)).child(entry_block(
         &thread.entry,
+        &id,
         comment_quote(&thread.entry.content),
+        utc_offset_minutes,
         palette,
         dir,
         locale,
@@ -360,7 +369,15 @@ fn thread_card(
             .py(px(8.0))
             .border_t(px(1.0))
             .border_color(palette.border)
-            .child(entry_block(&reply.entry, None, palette, dir, locale));
+            .child(entry_block(
+                &reply.entry,
+                &rid,
+                None,
+                utc_offset_minutes,
+                palette,
+                dir,
+                locale,
+            ));
         let mut controls = row_dir(dir).w_full().gap(px(4.0)).justify_end();
         let mut has_controls = false;
         if rights.writable && panel.editable(entry) {

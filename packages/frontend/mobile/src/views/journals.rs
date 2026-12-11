@@ -607,7 +607,7 @@ pub(crate) fn format_local_ms(ms: i64, utc_offset_minutes: i32) -> String {
 }
 
 /// Format Unix milliseconds as a UTC `YYYY-MM-DD HH:MM` date and time.
-pub(crate) fn format_utc_ms(ms: i64) -> String {
+fn format_utc_ms(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     let day_secs = secs.rem_euclid(86_400);

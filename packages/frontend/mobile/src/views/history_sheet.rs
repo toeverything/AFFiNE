@@ -7,7 +7,10 @@ use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, PageSnapshot},
     schema::ParagraphType,
 };
-use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px};
+use ui::{
+    Context, Direction, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+    px,
+};
 use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 
@@ -19,7 +22,7 @@ use super::{
         ButtonKind, Segment, badge, button, card, cell, column, message_line, note, segmented,
         tappable,
     },
-    format_utc_ms, row_dir,
+    format_local_ms, row_dir,
 };
 
 const HISTORY: &str = "mobile.sheet.history";
@@ -46,6 +49,7 @@ pub(super) fn render_history_content(
     } else {
         body = body.child(timeline(
             panel,
+            state.utc_offset_minutes,
             accepts_input,
             state.collab.is_busy(),
             palette,
@@ -84,6 +88,7 @@ pub(super) fn render_history_content(
 #[allow(clippy::too_many_arguments)]
 fn timeline(
     panel: &HistoryPanel,
+    utc_offset_minutes: i32,
     accepts_input: bool,
     busy: bool,
     palette: MobilePalette,
@@ -95,6 +100,7 @@ fn timeline(
     let mut list = card(palette);
     for (idx, entry) in panel.entries.iter().enumerate() {
         let selected = panel.selected == Some(idx);
+        let timestamp = SharedString::from(format_local_ms(entry.timestamp_ms, utc_offset_minutes));
         let mut row =
             row_dir(dir)
                 .w_full()
@@ -112,7 +118,9 @@ fn timeline(
                         } else {
                             palette.text_primary
                         })
-                        .child(format_utc_ms(entry.timestamp_ms)),
+                        .snapshot(ui::snap_id!("{HISTORY}.entry.{idx}.time"), None)
+                        .snapshot_text(timestamp.as_str())
+                        .child(timestamp),
                 )
                 .child(
                     div()

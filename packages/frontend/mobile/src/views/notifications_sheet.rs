@@ -4,7 +4,10 @@
 
 use affine_client::remote::Notification;
 use affine_i18n::Key;
-use ui::{Context, Direction, IntoElement, ParentElement, Styled, div, px, svg};
+use ui::{
+    Context, Direction, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+    px, svg,
+};
 use ui_i18n::Locale;
 use ui_tokens::icons;
 
@@ -14,7 +17,7 @@ use crate::state::{MobileAppState, NotificationEmptyStatus};
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
     collab_widgets::{ButtonKind, button, card, column, message_line, note, tappable},
-    format_utc_ms, row_dir,
+    format_local_ms, row_dir,
 };
 
 const ROOT: &str = "mobile.sheet.notifications";
@@ -147,6 +150,7 @@ pub(super) fn render_notifications_content(
                 display_idx,
                 idx,
                 entry,
+                state.utc_offset_minutes,
                 accepts_input && !inbox.busy,
                 palette,
                 dir,
@@ -252,6 +256,7 @@ fn row(
     display_idx: usize,
     idx: usize,
     entry: &Notification,
+    utc_offset_minutes: i32,
     accepts_input: bool,
     palette: MobilePalette,
     dir: Direction,
@@ -280,13 +285,16 @@ fn row(
                 .child(subject.to_owned()),
         );
     }
+    let created = SharedString::from(format_local_ms(entry.created_at_ms, utc_offset_minutes));
     text = text.child(
         div()
+            .snapshot(ui::snap_id!("{ROOT}.entry.{idx}.created"), None)
+            .snapshot_text(created.as_str())
             .w_full()
             .text_size(px(12.0))
             .text_color(palette.text_muted)
             .align_start_for(dir)
-            .child(format_utc_ms(entry.created_at_ms)),
+            .child(created),
     );
     let delete_btn = div()
         .size(px(36.0))
