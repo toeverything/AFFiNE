@@ -124,8 +124,11 @@ fn portrait(dark: bool) -> Option<Arc<ui::RenderImage>> {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22"><path d="M0 0H22V22H0Z" fill="{color}" fill-opacity="{back}"/><path d="M6.82 7.92A4.18 4.18 0 1 0 15.18 7.92A4.18 4.18 0 1 0 6.82 7.92ZM1.68 24.64C1.48 24.64 1.32 24.48 1.33 24.28C1.51 19.06 5.77 14.89 11 14.89C16.23 14.89 20.49 19.06 20.67 24.28C20.68 24.48 20.52 24.64 20.32 24.64Z" fill="{color}" fill-opacity="{front}"/></svg>"#
     );
-    ui::SvgRenderer::new(Arc::new(()))
-        .render_single_frame(svg.as_bytes(), 144.0 / 22.0)
+    let renderer = ui::SvgRenderer::new(Arc::new(()));
+    let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
+    let side = ui::DevicePixels::from(144_u32);
+    renderer
+        .render_parsed(&parsed, ui::SvgSize::ExactSize(ui::size(side, side)))
         .ok()
 }
 
@@ -216,6 +219,7 @@ mod tests {
     fn empty_name_portrait_has_theme_contrasting_silhouette() {
         for dark in [false, true] {
             let image = colorful_avatar_image("", dark).expect("portrait must rasterize");
+            assert_eq!((image.size(0).width.0, image.size(0).height.0), (144, 144));
             let bg = sample_bgra(&image, 0.08, 0.08);
             let head = sample_bgra(&image, 0.50, 7.92 / 22.0);
             let body = sample_bgra(&image, 0.50, 19.5 / 22.0);

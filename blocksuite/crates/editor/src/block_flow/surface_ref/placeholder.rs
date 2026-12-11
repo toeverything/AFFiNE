@@ -1,6 +1,5 @@
-use std::sync::{Arc, OnceLock};
-
-use ui::{Direction, RenderImage, SvgRenderer};
+use ui::Direction;
+use ui_kit::polychrome_svg::{schedule_dropped_polychrome_svgs, svg_render_image_cropped_start};
 
 use crate::{
     i18n::{Key, editor_surface_ref_not_found_description, editor_surface_ref_not_found_title},
@@ -14,35 +13,6 @@ use super::{
 const BANNER_WIDTH: f32 = 204.0;
 // The 66 px Web illustration extends 5 px below the inner card edge.
 const BANNER_HEIGHT: f32 = 61.0;
-
-/// Rasterizes the banner once per theme, and crops its start for a narrow card, as the Web
-/// card clips the illustration at its start edge.
-fn deleted_banner(theme: PlaygroundTheme, width: f32) -> Option<Arc<RenderImage>> {
-    static LIGHT: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
-    static DARK: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
-
-    let (cache, svg) = match theme {
-        PlaygroundTheme::Light => (&LIGHT, include_str!("light_deleted_banner.svg")),
-        PlaygroundTheme::Dark => (&DARK, include_str!("dark_deleted_banner.svg")),
-    };
-    let full = cache
-        .get_or_init(|| {
-            SvgRenderer::new(Arc::new(()))
-                .render_single_frame(svg.as_bytes(), 2.0)
-                .ok()
-        })
-        .clone()?;
-    if width >= BANNER_WIDTH {
-        return Some(full);
-    }
-    let columns = full.size(0).width.0 as usize;
-    let skip = ((BANNER_WIDTH - width) / BANNER_WIDTH * columns as f32).round() as usize;
-    let rows = full.as_bytes(0)?.chunks_exact(columns * 4);
-    let height = rows.len() as u32;
-    let pixels = rows.flat_map(|row| &row[skip * 4..]).copied().collect();
-    let buffer = ui::RgbaImage::from_raw((columns - skip) as u32, height, pixels)?;
-    Some(Arc::new(RenderImage::new([ui::ImageFrame::new(buffer)])))
-}
 
 impl FlowPass<'_> {
     pub(super) fn missing_surface_ref_body(&self, ref_flavour: &str, width: f32) -> BlockBody {
@@ -96,8 +66,17 @@ impl FlowPass<'_> {
             Direction::Ltr => width - inset - banner_w,
             Direction::Rtl => inset,
         };
+        let svg = match self.input.theme {
+            PlaygroundTheme::Light => include_str!("light_deleted_banner.svg"),
+            PlaygroundTheme::Dark => include_str!("dark_deleted_banner.svg"),
+        };
         if banner_w >= 1.0
-            && let Some(image) = deleted_banner(self.input.theme, banner_w)
+            && let Some(image) = svg_render_image_cropped_start(
+                svg,
+                self.window.scale_factor(),
+                BANNER_WIDTH,
+                banner_w,
+            )
         {
             prims.push(Prim::Image {
                 rect: FlowRect::new(
@@ -109,6 +88,7 @@ impl FlowPass<'_> {
                 image,
             });
         }
+        schedule_dropped_polychrome_svgs(self.window);
         if inner_w >= icon_size {
             prims.push(Prim::Icon {
                 rect: FlowRect::new(

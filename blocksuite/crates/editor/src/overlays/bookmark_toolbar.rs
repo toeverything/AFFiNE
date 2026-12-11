@@ -6,6 +6,7 @@
 
 use blocksuite_playground_doc::read::BlockContent;
 use ui::{AnyElement, Context, FontWeight, MouseButton, div, prelude::*, px};
+use ui_kit::polychrome_svg::{schedule_dropped_polychrome_svgs, svg_render_image_at_scale};
 
 use crate::{
     block_flow::FlowRect,
@@ -645,55 +646,42 @@ impl BookmarkCardStyle {
         id: &'static str,
         selected: bool,
         palette: &Palette,
-        cx: &Context<V>,
+        _cx: &Context<V>,
     ) -> ui::Stateful<ui::Div> {
         use crate::theme::PlaygroundTheme;
-        use std::sync::{Arc, OnceLock};
         use ui_tokens::icons;
 
-        static LIGHT: [OnceLock<Option<Arc<ui::RenderImage>>>; 4] = [const { OnceLock::new() }; 4];
-        static DARK: [OnceLock<Option<Arc<ui::RenderImage>>>; 4] = [const { OnceLock::new() }; 4];
-
-        let (index, light, dark, width, height) = match self {
+        let (light, dark, width, height) = match self {
             Self::Horizontal => (
-                0,
                 icons::EMBED_CARD_LIGHT_HORIZONTAL,
                 icons::EMBED_CARD_DARK_HORIZONTAL,
                 70.0,
                 32.0,
             ),
             Self::List => (
-                1,
                 icons::EMBED_CARD_LIGHT_LIST,
                 icons::EMBED_CARD_DARK_LIST,
                 70.0,
                 14.0,
             ),
             Self::Vertical => (
-                2,
                 icons::EMBED_CARD_LIGHT_VERTICAL,
                 icons::EMBED_CARD_DARK_VERTICAL,
                 60.0,
                 66.0,
             ),
             Self::Cube => (
-                3,
                 icons::EMBED_CARD_LIGHT_CUBE,
                 icons::EMBED_CARD_DARK_CUBE,
                 38.0,
                 30.0,
             ),
         };
-        let (cache, svg) = if palette.theme == PlaygroundTheme::Dark {
-            (&DARK[index], dark)
+        let svg = if palette.theme == PlaygroundTheme::Dark {
+            dark
         } else {
-            (&LIGHT[index], light)
+            light
         };
-        let image = cache.get_or_init(|| {
-            cx.svg_renderer()
-                .render_single_frame(svg.as_bytes(), 2.0)
-                .ok()
-        });
         let hover = palette.hover;
         div()
             .id(id)
@@ -707,11 +695,43 @@ impl BookmarkCardStyle {
             .hover(move |s| s.bg(hover))
             .when(selected, |el| el.border_1().border_color(palette.brand))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(
-                image
-                    .iter()
-                    .map(|image| ui::img(image.clone()).w(px(width)).h(px(height))),
-            )
+            .child(ui::ViewElement::new(BookmarkThumbnail {
+                svg,
+                width,
+                height,
+                fallback_border: palette.border,
+                fallback_bg: hover,
+            }))
+    }
+}
+
+struct BookmarkThumbnail {
+    svg: &'static str,
+    width: f32,
+    height: f32,
+    fallback_border: ui::Hsla,
+    fallback_bg: ui::Hsla,
+}
+
+impl ui::RenderOnce for BookmarkThumbnail {
+    fn render(self, window: &mut ui::Window, _: &mut ui::App) -> impl IntoElement {
+        let image = svg_render_image_at_scale(self.svg, 2.0);
+        schedule_dropped_polychrome_svgs(window);
+        match image {
+            Some(image) => ui::img(image)
+                .w(px(self.width))
+                .h(px(self.height))
+                .into_any_element(),
+            // The cache refuses an image when the images in use fill its budget.
+            None => div()
+                .w(px(self.width))
+                .h(px(self.height))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(self.fallback_border)
+                .bg(self.fallback_bg)
+                .into_any_element(),
+        }
     }
 }
 

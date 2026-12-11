@@ -1,6 +1,6 @@
 //! Empty non-template Page `StarterBar` (`Start with: [Template] [Edgeless]`).
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 use affine_i18n::Key;
 use affine_store::directory::DocMode;
@@ -36,21 +36,8 @@ struct ColoredBadgeIcon {
 }
 
 impl RenderOnce for ColoredBadgeIcon {
-    fn render(self, _: &mut Window, app: &mut App) -> impl IntoElement {
-        thread_local! {
-            static IMAGES: RefCell<HashMap<&'static str, Option<Arc<ui::RenderImage>>>> =
-                RefCell::new(HashMap::new());
-        }
-        let image = IMAGES.with_borrow_mut(|images| {
-            images
-                .entry(self.svg)
-                .or_insert_with(|| {
-                    app.svg_renderer()
-                        .render_single_frame(self.svg.as_bytes(), 2.0)
-                        .ok()
-                })
-                .clone()
-        });
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let image = ui_kit::polychrome_svg::svg_render_image(self.svg, window, app);
         match image {
             Some(image) => ui::img(image)
                 .size(px(BADGE_ICON_SIZE))

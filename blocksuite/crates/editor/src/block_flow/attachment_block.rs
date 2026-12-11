@@ -1,12 +1,7 @@
 //! Layout and paint builders for `affine:attachment` (`Card view` and `Embed view` PDF preview),
 //! matching BlockSuite `0.27.5` `PDFViewerEmbedded` (`pdf-viewer-embedded.tsx`).
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
-};
-
-use ui::{RenderImage, SvgRenderer};
+use ui_kit::polychrome_svg::{schedule_dropped_polychrome_svgs, svg_render_image_at_scale};
 use ui_tokens::file_icons::{FILE_ICON_NONE, file_icon_svg};
 
 use crate::{
@@ -63,23 +58,15 @@ fn attachment_icon_svg(name: &str, mime_type: &str) -> &'static str {
     })
 }
 
-fn attachment_file_icon(name: &str, mime_type: &str, rect: FlowRect, color: ui::Hsla) -> Prim {
-    type IconCache = Mutex<HashMap<&'static str, Option<Arc<RenderImage>>>>;
-    static CACHE: OnceLock<IconCache> = OnceLock::new();
-
+fn attachment_file_icon(
+    name: &str,
+    mime_type: &str,
+    rect: FlowRect,
+    color: ui::Hsla,
+    scale_factor: f32,
+) -> Prim {
     let svg = attachment_icon_svg(name, mime_type);
-    let image = CACHE
-        .get_or_init(IconCache::default)
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .entry(svg)
-        .or_insert_with(|| {
-            SvgRenderer::new(Arc::new(()))
-                .render_single_frame(svg.as_bytes(), 2.0)
-                .ok()
-        })
-        .clone();
-    match image {
+    match svg_render_image_at_scale(svg, scale_factor) {
         Some(image) => Prim::Image { rect, image },
         None => Prim::Icon {
             rect,
@@ -485,6 +472,7 @@ impl FlowPass<'_> {
                         mime_type,
                         FlowRect::new(pad, 20.0, 24.0, 24.0),
                         self.palette.icon,
+                        self.window.scale_factor(),
                     )
                 } else {
                     Prim::Icon {
@@ -540,8 +528,10 @@ impl FlowPass<'_> {
                 mime_type,
                 FlowRect::new(x, y, FILE_ICON_SIZE, FILE_ICON_SIZE),
                 self.palette.icon,
+                self.window.scale_factor(),
             ));
         }
+        schedule_dropped_polychrome_svgs(self.window);
         self.push_caption(block_id, &mut body, caption);
         body
     }
@@ -581,7 +571,8 @@ mod tests {
                         name,
                         mime,
                         FlowRect::new(0.0, 0.0, 40.0, 40.0),
-                        ui::black()
+                        ui::black(),
+                        1.0,
                     ),
                     Prim::Image { .. }
                 ),

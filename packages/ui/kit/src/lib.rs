@@ -42,3 +42,6 @@ pub use sheet::{
     SwipeDialogState,
 };
 pub use virtual_list::{ScrollAnchor, VirtualList, VirtualListMetrics, VirtualWindow};
+
+pub mod polychrome_svg;
+pub mod raster_cache;
