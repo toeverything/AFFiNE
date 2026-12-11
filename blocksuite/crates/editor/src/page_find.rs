@@ -502,13 +502,7 @@ impl PageFind {
         paint: &PagePaint,
         palette: &Palette,
     ) -> Vec<AnyElement> {
-        let first = layout
-            .blocks
-            .partition_point(|block| block.rect().bottom() <= viewport.scroll_y);
-        let end = layout
-            .blocks
-            .partition_point(|block| block.y < viewport.scroll_y + viewport.height);
-        let first_hit = self.hits.partition_point(|hit| hit.block < first);
+        let visible = self.visible_hits(layout, viewport);
         let tokens = palette.theme.tokens();
         let yellow = tokens
             .color("--affine-palette-line-yellow")
@@ -517,13 +511,8 @@ impl PageFind {
             .color("--affine-palette-line-orange")
             .map_or(palette.brand, hsla);
         let mut result = Vec::new();
-        for (index, hit) in self
-            .hits
-            .iter()
-            .enumerate()
-            .skip(first_hit)
-            .take_while(|(_, hit)| hit.block < end)
-        {
+        for index in visible {
+            let hit = &self.hits[index];
             let Some(block) = layout.blocks.get(hit.block) else {
                 continue;
             };
@@ -573,6 +562,54 @@ impl PageFind {
             }
         }
         result
+    }
+
+    fn visible_hits(&self, layout: &FlowLayout, viewport: PageViewport) -> Range<usize> {
+        let top = viewport.scroll_y;
+        let bottom = top + viewport.height;
+        let first = layout
+            .blocks
+            .partition_point(|block| block.rect().bottom() <= top);
+        let end = layout.blocks.partition_point(|block| block.y < bottom);
+        let start_at = |block| {
+            self.block_starts
+                .get(block)
+                .copied()
+                .unwrap_or(self.hits.len())
+        };
+        let mut start = start_at(first);
+        let mut stop = start_at(end);
+        if start >= stop {
+            return start..start;
+        }
+
+        // Cells in a row share the same top and bottom. Each row starts at the end of the last.
+        let first_block = &layout.blocks[first];
+        let cells = &first_block.body.table_cells;
+        // At large coordinates, rounding can make a text span extend below its cell.
+        if !cells.is_empty()
+            && first_block.y < top
+            && first_block.rect().bottom() <= (1 << f32::MANTISSA_DIGITS) as f32
+        {
+            start += self.hits[start..start_at(first + 1)].partition_point(|hit| {
+                hit.cell
+                    .and_then(|index| cells.get(index))
+                    .is_some_and(|cell| first_block.y + cell.rect.bottom() <= top)
+            });
+        }
+
+        let last_block = &layout.blocks[end - 1];
+        let cells = &last_block.body.table_cells;
+        if !cells.is_empty() && last_block.rect().bottom() > bottom {
+            let last_start = start_at(end - 1);
+            stop = last_start
+                + self.hits[last_start..stop].partition_point(|hit| {
+                    hit.cell
+                        .and_then(|index| cells.get(index))
+                        .is_some_and(|cell| last_block.y + cell.rect.y < bottom)
+                });
+        }
+        start..stop
     }
 }
 

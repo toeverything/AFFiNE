@@ -175,6 +175,10 @@ pub(super) fn set_query(session: &Session, query: &str) {
 }
 
 pub(super) fn fixture(line_count: usize) -> DocState {
+    fixture_with_table(line_count, vec![vec!["cell marker".into(), "other".into()]])
+}
+
+fn fixture_with_table(line_count: usize, rows: Vec<Vec<String>>) -> DocState {
     let mut state = DocState::new("page-find-tests", 41).unwrap();
     state
         .workspace
@@ -218,9 +222,7 @@ pub(super) fn fixture(line_count: usize) -> DocState {
     }
     page.add_block(
         "table",
-        BlockSpec::Table {
-            rows: vec![vec!["cell marker".into(), "other".into()]],
-        },
+        BlockSpec::Table { rows },
         Some("note"),
         None,
         (3 + line_count) as u64,
@@ -477,6 +479,177 @@ fn table_find_paints_in_cell_bounds_and_never_spans_cells() {
         Some("No matches")
     );
     assert!(!frame.elements.keys().any(|id| id.starts_with("page.find.")));
+}
+
+#[cfg(test)]
+mod table_highlights {
+    use super::*;
+
+    #[test]
+    fn table_find_keeps_global_highlight_ids_as_the_viewport_and_matches_change() {
+        use y_octo::{Any, TextDeltaOp};
+
+        let rows = (0..40)
+            .map(|i| {
+                let first = if i == 12 {
+                    "marker\nwide row"
+                } else {
+                    "marker"
+                };
+                vec![first.into(), "middle".into(), "marker markerish".into()]
+            })
+            .collect();
+        let mut doc = fixture_with_table(1, rows);
+        let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        for column in ["col-0", "col-1", "col-2"] {
+            page.set_table_column_width("table", column, 400.0, 100)
+                .unwrap();
+        }
+        page.apply_table_cell_text_delta(
+            "table",
+            "row-12",
+            "col-0",
+            &[TextDeltaOp::Retain {
+                retain: 6,
+                format: Some([("bold".into(), Any::True)].into()),
+            }],
+            101,
+        )
+        .unwrap();
+        page.add_block(
+            "tail",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "last marker".into(),
+            },
+            Some("note"),
+            None,
+            102,
+        )
+        .unwrap();
+
+        let session = open(680, 400, PlaygroundOptions::default());
+        session.app.update(|cx| cx.set_reduce_motion(true));
+        session.view(|view, cx| view.set_document(doc, cx));
+        session.frame();
+        find_shortcut(&session);
+        set_query(&session, "marker");
+
+        let scroll = |row: usize, dy: f32, sideways: bool| {
+            session.view(|view, cx| {
+                let layout = view.flow_layout().unwrap();
+                let table = layout.block("table").unwrap();
+                view.scroll_y = (table.y + table.body.table_cells[row * 3].rect.y + dy).max(0.0);
+                let x = if sideways {
+                    table.body.code_scroll.unwrap().max_x
+                } else {
+                    0.0
+                };
+                view.overlays.set_code_scroll_x("table", x);
+                view.cancel_find_scroll();
+                cx.notify();
+            });
+            session.frame().0
+        };
+        for (row, dy, sideways, shown, hidden) in [
+            (
+                0,
+                -1_000.0,
+                false,
+                ["current.0.0", "match.1.0"],
+                ["match.2.0", "match.121.0"],
+            ),
+            (
+                12,
+                9.0,
+                false,
+                ["match.40.0", "match.43.0"],
+                ["match.37.0", "match.118.0"],
+            ),
+            (
+                12,
+                9.0,
+                true,
+                ["match.41.0", "match.42.0"],
+                ["match.40.0", "match.119.0"],
+            ),
+            (
+                39,
+                -60.0,
+                false,
+                ["match.118.0", "match.121.0"],
+                ["match.1.0", "match.119.0"],
+            ),
+        ] {
+            let frame = scroll(row, dy, sideways);
+            assert_eq!(
+                frame.elements["overlay.page_find.count"].text.as_deref(),
+                Some("1 / 122")
+            );
+            for (ids, visible) in [(shown, true), (hidden, false)] {
+                for id in ids {
+                    assert_eq!(
+                        frame.elements.contains_key(&format!("page.find.{id}")),
+                        visible,
+                        "{id}"
+                    );
+                }
+            }
+        }
+
+        let whole_word = session.frame().0.elements["overlay.page_find.whole_word"].bounds;
+        session.headless.simulate_click(ui::point(
+            ui::px(whole_word.x + whole_word.width * 0.5),
+            ui::px(whole_word.y + whole_word.height * 0.5),
+        ));
+        for (shift, current, row) in [(true, 82, 39), (false, 1, 0)] {
+            assert!(key(
+                &session,
+                "enter",
+                Modifiers {
+                    shift,
+                    ..Default::default()
+                }
+            ));
+            let frame = scroll(row, if shift { -60.0 } else { -1_000.0 }, false);
+            assert_eq!(
+                frame.elements["overlay.page_find.count"].text.as_deref(),
+                Some(format!("{current} / 82").as_str())
+            );
+            assert!(
+                frame
+                    .elements
+                    .contains_key(&format!("page.find.current.{}.0", current - 1))
+            );
+        }
+
+        session.view(|view, cx| {
+            view.page_mut()
+                .unwrap()
+                .splice_table_cell_text("table", "row-0", "col-0", 0, 0, "marker ", 1000)
+                .unwrap();
+            view.refresh_document();
+            cx.notify();
+        });
+        let updated = scroll(12, 9.0, false);
+        assert_eq!(
+            updated.elements["overlay.page_find.count"].text.as_deref(),
+            Some("1 / 83")
+        );
+        assert!(updated.elements.contains_key("page.find.match.28.0"));
+
+        for query in ["missing", ""] {
+            set_query(&session, query);
+            assert!(
+                !session
+                    .frame()
+                    .0
+                    .elements
+                    .keys()
+                    .any(|id| id.starts_with("page.find."))
+            );
+        }
+    }
 }
 
 fn replace_fixture(count: usize) -> DocState {
