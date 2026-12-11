@@ -2,6 +2,7 @@
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 
 import { Config } from '../../../base';
+import { BackendRuntimeProvider } from '../../../core/backend-runtime';
 import { DocReader, DocWriter } from '../../../core/doc';
 import { PermissionAccess } from '../../../core/permission';
 import { Models } from '../../../models';
@@ -38,6 +39,7 @@ import {
   createFrontendNodesTool,
   createFrontendSelectionTool,
   createFrontendSnapshotTool,
+  createJournalSearchTool,
   createSectionEditTool,
 } from '../tools';
 import { PromptRuntime } from './prompt-runtime';
@@ -51,6 +53,7 @@ export type ProviderSpecificToolResolver = (
 export class ToolRuntime {
   constructor(
     private readonly config: Config,
+    private readonly runtime: BackendRuntimeProvider,
     private readonly ac: PermissionAccess,
     private readonly docReader: DocReader,
     private readonly docWriter: DocWriter,
@@ -156,6 +159,14 @@ export class ToolRuntime {
           );
           tools.doc_canvas_read = createDocCanvasReadTool(
             readCanvas.bind(null, options)
+          );
+          break;
+        }
+        case 'journalSearch': {
+          tools.journal_search = createJournalSearchTool(
+            this.runtime,
+            options,
+            documentScope
           );
           break;
         }

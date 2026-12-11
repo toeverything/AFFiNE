@@ -108,6 +108,7 @@ export function collectDocumentFootnotes(event: EnrichedToolResultEvent) {
       'doc_read',
       'doc_canvas_read',
       'doc_search',
+      'journal_search',
       'frontend_read_selection',
       'frontend_read_nodes',
       'frontend_snapshot_document',
