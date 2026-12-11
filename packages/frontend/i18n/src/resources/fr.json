@@ -1259,7 +1259,7 @@
   "com.affine.rootAppSidebar.resize-handle.tooltip.click": "Cliquez pour réduire",
   "com.affine.search-tags.placeholder": "Saisissez ici ...",
   "com.affine.selectPage.empty": "Vide",
-  "com.affine.selectPage.empty.tips": "Aucun document ne contient {{search}}.",
+  "com.affine.selectPage.empty.tips": "Aucun document ne contient <1>{{search}}</1>.",
   "com.affine.selectPage.selected": "Sélectionné",
   "com.affine.selectPage.title": "Ajouter le(s) document(s) inclus",
   "com.affine.selector-collection.search.placeholder": "Rechercher des collections...",
