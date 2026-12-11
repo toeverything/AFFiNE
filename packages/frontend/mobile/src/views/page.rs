@@ -2,7 +2,7 @@
 
 use affine_i18n::Key;
 use ui::{
-    Context, Direction, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, StyleRefinement, Styled, canvas, div, px, svg,
 };
 use ui_i18n::Locale;
@@ -11,8 +11,7 @@ use ui_tokens::icons;
 
 use crate::{
     contributions::{
-        DocScope, HeaderAction, HeaderActionSurface, HostActionSurface, KeyboardToolbarAction,
-        MobileEditorAction,
+        DocScope, HeaderAction, HeaderActionSurface, KeyboardToolbarAction, MobileEditorAction,
     },
     state::{MobileAppState, MobileBackCoordinator, MobileSheet},
 };
@@ -70,6 +69,7 @@ pub(super) fn render_page(
     header_actions: &[HeaderAction],
     keyboard_toolbar_actions: &[KeyboardToolbarAction],
     editor_actions: &[MobileEditorAction],
+    visible_edgeless_selection_actions: &[usize],
     scope: Option<&DocScope>,
     keyboard_bottom_inset: f32,
     (viewport_w, viewport_h): (f32, f32),
@@ -566,18 +566,6 @@ pub(super) fn render_page(
     if chrome.immersive {
         editor_host = super::page_immersive::immersive_canvas_taps(editor_host, cx);
     }
-    let edgeless_selection_active = !in_trash
-        && !state.page_readonly(doc_id)
-        && state.page_view_mode(doc_id) == crate::state::DocMode::Edgeless
-        && !editor_actions.is_empty()
-        && editor_entity.as_ref().is_some_and(|editor| {
-            let view = editor.read(cx);
-            view.form_factor() == playground::FormFactor::Phone
-                && !view.edgeless_selection().is_empty()
-                && view
-                    .editor_selection(cx)
-                    .is_some_and(|sel| sel.edgeless && !sel.readonly)
-        });
     if let Some(editor) = editor_entity {
         let editor_probe = editor.clone();
         // Record host geometry during prepaint before the cached editor prepaints so layout
@@ -617,139 +605,29 @@ pub(super) fn render_page(
         && state.page_session.keyboard_toolbar_visible
         && !keyboard_toolbar_actions.is_empty()
         && let Some(scope) = scope
+        && let Some(bar) = super::page_contrib_bar::render_keyboard_toolbar_contrib_bar(
+            doc_id,
+            keyboard_toolbar_actions,
+            scope,
+            keyboard_bottom_inset,
+            palette,
+            dir,
+            a11y_bounds,
+            cx,
+        )
     {
-        let mut bar = row_dir(dir)
-            .id("mobile.keyboard_toolbar.contrib")
-            .snapshot("mobile.keyboard_toolbar.contrib", Some("mobile.shell.root"))
-            .absolute()
-            .bottom(px(keyboard_bottom_inset
-                + playground::overlays::KEYBOARD_TOOLBAR_HEIGHT
-                + 4.0))
-            .inset_e(px(8.0), dir)
-            .occlude()
-            .rounded(px(12.0))
-            .bg(palette.bg_elevated)
-            .border_1()
-            .border_color(palette.border)
-            .gap(px(2.0))
-            .child(a11y_bounds_probe_border(
-                "mobile.keyboard_toolbar.contrib",
-                a11y_bounds.clone(),
-                1.0,
-            ));
-        let mut count = 0usize;
-        for action in keyboard_toolbar_actions {
-            if !action.shows(scope, cx) {
-                continue;
-            }
-            let action_id = action.id;
-            let action_doc = doc_id.to_string();
-            bar = bar.child(
-                div()
-                    .id(action_id)
-                    .snapshot(action_id, Some("mobile.keyboard_toolbar.contrib"))
-                    .relative()
-                    .size(px(44.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.run_keyboard_toolbar_action(action_id, &action_doc, cx);
-                    }))
-                    .child(a11y_bounds_probe(action_id, a11y_bounds.clone()))
-                    .child(
-                        svg()
-                            .data(action.icon.svg.as_bytes())
-                            .size(px(22.0))
-                            .text_color(palette.icon_primary),
-                    ),
-            );
-            count += 1;
-        }
-        if count > 0 {
-            editor_host = editor_host.child(bar);
-        }
+        editor_host = editor_host.child(bar);
     }
-    if edgeless_selection_active && let Some(scope) = scope {
-        let mut bar = row_dir(dir)
-            .id("mobile.edgeless_selection.contrib")
-            .snapshot(
-                "mobile.edgeless_selection.contrib",
-                Some("mobile.shell.root"),
-            )
-            .absolute()
-            .bottom(px(80.0))
-            .inset_e(px(12.0), dir)
-            .occlude()
-            .rounded(px(12.0))
-            .bg(palette.bg_elevated)
-            .border_1()
-            .border_color(palette.border)
-            .gap(px(2.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(a11y_bounds_probe_border(
-                "mobile.edgeless_selection.contrib",
-                a11y_bounds.clone(),
-                1.0,
-            ));
-        let mut count = 0usize;
-        for action in editor_actions {
-            if !action.has_surface(HostActionSurface::EdgelessSelection) || !action.shows(scope, cx)
-            {
-                continue;
-            }
-            let action_id = action.action.id;
-            let label = action.label(locale);
-            let icon_svg = action
-                .action
-                .icon_svg
-                .or_else(|| icons::icon_by_name(action.action.icon).map(|def| def.svg));
-            let tint = if action.action.accent {
-                palette.accent
-            } else {
-                palette.icon_primary
-            };
-            let a11y_id = crate::contributions::edgeless_selection_a11y_id(action_id);
-            let mut btn = div()
-                .id(a11y_id.clone())
-                .snapshot(a11y_id.clone(), Some("mobile.edgeless_selection.contrib"))
-                .snapshot_text(label)
-                .relative()
-                .min_w(px(44.0))
-                .h(px(44.0))
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.dispatch_edgeless_selection_action(action_id, cx);
-                }))
-                .child(a11y_bounds_probe(a11y_id, a11y_bounds.clone()));
-            if let Some(svg_data) = icon_svg {
-                btn = btn.child(
-                    svg()
-                        .data(svg_data.as_bytes())
-                        .size(px(20.0))
-                        .text_color(tint),
-                );
-            }
-            if action.action.show_label || icon_svg.is_none() {
-                btn = btn.child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(ui::FontWeight::MEDIUM)
-                        .text_color(tint)
-                        .child(label),
-                );
-            }
-            bar = bar.child(btn);
-            count += 1;
-        }
-        if count > 0 {
-            editor_host = editor_host.child(bar);
-        }
+    if let Some(bar) = super::page_contrib_bar::render_edgeless_selection_contrib_bar(
+        editor_actions,
+        visible_edgeless_selection_actions,
+        palette,
+        dir,
+        locale,
+        a11y_bounds,
+        cx,
+    ) {
+        editor_host = editor_host.child(bar);
     }
 
     page_col

@@ -95,6 +95,25 @@ impl PlaygroundView {
         self.host_actions.handler = handler;
     }
 
+    /// The host actions currently bound to this editor.
+    pub fn host_actions(&self) -> &HostActions {
+        &self.host_actions.actions
+    }
+
+    /// Whether a host action handler is currently bound to this editor.
+    pub fn has_host_action_handler(&self) -> bool {
+        self.host_actions.handler.is_some()
+    }
+
+    /// Whether the shown page is in writable Edgeless mode with at least one selected element.
+    pub fn has_editable_edgeless_selection(&self) -> bool {
+        self.page_id.is_some()
+            && self.mode == PlaygroundMode::Edgeless
+            && !self.page_readonly
+            && !self.edgeless_readonly
+            && !self.edgeless.authoring.selection.is_empty()
+    }
+
     /// Changes each time the view shows another page, so a host can tell a page that it showed
     /// before from the page shown now.
     pub fn page_generation(&self) -> u64 {

@@ -31,6 +31,7 @@ mod native_export;
 mod native_media;
 mod notifications_sheet;
 mod page;
+mod page_contrib_bar;
 mod page_directory;
 mod page_editor;
 pub(crate) mod page_immersive;
@@ -463,11 +464,7 @@ impl Render for MobileShellView {
             }
             _ => None,
         };
-        if !self.contributions.is_empty() {
-            self.sync_live_editor();
-            self.sync_editor_actions(cx);
-            self.sync_edgeless_selection_a11y(cx);
-        }
+        self.sync_contributions_for_frame(cx);
         match std::mem::take(&mut self.contrib_focus_sync) {
             ContribFocusSync::None => {}
             ContribFocusSync::Claim => {
@@ -603,8 +600,7 @@ impl Render for MobileShellView {
                 editor_owns_bottom =
                     editor_entity.is_some() && self.state.page_view_mode(&doc_id) == DocMode::Page;
                 let page_scope = (!self.contributions.header_actions.is_empty()
-                    || !self.contributions.keyboard_toolbar_actions.is_empty()
-                    || !self.contributions.editor_actions.is_empty())
+                    || !self.contributions.keyboard_toolbar_actions.is_empty())
                 .then(|| self.doc_scope(&doc_id));
                 page::render_page(
                     &mut self.state,
@@ -612,6 +608,7 @@ impl Render for MobileShellView {
                     &self.contributions.header_actions,
                     &self.contributions.keyboard_toolbar_actions,
                     &self.contributions.editor_actions,
+                    &self.contributions.visible_edgeless_selection_actions,
                     page_scope.as_ref(),
                     keyboard.max(safe_metrics.bottom),
                     (content_w, avail_h),

@@ -36,8 +36,8 @@ pub use doc_directory::{DocDirectoryEntry, DocSyncStatus, ShellDocDirectory};
 use editor_actions::BoundEditorActions;
 pub use editor_actions::MobileEditorAction;
 pub(crate) use editor_actions::{EDGELESS_SELECTION_A11Y_PREFIX, edgeless_selection_a11y_id};
-pub(crate) use editor_handle::LiveEditorState;
 pub use editor_handle::{EditorError, MobileEditorHandle, MobileEditors};
+pub(crate) use editor_handle::{LiveEditorState, LiveMobileEditor};
 pub use navigation::ShellNavigation;
 pub use playground::{
     EditRejected, EditorSelection, HostAction, HostActionEvent, HostActionSurface, PageEdit,
@@ -335,6 +335,10 @@ pub(crate) struct Contributions {
     pub(crate) editor_actions: Vec<MobileEditorAction>,
     pub(crate) editor_actions_revision: u64,
     pub(crate) bound_editor_actions: Option<BoundEditorActions>,
+    pub(crate) editor_actions_visible_buf: Vec<bool>,
+    pub(crate) visible_edgeless_selection_actions: Vec<usize>,
+    #[cfg(test)]
+    pub(crate) editor_actions_rebinds: usize,
     sheets: Vec<ContributedSheet>,
     pub(crate) next_sheet_instance: u64,
     pub(crate) active_sheet: Option<ActiveContributedSheet>,
@@ -364,6 +368,10 @@ impl Contributions {
             editor_actions: Vec::new(),
             editor_actions_revision: 0,
             bound_editor_actions: None,
+            editor_actions_visible_buf: Vec::new(),
+            visible_edgeless_selection_actions: Vec::new(),
+            #[cfg(test)]
+            editor_actions_rebinds: 0,
             sheets: Vec::new(),
             next_sheet_instance: 0,
             active_sheet: None,

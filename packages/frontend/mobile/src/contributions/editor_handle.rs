@@ -20,6 +20,9 @@ pub(crate) struct LiveMobileEditor {
     pub(crate) editor: WeakEntity<PlaygroundView>,
     pub(crate) editor_id: EntityId,
     pub(crate) scope: DocScope,
+    is_cloud: bool,
+    raw_account_id: String,
+    raw_server_endpoint: String,
     /// The document is read-only, in the trash, or the workspace is write-fenced.
     pub(crate) readonly: bool,
     /// The history sequence of the visit that opened this page.
@@ -56,27 +59,62 @@ impl MobileShellView {
             return None;
         };
         let editor = self.page_editor_entity()?;
-        let ws_id = self.state.active_workspace_id();
+        let ws = self.state.active_workspace();
+        let ws_id = ws.summary.id.as_str();
         let readonly =
             self.state.page_readonly(doc_id) || self.state.is_workspace_write_fenced(ws_id);
-        let visit_seq = self
-            .state
-            .active_workspace()
-            .history
-            .current()
-            .map_or(0, |entry| entry.seq);
+        let visit_seq = ws.history.current().map_or(0, |entry| entry.seq);
         Some(LiveMobileEditor {
             editor_id: editor.entity_id(),
             editor: editor.downgrade(),
             scope: self.doc_scope(doc_id),
+            is_cloud: ws.summary.is_cloud,
+            raw_account_id: ws.scope.account_id.clone(),
+            raw_server_endpoint: ws.scope.server_endpoint.clone(),
             readonly,
             visit_seq,
         })
     }
 
     pub(crate) fn sync_live_editor(&mut self) {
-        let shown = self.live_editor();
-        self.contributions.live.borrow_mut().editor = shown;
+        let MobileRoute::Page(doc_id) = &self.state.route else {
+            self.contributions.live.borrow_mut().editor = None;
+            return;
+        };
+        let Some(editor) = self.page_editor_entity() else {
+            self.contributions.live.borrow_mut().editor = None;
+            return;
+        };
+        let editor_id = editor.entity_id();
+        let ws = self.state.active_workspace();
+        let ws_id = ws.summary.id.as_str();
+        let readonly =
+            self.state.page_readonly(doc_id) || self.state.is_workspace_write_fenced(ws_id);
+        let visit_seq = ws.history.current().map_or(0, |entry| entry.seq);
+
+        let mut slot = self.contributions.live.borrow_mut();
+        if let Some(existing) = slot.editor.as_mut()
+            && existing.editor_id == editor_id
+            && existing.visit_seq == visit_seq
+            && existing.scope.workspace_id == ws_id
+            && existing.scope.doc_id == doc_id.as_str()
+            && existing.is_cloud == ws.summary.is_cloud
+            && existing.raw_account_id == ws.scope.account_id
+            && existing.raw_server_endpoint == ws.scope.server_endpoint
+        {
+            existing.readonly = readonly;
+            return;
+        }
+        slot.editor = Some(LiveMobileEditor {
+            editor_id,
+            editor: editor.downgrade(),
+            scope: self.doc_scope(doc_id),
+            is_cloud: ws.summary.is_cloud,
+            raw_account_id: ws.scope.account_id.clone(),
+            raw_server_endpoint: ws.scope.server_endpoint.clone(),
+            readonly,
+            visit_seq,
+        });
     }
 }
 

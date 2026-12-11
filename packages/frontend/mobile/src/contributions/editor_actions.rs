@@ -9,7 +9,7 @@ use playground::{
 };
 use ui::{App, Context, EntityId, WeakEntity};
 
-use super::{DocScope, MobileEditorHandle, MobileEditors};
+use super::{DocScope, LiveMobileEditor, MobileEditorHandle, MobileEditors};
 use crate::{Locale, MobileSheet, MobileShellView};
 
 pub(crate) const EDGELESS_SELECTION_A11Y_PREFIX: &str = "edgeless_selection_action:";
@@ -68,8 +68,9 @@ impl MobileEditorAction {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct BoundEditorActions {
+    editor: WeakEntity<playground::PlaygroundView>,
     editor_id: EntityId,
     visit_seq: u64,
     page_generation: u64,
@@ -77,7 +78,30 @@ pub(crate) struct BoundEditorActions {
     scope: DocScope,
     epoch: Option<u64>,
     locale: Locale,
+    readonly: bool,
     visible: Vec<bool>,
+}
+
+impl BoundEditorActions {
+    fn matches(
+        &self,
+        live: &LiveMobileEditor,
+        page_generation: u64,
+        actions_revision: u64,
+        epoch: Option<u64>,
+        locale: Locale,
+        visible: &[bool],
+    ) -> bool {
+        self.editor_id == live.editor_id
+            && self.visit_seq == live.visit_seq
+            && self.page_generation == page_generation
+            && self.actions_revision == actions_revision
+            && self.epoch == epoch
+            && self.locale == locale
+            && self.readonly == live.readonly
+            && self.scope == live.scope
+            && self.visible.as_slice() == visible
+    }
 }
 
 #[derive(Clone)]
@@ -97,95 +121,194 @@ impl MobileShellView {
             .and_then(|account| self.state.cloud.session_epoch_for(account))
     }
 
-    /// Rebind `PlaygroundView::set_host_actions` when the mounted editor entity, visit, page
-    /// generation, registration revision, visible action set, or shell language changes.
-    /// Does zero per-frame allocations when no editor actions are registered, and clears the
-    /// handler once the last visible action hides.
-    pub(crate) fn sync_editor_actions(&mut self, cx: &mut Context<Self>) {
-        if self.contributions.editor_actions.is_empty() {
-            return;
-        }
-        let Some(live) = self.contributions.live.borrow().editor.clone() else {
-            self.contributions.bound_editor_actions = None;
-            return;
-        };
-        let Some(editor) = live.editor.upgrade() else {
-            self.contributions.bound_editor_actions = None;
-            return;
-        };
-        let page_generation = editor.read(cx).page_generation();
-        let locale = self.state.locale();
-        let epoch = self.scope_epoch(&live.scope);
-        let visible: Vec<bool> = self
-            .contributions
-            .editor_actions
-            .iter()
-            .map(|action| action.shows(&live.scope, cx))
-            .collect();
-        let bound = BoundEditorActions {
-            editor_id: live.editor_id,
-            visit_seq: live.visit_seq,
-            page_generation,
-            actions_revision: self.contributions.editor_actions_revision,
-            scope: live.scope.clone(),
-            epoch,
-            locale,
-            visible,
-        };
-        if self.contributions.bound_editor_actions.as_ref() == Some(&bound) {
-            return;
-        }
-
-        let actions = &self.contributions.editor_actions;
-        let collect_surface = |surface: HostActionSurface| -> Vec<HostAction> {
-            actions
-                .iter()
-                .zip(bound.visible.iter())
-                .filter(|(action, shown)| **shown && action.has_surface(surface))
-                .map(|(action, _)| action.resolved_host_action(locale))
-                .collect()
-        };
-        let host_actions = HostActions {
-            format_toolbar: Vec::new(),
-            slash_menu: collect_surface(HostActionSurface::SlashMenu),
-            empty_paragraph: collect_surface(HostActionSurface::EmptyParagraph)
-                .into_iter()
-                .next(),
-            edgeless_selection: collect_surface(HostActionSurface::EdgelessSelection),
-            code_block_toolbar: collect_surface(HostActionSurface::CodeBlockToolbar),
-            image_block_toolbar: collect_surface(HostActionSurface::ImageBlockToolbar),
-        };
-        let has_any = !host_actions.slash_menu.is_empty()
-            || host_actions.empty_paragraph.is_some()
-            || !host_actions.edgeless_selection.is_empty()
-            || !host_actions.code_block_toolbar.is_empty()
-            || !host_actions.image_block_toolbar.is_empty();
-
-        self.contributions.bound_editor_actions = Some(bound);
-        let handler: Option<HostActionHandler> = has_any.then(|| {
-            let shell = cx.weak_entity();
-            let target = CapturedTarget {
-                editor_id: live.editor_id,
-                visit_seq: live.visit_seq,
-                page_generation,
-                scope: live.scope,
-                epoch,
-            };
-            let handler: HostActionHandler = Rc::new(move |event, cx| {
-                run_mobile_editor_action(&shell, &target, event, cx);
+    fn clear_bound_editor_actions(&mut self, cx: &mut Context<Self>) {
+        if let Some(bound) = self.contributions.bound_editor_actions.take()
+            && let Some(editor) = bound.editor.upgrade()
+        {
+            editor.update(cx, |view, _| {
+                view.set_host_actions(HostActions::default(), None)
             });
-            handler
-        });
-        editor.update(cx, |view, _| view.set_host_actions(host_actions, handler));
+        }
     }
 
-    /// Populate accessibility metadata for the Phone Edgeless selection action strip (only when
-    /// the editor's own floating Edgeless element toolbar is hidden on [`FormFactor::Phone`]).
-    pub(crate) fn sync_edgeless_selection_a11y(&mut self, cx: &App) {
-        self.state.contrib_edgeless_selection_a11y.clear();
-        if self.contributions.editor_actions.is_empty() {
+    /// Sync live editor state, editor host actions, and the single per-frame visible Phone
+    /// Edgeless selection action list before rendering. Clears stale bindings and visible lists
+    /// even when the contribution registry becomes empty.
+    #[doc(hidden)]
+    pub fn sync_contributions_for_frame(&mut self, cx: &mut Context<Self>) {
+        if self.contributions.is_empty() {
+            self.contributions
+                .visible_edgeless_selection_actions
+                .clear();
+            self.state.contrib_edgeless_selection_a11y.clear();
+            if self.contributions.live.borrow().editor.is_some() {
+                self.contributions.live.borrow_mut().editor = None;
+            }
+            self.clear_bound_editor_actions(cx);
             return;
         }
+        self.sync_live_editor();
+        self.sync_editor_actions(cx);
+    }
+
+    /// Rebind `PlaygroundView::set_host_actions` when the mounted editor entity, visit, page
+    /// generation, registration revision, visible action set, or shell language changes, and
+    /// populate the single per-frame visible Phone Edgeless selection action list for UI and
+    /// accessibility. Does zero per-frame allocations on steady frames and clears stale state
+    /// when actions hide or unregister.
+    pub(crate) fn sync_editor_actions(&mut self, cx: &mut Context<Self>) {
+        self.contributions
+            .visible_edgeless_selection_actions
+            .clear();
+        self.state.contrib_edgeless_selection_a11y.clear();
+        if self.contributions.editor_actions.is_empty() {
+            self.clear_bound_editor_actions(cx);
+            return;
+        }
+        let (editor, page_generation, locale, epoch, unchanged) = {
+            let live_ref = self.contributions.live.borrow();
+            let Some(live) = live_ref.editor.as_ref() else {
+                drop(live_ref);
+                self.clear_bound_editor_actions(cx);
+                return;
+            };
+            if live.readonly {
+                drop(live_ref);
+                self.clear_bound_editor_actions(cx);
+                return;
+            }
+            let Some(editor) = live.editor.upgrade() else {
+                drop(live_ref);
+                self.clear_bound_editor_actions(cx);
+                return;
+            };
+            let page_generation = editor.read(cx).page_generation();
+            let locale = self.state.locale();
+            let epoch = live
+                .scope
+                .account
+                .as_ref()
+                .and_then(|account| self.state.cloud.session_epoch_for(account));
+            self.contributions.editor_actions_visible_buf.clear();
+            for action in &self.contributions.editor_actions {
+                self.contributions
+                    .editor_actions_visible_buf
+                    .push(action.shows(&live.scope, cx));
+            }
+            let unchanged = self
+                .contributions
+                .bound_editor_actions
+                .as_ref()
+                .is_some_and(|bound| {
+                    bound.matches(
+                        live,
+                        page_generation,
+                        self.contributions.editor_actions_revision,
+                        epoch,
+                        locale,
+                        &self.contributions.editor_actions_visible_buf,
+                    )
+                });
+            (editor, page_generation, locale, epoch, unchanged)
+        };
+
+        if !unchanged {
+            let (editor_id, visit_seq, readonly, scope) = {
+                let live_ref = self.contributions.live.borrow();
+                let Some(live) = live_ref.editor.as_ref() else {
+                    return;
+                };
+                (
+                    live.editor_id,
+                    live.visit_seq,
+                    live.readonly,
+                    live.scope.clone(),
+                )
+            };
+            let previous_editor = self
+                .contributions
+                .bound_editor_actions
+                .as_ref()
+                .filter(|bound| bound.editor_id != editor_id)
+                .and_then(|bound| bound.editor.upgrade());
+            if let Some(old_editor) = previous_editor {
+                old_editor.update(cx, |view, _| {
+                    view.set_host_actions(HostActions::default(), None)
+                });
+            }
+            let actions = &self.contributions.editor_actions;
+            let visible_buf = &self.contributions.editor_actions_visible_buf;
+            let collect_surface = |surface: HostActionSurface| -> Vec<HostAction> {
+                actions
+                    .iter()
+                    .zip(visible_buf.iter())
+                    .filter(|(action, shown)| **shown && action.has_surface(surface))
+                    .map(|(action, _)| action.resolved_host_action(locale))
+                    .collect()
+            };
+            let host_actions = HostActions {
+                format_toolbar: Vec::new(),
+                slash_menu: collect_surface(HostActionSurface::SlashMenu),
+                empty_paragraph: collect_surface(HostActionSurface::EmptyParagraph)
+                    .into_iter()
+                    .next(),
+                edgeless_selection: collect_surface(HostActionSurface::EdgelessSelection),
+                code_block_toolbar: collect_surface(HostActionSurface::CodeBlockToolbar),
+                image_block_toolbar: collect_surface(HostActionSurface::ImageBlockToolbar),
+            };
+            let has_any = !host_actions.slash_menu.is_empty()
+                || host_actions.empty_paragraph.is_some()
+                || !host_actions.edgeless_selection.is_empty()
+                || !host_actions.code_block_toolbar.is_empty()
+                || !host_actions.image_block_toolbar.is_empty();
+
+            if let Some(bound) = self.contributions.bound_editor_actions.as_mut() {
+                bound.editor = editor.downgrade();
+                bound.editor_id = editor_id;
+                bound.visit_seq = visit_seq;
+                bound.page_generation = page_generation;
+                bound.actions_revision = self.contributions.editor_actions_revision;
+                bound.scope = scope.clone();
+                bound.epoch = epoch;
+                bound.locale = locale;
+                bound.readonly = readonly;
+                bound.visible.clear();
+                bound.visible.extend_from_slice(visible_buf);
+            } else {
+                self.contributions.bound_editor_actions = Some(BoundEditorActions {
+                    editor: editor.downgrade(),
+                    editor_id,
+                    visit_seq,
+                    page_generation,
+                    actions_revision: self.contributions.editor_actions_revision,
+                    scope: scope.clone(),
+                    epoch,
+                    locale,
+                    readonly,
+                    visible: visible_buf.clone(),
+                });
+            }
+            #[cfg(test)]
+            {
+                self.contributions.editor_actions_rebinds += 1;
+            }
+            let handler: Option<HostActionHandler> = has_any.then(|| {
+                let shell = cx.weak_entity();
+                let target = CapturedTarget {
+                    editor_id,
+                    visit_seq,
+                    page_generation,
+                    scope,
+                    epoch,
+                };
+                let handler: HostActionHandler = Rc::new(move |event, cx| {
+                    run_mobile_editor_action(&shell, &target, event, cx);
+                });
+                handler
+            });
+            editor.update(cx, |view, _| view.set_host_actions(host_actions, handler));
+        }
+
         let Some(doc_id) = self.state.page_doc_id() else {
             return;
         };
@@ -195,23 +318,21 @@ impl MobileShellView {
         {
             return;
         }
-        let Some(editor) = self.page_editor_entity() else {
-            return;
-        };
         let view = editor.read(cx);
-        if view.form_factor() != FormFactor::Phone
-            || view.edgeless_selection().is_empty()
-            || !view
-                .editor_selection(cx)
-                .is_some_and(|sel| sel.edgeless && !sel.readonly)
-        {
+        if view.form_factor() != FormFactor::Phone || !view.has_editable_edgeless_selection() {
             return;
         }
-        let scope = self.doc_scope(doc_id);
-        let locale = self.state.locale();
-        for action in &self.contributions.editor_actions {
-            if action.has_surface(HostActionSurface::EdgelessSelection) && action.shows(&scope, cx)
-            {
+        for (idx, (action, &shown)) in self
+            .contributions
+            .editor_actions
+            .iter()
+            .zip(self.contributions.editor_actions_visible_buf.iter())
+            .enumerate()
+        {
+            if shown && action.has_surface(HostActionSurface::EdgelessSelection) {
+                self.contributions
+                    .visible_edgeless_selection_actions
+                    .push(idx);
                 self.state
                     .contrib_edgeless_selection_a11y
                     .push((action.action.id, action.label(locale)));
@@ -1308,5 +1429,406 @@ mod tests {
                 .unwrap();
         });
         assert_eq!(*tab_received.borrow(), 0);
+    }
+
+    #[test]
+    fn steady_frame_zero_alloc_single_eval_and_edgeless_sync_consistency() {
+        let host = MobileTestHost::open(None, None);
+        let doc_id = host.update(|shell, _, cx| {
+            shell.state.settings.enable_mobile_edgeless_editing = true;
+            let id = shell.state.active_workspace().docs[0].id.clone();
+            shell.state.open_document(&id, 0.0);
+            shell.state.set_page_view_mode(&id, DocMode::Edgeless, 0.0);
+            cx.notify();
+            id
+        });
+        host.pump();
+        let select_first = |host: &MobileTestHost| {
+            host.update(|shell, _, cx| {
+                let editor = shell.page_editor_entity().expect("editor").clone();
+                editor.update(cx, |view, cx| {
+                    let first_id = view
+                        .shared_page_snapshot()
+                        .and_then(|s| {
+                            s.root
+                                .as_ref()
+                                .and_then(|r| r.children.first())
+                                .map(|n| n.id.clone())
+                        })
+                        .unwrap_or_else(|| "note-1".to_owned());
+                    view.edgeless_set_selection(vec![first_id], cx);
+                });
+                cx.notify();
+            });
+            host.pump();
+        };
+        select_first(&host);
+
+        // 0 registered actions: steady frames perform zero allocations and publish no strip/a11y.
+        for _ in 0..3 {
+            host.update(|_, _, cx| cx.notify());
+            host.pump();
+        }
+        host.update(|shell, window, _| {
+            assert_eq!(shell.contributions.editor_actions_visible_buf.capacity(), 0);
+            assert_eq!(
+                shell
+                    .contributions
+                    .visible_edgeless_selection_actions
+                    .capacity(),
+                0
+            );
+            assert_eq!(shell.state.contrib_edgeless_selection_a11y.capacity(), 0);
+            assert!(shell.contributions.bound_editor_actions.is_none());
+            assert_eq!(shell.contributions.editor_actions_rebinds, 0);
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("mobile.edgeless_selection.contrib")
+            );
+            assert!(
+                !shell
+                    .published_a11y_tree
+                    .nodes
+                    .keys()
+                    .any(|k| k.starts_with(EDGELESS_SELECTION_A11Y_PREFIX))
+            );
+        });
+
+        // 1 registered action: steady frames do 0 rebinds, 0 buffer reallocs / scope clones,
+        // and evaluate `shows()` exactly once per frame.
+        let vis_a = Rc::new(Cell::new(true));
+        let evals_a = Rc::new(Cell::new(0usize));
+        {
+            let vis_a = vis_a.clone();
+            let evals_a = evals_a.clone();
+            host.update(move |shell, _, cx| {
+                let mut contrib = WindowContributions { shell };
+                contrib.add_editor_action(MobileEditorAction {
+                    action: sample_host_action("contrib.edgeless_a"),
+                    label_in: None,
+                    description_in: None,
+                    group_in: None,
+                    surfaces: vec![HostActionSurface::EdgelessSelection],
+                    visible: Some(Rc::new(move |_, _| {
+                        evals_a.set(evals_a.get() + 1);
+                        vis_a.get()
+                    })),
+                    run: Rc::new(|_, _, _| {}),
+                });
+                cx.notify();
+            });
+        }
+        host.pump();
+
+        let snap_ptrs = |host: &MobileTestHost| {
+            host.update(|shell, _, _| {
+                let bound = shell
+                    .contributions
+                    .bound_editor_actions
+                    .as_ref()
+                    .expect("bound editor actions");
+                (
+                    shell.contributions.editor_actions_rebinds,
+                    shell.contributions.editor_actions_visible_buf.as_ptr() as usize,
+                    shell.contributions.editor_actions_visible_buf.capacity(),
+                    shell
+                        .contributions
+                        .visible_edgeless_selection_actions
+                        .as_ptr() as usize,
+                    shell
+                        .contributions
+                        .visible_edgeless_selection_actions
+                        .capacity(),
+                    shell.state.contrib_edgeless_selection_a11y.as_ptr() as usize,
+                    shell.state.contrib_edgeless_selection_a11y.capacity(),
+                    bound.scope.doc_id.as_ptr() as usize,
+                    bound.scope.workspace_id.as_ptr() as usize,
+                    bound.visible.as_ptr() as usize,
+                )
+            })
+        };
+        let baseline_1 = snap_ptrs(&host);
+        assert_eq!(baseline_1.0, 1, "initial registration should bind once");
+        for frame in 0..5 {
+            let before_evals = evals_a.get();
+            host.update(|_, _, cx| cx.notify());
+            host.pump();
+            assert_eq!(
+                evals_a.get(),
+                before_evals + 1,
+                "single action steady frame {frame} must evaluate shows() exactly once"
+            );
+            assert_eq!(
+                snap_ptrs(&host),
+                baseline_1,
+                "single action steady frame {frame} must not rebind, reallocate buffers, or clone scope"
+            );
+        }
+
+        // Multiple actions: 1 visible Edgeless, 1 hidden Edgeless, 1 Slash-only.
+        let vis_b = Rc::new(Cell::new(false));
+        let evals_b = Rc::new(Cell::new(0usize));
+        let evals_c = Rc::new(Cell::new(0usize));
+        {
+            let vis_b = vis_b.clone();
+            let evals_b = evals_b.clone();
+            let evals_c = evals_c.clone();
+            host.update(move |shell, _, cx| {
+                let mut contrib = WindowContributions { shell };
+                contrib.add_editor_action(MobileEditorAction {
+                    action: sample_host_action("contrib.edgeless_b"),
+                    label_in: None,
+                    description_in: None,
+                    group_in: None,
+                    surfaces: vec![HostActionSurface::EdgelessSelection],
+                    visible: Some(Rc::new(move |_, _| {
+                        evals_b.set(evals_b.get() + 1);
+                        vis_b.get()
+                    })),
+                    run: Rc::new(|_, _, _| {}),
+                });
+                contrib.add_editor_action(MobileEditorAction {
+                    action: sample_host_action("contrib.slash_only"),
+                    label_in: None,
+                    description_in: None,
+                    group_in: None,
+                    surfaces: vec![HostActionSurface::SlashMenu],
+                    visible: Some(Rc::new(move |_, _| {
+                        evals_c.set(evals_c.get() + 1);
+                        true
+                    })),
+                    run: Rc::new(|_, _, _| {}),
+                });
+                cx.notify();
+            });
+        }
+        host.pump();
+
+        let assert_edgeless_ui_and_a11y =
+            |host: &MobileTestHost, expected_ids: &[&str], msg: &str| {
+                host.update(|shell, window, _| {
+                    let snap = window.frame_snapshot();
+                    assert_eq!(
+                        snap.elements
+                            .contains_key("mobile.edgeless_selection.contrib"),
+                        !expected_ids.is_empty(),
+                        "{msg}: strip mount mismatch"
+                    );
+                    let mut ui_ids: Vec<String> = snap
+                        .elements
+                        .keys()
+                        .filter(|k| k.starts_with(EDGELESS_SELECTION_A11Y_PREFIX))
+                        .cloned()
+                        .collect();
+                    ui_ids.sort();
+                    let mut a11y_ids: Vec<String> = shell
+                        .published_a11y_tree
+                        .nodes
+                        .keys()
+                        .filter(|k| k.starts_with(EDGELESS_SELECTION_A11Y_PREFIX))
+                        .cloned()
+                        .collect();
+                    a11y_ids.sort();
+                    let mut want: Vec<String> = expected_ids
+                        .iter()
+                        .map(|id| edgeless_selection_a11y_id(id))
+                        .collect();
+                    want.sort();
+                    assert_eq!(ui_ids, want, "{msg}: UI button IDs mismatch");
+                    assert_eq!(a11y_ids, want, "{msg}: A11y node IDs mismatch");
+                });
+            };
+
+        assert_edgeless_ui_and_a11y(&host, &["contrib.edgeless_a"], "initial multi-action");
+        let baseline_multi = snap_ptrs(&host);
+        for frame in 0..4 {
+            let before = (evals_a.get(), evals_b.get(), evals_c.get());
+            host.update(|_, _, cx| cx.notify());
+            host.pump();
+            assert_eq!(
+                (evals_a.get(), evals_b.get(), evals_c.get()),
+                (before.0 + 1, before.1 + 1, before.2 + 1),
+                "multi-action steady frame {frame} must evaluate each shows() exactly once"
+            );
+            assert_eq!(
+                snap_ptrs(&host),
+                baseline_multi,
+                "multi-action steady frame {frame} must not rebind, reallocate, or clone scope"
+            );
+        }
+
+        // Dynamic visibility swap and hide-all keep UI and A11y in exact lockstep.
+        vis_a.set(false);
+        vis_b.set(true);
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+        assert_edgeless_ui_and_a11y(&host, &["contrib.edgeless_b"], "swapped visibility");
+
+        vis_b.set(false);
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+        assert_edgeless_ui_and_a11y(&host, &[], "all hidden");
+
+        vis_a.set(true);
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+        assert_edgeless_ui_and_a11y(&host, &["contrib.edgeless_a"], "restored action a");
+
+        // Permission revocation (readonly) clears UI, A11y, and editor host actions/handler;
+        // restoring recovers all of them.
+        let active_editor =
+            host.update(|shell, _, _| shell.page_editor_entity().expect("editor").clone());
+        host.update(|shell, _, cx| {
+            assert!(shell.state.toggle_page_readonly());
+            cx.notify();
+        });
+        host.pump();
+        assert_edgeless_ui_and_a11y(&host, &[], "readonly revoked");
+        host.app.update(|cx| {
+            let view = active_editor.read(cx);
+            assert_eq!(
+                view.host_actions(),
+                &HostActions::default(),
+                "readonly page must clear editor host actions"
+            );
+            assert!(
+                !view.has_host_action_handler(),
+                "readonly page must clear editor host action handler"
+            );
+        });
+        host.update(|shell, _, cx| {
+            assert!(shell.state.toggle_page_readonly());
+            cx.notify();
+        });
+        host.pump();
+        select_first(&host);
+        assert_edgeless_ui_and_a11y(&host, &["contrib.edgeless_a"], "readonly lifted");
+        host.app.update(|cx| {
+            let view = active_editor.read(cx);
+            assert!(
+                !view.host_actions().edgeless_selection.is_empty(),
+                "lifting readonly must rebind editor host actions"
+            );
+            assert!(
+                view.has_host_action_handler(),
+                "lifting readonly must rebind editor host action handler"
+            );
+        });
+
+        // Leaving the page clears visible list, A11y nodes, and the old editor's host actions/handler.
+        host.update(|shell, _, cx| {
+            shell.state.route = crate::MobileRoute::Home;
+            cx.notify();
+        });
+        host.pump();
+        assert_edgeless_ui_and_a11y(&host, &[], "left page route");
+        host.update(|shell, _, cx| {
+            assert!(
+                shell
+                    .contributions
+                    .visible_edgeless_selection_actions
+                    .is_empty()
+            );
+            assert!(shell.state.contrib_edgeless_selection_a11y.is_empty());
+            assert!(shell.contributions.bound_editor_actions.is_none());
+            let view = active_editor.read(cx);
+            assert_eq!(
+                view.host_actions(),
+                &HostActions::default(),
+                "leaving page must clear old editor host actions"
+            );
+            assert!(
+                !view.has_host_action_handler(),
+                "leaving page must clear old editor host action handler"
+            );
+        });
+
+        // Re-open page, re-select, then unregister the last action so `contributions.is_empty()`
+        // becomes true: stale UI, visible list, binding, editor host actions/handler, and A11y
+        // must all be cleared.
+        host.update(|shell, _, cx| {
+            shell.state.open_document(&doc_id, 0.0);
+            shell
+                .state
+                .set_page_view_mode(&doc_id, DocMode::Edgeless, 0.0);
+            cx.notify();
+        });
+        host.pump();
+        select_first(&host);
+        let editor_before_clear =
+            host.update(|shell, _, _| shell.page_editor_entity().expect("editor").clone());
+        assert_edgeless_ui_and_a11y(&host, &["contrib.edgeless_a"], "re-opened page");
+
+        host.update(|shell, _, cx| {
+            shell.contributions.editor_actions.clear();
+            assert!(
+                shell.contributions.is_empty(),
+                "precondition: clearing last action leaves contributions empty"
+            );
+            cx.notify();
+        });
+        host.pump();
+        assert_edgeless_ui_and_a11y(&host, &[], "last action unregistered");
+        host.update(|shell, _, cx| {
+            assert!(
+                shell
+                    .contributions
+                    .visible_edgeless_selection_actions
+                    .is_empty()
+            );
+            assert!(shell.state.contrib_edgeless_selection_a11y.is_empty());
+            assert!(shell.contributions.bound_editor_actions.is_none());
+            let view = editor_before_clear.read(cx);
+            assert_eq!(
+                view.host_actions(),
+                &HostActions::default(),
+                "unregistering last action must clear editor host actions"
+            );
+            assert!(
+                !view.has_host_action_handler(),
+                "unregistering last action must clear editor host action handler"
+            );
+        });
+
+        // Leaving the page and then clearing the registry must leave zero residual host actions/handler.
+        host.update(|shell, _, cx| {
+            let mut contrib = WindowContributions { shell };
+            contrib.add_editor_action(MobileEditorAction {
+                action: sample_host_action("contrib.edgeless_leave_clear"),
+                label_in: None,
+                description_in: None,
+                group_in: None,
+                surfaces: vec![HostActionSurface::EdgelessSelection],
+                visible: None,
+                run: Rc::new(|_, _, _| {}),
+            });
+            cx.notify();
+        });
+        host.pump();
+        let editor_before_leave =
+            host.update(|shell, _, _| shell.page_editor_entity().expect("editor").clone());
+        host.app.update(|cx| {
+            assert!(editor_before_leave.read(cx).has_host_action_handler());
+        });
+        host.update(|shell, _, cx| {
+            shell.state.route = crate::MobileRoute::Home;
+            shell.contributions.editor_actions.clear();
+            cx.notify();
+        });
+        host.pump();
+        host.app.update(|cx| {
+            let view = editor_before_leave.read(cx);
+            assert_eq!(
+                view.host_actions(),
+                &HostActions::default(),
+                "leaving page and clearing registry must clear old editor host actions"
+            );
+            assert!(
+                !view.has_host_action_handler(),
+                "leaving page and clearing registry must clear old editor host action handler"
+            );
+        });
     }
 }
