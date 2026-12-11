@@ -157,7 +157,7 @@ impl PlaygroundView {
         self.table_axis_ids.clear();
         self.preedit_snapshot_cache.borrow_mut().take();
         self.dirty_text = None;
-        let pages = self.state.workspace.list_pages().ok();
+        let pages = self.state.workspace.list_pages_shared().ok();
         if let Some(ref pages) = pages {
             if !self
                 .page_dir_sync
@@ -235,7 +235,7 @@ impl PlaygroundView {
             }
             self.page_dir_sync.finish_sync(next_gen, self.mode);
 
-            for page in &pages {
+            for page in pages.iter() {
                 let updated_ms = page
                     .updated_date
                     .filter(|&d| d > 0)

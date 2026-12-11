@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
 };
 
 use y_octo::{
@@ -15,8 +16,8 @@ use super::{PageDocSession, PageMeta, RemoteApplyResult};
 const DOC_PROPERTIES_PAGE_ID: &str = "db$docProperties";
 
 struct CachedWorkspacePages {
-    all: Vec<PageMeta>,
-    active: Vec<PageMeta>,
+    all: Arc<[PageMeta]>,
+    active: Arc<[PageMeta]>,
 }
 
 fn workspace_pages_target(root: &DocSession<()>) -> DocResult<Option<TypeTarget>> {
@@ -328,21 +329,26 @@ impl WorkspaceSession {
     }
     /// List active (non-trashed) pages in `meta.pages`.
     pub fn list_pages(&self) -> DocResult<Vec<PageMeta>> {
+        Ok(self.list_pages_shared()?.to_vec())
+    }
+
+    /// Share a read-only snapshot of the active pages in `meta.pages`.
+    pub fn list_pages_shared(&self) -> DocResult<Arc<[PageMeta]>> {
         self.list_pages_filtered(false)
     }
 
     /// List all pages in `meta.pages`, including trashed (`trash: true`) entries.
     pub fn list_all_pages(&self) -> DocResult<Vec<PageMeta>> {
-        self.list_pages_filtered(true)
+        Ok(self.list_pages_filtered(true)?.to_vec())
     }
 
-    fn list_pages_filtered(&self, include_trash: bool) -> DocResult<Vec<PageMeta>> {
+    fn list_pages_filtered(&self, include_trash: bool) -> DocResult<Arc<[PageMeta]>> {
         let cacheable = self.root.tx_depth() == 0;
         if cacheable && let Some(cached) = self.pages_cache.borrow().as_ref() {
             return Ok(if include_trash {
-                cached.all.clone()
+                Arc::clone(&cached.all)
             } else {
-                cached.active.clone()
+                Arc::clone(&cached.active)
             });
         }
         let decoded = self.decode_workspace_pages()?;
@@ -354,9 +360,9 @@ impl WorkspaceSession {
             });
         }
         let out = if include_trash {
-            decoded.all.clone()
+            Arc::clone(&decoded.all)
         } else {
-            decoded.active.clone()
+            Arc::clone(&decoded.active)
         };
         *self.pages_cache.borrow_mut() = Some(decoded);
         Ok(out)
@@ -365,8 +371,8 @@ impl WorkspaceSession {
     fn decode_workspace_pages(&self) -> DocResult<CachedWorkspacePages> {
         let Some(pages) = workspace_pages_target(&self.root)? else {
             return Ok(CachedWorkspacePages {
-                all: Vec::new(),
-                active: Vec::new(),
+                all: Arc::default(),
+                active: Arc::default(),
             });
         };
         let items = self.root.read_array(&pages)?;
@@ -439,7 +445,10 @@ impl WorkspaceSession {
                 }
             }
         }
-        Ok(CachedWorkspacePages { all, active })
+        Ok(CachedWorkspacePages {
+            all: all.into(),
+            active: active.into(),
+        })
     }
 
     /// Return the set of page ids configured with `pageWidth = "fullWidth"` in `db$docProperties`
@@ -515,13 +524,20 @@ impl WorkspaceSession {
 mod tests {
     use super::*;
 
+    fn assert_shared_pages(ws: &WorkspaceSession) -> Arc<[PageMeta]> {
+        let shared = ws.list_pages_shared().expect("shared pages");
+        assert_eq!(shared.as_ref(), ws.list_pages().unwrap().as_slice());
+        shared
+    }
+
     #[test]
     fn list_pages_distinguishes_uninitialized_from_corrupted_meta() {
         let mut ws = WorkspaceSession::new("ws-list-pages", 101).expect("ws");
-        assert!(ws.list_pages().expect("uninitialized ok").is_empty());
+        assert!(assert_shared_pages(&ws).is_empty());
 
         ws.initialize_meta().expect("init meta");
-        assert!(ws.list_pages().expect("empty pages ok").is_empty());
+        assert!(ws.pages_cache.borrow().is_none());
+        assert!(assert_shared_pages(&ws).is_empty());
 
         let meta = TypeTarget::Path(TypePath::root("meta"));
         ws.root_mut()
@@ -535,6 +551,45 @@ mod tests {
             ws.list_pages().is_err(),
             "corrupted meta.pages = 42 must return Err, not Ok(vec![])"
         );
+        assert!(ws.list_pages_shared().is_err());
+    }
+
+    #[test]
+    fn shared_pages_keep_order_and_duplicates_across_trash_changes() {
+        let mut ws = WorkspaceSession::new("ws-page-order", 105).unwrap();
+        let empty = assert_shared_pages(&ws);
+        for (id, title) in [("z", "First"), ("a", "Second"), ("z", "Third")] {
+            ws.create_page(id, title, 0).unwrap();
+        }
+        let all = assert_shared_pages(&ws);
+        assert!(!Arc::ptr_eq(&empty, &all));
+        assert_eq!(
+            all.iter()
+                .map(|page| (page.id.as_str(), page.title.as_str()))
+                .collect::<Vec<_>>(),
+            [("z", "First"), ("a", "Second"), ("z", "Third")]
+        );
+        assert!(Arc::ptr_eq(&all, &ws.list_pages_shared().unwrap()));
+
+        let pages = TypeTarget::Path(TypePath::root("meta").key("pages"));
+        let SessionReadValue::Map(map_id) = ws.root().read_array(&pages).unwrap().remove(1) else {
+            panic!("expected page metadata");
+        };
+        let target = TypeTarget::Identity(map_id);
+        let mut previous = Arc::clone(&all);
+        for (trash, expected) in [
+            (Any::True, vec![all[0].clone(), all[2].clone()]),
+            (Any::False, all.to_vec()),
+        ] {
+            ws.root_mut()
+                .map_set(&target, "trash".into(), SessionValue::Any(trash))
+                .unwrap();
+            let active = assert_shared_pages(&ws);
+            assert!(!Arc::ptr_eq(&previous, &active));
+            assert_eq!(active.as_ref(), expected.as_slice());
+            assert_eq!(ws.list_all_pages().unwrap().as_slice(), all.as_ref());
+            previous = active;
+        }
     }
 
     #[test]
@@ -610,13 +665,18 @@ mod tests {
         let mut ws = WorkspaceSession::new("ws-cache", 103).expect("ws");
         ws.initialize_meta().expect("init");
         ws.create_page("p1", "Title 1", 1000).expect("p1");
-        assert_eq!(ws.list_pages().unwrap()[0].title, "Title 1");
-        assert!(ws.pages_cache.borrow().is_some());
+        let original = assert_shared_pages(&ws);
+        assert_eq!(original[0].title, "Title 1");
 
         // set_page_title invalidates cache.
         ws.set_page_title("p1", "Title 2").expect("rename");
         assert!(ws.pages_cache.borrow().is_none());
-        assert_eq!(ws.list_pages().unwrap()[0].title, "Title 2");
+        let renamed = assert_shared_pages(&ws);
+        assert!(!Arc::ptr_eq(&original, &renamed));
+        assert_eq!(renamed[0].title, "Title 2");
+        assert_eq!(original[0].title, "Title 1");
+        assert!(ws.set_page_title("p1", "Title 2").unwrap().is_none());
+        assert!(Arc::ptr_eq(&renamed, &ws.list_pages_shared().unwrap()));
 
         // apply_root_update_v1 invalidates cache.
         let mut remote = WorkspaceSession::new("ws-cache", 104).expect("remote");
@@ -627,8 +687,12 @@ mod tests {
         remote.create_page("p2", "Remote Page", 2000).expect("p2");
         let diff = remote.root().encode_diff_v1(&sv).unwrap();
         ws.apply_root_update_v1(&diff).expect("apply remote root");
-        assert_eq!(ws.list_pages().unwrap().len(), 2);
-        assert_eq!(ws.list_all_pages().unwrap().len(), 2);
+        let synced = assert_shared_pages(&ws);
+        assert!(!Arc::ptr_eq(&renamed, &synced));
+        assert_eq!(synced.len(), 2);
+        assert_eq!(synced[1].id, "p2");
+        assert_eq!(synced[1].title, "Remote Page");
+        assert_eq!(ws.list_all_pages().unwrap().as_slice(), synced.as_ref());
 
         // Open root transaction bypasses cache without storing uncommitted state.
         ws.root_mut()
@@ -647,11 +711,18 @@ mod tests {
                 ])],
             )
             .expect("push in tx");
-        assert_eq!(ws.list_pages().unwrap().len(), 3);
+        let in_transaction = assert_shared_pages(&ws);
+        assert!(!Arc::ptr_eq(&synced, &in_transaction));
+        assert_eq!(in_transaction.len(), 3);
+        assert_eq!(in_transaction[2].id, "p3");
+        let next_read = ws.list_pages_shared().unwrap();
+        assert!(!Arc::ptr_eq(&in_transaction, &next_read));
         assert!(ws.pages_cache.borrow().is_none());
         ws.root_mut().commit_tx().expect("commit");
-        assert_eq!(ws.list_pages().unwrap().len(), 3);
-        assert!(ws.pages_cache.borrow().is_some());
+        let committed = assert_shared_pages(&ws);
+        assert!(!Arc::ptr_eq(&in_transaction, &committed));
+        assert_eq!(in_transaction, committed);
+        assert!(Arc::ptr_eq(&committed, &ws.list_pages_shared().unwrap()));
 
         // page_mut on db$docProperties clears full_width_cache even when revision stays 0.
         let props_doc = ws.ensure_page(DOC_PROPERTIES_PAGE_ID).expect("docProps");
