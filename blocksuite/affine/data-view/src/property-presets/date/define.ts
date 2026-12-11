@@ -13,7 +13,7 @@ export const datePropertyModelConfig = datePropertyType.modelConfig({
   },
   jsonValue: {
     schema: zod.number().nullable(),
-    isEmpty: () => false,
+    isEmpty: ({ value }) => value == null,
     type: () => t.date.instance(),
   },
   rawValue: {
@@ -22,7 +22,7 @@ export const datePropertyModelConfig = datePropertyType.modelConfig({
     toString: ({ value }) => (value != null ? format(value, 'yyyy-MM-dd') : ''),
     fromString: ({ value }) => {
       const date = parse(value, 'yyyy-MM-dd', new Date());
-      return { value: +date };
+      return { value: Number.isNaN(+date) ? null : +date };
     },
     toJson: ({ value }) => value,
     fromJson: ({ value }) => value,
