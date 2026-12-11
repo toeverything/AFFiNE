@@ -59,7 +59,11 @@ pub const QUICK_PANEL_FADE_SCALE: MotionPreset = MotionPreset {
     curve: EASE_IN_OUT,
 };
 pub const POPOVER_SLIDE_FADE: MotionPreset = MODAL_FADE_SCALE;
-pub const MASK_FADE: MotionPreset = MODAL_FADE_SCALE;
+/// A modal backdrop fades in over 150 ms with the CSS default `ease` curve.
+pub const MASK_FADE: MotionPreset = MotionPreset {
+    duration_ms: 150.0,
+    curve: EASE,
+};
 pub const HOVER_TRANSITION: MotionPreset = MotionPreset {
     duration_ms: 120.0,
     curve: EASE,
@@ -404,10 +408,21 @@ mod tests {
             (MODAL_FADE_SCALE, 150.0, [0.42, 0.0, 0.58, 1.0]),
             (QUICK_PANEL_FADE_SCALE, 120.0, [0.42, 0.0, 0.58, 1.0]),
             (POPOVER_SLIDE_FADE, 150.0, [0.42, 0.0, 0.58, 1.0]),
-            (MASK_FADE, 150.0, [0.42, 0.0, 0.58, 1.0]),
+            (MASK_FADE, 150.0, [0.25, 0.1, 0.25, 1.0]),
         ] {
             assert_eq!(preset.duration_ms, duration_ms);
             assert_eq!(preset.curve, MotionCurve::CubicBezier { x1, y1, x2, y2 });
+        }
+    }
+
+    #[test]
+    fn mask_and_modal_fades_follow_their_curves_at_the_midpoint() {
+        for (preset, midpoint) in [(MASK_FADE, 0.8024), (MODAL_FADE_SCALE, 0.5)] {
+            let mut transition = ScalarTransition::default();
+            transition.animate_to(1.0, 0.0, preset, MotionPolicy::LIVE);
+            assert_eq!(transition.sample(0.0), 0.0);
+            assert!((transition.sample(75.0) - midpoint).abs() < 1e-3);
+            assert_eq!(transition.sample(150.0), 1.0);
         }
     }
 
