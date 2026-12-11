@@ -289,6 +289,97 @@ fn document_selection_toolbar_draws_action_icons_and_closes_at_desktop_and_narro
     }
 }
 
+#[cfg(test)]
+mod selection_toolbars {
+    use super::*;
+
+    #[test]
+    fn overview_selection_toolbar_uses_tag_and_collection_counts() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+        state.display_language = "zh-Hans".into();
+        let shell = ExplorerShell::open(1280, 800, state);
+        for (route, label) in [
+            ("tags", "已选择 1 个标签"),
+            ("collections", "已选择 1 个精选"),
+        ] {
+            shell.click(&format!("desktop.explorer.nav.{route}"));
+            shell.click("desktop.explorer.overview.select_all");
+            shell.click("desktop.explorer.group.0");
+            shell.update(|_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                assert_eq!(
+                    elements["desktop.explorer.overview.selection.count"]
+                        .text
+                        .as_deref(),
+                    Some(label)
+                );
+            });
+            shell.click("desktop.explorer.overview.selection.close");
+        }
+    }
+
+    #[test]
+    fn empty_document_selection_toolbar_can_close_before_a_restored_document_opens() {
+        const DOC: &str = "doc-arch";
+        const ROW: &str = "desktop.list.doc.doc-arch";
+        const BAR: &str = "desktop.explorer.selection.toolbar";
+        const CLOSE: &str = "desktop.explorer.selection.close";
+        const TRASH: &str = "desktop.explorer.trash";
+        const NOW: i64 = 1_796_385_600_000;
+
+        for empty_at_entry in [true, false] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+            let trash_ids: Vec<_> = state
+                .store
+                .docs
+                .values()
+                .filter(|doc| !doc.meta.trashed && (empty_at_entry || doc.meta.id != DOC))
+                .map(|doc| doc.meta.id.clone())
+                .collect();
+            for id in trash_ids {
+                assert!(state.store.trash_doc(&id, NOW));
+            }
+            let shell = ExplorerShell::open(1280, 800, state);
+            assert_eq!(shell.contains(ROW), !empty_at_entry);
+            shell.click("desktop.explorer.display");
+            shell.click("desktop.explorer.select");
+            if !empty_at_entry {
+                shell.click(ROW);
+                shell.update(|view, _, cx| {
+                    assert!(view.state.store.trash_doc(DOC, NOW));
+                    cx.notify();
+                });
+                shell.window.request_frame();
+            }
+            assert!(!shell.contains(ROW));
+            assert!(shell.contains(BAR));
+            shell.update(|_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                assert_eq!(
+                    elements["desktop.explorer.selected"].text.as_deref(),
+                    Some("0 selected")
+                );
+                assert!(elements[CLOSE].interactive);
+                assert!(!elements[TRASH].interactive);
+            });
+            shell.click(CLOSE);
+            assert!(!shell.contains(BAR));
+            shell.update(|view, _, cx| {
+                assert!(view.state.store.restore_doc(DOC, NOW));
+                cx.notify();
+            });
+            shell.window.request_frame();
+            shell.click(ROW);
+            shell.update(|view, _, _| {
+                assert_eq!(
+                    view.state.split.active().active_route(),
+                    &DesktopRoute::Doc(DOC.into())
+                );
+            });
+        }
+    }
+}
+
 fn save_pinned_frame(shell: &ExplorerShell, file: &str, dimensions: (u32, u32)) {
     let Some(dir) = std::env::var_os("AFFINE_EXPLORER_PINNED_SHOT_DIR").map(PathBuf::from) else {
         return;

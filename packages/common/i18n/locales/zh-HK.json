@@ -261,6 +261,8 @@
   "desktop.menu.split_left": "移至左側",
   "desktop.menu.split_right": "移至右側",
   "desktop.menu.template": "模板",
+  "desktop.selection.collection_count.other": "{count} 個精選已選",
+  "desktop.selection.tag_count.other": "{count} 個標籤已選",
   "desktop.tab_menu.close": "關閉標籤頁",
   "desktop.tab_menu.close_others": "關閉其他標籤頁",
   "desktop.tab_menu.duplicate": "複製標籤頁",

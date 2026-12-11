@@ -491,9 +491,7 @@ impl RenderOnce for DocsExplorer {
         }
 
         let toolbar = if writable && !overview {
-            let selection = cached
-                .as_ref()
-                .filter(|cached| selecting && !cached.order_ids.is_empty());
+            let selection = cached.as_ref().filter(|_| selecting);
             FloatingToolbar {
                 key: controls.location.key("docs-selection-toolbar-motion"),
                 selection: selection.map(|cached| cached.selected_count),

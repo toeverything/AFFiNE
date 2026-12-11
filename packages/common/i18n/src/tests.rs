@@ -1,6 +1,6 @@
 use super::{
-    Key, Locale, doc_page_header_hide_properties, install_pool, missing_pools,
-    shell_selection_count,
+    Key, Locale, desktop_selection_collection_count, desktop_selection_tag_count,
+    doc_page_header_hide_properties, install_pool, missing_pools, shell_selection_count,
 };
 
 #[test]
@@ -42,6 +42,58 @@ fn template_and_plural_functions_fill_placeholders() {
         assert_eq!(
             doc_page_header_hide_properties(locale, count),
             expected,
+            "{locale:?}"
+        );
+    }
+}
+
+#[test]
+fn desktop_selection_counts_match_the_tier1_tag_and_collection_texts() {
+    for (locale, count, tag, collection) in [
+        (Locale::En, 1, "1 tag selected", "1 collection selected"),
+        (
+            Locale::En,
+            2,
+            "2 tag(s) selected",
+            "2 collection(s) selected",
+        ),
+        (Locale::De, 1, "1 Tag ausgewählt", "1 Sammlung ausgewählt"),
+        (
+            Locale::De,
+            2,
+            "2 Tag(s) ausgewählt",
+            "2 Sammlung(en) ausgewählt",
+        ),
+        (
+            Locale::Fr,
+            0,
+            "0 tag sélectionné",
+            "0 collection sélectionnée",
+        ),
+        (
+            Locale::Fr,
+            2,
+            "2 tag(s) sélectionné(s)",
+            "2 collection(s) sélectionnée(s)",
+        ),
+        (
+            Locale::Ja,
+            2,
+            "2 タグが選択されました",
+            "2 コレクションを選択中",
+        ),
+        (Locale::ZhHans, 2, "已选择 2 个标签", "已选择 2 个精选"),
+        (Locale::ZhHk, 2, "2 個標籤已選", "2 個精選已選"),
+        (Locale::ZhTw, 2, "2 個標籤已選", "2 個精選已選"),
+    ] {
+        assert_eq!(
+            desktop_selection_tag_count(locale, count),
+            tag,
+            "{locale:?}"
+        );
+        assert_eq!(
+            desktop_selection_collection_count(locale, count),
+            collection,
             "{locale:?}"
         );
     }

@@ -42,10 +42,25 @@ impl FloatingToolbar {
         app: &mut App,
         buttons: impl FnOnce(ToolbarButtons) -> (Stateful<Div>, Option<Stateful<Div>>, Stateful<Div>),
     ) -> Option<AnyElement> {
+        self.render_with_count(
+            window,
+            app,
+            |locale, count| affine_i18n::shell_selection_count(locale, &count),
+            buttons,
+        )
+    }
+
+    pub(super) fn render_with_count(
+        self,
+        window: &mut Window,
+        app: &mut App,
+        format_count: impl FnOnce(Locale, usize) -> String,
+        buttons: impl FnOnce(ToolbarButtons) -> (Stateful<Div>, Option<Stateful<Div>>, Stateful<Div>),
+    ) -> Option<AnyElement> {
         let frame = overlay_presence(self.key, self.selection, MOTION, window, app)?;
         let palette = self.palette;
         let tokens = theme_tokens_for(self.theme);
-        let label = affine_i18n::shell_selection_count(self.locale, &frame.item);
+        let label = format_count(self.locale, frame.item);
         let digits = frame.item.to_string();
         let count = label.find(&digits).map(|start| {
             (

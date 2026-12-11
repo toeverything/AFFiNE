@@ -209,6 +209,13 @@ pub(super) fn render(
             .children(popup);
     }
     let toolbar = if writable {
+        let format_count = |locale, count| {
+            if collections {
+                affine_i18n::desktop_selection_collection_count(locale, count as u64)
+            } else {
+                affine_i18n::desktop_selection_tag_count(locale, count as u64)
+            }
+        };
         FloatingToolbar {
             key: controls.location.key("overview-selection-toolbar-motion"),
             selection: selecting.then_some(count),
@@ -219,7 +226,7 @@ pub(super) fn render(
             palette,
             theme,
         }
-        .render(window, app, |buttons| {
+        .render_with_count(window, app, format_count, |buttons| {
             let close = buttons.button(
                 (
                     "selection-close",

@@ -261,6 +261,8 @@
   "desktop.menu.split_left": "左へ移動",
   "desktop.menu.split_right": "右へ移動",
   "desktop.menu.template": "テンプレート",
+  "desktop.selection.collection_count.other": "{count} コレクションを選択中",
+  "desktop.selection.tag_count.other": "{count} タグが選択されました",
   "desktop.tab_menu.close": "タブを閉じる",
   "desktop.tab_menu.close_others": "他のタブを閉じる",
   "desktop.tab_menu.duplicate": "タブを複製",
