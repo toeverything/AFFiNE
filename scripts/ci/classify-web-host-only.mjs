@@ -26,7 +26,11 @@ const FULL_RUN_EVENTS = Object.freeze(
 );
 
 // A change under these paths runs the macOS and iOS jobs on topic branches.
-const APPLE_PATH_PREFIXES = ['.cargo/'];
+const APPLE_PATH_PREFIXES = [
+  '.cargo/',
+  '.github/actions/setup-sccache-r2/',
+  '.github/actions/show-sccache-stats/',
+];
 
 const APPLE_PATHS = new Set([
   '.github/workflows/native-playground.yml',

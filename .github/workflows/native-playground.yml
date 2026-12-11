@@ -203,6 +203,8 @@ jobs:
               - '.oxlintrc.json'
               - '.oxfmtrc.json'
               - '**/tsconfig*.json'
+              - '.github/actions/setup-sccache-r2/**'
+              - '.github/actions/show-sccache-stats/**'
               - '.github/workflows/build-test.yml'
               - '.github/workflows/native-playground.yml'
               - 'scripts/ci/classify-web-host-only.mjs'
@@ -254,6 +256,15 @@ jobs:
           workspaces: packages/frontend -> target
           key: lint-wasm
           save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Format check
         run: |
@@ -339,6 +350,10 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   web-wasm-smoke:
     name: WebAssembly Bundle & Chromium Smoke
     needs: changes
@@ -390,8 +405,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: web-wasm-smoke
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Build production WebAssembly bundles and check snapshot prefixes
         run: |
@@ -532,6 +557,10 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   web-webgpu-wasm-gate:
     name: WebGPU Wasm Bundle & Budget Gate
     needs: changes
@@ -577,8 +606,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: web-webgpu-wasm-gate
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Build WebGPU WebAssembly bundle and check snapshot prefixes
         run: |
@@ -972,6 +1011,10 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   playground-wasm-smoke:
     name: Playground Wasm & Chromium Smoke
     needs: changes
@@ -1026,8 +1069,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: playground-wasm-smoke
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Build Playground WebAssembly bundle and check snapshot prefixes
         id: wasm
@@ -1110,6 +1163,10 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   headless-linux-and-perf:
     name: Headless Linux, Web Smoke & Perf
     needs: changes
@@ -1136,8 +1193,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: headless-linux
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Test Desktop on Linux (default and harness)
         if: needs.changes.outputs.desktop-leaf-only == 'true'
@@ -1291,6 +1358,10 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   perf-guardrail:
     name: Perf N-3 Guardrail
     needs: [changes, headless-linux-and-perf, playground-wasm-smoke]
@@ -1414,8 +1485,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: macos-headless
+          shared-key: np-cargo-registry
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Check workspace all targets
         if: needs.changes.outputs.desktop-leaf-only != 'true'
@@ -1521,6 +1602,10 @@ jobs:
             packages/frontend/artifacts/macos-run1.json
           if-no-files-found: error
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   js-room-coop:
     name: JS Room Coop & Rust-JS E2E
     needs: changes
@@ -1604,8 +1689,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: js-room-coop
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Build bs-relay and bs_doc_driver
         working-directory: packages/frontend
@@ -1657,3 +1752,7 @@ jobs:
         run: |
           (cd blocksuite/framework/sync && ../../../node_modules/.bin/vitest run)
           (cd blocksuite/playground && ../../node_modules/.bin/vitest run)
+
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats

@@ -206,9 +206,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-gates
-          shared-key: np-mobile-gates
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Format check
         if: needs.changes.outputs.native-playground-runs-lint != 'true'
@@ -237,6 +246,10 @@ jobs:
         working-directory: packages/frontend
         run: ./scripts/check-invariants.sh
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   mobile-tests-and-harness:
     name: Mobile Tests & Harness Audit
     needs: changes
@@ -259,72 +272,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-harness-v1
-          shared-key: np-mobile-harness-v1
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' }}
 
-      - name: Setup sccache
-        id: sccache-setup
-        if: >-
-          github.repository == 'toeverything/AFFiNE' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          (github.ref == 'refs/heads/darksky/np/mobile' || startsWith(github.ref, 'refs/heads/darksky/np/mobile-') || github.ref == 'refs/heads/darksky/native-playground' || startsWith(github.ref, 'refs/heads/darksky/native-playground-') || github.ref == 'refs/heads/canary') &&
-          vars.SCCACHE_R2_BUCKET != '' &&
-          vars.SCCACHE_R2_ENDPOINT != '' &&
-          vars.SCCACHE_R2_PREFIX != ''
-        uses: mozilla-actions/sccache-action@v0.0.11
-        continue-on-error: true
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
         with:
-          version: v0.21.0
-          disable_annotations: 'true'
-
-      - name: Configure sccache (R2)
-        if: >-
-          steps.sccache-setup.outcome == 'success' &&
-          github.repository == 'toeverything/AFFiNE' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          (github.ref == 'refs/heads/darksky/np/mobile' || startsWith(github.ref, 'refs/heads/darksky/np/mobile-') || github.ref == 'refs/heads/darksky/native-playground' || startsWith(github.ref, 'refs/heads/darksky/native-playground-') || github.ref == 'refs/heads/canary') &&
-          vars.SCCACHE_R2_BUCKET != '' &&
-          vars.SCCACHE_R2_ENDPOINT != '' &&
-          vars.SCCACHE_R2_PREFIX != ''
-        shell: bash
-        env:
-          SCCACHE_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
-          SCCACHE_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
-          SCCACHE_S3_KEY_PREFIX: ${{ vars.SCCACHE_R2_PREFIX }}
-          SCCACHE_S3_RW_MODE: ${{ (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary') && 'READ_WRITE' || 'READ_ONLY' }}
-          SCCACHE_REGION: auto
-          SCCACHE_S3_USE_SSL: 'true'
-          SCCACHE_IDLE_TIMEOUT: '0'
-          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          sccache_bin="${SCCACHE_PATH:-}"
-          if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ]; then
-            echo "::warning::sccache binary not found; falling back to local compilation"
-            exit 0
-          fi
-          prefix="$(printf '%s' "$SCCACHE_S3_KEY_PREFIX" | sed -E 's#^/+##; s#/+$##')"
-          if [ -z "$prefix" ]; then
-            echo "::warning::SCCACHE_R2_PREFIX is empty after normalization; falling back to local compilation"
-            exit 0
-          fi
-          export SCCACHE_S3_KEY_PREFIX="${prefix}/"
-          if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
-            echo "::notice::R2 sccache credentials not configured; falling back to local compilation"
-            exit 0
-          fi
-          if "$sccache_bin" --start-server && "$sccache_bin" --show-stats; then
-            {
-              echo "RUSTC_WRAPPER=$sccache_bin"
-              echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-            } >> "$GITHUB_ENV"
-            echo "sccache R2 enabled (bucket=${SCCACHE_BUCKET}, prefix=${SCCACHE_S3_KEY_PREFIX}, mode=${SCCACHE_S3_RW_MODE})"
-          else
-            echo "::warning::sccache R2 startup probe failed; falling back to local compilation"
-            "$sccache_bin" --stop-server >/dev/null 2>&1 || true
-          fi
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Mobile tests
         working-directory: packages/frontend
@@ -344,13 +303,6 @@ jobs:
       - name: Mobile harness frame replay
         working-directory: packages/frontend
         run: cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- fps-replay
-
-      - name: Show sccache stats
-        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
-        shell: bash
-        run: |
-          "$RUSTC_WRAPPER" --show-stats || true
-          "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true
 
       - name: Stage stripped mobile harness binary
         if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground')
@@ -372,6 +324,10 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   s1-probes-bench:
     name: S1 Release Probes (SQLite, Mermaid, RaTeX, Hayro PDF)
     needs: changes
@@ -382,10 +338,6 @@ jobs:
       needs.changes.outputs.desktop-leaf-only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -397,9 +349,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-s1-probes-v2
-          shared-key: np-mobile-s1-probes-v2
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Restore Noto CJK font cache
         id: noto-cjk-cache
@@ -443,6 +404,9 @@ jobs:
         working-directory: packages/frontend
         env:
           AFFINE_S1_OUT_DIR: /tmp/s1-artifacts
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
         run: |
           test -s "$AFFINE_CJK_FONT"
           rm -rf /tmp/s1-artifacts
@@ -476,6 +440,10 @@ jobs:
           path: /tmp/s1-artifacts
           if-no-files-found: error
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   preview-wasm-workers-a:
     name: Preview Wasm Workers (Mermaid, Math, PDF)
     needs: changes
@@ -500,9 +468,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-preview-wasm
-          shared-key: np-mobile-preview-wasm
+          shared-key: np-cargo-registry
+          cache-targets: false
           save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Install Binaryen wasm-opt
         run: |
@@ -574,6 +551,10 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   preview-wasm-workers-b:
     name: Preview Wasm Workers (Typst & Playground)
     needs: changes
@@ -598,9 +579,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-preview-wasm
-          shared-key: np-mobile-preview-wasm
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Install wasm-bindgen CLI and Binaryen wasm-opt
         run: |
@@ -688,6 +678,10 @@ jobs:
           path: /tmp/preview-wasm
           retention-days: 3
           if-no-files-found: error
+
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
 
   preview-wasm-workers:
     name: Preview Wasm Workers (4 Independent Targets)
@@ -833,9 +827,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-android-ndk
-          shared-key: np-mobile-android-ndk
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Link Android NDK arm64-v8a .so binary
         working-directory: packages/frontend
@@ -873,6 +876,10 @@ jobs:
             /tmp/android-apk/AffineAndroidHost-debug.apk
             /tmp/android-apk/AffineAndroidHost-debug.apk.sha256
           if-no-files-found: error
+
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
 
   android-host-jni:
     name: Android Host JNI & kotlinc
@@ -913,9 +920,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: np-mobile-android-jni
-          shared-key: np-mobile-android-jni
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Install Linux fontconfig and freetype headers for host tests
         run: bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" pkg-config libfontconfig1-dev libfreetype-dev
@@ -948,6 +964,10 @@ jobs:
             -cp "/tmp/affine-android-kotlin:$ANDROID_JAR" \
             ImeHostParityCheckKt
 
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
+
   ios-host:
     name: iOS Thin Host (Device Check & Simulator Tests)
     needs: changes
@@ -972,8 +992,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          shared-key: ios-sim-host
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
+
+      - name: Setup sccache (R2)
+        uses: ./.github/actions/setup-sccache-r2
+        with:
+          bucket: ${{ vars.SCCACHE_R2_BUCKET }}
+          endpoint: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          prefix: ${{ vars.SCCACHE_R2_PREFIX }}
+          access-key-id: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
 
       - name: Check affine-ios-host and ui for iOS device target
         id: device-check
@@ -1164,3 +1194,7 @@ jobs:
       - name: Remove iOS host archives before cache save
         working-directory: packages/frontend/target/aarch64-apple-ios-sim/debug
         run: rm -f libaffine_ios_host.a deps/libaffine_ios_host*
+
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        uses: ./.github/actions/show-sccache-stats
