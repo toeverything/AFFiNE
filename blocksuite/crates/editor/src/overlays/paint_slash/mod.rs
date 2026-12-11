@@ -234,7 +234,7 @@ impl Overlays {
                             .snapshot_text(title.clone());
                     }
                     let description = entry.description(&menu.context);
-                    let icon_child = toolbar_icon(entry.icon(), 20.0, palette.icon, None);
+                    let icon_child = slash_entry_icon(entry, 20.0, palette.icon);
                     let mut row_el = element
                         .child(
                             div()
@@ -537,5 +537,65 @@ impl Overlays {
             out.push(preview_el);
         }
         out
+    }
+}
+
+fn slash_entry_inline_svg(entry: &SlashEntry) -> Option<crate::theme::IconPaint> {
+    match entry {
+        SlashEntry::Host(action) if action.icon_svg.is_some_and(|svg| !svg.is_empty()) => {
+            Some(action.icon_paint())
+        }
+        _ => None,
+    }
+}
+
+fn slash_entry_icon(entry: &SlashEntry, size: f32, ink: ui::Hsla) -> AnyElement {
+    if let Some(paint) = slash_entry_inline_svg(entry) {
+        return ui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                paint.paint(bounds, ink, window, cx);
+            },
+        )
+        .size(px(size))
+        .into_any_element();
+    }
+    toolbar_icon(entry.icon(), size, ink, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_slash_entry_prefers_non_empty_inline_svg_and_falls_back_to_token_icon() {
+        let inline_svg = "<svg viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>";
+        let with_svg = SlashEntry::Host(HostAction {
+            id: "contrib.custom",
+            label: "Custom",
+            icon: "TextIcon",
+            icon_svg: Some(inline_svg),
+            ..HostAction::default()
+        });
+        let paint = slash_entry_inline_svg(&with_svg).expect("non-empty icon_svg should be used");
+        assert_eq!(paint.svg_str(), inline_svg);
+
+        for (name, icon_svg) in [("empty", Some("")), ("none", None)] {
+            let entry = SlashEntry::Host(HostAction {
+                id: "contrib.fallback",
+                label: "Fallback",
+                icon: "TextIcon",
+                icon_svg,
+                ..HostAction::default()
+            });
+            assert!(
+                slash_entry_inline_svg(&entry).is_none(),
+                "{name} icon_svg must fall back to token icon"
+            );
+            assert_eq!(entry.icon(), "TextIcon", "{name}");
+        }
+
+        let builtin = SlashEntry::Item(&SLASH_ITEMS[0]);
+        assert!(slash_entry_inline_svg(&builtin).is_none());
     }
 }

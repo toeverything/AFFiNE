@@ -54,6 +54,7 @@ pub(super) struct StarterBarContribBadge {
     editor_action_id: &'static str,
     label: &'static str,
     icon_svg: &'static str,
+    accent_icon: bool,
 }
 
 pub(super) struct StarterTemplateSnapshot {
@@ -127,6 +128,7 @@ pub(super) fn snapshot_starter_bar(
                             editor_action_id: badge.editor_action_id,
                             label: badge.label(locale),
                             icon_svg: badge.icon.svg,
+                            accent_icon: badge.accent_icon,
                         })
                 })
                 .collect::<Vec<_>>()
@@ -284,6 +286,19 @@ fn trigger_starter_bar_action(
     }
 }
 
+fn contrib_badge_icon_color(
+    theme: ThemeMode,
+    palette: &DesktopPalette,
+    accent_icon: bool,
+) -> ui::Hsla {
+    if accent_icon {
+        let tokens = crate::theme_tokens_for(theme);
+        crate::theme_color(tokens, "--affine-v2-icon-activated", tokens.primary)
+    } else {
+        palette.text_primary
+    }
+}
+
 fn starter_id(pane_idx: usize, suffix: &'static str) -> ElementId {
     ElementId::NamedInteger(
         SharedString::new_static(suffix),
@@ -345,12 +360,12 @@ pub(super) fn render_starter_bar(
                     .child(label),
             )
     };
-    let mono_icon = |icon: &'static [u8]| {
+    let mono_icon = |icon: &'static [u8], color: ui::Hsla| {
         svg()
             .data(icon)
             .size(px(BADGE_ICON_SIZE))
             .flex_shrink(0.0)
-            .text_color(palette.text_primary)
+            .text_color(color)
     };
 
     let template_badge = badge(
@@ -361,7 +376,7 @@ pub(super) fn render_starter_bar(
     )
     .child(ui::ViewElement::new(ColoredBadgeIcon {
         svg: icons::TEMPLATE_COLORED,
-        fallback: mono_icon(icons::TEMPLATE.svg.as_bytes()),
+        fallback: mono_icon(icons::TEMPLATE.svg.as_bytes(), palette.text_primary),
     }))
     .relative()
     .child(measure_trigger(bounds.clone()))
@@ -383,7 +398,10 @@ pub(super) fn render_starter_bar(
         Key::DocPageHeaderEdgeless.t(locale),
         false,
     )
-    .child(mono_icon(icons::EDGELESS.svg.as_bytes()))
+    .child(mono_icon(
+        icons::EDGELESS.svg.as_bytes(),
+        palette.text_primary,
+    ))
     .on_click(move |_, _, app| {
         let _ = edgeless_shell.update(app, |view, cx| {
             if view.is_workspace_readonly() || view.state.store.active_workspace().id != edgeless_ws
@@ -424,7 +442,10 @@ pub(super) fn render_starter_bar(
                 item.label,
                 false,
             )
-            .child(mono_icon(item.icon_svg.as_bytes()))
+            .child(mono_icon(
+                item.icon_svg.as_bytes(),
+                contrib_badge_icon_color(snapshot.theme, &palette, item.accent_icon),
+            ))
             .on_click(move |_, window, app| {
                 trigger_starter_bar_action(
                     &contrib_shell,
@@ -1088,6 +1109,7 @@ mod tests {
                                 label: "Sample Starter",
                                 label_in: None,
                                 icon: icons::EDIT,
+                                accent_icon: false,
                             });
                         });
                         cx.notify();
@@ -1367,5 +1389,39 @@ mod tests {
             3,
             "clicking StarterBar after a remote write made the doc non-empty must be rejected"
         );
+    }
+
+    #[test]
+    fn starter_bar_action_accent_icon_uses_activated_icon_token() {
+        use ui_tokens::{ThemeMode, icons};
+
+        use crate::StarterBarAction;
+
+        let base = StarterBarAction {
+            id: "contrib.accent_test",
+            editor_action_id: "contrib.editor",
+            label: "Accent",
+            label_in: None,
+            icon: icons::EDIT,
+            accent_icon: false,
+        };
+        assert!(!base.accent_icon);
+        let accented = base.clone().with_accent_icon(true);
+        assert!(accented.accent_icon);
+
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = crate::palette_for(mode);
+            let tokens = crate::theme_tokens_for(mode);
+            let expected_activated =
+                crate::theme_color(tokens, "--affine-v2-icon-activated", tokens.primary);
+            assert_eq!(
+                super::contrib_badge_icon_color(mode, &palette, base.accent_icon),
+                palette.text_primary
+            );
+            assert_eq!(
+                super::contrib_badge_icon_color(mode, &palette, accented.accent_icon),
+                expected_activated
+            );
+        }
     }
 }

@@ -675,6 +675,7 @@ fn context_action_visible_hides_and_blocks_activation_until_shown() {
         slots.add_context_action(ContextAction {
             id: "contrib.gated",
             label: "Gated action",
+            label_in: None,
             icon: icons::INFORMATION,
             visible: Some(Rc::new(move |scope, _| {
                 shown_vis.get() && scope.doc_id == expected_doc
@@ -741,4 +742,56 @@ fn context_action_visible_hides_and_blocks_activation_until_shown() {
     });
     host.pump();
     assert_eq!(runs.get(), 1);
+}
+
+#[test]
+fn context_action_label_in_tracks_locale_switch() {
+    let host = MobileTestHost::open(None, None);
+    let doc_id = host.update(|shell, _, cx| {
+        let doc_id = shell.state.active_workspace().docs[0].id.clone();
+        shell
+            .state
+            .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+        let mut slots = WindowContributions { shell };
+        slots.add_context_action(
+            ContextAction {
+                id: "contrib.localized",
+                label: "Fallback label",
+                label_in: None,
+                icon: icons::INFORMATION,
+                visible: None,
+                run: Rc::new(|_, _| {}),
+            }
+            .with_label_in(|locale| match locale {
+                Locale::ZhHans => "中文标签",
+                _ => "English label",
+            }),
+        );
+        cx.notify();
+        doc_id
+    });
+    host.pump();
+
+    host.update(|shell, _, cx| {
+        let row = shell
+            .state
+            .doc_actions(&doc_id)
+            .into_iter()
+            .find(|row| row.a11y_id() == "contrib.localized")
+            .expect("localized context action should be listed");
+        assert_eq!(row.label(Locale::En), "English label");
+        shell.state.settings.locale = Locale::ZhHans;
+        cx.notify();
+    });
+    host.pump();
+
+    host.update(|shell, _, _| {
+        let row = shell
+            .state
+            .doc_actions(&doc_id)
+            .into_iter()
+            .find(|row| row.a11y_id() == "contrib.localized")
+            .expect("localized context action should remain listed after locale switch");
+        assert_eq!(row.label(Locale::ZhHans), "中文标签");
+    });
 }

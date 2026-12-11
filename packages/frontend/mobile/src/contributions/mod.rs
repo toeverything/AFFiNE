@@ -76,6 +76,8 @@ pub struct ContextAction {
     /// tree.
     pub id: &'static str,
     pub label: &'static str,
+    /// Optional localized label. `None` uses `label` in every language.
+    pub label_in: Option<fn(Locale) -> &'static str>,
     pub icon: IconDef,
     /// Whether the row shows for the active document scope. `None` shows it for every document.
     pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
@@ -83,6 +85,15 @@ pub struct ContextAction {
 }
 
 impl ContextAction {
+    pub fn with_label_in(mut self, label_in: fn(Locale) -> &'static str) -> Self {
+        self.label_in = Some(label_in);
+        self
+    }
+
+    pub fn label(&self, locale: Locale) -> &'static str {
+        self.label_in.map_or(self.label, |f| f(locale))
+    }
+
     pub(crate) fn shows(&self, scope: &DocScope, cx: &App) -> bool {
         self.visible
             .as_ref()
@@ -197,7 +208,7 @@ impl<'a> WindowContributions<'a> {
         let always_visible = action.visible.is_none();
         let row = DocAction::Contributed {
             id: action.id,
-            label: action.label,
+            label: action.label(self.shell.state.locale()),
             icon: action.icon,
         };
         let shell = &mut *self.shell;
@@ -497,7 +508,7 @@ impl MobileShellView {
                 if action.shows(&scope, cx) {
                     self.state.context_actions.push(DocAction::Contributed {
                         id: action.id,
-                        label: action.label,
+                        label: action.label(locale),
                         icon: action.icon,
                     });
                 }

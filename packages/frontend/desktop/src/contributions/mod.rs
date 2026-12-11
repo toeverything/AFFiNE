@@ -138,9 +138,17 @@ pub struct StarterBarAction {
     /// The label in a shell language. `None` shows `label` in every language.
     pub label_in: Option<fn(Locale) -> &'static str>,
     pub icon: IconDef,
+    /// Whether the badge icon uses the theme's activated icon color (`icon.activated`)
+    /// instead of `text_primary`.
+    pub accent_icon: bool,
 }
 
 impl StarterBarAction {
+    pub fn with_accent_icon(mut self, accent_icon: bool) -> Self {
+        self.accent_icon = accent_icon;
+        self
+    }
+
     pub(crate) fn label(&self, locale: Locale) -> &'static str {
         self.label_in.map_or(self.label, |label| label(locale))
     }
