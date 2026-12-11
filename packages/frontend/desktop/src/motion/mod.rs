@@ -20,16 +20,6 @@ struct DesktopMotionPolicy {
 
 impl Global for DesktopMotionPolicy {}
 
-/// Map a host reduced-motion preference to the desktop [`MotionPolicy`].
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn motion_policy_for_reduced_motion(reduced: bool) -> MotionPolicy {
-    if reduced {
-        MotionPolicy::REDUCED
-    } else {
-        MotionPolicy::LIVE
-    }
-}
-
 /// Set the motion policy for all desktop windows in this app.
 pub fn set_desktop_motion_policy(app: &mut App, policy: MotionPolicy) {
     let epoch = desktop_policy(app).map_or_else(|| app.background_executor().now(), |p| p.epoch);
@@ -409,6 +399,26 @@ mod tests {
     use ui_kit::motion::{SEGMENT_SLIDE, TOGGLE_KNOB};
 
     use super::*;
+
+    #[test]
+    fn desktop_motion_policy_follows_reduce_motion() {
+        for (initial, expected) in [(false, MotionPolicy::LIVE), (true, MotionPolicy::REDUCED)] {
+            let app = Application::with_platform(HeadlessPlatform::new(320, 200, 1.0))
+                .run_embedded(move |app| {
+                    assert_eq!(policy(app), MotionPolicy::INSTANT);
+                    app.set_reduce_motion(initial);
+                    set_desktop_motion_policy(app, MotionPolicy::LIVE);
+                });
+
+            app.update(|app| {
+                assert_eq!(policy(app), expected, "initial reduce motion: {initial}");
+                app.set_reduce_motion(true);
+                assert_eq!(policy(app), MotionPolicy::REDUCED);
+                app.set_reduce_motion(false);
+                assert_eq!(policy(app), MotionPolicy::LIVE);
+            });
+        }
+    }
 
     #[test]
     fn settings_motion_samples_the_scheduler_and_settles() {

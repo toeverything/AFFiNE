@@ -407,70 +407,6 @@ pub(crate) fn save_full_width_layout(_full_width: bool) {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen]
-extern "C" {
-    type ReducedMotionMediaQuery;
-
-    #[wasm_bindgen(js_namespace = window, js_name = matchMedia, catch)]
-    fn match_reduced_motion(query: &str) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
-
-    #[wasm_bindgen(method, js_name = addEventListener, catch)]
-    fn add_event_listener(
-        this: &ReducedMotionMediaQuery,
-        event: &str,
-        listener: &js_sys::Function,
-    ) -> Result<(), wasm_bindgen::JsValue>;
-}
-
-#[cfg(target_arch = "wasm32")]
-fn bind_web_motion_policy(cx: &mut ui::App) {
-    use wasm_bindgen::{JsCast as _, closure::Closure};
-
-    let media = match_reduced_motion("(prefers-reduced-motion: reduce)")
-        .ok()
-        .filter(|value| value.is_object());
-    let reduced = media
-        .as_ref()
-        .and_then(|value| js_sys::Reflect::get(value, &"matches".into()).ok())
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    crate::set_desktop_motion_policy(cx, crate::motion::motion_policy_for_reduced_motion(reduced));
-
-    if let Some(media) = media {
-        let query: ReducedMotionMediaQuery = media.clone().unchecked_into();
-        let app = cx.to_async();
-        let on_change = Closure::<dyn FnMut(wasm_bindgen::JsValue)>::new(
-            move |event: wasm_bindgen::JsValue| {
-                let reduced = js_sys::Reflect::get(&event, &"matches".into())
-                    .ok()
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or_else(|| {
-                        js_sys::Reflect::get(&media, &"matches".into())
-                            .ok()
-                            .and_then(|value| value.as_bool())
-                            .unwrap_or(false)
-                    });
-                let _ = app.update(|cx| {
-                    crate::set_desktop_motion_policy(
-                        cx,
-                        crate::motion::motion_policy_for_reduced_motion(reduced),
-                    );
-                });
-            },
-        );
-        if js_sys::Reflect::get(&query, &"addEventListener".into())
-            .ok()
-            .is_some_and(|value| value.is_function())
-            && query
-                .add_event_listener("change", on_change.as_ref().unchecked_ref())
-                .is_ok()
-        {
-            on_change.forget();
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
 fn system_theme(dark: bool) -> ThemeMode {
     if dark {
         ThemeMode::Dark
@@ -650,7 +586,7 @@ pub fn mount_web_desktop_with_configure(
         if let Err(err) = crate::register_desktop_fonts(cx) {
             wasm_bindgen::throw_str(&format!("failed to register desktop fonts on web: {err:#}"));
         }
-        bind_web_motion_policy(cx);
+        crate::set_desktop_motion_policy(cx, crate::MotionPolicy::LIVE);
         if let Err(err) = cx.open_window(ui::WindowOptions::default(), |window, cx| {
             cx.new(|cx| {
                 let mut shell = options.mount_shell(state, cx);
@@ -1386,17 +1322,5 @@ mod tests {
         assert_eq!(second.theme, ThemeMode::Dark);
         second.set_system_theme(ThemeMode::Light);
         assert_eq!(second.theme, ThemeMode::Light);
-    }
-
-    #[test]
-    fn web_motion_policy_maps_reduced_motion_preference() {
-        assert_eq!(
-            crate::motion::motion_policy_for_reduced_motion(false),
-            crate::MotionPolicy::LIVE
-        );
-        assert_eq!(
-            crate::motion::motion_policy_for_reduced_motion(true),
-            crate::MotionPolicy::REDUCED
-        );
     }
 }
