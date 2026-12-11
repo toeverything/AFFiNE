@@ -223,6 +223,69 @@ jobs:
           shared-key: np-mobile-harness-v1
           save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
+      - name: Setup sccache
+        id: sccache-setup
+        if: >-
+          github.repository == 'toeverything/AFFiNE' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          (github.ref == 'refs/heads/darksky/np/mobile' || startsWith(github.ref, 'refs/heads/darksky/np/mobile-') || github.ref == 'refs/heads/darksky/native-playground' || startsWith(github.ref, 'refs/heads/darksky/native-playground-') || github.ref == 'refs/heads/canary') &&
+          vars.SCCACHE_R2_BUCKET != '' &&
+          vars.SCCACHE_R2_ENDPOINT != '' &&
+          vars.SCCACHE_R2_PREFIX != ''
+        uses: mozilla-actions/sccache-action@v0.0.11
+        continue-on-error: true
+        with:
+          version: v0.21.0
+          disable_annotations: 'true'
+
+      - name: Configure sccache (R2)
+        if: >-
+          steps.sccache-setup.outcome == 'success' &&
+          github.repository == 'toeverything/AFFiNE' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          (github.ref == 'refs/heads/darksky/np/mobile' || startsWith(github.ref, 'refs/heads/darksky/np/mobile-') || github.ref == 'refs/heads/darksky/native-playground' || startsWith(github.ref, 'refs/heads/darksky/native-playground-') || github.ref == 'refs/heads/canary') &&
+          vars.SCCACHE_R2_BUCKET != '' &&
+          vars.SCCACHE_R2_ENDPOINT != '' &&
+          vars.SCCACHE_R2_PREFIX != ''
+        shell: bash
+        env:
+          SCCACHE_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          SCCACHE_S3_KEY_PREFIX: ${{ vars.SCCACHE_R2_PREFIX }}
+          SCCACHE_S3_RW_MODE: ${{ (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary') && 'READ_WRITE' || 'READ_ONLY' }}
+          SCCACHE_REGION: auto
+          SCCACHE_S3_USE_SSL: 'true'
+          SCCACHE_IDLE_TIMEOUT: '0'
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RW_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          sccache_bin="${SCCACHE_PATH:-}"
+          if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ]; then
+            echo "::warning::sccache binary not found; falling back to local compilation"
+            exit 0
+          fi
+          prefix="$(printf '%s' "$SCCACHE_S3_KEY_PREFIX" | sed -E 's#^/+##; s#/+$##')"
+          if [ -z "$prefix" ]; then
+            echo "::warning::SCCACHE_R2_PREFIX is empty after normalization; falling back to local compilation"
+            exit 0
+          fi
+          export SCCACHE_S3_KEY_PREFIX="${prefix}/"
+          if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::notice::R2 sccache credentials not configured; falling back to local compilation"
+            exit 0
+          fi
+          if "$sccache_bin" --start-server && "$sccache_bin" --show-stats; then
+            {
+              echo "RUSTC_WRAPPER=$sccache_bin"
+              echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            } >> "$GITHUB_ENV"
+            echo "sccache R2 enabled (bucket=${SCCACHE_BUCKET}, prefix=${SCCACHE_S3_KEY_PREFIX}, mode=${SCCACHE_S3_RW_MODE})"
+          else
+            echo "::warning::sccache R2 startup probe failed; falling back to local compilation"
+            "$sccache_bin" --stop-server >/dev/null 2>&1 || true
+          fi
+
       - name: Mobile tests
         working-directory: packages/frontend
         run: cargo test --locked -p affine-mobile --all-targets
@@ -241,6 +304,13 @@ jobs:
       - name: Mobile harness frame replay
         working-directory: packages/frontend
         run: cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- fps-replay
+
+      - name: Show sccache stats
+        if: ${{ always() && env.RUSTC_WRAPPER != '' }}
+        shell: bash
+        run: |
+          "$RUSTC_WRAPPER" --show-stats || true
+          "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true
 
       - name: Stage stripped mobile harness binary
         if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground')
