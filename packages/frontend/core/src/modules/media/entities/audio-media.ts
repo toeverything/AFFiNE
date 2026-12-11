@@ -418,11 +418,15 @@ export class AudioMedia extends Entity<AudioSource> {
 
   private async calculateStatsFromBuffer(buffer: Blob) {
     const audioContext = new AudioContext();
-    const audioBuffer = await audioContext.decodeAudioData(
-      await buffer.arrayBuffer()
-    );
-    const waveform = await this.calculateWaveform(audioBuffer);
-    return { waveform };
+    try {
+      const audioBuffer = await audioContext.decodeAudioData(
+        await buffer.arrayBuffer()
+      );
+      const waveform = await this.calculateWaveform(audioBuffer);
+      return { waveform };
+    } finally {
+      await audioContext.close();
+    }
   }
 
   /**
