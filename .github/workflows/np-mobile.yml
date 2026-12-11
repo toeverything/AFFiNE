@@ -291,9 +291,9 @@ jobs:
           shared-key: np-mobile-s1-probes-v2
           save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
 
-      - name: Cache Noto CJK font
+      - name: Restore Noto CJK font cache
         id: noto-cjk-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/affine-s1-fonts
           key: s1-noto-cjk-${{ runner.os }}-b76b0433203017ca
@@ -321,6 +321,13 @@ jobs:
           sudo fc-cache -f /usr/share/fonts/opentype/noto
           fc-list | grep -qi "Noto Sans CJK"
           echo "AFFINE_CJK_FONT=$FONT_CACHE_FILE" >> "$GITHUB_ENV"
+
+      - name: Save Noto CJK font cache
+        if: steps.noto-cjk-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary')
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/affine-s1-fonts
+          key: ${{ steps.noto-cjk-cache.outputs.cache-primary-key }}
 
       - name: Run S1 release probes and validate artifacts
         working-directory: packages/frontend
@@ -359,8 +366,8 @@ jobs:
           path: /tmp/s1-artifacts
           if-no-files-found: error
 
-  preview-wasm-workers:
-    name: Preview Wasm Workers (4 Independent Targets)
+  preview-wasm-workers-a:
+    name: Preview Wasm Workers (Mermaid, Math, PDF)
     needs: changes
     if: >-
       needs.changes.outputs.backend-only != 'true' &&
@@ -374,10 +381,103 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
         with:
-          node-version: 22
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/frontend -> target
+          key: np-mobile-preview-wasm
+          shared-key: np-mobile-preview-wasm
+          save-if: false
+
+      - name: Install Binaryen wasm-opt
+        run: |
+          BINARYEN_VERSION="version_123"
+          BINARYEN_SHA256="e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe"
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+            -o /tmp/binaryen.tar.gz
+          echo "${BINARYEN_SHA256}  /tmp/binaryen.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/binaryen.tar.gz -C /tmp
+          rm -f /tmp/binaryen.tar.gz
+          sudo install -m 0755 "/tmp/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/wasm-opt
+          wasm-opt --version
+
+      - name: Build and optimize mermaid, math, and pdf preview Wasm workers
+        run: |
+          mkdir -p /tmp/preview-wasm
+          REPO_ROOT="$(cd ../.. && pwd)"
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          WASM_RUSTFLAGS="$(printf '%s\037%s\037%s' "--remap-path-prefix=${REPO_ROOT}=/src" "--remap-path-prefix=${CARGO_HOME_DIR}=/cargo" "-Ctarget-feature=+simd128")"
+          work_dir=$(mktemp -d)
+          set -m
+          trap 'exit 1' USR1
+          trap 'for pid in $(jobs -pr); do kill -- "-$pid" 2>/dev/null || true; done; wait || true; rm -rf "$work_dir"' EXIT
+
+          kinds=(mermaid math pdf)
+          pids=()
+          optimize_wasm() {
+            wasm-opt -Oz --strip-debug --strip-producers \
+              --enable-bulk-memory \
+              --enable-nontrapping-float-to-int \
+              --enable-sign-ext \
+              --enable-mutable-globals \
+              --enable-simd "$1" -o "$2"
+          }
+
+          postprocess() (
+            local kind="$1"
+            shift
+            trap 'rc=$?; if [ "$rc" -ne 0 ]; then
+              printf "Wasm post-processing for %s failed (status %s)\n" "$kind" "$rc" >&3
+              cat "$work_dir/${kind}.log" >&3
+              kill -USR1 "$$"
+            fi' EXIT
+            "$@"
+          )
+
+          for kind in "${kinds[@]}"; do
+            CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --target wasm32-unknown-unknown --profile wasm-worker-size -p blocksuite-preview --lib --crate-type cdylib --no-default-features --features "${kind},wasm-worker" &
+            wait "$!"
+            cp target/wasm32-unknown-unknown/wasm-worker-size/blocksuite_preview.wasm "$work_dir/${kind}.wasm"
+            postprocess "$kind" optimize_wasm "$work_dir/${kind}.wasm" "/tmp/preview-wasm/${kind}.wasm" 3>&2 > "$work_dir/${kind}.log" 2>&1 &
+            pids+=("$!")
+          done
+          for i in "${!pids[@]}"; do
+            wait "${pids[$i]}"
+            kind=${kinds[$i]}
+            echo "=== $kind Wasm post-processing ==="
+            cat "$work_dir/${kind}.log"
+          done
+          for kind in mermaid math pdf; do
+            test -s "/tmp/preview-wasm/${kind}.wasm"
+          done
+
+      - name: Upload mermaid, math, and pdf Wasm workers
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-wasm-workers-a
+          path: /tmp/preview-wasm
+          retention-days: 3
+          if-no-files-found: error
+
+  preview-wasm-workers-b:
+    name: Preview Wasm Workers (Typst & Playground)
+    needs: changes
+    if: >-
+      needs.changes.outputs.backend-only != 'true' &&
+      needs.changes.outputs.desktop-rs-only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
@@ -412,7 +512,7 @@ jobs:
           sudo install -m 0755 "/tmp/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/wasm-opt
           wasm-opt --version
 
-      - name: Build and verify main playground Wasm bundle and 4 preview Wasm workers
+      - name: Build and optimize typst Wasm worker and main playground Wasm bundle
         run: |
           mkdir -p /tmp/preview-wasm/pkg
           REPO_ROOT="$(cd ../.. && pwd)"
@@ -423,7 +523,7 @@ jobs:
           trap 'exit 1' USR1
           trap 'for pid in $(jobs -pr); do kill -- "-$pid" 2>/dev/null || true; done; wait || true; rm -rf "$work_dir"' EXIT
 
-          kinds=(mermaid math typst pdf)
+          kinds=(typst)
           pids=()
           optimize_wasm() {
             wasm-opt -Oz --strip-debug --strip-producers \
@@ -445,14 +545,12 @@ jobs:
             "$@"
           )
 
-          # Wait on Cargo so a failed optimizer can interrupt the build.
-          for kind in "${kinds[@]}"; do
-            CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --target wasm32-unknown-unknown --profile wasm-worker-size -p blocksuite-preview --lib --crate-type cdylib --no-default-features --features "${kind},wasm-worker" &
-            wait "$!"
-            cp target/wasm32-unknown-unknown/wasm-worker-size/blocksuite_preview.wasm "$work_dir/${kind}.wasm"
-            postprocess "$kind" optimize_wasm "$work_dir/${kind}.wasm" "/tmp/preview-wasm/${kind}.wasm" 3>&2 > "$work_dir/${kind}.log" 2>&1 &
-            pids+=("$!")
-          done
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --target wasm32-unknown-unknown --profile wasm-worker-size -p blocksuite-preview --lib --crate-type cdylib --no-default-features --features "typst,wasm-worker" &
+          wait "$!"
+          cp target/wasm32-unknown-unknown/wasm-worker-size/blocksuite_preview.wasm "$work_dir/typst.wasm"
+          postprocess typst optimize_wasm "$work_dir/typst.wasm" "/tmp/preview-wasm/typst.wasm" 3>&2 > "$work_dir/typst.log" 2>&1 &
+          pids+=("$!")
+
           CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo build --locked --profile wasm-release-size -p playground --lib --target wasm32-unknown-unknown &
           wait "$!"
 
@@ -470,6 +568,51 @@ jobs:
             echo "=== $kind Wasm post-processing ==="
             cat "$work_dir/${kind}.log"
           done
+          test -s /tmp/preview-wasm/typst.wasm
+          test -s /tmp/preview-wasm/pkg/playground_bg.wasm
+
+      - name: Upload typst and playground Wasm bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-wasm-workers-b
+          path: /tmp/preview-wasm
+          retention-days: 3
+          if-no-files-found: error
+
+  preview-wasm-workers:
+    name: Preview Wasm Workers (4 Independent Targets)
+    needs: [changes, preview-wasm-workers-a, preview-wasm-workers-b]
+    if: >-
+      needs.changes.outputs.backend-only != 'true' &&
+      needs.changes.outputs.desktop-rs-only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download mermaid, math, and pdf Wasm workers
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-wasm-workers-a
+          path: /tmp/preview-wasm
+
+      - name: Download typst and playground Wasm bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-wasm-workers-b
+          path: /tmp/preview-wasm
+
+      - name: Verify main playground Wasm bundle and 4 preview Wasm workers
+        run: |
           for kind in mermaid math typst pdf; do
             test -s "/tmp/preview-wasm/${kind}.wasm"
           done
@@ -545,8 +688,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache Kotlin compiler archive
-        uses: actions/cache@v4
+      - name: Restore Kotlin compiler archive cache
+        id: kotlinc-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/kotlin-compiler-2.1.20.zip
           key: kotlinc-2.1.20-v1
@@ -562,6 +706,13 @@ jobs:
           unzip -q "$archive" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/kotlinc/bin/kotlinc" -version
           echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+
+      - name: Save Kotlin compiler archive cache
+        if: steps.kotlinc-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary')
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/kotlin-compiler-2.1.20.zip
+          key: ${{ steps.kotlinc-cache.outputs.cache-primary-key }}
 
       - name: Install Rust toolchain with Android target
         uses: dtolnay/rust-toolchain@1.98.1
@@ -627,8 +778,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache Kotlin compiler archive
-        uses: actions/cache@v4
+      - name: Restore Kotlin compiler archive cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/kotlin-compiler-2.1.20.zip
           key: kotlinc-2.1.20-v1

@@ -1538,8 +1538,9 @@ jobs:
       - name: Enable Corepack and cache Yarn
         run: corepack enable
 
-      - name: Cache Yarn
-        uses: actions/cache@v4
+      - name: Restore Yarn cache
+        id: yarn-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             .yarn/cache
@@ -1550,6 +1551,15 @@ jobs:
 
       - name: Install JS dependencies
         run: yarn install --immutable
+
+      - name: Save Yarn cache
+        if: steps.yarn-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary')
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .yarn/cache
+            node_modules
+          key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
 
       - name: Warm Chromium binary into OS page cache
         run: |
