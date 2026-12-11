@@ -46,7 +46,7 @@ pub struct ShapedLine {
     pub(crate) layout: Arc<LineLayout>,
     /// The text that was shaped for this line.
     pub text: SharedString,
-    pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
+    pub(crate) decoration_runs: SmallVec<[DecorationRun; 4]>,
 }
 
 impl ShapedLine {
@@ -1155,5 +1155,127 @@ mod tests {
             cx.quit();
         });
         assert_eq!(painted_rows.get(), 2);
+    }
+
+    #[test]
+    fn shaped_line_inline_decoration_cap_preserves_decorations_split_and_utf16_hit_tests() {
+        assert!(std::mem::size_of::<ShapedLine>() <= 512);
+
+        for run_count in [1usize, 4, 5, 40] {
+            let chunk = "a🚀x"; // 1 + 4 + 1 = 6 UTF-8 bytes, 4 UTF-16 units
+            let chunk_bytes = chunk.len();
+            let text = chunk.repeat(run_count);
+            let mut glyphs = Vec::with_capacity(run_count * 3);
+            let mut decoration_runs = SmallVec::new();
+
+            for run_ix in 0..run_count {
+                let base_byte = run_ix * chunk_bytes;
+                let base_x = (run_ix * 30) as f32;
+                glyphs.push(ShapedGlyph {
+                    id: GlyphId((run_ix * 3 + 1) as u32),
+                    position: point(px(base_x), px(0.0)),
+                    index: base_byte,
+                    is_emoji: false,
+                });
+                glyphs.push(ShapedGlyph {
+                    id: GlyphId((run_ix * 3 + 2) as u32),
+                    position: point(px(base_x + 10.0), px(0.0)),
+                    index: base_byte + 1,
+                    is_emoji: true,
+                });
+                glyphs.push(ShapedGlyph {
+                    id: GlyphId((run_ix * 3 + 3) as u32),
+                    position: point(px(base_x + 20.0), px(0.0)),
+                    index: base_byte + 5,
+                    is_emoji: false,
+                });
+                decoration_runs.push(DecorationRun {
+                    len: chunk_bytes as u32,
+                    color: rgb(0x112233 + run_ix as u32).into(),
+                    background_color: (run_ix % 2 == 0)
+                        .then(|| rgb(0x445566 + run_ix as u32).into()),
+                    underline: (run_ix % 3 == 0).then(|| UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(rgb(0x778899 + run_ix as u32).into()),
+                        wavy: run_ix % 2 == 1,
+                    }),
+                    strikethrough: (run_ix % 4 == 0).then(|| StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(rgb(0xaabbcc + run_ix as u32).into()),
+                    }),
+                });
+            }
+
+            let line = ShapedLine {
+                layout: Arc::new(LineLayout {
+                    font_size: px(16.0),
+                    width: px((run_count * 30) as f32),
+                    ascent: px(12.0),
+                    descent: px(4.0),
+                    runs: vec![ShapedRun {
+                        font_id: FontId(0),
+                        bidi_level: 0,
+                        glyphs,
+                    }],
+                    len: text.len(),
+                    base_direction: BaseDirection::Ltr,
+                }),
+                text: SharedString::from(text),
+                decoration_runs,
+            };
+
+            assert_eq!(line.decoration_runs.len(), run_count);
+            assert_eq!(line.decoration_runs.spilled(), run_count > 4);
+            assert_eq!(line.x_for_index(1), px(10.0));
+            assert_eq!(line.x_for_index(5), px(20.0));
+            assert_eq!(line.index_for_x(px(12.0)), Some(1));
+            assert_eq!(line.index_for_x(px(22.0)), Some(5));
+
+            let mid_run = run_count / 2;
+            let split_byte = mid_run * chunk_bytes + 5; // straddles mid_run after "a🚀"
+            let (left, right) = line.split_at(split_byte);
+
+            assert_eq!(left.text.as_ref(), &line.text[..split_byte]);
+            assert_eq!(right.text.as_ref(), &line.text[split_byte..]);
+            assert_eq!(
+                left.decoration_runs
+                    .iter()
+                    .map(|r| r.len as usize)
+                    .sum::<usize>(),
+                split_byte
+            );
+            assert_eq!(
+                right
+                    .decoration_runs
+                    .iter()
+                    .map(|r| r.len as usize)
+                    .sum::<usize>(),
+                line.len() - split_byte
+            );
+
+            let left_last = left.decoration_runs.last().expect("left last decoration");
+            let right_first = right
+                .decoration_runs
+                .first()
+                .expect("right first decoration");
+            let orig_mid = &line.decoration_runs[mid_run];
+            assert_eq!(left_last.len, 5);
+            assert_eq!(right_first.len, 1);
+            assert_eq!(left_last.color, orig_mid.color);
+            assert_eq!(right_first.color, orig_mid.color);
+            assert_eq!(left_last.background_color, orig_mid.background_color);
+            assert_eq!(right_first.background_color, orig_mid.background_color);
+            assert_eq!(left_last.underline, orig_mid.underline);
+            assert_eq!(right_first.underline, orig_mid.underline);
+            assert_eq!(left_last.strikethrough, orig_mid.strikethrough);
+            assert_eq!(right_first.strikethrough, orig_mid.strikethrough);
+
+            assert_eq!(
+                left.x_for_index(mid_run * chunk_bytes + 1),
+                px((mid_run * 30 + 10) as f32)
+            );
+            assert_eq!(right.x_for_index(0), px(0.0));
+            assert_eq!(right.index_for_x(px(2.0)), Some(0));
+        }
     }
 }

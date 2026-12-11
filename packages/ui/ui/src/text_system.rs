@@ -722,7 +722,7 @@ impl WindowTextSystem {
 
     fn paintable_line(text: SharedString, layout: Arc<LineLayout>, runs: &[TextRun]) -> ShapedLine {
         debug_assert!(!text.contains('\n'), "text argument cannot have newlines");
-        let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
+        let mut decoration_runs = SmallVec::<[DecorationRun; 4]>::new();
         for run in runs {
             let next = Self::push_decoration_run(decoration_runs.last_mut(), run, run.len as u32);
             decoration_runs.extend(next);
