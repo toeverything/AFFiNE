@@ -7,9 +7,13 @@ pub(crate) use lifecycle::{
     WAKEUP_DIAGRAM_OR_MATH, WAKEUP_PDF, install_preview_wakeup, notify_preview_wakeup_kind,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    rc::Rc,
+};
 
-use blocksuite_editor::i18n::Key;
+use blocksuite_editor::{i18n::Key, scroll::ScrollAxis};
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, PageSnapshot},
     schema::ParagraphType,
@@ -23,6 +27,10 @@ use crate::{
 };
 
 const DOC_PANEL_CLOSE_ICON: &crate::theme::icons::IconDef = &crate::theme::icons::CLOSE;
+const OUTLINE_ROW_HEIGHT: f32 = 28.0;
+const OUTLINE_ROW_GAP: f32 = 4.0;
+const OUTLINE_ROW_STRIDE: f32 = OUTLINE_ROW_HEIGHT + OUTLINE_ROW_GAP;
+const OUTLINE_OVERSCAN: f32 = 192.0;
 
 /// Active tab of the docked TOC / DocInfo panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +55,139 @@ pub struct DocStats {
     pub blocks: usize,
     pub headings: usize,
     pub linked_docs: Vec<String>,
+}
+
+struct DocPanelRevision {
+    page_id: Option<String>,
+    generation: u64,
+    // In-page edits advance the document revision, including a local page title change.
+    doc_rev: u64,
+}
+
+impl DocPanelRevision {
+    fn read(view: &PlaygroundView) -> Self {
+        Self {
+            page_id: view.page_id.clone(),
+            generation: view.page_generation(),
+            doc_rev: view.doc_rev,
+        }
+    }
+
+    fn matches(&self, view: &PlaygroundView) -> bool {
+        self.page_id.as_deref() == view.active_page_id()
+            && self.generation == view.page_generation()
+            && self.doc_rev == view.doc_rev
+    }
+}
+
+struct CachedTocRow {
+    block_id: SharedString,
+    label: SharedString,
+    indent: f32,
+    weight: FontWeight,
+    row_id: SharedString,
+    snapshot_id: ui::SnapshotId,
+}
+
+impl From<TocHeading> for CachedTocRow {
+    fn from(heading: TocHeading) -> Self {
+        Self {
+            row_id: format!("toc-{}", heading.block_id).into(),
+            snapshot_id: ui::snap_id!("overlay.doc_panel.heading.{}", heading.block_id),
+            block_id: heading.block_id.into(),
+            label: heading.text.into(),
+            indent: f32::from(heading.level.saturating_sub(1)) * 12.0,
+            weight: if heading.level <= 2 {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            },
+        }
+    }
+}
+
+const STAT_LABELS: [(&str, Key); 5] = [
+    ("words", Key::EditorDocPanelWords),
+    ("characters", Key::EditorDocPanelCharacters),
+    ("blocks", Key::EditorDocPanelBlocks),
+    ("headings", Key::EditorDocPanelHeadings),
+    ("references", Key::EditorDocPanelReferences),
+];
+
+struct CachedDocStats {
+    values: [SharedString; STAT_LABELS.len()],
+    linked_docs: Vec<SharedString>,
+}
+
+#[derive(Default)]
+pub(crate) struct DocPanelCache {
+    outline: Option<(DocPanelRevision, Rc<[CachedTocRow]>)>,
+    stats: Option<(DocPanelRevision, u64, Rc<CachedDocStats>)>,
+}
+
+impl DocPanelCache {
+    fn outline(&mut self, view: &PlaygroundView, snapshot: &PageSnapshot) -> Rc<[CachedTocRow]> {
+        if let Some((key, rows)) = &self.outline
+            && key.matches(view)
+        {
+            return Rc::clone(rows);
+        }
+        let rows: Rc<[_]> = extract_toc_headings(snapshot)
+            .into_iter()
+            .map(CachedTocRow::from)
+            .collect();
+        self.outline = Some((DocPanelRevision::read(view), Rc::clone(&rows)));
+        rows
+    }
+
+    fn stats(&mut self, view: &PlaygroundView, snapshot: &PageSnapshot) -> Rc<CachedDocStats> {
+        // A new linked document can change a title without an edit to the shown page.
+        if let Some((key, env_rev, stats)) = &self.stats
+            && key.matches(view)
+            && *env_rev == view.env_rev
+        {
+            return Rc::clone(stats);
+        }
+        let stats = compute_doc_stats(snapshot, &view.page_titles);
+        let stats = Rc::new(CachedDocStats {
+            values: [
+                stats.words,
+                stats.chars,
+                stats.blocks,
+                stats.headings,
+                stats.linked_docs.len(),
+            ]
+            .map(|count| count.to_string().into()),
+            linked_docs: stats
+                .linked_docs
+                .into_iter()
+                .map(SharedString::from)
+                .collect(),
+        });
+        self.stats = Some((
+            DocPanelRevision::read(view),
+            view.env_rev,
+            Rc::clone(&stats),
+        ));
+        stats
+    }
+}
+
+fn outline_window(
+    count: usize,
+    viewport_height: f32,
+    topbar_height: f32,
+    scroll_y: f32,
+) -> (f32, ScrollAxis, Range<usize>) {
+    // Keep the gap after the last row in the scroll height.
+    let content_h = count as f32 * OUTLINE_ROW_STRIDE;
+    let list_h = content_h.min((viewport_height - topbar_height - 84.0).clamp(120.0, 460.0));
+    let axis = ScrollAxis::new(scroll_y, content_h - list_h);
+    let start = (axis.offset - OUTLINE_OVERSCAN).max(0.0);
+    let end = axis.offset + list_h + OUTLINE_OVERSCAN;
+    let first = (start / OUTLINE_ROW_STRIDE).floor() as usize;
+    let last = ((end / OUTLINE_ROW_STRIDE).ceil() as usize).min(count);
+    (list_h, axis, first..last)
 }
 
 fn heading_level(kind: &ParagraphType) -> Option<u8> {
@@ -375,8 +516,8 @@ impl PlaygroundView {
 
         match tab {
             DocPanelTab::Outline => {
-                let headings = extract_toc_headings(snapshot);
-                if headings.is_empty() {
+                let rows = self.doc_panel_cache.borrow_mut().outline(self, snapshot);
+                if rows.is_empty() {
                     body = body.child(
                         div()
                             .py(px(12.0))
@@ -385,31 +526,28 @@ impl PlaygroundView {
                             .child(Key::EditorDocPanelNoHeadings.t(self.locale)),
                     );
                 } else {
-                    let row_stride = 32.0;
-                    let content_h = headings.len() as f32 * row_stride;
-                    let max_list_h =
-                        (viewport_height - self.topbar_height() - 84.0).clamp(120.0, 460.0);
-                    let list_h = content_h.min(max_list_h);
-                    let max_scroll = (content_h - list_h).max(0.0);
-                    let scroll_y = self.doc_panel_scroll_y.clamp(0.0, max_scroll);
+                    let (list_h, axis, visible) = outline_window(
+                        rows.len(),
+                        viewport_height,
+                        self.topbar_height(),
+                        self.doc_panel_scroll_y,
+                    );
                     let mut list_inner = div()
                         .absolute()
                         .left(px(0.0))
                         .right(px(0.0))
-                        .top(px(-scroll_y))
+                        .top(px(visible.start as f32 * OUTLINE_ROW_STRIDE - axis.offset))
                         .flex()
                         .flex_col()
-                        .gap(px(4.0));
-                    for h in headings {
-                        let indent = f32::from(h.level.saturating_sub(1)) * 12.0;
-                        let target_id = h.block_id.clone();
-                        let label = SharedString::from(h.text.clone());
-                        let snap_id = ui::snap_id!("overlay.doc_panel.heading.{}", h.block_id);
+                        .gap(px(OUTLINE_ROW_GAP));
+                    for row in &rows[visible] {
+                        let target_id = row.block_id.clone();
+                        let label = row.label.clone();
                         list_inner = list_inner.child(
                             div()
-                                .id(SharedString::from(format!("toc-{}", h.block_id)))
-                                .h(px(28.0))
-                                .pl(px(8.0 + indent))
+                                .id(row.row_id.clone())
+                                .h(px(OUTLINE_ROW_HEIGHT))
+                                .pl(px(8.0 + row.indent))
                                 .pr(px(8.0))
                                 .rounded(px(4.0))
                                 .flex()
@@ -417,11 +555,7 @@ impl PlaygroundView {
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
                                 .text_size(px(TYPOGRAPHY.font_xs_px))
-                                .font_weight(if h.level <= 2 {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
+                                .font_weight(row.weight)
                                 .text_color(palette.text_primary)
                                 .truncate()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -432,7 +566,7 @@ impl PlaygroundView {
                                         cx.notify();
                                     }
                                 }))
-                                .snapshot(snap_id, Some("overlay.doc_panel"))
+                                .snapshot(row.snapshot_id.to_owned(), Some("overlay.doc_panel"))
                                 .snapshot_text(label.clone())
                                 .child(label),
                         );
@@ -446,10 +580,7 @@ impl PlaygroundView {
                             .overflow_hidden()
                             .on_scroll(cx.listener(move |this, ev: &ui::ScrollEvent, _, cx| {
                                 let (_, dy) = blocksuite_editor::scroll::wheel_delta(ev, list_h);
-                                let mut axis = blocksuite_editor::scroll::ScrollAxis::new(
-                                    this.doc_panel_scroll_y,
-                                    max_scroll,
-                                );
+                                let mut axis = ScrollAxis::new(this.doc_panel_scroll_y, axis.max);
                                 if axis.apply(dy) {
                                     this.doc_panel_scroll_y = axis.offset;
                                     cx.notify();
@@ -461,30 +592,8 @@ impl PlaygroundView {
                 }
             }
             DocPanelTab::Info => {
-                let stats = compute_doc_stats(snapshot, &self.page_titles);
-                for (id, key, val) in [
-                    ("words", Key::EditorDocPanelWords, stats.words.to_string()),
-                    (
-                        "characters",
-                        Key::EditorDocPanelCharacters,
-                        stats.chars.to_string(),
-                    ),
-                    (
-                        "blocks",
-                        Key::EditorDocPanelBlocks,
-                        stats.blocks.to_string(),
-                    ),
-                    (
-                        "headings",
-                        Key::EditorDocPanelHeadings,
-                        stats.headings.to_string(),
-                    ),
-                    (
-                        "references",
-                        Key::EditorDocPanelReferences,
-                        stats.linked_docs.len().to_string(),
-                    ),
-                ] {
+                let stats = self.doc_panel_cache.borrow_mut().stats(self, snapshot);
+                for ((id, key), val) in STAT_LABELS.into_iter().zip(stats.values.iter().cloned()) {
                     let snap_id = ui::snap_id!("overlay.doc_panel.stat.{id}");
                     let key = key.t(self.locale);
                     body = body.child(
@@ -515,7 +624,7 @@ impl PlaygroundView {
                             .text_color(palette.text_secondary)
                             .child(Key::EditorDocPanelLinkedDocuments.t(self.locale)),
                     );
-                    for title in stats.linked_docs {
+                    for title in &stats.linked_docs {
                         body = body.child(
                             div()
                                 .px(px(6.0))
@@ -523,7 +632,7 @@ impl PlaygroundView {
                                 .text_size(px(TYPOGRAPHY.font_xs_px))
                                 .text_color(palette.brand)
                                 .truncate()
-                                .child(title),
+                                .child(title.clone()),
                         );
                     }
                 }
@@ -608,13 +717,336 @@ impl PlaygroundView {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use blocksuite_playground_doc::{
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
     use ui::{
-        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
-        px, size,
+        AppContext as _, Application, Bounds, HeadlessPlatform, Modifiers, MouseMoveEvent,
+        PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, WindowBounds,
+        WindowOptions, point, px, size,
     };
 
-    use super::{DOC_PANEL_CLOSE_ICON, DocPanelTab};
-    use crate::PlaygroundView;
+    use super::{
+        CachedDocStats, CachedTocRow, DOC_PANEL_CLOSE_ICON, DocPanelTab, compute_doc_stats,
+        extract_toc_headings, outline_window,
+    };
+    use crate::{DocState, HOME_PAGE_ID, PlaygroundView, showcase::ShowcaseSeed, tests::open};
+
+    const LINKED_PAGE: &str = "doc:linked";
+
+    fn panel_document(count: usize) -> DocState {
+        let mut state = DocState::new("doc-panel-tests", 7000).unwrap();
+        for (page_id, title, count) in [(HOME_PAGE_ID, "Home", count), (LINKED_PAGE, "Linked", 1)] {
+            state.workspace.create_page(page_id, title, 1).unwrap();
+            let page = state.workspace.page_mut(page_id).unwrap();
+            let mut seed = ShowcaseSeed { page, now_ms: 0 };
+            seed.add(
+                "root",
+                BlockSpec::Page {
+                    title: title.into(),
+                },
+                None,
+            )
+            .unwrap();
+            seed.add("note", BlockSpec::Note { xywh: None }, Some("root"))
+                .unwrap();
+            for i in 0..count {
+                seed.paragraph(&format!("h-{i}"), ParagraphType::H2, title, "note")
+                    .unwrap();
+                seed.paragraph(&format!("p-{i}"), ParagraphType::Text, "Body", "note")
+                    .unwrap();
+            }
+            if page_id == HOME_PAGE_ID {
+                for (block_id, target) in [("self-link", HOME_PAGE_ID), ("other-link", LINKED_PAGE)]
+                {
+                    seed.add(
+                        block_id,
+                        BlockSpec::EmbedLinkedDoc {
+                            page_id: target.into(),
+                            style: "horizontal".into(),
+                            caption: String::new(),
+                        },
+                        Some("note"),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        state
+    }
+
+    #[test]
+    fn doc_panel_reuses_caches_and_keeps_outline_geometry_and_navigation() {
+        let session = open(1280, 800, Default::default());
+        session.view(|view, cx| view.set_document(panel_document(500), cx));
+        let mut outline = None;
+        let mut info = None;
+        let mut rebuilds = [0, 0];
+        let mut max_range_len = 0;
+        let mut first_row_y = 0.0;
+
+        for scroll_y in [
+            0.0, 0.0, -5.0, 32.0, 512.0, 1214.5, 2000.0, 8000.0, 15540.0, 16000.0,
+        ] {
+            session.view(|view, cx| {
+                view.doc_panel_scroll_y = scroll_y;
+                view.set_doc_panel_tab(Some(DocPanelTab::Outline), cx);
+            });
+            let (frame, _) = session.frame();
+            let (rows, topbar) = session.view(|view, _| {
+                let cache = view.doc_panel_cache.borrow();
+                (
+                    Rc::clone(&cache.outline.as_ref().unwrap().1),
+                    view.topbar_height(),
+                )
+            });
+            if outline
+                .as_ref()
+                .is_none_or(|previous| !Rc::ptr_eq(previous, &rows))
+            {
+                outline = Some(Rc::clone(&rows));
+                rebuilds[0] += 1;
+            }
+            assert_eq!(rows.len(), 500);
+            let (height, axis, visible) = outline_window(rows.len(), 800.0, topbar, scroll_y);
+            let range_len = visible.len();
+            max_range_len = max_range_len.max(range_len);
+            assert!(range_len <= 30);
+            let leading = visible.start as f32 * 32.0;
+            let trailing = (rows.len() - visible.end) as f32 * 32.0;
+            assert_eq!(leading + range_len as f32 * 32.0 + trailing, 16000.0);
+            assert_eq!((height, axis.max), (460.0, 15540.0));
+            assert_eq!(axis.offset, scroll_y.clamp(0.0, 15540.0));
+
+            let row = (axis.offset / 32.0).ceil() as usize;
+            let bounds =
+                frame.elements[format!("overlay.doc_panel.heading.h-{row}").as_str()].bounds;
+            if scroll_y == 0.0 {
+                first_row_y = bounds.y;
+            }
+            assert_eq!(bounds.height, 28.0);
+            let expected_y = first_row_y + row as f32 * 32.0 - axis.offset;
+            assert!((bounds.y - expected_y).abs() <= 1.0);
+            let recorded_rows = frame
+                .elements
+                .keys()
+                .filter(|id| id.starts_with("overlay.doc_panel.heading."))
+                .count();
+            assert!((1..=range_len).contains(&recorded_rows));
+            if axis.offset == axis.max {
+                let last = frame.elements["overlay.doc_panel.heading.h-499"].bounds;
+                assert_eq!(last.y + last.height, first_row_y + height - 4.0);
+            }
+
+            session.view(|view, cx| view.set_doc_panel_tab(Some(DocPanelTab::Info), cx));
+            session.frame();
+            let stats = session.view(|view, _| {
+                Rc::clone(&view.doc_panel_cache.borrow().stats.as_ref().unwrap().2)
+            });
+            if info
+                .as_ref()
+                .is_none_or(|previous| !Rc::ptr_eq(previous, &stats))
+            {
+                info = Some(stats);
+                rebuilds[1] += 1;
+            }
+        }
+        assert_eq!(rebuilds, [1, 1]);
+        assert_eq!(max_range_len, 28);
+
+        session.view(|view, cx| view.set_doc_panel_tab(Some(DocPanelTab::Outline), cx));
+        let (frame, _) = session.frame();
+        let row = frame.elements["overlay.doc_panel.heading.h-499"].bounds;
+        let position = point(px(row.x + row.width / 2.0), px(row.y + row.height / 2.0));
+        session
+            .headless
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+        session
+            .headless
+            .dispatch_input(PlatformInput::Scroll(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(7539.5))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            }));
+        let (frame, _) = session.frame();
+        session.view(|view, _| {
+            assert_eq!(view.doc_panel_scroll_y, 8000.5);
+            assert_eq!(view.scroll_y, 0.0);
+        });
+
+        let heading = frame.elements["overlay.doc_panel.heading.h-256"].bounds;
+        session.headless.simulate_click(point(
+            px(heading.x + heading.width / 2.0),
+            px(heading.y + heading.height / 2.0),
+        ));
+        let (frame, _) = session.frame();
+        let target = frame.elements["page.block.h-256"].bounds;
+        session.view(|view, _| {
+            assert!((target.y - (view.topbar_height() + 24.0)).abs() <= 1.0);
+            assert_eq!(view.doc_panel_scroll_y, 8000.5);
+            assert_eq!(view.doc_panel_tab(), Some(DocPanelTab::Outline));
+        });
+    }
+
+    fn compare_with_uncached(view: &PlaygroundView) -> (Rc<[CachedTocRow]>, Rc<CachedDocStats>) {
+        let snapshot = view.page_snapshot().unwrap();
+        let mut cache = view.doc_panel_cache.borrow_mut();
+        let outline = cache.outline(view, snapshot);
+        let stats = cache.stats(view, snapshot);
+        let expected_rows = extract_toc_headings(snapshot);
+        assert_eq!(outline.len(), expected_rows.len());
+        for (row, expected) in outline.iter().zip(expected_rows) {
+            assert_eq!(row.block_id.as_str(), expected.block_id);
+            assert_eq!(row.label.as_str(), expected.text);
+            assert_eq!(row.indent, f32::from(expected.level - 1) * 12.0);
+        }
+        let expected = compute_doc_stats(snapshot, &view.page_titles);
+        assert_eq!(
+            stats
+                .values
+                .each_ref()
+                .map(|text| text.as_str().parse::<usize>().unwrap()),
+            [
+                expected.words,
+                expected.chars,
+                expected.blocks,
+                expected.headings,
+                expected.linked_docs.len()
+            ],
+        );
+        assert!(
+            stats
+                .linked_docs
+                .iter()
+                .map(|title| title.as_str())
+                .eq(expected.linked_docs.iter().map(String::as_str))
+        );
+        (outline, stats)
+    }
+
+    #[test]
+    fn doc_info_updates_when_a_linked_document_is_created() {
+        use crate::directory::{EditorDocMode, InMemoryDocDirectory};
+
+        let mut state = panel_document(1);
+        let page = state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+        ShowcaseSeed { page, now_ms: 0 }
+            .add(
+                "future-link",
+                BlockSpec::EmbedLinkedDoc {
+                    page_id: "doc:linked-1".into(),
+                    style: "horizontal".into(),
+                    caption: String::new(),
+                },
+                Some("note"),
+            )
+            .unwrap();
+
+        let session = open(1280, 800, Default::default());
+        session.view(|view, cx| {
+            view.set_document(state, cx);
+            view.set_doc_directory(Box::new(InMemoryDocDirectory::with_namespace("doc:linked")));
+            let (old_outline, old_info) = compare_with_uncached(view);
+            assert!(
+                old_info
+                    .linked_docs
+                    .iter()
+                    .any(|title| title.as_str() == "doc:linked-1")
+            );
+            let revision = (view.doc_rev, view.page_generation());
+            let env_rev = view.env_rev;
+
+            let created = view
+                .create_linked_doc("New title", EditorDocMode::Page, None)
+                .unwrap();
+            assert_eq!(created.id.as_str(), "doc:linked-1");
+            assert_eq!((view.doc_rev, view.page_generation()), revision);
+            assert!(view.env_rev > env_rev);
+
+            let snapshot = view.page_snapshot().unwrap();
+            let new_info = view.doc_panel_cache.borrow_mut().stats(view, snapshot);
+            assert!(
+                new_info
+                    .linked_docs
+                    .iter()
+                    .any(|title| title.as_str() == "New title"),
+                "The cached reference must show the title of the new document"
+            );
+            assert!(!Rc::ptr_eq(&old_info, &new_info));
+            let (outline, _) = compare_with_uncached(view);
+            assert!(Rc::ptr_eq(&old_outline, &outline));
+        });
+    }
+
+    #[test]
+    fn doc_panel_refreshes_after_local_edits_remote_sync_linked_rename_and_page_switch() {
+        let session = open(1280, 800, Default::default());
+        session.view(|view, cx| {
+            view.set_document(panel_document(2), cx);
+            let mut previous = compare_with_uncached(view);
+            let mut check_refresh = |view: &PlaygroundView| {
+                let (outline, stats) = compare_with_uncached(view);
+                assert!(!Rc::ptr_eq(&outline, &previous.0));
+                assert!(!Rc::ptr_eq(&stats, &previous.1));
+                previous = (outline, stats);
+            };
+            let generation = view.page_generation();
+            for (id, replacement) in [
+                ("p-0", "New body text"),
+                ("h-0", "New heading"),
+                ("root", "New home title"),
+            ] {
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .splice_editable_text(id, &[(0..4, replacement)], 600_000)
+                    .unwrap();
+                view.did_edit_in(commit, Some(id), None, cx);
+                assert_eq!(view.page_generation(), generation);
+                check_refresh(view);
+            }
+            assert_eq!(view.page_titles[HOME_PAGE_ID], "New home title");
+
+            let mut peer = PageDocSession::new(HOME_PAGE_ID, 7001).unwrap();
+            peer.apply_remote_update_v1(&view.page().unwrap().encode_update_v1().unwrap())
+                .unwrap();
+            let update = peer
+                .splice_editable_text("h-1", &[(0..4, "Peer heading")], 600_600)
+                .unwrap()
+                .unwrap()
+                .update;
+            view.page_mut()
+                .unwrap()
+                .apply_remote_update_v1(&update)
+                .unwrap();
+            view.refresh_document();
+            assert_eq!(view.page_generation(), generation);
+            check_refresh(view);
+
+            let env_rev = view.env_rev;
+            view.state
+                .workspace
+                .set_page_title(LINKED_PAGE, "Renamed link")
+                .unwrap();
+            view.refresh_document();
+            assert!(view.env_rev > env_rev);
+            assert_eq!(view.page_generation(), generation);
+            check_refresh(view);
+
+            view.set_active_page_id(LINKED_PAGE, cx);
+            assert_eq!(view.active_page_id(), Some(LINKED_PAGE));
+            check_refresh(view);
+        });
+    }
 
     #[test]
     fn doc_panel_close_button_paints_official_close_svg_icon() {

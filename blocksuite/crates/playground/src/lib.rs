@@ -327,6 +327,7 @@ pub struct PlaygroundView {
     pub(crate) doc_panel_tab: Option<DocPanelTab>,
     /// Vertical scroll offset for the TOC Outline heading list.
     pub(crate) doc_panel_scroll_y: f32,
+    pub(crate) doc_panel_cache: std::cell::RefCell<doc_panel::DocPanelCache>,
     pub(crate) hide_chrome: bool,
     pub(crate) embedded_bounds: Option<(f32, f32)>,
     pub(crate) embedded_probe: Rc<std::cell::Cell<Option<(f32, f32, f32, f32)>>>,
@@ -407,6 +408,7 @@ impl PlaygroundView {
             caption_editor: None,
             doc_panel_tab: None,
             doc_panel_scroll_y: 0.0,
+            doc_panel_cache: Default::default(),
             hide_chrome: options.hide_chrome,
             embedded_bounds: None,
             embedded_probe: Rc::new(std::cell::Cell::new(None)),
