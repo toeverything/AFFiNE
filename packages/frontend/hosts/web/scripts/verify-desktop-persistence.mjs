@@ -38,6 +38,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -50,14 +51,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
 import { publicImage, publicPages } from '../tests/desktop-public-fixture.mjs';
 import {
   closeBrowserResources,
+  connectBrowserTarget,
   createChromiumHarness,
   openPageTarget,
   SWIFTSHADER_OPTIONS,
@@ -96,11 +98,14 @@ const MIME_TYPES = {
 };
 
 function parseArgs(argv) {
-  const args = { pkg: '', out: '', cpuRate: 1 };
+  const args = { pkg: '', out: '', cpuRate: 1, mode: 'parallel' };
   for (let i = 2; i < argv.length; i += 1) {
     if (argv[i] === '--pkg') args.pkg = resolve(argv[++i]);
     else if (argv[i] === '--out') args.out = resolve(argv[++i]);
     else if (argv[i] === '--cpu-rate') args.cpuRate = Number(argv[++i]);
+    else if (argv[i] === '--serial') args.mode = 'serial';
+    else if (argv[i] === '--shard=a') args.mode = 'a';
+    else if (argv[i] === '--shard=b') args.mode = 'b';
     else throw new Error(`Unknown option ${argv[i]}`);
   }
   if (
@@ -110,19 +115,19 @@ function parseArgs(argv) {
     args.cpuRate < 1
   ) {
     throw new Error(
-      'Usage: verify-desktop-persistence.mjs --pkg <dir> --out <dir> [--cpu-rate <rate>]'
+      'Usage: verify-desktop-persistence.mjs --pkg <dir> --out <dir> [--cpu-rate <rate>] [--serial | --shard=a | --shard=b]'
     );
   }
   return args;
 }
 
 /** @param {string} pkgDir */
-function staticFile(pkgDir, urlPath) {
+function loadStaticAssets(pkgDir) {
   const fonts = new Map(
     readdirSync(FONTS_DIR, { recursive: true })
       .map(String)
       .filter(rel => rel.endsWith('.ttf'))
-      .map(rel => [basename(rel), join(FONTS_DIR, rel)])
+      .map(rel => [basename(rel), readFileSync(join(FONTS_DIR, rel))])
   );
   const serifDir = join(
     REPO_ROOT,
@@ -131,8 +136,26 @@ function staticFile(pkgDir, urlPath) {
   for (const name of readdirSync(serifDir).filter(name =>
     name.endsWith('.ttf')
   )) {
-    fonts.set(name, join(serifDir, name));
+    fonts.set(name, readFileSync(join(serifDir, name)));
   }
+  const pkg = new Map(
+    readdirSync(pkgDir, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile() || entry.isSymbolicLink())
+      .map(entry => {
+        const path = join(entry.parentPath, entry.name);
+        return [
+          path,
+          {
+            body: readFileSync(path),
+            type: MIME_TYPES[extname(path)] ?? 'application/octet-stream',
+          },
+        ];
+      })
+  );
+  return { fonts, pkg };
+}
+
+function staticFile(pkgDir, urlPath) {
   if (
     urlPath === '/desktop' ||
     urlPath === '/desktop/' ||
@@ -153,8 +176,6 @@ function staticFile(pkgDir, urlPath) {
   ) {
     return join(WEB_ROOT, 'src', urlPath.slice(1));
   }
-  if (urlPath.startsWith('/assets/fonts/'))
-    return fonts.get(decodeURIComponent(basename(urlPath)));
   for (const [prefix, dir] of [
     ['/desktop/', join(WEB_ROOT, 'desktop')],
     ['/src/', join(WEB_ROOT, 'src')],
@@ -162,13 +183,38 @@ function staticFile(pkgDir, urlPath) {
   ]) {
     if (urlPath.startsWith(prefix)) {
       const file = resolve(dir, urlPath.slice(prefix.length));
-      return file.startsWith(dir) ? file : undefined;
+      return file.startsWith(dir + '/') ? file : undefined;
     }
   }
   return undefined;
 }
 
+const renderTime = {
+  out: '',
+  shard: '',
+  shots: 0,
+  shotMs: 0,
+  decodes: 0,
+  decodeMs: 0,
+};
+
+function paeth(left, up, upperLeft) {
+  const pa = Math.abs(up - upperLeft);
+  const pb = Math.abs(left - upperLeft);
+  const pc = Math.abs(left + up - 2 * upperLeft);
+  return pa <= pb && pa <= pc ? left : pb <= pc ? up : upperLeft;
+}
+
+const pngFilters = [
+  () => 0,
+  left => left,
+  (_left, up) => up,
+  (left, up) => (left + up) >> 1,
+  paeth,
+];
+
 function decodePng(buf) {
+  const start = performance.now();
   let offset = 8;
   let width = 0;
   let height = 0;
@@ -189,29 +235,25 @@ function decodePng(buf) {
   const raw = inflateSync(Buffer.concat(idat));
   const stride = width * bpp;
   const rgb = new Uint8Array(width * height * 3);
-  let prev = new Uint8Array(stride);
-  for (let y = 0; y < height; y += 1) {
-    const filter = raw[y * (stride + 1)];
-    const row = new Uint8Array(stride);
-    for (let i = 0; i < stride; i += 1) {
-      const x = raw[y * (stride + 1) + 1 + i];
-      const a = i >= bpp ? row[i - bpp] : 0;
-      const b = prev[i];
-      const c = i >= bpp ? prev[i - bpp] : 0;
-      const p = a + b - c;
-      const paeth =
-        Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c)
-          ? a
-          : Math.abs(p - b) <= Math.abs(p - c)
-            ? b
-            : c;
-      row[i] = (x + [0, a, b, (a + b) >> 1, paeth][filter]) & 0xff;
+  for (let y = 0, pixel = 0; y < height; y += 1) {
+    const start = y * (stride + 1) + 1;
+    const predict = pngFilters[raw[start - 1]];
+    const prev = start - stride - 1;
+    for (let i = 0; i < stride; i += bpp) {
+      for (let channel = 0; channel < bpp; channel += 1) {
+        const j = i + channel;
+        const left = i >= bpp ? raw[start + j - bpp] : 0;
+        const up = y ? raw[prev + j] : 0;
+        const upperLeft = i >= bpp && y ? raw[prev + j - bpp] : 0;
+        raw[start + j] += predict(left, up, upperLeft);
+      }
+      rgb[pixel++] = raw[start + i];
+      rgb[pixel++] = raw[start + i + 1];
+      rgb[pixel++] = raw[start + i + 2];
     }
-    for (let px = 0; px < width; px += 1) {
-      rgb.set(row.subarray(px * bpp, px * bpp + 3), (y * width + px) * 3);
-    }
-    prev = row;
   }
+  renderTime.decodes += 1;
+  renderTime.decodeMs += performance.now() - start;
   return { width, height, rgb };
 }
 
@@ -259,6 +301,24 @@ function differentPixelRatio(
 const SIDEBAR = [0, 0, 258, HEIGHT];
 
 const isDark = (r, g, b) => r < 110 && g < 110 && b < 110;
+
+function hasDarkInk(img, threshold) {
+  const { rgb } = img;
+  const width = Math.min(WIDTH, img.width);
+  const height = Math.min(HEIGHT, img.height);
+  const stride = img.width * 3;
+  let ink = 0;
+  for (let y = 0; y < height; y += 1) {
+    const row = y * stride;
+    const end = row + width * 3;
+    for (let i = row; i < end; i += 3) {
+      if (isDark(rgb[i], rgb[i + 1], rgb[i + 2]) && ++ink > threshold) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 async function connect(debugPort, target = null, errors = [], cspIssues = []) {
   target ??= await openPageTarget(debugPort);
@@ -309,11 +369,14 @@ async function connect(debugPort, target = null, errors = [], cspIssues = []) {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
     return r.result?.value;
   };
-  const shot = async () =>
-    Buffer.from(
-      (await send('Page.captureScreenshot', { format: 'png' })).data,
-      'base64'
-    );
+  const shot = async () => {
+    const start = performance.now();
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    const png = Buffer.from(data, 'base64');
+    renderTime.shots += 1;
+    renderTime.shotMs += performance.now() - start;
+    return png;
+  };
   const click = async ([x, y]) => {
     await send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
@@ -380,20 +443,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 /** Waits until the sidebar and the page show ink in two equal frames in a row. */
 async function settledFrame(page) {
   let last = null;
-  for (let i = 0; i < 120; i += 1) {
-    await sleep(500);
+  for (let i = 0; i <= 120; i += 1) {
+    if (i > 0) await sleep(500);
     const png = await page.shot();
     const img = decodePng(png);
-    const ink = matching(img, [0, 0, WIDTH, HEIGHT], isDark).length;
-    if (ink > 500 && last && differentPixelRatio(last.img, img) < 0.001) {
+    if (
+      last &&
+      hasDarkInk(img, 500) &&
+      differentPixelRatio(last.img, img) < 0.001
+    ) {
       return { png, img };
     }
     last = { png, img };
   }
-  if (last)
-    writeFileSync(join(tmpdir(), 'desktop-unstable-frame.png'), last.png);
+  const path = join(
+    renderTime.out,
+    `desktop-unstable-frame-${renderTime.shard}.png`
+  );
+  if (last) writeFileSync(path, last.png);
   throw new Error(
-    `The desktop did not render a stable frame (last frame in ${tmpdir()}). Errors: ${page.errors.join('; ')}`
+    `The desktop did not render a stable frame (last frame in ${path}). Errors: ${page.errors.join('; ')}`
   );
 }
 
@@ -680,8 +749,8 @@ async function recordExternalDrop(page, dir) {
  * @param {string} url
  * @param {(name: string, png: Buffer) => void} save
  */
-async function checkExternalDrop(page, url, save) {
-  const fixtures = mkdtempSync(join(tmpdir(), 'affine-drop-'));
+async function checkExternalDrop(page, url, save, workTmp) {
+  const fixtures = mkdtempSync(join(workTmp, 'affine-drop-'));
   let stopRecording;
   const transfer = (files, uri = '') => ({
     items: uri ? [{ mimeType: 'text/uri-list', data: uri }] : [],
@@ -915,8 +984,11 @@ async function checkExternalDrop(page, url, save) {
       'External drop passed: inactive Page pane, Edgeless canvas, cold reload, URLs, limits, and cancel'
     );
   } finally {
-    await stopRecording?.();
-    rmSync(fixtures, { force: true, recursive: true });
+    try {
+      await stopRecording?.();
+    } finally {
+      rmSync(fixtures, { force: true, recursive: true });
+    }
   }
 }
 
@@ -981,6 +1053,290 @@ export async function failWithWheelDiagnostics(
   throw new Error(message, { cause: error });
 }
 
+async function waitForCleanup(tasks, message) {
+  const results = await Promise.allSettled(tasks);
+  const failures = results.filter(result => result.status === 'rejected');
+  if (failures.length) {
+    throw new AggregateError(
+      failures.map(result => result.reason),
+      message
+    );
+  }
+}
+
+async function listen(server, signal, release) {
+  signal.throwIfAborted();
+  let closing;
+  const close = () => {
+    closing ??= new Promise((ok, fail) => {
+      release();
+      server.close(error => {
+        if (error) fail(error);
+        else ok(undefined);
+      });
+      server.closeAllConnections();
+    });
+    return closing;
+  };
+  signal.addEventListener('abort', () => void close().catch(console.error), {
+    once: true,
+  });
+  await new Promise((ok, fail) => {
+    server.once('error', fail);
+    server.listen(0, '127.0.0.1', ok);
+  });
+  const { port } = /** @type {import('node:net').AddressInfo} */ (
+    server.address()
+  );
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    close,
+  };
+}
+
+async function closePage(browser, { target, ws }) {
+  try {
+    const result = await browser.send('Target.closeTarget', {
+      targetId: target.id,
+    });
+    assert.equal(result.success, true, 'Chromium closed the page target');
+  } finally {
+    ws.close();
+  }
+}
+
+async function withPage(debugPort, browser, run) {
+  const page = await connect(debugPort);
+  try {
+    return await run(page);
+  } finally {
+    await closePage(browser, page);
+  }
+}
+
+async function runShard(args, assets, shard) {
+  Object.assign(renderTime, {
+    out: args.out,
+    shard,
+    shots: 0,
+    shotMs: 0,
+    decodes: 0,
+    decodeMs: 0,
+  });
+  requested.clear();
+  const save = (name, png) => writeFileSync(join(args.out, name), png);
+  const timings = [];
+  async function measure(name, run) {
+    const start = performance.now();
+    try {
+      return await run();
+    } finally {
+      timings.push(`${name} ${Math.round(performance.now() - start)} ms`);
+    }
+  }
+
+  const publicFixture = publicDocumentFixture();
+  const cloudFixture = desktopCloudFixture();
+  const serve = serveDesktop(args.pkg, assets);
+  const server = createServer((req, res) => {
+    if (!publicFixture.handle(req, res) && !cloudFixture.handle(req, res)) {
+      serve(req, res);
+    }
+  });
+  const stop = new AbortController();
+  const onSignal = () => stop.abort();
+  const harness = createChromiumHarness({
+    tmpPrefix: 'affine-desktop-persist-',
+  });
+  process.prependListener('SIGINT', onSignal);
+  process.prependListener('SIGTERM', onSignal);
+  let browser;
+  let connection;
+  try {
+    connection = await listen(server, stop.signal, () =>
+      cloudFixture.releaseCatalog()
+    );
+    const url = `${connection.origin}/desktop?theme=light`;
+    const debugPort = await measure('launch Chromium', () =>
+      harness.launchChromium(SWIFTSHADER_OPTIONS)
+    );
+    browser = await connectBrowserTarget(debugPort);
+
+    if (shard === 'a') {
+      const { initialRoot } = await withPage(debugPort, browser, async page => {
+        if (args.cpuRate !== 1) {
+          await page.send('Emulation.setCPUThrottlingRate', {
+            rate: args.cpuRate,
+          });
+        }
+        const result = await measure('persistence', () =>
+          checkPersistence(page, url, save)
+        );
+        await measure('HTML preview wheel', () => checkHtmlPreviewWheel(page));
+        await measure('external drop', () =>
+          checkExternalDrop(page, url, save, harness.workTmp)
+        );
+        await measure('block search', () =>
+          checkBlockSearch(page, url, result.scratchId, save)
+        );
+        return result;
+      });
+      await withPage(debugPort, browser, page =>
+        measure('cloud restore', () =>
+          checkDesktopCloudRestore(page, url, cloudFixture, initialRoot, save)
+        )
+      );
+    } else {
+      await withPage(debugPort, browser, page =>
+        measure('public reader', () =>
+          checkPublicReader(page, url, publicFixture, save)
+        )
+      );
+      await measure('public back', () =>
+        checkPublicBack(debugPort, browser, url, publicFixture, save)
+      );
+      await withPage(debugPort, browser, page =>
+        measure('public reconnect', () =>
+          checkPublicReconnect(page, url, publicFixture, save)
+        )
+      );
+      await withPage(debugPort, browser, page =>
+        measure('no IndexedDB', async () => {
+          await page.send('Page.addScriptToEvaluateOnNewDocument', {
+            source:
+              "Object.defineProperty(window, 'indexedDB', { value: undefined });",
+          });
+          await page.load('Page.navigate', { url });
+          const memory = await settledFrame(page);
+          save('no-indexeddb.png', memory.png);
+          assert.deepEqual(page.errors, []);
+        })
+      );
+      for (const locks of [false, true]) {
+        await measure(`two first opens (${locks ? 'locks' : 'no locks'})`, () =>
+          checkTwoFirstOpens(
+            debugPort,
+            browser,
+            args.pkg,
+            assets,
+            stop.signal,
+            locks,
+            save
+          )
+        );
+      }
+      await withPage(debugPort, browser, page =>
+        measure('cloud', () => checkDesktopCloud(page, url, cloudFixture))
+      );
+      assert.deepEqual(
+        searchFiles(),
+        [],
+        'no page requested a search file before a search'
+      );
+    }
+  } finally {
+    try {
+      await measure('close Chromium and HTTP server', () =>
+        waitForCleanup(
+          [connection?.close(), closeBrowserResources(harness, browser)],
+          'Shard cleanup failed'
+        )
+      );
+    } finally {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+      console.log(`Shard ${shard} stage durations: ${timings.join(', ')}`);
+      console.log(
+        `Shard ${shard} frame costs within stages: ${renderTime.shots} captures in ${Math.round(renderTime.shotMs)} ms, ` +
+          `${renderTime.decodes} decodes in ${Math.round(renderTime.decodeMs)} ms`
+      );
+    }
+  }
+}
+
+async function runParallel(args) {
+  const children = [];
+  let interrupted;
+  const stopChildren = () => {
+    for (const child of children) {
+      if (
+        child.pid !== undefined &&
+        child.pid > 0 &&
+        child.exitCode === null &&
+        child.signalCode === null &&
+        !child.killed
+      ) {
+        child.kill('SIGTERM');
+      }
+    }
+  };
+  const onSignal = signal => {
+    interrupted ??= signal;
+    stopChildren();
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  try {
+    const results = await Promise.allSettled(
+      ['a', 'b'].map(shard => {
+        const child = spawn(
+          process.execPath,
+          [
+            fileURLToPath(import.meta.url),
+            '--pkg',
+            args.pkg,
+            '--out',
+            args.out,
+            '--cpu-rate',
+            String(args.cpuRate),
+            `--shard=${shard}`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        children.push(child);
+        for (const [stream, log] of [
+          [child.stdout, console.log],
+          [child.stderr, console.error],
+        ]) {
+          createInterface({ input: stream }).on('line', line =>
+            log(`[shard-${shard}] ${line}`)
+          );
+        }
+        return new Promise((ok, fail) => {
+          let failure;
+          child.on('error', error => {
+            failure ??= error;
+            stopChildren();
+          });
+          child.once('exit', (code, signal) => {
+            if (code !== 0) {
+              failure ??= new Error(
+                `Shard ${shard} exited with ${signal ?? code}`
+              );
+              stopChildren();
+            }
+          });
+          child.once('close', () => {
+            if (failure) fail(failure);
+            else ok(undefined);
+          });
+        });
+      })
+    );
+    if (interrupted) throw new Error(`Stopped by ${interrupted}`);
+    const failures = results.filter(result => result.status === 'rejected');
+    if (failures.length) {
+      throw new AggregateError(
+        failures.map(result => result.reason),
+        'Desktop persistence failed'
+      );
+    }
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv);
   assert.ok(
@@ -989,82 +1345,17 @@ async function main() {
     'the package has affine_desktop.js or affine_desktop_webgl.js'
   );
   mkdirSync(args.out, { recursive: true });
-  const save = (name, png) => writeFileSync(join(args.out, name), png);
-
-  const harness = createChromiumHarness({
-    tmpPrefix: 'affine-desktop-persist-',
-  });
-  const publicFixture = publicDocumentFixture();
-  const cloudFixture = desktopCloudFixture();
-  const serve = serveDesktop(args.pkg);
-  const server = createServer((req, res) => {
-    if (!publicFixture.handle(req, res) && !cloudFixture.handle(req, res)) {
-      serve(req, res);
-    }
-  });
-  let page;
-  try {
-    await new Promise((ok, fail) => {
-      server.once('error', fail);
-      server.listen(0, '127.0.0.1', ok);
-    });
-    const { port } = /** @type {import('node:net').AddressInfo} */ (
-      server.address()
-    );
-    const url = `http://127.0.0.1:${port}/desktop?theme=light`;
-    const debugPort = await harness.launchChromium(SWIFTSHADER_OPTIONS);
-
-    page = await connect(debugPort);
-    await checkPublicReader(page, url, publicFixture, save);
-    page.ws.close();
-    await checkPublicBack(debugPort, url, publicFixture, save);
-
-    page = await connect(debugPort);
-    await checkPublicReconnect(page, url, publicFixture, save);
-    page.ws.close();
-
-    page = await connect(debugPort);
-    if (args.cpuRate !== 1) {
-      await page.send('Emulation.setCPUThrottlingRate', { rate: args.cpuRate });
-    }
-    const { scratchId, initialRoot } = await checkPersistence(page, url, save);
-    await checkHtmlPreviewWheel(page);
-    await checkExternalDrop(page, url, save);
-    await checkBlockSearch(page, url, scratchId, save);
-    page.ws.close();
-
-    page = await connect(debugPort);
-    await page.send('Page.addScriptToEvaluateOnNewDocument', {
-      source:
-        "Object.defineProperty(window, 'indexedDB', { value: undefined });",
-    });
-    await page.load('Page.navigate', { url });
-    const memory = await settledFrame(page);
-    save('no-indexeddb.png', memory.png);
-    assert.deepEqual(page.errors, []);
-    page.ws.close();
-    page = undefined;
-
-    page = await connect(debugPort);
-    await checkDesktopCloud(page, url, cloudFixture);
-    // The signed-in page would go on with its session checks while the next check runs.
-    await page.send('Page.close').catch(() => {});
-    page.ws.close();
-    page = undefined;
-
-    page = await connect(debugPort);
-    await checkDesktopCloudRestore(page, url, cloudFixture, initialRoot, save);
-    page.ws.close();
-    page = undefined;
-
-    for (const locks of [false, true]) {
-      await checkTwoFirstOpens(debugPort, args.pkg, locks, save);
-    }
+  if (args.mode === 'parallel') {
+    await runParallel(args);
+  } else {
+    const assets = loadStaticAssets(args.pkg);
+    const shards = args.mode === 'serial' ? ['a', 'b'] : [args.mode];
+    for (const shard of shards) await runShard(args, assets, shard);
+  }
+  if (args.mode === 'parallel' || args.mode === 'serial') {
     console.log(
       'Web Desktop persistence passed: reload kept the created documents, and two first opens show the content of one seed'
     );
-  } finally {
-    await closeBrowserResources(harness, page?.ws, server);
   }
 }
 
@@ -1554,23 +1845,27 @@ async function checkDesktopCloudRestore(page, url, fixture, initialRoot, save) {
   const linkedDoc = catalogRead();
   await page.load('Page.navigate', { url: new URL(docLink, url).href });
   await linkedDoc;
+  let docFrame;
   for (const step of ['link', 'reload']) {
     if (step === 'reload') {
       const reloaded = catalogRead();
       await page.load('Page.reload');
       await reloaded;
     }
-    await waitFor(`the cloud page of the ${step}`, async () => {
+    docFrame = await waitFor(`the cloud page of the ${step}`, async () => {
       const frame = await settledFrame(page);
-      return (
-        differentPixelRatio(restored.img, frame.img, [260, 90, 1270, 790]) >
-        0.01
-      );
+      return differentPixelRatio(
+        restored.img,
+        frame.img,
+        [260, 90, 1270, 790]
+      ) > 0.01
+        ? frame
+        : null;
     });
     await commitFrame(page);
     assert.equal(await page.evaluate('location.search'), docLink, step);
   }
-  save('cloud-restore-doc.png', (await settledFrame(page)).png);
+  save('cloud-restore-doc.png', docFrame.png);
   await checkLateCloudDocument(
     page,
     url,
@@ -2161,7 +2456,7 @@ async function checkPublicReader(page, desktopUrl, fixture, save) {
 }
 
 /** Check both Back buttons and the same-origin history path. */
-async function checkPublicBack(debugPort, desktopUrl, fixture, save) {
+async function checkPublicBack(debugPort, browser, desktopUrl, fixture, save) {
   const home = new URL('/desktop/', desktopUrl);
   const share = new URL('/workspace/public-fixture/atlas', home).href;
   for (const { name, revoked, fromDesktop } of [
@@ -2268,7 +2563,7 @@ async function checkPublicBack(debugPort, desktopUrl, fixture, save) {
       save(`public-back-${name}.png`, frame.png);
       console.log(`Desktop public Back passed for ${name}`);
     } finally {
-      page.ws.close();
+      await closePage(browser, page);
     }
   }
   fixture.revoked = false;
@@ -2372,6 +2667,8 @@ async function checkPublicReconnect(page, desktopUrl, fixture, save) {
 
 /** Every path that the test server answered. */
 const requested = new Set();
+const searchFiles = () =>
+  [...requested].filter(path => /\/search-(client|worker)\./.test(path));
 
 /**
  * Request handler that serves the desktop page, its modules, the fonts, and the package
@@ -2380,9 +2677,10 @@ const requested = new Set();
  * answer to an empty read waits until two tabs read an empty store.
  *
  * @param {string} pkgDir
+ * @param {ReturnType<typeof loadStaticAssets>} assets
  * @param {{ empty: number, barrier: boolean, held: import('node:http').ServerResponse[] }} [reads]
  */
-function serveDesktop(pkgDir, reads) {
+function serveDesktop(pkgDir, assets, reads) {
   return (req, res) => {
     const reqUrl = new URL(req.url ?? '/', 'http://localhost');
     if (reads && reqUrl.pathname === '/read-store') {
@@ -2400,7 +2698,23 @@ function serveDesktop(pkgDir, reads) {
     const urlPath = reqUrl.pathname;
     requested.add(urlPath);
     const file = staticFile(pkgDir, urlPath);
-    if (!file || !existsSync(file)) {
+    const font = urlPath.startsWith('/assets/fonts/')
+      ? assets.fonts.get(decodeURIComponent(basename(urlPath)))
+      : undefined;
+    const cached = font
+      ? { body: font, type: MIME_TYPES['.ttf'] }
+      : urlPath.startsWith('/pkg/')
+        ? assets.pkg.get(file)
+        : undefined;
+    if (cached) {
+      res.writeHead(200, {
+        'Content-Type': cached.type,
+        'Cache-Control': 'public, max-age=3600, immutable',
+      });
+      res.end(cached.body);
+      return;
+    }
+    if (!file || urlPath.startsWith('/pkg/') || !existsSync(file)) {
       res.writeHead(404);
       res.end();
       return;
@@ -2599,8 +2913,6 @@ async function checkPersistence(page, url, save) {
  * @param {(name: string, png: Buffer) => void} save
  */
 async function checkBlockSearch(page, url, scratchId, save) {
-  const searchFiles = () =>
-    [...requested].filter(path => /\/search-(client|worker)\./.test(path));
   assert.deepEqual(
     searchFiles(),
     [],
@@ -2679,24 +2991,31 @@ async function checkBlockSearch(page, url, scratchId, save) {
  * Step 6: two tabs open the empty store of a new origin at the same time, then a third tab
  * opens it. Without `locks`, the tabs have no `navigator.locks` and both read the empty store.
  *
- * @param {number} debugPort
+ * @param {string} debugPort
+ * @param {Awaited<ReturnType<typeof connectBrowserTarget>>} browser
  * @param {string} pkgDir
+ * @param {ReturnType<typeof loadStaticAssets>} assets
+ * @param {AbortSignal} signal
  * @param {boolean} locks
  * @param {(name: string, png: Buffer) => void} save
  */
-async function checkTwoFirstOpens(debugPort, pkgDir, locks, save) {
+async function checkTwoFirstOpens(
+  debugPort,
+  browser,
+  pkgDir,
+  assets,
+  signal,
+  locks,
+  save
+) {
   const reads = { empty: 0, barrier: !locks, held: [] };
-  const server = createServer(serveDesktop(pkgDir, reads));
+  const server = createServer(serveDesktop(pkgDir, assets, reads));
+  const connection = await listen(server, signal, () => {
+    for (const held of reads.held.splice(0)) held.end();
+  });
   const tabs = [];
   try {
-    await new Promise((ok, fail) => {
-      server.once('error', fail);
-      server.listen(0, '127.0.0.1', ok);
-    });
-    const { port } = /** @type {import('node:net').AddressInfo} */ (
-      server.address()
-    );
-    const url = `http://127.0.0.1:${port}/desktop/?theme=light`;
+    const url = `${connection.origin}/desktop/?theme=light`;
     for (let i = 0; i < 3; i += 1) {
       const tab = await connect(debugPort);
       tabs.push(tab);
@@ -2765,13 +3084,14 @@ async function checkTwoFirstOpens(debugPort, pkgDir, locks, save) {
       );
     }
   } finally {
-    for (const held of reads.held.splice(0)) held.end();
-    for (const tab of tabs) {
-      void tab.send('Page.close').catch(() => {});
-      tab.ws.close();
+    try {
+      await waitForCleanup(
+        tabs.map(tab => closePage(browser, tab)),
+        'Tab cleanup failed'
+      );
+    } finally {
+      await connection.close();
     }
-    server.closeAllConnections();
-    await new Promise(ok => server.close(ok));
   }
 }
 
