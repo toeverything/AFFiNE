@@ -24,20 +24,29 @@ struct StrokePoint {
 }
 
 fn stroke_points(stroke: &SurfaceStroke) -> Vec<StrokePoint> {
-    let mut input: Vec<_> = stroke
-        .points
-        .iter()
-        .map(|&[x, y, p]| (P(x, y), p))
-        .collect();
-    let Some(&(first, pressure)) = input.first() else {
-        return vec![];
+    let one_point: [[f64; 3]; 2];
+    let two_points: [[f64; 3]; 5];
+    let input: &[[f64; 3]] = match stroke.points.as_slice() {
+        [] => return vec![],
+        &[[x, y, pressure]] => {
+            let second = P(x, y).add(P(1., 1.));
+            one_point = [[x, y, pressure], [second.0, second.1, pressure]];
+            &one_point
+        }
+        &[[x0, y0, p0], [x1, y1, _]] => {
+            let first_p = P(x0, y0);
+            let target = P(x1, y1);
+            let interp = |i: usize| {
+                let pt = first_p.lerp(target, i as f64 / 4.);
+                [pt.0, pt.1, 0.5]
+            };
+            two_points = [[x0, y0, p0], interp(1), interp(2), interp(3), interp(4)];
+            &two_points
+        }
+        points => points,
     };
-    if let [(first_p, _), (target, _)] = *input.as_slice() {
-        input.truncate(1);
-        input.extend((1..=4).map(|i| (first_p.lerp(target, i as f64 / 4.), 0.5)));
-    } else if input.len() == 1 {
-        input.push((first.add(P(1., 1.)), pressure));
-    }
+    let [fx, fy, pressure] = input[0];
+    let first = P(fx, fy);
     let mut prev = StrokePoint {
         point: first,
         pressure: if stroke.simulated_pressure || pressure < 0. {
@@ -52,8 +61,8 @@ fn stroke_points(stroke: &SurfaceStroke) -> Vec<StrokePoint> {
     let mut points = Vec::with_capacity(input.len());
     points.push(prev);
     let mut length = 0.;
-    for (i, &(target, pressure)) in input.iter().enumerate().skip(1) {
-        let point = prev.point.lerp(target, 0.15 + 0.5 * 0.85);
+    for (i, &[tx, ty, pressure]) in input.iter().enumerate().skip(1) {
+        let point = prev.point.lerp(P(tx, ty), 0.15 + 0.5 * 0.85);
         if point == prev.point {
             continue;
         }
@@ -232,8 +241,8 @@ pub(super) fn svg_contour(points: &[P]) -> Option<Contour> {
         closed: true,
     })
 }
-pub(super) fn outline(stroke: &SurfaceStroke, rotate: f64) -> Option<Contour> {
-    let [x, y, w, h] = stroke.xywh;
+fn outline_at(stroke: &SurfaceStroke, xywh: [f64; 4], rotate: f64) -> Option<Contour> {
+    let [x, y, w, h] = xywh;
     let center = P(w / 2., h / 2.);
     Some(
         svg_contour(&outline_points(stroke))?
@@ -250,23 +259,13 @@ pub(super) fn layout_stroke(
     theme: PlaygroundTheme,
 ) {
     let rotate = region.rotate;
-    let patched;
-    let s = if stroke.xywh != region.xywh {
-        patched = SurfaceStroke {
-            xywh: region.xywh,
-            ..stroke.clone()
-        };
-        &patched
-    } else {
-        stroke
-    };
-    let half = (s.line_width * 0.5).max(0.5);
+    let half = (stroke.line_width * 0.5).max(0.5);
     item.bounds = bounds.aabb().expand(half).ui();
-    let [x, y, w, h] = s.xywh;
+    let [x, y, w, h] = region.xywh;
     let cx = x + w * 0.5;
     let cy = y + h * 0.5;
     let (sin, cos) = rotate.to_radians().sin_cos();
-    item.polyline = s
+    item.polyline = stroke
         .points
         .iter()
         .map(|p| {
@@ -278,19 +277,19 @@ pub(super) fn layout_stroke(
             )
         })
         .collect();
-    item.stroke_width = s.line_width as f32;
-    if let Some(path) = outline(s, rotate) {
+    item.stroke_width = stroke.line_width as f32;
+    if let Some(path) = outline_at(stroke, region.xywh, rotate) {
         let color = if highlight {
-            let value = themed_value(theme, &s.color).trim();
+            let value = themed_value(theme, &stroke.color).trim();
             if value.is_empty() {
                 ui::rgba(0x84cfff4d).into()
             } else {
                 theme
-                    .resolve_color_value(&s.color)
+                    .resolve_color_value(&stroke.color)
                     .unwrap_or_else(Hsla::transparent_black)
             }
         } else {
-            resolve(theme, &s.color)
+            resolve(theme, &stroke.color)
         };
         item.fill(&path, color);
     }
@@ -555,6 +554,414 @@ mod tests {
             let outline = outline_points(&make_stroke(pts, 6.));
             assert!(outline.len() >= 4);
             assert!(svg_contour(&outline).is_some());
+        }
+    }
+
+    #[test]
+    fn zero_clone_stroke_layout_matches_legacy_reference_bitwise() {
+        fn legacy_stroke_points(stroke: &SurfaceStroke) -> Vec<StrokePoint> {
+            let mut input: Vec<_> = stroke
+                .points
+                .iter()
+                .map(|&[x, y, p]| (P(x, y), p))
+                .collect();
+            let Some(&(first, pressure)) = input.first() else {
+                return vec![];
+            };
+            if let [(first_p, _), (target, _)] = *input.as_slice() {
+                input.truncate(1);
+                input.extend((1..=4).map(|i| (first_p.lerp(target, i as f64 / 4.), 0.5)));
+            } else if input.len() == 1 {
+                input.push((first.add(P(1., 1.)), pressure));
+            }
+            let mut prev = StrokePoint {
+                point: first,
+                pressure: if stroke.simulated_pressure || pressure < 0. {
+                    0.25
+                } else {
+                    pressure
+                },
+                vector: P(0., 0.),
+                distance: 0.,
+                length: 0.,
+            };
+            let mut points = Vec::with_capacity(input.len());
+            points.push(prev);
+            let mut length = 0.;
+            for (i, &(target, pressure)) in input.iter().enumerate().skip(1) {
+                let point = prev.point.lerp(target, 0.15 + 0.5 * 0.85);
+                if point == prev.point {
+                    continue;
+                }
+                let backwards = prev.point.sub(point);
+                let distance = backwards.length();
+                length += distance;
+                if i + 1 < input.len() && length < stroke.line_width {
+                    continue;
+                }
+                prev = StrokePoint {
+                    point,
+                    pressure: if pressure >= 0. { pressure } else { 0.5 },
+                    vector: backwards.scale(1. / distance),
+                    distance,
+                    length,
+                };
+                points.push(prev);
+            }
+            if points.len() > 1 {
+                points[0].vector = points[1].vector;
+            }
+            points
+        }
+
+        fn legacy_outline_points(stroke: &SurfaceStroke) -> Vec<P> {
+            let size = stroke.line_width;
+            let points = legacy_stroke_points(stroke);
+            let (Some(first), Some(last)) = (points.first(), points.last()) else {
+                return vec![];
+            };
+            if size <= 0. {
+                return vec![];
+            }
+            let pressure_at = |prev: f64, p: &StrokePoint| {
+                if stroke.simulated_pressure {
+                    let speed = (p.distance / size).min(1.);
+                    (prev + (1. - speed - prev) * (speed * 0.275)).min(1.)
+                } else {
+                    p.pressure
+                }
+            };
+            let mut previous_pressure = points.iter().take(10).fold(first.pressure, |prev, p| {
+                (prev + pressure_at(prev, p)) * 0.5
+            });
+            let mut previous_vector = first.vector;
+            let mut radius = 0.;
+            let mut left = Vec::with_capacity(points.len() * 2 + 48);
+            let mut right = Vec::with_capacity(points.len());
+            let mut pl = first.point;
+            let mut pr = pl;
+            let mut sharp = false;
+            let min_distance = (size * 0.5).powi(2);
+            for (i, p) in points.iter().enumerate() {
+                if i + 1 < points.len() && last.length - p.length < 3. {
+                    continue;
+                }
+                let pressure = pressure_at(previous_pressure, p);
+                radius = (size * ((0.5 - 0.6 * (0.5 - pressure)) * FRAC_PI_2).sin()).max(0.01);
+                let next = points.get(i + 1).unwrap_or(p);
+                let d = if i + 1 == points.len() {
+                    1.
+                } else {
+                    dot(p.vector, next.vector)
+                };
+                if (dot(p.vector, previous_vector) < 0. && !sharp) || d < 0. {
+                    let off = per(previous_vector).scale(radius);
+                    push_arc(&mut left, p.point, off.scale(-1.), FIXED_PI, 13, true, true);
+                    push_arc(&mut right, p.point, off, -FIXED_PI, 13, true, true);
+                    if let Some(&l_last) = left.last() {
+                        pl = l_last;
+                    }
+                    if let Some(&r_last) = right.last() {
+                        pr = r_last;
+                    }
+                    sharp |= d < 0.;
+                    continue;
+                }
+                sharp = false;
+                if i + 1 == points.len() {
+                    let off = per(p.vector).scale(radius);
+                    left.push(p.point.sub(off));
+                    right.push(p.point.add(off));
+                    continue;
+                }
+                let off = per(next.vector.lerp(p.vector, d)).scale(radius);
+                let l = p.point.sub(off);
+                let r = p.point.add(off);
+                if i <= 1 || dot(l.sub(pl), l.sub(pl)) > min_distance {
+                    left.push(l);
+                    pl = l;
+                }
+                if i <= 1 || dot(r.sub(pr), r.sub(pr)) > min_distance {
+                    right.push(r);
+                    pr = r;
+                }
+                previous_pressure = pressure;
+                previous_vector = p.vector;
+            }
+            if points.len() == 1 {
+                let mut out = Vec::with_capacity(14);
+                push_arc(
+                    &mut out,
+                    first.point,
+                    per(P(-1., -1.)).unit().scale(-radius),
+                    FIXED_PI * 2.,
+                    13,
+                    false,
+                    true,
+                );
+                return out;
+            }
+            let start_offset = right.first().map_or(P(0., 0.), |&r0| r0.sub(first.point));
+            push_arc(
+                &mut left,
+                last.point,
+                per(last.vector).scale(-radius),
+                FIXED_PI * 3.,
+                29,
+                false,
+                false,
+            );
+            left.extend(right.into_iter().rev());
+            push_arc(
+                &mut left,
+                first.point,
+                start_offset,
+                FIXED_PI,
+                13,
+                false,
+                true,
+            );
+            left
+        }
+
+        fn legacy_outline(stroke: &SurfaceStroke, rotate: f64) -> Option<Contour> {
+            let [x, y, w, h] = stroke.xywh;
+            let center = P(w / 2., h / 2.);
+            Some(
+                svg_contour(&legacy_outline_points(stroke))?
+                    .mapped(|p| p.sub(center).rotate(rotate).add(center).add(P(x, y))),
+            )
+        }
+
+        fn legacy_layout_stroke(
+            item: &mut Item,
+            stroke: &SurfaceStroke,
+            bounds: WorldBounds,
+            region: WorldBounds,
+            highlight: bool,
+            theme: PlaygroundTheme,
+        ) -> Option<Contour> {
+            let rotate = region.rotate;
+            let patched;
+            let s = if stroke.xywh != region.xywh {
+                patched = SurfaceStroke {
+                    xywh: region.xywh,
+                    ..stroke.clone()
+                };
+                &patched
+            } else {
+                stroke
+            };
+            let half = (s.line_width * 0.5).max(0.5);
+            item.bounds = bounds.aabb().expand(half).ui();
+            let [x, y, w, h] = s.xywh;
+            let cx = x + w * 0.5;
+            let cy = y + h * 0.5;
+            let (sin, cos) = rotate.to_radians().sin_cos();
+            item.polyline = s
+                .points
+                .iter()
+                .map(|p| {
+                    let dx = (x + p[0]) - cx;
+                    let dy = (y + p[1]) - cy;
+                    (
+                        (cx + dx * cos - dy * sin) as f32,
+                        (cy + dx * sin + dy * cos) as f32,
+                    )
+                })
+                .collect();
+            item.stroke_width = s.line_width as f32;
+            let contour = legacy_outline(s, rotate);
+            if let Some(ref path) = contour {
+                let color = if highlight {
+                    let value = themed_value(theme, &s.color).trim();
+                    if value.is_empty() {
+                        ui::rgba(0x84cfff4d).into()
+                    } else {
+                        theme
+                            .resolve_color_value(&s.color)
+                            .unwrap_or_else(Hsla::transparent_black)
+                    }
+                } else {
+                    resolve(theme, &s.color)
+                };
+                item.fill(path, color);
+            }
+            contour
+        }
+
+        fn assert_p_bits(a: P, b: P, label: &str) {
+            assert_eq!(a.0.to_bits(), b.0.to_bits(), "{label} x bits mismatch");
+            assert_eq!(a.1.to_bits(), b.1.to_bits(), "{label} y bits mismatch");
+        }
+
+        fn assert_contour_bits(a: Option<Contour>, b: Option<Contour>, label: &str) {
+            match (a, b) {
+                (None, None) => {}
+                (Some(ac), Some(bc)) => {
+                    assert_eq!(ac.closed, bc.closed, "{label} closed mismatch");
+                    assert_p_bits(ac.start, bc.start, label);
+                    assert_eq!(
+                        ac.edges.len(),
+                        bc.edges.len(),
+                        "{label} edge count mismatch"
+                    );
+                    for (i, (ae, be)) in ac.edges.iter().zip(bc.edges.iter()).enumerate() {
+                        match (ae, be) {
+                            (Edge::Line(ap), Edge::Line(bp)) => {
+                                assert_p_bits(*ap, *bp, &format!("{label} line[{i}]"));
+                            }
+                            (Edge::Quad(ac1, ap), Edge::Quad(bc1, bp)) => {
+                                assert_p_bits(*ac1, *bc1, &format!("{label} quad[{i}].ctrl"));
+                                assert_p_bits(*ap, *bp, &format!("{label} quad[{i}].end"));
+                            }
+                            (Edge::Cubic(ac1, ac2, ap), Edge::Cubic(bc1, bc2, bp)) => {
+                                assert_p_bits(*ac1, *bc1, &format!("{label} cubic[{i}].c1"));
+                                assert_p_bits(*ac2, *bc2, &format!("{label} cubic[{i}].c2"));
+                                assert_p_bits(*ap, *bp, &format!("{label} cubic[{i}].end"));
+                            }
+                            _ => panic!("{label} edge[{i}] variant mismatch"),
+                        }
+                    }
+                }
+                _ => panic!("{label} contour Some/None mismatch"),
+            }
+        }
+
+        let thousand_points: Vec<[f64; 3]> = (0..1000)
+            .map(|i| {
+                let t = i as f64 * 0.25;
+                [
+                    t * 2.5,
+                    (t * 0.3).sin() * 40. + 50.,
+                    0.2 + (i % 7) as f64 * 0.1,
+                ]
+            })
+            .collect();
+        let point_cases: &[(&str, Vec<[f64; 3]>)] = &[
+            ("empty", vec![]),
+            ("one", vec![[10., 10., 0.6]]),
+            ("two", vec![[0., 0., 0.4], [40., 20., 0.8]]),
+            (
+                "multi",
+                vec![
+                    [0., 0., 0.3],
+                    [20., 10., 0.5],
+                    [50., 5., 0.7],
+                    [80., 30., 0.9],
+                ],
+            ),
+            (
+                "duplicate",
+                vec![
+                    [0., 0., 0.5],
+                    [0., 0., 0.5],
+                    [30., 0., 0.6],
+                    [30., 0., 0.6],
+                    [60., 10., 0.7],
+                ],
+            ),
+            (
+                "reversal",
+                vec![
+                    [0., 0., 0.5],
+                    [30., 0., 0.5],
+                    [60., 0., 0.5],
+                    [30., 1., 0.5],
+                    [0., 2., 0.5],
+                ],
+            ),
+            (
+                "negative_pressure",
+                vec![
+                    [0., 0., -0.5],
+                    [20., 15., -1.0],
+                    [45., 30., 0.4],
+                    [70., 10., -0.2],
+                ],
+            ),
+            ("thousand", thousand_points),
+        ];
+
+        let stroke_xywh = [100., 200., 300., 150.];
+        let region_variants = [
+            ("same_region", stroke_xywh),
+            ("moved_region", [125., 240., 320., 180.]),
+        ];
+        let theme = PlaygroundTheme::default();
+
+        for (case_name, pts) in point_cases {
+            for simulated_pressure in [false, true] {
+                let mut el = SurfaceElement::from_properties(
+                    "st".into(),
+                    json!({
+                        "type": "brush",
+                        "xywh": format!("[{},{},{},{}]", stroke_xywh[0], stroke_xywh[1], stroke_xywh[2], stroke_xywh[3]),
+                        "points": pts,
+                        "lineWidth": 6.0,
+                        "simulatePressure": simulated_pressure,
+                    }),
+                    RichText::default(),
+                );
+                let SurfaceElementKind::Brush(ref mut stroke) = el.kind else {
+                    panic!();
+                };
+                stroke.simulated_pressure = simulated_pressure;
+                let stroke = stroke.clone();
+                for (region_name, region_xywh) in region_variants {
+                    for rotate in [0., 37.] {
+                        let bounds = WorldBounds {
+                            xywh: region_xywh,
+                            rotate,
+                        };
+                        let region = WorldBounds {
+                            xywh: region_xywh,
+                            rotate,
+                        };
+                        let label = format!(
+                            "{case_name}/sim={simulated_pressure}/{region_name}/rot={rotate}"
+                        );
+                        let mut new_item = Item::empty(Rc::from("st"), &el, bounds);
+                        let mut ref_item = Item::empty(Rc::from("st"), &el, bounds);
+                        layout_stroke(&mut new_item, &stroke, bounds, region, false, theme);
+                        let ref_contour = legacy_layout_stroke(
+                            &mut ref_item,
+                            &stroke,
+                            bounds,
+                            region,
+                            false,
+                            theme,
+                        );
+                        let new_contour = outline_at(&stroke, region.xywh, rotate);
+                        assert_contour_bits(new_contour, ref_contour, &label);
+                        assert_eq!(
+                            new_item.polyline.len(),
+                            ref_item.polyline.len(),
+                            "{label} polyline len"
+                        );
+                        for (i, (&(nx, ny), &(rx, ry))) in new_item
+                            .polyline
+                            .iter()
+                            .zip(ref_item.polyline.iter())
+                            .enumerate()
+                        {
+                            assert_eq!(nx.to_bits(), rx.to_bits(), "{label} polyline[{i}].x bits");
+                            assert_eq!(ny.to_bits(), ry.to_bits(), "{label} polyline[{i}].y bits");
+                        }
+                        assert_eq!(new_item.bounds, ref_item.bounds, "{label} bounds");
+                        assert_eq!(
+                            new_item.stroke_width.to_bits(),
+                            ref_item.stroke_width.to_bits(),
+                            "{label} stroke_width"
+                        );
+                        assert_eq!(
+                            new_item.paths.len(),
+                            ref_item.paths.len(),
+                            "{label} paths len"
+                        );
+                    }
+                }
+            }
         }
     }
 }
