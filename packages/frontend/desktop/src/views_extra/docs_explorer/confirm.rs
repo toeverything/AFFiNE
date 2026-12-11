@@ -23,6 +23,7 @@ use crate::{
 /// Documents that wait for the user to confirm `Move to trash`.
 pub(in crate::views_extra) struct TrashPrompt {
     ids: Vec<String>,
+    from_selection: bool,
     /// Holds the focus when a press inside the card leaves every button.
     focus: FocusHandle,
     buttons: ConfirmFocus,
@@ -39,6 +40,7 @@ impl TrashPrompt {
     ) -> Entity<Self> {
         window.use_keyed_state(key, app, |_, cx| Self {
             ids: Vec::new(),
+            from_selection: false,
             focus: cx.focus_handle(),
             buttons: ConfirmFocus::new(cx),
             scroll: OverlayScroll::default(),
@@ -54,6 +56,20 @@ impl TrashPrompt {
         window: &mut Window,
         app: &mut App,
     ) {
+        Self::open_for(prompt, (ids, false), opener, window, app);
+    }
+
+    pub(super) fn selection_count(&self) -> Option<usize> {
+        self.from_selection.then_some(self.ids.len())
+    }
+
+    pub(super) fn open_for(
+        prompt: &Entity<Self>,
+        (ids, from_selection): (Vec<String>, bool),
+        opener: Option<FocusHandle>,
+        window: &mut Window,
+        app: &mut App,
+    ) {
         if ids.is_empty() {
             return;
         }
@@ -63,6 +79,7 @@ impl TrashPrompt {
             .is_some_and(|shell| !shell.read(app).is_workspace_readonly());
         let focus = prompt.update(app, |prompt, cx| {
             prompt.ids = ids;
+            prompt.from_selection = from_selection;
             prompt.opener = opener;
             prompt.scroll = OverlayScroll::default();
             cx.notify();

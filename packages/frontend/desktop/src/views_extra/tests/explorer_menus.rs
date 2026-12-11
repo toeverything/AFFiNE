@@ -171,10 +171,7 @@ fn explorer_duplicate_and_move_to_trash_wait_for_the_row_menu_and_confirmation()
     app.click("desktop.explorer.trash");
     app.click("desktop.trash_prompt.confirm");
     assert!(app.doc(&docs[1], |doc| doc.trashed) && app.doc(&docs[2], |doc| doc.trashed));
-    assert_eq!(
-        app.text("desktop.explorer.selected").as_deref(),
-        Some("0 selected")
-    );
+    assert!(!app.contains("desktop.explorer.selected"));
 }
 
 #[test]

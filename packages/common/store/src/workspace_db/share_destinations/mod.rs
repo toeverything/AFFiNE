@@ -121,12 +121,23 @@ impl WorkspaceRootDoc {
 
     /// Read tag definitions without writing back to the root.
     pub fn navigation_tags(&self) -> StoreResult<Option<Vec<WorkspaceTag>>> {
+        self.read_navigation("meta", TAGS, read_tag)
+    }
+
+    /// Read tags with their update date, or creation date when they have no update date.
+    pub fn navigation_tags_with_sort_dates(
+        &self,
+    ) -> StoreResult<Option<Vec<(WorkspaceTag, Option<i64>)>>> {
         self.read_navigation("meta", TAGS, |root, item| {
-            Some(WorkspaceTag {
-                id: field_string(root, item, "id")?,
-                name: field_string(root, item, "value")?,
-                color: field_string(root, item, "color").unwrap_or_default(),
-            })
+            let tag = read_tag(root, item)?;
+            let date = |key| match field(root, item, key)? {
+                SessionReadValue::Any(Any::Integer(n)) => Some(i64::from(n)),
+                SessionReadValue::Any(Any::BigInt64(n)) => Some(n),
+                SessionReadValue::Any(Any::Float32(n)) if n.0.is_finite() => Some(n.0 as i64),
+                SessionReadValue::Any(Any::Float64(n)) if n.0.is_finite() => Some(n.0 as i64),
+                _ => None,
+            };
+            Some((tag, date("updateDate").or_else(|| date("createDate"))))
         })
     }
 
@@ -512,6 +523,14 @@ fn field_string(root: &DocSession<()>, entry: &SessionReadValue, key: &str) -> O
     as_string(field(root, entry, key)?)
 }
 
+fn read_tag(root: &DocSession<()>, item: &SessionReadValue) -> Option<WorkspaceTag> {
+    Some(WorkspaceTag {
+        id: field_string(root, item, "id")?,
+        name: field_string(root, item, "value")?,
+        color: field_string(root, item, "color").unwrap_or_default(),
+    })
+}
+
 fn find_list(root: &DocSession<()>, name: &str, path: &[&str]) -> Option<SessionReadValue> {
     let (first, rest) = path.split_first()?;
     let mut value = root
@@ -670,6 +689,63 @@ mod tests {
             doc.apply_remote_update(&update)?;
         }
         check(&doc, Some(0))
+    }
+
+    #[test]
+    fn navigation_tag_sort_date_uses_update_then_creation_for_legacy_records() {
+        let mut db = WorkspaceDb::new("space", "user", 1);
+        db.initialize_meta().expect("workspace root");
+        db.root
+            .with_tx(|root| {
+                let entries = [
+                    ("updated", Any::Integer(70)),
+                    ("created", Any::Null),
+                    ("undated", Any::Null),
+                ]
+                .into_iter()
+                .map(|(id, update)| {
+                    object([
+                        ("id", Any::String(id.into())),
+                        ("value", Any::String(id.into())),
+                        (
+                            "createDate",
+                            if id == "undated" {
+                                Any::Null
+                            } else {
+                                Any::Integer(42)
+                            },
+                        ),
+                        ("updateDate", update),
+                    ])
+                })
+                .collect();
+                let properties = object([("tags", object([("options", Any::Array(entries))]))]);
+                root.map_set(
+                    &TypeTarget::Path(TypePath::root("meta")),
+                    "properties".into(),
+                    SessionValue::Any(properties),
+                )
+                .map(drop)
+                .map_err(y_error)
+            })
+            .expect("legacy tags");
+
+        let dates: Vec<_> = db
+            .root()
+            .navigation_tags_with_sort_dates()
+            .expect("read tags")
+            .expect("tag list")
+            .into_iter()
+            .map(|(tag, date)| (tag.id, date))
+            .collect();
+        assert_eq!(
+            dates,
+            [
+                ("updated".into(), Some(70)),
+                ("created".into(), Some(42)),
+                ("undated".into(), None)
+            ]
+        );
     }
 
     #[test]

@@ -31,12 +31,13 @@ pub(super) struct PropertiesKey {
 #[derive(Default)]
 pub(super) struct NavigationProjection {
     pub(super) tags: Option<Vec<WorkspaceTag>>,
+    tag_sort_dates: HashMap<String, i64>,
     legacy_colors: BTreeMap<String, u32>,
     pub(super) local_tag_colors: HashMap<String, (String, String)>,
 }
 
 struct NavigationSnapshot {
-    tags: StoreResult<Option<Vec<WorkspaceTag>>>,
+    tags: StoreResult<Option<Vec<(WorkspaceTag, Option<i64>)>>>,
     collections: Option<Vec<WorkspaceCollection>>,
     /// Creation dates of the pages, read only when a collection filters by them.
     created: BTreeMap<String, i64>,
@@ -52,7 +53,7 @@ impl NavigationSnapshot {
                 .any(|filter| filter.key == "createdAt" || filter.kind == "property")
         });
         Self {
-            tags: root.navigation_tags(),
+            tags: root.navigation_tags_with_sort_dates(),
             collections,
             created: if by_created {
                 created_dates(root)
@@ -74,6 +75,13 @@ pub(super) fn created_dates(root: &WorkspaceRootDoc) -> BTreeMap<String, i64> {
 }
 
 impl DesktopDocStore {
+    pub(crate) fn tag_sort_dates(&self) -> Option<&HashMap<String, i64>> {
+        self.derived
+            .navigation
+            .get(&self.active_workspace().id)
+            .map(|projection| &projection.tag_sort_dates)
+    }
+
     /// Creation timestamps of non-trashed canonical pages in the active workspace root, cached
     /// by `(workspace_id, root_revision)`.
     pub(crate) fn visible_created_dates(&self) -> Arc<HashMap<String, i64>> {
@@ -191,12 +199,16 @@ impl DesktopDocStore {
         };
         let mut changed = false;
         if let Ok(tags) = snapshot.tags {
+            let mut tag_sort_dates = HashMap::new();
             let tags = tags.map(|tags| {
                 let mut seen = HashSet::with_capacity(tags.len());
                 let mut ordered = Vec::with_capacity(tags.len());
-                for mut tag in tags {
+                for (mut tag, date) in tags {
                     if !seen.insert(tag.id.clone()) {
                         continue;
+                    }
+                    if let Some(date) = date {
+                        tag_sort_dates.insert(tag.id.clone(), date);
                     }
                     if let Some((original, local)) = projection.local_tag_colors.get(&tag.id) {
                         if tag.color == *original {
@@ -213,6 +225,10 @@ impl DesktopDocStore {
                 projection
                     .local_tag_colors
                     .retain(|id, _| tags.iter().any(|tag| tag.id == *id));
+            }
+            if projection.tag_sort_dates != tag_sort_dates {
+                projection.tag_sort_dates = tag_sort_dates;
+                changed = true;
             }
             if projection.tags != tags {
                 if projection.tags.is_none() {
@@ -1039,7 +1055,7 @@ pub(super) mod tests {
                 store.touch_meta();
             }
         };
-        apply(&mut store, Ok(Some(vec![definition])));
+        apply(&mut store, Ok(Some(vec![(definition, None)])));
         let expected = vec![("defined".to_owned(), 0x4f90ff, 0)];
         assert_eq!(store.all_tags_with_counts(), expected);
         assert!(store.docs_for_tag("legacy").is_empty());
@@ -1534,32 +1550,39 @@ pub(super) mod tests {
         store.switch_workspace(1);
         store.docs.clear();
 
-        assert!(store.project_navigation(NavigationSnapshot {
-            tags: Ok(Some(vec![
-                WorkspaceTag {
-                    id: "z-id".into(),
-                    name: "First".into(),
-                    color: "var(--affine-tag-purple)".into(),
-                },
-                WorkspaceTag {
-                    id: "a-id".into(),
-                    name: "Second".into(),
-                    color: "var(--affine-tag-blue)".into(),
-                },
-                WorkspaceTag {
-                    id: "z-id".into(),
-                    name: "Duplicate First".into(),
-                    color: "var(--affine-tag-red)".into(),
-                },
-                WorkspaceTag {
-                    id: "m-id".into(),
-                    name: "Third".into(),
-                    color: "var(--affine-tag-green)".into(),
-                },
-            ])),
-            collections: None,
-            created: BTreeMap::new(),
-        }));
+        assert!(
+            store.project_navigation(NavigationSnapshot {
+                tags: Ok(Some(
+                    [
+                        WorkspaceTag {
+                            id: "z-id".into(),
+                            name: "First".into(),
+                            color: "var(--affine-tag-purple)".into(),
+                        },
+                        WorkspaceTag {
+                            id: "a-id".into(),
+                            name: "Second".into(),
+                            color: "var(--affine-tag-blue)".into(),
+                        },
+                        WorkspaceTag {
+                            id: "z-id".into(),
+                            name: "Duplicate First".into(),
+                            color: "var(--affine-tag-red)".into(),
+                        },
+                        WorkspaceTag {
+                            id: "m-id".into(),
+                            name: "Third".into(),
+                            color: "var(--affine-tag-green)".into(),
+                        },
+                    ]
+                    .into_iter()
+                    .map(|tag| (tag, None))
+                    .collect()
+                )),
+                collections: None,
+                created: BTreeMap::new(),
+            })
+        );
         store.touch_meta();
 
         let views = store.views();

@@ -558,6 +558,7 @@ impl Controls {
     pub(super) fn trash<T: AsRef<str> + 'static, I: AsRef<[T]> + 'static>(
         &self,
         ids: I,
+        from_selection: bool,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<T, I> {
         let this = self.clone();
         move |_, window, app| {
@@ -566,12 +567,15 @@ impl Controls {
                 state.popup = None;
                 cx.notify();
             });
-            TrashPrompt::open(
+            TrashPrompt::open_for(
                 &this.prompt,
-                ids.as_ref()
-                    .iter()
-                    .map(|id| id.as_ref().to_owned())
-                    .collect(),
+                (
+                    ids.as_ref()
+                        .iter()
+                        .map(|id| id.as_ref().to_owned())
+                        .collect(),
+                    from_selection,
+                ),
                 Some(this.focus.clone()),
                 window,
                 app,
@@ -583,7 +587,7 @@ impl Controls {
         &self,
         id: SharedString,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
-        self.trash([id])
+        self.trash([id], false)
     }
 
     /// A primary click on a row: toggles the row while selecting, enters selection on

@@ -11,7 +11,7 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::{
     Controls, Destination, Menu, Popup, collection_create,
-    overview::{OverviewRow, RowAction, dot, glyph, icon_button, request_delete, row_action},
+    overview::{OverviewRow, RowAction, dot, glyph, row_action},
     popup_anchor::MenuPlacement,
     text_field::TextField,
 };
@@ -290,63 +290,6 @@ pub(super) fn render_popup(
         .clone()
         .place(menu, MenuPlacement::End, &controls.state)
         .into_any_element()
-}
-
-pub(super) fn overview_selection_bar(
-    controls: &Controls,
-    rows: Rc<[OverviewRow]>,
-    count: usize,
-    palette: DesktopPalette,
-    language: &str,
-) -> Div {
-    let close = "desktop.explorer.overview.selection.close";
-    let delete = "desktop.explorer.overview.selection.delete";
-    let controls_delete = controls.clone();
-    div()
-        .absolute()
-        .bottom(px(20.))
-        .left_0()
-        .right(px(0.))
-        .flex()
-        .justify_center()
-        .child(
-            div()
-                .id("desktop.explorer.overview.selection")
-                .snapshot("desktop.explorer.overview.selection", Some(ROOT))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .p(px(6.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(palette.border)
-                .bg(palette.bg_elevated)
-                .occlude()
-                .child(div().px(px(6.)).child(affine_i18n::shell_selection_count(
-                    Locale::parse(language),
-                    &count,
-                )))
-                .child(
-                    icon_button(close, icons::CLOSE, palette, true)
-                        .snapshot(close, Some(ROOT))
-                        .on_click(controls.change(|s, _| s.leave_selection())),
-                )
-                .child(div().w(px(1.)).h(px(16.)).bg(palette.border))
-                .child(
-                    icon_button(delete, icons::DELETE, palette, count > 0)
-                        .snapshot(delete, Some(ROOT))
-                        .when(count > 0, |b| {
-                            b.on_click(move |_, window, app| {
-                                let ids = rows
-                                    .iter()
-                                    .filter(|row| row.selected)
-                                    .map(|row| row.id.to_string())
-                                    .collect();
-                                request_delete(&controls_delete, ids, window, app);
-                            })
-                        }),
-                ),
-        )
 }
 
 pub(super) struct NameEditor {

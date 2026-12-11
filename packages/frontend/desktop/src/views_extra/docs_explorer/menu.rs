@@ -254,7 +254,7 @@ pub(super) fn render_menu(
                         TRASH_ICON_SVG,
                         writable,
                     )
-                    .when(writable, |row| row.on_click(controls.trash(one()))),
+                    .when(writable, |row| row.on_click(controls.trash(one(), false))),
                 );
         }
         Menu::NewDoc => {
@@ -404,7 +404,7 @@ pub(super) fn render_menu(
     menu
 }
 
-pub(super) fn render_selection_bar(
+pub(super) fn render_selection_controls(
     selected_count: usize,
     order_ids: Rc<Vec<String>>,
     controls: &Controls,
@@ -417,7 +417,6 @@ pub(super) fn render_selection_bar(
         selected_count > 0,
     );
     let locale = Locale::parse(language);
-    let label = affine_i18n::shell_selection_count(locale, &selected_count);
     let sel_all_label = if all_selected {
         Key::ShellWorkbenchClear.t(locale)
     } else {
@@ -429,15 +428,6 @@ pub(super) fn render_selection_bar(
         .flex_wrap()
         .items_center()
         .gap(px(8.0))
-        .child(
-            div()
-                .snapshot(
-                    ui::snap_id!("desktop.explorer.selected"),
-                    Some("desktop.workbench"),
-                )
-                .snapshot_text(label.clone())
-                .child(label),
-        )
         .child(
             button("desktop.explorer.select_all", sel_all_label, palette, true)
                 .snapshot(
@@ -465,21 +455,6 @@ pub(super) fn render_selection_bar(
             )
             .when(any_selected, |btn| {
                 controls.popup_button(btn, Menu::Tag, app)
-            }),
-        )
-        .child(
-            button(
-                "desktop.explorer.trash",
-                Key::ShellWorkbenchMoveToTrash.t(locale),
-                palette,
-                any_selected,
-            )
-            .snapshot(
-                ui::snap_id!("desktop.explorer.trash"),
-                Some("desktop.workbench"),
-            )
-            .when(any_selected, |btn| {
-                btn.on_click(controls.with_selected(order_ids, |c, ids| c.trash(ids)))
             }),
         )
 }

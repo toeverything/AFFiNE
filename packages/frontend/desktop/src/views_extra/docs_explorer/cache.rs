@@ -437,6 +437,11 @@ pub(super) fn resolve_order(
             (if ascending { name } else { name.reverse() })
                 .then_with(|| a.id.as_ref().cmp(b.id.as_ref()))
         });
+    } else if destination == Destination::Tags
+        && let Some(dates) = store.tag_sort_dates()
+    {
+        // Keep the root order for equal dates and for tags without a date.
+        rows.sort_by_cached_key(|row| std::cmp::Reverse(dates.get(row.id.as_ref()).copied()));
     }
     let keys = Rc::new(
         std::iter::once(DocRowKey::overview_heading())

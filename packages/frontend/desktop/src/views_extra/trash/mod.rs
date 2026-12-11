@@ -11,7 +11,7 @@ use ui::{
     IntoElement, KeyDownEvent, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
     WeakEntity, WeakFocusHandle, Window, div, px,
 };
-use ui_tokens::FONT_SANS;
+use ui_tokens::{FONT_SANS, icons};
 
 mod footer;
 mod header;
@@ -23,7 +23,8 @@ use header::TrashHeader;
 use row::trash_row;
 
 use super::{
-    PaneLocation, button,
+    PaneLocation,
+    docs_explorer::floating_toolbar::FloatingToolbar,
     scroll::{DocRowKey, RowStyle, virtual_scroll_at_width},
     vertical_scroll,
 };
@@ -427,6 +428,7 @@ impl RenderOnce for TrashView {
         let palette = self.palette;
         let shell = self.shell.read(app);
         let locale = shell.state.locale();
+        let theme = shell.state.theme;
         let writable = !shell.is_workspace_readonly();
         let state = controls.selection.read(app);
         let selected_count = state.visible_count(&keys);
@@ -466,67 +468,7 @@ impl RenderOnce for TrashView {
             .font_family(FONT_SANS)
             .text_color(palette.text_primary);
         if select_mode {
-            let selected_ids = |keys: Rc<Vec<DocRowKey>>| {
-                move |selection: &TrashSelection| {
-                    keys.iter()
-                        .filter(|key| selection.selected.contains(&key.id))
-                        .map(|key| key.id.clone())
-                        .collect()
-                }
-            };
-            let enabled = selected_count != 0;
-            let restore = button(
-                "desktop.trash.restore_selected",
-                Key::ShellWorkbenchRestore.t(locale),
-                palette,
-                enabled,
-            )
-            .snapshot("desktop.trash.restore_selected", Some("desktop.trash.view"));
-            let delete = button(
-                "desktop.trash.delete_selected",
-                Key::ShellWorkbenchDeletePermanently.t(locale),
-                palette,
-                enabled,
-            )
-            .snapshot("desktop.trash.delete_selected", Some("desktop.trash.view"));
-            let restore = if enabled {
-                restore.on_click(controls.restore(selected_ids(Rc::clone(&keys))))
-            } else {
-                restore
-            };
-            let delete = if enabled {
-                action_button(
-                    delete.text_color(palette.danger),
-                    palette,
-                    controls.delete(selected_ids(Rc::clone(&keys))),
-                )
-            } else {
-                delete
-            };
-            root = root.child(
-                div()
-                    .track_focus(&focus)
-                    .on_key_down(escape)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(affine_i18n::shell_selection_count(locale, &selected_count))
-                    .child(restore)
-                    .child(delete)
-                    .child(
-                        button(
-                            "desktop.trash.select_done",
-                            Key::ShellLabelsDone.t(locale),
-                            palette,
-                            writable,
-                        )
-                        .snapshot("desktop.trash.select_done", Some("desktop.trash.view"))
-                        .on_click(controls.action(|selection, _| {
-                            selection.leave_select_mode();
-                        })),
-                    ),
-            );
+            root = root.track_focus(&focus).on_key_down(escape);
         }
         if state.failed {
             root = root.child(
@@ -535,8 +477,66 @@ impl RenderOnce for TrashView {
                     .child(Key::ShellLabelsTrashDeleteFailed.t(locale)),
             );
         }
-
         let pending = state.pending.is_some();
+        let toolbar = if writable {
+            let selected_ids = |keys: Rc<Vec<DocRowKey>>| {
+                move |selection: &TrashSelection| {
+                    keys.iter()
+                        .filter(|key| selection.selected.contains(&key.id))
+                        .map(|key| key.id.clone())
+                        .collect()
+                }
+            };
+            const PARENT: &str = "desktop.trash.view";
+            FloatingToolbar {
+                key: controls.location.key("trash-selection-toolbar-motion"),
+                selection: select_mode.then_some(selected_count),
+                snapshot: ui::snap_id!("desktop.trash.selection.toolbar"),
+                count_snapshot: ui::snap_id!("desktop.trash.selection.count"),
+                parent: PARENT,
+                locale,
+                palette,
+                theme,
+            }
+            .render(window, app, |buttons| {
+                let leave = controls.action(|selection, _| selection.leave_select_mode());
+                let restore = controls.restore(selected_ids(Rc::clone(&keys)));
+                let (close_focus, restore_focus) = (focus.clone(), focus.clone());
+                let close = buttons.button(
+                    ("selection-close", ui::snap_id!("desktop.trash.select_done")),
+                    icons::CLOSE,
+                    true,
+                    move |event, window, app| {
+                        window.focus(&close_focus, app);
+                        leave(event, window, app);
+                    },
+                );
+                let restore = buttons.button(
+                    (
+                        "selection-restore",
+                        ui::snap_id!("desktop.trash.restore_selected"),
+                    ),
+                    icons::RESET,
+                    buttons.has_selection,
+                    move |event, window, app| {
+                        window.focus(&restore_focus, app);
+                        restore(event, window, app);
+                    },
+                );
+                let delete = buttons.button(
+                    (
+                        "selection-delete",
+                        ui::snap_id!("desktop.trash.delete_selected"),
+                    ),
+                    icons::DELETE_PERMANENTLY,
+                    buttons.has_selection,
+                    controls.delete(selected_ids(Rc::clone(&keys))),
+                );
+                (close, Some(restore), delete)
+            })
+        } else {
+            None
+        };
         let scroll_key = controls.location.key("desktop.trash.scroll");
         root = if has_rows {
             let dates = window.use_keyed_state(
@@ -604,6 +604,7 @@ impl RenderOnce for TrashView {
                     .child(Key::ShellWorkbenchTrashEmpty.t(locale)),
             ))
         };
+        root = root.children(toolbar);
         if pending
             && self.pane_idx == self.shell.read(app).state.split.active_pane
             && app.has_global::<TrashConfirmations>()

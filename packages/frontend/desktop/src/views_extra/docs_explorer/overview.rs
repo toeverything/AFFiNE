@@ -14,9 +14,9 @@ use super::{
     Controls, Destination, Menu,
     cache::{OverviewOrderCache, favorite_kind, resolve_order},
     collection_create,
+    floating_toolbar::FloatingToolbar,
     overview_controls::{
-        NameEditor, ROOT, begin_name, collection_prompt, name_fields, overview_selection_bar,
-        table_header,
+        NameEditor, ROOT, begin_name, collection_prompt, name_fields, table_header,
     },
 };
 use crate::{
@@ -119,8 +119,8 @@ pub(super) fn render(
     controls: &Controls,
     destination: Destination,
     (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
-    window: &Window,
-    app: &App,
+    window: &mut Window,
+    app: &mut App,
 ) -> Div {
     let (rows, keys, count) = resolve_order(controls, destination, theme, writable, app);
     let collections = destination == Destination::Collections;
@@ -208,8 +208,49 @@ pub(super) fn render(
             )
             .children(popup);
     }
-    let toolbar =
-        selecting.then(|| overview_selection_bar(controls, rows.clone(), count, palette, language));
+    let toolbar = if writable {
+        FloatingToolbar {
+            key: controls.location.key("overview-selection-toolbar-motion"),
+            selection: selecting.then_some(count),
+            snapshot: ui::snap_id!("desktop.explorer.overview.selection"),
+            count_snapshot: ui::snap_id!("desktop.explorer.overview.selection.count"),
+            parent: ROOT,
+            locale,
+            palette,
+            theme,
+        }
+        .render(window, app, |buttons| {
+            let close = buttons.button(
+                (
+                    "selection-close",
+                    ui::snap_id!("desktop.explorer.overview.selection.close"),
+                ),
+                icons::CLOSE,
+                true,
+                controls.change(|state, _| state.leave_selection()),
+            );
+            let (rows, controls) = (rows.clone(), controls.clone());
+            let delete = buttons.button(
+                (
+                    "selection-delete",
+                    ui::snap_id!("desktop.explorer.overview.selection.delete"),
+                ),
+                icons::DELETE,
+                buttons.has_selection,
+                move |_, window, app| {
+                    let ids = rows
+                        .iter()
+                        .filter(|row| row.selected)
+                        .map(|row| row.id.to_string())
+                        .collect();
+                    request_delete(&controls, ids, window, app);
+                },
+            );
+            (close, None, delete)
+        })
+    } else {
+        None
+    };
     let table = table_header(
         controls,
         &rows,
@@ -629,6 +670,65 @@ mod tests {
             800,
             DesktopAppState::seed_showcase(theme, "2026-12-05"),
         )
+    }
+
+    #[test]
+    fn tag_overview_defaults_to_newest_update_and_refreshes_date_only_edits() {
+        use affine_store::workspace_db::{NavigationEdit, WorkspaceTag};
+
+        const DATE_BASE: i64 = 2_000_000_000_000;
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-05");
+        let db = state.store.directory.db_mut();
+        for (id, name, date) in [
+            ("older", "Alpha", 10),
+            ("newer", "Zebra", 20),
+            ("same-date", "Bravo", 20),
+        ] {
+            let edit = NavigationEdit::CreateTag(WorkspaceTag {
+                id: id.into(),
+                name: name.into(),
+                color: "--affine-tag-blue".into(),
+            });
+            assert!(
+                db.edit_navigation(&edit, DATE_BASE + date)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        state.store.load_navigation();
+        let shell = ExplorerShell::open(1280, 800, state);
+        shell.click(TAGS);
+        let titles = || {
+            shell.update(|_, window, _| {
+                let frame = window.frame_snapshot();
+                std::array::from_fn::<_, 3, _>(|index| {
+                    frame.elements[&format!("desktop.explorer.group.{index}")]
+                        .text
+                        .clone()
+                        .unwrap()
+                })
+            })
+        };
+        assert_eq!(titles(), ["Zebra", "Bravo", "Alpha"]);
+
+        shell.update(|shell, _, cx| {
+            let db = shell.state.store.directory.db_mut();
+            for (name, date) in [("Temporary name", 29), ("Alpha", 30)] {
+                let edit = NavigationEdit::RenameTag {
+                    id: "older".into(),
+                    name: name.into(),
+                };
+                assert!(
+                    db.edit_navigation(&edit, DATE_BASE + date)
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            shell.state.store.load_navigation();
+            cx.notify();
+        });
+        shell.window.request_frame();
+        assert_eq!(titles(), ["Alpha", "Zebra", "Bravo"]);
     }
 
     fn first_row_y(shell: &ExplorerShell) -> f32 {

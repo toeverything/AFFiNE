@@ -5,10 +5,12 @@ use ui::{
     App, ClickEvent, Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString,
     Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
-use ui_tokens::{ThemeMode, icons};
+use ui_tokens::{TYPOGRAPHY, ThemeMode, icons};
 
 use super::{Controls, Menu, max_width, vertical_scroll};
-use crate::{CLOSE_ICON_SVG, COLLECTION_ICON_SVG, DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG};
+use crate::{
+    CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, theme_color, theme_tokens_for,
+};
 
 pub(super) fn render_pinned_collections(
     controls: &Controls,
@@ -261,6 +263,8 @@ pub(super) fn render_add_pinned_menu(
             .collect();
         (unpinned, store.collections.is_empty())
     });
+    let tokens = theme_tokens_for(theme);
+    let icon_color = theme_color(tokens, "--affine-v2-icon-primary", tokens.text_secondary);
 
     let mut list = div().flex().flex_col().gap(px(2.0)).p(px(4.0));
     let start = controls.clone();
@@ -344,10 +348,10 @@ pub(super) fn render_add_pinned_menu(
                     })
                     .child(
                         svg()
-                            .data(COLLECTION_ICON_SVG)
-                            .size(px(16.0))
+                            .data(icons::COLLECTIONS.svg.as_bytes())
+                            .size(px(TYPOGRAPHY.font_h5_px))
                             .flex_shrink(0.0)
-                            .text_color(palette.text_secondary),
+                            .text_color(icon_color),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(

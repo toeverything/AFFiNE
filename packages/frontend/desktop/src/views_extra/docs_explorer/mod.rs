@@ -9,6 +9,7 @@ mod controls;
 mod display_menu;
 mod display_sections;
 mod filters;
+pub(super) mod floating_toolbar;
 mod grouping;
 mod header;
 mod menu;
@@ -34,18 +35,19 @@ use ui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
     Window, div, px,
 };
-use ui_tokens::FONT_SANS;
+use ui_tokens::{FONT_SANS, icons};
 
 use cache::ExplorerOrderCache;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
 pub(crate) use controls::Destination;
 use controls::{Controls, ControlsInner, DocAction, ExplorerState, Menu, Popup};
 use display_menu::{DisplayMenuState, render_display_menu};
+use floating_toolbar::FloatingToolbar;
 use header::{
     DocsExplorerTopbarHeader, collection_actions, collection_header, collection_is_unconfigured,
     tag_breadcrumb,
 };
-use menu::{render_menu, render_selection_bar};
+use menu::{render_menu, render_selection_controls};
 pub(super) use new_tab::open_in_new_tab;
 use pinned_collections::{render_add_pinned_menu, render_pinned_collections};
 use popup_anchor::{MenuAnchor, MenuPlacement};
@@ -460,7 +462,7 @@ impl RenderOnce for DocsExplorer {
             && writable
             && let Some(cached) = cached.as_ref()
         {
-            root = root.child(render_selection_bar(
+            root = root.child(render_selection_controls(
                 cached.selected_count,
                 Rc::clone(&cached.order_ids),
                 &controls,
@@ -487,6 +489,45 @@ impl RenderOnce for DocsExplorer {
                         .flatten(),
                 );
         }
+
+        let toolbar = if writable && !overview {
+            let selection = cached
+                .as_ref()
+                .filter(|cached| selecting && !cached.order_ids.is_empty());
+            FloatingToolbar {
+                key: controls.location.key("docs-selection-toolbar-motion"),
+                selection: selection.map(|cached| cached.selected_count),
+                snapshot: ui::snap_id!("desktop.explorer.selection.toolbar"),
+                count_snapshot: ui::snap_id!("desktop.explorer.selected"),
+                parent: "desktop.workbench",
+                locale,
+                palette,
+                theme,
+            }
+            .render(window, app, |buttons| {
+                let close = buttons.button(
+                    (
+                        "selection-close",
+                        ui::snap_id!("desktop.explorer.selection.close"),
+                    ),
+                    icons::CLOSE,
+                    true,
+                    controls.change(|state, _| state.leave_selection()),
+                );
+                let order = selection
+                    .map(|cached| Rc::clone(&cached.order_ids))
+                    .unwrap_or_default();
+                let delete = buttons.button(
+                    ("selection-trash", ui::snap_id!("desktop.explorer.trash")),
+                    icons::DELETE,
+                    buttons.has_selection,
+                    controls.with_selected(order, |controls, ids| controls.trash(ids, true)),
+                );
+                (close, None, delete)
+            })
+        } else {
+            None
+        };
 
         let scroll_key = ("desktop.explorer.scroll", self.pane_idx);
         root = if overview {
@@ -647,16 +688,22 @@ impl RenderOnce for DocsExplorer {
         };
 
         root = root
+            .children(toolbar)
             .children(popup_menu)
             .children(popup_submenu)
             .children(filter_menu);
 
         let on_trashed = {
             let state = controls.state.clone();
+            let selection_count = controls.prompt.read(app).selection_count();
             move |trashed: &[String], app: &mut App| {
                 state.update(app, |state, cx| {
-                    for id in trashed {
-                        state.selected.remove(id);
+                    if selection_count == Some(trashed.len()) {
+                        state.leave_selection();
+                    } else {
+                        for id in trashed {
+                            state.selected.remove(id);
+                        }
                     }
                     cx.notify();
                 });

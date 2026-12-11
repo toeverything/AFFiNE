@@ -178,16 +178,21 @@ impl ExplorerShell {
     }
 
     fn click_at(&self, pos: Point<ui::Pixels>) {
+        self.click_at_modified(pos, Modifiers::default());
+    }
+
+    fn click_at_modified(&self, pos: Point<ui::Pixels>, modifiers: Modifiers) {
         self.window
             .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
                 position: pos,
+                modifiers,
                 ..Default::default()
             }));
         self.window
             .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left,
                 position: pos,
-                modifiers: Modifiers::default(),
+                modifiers,
                 click_count: 1,
                 ..Default::default()
             }));
@@ -195,7 +200,7 @@ impl ExplorerShell {
             .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
                 button: MouseButton::Left,
                 position: pos,
-                modifiers: Modifiers::default(),
+                modifiers,
                 click_count: 1,
             }));
         self.window.request_frame();
@@ -222,6 +227,65 @@ impl ExplorerShell {
                 source: ScrollSource::Pointer,
             }));
         self.window.request_frame();
+    }
+}
+
+#[test]
+fn document_selection_toolbar_draws_action_icons_and_closes_at_desktop_and_narrow_widths() {
+    const ROW: &str = "desktop.list.doc.doc-arch";
+    const BAR: &str = "desktop.explorer.selection.toolbar";
+    const CLOSE: &str = "desktop.explorer.selection.close";
+    for (width, theme) in [(1280, ThemeMode::Light), (390, ThemeMode::Dark)] {
+        let shell = ExplorerShell::open(
+            width,
+            800,
+            DesktopAppState::seed_showcase(theme, "2026-12-05"),
+        );
+        let select = || {
+            let row = shell.bounds(ROW);
+            shell.click_at_modified(
+                point(px(row.x + row.width / 2.0), px(row.center_y())),
+                Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            assert!(shell.contains(BAR));
+        };
+        let row_y = shell.bounds(ROW).y;
+        select();
+        let bar = shell.bounds(BAR);
+        assert!(bar.y > row_y && bar.y + bar.height <= 800.0);
+        assert!(bar.x >= 0.0 && bar.right() <= width as f32);
+        assert_eq!(bar.height, 42.0);
+        for id in [CLOSE, "desktop.explorer.trash"] {
+            let button = shell.bounds(id);
+            assert_eq!(button.height, 32.0);
+            shell.update(|_, window, _| {
+                assert!(
+                    window
+                        .rendered_scene()
+                        .monochrome_sprites
+                        .iter()
+                        .any(|sprite| {
+                            let icon = sprite.bounds;
+                            icon.origin.x.0 >= button.x
+                                && icon.origin.x.0 + icon.size.width.0 <= button.right()
+                                && icon.origin.y.0 >= button.y
+                                && icon.origin.y.0 + icon.size.height.0 <= button.bottom()
+                                && icon.size.width.0 == ui_tokens::TYPOGRAPHY.font_h5_px
+                        }),
+                    "{id} has no painted icon at {width} px"
+                );
+            });
+        }
+        shell.click(CLOSE);
+        assert!(!shell.contains(BAR));
+
+        select();
+        shell.key("escape");
+        assert!(!shell.contains(BAR));
+        assert!(!shell.contains("desktop.explorer.selected.doc-arch"));
     }
 }
 
