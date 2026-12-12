@@ -29,6 +29,8 @@ const EDGELESS_DEFAULT_THEME_KEY: &str = "affine.desktop.edgelessDefaultTheme";
 #[cfg(target_arch = "wasm32")]
 const EDGELESS_SCROLL_ZOOM_KEY: &str = "affine.desktop.edgelessScrollZoom";
 #[cfg(target_arch = "wasm32")]
+const DOC_CANVAS_VIEW_KEY: &str = "affine.desktop.docCanvasPreferView";
+#[cfg(target_arch = "wasm32")]
 const IMAGE_ANTIALIASING_KEY: &str = "affine.desktop.imageAntialiasing";
 #[cfg(target_arch = "wasm32")]
 const OPEN_LINK_MODE_KEY: &str = "global-state:open-link-mode";
@@ -53,6 +55,8 @@ const KEY_EDGELESS_DEFAULTS: &str = "edgeless_defaults";
 const KEY_EDGELESS_DEFAULT_THEME: &str = "edgeless_default_theme";
 #[cfg(not(target_arch = "wasm32"))]
 const KEY_EDGELESS_SCROLL_ZOOM: &str = "edgeless_scroll_zoom";
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_DOC_CANVAS_VIEW: &str = "doc_canvas_prefer_view";
 #[cfg(not(target_arch = "wasm32"))]
 const KEY_IMAGE_ANTIALIASING: &str = "image_antialiasing";
 #[cfg(not(target_arch = "wasm32"))]
@@ -199,6 +203,11 @@ pub(crate) fn load_editor_settings_from(path: Option<&std::path::Path>) -> Edito
         if let Some(raw) = crate::wasm_entry::web_local_storage_get(EDGELESS_SCROLL_ZOOM_KEY) {
             settings.edgeless_scroll_zoom = raw == "true";
         }
+        if let Some(raw) = crate::wasm_entry::web_local_storage_get(DOC_CANVAS_VIEW_KEY)
+            && let Some(view) = playground::DocCanvasView::from_flavour(&raw)
+        {
+            settings.doc_canvas_view = view;
+        }
         if let Some(raw) = crate::wasm_entry::web_local_storage_get(IMAGE_ANTIALIASING_KEY) {
             settings.image_antialiasing = raw != "false";
         }
@@ -246,6 +255,13 @@ pub(crate) fn load_editor_settings_from(path: Option<&std::path::Path>) -> Edito
         }
         if let Some(v) = flag(KEY_EDGELESS_SCROLL_ZOOM) {
             settings.edgeless_scroll_zoom = v;
+        }
+        if let Some(view) = prefs
+            .get(KEY_DOC_CANVAS_VIEW)
+            .and_then(serde_json::Value::as_str)
+            .and_then(playground::DocCanvasView::from_flavour)
+        {
+            settings.doc_canvas_view = view;
         }
         if let Some(v) = flag(KEY_IMAGE_ANTIALIASING) {
             settings.image_antialiasing = v;
@@ -302,6 +318,10 @@ pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: 
             b(settings.edgeless_scroll_zoom),
         );
         crate::wasm_entry::web_local_storage_set(
+            DOC_CANVAS_VIEW_KEY,
+            settings.doc_canvas_view.flavour(),
+        );
+        crate::wasm_entry::web_local_storage_set(
             IMAGE_ANTIALIASING_KEY,
             b(settings.image_antialiasing),
         );
@@ -337,6 +357,10 @@ pub(crate) fn save_editor_settings_to(path: Option<&std::path::Path>, settings: 
                     KEY_EDGELESS_SCROLL_ZOOM,
                     settings.edgeless_scroll_zoom.into(),
                 ),
+                (
+                    KEY_DOC_CANVAS_VIEW,
+                    settings.doc_canvas_view.flavour().into(),
+                ),
                 (KEY_IMAGE_ANTIALIASING, settings.image_antialiasing.into()),
             ],
         );
@@ -368,6 +392,7 @@ mod tests {
         stale.image_antialiasing = false;
         stale.display_add_icon = false;
         stale.ask_new_doc_mode = true;
+        stale.doc_canvas_view = playground::DocCanvasView::Linked;
         save_editor_settings_to(Some(&prefs_path), &stale);
 
         assert_eq!(
@@ -378,6 +403,7 @@ mod tests {
         assert!(!reloaded.image_antialiasing);
         assert!(!reloaded.display_add_icon);
         assert!(reloaded.ask_new_doc_mode);
+        assert_eq!(reloaded.doc_canvas_view, playground::DocCanvasView::Linked);
         assert_eq!(reloaded.open_link_mode, OpenLinkMode::OpenInWeb);
 
         let _ = std::fs::remove_dir_all(&dir);

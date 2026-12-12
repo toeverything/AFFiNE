@@ -18,6 +18,9 @@ mod copy_as_image;
 pub(crate) use copy_as_image::render_edgeless_capture;
 mod copy_cut;
 mod creation_style;
+mod doc_canvas_view;
+#[cfg(test)]
+mod doc_canvas_view_tests;
 #[cfg(test)]
 mod edgeless_canvas_media_tests;
 #[cfg(test)]
@@ -80,6 +83,7 @@ mod shape_picker;
 mod ungroup_ops;
 
 pub use blocksuite_editor::edgeless::*;
+pub use doc_canvas_view::{DocCanvasView, DocCanvasViewFn};
 pub(crate) use element_toolbar_media_actions::EdgelessHostRuntime;
 pub use present::PRESENTATION_ICON;
 pub(crate) use present::Presentation;

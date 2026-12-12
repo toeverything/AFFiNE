@@ -19,7 +19,7 @@ use crate::{
     room_client::RoomCommand,
 };
 
-use super::{EdgelessElementAction, SpatialItemInfo, SpatialItemKind, prop_f32};
+use super::{DocCanvasView, EdgelessElementAction, SpatialItemInfo, SpatialItemKind, prop_f32};
 
 /// Host and interaction state for the Edgeless view.
 #[derive(Default)]
@@ -27,6 +27,8 @@ pub(crate) struct EdgelessHostRuntime {
     pub(crate) inside_peek: bool,
     pub(crate) quick_connect_hover_timer: Option<ui::Task<()>>,
     pub(crate) quick_connect_hover_gen: u64,
+    pub(crate) doc_canvas_view: DocCanvasView,
+    pub(crate) on_doc_canvas_view_change: Option<super::DocCanvasViewFn>,
 }
 
 /// Caption of a captioned canvas block, empty when it has none.
@@ -331,6 +333,7 @@ impl PlaygroundView {
                 }
             }
             BlockContent::EmbedLinkedDoc { page_id, .. } => {
+                self.prefer_doc_canvas_view(DocCanvasView::Synced, cx);
                 let spec = BlockSpec::EmbedSyncedDoc {
                     page_id: page_id.clone(),
                     caption: caption_of(node),
@@ -339,12 +342,20 @@ impl PlaygroundView {
                 self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx);
             }
             BlockContent::EmbedSyncedDoc { page_id, .. } => {
+                // BlockSuite `convertToCard`: a `vertical` card of the style size at any scale.
+                self.prefer_doc_canvas_view(DocCanvasView::Linked, cx);
                 let spec = BlockSpec::EmbedLinkedDoc {
                     page_id: page_id.clone(),
-                    style: "horizontal".to_string(),
+                    style: "vertical".to_string(),
                     caption: caption_of(node),
                 };
-                let frame = standard_frame(single, node, "horizontal");
+                let (w, h) = embed_card_size("vertical").unwrap_or((364.0, 390.0));
+                let frame = [
+                    f64::from(single.rect.x),
+                    f64::from(single.rect.y),
+                    f64::from(w),
+                    f64::from(h),
+                ];
                 self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx);
             }
             BlockContent::Bookmark {
@@ -411,8 +422,11 @@ impl PlaygroundView {
             .unwrap_or("a0")
             .to_string();
         let caption = caption_of(node);
+        // A linked card takes its size from its style and stores no scale.
+        let keeps_scale = !matches!(spec, BlockSpec::EmbedLinkedDoc { .. });
         let carried: Vec<(&str, SessionValue)> = ["prop:rotate", "prop:scale", "prop:params"]
             .into_iter()
+            .filter(|key| keeps_scale || *key != "prop:scale")
             .filter_map(|key| Some((key, json_to_session_value(node.props.get(key)?))))
             .chain(style.map(|s| ("prop:style", SessionValue::Any(Any::String(s.to_string())))))
             .collect();

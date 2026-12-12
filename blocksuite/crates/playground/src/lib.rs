@@ -19,7 +19,7 @@ pub use comments::CommentSelection;
 mod database_authoring;
 mod doc_panel;
 pub mod edgeless;
-pub use edgeless::EdgelessDefaults;
+pub use edgeless::{DocCanvasView, DocCanvasViewFn, EdgelessDefaults};
 mod edgeless_find;
 #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 mod full_doc_capture;

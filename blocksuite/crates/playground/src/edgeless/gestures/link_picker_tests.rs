@@ -159,11 +159,8 @@ fn link_picker_creates_page_and_edgeless_cards_with_ime_undo_and_audit() {
         let page_id = with_view(&view, |v, _, _| {
             let block = v.snapshot.as_deref().unwrap().block(&card_id).unwrap();
             match &block.content {
-                BlockContent::EmbedLinkedDoc { page_id, style, .. } => {
-                    assert_eq!(style, "vertical");
-                    page_id.clone()
-                }
-                other => panic!("expected linked-doc card, got {other:?}"),
+                BlockContent::EmbedSyncedDoc { page_id, .. } => page_id.clone(),
+                other => panic!("expected synced-doc card, got {other:?}"),
             }
         });
         let created = with_view(&view, |v, _, _| {
@@ -185,7 +182,7 @@ fn link_picker_creates_page_and_edgeless_cards_with_ime_undo_and_audit() {
         with_view(&view, |v, _, _| {
             assert!(
                 v.snapshot.as_deref().unwrap().block(&card_id).is_none(),
-                "single undo should remove the inserted linked-doc card"
+                "single undo should remove the inserted synced-doc card"
             );
         });
     }

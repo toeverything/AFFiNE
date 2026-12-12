@@ -21,7 +21,7 @@ use y_octo::{Any, SessionValue};
 
 use crate::{
     PlaygroundMode, PlaygroundView,
-    block_flow::{CHILD_INDENT, FlowKind, FlowLayout, FlowRect, embed_card_size},
+    block_flow::{CHILD_INDENT, FlowKind, FlowLayout, FlowRect},
     edgeless::{NOTE_CARD_PADDING, SpatialItemKind},
 };
 
@@ -212,16 +212,6 @@ fn flow_gap(
 }
 
 impl PlaygroundView {
-    /// The canvas card of document `doc_id`: a synced card, as the Web editor prefers on the
-    /// canvas.
-    fn canvas_card(doc_id: &str) -> (BlockSpec, (f32, f32)) {
-        let spec = BlockSpec::EmbedSyncedDoc {
-            page_id: doc_id.to_owned(),
-            caption: String::new(),
-        };
-        (spec, embed_card_size("syncedDoc").unwrap_or((800.0, 792.0)))
-    }
-
     /// The drop of document `doc_id` that a host drags to the window point `position`, or
     /// `None` when the point is outside the canvas of the view, the view is read-only, or the
     /// view shows `doc_id` itself, so that no document holds a card of itself.
@@ -233,7 +223,7 @@ impl PlaygroundView {
         if doc_id.is_empty() || self.page_id.as_deref() == Some(doc_id) {
             return None;
         }
-        self.external_media_drop(position, Self::canvas_card(doc_id).1, false)
+        self.external_media_drop(position, self.doc_canvas_view().card(doc_id).1, false)
     }
 
     /// Resolve a drop against the last painted editor viewport. Save the canvas fallback
@@ -355,9 +345,10 @@ impl PlaygroundView {
         let now = self.now_ms(cx) as u64;
         match drop.place {
             ExternalDropPlace::Flow { .. } => {
+                // `DNDAPIExtension.fromEntity` writes a `vertical` linked card into a note.
                 let spec = BlockSpec::EmbedLinkedDoc {
                     page_id: doc_id.to_owned(),
-                    style: "horizontal".into(),
+                    style: "vertical".into(),
                     caption: String::new(),
                 };
                 self.write_external_blocks(drop.place, vec![(card, spec)], Vec::new(), window, cx)
@@ -577,7 +568,7 @@ impl PlaygroundView {
         now: u64,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (spec, (w, h)) = Self::canvas_card(doc_id);
+        let (spec, (w, h)) = self.doc_canvas_view().card(doc_id);
         let top = self
             .edgeless
             .authoring
@@ -857,7 +848,7 @@ mod tests {
             Some(BlockContent::EmbedLinkedDoc { page_id, style, .. }) => {
                 assert_eq!(
                     (page_id.as_str(), style.as_str()),
-                    ("doc:target", "horizontal")
+                    ("doc:target", "vertical")
                 );
             }
             other => panic!("no linked card: {other:?}"),

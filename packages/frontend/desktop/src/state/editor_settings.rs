@@ -150,6 +150,9 @@ pub struct EditorSettings {
     pub display_bi_directional_link: bool,
     pub edgeless_default_theme: EdgelessDefaultTheme,
     pub edgeless_scroll_zoom: bool,
+    /// Card view of documents on the canvas (`docCanvasPreferView`), set by a view switch of
+    /// a document card on the canvas.
+    pub doc_canvas_view: playground::DocCanvasView,
     pub image_antialiasing: bool,
     pub open_link_mode: OpenLinkMode,
     pub edgeless_defaults: EdgelessDefaults,
@@ -167,6 +170,7 @@ impl Default for EditorSettings {
             display_bi_directional_link: true,
             edgeless_default_theme: EdgelessDefaultTheme::Specified,
             edgeless_scroll_zoom: false,
+            doc_canvas_view: playground::DocCanvasView::Synced,
             image_antialiasing: true,
             open_link_mode: OpenLinkMode::AlwaysAsk,
             edgeless_defaults: EdgelessDefaults::default(),

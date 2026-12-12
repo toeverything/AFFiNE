@@ -181,6 +181,66 @@ fn a_document_drag_onto_an_edgeless_pane_writes_one_canvas_card() {
 }
 
 #[test]
+fn a_canvas_view_switch_sets_the_card_of_the_next_document_drag_onto_an_edgeless_pane() {
+    use playground::{DocCanvasView, edgeless::EdgelessElementAction};
+
+    let ui = Ui::new();
+    let (_, editor) = ui.open_editor_pane("doc-arch", DocViewMode::Edgeless);
+    let at = ui.editor_point(&editor, 60.0);
+    let dropped = |ui: &Ui| {
+        ui.drag(&list("doc-sync"), at);
+        ui.app.update(|cx| {
+            let view = editor.read(cx);
+            let id = view
+                .edgeless_selection()
+                .iter()
+                .next()
+                .cloned()
+                .expect("new card");
+            let snapshot = view.page_snapshot().expect("snapshot");
+            let node = snapshot.block(&id).expect("card");
+            let kind = match node.content {
+                BlockContent::EmbedLinkedDoc { .. } => "linked",
+                BlockContent::EmbedSyncedDoc { .. } => "synced",
+                _ => "other",
+            };
+            let style = node.props["prop:style"].as_str().map(str::to_owned);
+            let frame: [f64; 4] =
+                serde_json::from_str(node.props["prop:xywh"].as_str().unwrap()).unwrap();
+            (id, kind, style, (frame[2], frame[3]))
+        })
+    };
+    let (synced, kind, style, size) = dropped(&ui);
+    assert_eq!(
+        (kind, style.as_deref(), size),
+        ("synced", Some("syncedDoc"), (800.0, 792.0))
+    );
+    ui.app.update(|cx| {
+        editor.update(cx, |view, cx| {
+            view.edgeless_set_selection([synced], cx);
+        })
+    });
+    ui.frame();
+    ui.app.update(|cx| {
+        editor.update(cx, |view, cx| {
+            view.apply_edgeless_element_action(EdgelessElementAction::MediaToggleView, cx);
+        })
+    });
+    ui.frame();
+    ui.shell(|shell, _, _| {
+        assert_eq!(
+            shell.state.editor_settings.doc_canvas_view,
+            DocCanvasView::Linked
+        );
+    });
+    let (_, kind, style, size) = dropped(&ui);
+    assert_eq!(
+        (kind, style.as_deref(), size),
+        ("linked", Some("vertical"), (364.0, 390.0))
+    );
+}
+
+#[test]
 fn every_cancel_path_clears_the_editor_indicator_and_writes_nothing() {
     #[derive(Debug, Clone, Copy)]
     enum Cancel {

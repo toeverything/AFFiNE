@@ -237,7 +237,7 @@ fn mindmap_tool_places_the_chosen_style_and_link_picker_inserts_a_card() {
     undo(&view);
     assert!(selected.iter().all(|id| !has_element(&view, id)));
 
-    // `@` opens the picker. `Enter` inserts the first document as a vertical card.
+    // `@` opens the picker. `Enter` inserts the first document as a synced card.
     let target = with_view(&view, |v, _, _| {
         v.create_linked_doc("Roadmap", EditorDocMode::Page, None)
             .unwrap()
@@ -266,14 +266,14 @@ fn mindmap_tool_places_the_chosen_style_and_link_picker_inserts_a_card() {
         v.snapshot.as_deref().unwrap().block(&id).unwrap().clone()
     });
     match &card.content {
-        BlockContent::EmbedLinkedDoc { page_id, .. } => assert_eq!(page_id, &target),
-        other => panic!("not a linked card: {other:?}"),
+        BlockContent::EmbedSyncedDoc { page_id, .. } => assert_eq!(page_id, &target),
+        other => panic!("not a synced card: {other:?}"),
     }
     assert_eq!(
         card.props
             .get("prop:xywh")
             .and_then(|v| v.as_str())
-            .map(|s| s.contains("364")),
+            .map(|s| s.contains("800")),
         Some(true)
     );
     undo(&view);
@@ -624,14 +624,14 @@ fn link_picker_scrolls_in_a_short_view_and_inserts_its_last_row() {
         v.snapshot.as_deref().unwrap().block(&id).unwrap().clone()
     });
     match &card.content {
-        BlockContent::EmbedLinkedDoc { page_id, .. } => assert_eq!(page_id, &docs[7]),
-        other => panic!("not a linked card: {other:?}"),
+        BlockContent::EmbedSyncedDoc { page_id, .. } => assert_eq!(page_id, &docs[7]),
+        other => panic!("not a synced card: {other:?}"),
     }
     assert!(
         card.props
             .get("prop:xywh")
             .and_then(|v| v.as_str())
-            .is_some_and(|s| s.contains("364") && s.contains("390"))
+            .is_some_and(|s| s.contains("800") && s.contains("792"))
     );
 }
 
@@ -782,8 +782,8 @@ fn link_picker_edits_and_commits_platform_ime_before_inserting_one_card() {
         v.snapshot.as_deref().unwrap().block(&id).unwrap().clone()
     });
     match &card.content {
-        BlockContent::EmbedLinkedDoc { page_id, .. } => assert_eq!(page_id, &japanese),
-        other => panic!("not a linked card: {other:?}"),
+        BlockContent::EmbedSyncedDoc { page_id, .. } => assert_eq!(page_id, &japanese),
+        other => panic!("not a synced card: {other:?}"),
     }
     assert_eq!(with_view(&view, |v, _, _| v.doc_rev), before + 1);
 }

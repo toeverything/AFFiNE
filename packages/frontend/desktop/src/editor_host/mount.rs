@@ -170,6 +170,7 @@ impl DesktopEditorHost {
             hide_code_line_numbers: self.host_settings.hide_code_line_numbers,
             edgeless_defaults: self.host_settings.edgeless_defaults.clone(),
             edgeless_scroll_zoom: self.host_settings.edgeless_scroll_zoom,
+            doc_canvas_view: self.host_settings.doc_canvas_view,
             locale: self.host_settings.locale,
         };
         move |view, cx| {
@@ -256,6 +257,20 @@ impl DesktopEditorHost {
                 view.set_on_presentation_fullscreen_change(move |_| fullscreen_callback.set(true));
             }
             view.set_doc_directory(Box::new(directory.clone()));
+            let settings_shell = shell.clone();
+            view.set_on_doc_canvas_view_change(Some(Box::new(move |doc_canvas_view, app| {
+                let shell = settings_shell.clone();
+                app.defer(move |app| {
+                    let _ = shell.update(app, |shell, cx| {
+                        shell.state.editor_settings.doc_canvas_view = doc_canvas_view;
+                        crate::workbench::editor_prefs::save_editor_settings_to(
+                            shell.state.prefs_path.as_deref(),
+                            &shell.state.editor_settings,
+                        );
+                        cx.notify();
+                    });
+                });
+            })));
             configure_open_doc_host(view, pane_id, shell.clone());
             view.set_on_active_doc_changed(Box::new(move |target_doc| {
                 *pending_open_cb.borrow_mut() =

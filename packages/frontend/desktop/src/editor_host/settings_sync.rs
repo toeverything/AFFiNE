@@ -19,6 +19,7 @@ pub(super) struct HostEditorSettings {
     pub(super) hide_code_line_numbers: bool,
     pub(super) edgeless_defaults: EdgelessDefaults,
     pub(super) edgeless_scroll_zoom: bool,
+    pub(super) doc_canvas_view: playground::DocCanvasView,
     pub(super) locale: ui_i18n::Locale,
 }
 
@@ -33,6 +34,7 @@ impl HostEditorSettings {
         view.set_default_code_line_numbers(!self.hide_code_line_numbers, cx);
         view.set_edgeless_defaults(self.edgeless_defaults.clone(), cx);
         view.set_edgeless_scroll_zoom(self.edgeless_scroll_zoom);
+        view.set_doc_canvas_view(self.doc_canvas_view);
     }
 }
 
@@ -81,6 +83,23 @@ impl DesktopEditorHost {
         self.sync_code_line_numbers(state.editor_settings.code_block_line_numbers, cx);
         self.sync_edgeless_defaults(&state.editor_settings.edgeless_defaults, cx);
         self.sync_edgeless_scroll_zoom(state.editor_settings.edgeless_scroll_zoom, cx);
+        self.sync_doc_canvas_view(state.editor_settings.doc_canvas_view, cx);
+    }
+
+    fn sync_doc_canvas_view(
+        &mut self,
+        view: playground::DocCanvasView,
+        cx: &mut Context<DesktopShellView>,
+    ) {
+        if self.host_settings.doc_canvas_view == view {
+            return;
+        }
+        self.host_settings.doc_canvas_view = view;
+        for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
+            mounted
+                .entity
+                .update(cx, |editor, _| editor.set_doc_canvas_view(view));
+        }
     }
 
     pub(crate) fn sync_editor_locale(

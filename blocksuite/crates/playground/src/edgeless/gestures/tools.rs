@@ -11,9 +11,7 @@ use blocksuite_playground_doc::{
     DocError, DocResult,
     fractional_index::generate_key_between,
     read::{MindmapLayoutType, MindmapNodeDetail, MindmapStyle, SurfaceMindmap},
-    schema::{
-        BlockSpec, ConnectorEndpointSpec, MindmapNodeSpec, SurfaceElementSpec, map_array_any,
-    },
+    schema::{ConnectorEndpointSpec, MindmapNodeSpec, SurfaceElementSpec, map_array_any},
     session::PageDocSession,
 };
 use ui::{AnyElement, Bounds, ClipboardItem, Context, Pixels, Point, Size, UTF16Selection, Window};
@@ -25,9 +23,6 @@ use super::{
     DragItemInitial, EdgelessLinkPickerHost, EdgelessTool, LINK_PICKER_LIMIT, LinkPicker,
     SpatialItemKind, build_link_picker, next_index_after, next_spatial_index,
 };
-
-/// `EMBED_CARD_WIDTH.vertical` × `EMBED_CARD_HEIGHT.vertical`.
-const LINKED_CARD_SIZE: (f64, f64) = (364.0, 390.0);
 
 /// Write `item` moved by `(dx, dy)`: blocks and plain elements move their frame, a connector
 /// moves its free ends and its label, and a group follows its members.
@@ -441,8 +436,8 @@ impl EdgelessLinkPickerHost for PlaygroundView {
         }
     }
 
-    /// Insert a `vertical` `affine:embed-linked-doc` card for the chosen row at the viewport
-    /// center (`insertEmbedCard`) in one undo step, creating a new Page or Edgeless document first
+    /// Insert a card of the canvas card view for the chosen row at the viewport center
+    /// (`insertEmbedCard`) in one undo step, creating a new Page or Edgeless document first
     /// when a creation row is picked, select it, and close the picker.
     fn edgeless_link_picker_choose(
         &mut self,
@@ -510,7 +505,8 @@ impl EdgelessLinkPickerHost for PlaygroundView {
             .camera
             .visible_world_bounds(ui::size(ui::px(vp_w), ui::px(vp_h)));
         let (cx_w, cy_w) = visible.center();
-        let (w, h) = LINKED_CARD_SIZE;
+        let (spec, (w, h)) = self.doc_canvas_view().card(&doc_id);
+        let (w, h) = (f64::from(w), f64::from(h));
         let xywh = [f64::from(cx_w) - w / 2.0, f64::from(cy_w) - h / 2.0, w, h];
         let Ok(index) = self
             .snapshot
@@ -526,17 +522,7 @@ impl EdgelessLinkPickerHost for PlaygroundView {
         };
         let edit = |page: &mut PageDocSession| -> DocResult {
             let surface = page.ensure_surface_block(now)?;
-            page.add_block(
-                &card,
-                BlockSpec::EmbedLinkedDoc {
-                    page_id: doc_id.clone(),
-                    style: "vertical".into(),
-                    caption: String::new(),
-                },
-                Some(&surface),
-                None,
-                now,
-            )?;
+            page.add_block(&card, spec.clone(), Some(&surface), None, now)?;
             page.set_block_xywh(&card, xywh, now)?;
             page.set_block_index(&card, &index, now).map(drop)
         };
