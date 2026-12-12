@@ -10,7 +10,7 @@ import {
   PointerEventState,
 } from '../state/index.js';
 import { EventScopeSourceType, EventSourceState } from '../state/source.js';
-import { isFarEnough } from '../utils.js';
+import { getCoalescedSamples, isFarEnough } from '../utils.js';
 
 type PointerId = typeof PointerEvent.prototype.pointerId;
 
@@ -211,6 +211,19 @@ class DragController extends PointerControllerBase {
   private _lastPointerState: PointerEventState | null = null;
 
   private readonly _move = (event: PointerEvent) => {
+    // The host rect cannot change while a single event is being dispatched, so
+    // resolve it once for the whole batch instead of once per sample — each
+    // `getBoundingClientRect()` may force a layout.
+    const rect = this._getRect();
+
+    // Feed every raw sample the browser folded into this event to the drag
+    // instead of only the frame-spaced one that got dispatched.
+    for (const sample of getCoalescedSamples(event)) {
+      this._handleMove(sample, rect);
+    }
+  };
+
+  private readonly _handleMove = (event: PointerEvent, rect: DOMRect) => {
     if (
       this._startPointerState === null ||
       this._startPointerState.raw.pointerId !== event.pointerId
@@ -222,7 +235,7 @@ class DragController extends PointerControllerBase {
 
     const state = new PointerEventState({
       event,
-      rect: this._getRect(),
+      rect,
       startX: start.x,
       startY: start.y,
       last,
@@ -367,6 +380,11 @@ class DragController extends PointerControllerBase {
   listen() {
     const { host, disposables } = this._dispatcher;
     disposables.addFromEvent(host, 'pointerdown', this._down);
+    // A browser-initiated cancel (pen out of range, system gesture, the page
+    // losing the pointer) would otherwise leave the drag dangling: the tool
+    // never receives `dragEnd`, so the stroke stays half-drawn and its tail
+    // stays uncommitted until the next `dragStart` force-ends it.
+    disposables.addFromEvent(document, 'pointercancel', this._up);
     this._applyScribblePatch();
 
     disposables.add(
