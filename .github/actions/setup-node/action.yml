@@ -35,6 +35,10 @@ inputs:
   full-cache:
     description: 'Full installation cache'
     required: false
+  full-cache-save:
+    description: 'Save the full installation cache on Linux after a cache miss'
+    required: false
+    default: 'true'
 runs:
   using: 'composite'
   steps:
@@ -109,7 +113,16 @@ runs:
 
     - name: Cache full yarn cache on Linux
       uses: actions/cache@v6
-      if: ${{ inputs.full-cache == 'true' && runner.os == 'Linux' }}
+      if: ${{ inputs.full-cache == 'true' && inputs.full-cache-save == 'true' && runner.os == 'Linux' }}
+      with:
+        path: |
+          node_modules
+          ${{ steps.yarn-cache.outputs.yarn_global_cache }}
+        key: node_modules-cache-full-${{ runner.os }}-${{ runner.arch }}-${{ steps.system-info.outputs.name }}-${{ steps.system-info.outputs.release }}-${{ steps.system-info.outputs.version }}
+
+    - name: Restore full yarn cache on Linux
+      uses: actions/cache/restore@v6
+      if: ${{ inputs.full-cache == 'true' && inputs.full-cache-save != 'true' && runner.os == 'Linux' }}
       with:
         path: |
           node_modules

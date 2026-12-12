@@ -176,3 +176,32 @@ jobs:
             e2e/page-history.spec.ts \
             e2e/comments.spec.ts \
             e2e/open-in-app.spec.ts
+
+  web-lint:
+    name: Web Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+          full-cache: true
+          # Topic branches restore the cache. Only trunk pushes save it.
+          full-cache-save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/darksky/native-playground' }}
+
+      - name: Run oxlint
+        run: yarn lint:ox
+
+      - name: Run i18n codegen
+        run: |
+          yarn affine @affine/i18n build
+          git checkout packages/frontend/i18n/src/i18n-completenesses.json
+
+      - name: Run oxfmt
+        # setup-node may rewrite .yarnrc.yml (nmMode); format-check the tracked file.
+        run: |
+          git checkout .yarnrc.yml
+          yarn lint:format
