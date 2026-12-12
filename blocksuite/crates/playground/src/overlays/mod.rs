@@ -75,7 +75,9 @@ pub(crate) use view_context_menu::{ContextTargetKind, ContextTargetSnapshot};
 pub(crate) use view_link_popup::LinkHoverPending;
 pub use view_share_ingest::{SharedNoteBlockItem, SharedNoteBlockKind};
 pub(crate) use view_slash_extended::block_is_empty_after_strip;
-pub(crate) use view_table_cell::{InlineTargetEnd, TableEmptyTailCache, TablePaintFrame};
+pub(crate) use view_table_cell::{
+    InlineTargetEnd, TableEmptyTailCache, TablePaintFrame, TouchTableAxisScroll,
+};
 
 /// Opening destination for `@reference` chips and `EmbedLinkedDoc` / `EmbedSyncedDoc` toolbars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

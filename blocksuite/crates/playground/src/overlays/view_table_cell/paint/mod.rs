@@ -152,10 +152,19 @@ impl PlaygroundView {
     /// table controls and the canvas toolbar when a writable table cell is focused.
     pub(crate) fn active_note_touch_table_bar(&self, viewport_width: f32) -> bool {
         self.uses_touch_table_bar(viewport_width)
-            && self.table_cell.is_some()
             && !self.table_is_readonly()
             && self.database_record_sheet.is_none()
-            && self.active_note_table_target().is_some()
+            && self.table_cell.as_ref().is_some_and(|cell| {
+                self.active_note_table_target().is_some_and(|(layout, _)| {
+                    Self::find_table_cell_hit(
+                        &layout,
+                        &cell.block_id,
+                        &cell.row_id,
+                        &cell.column_id,
+                    )
+                    .is_some()
+                })
+            })
     }
 
     /// Focus ring, selection, caret, axis preview, add bars with corner, column resize

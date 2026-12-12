@@ -141,6 +141,7 @@ impl PlaygroundView {
     ) -> AnyElement {
         let is_row = axis == TableAxisMenu::Row;
         let locale = self.locale;
+        let docked = scroll_height.is_none();
         let menu = div()
             .id("table-axis-menu")
             .absolute()
@@ -157,13 +158,32 @@ impl PlaygroundView {
             .flex_col()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if let Some(cell) = this.table_cell.as_mut()
-                    && cell.axis_menu.take().is_some()
-                {
-                    cx.notify();
-                }
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |this, event: &ui::MouseDownEvent, win, cx| {
+                    // The docked toolbar handles its own presses.
+                    if docked
+                        && event.button == MouseButton::Left
+                        && this
+                            .touch_table_axis_scroll
+                            .toolbar
+                            .get()
+                            .contains(&event.position)
+                    {
+                        return;
+                    }
+                    if docked
+                        && event.button == MouseButton::Left
+                        && this.capture_table_axis_touch_click(win, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                    if let Some(cell) = this.table_cell.as_mut()
+                        && cell.axis_menu.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             .snapshot(
                 format_args!("overlay.table_toolbar.axis_menu"),
                 Some("root.canvas"),
@@ -182,7 +202,7 @@ impl PlaygroundView {
                     .text_color(palette.text_secondary)
                     .child(Key::EditorTableAxisMenuBackgroundColor.t(locale)),
             )
-            .child(table_axis_swatches(is_row, palette, locale, cx))
+            .child(table_axis_swatches(is_row, docked, palette, locale, cx))
             .child(menu_horizontal_separator(palette));
         // `table-cell.ts` `openRowOptions` / `openColumnOptions`: insert and move, then
         // duplicate, clear, and delete, each group split by a separator. An icon keeps the icon
@@ -309,6 +329,9 @@ impl PlaygroundView {
                     .hover(move |s| s.bg(h_bg).text_color(h_fg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, win, cx| {
+                        if docked {
+                            this.capture_table_axis_touch_click(win, cx);
+                        }
                         if let Some(cell) = this.table_cell.as_mut() {
                             cell.axis_menu = None;
                         }
@@ -440,6 +463,7 @@ fn place_table_axis_menu(
 
 fn table_axis_swatches(
     is_row: bool,
+    docked: bool,
     palette: &Palette,
     locale: Locale,
     cx: &ui::Context<PlaygroundView>,
@@ -477,6 +501,9 @@ fn table_axis_swatches(
                     .cursor_pointer()
                     .on_mouse_down(ui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, win, cx| {
+                        if docked {
+                            this.capture_table_axis_touch_click(win, cx);
+                        }
                         let _ = this.table_set_axis_background(is_row, value, win, cx);
                     }))
                     .snapshot(

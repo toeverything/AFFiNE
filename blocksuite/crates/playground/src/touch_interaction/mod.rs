@@ -15,8 +15,8 @@ use crate::{
     overlays::{CONTROL_HIT_SIZE, OverlayEvent},
 };
 
-const FLING_FRICTION: f64 = 3.25;
-const FLING_MIN_VELOCITY: f32 = 20.0;
+pub(crate) const FLING_FRICTION: f64 = 3.25;
+pub(crate) const FLING_MIN_VELOCITY: f32 = 20.0;
 const TOUCH_CONTROL_HIT_SIZE: f32 = 44.0;
 
 /// Which scrollable floating popover currently owns a touch stroke under `ModalOverlay`.
@@ -44,6 +44,7 @@ pub(crate) enum TouchStrokeOwner {
     Page,
     ImageResize,
     ModalOverlay,
+    TableAxisMenu,
 }
 
 impl PlaygroundView {
@@ -76,6 +77,9 @@ impl PlaygroundView {
         let modal_open = self.has_live_modal_touch_overlay(window, cx);
         if self.active_touch_owner == TouchStrokeOwner::ModalOverlay || modal_open {
             self.handle_modal_touch_gestures(sheet_geom, now_ms, window, cx);
+            return;
+        }
+        if self.handle_touch_table_axis_menu(now_ms, window, cx) {
             return;
         }
         for gesture in window.take_touch_gestures() {

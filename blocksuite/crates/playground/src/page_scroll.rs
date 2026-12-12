@@ -109,6 +109,11 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.source == ui::ScrollSource::Touch
+            && self.capture_table_axis_touch_scroll(window, cx)
+        {
+            return;
+        }
         self.page_scroll_fling = None;
         self.cancel_find_scroll();
         self.code_scroll_fling = None;

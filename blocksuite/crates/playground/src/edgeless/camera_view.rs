@@ -81,9 +81,14 @@ impl PlaygroundView {
     pub(crate) fn on_edgeless_scroll(
         &mut self,
         event: &ScrollEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.source == ui::ScrollSource::Touch
+            && self.capture_table_axis_touch_scroll(window, cx)
+        {
+            return;
+        }
         let now_ms = self.now_ms(cx);
         self.touch_selection_menu_open = false;
         self.overlays.close_context_menu(now_ms);

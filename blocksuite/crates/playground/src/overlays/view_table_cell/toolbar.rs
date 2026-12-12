@@ -20,6 +20,27 @@ use crate::{
 };
 
 impl PlaygroundView {
+    pub(super) fn page_touch_table_bar_visible(
+        &self,
+        layout: &FlowLayout,
+        scroll_y: f32,
+        height: f32,
+    ) -> bool {
+        if self.table_is_readonly() || self.database_record_sheet.is_some() {
+            return false;
+        }
+        let Some(cell) = self.table_cell.as_ref() else {
+            return false;
+        };
+        let Some((_, by, hit)) =
+            Self::find_table_cell_hit(layout, &cell.block_id, &cell.row_id, &cell.column_id)
+        else {
+            return false;
+        };
+        let cell_top = by + hit.rect.y;
+        cell_top + hit.rect.h >= scroll_y && cell_top <= scroll_y + height
+    }
+
     /// Hover-revealed add bars, 28 × 16 / 16 × 28 three-dot axis pills, 5 px `ew-resize`
     /// column dividers, and axis action menu for `affine:table` in Page mode.
     pub(crate) fn render_table_toolbar(
@@ -30,19 +51,13 @@ impl PlaygroundView {
         palette: &Palette,
         cx: &mut ui::Context<Self>,
     ) -> Option<AnyElement> {
+        if self.uses_touch_table_bar(viewport_width) {
+            return self
+                .page_touch_table_bar_visible(layout, v.scroll_y, v.height)
+                .then(|| self.build_touch_table_toolbar(v, viewport_width, palette, cx));
+        }
         if self.table_is_readonly() || self.database_record_sheet.is_some() {
             return None;
-        }
-        if self.uses_touch_table_bar(viewport_width) {
-            let cell = self.table_cell.as_ref()?;
-            let (_, by, hit) =
-                Self::find_table_cell_hit(layout, &cell.block_id, &cell.row_id, &cell.column_id)?;
-            let cell_top = by + hit.rect.y;
-            let cell_bottom = cell_top + hit.rect.h;
-            if cell_bottom < v.scroll_y || cell_top > v.scroll_y + v.height {
-                return None;
-            }
-            return Some(self.build_touch_table_toolbar(v, viewport_width, palette, cx));
         }
 
         let focused_cell = self.table_cell.as_ref();

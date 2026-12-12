@@ -3,17 +3,171 @@
 use std::{cell::Cell, rc::Rc};
 
 use blocksuite_editor::i18n::Key;
-use ui::{AnyElement, FontWeight, MouseButton, Window, div, prelude::*, px};
+use ui::{
+    AnyElement, Bounds, Context, FontWeight, InertialDecay, MouseButton, Pixels, ScrollSource,
+    TouchGesture, Window, div, prelude::*, px,
+};
 
 use crate::{
-    PlaygroundView,
+    PlaygroundMode, PlaygroundView, TouchStrokeOwner,
     overlays::{TOOLBAR_CHROME_BORDER, TOOLBAR_MENU_PADDING, TableAxisMenu},
     theme::Palette,
+    touch_interaction::{FLING_FRICTION, FLING_MIN_VELOCITY},
 };
 
 use super::PageViewport;
 
+#[derive(Default)]
+pub(crate) struct TouchTableAxisScroll {
+    viewport: Rc<Cell<Bounds<Pixels>>>,
+    pub(super) toolbar: Rc<Cell<Bounds<Pixels>>>,
+    limit: Rc<Cell<f32>>,
+    drag_axis: Option<TableAxisMenu>,
+    fling: Option<(TableAxisMenu, InertialDecay)>,
+}
+
 impl PlaygroundView {
+    fn touch_table_axis_menu(&self) -> Option<TableAxisMenu> {
+        let cell = self.table_cell.as_ref()?;
+        let axis = cell.axis_menu?;
+        self.page_snapshot()?.block(&cell.block_id)?;
+        let width = self.window_size.0;
+        let visible = match self.mode {
+            PlaygroundMode::Page => {
+                self.uses_touch_table_bar(width)
+                    && self.flow_layout().is_some_and(|layout| {
+                        let scroll_y = blocksuite_editor::scroll::snap_device_pixel(
+                            self.scroll_y,
+                            self.last_scale_factor,
+                        );
+                        let height = f32::from(self.canvas_rect_cached().1.height);
+                        self.page_touch_table_bar_visible(&layout, scroll_y, height)
+                    })
+            }
+            PlaygroundMode::Edgeless => self.active_note_touch_table_bar(width),
+        };
+        visible.then_some(axis)
+    }
+
+    /// Raw pans also produce wheel events. The touch recognizer drives the menu from the
+    /// stroke origin, so those wheel events must not scroll either surface.
+    pub(crate) fn capture_table_axis_touch_scroll(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active_touch_owner == TouchStrokeOwner::ModalOverlay
+            || (self.active_touch_owner != TouchStrokeOwner::TableAxisMenu
+                && self.touch_table_axis_menu().is_none())
+            || self.has_live_modal_touch_overlay(window, cx)
+        {
+            return false;
+        }
+        self.active_touch_owner = TouchStrokeOwner::TableAxisMenu;
+        true
+    }
+
+    pub(super) fn capture_table_axis_touch_click(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        window.last_input_was_touch() && self.capture_table_axis_touch_scroll(window, cx)
+    }
+
+    pub(crate) fn handle_touch_table_axis_menu(
+        &mut self,
+        now_ms: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut axis = self.touch_table_axis_menu();
+        let scroll = &mut self.touch_table_axis_scroll;
+        if let Some((target, fling)) = scroll.fling.take()
+            && axis == Some(target)
+            && window.active_touch_count() == 0
+        {
+            let next = fling.value_at(now_ms) as f32;
+            let limit = scroll.limit.get();
+            self.overlays.table_axis_scroll.set(next.clamp(0.0, limit));
+            if next > 0.0 && next < limit && fling.velocity_at(now_ms).abs() > fling.stop_velocity {
+                scroll.fling = Some((target, fling));
+                window.request_animation_frame();
+            }
+        }
+        if axis.is_none() && self.active_touch_owner != TouchStrokeOwner::TableAxisMenu {
+            return false;
+        }
+        if window.active_touch_count() > 0 {
+            self.active_touch_owner = TouchStrokeOwner::TableAxisMenu;
+        }
+
+        self.page_scroll_fling = None;
+        self.code_scroll_fling = None;
+        self.edgeless_pan_fling = None;
+        let offset = &self.overlays.table_axis_scroll;
+        for gesture in window.take_touch_gestures() {
+            match gesture {
+                TouchGesture::PanStart { origin, .. }
+                | TouchGesture::LongPress { position: origin }
+                    if axis.is_some()
+                        && !scroll.viewport.get().contains(&origin)
+                        && !scroll.toolbar.get().contains(&origin) =>
+                {
+                    self.active_touch_owner = TouchStrokeOwner::TableAxisMenu;
+                    if let Some(cell) = self.table_cell.as_mut() {
+                        cell.axis_menu = None;
+                    }
+                    axis = None;
+                    scroll.drag_axis = None;
+                    cx.notify();
+                }
+                TouchGesture::PanStart { origin, .. } => {
+                    self.active_touch_owner = TouchStrokeOwner::TableAxisMenu;
+                    scroll.drag_axis = axis.filter(|_| scroll.viewport.get().contains(&origin));
+                }
+                TouchGesture::PanUpdate { delta, .. }
+                    if scroll.drag_axis.is_some() && scroll.drag_axis == axis =>
+                {
+                    let next = (offset.get() - f32::from(delta.y)).clamp(0.0, scroll.limit.get());
+                    if next != offset.replace(next) {
+                        cx.notify();
+                    }
+                }
+                TouchGesture::PanEnd {
+                    velocity,
+                    cancelled,
+                    ..
+                } => {
+                    let vy = f32::from(velocity.y);
+                    if let Some(target) = scroll.drag_axis.take()
+                        && axis == Some(target)
+                        && !cancelled
+                        && vy.abs() >= FLING_MIN_VELOCITY
+                        && scroll.limit.get() > 0.0
+                    {
+                        scroll.fling = Some((
+                            target,
+                            InertialDecay::new(
+                                f64::from(offset.get()),
+                                -f64::from(vy),
+                                FLING_FRICTION,
+                                now_ms,
+                            ),
+                        ));
+                        window.request_animation_frame();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if window.active_touch_count() == 0 {
+            scroll.drag_axis = None;
+            self.active_touch_owner = TouchStrokeOwner::None;
+        }
+        true
+    }
+
     pub(super) fn build_touch_table_toolbar(
         &self,
         v: PageViewport,
@@ -86,6 +240,8 @@ impl PlaygroundView {
                             if let Some(cell) = this.table_cell.as_mut() {
                                 cell.axis_menu = Some(kind);
                                 this.overlays.table_axis_scroll.set(0.0);
+                                this.touch_table_axis_scroll.drag_axis = None;
+                                this.touch_table_axis_scroll.fling = None;
                                 cx.notify();
                             }
                         }))
@@ -139,9 +295,12 @@ impl PlaygroundView {
                 .hover(move |s| s.bg(hover))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, win, cx| {
+                    this.capture_table_axis_touch_click(win, cx);
                     let _ = this.table_cell_edit(win, cx, |cell| cell.input.unmark());
                     if let Some(cell) = this.table_cell.as_mut() {
                         this.overlays.table_axis_scroll.set(0.0);
+                        this.touch_table_axis_scroll.drag_axis = None;
+                        this.touch_table_axis_scroll.fling = None;
                         cell.area = None;
                         cell.axis_menu = if cell.axis_menu.is_some() {
                             None
@@ -173,6 +332,7 @@ impl PlaygroundView {
         } else {
             4.0 * 52.0 + 44.0 + 4.0 * 4.0
         };
+        let toolbar = self.touch_table_axis_scroll.toolbar.clone();
         let bar = div()
             .id("table-toolbar")
             .absolute()
@@ -189,6 +349,13 @@ impl PlaygroundView {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .snapshot("overlay.table_toolbar", Some("root.canvas"))
+            .when(axis.is_some(), |el| {
+                el.child(
+                    ui::canvas(move |bounds, _, _| toolbar.set(bounds), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                )
+            })
             .child(self.overlays.scroll_toolbar(
                 "table",
                 ((bar_w - 18.0).max(1.0), 44.0),
@@ -211,6 +378,7 @@ impl PlaygroundView {
             let available = (screen_y - 16.0).max(0.0);
             let edge = (TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER.ceil()).min(available * 0.5);
             let visible = (available - 2.0 * edge).max(0.0);
+            let viewport = self.touch_table_axis_scroll.viewport.clone();
             let mut frame = div()
                 .absolute()
                 .right(px(8.0))
@@ -235,8 +403,7 @@ impl PlaygroundView {
                 let offset = self.overlays.table_axis_scroll.clone();
                 content.inset.top = Some(px(-offset.get()).into());
                 content.flex_shrink = Some(0.0);
-                let limit = Rc::new(Cell::new(0.0_f32));
-                let measured = limit.clone();
+                let measured = self.touch_table_axis_scroll.limit.clone();
                 panel.extend([ui::canvas(
                     move |bounds, window, _| {
                         let max = (f32::from(bounds.size.height) - visible).max(0.0);
@@ -251,23 +418,35 @@ impl PlaygroundView {
                 .absolute()
                 .inset_0()
                 .into_any_element()]);
-                panel
-                    .interactivity()
-                    .on_scroll(cx.listener(move |this, event, _, cx| {
+                panel.interactivity().on_scroll(cx.listener(
+                    move |this, event: &ui::ScrollEvent, win, cx| {
+                        if event.source == ScrollSource::Touch {
+                            if this.capture_table_axis_touch_scroll(win, cx) {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
+                        cx.stop_propagation();
+                        this.touch_table_axis_scroll.fling = None;
                         let dy = blocksuite_editor::scroll::wheel_delta(event, visible).1;
                         let offset = &this.overlays.table_axis_scroll;
-                        let cur = offset.get();
-                        let next = (cur - dy).clamp(0.0, limit.get());
-                        cx.stop_propagation();
-                        if next != cur {
-                            offset.set(next);
+                        let next = (offset.get() - dy)
+                            .clamp(0.0, this.touch_table_axis_scroll.limit.get());
+                        if next != offset.replace(next) {
                             cx.notify();
                         }
-                    }));
+                    },
+                ));
             }
             let mut clip = div().overflow_hidden().child(menu);
             clip.style().max_size.height = Some(px(visible).into());
-            layer = layer.child(frame.child(clip));
+            layer = layer.child(
+                frame.child(clip).child(
+                    ui::canvas(move |bounds, _, _| viewport.set(bounds), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                ),
+            );
         }
         layer.into_any_element()
     }

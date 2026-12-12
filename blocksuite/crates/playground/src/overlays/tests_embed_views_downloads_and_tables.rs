@@ -594,6 +594,460 @@ mod tests {
     }
 
     #[test]
+    fn table_cell_axis_menu_owns_touch_pan_and_release_in_page_and_edgeless() {
+        use std::time::Duration;
+        use ui::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+
+        const PANEL: &str = "overlay.table_toolbar.axis_menu.viewport";
+        const DELETE: &str = "overlay.table_toolbar.axis_menu.delete";
+        const MORE: &str = "overlay.table_toolbar.more";
+        const ROW: &str = "overlay.table_toolbar.row";
+        const COLUMN: &str = "overlay.table_toolbar.column";
+
+        use crate::PlaygroundMode::{Edgeless, Page};
+        use crate::overlays::TableAxisMenu;
+        let mut exit_failures = Vec::new();
+        let mut switch_failures = Vec::new();
+        for (width, mode, column, exit_button, scroll_menu) in [
+            (360, Page, false, DELETE, true),
+            (360, Page, true, DELETE, true),
+            (360, Edgeless, false, DELETE, true),
+            (360, Edgeless, true, DELETE, true),
+            (360, Page, false, MORE, true),
+            (360, Edgeless, true, MORE, true),
+            (360, Page, true, ROW, false),
+            (360, Page, true, ROW, true),
+            (360, Edgeless, true, ROW, true),
+            (768, Page, false, COLUMN, false),
+            (768, Edgeless, false, COLUMN, true),
+        ] {
+            let session = open_at(
+                width,
+                640,
+                PlaygroundOptions {
+                    form_factor: FormFactor::Phone,
+                    mode,
+                    ..Default::default()
+                },
+                |state| {
+                    let page = home(state);
+                    add(page, "t", table(&[["A1", "B1"], ["A2", "B2"]]));
+                    for i in 0..24 {
+                        add(
+                            page,
+                            &format!("line-{i}"),
+                            paragraph(&format!("Document line {i}")),
+                        );
+                    }
+                },
+            );
+            let data = table_data(&session);
+            let finger = |id, phase, x, y| {
+                session.platform.advance_clock(Duration::from_millis(16));
+                session
+                    .headless
+                    .dispatch_input(PlatformInput::Touch(TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position: point(px(x), px(y)),
+                        predicted_position: None,
+                        force: None,
+                    }));
+                session.frame()
+            };
+            let tap = |id, bounds: ui::SnapshotRect| {
+                let (x, y) = (
+                    bounds.x + bounds.width * 0.5,
+                    bounds.y + bounds.height * 0.5,
+                );
+                finger(id, TouchPhase::Started, x, y);
+                finger(id, TouchPhase::Ended, x, y)
+            };
+            let surface = || {
+                session.view(|v, _| {
+                    let camera = v.edgeless_camera();
+                    (v.scroll_y, camera.pan_x, camera.pan_y)
+                })
+            };
+            let id = 100;
+            if mode == Edgeless {
+                session.app.update(|cx| {
+                    session
+                        .window
+                        .update(cx, |v, w, cx| {
+                            v.set_edgeless_camera(8.0, 8.0, 0.5, cx);
+                            assert!(v.edgeless_begin_inline_edit("n", w, cx));
+                        })
+                        .unwrap();
+                });
+                session.settle();
+            }
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| {
+                        v.focus_table_cell(
+                            "t".into(),
+                            data.rows[1].row_id.clone(),
+                            data.columns[0].column_id.clone(),
+                            None,
+                            w,
+                            cx,
+                        );
+                        v.set_host_ime_bottom(360.0);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            let frame = session.settle();
+            assert!(
+                frame.elements.contains_key(MORE),
+                "missing table toolbar in {mode:?}, column={column}"
+            );
+            tap(id, element(&frame, MORE).bounds);
+            if column {
+                let frame = session.settle();
+                tap(id + 1, element(&frame, COLUMN).bounds);
+            }
+            let frame = session.settle();
+            let axis_and_offset = || {
+                session.view(|v, _| {
+                    (
+                        v.table_cell.as_ref().and_then(|cell| cell.axis_menu),
+                        v.overlays.table_axis_scroll.get(),
+                    )
+                })
+            };
+            let initial_axis = if column {
+                TableAxisMenu::Column
+            } else {
+                TableAxisMenu::Row
+            };
+            assert_eq!(axis_and_offset(), (Some(initial_axis), 0.0));
+            let target_axis = match exit_button {
+                ROW => Some(TableAxisMenu::Row),
+                COLUMN => Some(TableAxisMenu::Column),
+                _ => None,
+            };
+            let mut check_switch = |frame: &ui::FrameSnapshot, target| {
+                session.platform.advance_clock(Duration::from_millis(400));
+                tap(id + 10, element(frame, exit_button).bounds);
+                let opened = session.settle().elements.contains_key(PANEL);
+                let (axis, offset) = axis_and_offset();
+                if !opened || axis != Some(target) || offset != 0.0 {
+                    switch_failures.push((width, mode, scroll_menu, target, axis, offset));
+                }
+            };
+            if !scroll_menu {
+                check_switch(&frame, target_axis.unwrap());
+                continue;
+            }
+            let panel = element(&frame, PANEL).bounds;
+            let start = surface();
+            let x = panel.x + panel.width * 0.5;
+            let middle = panel.y + panel.height * 0.5;
+            let outside = panel.x - 24.0;
+
+            finger(id + 2, TouchPhase::Started, x, panel.bottom() - 18.0);
+            finger(id + 2, TouchPhase::Moved, x, middle);
+            assert!(session.view(|v, _| v.overlays.table_axis_scroll.get()) > 0.0);
+            finger(id + 2, TouchPhase::Moved, outside, 12.0);
+            finger(id + 2, TouchPhase::Ended, outside, 12.0);
+            let bottom_frame = session.settle();
+            assert_eq!(surface(), start, "{mode:?}, column={column}");
+            let delete_bottom = element(&bottom_frame, DELETE).bounds.bottom();
+            assert!(delete_bottom <= panel.bottom(), "Delete is clipped");
+            if let Some(target) = target_axis {
+                check_switch(&bottom_frame, target);
+                continue;
+            }
+
+            finger(id + 3, TouchPhase::Started, x, middle);
+            finger(id + 3, TouchPhase::Moved, x, panel.bottom() - 10.0);
+            finger(id + 3, TouchPhase::Moved, x, panel.bottom() + 36.0);
+            finger(id + 3, TouchPhase::Ended, x, panel.bottom() + 36.0);
+            session.settle();
+            assert_eq!(surface(), start, "{mode:?}, column={column}");
+            assert_eq!(session.view(|v, _| v.overlays.table_axis_scroll.get()), 0.0);
+
+            finger(id + 4, TouchPhase::Started, x, panel.bottom() - 18.0);
+            finger(id + 4, TouchPhase::Moved, x, middle);
+            finger(id + 4, TouchPhase::Moved, outside, 12.0);
+            finger(id + 4, TouchPhase::Ended, outside, 12.0);
+            let frame = session.settle();
+            let before = table_data(&session);
+            tap(id + 5, element(&frame, exit_button).bounds);
+            let frame = session.settle();
+            let after = table_data(&session);
+            assert_eq!(
+                before.rows.len() - after.rows.len(),
+                usize::from(exit_button == DELETE && !column)
+            );
+            assert_eq!(
+                before.columns.len() - after.columns.len(),
+                usize::from(exit_button == DELETE && column)
+            );
+            let before = surface();
+            finger(id + 6, TouchPhase::Started, 96.0, 235.0);
+            finger(id + 6, TouchPhase::Moved, 96.0, 191.0);
+            finger(id + 6, TouchPhase::Moved, 96.0, 155.0);
+            finger(id + 6, TouchPhase::Ended, 96.0, 155.0);
+            let closed = !frame.elements.contains_key(PANEL);
+            let moved = surface() != before;
+            if !closed || !moved {
+                exit_failures.push((mode, column, exit_button, closed, moved));
+            }
+        }
+        assert!(
+            exit_failures.is_empty(),
+            "menu did not close or release the next gesture (mode, column, exit button, closed, moved): {exit_failures:?}"
+        );
+        assert!(
+            switch_failures.is_empty(),
+            "axis switch failed (width, mode, scrolled, target, actual, offset): {switch_failures:?}"
+        );
+    }
+
+    #[test]
+    fn table_cell_docked_menu_routes_dismissal_and_next_touch() {
+        use std::time::Duration;
+        use ui::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+
+        const PANEL: &str = "overlay.table_toolbar.axis_menu.viewport";
+        const MORE: &str = "overlay.table_toolbar.more";
+        const SWATCH: &str = "overlay.table_toolbar.axis_menu.bg_blue";
+        const LINK_POPUP: &str = "overlay.link_popup";
+
+        use crate::PlaygroundMode::{Edgeless, Page};
+        let mut leaks = Vec::new();
+        for (mode, case) in [
+            (Page, "menu item"),
+            (Page, "outside link"),
+            (Page, "toolbar blank"),
+            (Page, "offscreen"),
+            (Page, "remote deletion"),
+            (Page, "outside pan"),
+            (Page, "outside hold"),
+            (Page, "toolbar pan"),
+            (Edgeless, "outside pan"),
+            (Edgeless, "outside hold"),
+        ] {
+            let session = open_at(
+                360,
+                640,
+                PlaygroundOptions {
+                    form_factor: FormFactor::Phone,
+                    mode,
+                    ..Default::default()
+                },
+                |state| {
+                    let page = home(state);
+                    add(page, "t", table(&[["A1", "B1"], ["A2", "B2"]]));
+                    let text = "Linked text ".repeat(7);
+                    add(page, "behind-menu", paragraph(&text));
+                    page.format_text(
+                        "behind-menu",
+                        "prop:text",
+                        0,
+                        text.len() as u64,
+                        y_octo::TextAttributes::from([(
+                            "link".into(),
+                            Any::String("https://example.com/".into()),
+                        )]),
+                        4,
+                    )
+                    .unwrap();
+                    for i in 0..24 {
+                        add(page, &format!("line-{i}"), paragraph("Document line"));
+                    }
+                },
+            );
+            let data = table_data(&session);
+            let finger = |id, phase, x, y| {
+                session.platform.advance_clock(Duration::from_millis(16));
+                session
+                    .headless
+                    .dispatch_input(PlatformInput::Touch(TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position: point(px(x), px(y)),
+                        predicted_position: None,
+                        force: None,
+                    }));
+            };
+            let tap = |id, x, y| {
+                finger(id, TouchPhase::Started, x, y);
+                finger(id, TouchPhase::Ended, x, y);
+                session.settle()
+            };
+            if mode == Edgeless {
+                session.app.update(|cx| {
+                    session
+                        .window
+                        .update(cx, |v, w, cx| {
+                            v.set_edgeless_camera(8.0, 8.0, 0.5, cx);
+                            assert!(v.edgeless_begin_inline_edit("n", w, cx));
+                        })
+                        .unwrap();
+                });
+                session.settle();
+            }
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| {
+                        v.focus_table_cell(
+                            "t".into(),
+                            data.rows[1].row_id.clone(),
+                            data.columns[0].column_id.clone(),
+                            None,
+                            w,
+                            cx,
+                        );
+                        v.set_host_ime_bottom(360.0);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            let frame = session.settle();
+            let more = element(&frame, MORE).bounds;
+            let frame = tap(100, more.x + more.width * 0.5, more.y + more.height * 0.5);
+
+            if matches!(case, "outside pan" | "outside hold" | "toolbar pan") {
+                let camera_or_scroll = || {
+                    session.view(|v, _| match mode {
+                        Page => v.scroll_y,
+                        Edgeless => v.edgeless_camera().pan_y,
+                    })
+                };
+                let before = camera_or_scroll();
+                let toolbar = element(&frame, "overlay.table_toolbar").bounds;
+                let toolbar_pan = case == "toolbar pan";
+                let start_y = if toolbar_pan {
+                    toolbar.y + toolbar.height * 0.5
+                } else {
+                    toolbar.y - 40.0
+                };
+                finger(101, TouchPhase::Started, 96.0, start_y);
+                let end_y = if case == "outside hold" {
+                    session.platform.advance_clock(Duration::from_millis(600));
+                    session.platform.run_until_parked();
+                    start_y
+                } else {
+                    finger(101, TouchPhase::Moved, 96.0, start_y - 60.0);
+                    start_y - 60.0
+                };
+                session.frame();
+                finger(101, TouchPhase::Ended, 96.0, end_y);
+                let frame = session.settle();
+                assert_eq!(
+                    frame.elements.contains_key(PANEL),
+                    toolbar_pan,
+                    "{mode:?} {case}"
+                );
+                assert_eq!(camera_or_scroll(), before, "{mode:?} {case}");
+                if !toolbar_pan {
+                    finger(102, TouchPhase::Started, 96.0, start_y);
+                    finger(102, TouchPhase::Moved, 96.0, start_y - 60.0);
+                    finger(102, TouchPhase::Ended, 96.0, start_y - 60.0);
+                    session.settle();
+                    assert!(camera_or_scroll() > before, "{mode:?} {case}");
+                }
+                continue;
+            }
+
+            if matches!(case, "offscreen" | "remote deletion") {
+                session.view(|v, cx| {
+                    if case == "remote deletion" {
+                        v.edit_document(cx, |doc| {
+                            home(doc).delete_block_subtree("n", "t", 10).unwrap();
+                        });
+                    } else {
+                        v.scroll_y = v.max_scroll * 0.5;
+                        v.editor.reveal = false;
+                        cx.notify();
+                    }
+                });
+                assert!(!session.settle().elements.contains_key(PANEL), "{case}");
+                let before = session.view(|v, _| v.scroll_y);
+                finger(101, TouchPhase::Started, 96.0, 228.0);
+                finger(101, TouchPhase::Moved, 96.0, 170.0);
+                finger(101, TouchPhase::Ended, 96.0, 170.0);
+                session.settle();
+                if session.view(|v, _| v.scroll_y) <= before {
+                    leaks.push(case);
+                }
+                continue;
+            }
+
+            let swatch = element(&frame, SWATCH).bounds;
+            let bar = element(&frame, "overlay.table_toolbar").bounds;
+            let blank = case == "toolbar blank";
+            let (x, y) = (
+                if blank {
+                    bar.x + 55.0
+                } else if case == "menu item" {
+                    swatch.x + swatch.width * 0.5
+                } else {
+                    96.0
+                },
+                if blank {
+                    bar.y + bar.height * 0.5
+                } else {
+                    swatch.y + swatch.height * 0.5
+                },
+            );
+            session.view(|v, cx| {
+                let layout = v.flow_layout().unwrap();
+                let block = layout.block("behind-menu").unwrap();
+                let caret = block
+                    .caret_rect(crate::editor_session::DocPoint::new("behind-menu", 6).caret)
+                    .unwrap();
+                v.scroll_y = (v.topbar_height() + caret.y + caret.h * 0.5 - y).round();
+                v.editor.reveal = false;
+                cx.notify();
+            });
+            assert!(session.settle().elements.contains_key(PANEL), "{case}");
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, _| {
+                        assert!(v.hit_link_popup_target_at(x, y, w).is_some(), "{case}");
+                    })
+                    .unwrap();
+            });
+            session.platform.advance_clock(Duration::from_millis(400));
+            let frame = tap(101, x, y);
+            if blank {
+                if !frame.elements.contains_key(PANEL) || frame.elements.contains_key(LINK_POPUP) {
+                    leaks.push(case);
+                    continue;
+                }
+                let more = element(&frame, MORE).bounds;
+                session.platform.advance_clock(Duration::from_millis(400));
+                let frame = tap(102, more.x + more.width * 0.5, more.y + more.height * 0.5);
+                assert!(!frame.elements.contains_key(PANEL), "{case}");
+                assert!(!frame.elements.contains_key(LINK_POPUP), "{case}");
+                let before = session.view(|v, _| v.scroll_y);
+                finger(103, TouchPhase::Started, 96.0, bar.y - 16.0);
+                finger(103, TouchPhase::Moved, 96.0, bar.y - 76.0);
+                finger(103, TouchPhase::Ended, 96.0, bar.y - 76.0);
+                session.settle();
+                assert!(session.view(|v, _| v.scroll_y) > before, "{case}");
+                continue;
+            }
+            assert!(!frame.elements.contains_key(PANEL), "{case}");
+            if frame.elements.contains_key(LINK_POPUP) {
+                leaks.push(case);
+            } else {
+                session.platform.advance_clock(Duration::from_millis(400));
+                assert!(tap(102, x, y).elements.contains_key(LINK_POPUP), "{case}");
+            }
+        }
+        assert!(leaks.is_empty(), "docked menu ownership leaked: {leaks:?}");
+    }
+
+    #[test]
     fn landscape_keyboard_leaves_table_axis_actions_scrollable_above_the_bar() {
         for (column, inset) in [(false, 150.0), (true, 150.0), (false, 19.0)] {
             let session = open_at(

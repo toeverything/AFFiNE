@@ -18,6 +18,7 @@ mod controls_tests;
 
 pub(crate) use pointer::TablePaintFrame;
 pub(crate) use tail_cache::TableEmptyTailCache;
+pub(crate) use touch_bar::TouchTableAxisScroll;
 
 use std::{ops::Range, rc::Rc};
 

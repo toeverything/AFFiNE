@@ -226,6 +226,7 @@ pub struct PlaygroundView {
     pub(crate) ime_insets: chrome::ImeInsetsState,
     /// Focused in-place `affine:table` cell editor, if active.
     pub(crate) table_cell: Option<overlays::InlineTableCell>,
+    touch_table_axis_scroll: overlays::TouchTableAxisScroll,
     table_empty_tail_cache: overlays::TableEmptyTailCache,
     pub(crate) caption_editor: Option<overlays::InlineCaptionEditor>,
     /// Most recent document id opened via clicking an `embed-linked-doc` / `embed-synced-doc` card.
@@ -404,6 +405,7 @@ impl PlaygroundView {
             keyboard_toolbar_dismissed: false,
             ime_insets: chrome::ImeInsetsState::default(),
             table_cell: None,
+            touch_table_axis_scroll: overlays::TouchTableAxisScroll::default(),
             table_empty_tail_cache: Default::default(),
             caption_editor: None,
             doc_panel_tab: None,
