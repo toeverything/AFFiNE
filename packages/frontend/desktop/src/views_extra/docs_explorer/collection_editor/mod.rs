@@ -218,6 +218,7 @@ impl EditorCx {
     }
 
     fn cancel(&self, app: &mut App) {
+        self.close_menu(app);
         self.shell.update(app, |shell, cx| {
             shell.state.collection_editor = None;
             cx.notify();
@@ -225,6 +226,7 @@ impl EditorCx {
     }
 
     fn save(&self, app: &mut App) {
+        self.close_menu(app);
         self.shell.update(app, |shell, cx| {
             shell.sync_editors(cx);
             shell.state.save_collection_editor();
@@ -292,6 +294,7 @@ impl DesktopShellView {
         );
         let theme = self.state.theme;
         let locale = self.state.locale();
+        let people = self.filter_members(menu.entity_id());
         let ecx = EditorCx {
             shell: cx.entity(),
             view,
@@ -305,6 +308,7 @@ impl DesktopShellView {
                 palette,
                 theme,
                 locale,
+                people,
             },
             session: editor.session,
             palette,
@@ -340,19 +344,9 @@ impl DesktopShellView {
             // keys while the dialog is open. As the persistent web modal, `Escape` closes only
             // an open menu: only `Cancel` and `Save` close the dialog.
             move |event: &ui::KeyDownEvent, window: &mut Window, app: &mut App| {
-                let fcx = &ecx.filters;
-                let menu = fcx.menu.read(app).menu.is_some();
-                match event.keystroke.key.as_str() {
-                    "escape" if menu => ecx.close_menu(app),
-                    "escape" => {}
-                    "down" if menu => filters::move_highlight(fcx, 1, window, app),
-                    "up" if menu => filters::move_highlight(fcx, -1, window, app),
-                    "enter" | "space" if menu => {
-                        if let Some(row) = fcx.menu.read(app).highlight {
-                            filters::choose(fcx, row, app);
-                        }
-                    }
-                    _ => return,
+                let key = event.keystroke.key.as_str();
+                if !filters::handle_key(&ecx.filters, key, window, app) && key != "escape" {
+                    return;
                 }
                 window.prevent_default();
                 app.stop_propagation();

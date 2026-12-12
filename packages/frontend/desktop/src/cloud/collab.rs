@@ -1,6 +1,6 @@
 //! Collaboration port bundle and shell UI state for members, invites, publication, and history.
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, task::Waker};
 
 use affine_client::{
     enable_cloud::SourceFuture,
@@ -152,10 +152,35 @@ pub(super) struct FactsRead {
 
 pub(super) type ShareMarker = (u64, String, bool);
 
+pub(super) struct FilterMemberRead {
+    pub(super) key: FactsKey,
+    pub(super) owner: ui::EntityId,
+    pub(super) query: String,
+    pub(super) revision: u64,
+    pub(super) phase: FilterMemberPhase,
+}
+
+pub(super) enum FilterMemberPhase {
+    Debouncing { _timer: ui::Task<()> },
+    Queued,
+    Loading(Rc<FilterMemberCancel>),
+    Ready(Rc<[WorkspaceMember]>),
+    Failed,
+}
+
+#[derive(Default)]
+pub(super) struct FilterMemberCancel {
+    pub(super) cancelled: Cell<bool>,
+    pub(super) waker: Cell<Option<Waker>>,
+}
+
 #[derive(Default)]
 pub(crate) struct DocFactsRequests {
     pub(super) shared: Option<FactsRead>,
+    pub(super) filter_members: Option<FilterMemberRead>,
+    pub(super) filter_member_revision: u64,
     pub(super) members: Option<FactsRead>,
+    pub(super) borrowed_members_port: Option<u64>,
     pub(super) refresh: u64,
     // A response must not return a port that the host has replaced.
     pub(super) ports_generation: u64,
@@ -165,9 +190,23 @@ pub(crate) struct DocFactsRequests {
 }
 
 impl DocFactsRequests {
+    pub(super) fn clear_filter_members(&mut self) {
+        if let Some(FilterMemberRead {
+            phase: FilterMemberPhase::Loading(cancel),
+            ..
+        }) = self.filter_members.take()
+        {
+            cancel.cancelled.set(true);
+            if let Some(waker) = cancel.waker.take() {
+                waker.wake();
+            }
+        }
+    }
+
     pub(super) fn forget_reads(&mut self) {
         self.refresh = self.refresh.wrapping_add(1);
         self.shared = None;
+        self.clear_filter_members();
         self.members = None;
         self.in_flight_share_overrides = None;
     }

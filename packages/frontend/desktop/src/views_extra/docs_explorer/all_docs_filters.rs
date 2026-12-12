@@ -125,6 +125,7 @@ impl Controls {
             palette: crate::palette_for(shell.state.theme),
             theme: shell.state.theme,
             locale: Locale::parse(language),
+            people: shell.filter_members(self.filter_menu.entity_id()),
         }
     }
 
@@ -146,8 +147,9 @@ impl Controls {
         if self.filters.read(app).filters.is_none() {
             return;
         }
+        self.filter_cx(app).set_menu(app, None);
         self.filter_menu.update(app, |state, cx| {
-            state.menu = None;
+            *state = FilterMenuState::default();
             cx.notify();
         });
         self.filters.update(app, |filters, cx| {
@@ -170,22 +172,8 @@ impl Controls {
     /// Keys of the open filter menu: the arrow keys move the highlight, `Enter` and `Space`
     /// choose, and `Escape` closes it. Returns whether the key went to the menu.
     pub(super) fn filter_menu_key(&self, key: &str, window: &mut Window, app: &mut App) -> bool {
-        if self.filter_menu.read(app).menu.is_none() {
-            return false;
-        }
-        let fcx = self.filter_cx(app);
-        match key {
-            "escape" => fcx.set_menu(app, None),
-            "down" => filters::move_highlight(&fcx, 1, window, app),
-            "up" => filters::move_highlight(&fcx, -1, window, app),
-            "enter" | "space" => {
-                if let Some(row) = fcx.menu.read(app).highlight {
-                    filters::choose(&fcx, row, app);
-                }
-            }
-            _ => return false,
-        }
-        true
+        self.filter_menu.read(app).menu.is_some()
+            && filters::handle_key(&self.filter_cx(app), key, window, app)
     }
 
     /// The filter bar with `Cancel` and `Save`, and its open menu.
@@ -201,11 +189,11 @@ impl Controls {
         let resets = self.filters.read(app).starts;
         let shell = self.shell.clone();
         let writable = writable && !shell.read(app).is_workspace_readonly();
-        let store = &shell.read(app).state.store;
-        let viewport = f32::from(window.viewport_size().height);
-        let menu = filters::render_menu(&conditions, store, &fcx, viewport, app);
-        let bar = shell.update(app, |shell, cx| {
-            filters::render(&conditions, resets, &shell.state.store, &fcx, window, cx)
+        let (bar, menu) = shell.update(app, |shell, cx| {
+            let store = &shell.state.store;
+            let menu = filters::render_menu(&conditions, store, &fcx, window, cx);
+            let bar = filters::render(&conditions, resets, store, &fcx, window, cx);
+            (bar, menu)
         });
         let (cancel, save) = (self.clone(), self.clone());
         let area = div()

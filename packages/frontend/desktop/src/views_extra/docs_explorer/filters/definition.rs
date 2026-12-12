@@ -107,8 +107,12 @@ pub(super) fn property_filter(kind: &str) -> Option<FilterDef> {
             ValueKind::Choice(&["system", "light", "dark"]),
             ("is", Some("system")),
         ),
-        "createdBy" => (
-            "createdBy",
+        "createdBy" | "updatedBy" => (
+            if kind == "createdBy" {
+                "createdBy"
+            } else {
+                "updatedBy"
+            },
             &["include"][..],
             ValueKind::People,
             ("include", Some("")),
@@ -120,9 +124,13 @@ pub(super) fn property_filter(kind: &str) -> Option<FilterDef> {
         methods,
         value,
         default: Some(default),
-        icon: DesktopShellView::workspace_property_icon(kind)
-            .svg
-            .as_bytes(),
+        icon: if kind == "updatedBy" {
+            icons::MEMBER
+        } else {
+            DesktopShellView::workspace_property_icon(kind)
+        }
+        .svg
+        .as_bytes(),
     })
 }
 

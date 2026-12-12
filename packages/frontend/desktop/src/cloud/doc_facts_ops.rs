@@ -2,22 +2,30 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::poll_fn,
+    rc::Rc,
+    task::Poll,
     time::Duration,
 };
 
 use affine_client::{
     AccountAccess,
-    remote::{DocPublicationPort, WorkspaceMembersPort},
+    remote::{DocPublicationPort, MemberQuery, WorkspaceMember, WorkspaceMembersPort},
 };
-use ui::Context;
+use ui::{Context, EntityId};
 
 use super::{
-    collab::{DocFactsRequests, FactsKey, FactsRead, ShareMarker, list_doc_fact_members},
+    collab::{
+        DocFactsRequests, FactsKey, FactsRead, FilterMemberCancel, FilterMemberPhase,
+        FilterMemberRead, ShareMarker, list_doc_fact_members,
+    },
     members_ops::member_label,
 };
 use crate::DesktopShellView;
 
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+const FILTER_MEMBER_DEBOUNCE: Duration = Duration::from_millis(300);
+const FILTER_MEMBER_PAGE_SIZE: u32 = 8;
 
 impl DesktopShellView {
     fn doc_facts_key(&self) -> Option<FactsKey> {
@@ -48,12 +56,20 @@ impl DesktopShellView {
         let _ = facts
             .members
             .take_if(|read| Some(&read.key) != key.as_ref());
+        if facts
+            .filter_members
+            .as_ref()
+            .is_some_and(|read| Some(&read.key) != key.as_ref())
+        {
+            facts.clear_filter_members();
+        }
         let Some(key) = key else { return false };
         if self.cloud.doc_facts.shared.is_none()
             && let Some(port) = self.collab_runtime.doc_facts_publication.take()
         {
             self.read_shared_docs(key.clone(), port, cx);
         }
+        self.start_filter_member_read(cx);
         if self.cloud.doc_facts.members.is_none()
             && let Some(port) = self.collab_runtime.doc_facts_members.take()
         {
@@ -155,6 +171,7 @@ impl DesktopShellView {
             _retry: None,
         });
         let generation = facts.ports_generation;
+        facts.borrowed_members_port = Some(generation);
         cx.spawn(async move |shell, cx| {
             let (members, failed) =
                 list_doc_fact_members(&mut *port, &key.scope, &key.workspace_id, || {
@@ -168,6 +185,7 @@ impl DesktopShellView {
                 if this.cloud.doc_facts.ports_generation != generation {
                     return;
                 }
+                this.cloud.doc_facts.borrowed_members_port = None;
                 this.collab_runtime.doc_facts_members = Some(port);
                 if this.has_member_read(&key) {
                     let labels = members.into_iter().filter_map(|member| {
@@ -209,5 +227,184 @@ impl DesktopShellView {
                 cx.notify();
             });
         }));
+    }
+}
+
+impl DesktopShellView {
+    pub(crate) fn filter_members(&self, owner: EntityId) -> (Option<Rc<[WorkspaceMember]>>, bool) {
+        let Some(read) = &self.cloud.doc_facts.filter_members else {
+            return (None, false);
+        };
+        if read.owner != owner {
+            return (None, false);
+        }
+        let key = &read.key;
+        let active = self
+            .cloud
+            .active_cloud_binding(&self.state.store.active_workspace().id);
+        if !active.is_some_and(|binding| {
+            binding.scope == key.scope
+                && binding.remote_id == key.workspace_id
+                && binding.shell_id == key.shell_id
+                && self.cloud.access(&key.scope) == AccountAccess::Active
+                && self
+                    .cloud
+                    .session_epochs
+                    .get(&key.scope)
+                    .copied()
+                    .unwrap_or(0)
+                    == key.epoch
+                && self.cloud.doc_facts.refresh == key.refresh
+        }) {
+            return (None, false);
+        }
+        match &read.phase {
+            FilterMemberPhase::Ready(members) => (Some(Rc::clone(members)), false),
+            FilterMemberPhase::Failed => (None, false),
+            _ => (None, true),
+        }
+    }
+
+    pub(crate) fn cancel_filter_members(&mut self, owner: EntityId) {
+        let facts = &mut self.cloud.doc_facts;
+        if facts
+            .filter_members
+            .as_ref()
+            .is_some_and(|read| read.owner == owner)
+        {
+            facts.clear_filter_members();
+        }
+    }
+
+    pub(crate) fn request_filter_members(
+        &mut self,
+        owner: EntityId,
+        query: &str,
+        debounce: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.doc_facts_key() else {
+            return;
+        };
+        let facts = &mut self.cloud.doc_facts;
+        if self.collab_runtime.doc_facts_members.is_none()
+            && facts.borrowed_members_port != Some(facts.ports_generation)
+        {
+            return;
+        }
+        if facts
+            .filter_members
+            .as_ref()
+            .is_some_and(|read| read.key == key && read.owner == owner && read.query == query)
+        {
+            return;
+        }
+        facts.clear_filter_members();
+        facts.filter_member_revision = facts.filter_member_revision.wrapping_add(1);
+        let revision = facts.filter_member_revision;
+        let phase = if debounce {
+            let clock = self.cloud_clock.0.clone();
+            let timer = cx.spawn(async move |shell, cx| {
+                clock.timer(FILTER_MEMBER_DEBOUNCE).await;
+                let _ = shell.update(cx, |this, cx| {
+                    if let Some(read) = &mut this.cloud.doc_facts.filter_members
+                        && read.revision == revision
+                    {
+                        read.phase = FilterMemberPhase::Queued;
+                        this.start_filter_member_read(cx);
+                    }
+                });
+            });
+            FilterMemberPhase::Debouncing { _timer: timer }
+        } else {
+            FilterMemberPhase::Queued
+        };
+        facts.filter_members = Some(FilterMemberRead {
+            key,
+            owner,
+            query: query.to_owned(),
+            revision,
+            phase,
+        });
+        self.start_filter_member_read(cx);
+    }
+
+    fn start_filter_member_read(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.doc_facts_key() else {
+            return;
+        };
+        let facts = &mut self.cloud.doc_facts;
+        let Some(read) = facts.filter_members.as_mut() else {
+            return;
+        };
+        if !matches!(read.phase, FilterMemberPhase::Queued) || read.key != key {
+            return;
+        }
+        let Some(mut port) = self.collab_runtime.doc_facts_members.take() else {
+            return;
+        };
+        let revision = read.revision;
+        let query = MemberQuery {
+            skip: 0,
+            take: FILTER_MEMBER_PAGE_SIZE,
+            query: (!read.query.is_empty()).then(|| read.query.clone()),
+        };
+        let cancel = Rc::new(FilterMemberCancel::default());
+        read.phase = FilterMemberPhase::Loading(Rc::clone(&cancel));
+        let generation = facts.ports_generation;
+        facts.borrowed_members_port = Some(generation);
+        cx.spawn(async move |shell, cx| {
+            let result = if cancel.cancelled.get() {
+                None
+            } else {
+                let mut request = port.list_members(&key.scope, &key.workspace_id, query);
+                poll_fn(|cx| {
+                    if cancel.cancelled.get() {
+                        return Poll::Ready(None);
+                    }
+                    if let Poll::Ready(result) = request.as_mut().poll(cx) {
+                        return Poll::Ready(Some(result));
+                    }
+                    cancel.waker.set(Some(cx.waker().clone()));
+                    Poll::Pending
+                })
+                .await
+            };
+            let _ = cancel.waker.take();
+            let _ = shell.update(cx, |this, cx| {
+                let facts = &mut this.cloud.doc_facts;
+                if facts.ports_generation != generation {
+                    return;
+                }
+                facts.borrowed_members_port = None;
+                this.collab_runtime.doc_facts_members = Some(port);
+                if this.doc_facts_key().as_ref() == Some(&key)
+                    && let Some(read) = &mut this.cloud.doc_facts.filter_members
+                    && read.revision == revision
+                    && let Some(result) = result
+                {
+                    read.phase = match result {
+                        Ok(mut page) => {
+                            page.members.retain(|member| member.user_id.is_some());
+                            this.state.store.set_workspace_member_labels(
+                                &key.shell_id,
+                                page.members.iter().filter_map(|member| {
+                                    let label = member_label(
+                                        member.name.as_deref(),
+                                        member.email.as_deref(),
+                                    )?;
+                                    Some((member.user_id.clone()?, label))
+                                }),
+                            );
+                            FilterMemberPhase::Ready(page.members.into())
+                        }
+                        Err(_) => FilterMemberPhase::Failed,
+                    };
+                }
+                this.sync_cloud_doc_facts(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

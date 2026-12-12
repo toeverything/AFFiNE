@@ -4,8 +4,11 @@
 
 mod definition;
 mod menu;
+mod people;
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use affine_client::remote::WorkspaceMember;
 
 use affine_i18n::Key;
 use definition::{definition, method_label};
@@ -20,13 +23,15 @@ use ui::{
 };
 use ui_tokens::{ThemeMode, icons};
 
-use super::{all_docs_filters::AllDocsFilters, popup_anchor::TriggerBounds, text_field::TextField};
+use super::{
+    all_docs_filters::AllDocsFilters, max_width, popup_anchor::TriggerBounds, text_field::TextField,
+};
 use crate::{
     DesktopFlexExt as _, DesktopPalette, doc_store::DesktopDocStore,
     motion::anchored_overlay::trigger_probe, workbench::DesktopShellView,
 };
 
-pub(super) use menu::{choose, move_highlight, render as render_menu};
+pub(super) use menu::{handle_key, render as render_menu};
 
 /// The open menu of a filter bar, or the button that opens it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +54,9 @@ pub(crate) struct FilterMenuState {
     rendered_add_rows: RefCell<Vec<Option<String>>>,
     pub(super) focus_field: Option<usize>,
     scroll: f32,
+    search: Option<Entity<TextField>>,
+    query: String,
+    focus_search: bool,
 }
 
 /// Where a filter bar keeps its conditions.
@@ -75,6 +83,7 @@ pub(crate) struct FilterCx {
     pub(super) palette: DesktopPalette,
     pub(super) theme: ThemeMode,
     pub(super) locale: Locale,
+    pub(super) people: (Option<Rc<[WorkspaceMember]>>, bool),
 }
 
 /// The snapshot root of the filter bar in `All Docs`.
@@ -159,17 +168,43 @@ impl FilterCx {
     /// Set the open menu and the button that opened it. A menu that a row opens keeps the
     /// button of the menu before it.
     pub(super) fn set_menu(&self, app: &mut App, menu: Option<(FilterMenu, FilterMenu)>) {
+        let changed = self.menu.read(app).menu.map(|(open, _)| open) != menu.map(|(open, _)| open);
+        let search = if changed && self.people_index(menu.map(|(open, _)| open), app).is_some() {
+            Some(people::search(self, app))
+        } else {
+            None
+        };
+        let read_members = search.is_some();
         self.menu.update(app, |state, cx| {
-            if state.menu.map(|(open, _)| open) != menu.map(|(open, _)| open) {
+            if changed {
                 state.highlight = None;
                 state.highlighted_property = None;
                 state.rendered_add_rows.get_mut().clear();
                 state.scroll = 0.0;
+                state.query.clear();
+                state.focus_search = read_members;
+                state.search = search;
             }
             state.menu = menu;
             cx.notify();
         });
-        self.shell.update(app, |_, cx| cx.notify());
+        self.shell.update(app, |shell, cx| {
+            if read_members {
+                shell.request_filter_members(self.menu.entity_id(), "", false, cx);
+            } else if changed {
+                shell.cancel_filter_members(self.menu.entity_id());
+            }
+            cx.notify();
+        });
+    }
+
+    fn people_index(&self, menu: Option<FilterMenu>, app: &App) -> Option<usize> {
+        let FilterMenu::Value(index) = menu? else {
+            return None;
+        };
+        let filter = self.filters(app)?.get(index)?;
+        let store = &self.shell.read(app).state.store;
+        matches!(definition(filter, store)?.0.value, ValueKind::People).then_some(index)
     }
 
     /// Open `menu` below its button, and move the focus to the owner so that the arrow keys,
@@ -247,6 +282,7 @@ impl FilterDef {
             "favorite" => Key::ShellWorkbenchFavourited.t(locale),
             "tags" => Key::ShellWorkbenchTags.t(locale),
             "updatedAt" => Key::ShellWorkbenchUpdated.t(locale),
+            "updatedBy" => Key::SettingsWorkspacePropertyKindsLastEditedBy.t(locale),
             "createdAt" => Key::ShellWorkbenchCreated.t(locale),
             "pageWidth" => Key::ShellWorkbenchPageWidth.t(locale),
             "docPrimaryMode" => Key::ShellWorkbenchDocMode.t(locale),
@@ -353,6 +389,13 @@ pub(super) const FILTERS: &[FilterDef] = &[
         methods: &["match"],
         default: None,
         value: ValueKind::Text,
+    },
+    FilterDef {
+        key: "updatedBy",
+        icon: icons::MEMBER.svg.as_bytes(),
+        methods: &["include"],
+        default: Some(("include", Some(""))),
+        value: ValueKind::People,
     },
 ];
 
@@ -540,7 +583,8 @@ fn condition(
     let segment = |id: &'static str,
                    label: SharedString,
                    (menu, trigger): (FilterMenu, TriggerBounds),
-                   muted: bool| {
+                   muted: bool,
+                   content: Option<ui::AnyElement>| {
         let fcx = fcx.clone();
         div()
             .id((id, index))
@@ -558,7 +602,7 @@ fn condition(
             })
             .cursor_pointer()
             .hover(move |style| style.bg(palette.hover_color))
-            .child(label)
+            .child(content.unwrap_or_else(|| label.into_any_element()))
             .relative()
             .child(trigger_probe(trigger))
             .on_click(move |_, window, app| {
@@ -566,7 +610,7 @@ fn condition(
                 fcx.open_menu(menu, window, app);
             })
     };
-    let mut chip = super::max_width(div(), ui::relative(1.0))
+    let mut chip = max_width(div(), ui::relative(1.0))
         .id(("filters.condition", index))
         .snapshot(ui::snap_id!("{root}.filter.{index}"), Some(root))
         .flex()
@@ -619,6 +663,7 @@ fn condition(
             method.into(),
             (menu, fcx.trigger(menu, app)),
             true,
+            None,
         ));
     }
     if has_value(&def, &filter.method) {
@@ -678,6 +723,8 @@ fn condition(
                     },
                     (menu, fcx.trigger(menu, app)),
                     empty,
+                    (matches!(kind, ValueKind::People) && !empty)
+                        .then(|| people::chips(&value, store, fcx, None).into_any_element()),
                 )
                 .into_any_element()
             }

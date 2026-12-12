@@ -77,6 +77,10 @@ impl TextField {
             .to_lowercase()
             .contains(&self.field.core.buffer.text().trim().to_lowercase())
     }
+
+    pub(super) fn composing(&self) -> bool {
+        self.field.core.composing()
+    }
 }
 
 impl Render for TextField {

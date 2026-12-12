@@ -39,6 +39,8 @@ struct Server {
     /// The first answers name a stale published document and a stale member.
     stale_first: Cell<bool>,
     panel_fixture: bool,
+    filter_fixture: bool,
+    filter_queries: RefCell<Vec<(AccountScope, String, MemberQuery)>>,
     /// The requests in the order they reached the server.
     log: RefCell<Vec<String>>,
 }
@@ -92,13 +94,21 @@ impl WorkspaceMembersPort for Members {
     }
     fn list_members<'a>(
         &'a mut self,
-        _: &'a AccountScope,
+        scope: &'a AccountScope,
         workspace_id: &'a str,
         query: MemberQuery,
     ) -> RemoteFuture<'a, MemberPage> {
         let server = &self.0;
         server.member_pages.set(server.member_pages.get() + 1);
         server.note(format!("members:{}", query.skip));
+        let filter_page = query.take == 8;
+        if filter_page {
+            server.filter_queries.borrow_mut().push((
+                scope.clone(),
+                workspace_id.to_owned(),
+                query.clone(),
+            ));
+        }
         let stale = server.stale_first.get() && server.member_pages.get() == 1;
         let member = |user_id: Option<&str>, name: Option<&str>, email: &str| WorkspaceMember {
             user_id: user_id.map(Into::into),
@@ -110,13 +120,15 @@ impl WorkspaceMembersPort for Members {
             created_at_ms: None,
             has_password: None,
         };
-        let members = if stale {
+        let mut members = if stale {
             vec![member(Some("ghost"), Some("Ghost"), "ghost@example.com")]
         } else if workspace_id == "remote-a" {
             vec![
                 member(Some("lin"), Some("Lin Chen"), "lin@example.com"),
                 member(Some("mei"), Some(" "), "mei@example.com"),
-                if server.panel_fixture {
+                if server.filter_fixture {
+                    member(Some("lin-work"), Some("Lin Chen"), "alias@example.com")
+                } else if server.panel_fixture {
                     member(Some("bert"), Some("Bert"), "bert@example.com")
                 } else {
                     member(None, Some("Pending"), "pending@example.com")
@@ -125,7 +137,17 @@ impl WorkspaceMembersPort for Members {
         } else {
             vec![member(Some("bert"), Some("Bert"), "bert@example.com")]
         };
+        if let Some(query) = &query.query {
+            let query = query.to_lowercase();
+            members.retain(|member| {
+                [member.name.as_deref(), member.email.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.to_lowercase().contains(&query))
+            });
+        }
         let (skip, total) = (query.skip as usize, members.len());
+        let take = if filter_page { query.take as usize } else { 1 };
         let failed = server.failing_member_page.get() == Some(query.skip);
         if failed {
             server.failing_member_page.set(None);
@@ -137,9 +159,9 @@ impl WorkspaceMembersPort for Members {
                 return Err(RemoteError::TransientNetwork);
             }
             Ok(MemberPage {
-                members: members.into_iter().skip(skip).take(1).collect(),
+                members: members.into_iter().skip(skip).take(take).collect(),
                 total_count: total as u32,
-                has_more: skip + 1 < total,
+                has_more: skip + take < total,
             })
         })
     }
@@ -710,4 +732,148 @@ fn a_sync_reset_during_the_reads_drops_their_answers_and_reads_again() {
         assert_eq!(store.member_display_name("lin"), Some("Lin Chen"));
     });
     assert_eq!(shell.reads(), (4, 2));
+}
+
+#[cfg(test)]
+mod filter_picker {
+    use super::{AccountAccess, Duration, MemberQuery, Server, Shell, scope};
+
+    #[test]
+    fn search_debounces_the_latest_term_and_keeps_distinct_member_ids() {
+        let shell = Shell::open_with_ports(
+            Server {
+                filter_fixture: true,
+                ..Server::default()
+            },
+            false,
+            false,
+        );
+        let owner = ui::EntityId::from(1);
+        assert!(shell.server.filter_queries.borrow().is_empty());
+        shell.update(|view, cx| view.request_filter_members(owner, "", false, cx));
+        shell.update(|view, _| {
+            let (result, loading) = view.filter_members(owner);
+            assert!(!loading);
+            let members = result.unwrap();
+            assert_eq!(members.len(), 3);
+            assert_eq!(members[0].user_id.as_deref(), Some("lin"));
+            assert_eq!(members[2].user_id.as_deref(), Some("lin-work"));
+            assert_eq!(members[0].name, members[2].name);
+        });
+        assert_eq!(
+            shell.server.filter_queries.borrow()[0].2,
+            MemberQuery {
+                skip: 0,
+                take: 8,
+                query: None,
+            }
+        );
+
+        shell.server.held.set(true);
+        shell.update(|view, cx| view.request_filter_members(owner, "Lin", true, cx));
+        shell.platform.advance_clock(Duration::from_millis(300));
+        shell.platform.run_until_parked();
+        assert_eq!(shell.server.filter_queries.borrow().len(), 2);
+        shell.update(|view, cx| {
+            view.request_filter_members(owner, "discarded", true, cx);
+            view.request_filter_members(owner, "ALIAS@example.com", true, cx);
+        });
+        shell.platform.advance_clock(Duration::from_millis(299));
+        shell.platform.run_until_parked();
+        assert_eq!(shell.server.filter_queries.borrow().len(), 2);
+        shell.platform.advance_clock(Duration::from_millis(1));
+        shell.platform.run_until_parked();
+        {
+            let queries = shell.server.filter_queries.borrow();
+            assert_eq!(
+                queries.len(),
+                3,
+                "latest term starts while the old answer is held"
+            );
+            assert_eq!(
+                queries[2].2,
+                MemberQuery {
+                    skip: 0,
+                    take: 8,
+                    query: Some("ALIAS@example.com".into()),
+                }
+            );
+        }
+        shell.release();
+        shell.update(|view, _| {
+            let (result, loading) = view.filter_members(owner);
+            assert!(!loading);
+            let members = result.unwrap();
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].user_id.as_deref(), Some("lin-work"));
+            assert_eq!(
+                view.state.store.member_display_name("lin"),
+                Some("Lin Chen")
+            );
+        });
+    }
+
+    #[test]
+    fn failed_search_keeps_labels_but_a_successful_empty_page_is_authoritative() {
+        let shell = Shell::open_with_ports(Server::default(), false, false);
+        let owner = ui::EntityId::from(1);
+        shell.server.failing_member_page.set(Some(0));
+        shell.update(|view, cx| view.request_filter_members(owner, "", false, cx));
+        assert_eq!(shell.reads(), (4, 1));
+        shell.update(|view, cx| {
+            assert_eq!(
+                view.state.store.member_display_name("lin"),
+                Some("Lin Chen")
+            );
+            assert_eq!(view.filter_members(owner), (None, false));
+            view.request_filter_members(owner, "no match", false, cx);
+        });
+        shell.update(|view, _| {
+            let (result, loading) = view.filter_members(owner);
+            assert!(!loading);
+            assert!(result.unwrap().is_empty());
+            assert_eq!(
+                view.state.store.member_display_name("lin"),
+                Some("Lin Chen")
+            );
+        });
+    }
+
+    #[test]
+    fn switching_accounts_while_the_picker_holds_the_port_runs_the_new_workspace_query() {
+        let shell = Shell::open_with_ports(Server::default(), false, false);
+        let owner_a = ui::EntityId::from(1);
+        let owner_b = ui::EntityId::from(2);
+        let mut account_b = scope();
+        account_b.user_id = "bert".into();
+        shell.server.held.set(true);
+        shell.update(|view, cx| view.request_filter_members(owner_a, "", false, cx));
+        assert_eq!(shell.server.filter_queries.borrow().len(), 1);
+        shell.update(|view, cx| {
+            shell.bind(view, 1);
+            view.cloud.binding.as_mut().unwrap().scope = account_b.clone();
+            view.cloud
+                .access
+                .insert(account_b.clone(), AccountAccess::Active);
+            view.sync_cloud_doc_facts(cx);
+            view.request_filter_members(owner_b, "Bert", false, cx);
+        });
+        {
+            let queries = shell.server.filter_queries.borrow();
+            assert_eq!(queries.len(), 2, "B starts while A's answer is held");
+            assert_eq!(queries[1].0, account_b);
+            assert_eq!(queries[1].1, "remote-b");
+            assert_eq!(queries[1].2.query.as_deref(), Some("Bert"));
+        }
+        shell.release();
+        shell.update(|view, _| {
+            assert_eq!(view.filter_members(owner_a), (None, false));
+            let (result, loading) = view.filter_members(owner_b);
+            assert!(!loading);
+            let members = result.unwrap();
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].user_id.as_deref(), Some("bert"));
+            assert_eq!(view.state.store.member_display_name("lin"), None);
+        });
+    }
 }

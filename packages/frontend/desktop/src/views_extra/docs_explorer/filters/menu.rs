@@ -42,6 +42,7 @@ struct MenuRow {
     dot: Option<ui::Hsla>,
     checked: bool,
     property: Option<String>,
+    member_avatar: bool,
     action: Action,
 }
 
@@ -51,6 +52,7 @@ fn menu_rows(
     filters: &[CollectionFilter],
     store: &DesktopDocStore,
     fcx: &FilterCx,
+    query: &str,
 ) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
     let row = |label: SharedString, icon, checked, action: Action| MenuRow {
         label,
@@ -58,12 +60,17 @@ fn menu_rows(
         dot: None,
         checked,
         property: None,
+        member_avatar: false,
         action,
     };
     let mut rows = Vec::new();
     match menu {
         FilterMenu::AddFilter => {
-            for &def in FILTERS.iter().filter(|def| def.default.is_some()) {
+            let people_available = store.active_workspace().kind == WorkspaceKind::Cloud;
+            for &def in FILTERS.iter().filter(|def| {
+                def.default.is_some()
+                    && (!matches!(def.value, ValueKind::People) || people_available)
+            }) {
                 let key = def.key;
                 rows.push(row(
                     def.name(fcx.locale).into(),
@@ -84,21 +91,23 @@ fn menu_rows(
             let properties = store
                 .try_read_connected_property_db(read)
                 .unwrap_or_else(|| read(store.directory.db()));
-            let people_available = store.active_workspace().kind == WorkspaceKind::Cloud;
             let stored = properties.iter().filter_map(|property| {
                 let def = property_filter(&property.property_type)?;
                 (property.is_deleted != Some(true)
                     && !FILTERS.iter().any(|system| system.key == property.id))
                 .then_some((property.id.as_str(), def, property.name.as_deref()))
             });
-            let defaults = SYSTEM_PROPERTIES.into_iter().filter_map(|(id, _, _)| {
-                if FILTERS.iter().any(|def| def.key == id)
-                    || properties.iter().any(|row| row.id == id)
-                {
-                    return None;
-                }
-                Some((id, property_filter(id)?, None))
-            });
+            let defaults = SYSTEM_PROPERTIES
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .filter_map(|id| {
+                    if FILTERS.iter().any(|def| def.key == id)
+                        || properties.iter().any(|row| row.id == id)
+                    {
+                        return None;
+                    }
+                    Some((id, property_filter(id)?, None))
+                });
             for (id, def, name) in stored
                 .chain(defaults)
                 .filter(|(_, def, _)| !matches!(def.value, ValueKind::People) || people_available)
@@ -183,20 +192,41 @@ fn menu_rows(
                     }
                 }
                 ValueKind::People => {
-                    let mut creators: Vec<_> = store.member_labels().collect();
-                    creators.sort_by_key(|(id, label)| (*label, *id));
-                    for (id, label) in creators {
+                    let mut add = |id: &str, label: &str| {
                         let checked = value.split(',').any(|selected| selected == id);
                         let id = id.to_owned();
-                        rows.push(row(
+                        let mut item = row(
                             label.to_owned().into(),
-                            Some(icons::ACCOUNT.svg.as_bytes()),
+                            None,
                             checked,
                             Box::new(move |filters| {
                                 filters.toggle_tag(index, &id);
                                 Some(FilterMenu::Value(index))
                             }),
-                        ));
+                        );
+                        item.member_avatar = true;
+                        rows.push(item);
+                    };
+                    if let Some(members) = fcx.people.0.as_deref() {
+                        for member in members {
+                            let Some(id) = member.user_id.as_deref() else {
+                                continue;
+                            };
+                            let label = store
+                                .member_display_name(id)
+                                .unwrap_or(Key::DocPageHeaderNoRecord.t(fcx.locale));
+                            add(id, label);
+                        }
+                    } else if !fcx.people.1 && store.active_workspace().kind == WorkspaceKind::Cloud
+                    {
+                        let mut creators: Vec<_> = store.member_labels().collect();
+                        creators.sort_by_key(|(id, label)| (*label, *id));
+                        let query = query.to_lowercase();
+                        for (id, label) in creators {
+                            if label.to_lowercase().contains(&query) {
+                                add(id, label);
+                            }
+                        }
                     }
                 }
                 ValueKind::Choice(choices) => {
@@ -220,21 +250,37 @@ fn menu_rows(
 }
 
 /// The height of the rows area in a window `viewport` pixels high, and the height of all rows.
-fn rows_height(count: usize, title: bool, viewport: f32) -> (f32, f32) {
-    let total = count.max(1) as f32 * ROW_HEIGHT;
-    let room =
-        viewport - 2.0 * WINDOW_MARGIN - CHROME_HEIGHT - if title { TITLE_HEIGHT } else { 0.0 };
-    (total.min(room.max(ROW_HEIGHT)), total)
+const PEOPLE_ROW_HEIGHT: f32 = 34.0;
+
+fn rows_height(count: usize, title: bool, people: bool, viewport: f32) -> (f32, f32) {
+    let row = if people {
+        PEOPLE_ROW_HEIGHT
+    } else {
+        ROW_HEIGHT
+    };
+    let total = count.max(1) as f32 * row;
+    let header = if people {
+        super::people::HEADER_HEIGHT
+    } else if title {
+        TITLE_HEIGHT
+    } else {
+        0.0
+    };
+    let room = viewport - 2.0 * WINDOW_MARGIN - CHROME_HEIGHT - header;
+    let room = if people { room.min(200.0) } else { room };
+    (total.min(room.max(row)), total)
 }
 
 /// The rows of the open menu with the conditions of the owner and the store of the shell.
 fn open_rows(fcx: &FilterCx, app: &App) -> Option<(Option<&'static str>, Vec<MenuRow>)> {
-    let menu = fcx.menu.read(app).menu?.0;
+    let state = fcx.menu.read(app);
+    let menu = state.menu?.0;
     menu_rows(
         menu,
         fcx.filters(app)?,
         &fcx.shell.read(app).state.store,
         fcx,
+        &state.query,
     )
 }
 
@@ -310,7 +356,18 @@ pub(crate) fn move_highlight(fcx: &FilterCx, step: isize, window: &Window, app: 
     if count == 0 {
         return;
     }
-    let (height, _) = rows_height(count, has_title, f32::from(window.viewport_size().height));
+    let people = fcx.menu.read(app).search.is_some();
+    let (height, _) = rows_height(
+        count,
+        has_title,
+        people,
+        f32::from(window.viewport_size().height),
+    );
+    let row_height = if people {
+        PEOPLE_ROW_HEIGHT
+    } else {
+        ROW_HEIGHT
+    };
     fcx.menu.update(app, |state, cx| {
         let rendered = state.rendered_add_rows.get_mut();
         let current = match state.highlighted_property.as_deref() {
@@ -326,11 +383,33 @@ pub(crate) fn move_highlight(fcx: &FilterCx, step: isize, window: &Window, app: 
         };
         state.highlight = Some(row);
         state.highlighted_property = rendered.get(row).cloned().flatten();
-        let top = row as f32 * ROW_HEIGHT;
-        state.scroll = state.scroll.min(top).max(top + ROW_HEIGHT - height);
+        let top = row as f32 * row_height;
+        state.scroll = state.scroll.min(top).max(top + row_height - height);
         cx.notify();
     });
     fcx.shell.update(app, |_, cx| cx.notify());
+}
+
+pub(crate) fn handle_key(fcx: &FilterCx, key: &str, window: &mut Window, app: &mut App) -> bool {
+    let state = fcx.menu.read(app);
+    if state.menu.is_none() {
+        return false;
+    }
+    match key {
+        "escape" => {
+            fcx.set_menu(app, None);
+            window.focus(&fcx.focus, app);
+        }
+        "down" => move_highlight(fcx, 1, window, app),
+        "up" => move_highlight(fcx, -1, window, app),
+        "enter" | "space" if key == "enter" || state.search.is_none() => {
+            if let Some(row) = state.highlight {
+                choose(fcx, row, app);
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// The panel of the open menu in a window `viewport` pixels high, at the menu's position.
@@ -338,19 +417,37 @@ pub(crate) fn render(
     filters: &[CollectionFilter],
     store: &DesktopDocStore,
     fcx: &FilterCx,
-    viewport: f32,
-    app: &App,
+    window: &mut Window,
+    app: &mut App,
 ) -> Option<ui::AnyElement> {
     let (palette, root) = (fcx.palette, fcx.root);
+    if fcx.menu.read(app).focus_search {
+        let focus = fcx.menu.read(app).search.as_ref()?.read(app).focus.clone();
+        window.focus(&focus, app);
+        fcx.menu.update(app, |state, _| state.focus_search = false);
+    }
     let state = fcx.menu.read(app);
     let (menu, trigger) = state.menu?;
-    let (title, rows) = menu_rows(menu, filters, store, fcx)?;
+    let search = state.search.clone();
+    let people = search.is_some();
+    let row_height = if people {
+        PEOPLE_ROW_HEIGHT
+    } else {
+        ROW_HEIGHT
+    };
+    let (title, rows) = menu_rows(menu, filters, store, fcx, &state.query)?;
     if menu == FilterMenu::AddFilter {
         let mut rendered = state.rendered_add_rows.borrow_mut();
         rendered.clear();
         rendered.extend(rows.iter().map(|row| row.property.clone()));
     }
-    let (height, total) = rows_height(rows.len(), title.is_some(), viewport);
+    let viewport = window.viewport_size();
+    let (height, total) = rows_height(
+        rows.len(),
+        title.is_some(),
+        people,
+        f32::from(viewport.height),
+    );
     let max_scroll = total - height;
     let offset = ScrollAxis::new(state.scroll, max_scroll).offset;
     let highlight = match state.highlighted_property.as_deref() {
@@ -366,7 +463,11 @@ pub(crate) fn render(
         .occlude()
         .flex()
         .flex_col()
-        .w(px(230.0))
+        .w(px(if people {
+            400.0_f32.min((f32::from(viewport.width) - 16.0).max(0.0))
+        } else {
+            230.0
+        }))
         .overflow_hidden()
         .p(px(4.0))
         .rounded(px(8.0))
@@ -389,16 +490,54 @@ pub(crate) fn render(
             )
             .child(div().h(px(1.0)).my(px(4.0)).bg(palette.border));
     }
+    if let Some(search) = search
+        && let FilterMenu::Value(index) = menu
+        && let Some(filter) = filters.get(index)
+    {
+        let keys = fcx.clone();
+        let input = search.clone();
+        panel = panel
+            .capture_key_down(move |event, window, app| {
+                let stroke = &event.keystroke;
+                let key = stroke.key.as_str();
+                if matches!(key, "up" | "down")
+                    && !stroke.modifiers.modified()
+                    && !input.read(app).composing()
+                    && handle_key(&keys, key, window, app)
+                {
+                    window.prevent_default();
+                    app.stop_propagation();
+                }
+            })
+            .child(super::people::header(
+                filter.value.as_deref().unwrap_or_default(),
+                index,
+                search,
+                store,
+                fcx,
+            ));
+    }
     let mut list = div().relative().top(px(-offset)).flex().flex_col();
     if rows.is_empty() {
         list = list.child(
             div()
-                .h(px(ROW_HEIGHT))
+                .h(px(row_height))
                 .px(px(8.0))
                 .py(px(6.0))
                 .text_size(px(14.0))
                 .text_color(palette.text_muted)
-                .child(Key::ShellWorkbenchNoTags.t(fcx.locale)),
+                .child(
+                    if people {
+                        if fcx.people.1 {
+                            Key::SettingsWorkspaceLoadingMembers
+                        } else {
+                            Key::SettingsWorkspaceNoMembers
+                        }
+                    } else {
+                        Key::ShellWorkbenchNoTags
+                    }
+                    .t(fcx.locale),
+                ),
         );
     }
     let menu_parent = fcx.menu_root();
@@ -414,7 +553,7 @@ pub(crate) fn render(
                 .flex_shrink(0.0)
                 .items_center()
                 .gap(px(8.0))
-                .h(px(ROW_HEIGHT))
+                .h(px(row_height))
                 .px(px(8.0))
                 .rounded(px(4.0))
                 .text_size(px(14.0))
@@ -428,6 +567,10 @@ pub(crate) fn render(
                         .flex_shrink(0.0)
                         .bg(color)
                 }))
+                .children(
+                    item.member_avatar
+                        .then(|| super::people::avatar(&item.label, 20.0, palette)),
+                )
                 .children(item.icon.map(|icon| {
                     svg()
                         .data(icon)

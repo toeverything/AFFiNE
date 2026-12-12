@@ -30,8 +30,7 @@ pub(super) fn render(
     app: &mut App,
 ) -> (Div, Option<AnyElement>) {
     let palette = ecx.palette;
-    let viewport = f32::from(window.viewport_size().height);
-    let menu = filters::render_menu(&editor.value.filters, store, &ecx.filters, viewport, app);
+    let menu = filters::render_menu(&editor.value.filters, store, &ecx.filters, window, app);
     let tips = div()
         .snapshot(
             "desktop.collection_editor.rules.tips",

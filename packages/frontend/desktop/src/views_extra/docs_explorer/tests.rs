@@ -2171,3 +2171,201 @@ fn filter_menus_follow_their_button_through_resizes_and_keep_it_for_the_next_men
     shell.key("escape");
     assert!(!shell.contains(MENU));
 }
+
+#[cfg(test)]
+mod people_filters {
+    use super::{DesktopAppState, ExplorerShell, ThemeMode};
+
+    const DOCS: [&str; 2] = ["doc-arch", "doc-sync"];
+
+    fn people_filter_state() -> DesktopAppState {
+        use affine_store::workspace_db::WorkspaceDbTableName;
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03");
+        let store = &mut state.store;
+        store.workspaces[store.active_workspace_idx].kind = crate::WorkspaceKind::Cloud;
+        for (id, creator, updater) in [(DOCS[0], "lin", "mei"), (DOCS[1], "mei", "lin")] {
+            store
+                .directory
+                .db_mut()
+                .upsert_db_row(
+                    WorkspaceDbTableName::DocProperties,
+                    &serde_json::json!({"id": id, "createdBy": creator, "updatedBy": updater}),
+                )
+                .unwrap();
+        }
+        store.touch_meta();
+        store.set_member_labels([
+            ("lin".into(), "Lin Chen".into()),
+            ("mei".into(), "Mei Zhou".into()),
+        ]);
+        state
+    }
+
+    fn member_option(shell: &ExplorerShell, menu: &str, label: &str) -> Option<String> {
+        let prefix = format!("{menu}.item.");
+        shell.update(|_, window, _| {
+            window
+                .frame_snapshot()
+                .elements
+                .iter()
+                .find(|(id, element)| {
+                    id.starts_with(&prefix) && element.text.as_deref() == Some(label)
+                })
+                .map(|(id, _)| id.clone())
+        })
+    }
+
+    #[test]
+    fn people_filters_search_select_and_clear_created_and_updated_documents() {
+        const MENU: &str = "desktop.explorer.filters.menu";
+        const VALUE: &str = "desktop.explorer.filters.filter.value.0";
+        let shell = ExplorerShell::open(1280, 800, people_filter_state());
+        let option = |label: &str| member_option(&shell, MENU, label);
+        let summary = || {
+            shell.update(|_, window, _| {
+                window.frame_snapshot().elements[VALUE]
+                    .text
+                    .clone()
+                    .unwrap()
+            })
+        };
+        let shown = |label, step, docs: &[&str]| {
+            for doc in DOCS {
+                assert_eq!(
+                    shell.contains(&format!("desktop.list.doc.{doc}")),
+                    docs.contains(&doc),
+                    "{label}, {step}: {doc}"
+                );
+            }
+        };
+        for (label, first, second) in [
+            ("Created by", DOCS[0], DOCS[1]),
+            ("Last edited by", DOCS[1], DOCS[0]),
+        ] {
+            shell.click("desktop.explorer.pinned.add");
+            shell.click("desktop.explorer.pinned.filter");
+            shell.click(&option(label).expect("author filter"));
+            assert!(shell.contains(&format!("{MENU}.search")));
+            for key in ["m", "e", "i"] {
+                shell.key(key);
+            }
+            assert!(option("Lin Chen").is_none());
+            assert!(option("Mei Zhou").is_some());
+            shell.key("down");
+            shell.key("enter");
+            assert_eq!(summary(), "Mei Zhou");
+            shown(label, "keyboard selection", &[second]);
+
+            shell.key("ctrl-a");
+            shell.key("backspace");
+            shell.click(&option("Lin Chen").expect("second member"));
+            assert_eq!(summary(), "Mei Zhou, Lin Chen");
+            shown(label, "multi-select", &DOCS);
+            shell.click(&option("Mei Zhou").expect("selected member"));
+            assert_eq!(summary(), "Lin Chen");
+            shown(label, "deselection", &[first]);
+            shell.click(&format!("{MENU}.clear"));
+            assert_eq!(summary(), "Empty");
+            shown(label, "clear", &[]);
+            shell.key("escape");
+            assert!(!shell.contains(MENU));
+            shell.click("desktop.explorer.filters.cancel");
+            shown(label, "cancel", &DOCS);
+        }
+    }
+
+    #[test]
+    fn same_name_members_filter_documents_by_distinct_ids() {
+        use affine_store::workspace_db::WorkspaceDbTableName;
+
+        let mut state = people_filter_state();
+        let store = &mut state.store;
+        store
+            .directory
+            .db_mut()
+            .upsert_db_row(
+                WorkspaceDbTableName::DocProperties,
+                &serde_json::json!({"id": DOCS[1], "createdBy": "lin-work", "updatedBy": "lin"}),
+            )
+            .unwrap();
+        store.touch_meta();
+        store.set_member_labels([("lin-work".into(), "Lin Chen".into())]);
+        let shell = ExplorerShell::open(1280, 800, state);
+        const MENU: &str = "desktop.explorer.filters.menu";
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.filter");
+        shell.click(&member_option(&shell, MENU, "Created by").unwrap());
+        for key in ["l", "i", "n"] {
+            shell.key(key);
+        }
+        let members = shell.update(|_, window, _| {
+            let mut rows: Vec<_> = window
+                .frame_snapshot()
+                .elements
+                .iter()
+                .filter(|(id, element)| {
+                    id.starts_with(&format!("{MENU}.item."))
+                        && element.text.as_deref() == Some("Lin Chen")
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            rows.sort();
+            rows
+        });
+        assert_eq!(members.len(), 2);
+        for (index, member) in members.iter().enumerate() {
+            shell.click(member);
+            for (doc_index, doc) in DOCS.iter().enumerate() {
+                assert_eq!(
+                    shell.contains(&format!("desktop.list.doc.{doc}")),
+                    doc_index == index
+                );
+            }
+            shell.click(member);
+        }
+    }
+
+    #[test]
+    fn collection_editor_searches_members_and_previews_matching_documents() {
+        const MENU: &str = "desktop.collection_editor.menu";
+        const VALUE: &str = "desktop.collection_editor.filter.value.0";
+        let shell = ExplorerShell::open(1280, 800, people_filter_state());
+        for (label, matching) in [("Created by", DOCS[0]), ("Last edited by", DOCS[1])] {
+            shell.update(|view, _, cx| {
+                assert!(
+                    view.state
+                        .open_collection_editor("col-rust-core", Some(true))
+                );
+                let editor = view.state.collection_editor.as_mut().unwrap();
+                editor.value.filters.clear();
+                editor.value.allow_list.clear();
+                cx.notify();
+            });
+            shell.window.request_frame();
+            shell.click("desktop.collection_editor.add_filter");
+            shell.click(&member_option(&shell, MENU, label).expect("author filter"));
+            assert!(shell.contains(&format!("{MENU}.search")));
+            for key in ["l", "i", "n"] {
+                shell.key(key);
+            }
+            assert!(member_option(&shell, MENU, "Mei Zhou").is_none());
+            shell.key("down");
+            shell.key("enter");
+            shell.update(|view, window, _| {
+                let editor = view.state.collection_editor.as_ref().unwrap();
+                assert_eq!(
+                    window.frame_snapshot().elements[VALUE].text.as_deref(),
+                    Some("Lin Chen")
+                );
+                let ids = view.state.store.filtered_doc_ids(&editor.value);
+                assert_eq!(ids, [matching]);
+            });
+            shell.click(&format!("{MENU}.clear"));
+            assert!(shell.contains("desktop.collection_editor.preview.no_results"));
+            shell.key("escape");
+            assert!(!shell.contains(MENU));
+            shell.click("desktop.collection_editor.cancel");
+        }
+    }
+}
