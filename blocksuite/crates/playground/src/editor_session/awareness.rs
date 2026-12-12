@@ -111,10 +111,15 @@ impl PlaygroundView {
     }
 
     pub(crate) fn embedded_remote_awareness(&self) -> &[(u64, AwarenessPayload)] {
+        self.embedded_presence().unwrap_or_default()
+    }
+
+    /// Read the current document's presence from the same snapshot as the editor.
+    pub fn embedded_presence(&self) -> Option<&[(u64, AwarenessPayload)]> {
         self.embedded_awareness
             .as_ref()
             .filter(|embedded| self.page_id.as_ref() == Some(&embedded.page_id))
-            .map_or(&[], |embedded| &embedded.remotes)
+            .map(|embedded| embedded.remotes.as_ref())
     }
 
     pub(crate) fn sample_edgeless_awareness_cursor(

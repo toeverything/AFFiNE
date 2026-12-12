@@ -1,9 +1,10 @@
 //! The document header and embedded editor.
 
 use affine_i18n::Key;
+use playground::{PlaygroundTheme, PlaygroundView};
 use ui::{
-    Context, Direction, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, StyleRefinement, Styled, canvas, div, px, svg,
+    Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    StyleRefinement, Styled, canvas, div, px, svg,
 };
 use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
@@ -13,7 +14,7 @@ use crate::{
     contributions::{
         DocScope, HeaderAction, HeaderActionSurface, KeyboardToolbarAction, MobileEditorAction,
     },
-    state::{MobileAppState, MobileBackCoordinator, MobileSheet},
+    state::{MobileAppState, MobileBackCoordinator, MobileSheet, avatar_initials},
 };
 
 use super::{
@@ -26,41 +27,6 @@ use super::{
 
 /// Height of the page header row.
 pub(super) const PAGE_HEADER_H: f32 = 52.0;
-
-fn collaborator_color(hex: &str, client_id: u64, idx: usize, fallback: Hsla) -> Hsla {
-    let trimmed = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
-    if trimmed.len() == 6
-        && let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&trimmed[0..2], 16),
-            u8::from_str_radix(&trimmed[2..4], 16),
-            u8::from_str_radix(&trimmed[4..6], 16),
-        )
-    {
-        return ui::Rgba {
-            r: f32::from(r) / 255.0,
-            g: f32::from(g) / 255.0,
-            b: f32::from(b) / 255.0,
-            a: 1.0,
-        }
-        .into();
-    }
-    const PALETTE: [(u8, u8, u8); 4] = [
-        (37, 99, 235),  // blue
-        (5, 150, 105),  // emerald
-        (217, 119, 6),  // amber
-        (124, 58, 237), // violet
-    ];
-    let slot = ((client_id as usize).wrapping_add(idx)) % PALETTE.len();
-    let (r, g, b) = PALETTE[slot];
-    let _ = fallback;
-    ui::Rgba {
-        r: f32::from(r) / 255.0,
-        g: f32::from(g) / 255.0,
-        b: f32::from(b) / 255.0,
-        a: 1.0,
-    }
-    .into()
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_page(
@@ -166,7 +132,17 @@ pub(super) fn render_page(
         )
         .child({
             let mut trailing = row_dir(dir).flex_shrink(0.0).gap(px(4.0));
-            if !state.cloud.page_collaborators.is_empty() {
+            let editor = editor_entity.as_ref().map(|entity| entity.read(cx));
+            let live = editor.and_then(PlaygroundView::embedded_presence);
+            let count = live.map_or(state.cloud.page_collaborators.len(), |peers| peers.len());
+            if count > 0 {
+                let theme = editor.map_or_else(
+                    || match palette.mode {
+                        ui_tokens::ThemeMode::Light => PlaygroundTheme::Light,
+                        ui_tokens::ThemeMode::Dark => PlaygroundTheme::Dark,
+                    },
+                    PlaygroundView::theme,
+                );
                 let mut pill = row_dir(dir)
                     .id("mobile.page.collaborators")
                     .snapshot("mobile.page.collaborators", Some("mobile.shell.root"))
@@ -181,11 +157,37 @@ pub(super) fn render_page(
                         "mobile.page.collaborators",
                         a11y_bounds.clone(),
                     ));
-                for (idx, collab) in state.cloud.page_collaborators.iter().take(2).enumerate() {
-                    let bg =
-                        collaborator_color(&collab.color, collab.client_id, idx, palette.accent);
+                let peers = live
+                    .into_iter()
+                    .flatten()
+                    .map(|(id, payload)| {
+                        let name = payload.user.name.trim();
+                        let initials = if name.is_empty() {
+                            avatar_initials(&format!("Peer {id}"))
+                        } else {
+                            avatar_initials(name)
+                        };
+                        (*id, payload.color.as_str(), initials)
+                    })
+                    .chain(
+                        state
+                            .cloud
+                            .page_collaborators
+                            .iter()
+                            .filter(|_| live.is_none())
+                            .map(|peer| {
+                                (peer.client_id, peer.color.as_str(), peer.initials.clone())
+                            }),
+                    );
+                for (id, color, initials) in peers.take(2) {
+                    let bg = PlaygroundView::resolve_presence_color(theme, id, color)
+                        .unwrap_or(palette.accent);
                     pill = pill.child(
                         div()
+                            .snapshot(
+                                ui::snap_id!("mobile.page.collaborators.avatar.{id}"),
+                                Some("mobile.page.collaborators"),
+                            )
                             .w(px(22.0))
                             .h(px(22.0))
                             .rounded(px(11.0))
@@ -197,16 +199,16 @@ pub(super) fn render_page(
                             .justify_center()
                             .text_size(px(10.0))
                             .font_weight(ui::FontWeight::SEMIBOLD)
-                            .text_color(ui::white())
-                            .child(collab.initials.clone()),
+                            .text_color(PlaygroundView::presence_initial_color(bg, palette.bg_pill))
+                            .child(initials),
                     );
                 }
-                if state.cloud.page_collaborators.len() > 2 {
+                if count > 2 {
                     pill = pill.child(
                         div()
                             .text_size(px(10.0))
                             .text_color(palette.text_secondary)
-                            .child(format!("+{}", state.cloud.page_collaborators.len() - 2)),
+                            .child(format!("+{}", count - 2)),
                     );
                 }
                 trailing = trailing.child(pill);
@@ -773,6 +775,125 @@ mod tests {
                 )
             })
         }
+    }
+
+    mod memory_peer {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../client/tests/support/document_peer.rs"
+        ));
+    }
+
+    #[test]
+    fn page_header_shows_live_editor_presence() {
+        use std::sync::Arc;
+
+        use blocksuite_playground_doc::awareness::{
+            AwarenessPayload, TextRangePoint, TextSelectionState,
+        };
+
+        let host = PageHost::open(
+            "doc-arch",
+            Origin::Direct(affine_client::DirectKind::Home),
+            2.0,
+            None,
+        );
+        host.update_shell(|shell, _, cx| {
+            use crate::state::MobileAccountInfo;
+            use affine_client::{AccountAccess, HostKind, WorkspaceSession, doc_sync::SyncWake};
+            use affine_store::{AccountScope, CanonicalOrigin};
+
+            let url = "https://cloud.example.com";
+            let account = AccountScope {
+                origin: CanonicalOrigin::parse(url).unwrap(),
+                user_id: "local-writer".into(),
+            };
+            let mut session = WorkspaceSession::new(
+                shell.state.active_workspace_id(),
+                &account.user_id,
+                13,
+                HostKind::Native,
+                "server",
+                url,
+                0,
+            )
+            .unwrap();
+            session
+                .bind_document_peer(Box::new(memory_peer::MemoryDocumentPeer::default()))
+                .unwrap();
+            shell.state.cloud.accounts.insert(
+                account.clone(),
+                MobileAccountInfo {
+                    scope: account,
+                    display_name: "Local writer".into(),
+                    email: "writer@example.com".into(),
+                    server_id: "server".into(),
+                    plan_label: String::new(),
+                    access: AccountAccess::Active,
+                },
+            );
+            shell.set_editor_awareness_workspace(Some((
+                session.awareness_workspace().unwrap(),
+                SyncWake::default(),
+            )));
+            cx.notify();
+        });
+        host.frame();
+        host.update_shell(|shell, _, cx| {
+            let editor = shell.page_editor().unwrap().clone();
+            editor.update(cx, |view, cx| {
+                let mut peer = AwarenessPayload::new("Ada", "var(--affine-multi-players-purple)");
+                peer.set_text_selection(
+                    "doc-arch",
+                    TextSelectionState::range(
+                        TextRangePoint {
+                            block_id: "b-arch-1".into(),
+                            index: 3,
+                            length: 0,
+                        },
+                        None,
+                        false,
+                    ),
+                )
+                .unwrap();
+                let mut peers = Some(Arc::from([(31, peer)]));
+                view.set_embedded_awareness(
+                    "doc-arch",
+                    "",
+                    90,
+                    |_| {},
+                    async move || match peers.take() {
+                        Some(next) => next,
+                        None => std::future::pending().await,
+                    },
+                    cx,
+                );
+            });
+        });
+        host.platform.run_until_parked();
+        host.frame();
+        host.update_shell(|_, window, _| {
+            assert!(
+                window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("mobile.page.collaborators")
+            );
+        });
+
+        host.update_shell(|shell, _, cx| {
+            let editor = shell.page_editor().unwrap().clone();
+            editor.update(cx, |view, cx| view.clear_embedded_awareness(cx));
+        });
+        host.frame();
+        host.update_shell(|_, window, _| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("mobile.page.collaborators")
+            );
+        });
     }
 
     #[test]

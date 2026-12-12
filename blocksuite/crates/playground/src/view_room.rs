@@ -459,11 +459,36 @@ impl PlaygroundView {
         color: &str,
         palette: &Palette,
     ) -> ui::Hsla {
-        self.theme.css_color(color).unwrap_or_else(|| {
-            self.theme
-                .css_var(presence_color_token(client_id))
-                .unwrap_or(palette.brand)
-        })
+        Self::resolve_presence_color(self.theme, client_id, color).unwrap_or(palette.brand)
+    }
+
+    /// Resolve the color sent by a peer, or use its client ID to choose a color.
+    pub fn resolve_presence_color(
+        theme: PlaygroundTheme,
+        client_id: u64,
+        color: &str,
+    ) -> Option<ui::Hsla> {
+        theme
+            .css_color(color)
+            .or_else(|| theme.css_var(presence_color_token(client_id)))
+    }
+
+    /// Choose black or white initials for the visible avatar fill.
+    pub fn presence_initial_color(fill: ui::Hsla, background: ui::Hsla) -> ui::Hsla {
+        let fill = ui::Rgba::from(background).blend(fill.into());
+        let linear = |channel: f32| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance = 0.2126 * linear(fill.r) + 0.7152 * linear(fill.g) + 0.0722 * linear(fill.b);
+        if luminance >= 0.179 {
+            ui::black()
+        } else {
+            ui::white()
+        }
     }
 
     /// Remote collaborators of the shown page, ordered by client id.

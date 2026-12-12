@@ -530,12 +530,14 @@ pub(in crate::workbench) fn render_detail_header(
             ),
         );
     }
-    if !narrow {
-        header = header.children(crate::cloud::chrome::collaborators(
-            shell,
-            route.doc_id(),
+    if route.doc_id().is_some() && width >= 360.0 {
+        header = header.child(ui::ViewElement::new(crate::cloud::chrome::Collaborators {
+            shell: cx.entity(),
+            pane: pane_id,
+            index,
+            limit: if narrow { 1 } else { 3 },
             palette,
-        ));
+        }));
     }
     if !hide_share {
         header = header.child(
