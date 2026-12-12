@@ -43,6 +43,8 @@ mod tests_inline_and_popovers;
 #[cfg(test)]
 mod tests_kanban_and_richtext;
 #[cfg(test)]
+mod tests_keyboard_reveal;
+#[cfg(test)]
 mod tests_record_peek_edit;
 #[cfg(test)]
 mod tests_row_edit_and_popover_hover;

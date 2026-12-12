@@ -183,28 +183,21 @@ impl PlaygroundView {
                             }
                             ModalTouchTarget::SelectPopover => {
                                 if let Some(block_id) = self.active_database_authoring_block()
-                                    && let Some(db_data) = self.database_snapshot_data(&block_id)
+                                    && self
+                                        .database_select_popover_scroll_limit(&block_id, window)
+                                        .is_some_and(|limit| limit > 0.0)
                                 {
                                     let st = self.flow.database_state.state_for(&block_id);
-                                    if let Some(ed) =
-                                        st.authoring.active_cell.as_ref().filter(|e| {
-                                            matches!(e.col_type.as_str(), "select" | "multi-select")
-                                        })
-                                        && crate::database::select_popover_max_scroll(&db_data, ed)
-                                            > 0.0
-                                    {
-                                        let cur = st.authoring.select_scroll_y;
-                                        self.popover_scroll_fling = Some((
-                                            PopoverFlingTarget::SelectPopover(block_id),
-                                            InertialDecay::new(
-                                                f64::from(cur),
-                                                -f64::from(vy),
-                                                FLING_FRICTION,
-                                                now_ms,
-                                            ),
-                                        ));
-                                        window.request_animation_frame();
-                                    }
+                                    self.popover_scroll_fling = Some((
+                                        PopoverFlingTarget::SelectPopover(block_id),
+                                        InertialDecay::new(
+                                            f64::from(st.authoring.select_scroll_y),
+                                            -f64::from(vy),
+                                            FLING_FRICTION,
+                                            now_ms,
+                                        ),
+                                    ));
+                                    window.request_animation_frame();
                                 }
                             }
                             ModalTouchTarget::None => {}

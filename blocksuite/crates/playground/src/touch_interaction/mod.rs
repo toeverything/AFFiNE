@@ -436,19 +436,14 @@ impl PlaygroundView {
                     }
                 }
                 PopoverFlingTarget::SelectPopover(block_id) => {
-                    if let Some(db_data) = self.database_snapshot_data(block_id) {
-                        let auth = self.flow.database_state.authoring_mut(block_id);
-                        if let Some(ed) = auth
-                            .active_cell
-                            .as_ref()
-                            .filter(|e| matches!(e.col_type.as_str(), "select" | "multi-select"))
-                        {
-                            let max_s = crate::database::select_popover_max_scroll(&db_data, ed);
-                            auth.select_scroll_y = next.clamp(0.0, max_s);
-                            (max_s, true)
-                        } else {
-                            (0.0, false)
-                        }
+                    if let Some(max_scroll) =
+                        self.database_select_popover_scroll_limit(block_id, window)
+                    {
+                        self.flow
+                            .database_state
+                            .authoring_mut(block_id)
+                            .select_scroll_y = next.clamp(0.0, max_scroll);
+                        (max_scroll, true)
                     } else {
                         (0.0, false)
                     }

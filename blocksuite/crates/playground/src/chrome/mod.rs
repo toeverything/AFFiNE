@@ -63,6 +63,29 @@ impl PlaygroundView {
         edgeless::prepare_edgeless_scene(state, &input, window)
     }
 
+    pub(crate) fn page_bottom_occlusion(
+        &self,
+        layout: &crate::block_flow::FlowLayout,
+        viewport_width: f32,
+    ) -> f32 {
+        let bottom_inset = self.ime_insets.last_bottom;
+        let is_touch_or_mobile = self.is_touch_host()
+            || matches!(self.form_factor, FormFactor::Phone | FormFactor::Tablet);
+        let has_focused_code = self.focused_code_block_id(layout).is_some();
+        let code_toolbar_reserved = self
+            .overlays
+            .touch_code_toolbar_reserved_height(is_touch_or_mobile, has_focused_code);
+        if self.table_bar_owns_keyboard_slot(viewport_width) {
+            bottom_inset + overlays::KEYBOARD_TOOLBAR_HEIGHT
+        } else {
+            self.overlays.keyboard_toolbar_bottom_occlusion(
+                self.window_size.1,
+                self.topbar_height(),
+                bottom_inset,
+            ) + code_toolbar_reserved
+        }
+    }
+
     fn render_page(
         &mut self,
         palette: &Palette,
@@ -106,27 +129,11 @@ impl PlaygroundView {
                 .into_any_element();
         };
         let was_panel_open = self.overlays.keyboard_toolbar_active_panel().is_some();
-        let table_bar_owns_slot = self.table_bar_owns_keyboard_slot(viewport_width);
         self.sync_keyboard_toolbar_visible(viewport_width, window);
         if !was_panel_open && self.overlays.keyboard_toolbar_active_panel().is_some() {
             self.editor.reveal = true;
         }
-        let bottom_inset = self.ime_insets.last_bottom;
-        let is_touch_or_mobile = self.is_touch_host()
-            || matches!(self.form_factor, FormFactor::Phone | FormFactor::Tablet);
-        let has_focused_code = self.focused_code_block_id(&layout).is_some();
-        let code_toolbar_reserved = self
-            .overlays
-            .touch_code_toolbar_reserved_height(is_touch_or_mobile, has_focused_code);
-        let bottom_occlusion = if table_bar_owns_slot {
-            bottom_inset + overlays::KEYBOARD_TOOLBAR_HEIGHT
-        } else {
-            self.overlays.keyboard_toolbar_bottom_occlusion(
-                self.window_size.1,
-                self.topbar_height(),
-                bottom_inset,
-            ) + code_toolbar_reserved
-        };
+        let bottom_occlusion = self.page_bottom_occlusion(&layout, viewport_width);
         let effective_viewport_height = (viewport_height - bottom_occlusion).max(40.0);
         self.max_scroll = (layout.height + bottom_occlusion - viewport_height)
             .max(0.0)
@@ -139,7 +146,7 @@ impl PlaygroundView {
             self.scroll_y = (block.y - screen_y).round();
         }
         let reveal_margin = if bottom_occlusion > 0.0 { 10.0 } else { 0.0 };
-        self.reveal_caret(effective_viewport_height, reveal_margin);
+        self.reveal_caret(&layout, effective_viewport_height, reveal_margin);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
         self.tick_edge_auto_scroll(&layout, now_ms, window);
         if self.page_find.is_some() {

@@ -23,8 +23,8 @@ use super::{
     sort_database_rows_with_titles,
 };
 
-/// Block-local anchor rectangle for an open floating database popover, translated into screen
-/// space (subtracting `scroll_x` when `scrolls_x` is true) by `layout_database_popover_overlay`.
+/// Block-local anchor for a floating database popover.
+/// Apply horizontal scroll when `scrolls_x` is true.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DatabasePopoverAnchor {
     pub rect: FlowRect,

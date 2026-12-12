@@ -7,7 +7,7 @@
 
 use ui::{Context, ScrollEvent, Window, px};
 
-use crate::{PlaygroundView, SCROLL_LINE, database};
+use crate::{PlaygroundView, SCROLL_LINE};
 
 impl PlaygroundView {
     /// Whether any writable database block currently has a `Select` / `Multi-select` popover open.
@@ -25,25 +25,22 @@ impl PlaygroundView {
 
     /// Apply a signed vertical scroll delta (logical px) to the currently open Database
     /// `Select` / `Multi-select` popover, if any.
-    pub(crate) fn scroll_open_select_popover(&mut self, dy: f32, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn scroll_open_select_popover(
+        &mut self,
+        dy: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if dy == 0.0 {
             return false;
         }
         let Some(block_id) = self.active_database_authoring_block() else {
             return false;
         };
-        let Some(db_data) = self.database_snapshot_data(&block_id) else {
+        let Some(max_scroll) = self.database_select_popover_scroll_limit(&block_id, window) else {
             return false;
         };
         let auth = self.flow.database_state.authoring_mut(&block_id);
-        let Some(ed) = auth
-            .active_cell
-            .as_ref()
-            .filter(|e| matches!(e.col_type.as_str(), "select" | "multi-select"))
-        else {
-            return false;
-        };
-        let max_scroll = database::select_popover_max_scroll(&db_data, ed);
         let mut axis = blocksuite_editor::scroll::ScrollAxis::new(auth.select_scroll_y, max_scroll);
         if axis.apply(dy) {
             auth.select_scroll_y = axis.offset;
@@ -73,7 +70,7 @@ impl PlaygroundView {
             return false;
         }
         let (_, dy) = blocksuite_editor::scroll::wheel_delta(event, overlay.bounds.h);
-        let _ = self.scroll_database_panel(dy, overlay.bounds.h, cx);
+        let _ = self.scroll_database_panel(dy, overlay.bounds.h, window, cx);
         true
     }
 
@@ -187,7 +184,7 @@ impl PlaygroundView {
                             }
                         }
                         crate::touch_interaction::ModalTouchTarget::SelectPopover => {
-                            let _ = self.scroll_open_select_popover(dy, cx);
+                            let _ = self.scroll_open_select_popover(dy, window, cx);
                         }
                         crate::touch_interaction::ModalTouchTarget::None => {
                             if !self.try_scroll_code_lang_picker(event, cx) {

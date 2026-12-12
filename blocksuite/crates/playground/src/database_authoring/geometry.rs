@@ -321,6 +321,35 @@ impl PlaygroundView {
         self.flow.database_active_cell_rect(block_id)
     }
 
+    /// Document-space anchor to reveal for an active Page database field.
+    pub(crate) fn database_input_page_rect(&self, layout: &FlowLayout) -> Option<FlowRect> {
+        if self.database_record_sheet.is_some() {
+            return None;
+        }
+        let session = self.database_input.as_ref()?;
+        let block_id = session.target.block_id();
+        let block = layout.block(block_id)?;
+        let rect = if session.target.is_popover_field() {
+            self.flow.database_popover_anchor(block_id)?.rect
+        } else if matches!(session.target, DatabaseInlineTarget::DatabaseTitle { .. }) {
+            self.database_title_local_rect(block_id)?
+        } else {
+            self.flow
+                .database_active_cell_rect(block_id)
+                .or_else(|| self.resolve_active_cell_local_rect(session))?
+                .0
+        };
+        Some(rect.translated(block.x, block.y))
+    }
+
+    fn database_title_local_rect(&self, block_id: &str) -> Option<FlowRect> {
+        self.flow
+            .database_authoring_hits(block_id)
+            .iter()
+            .find(|hit| hit.kind == database::DatabaseAuthoringHitKind::EditDatabaseTitle)
+            .map(|hit| hit.rect)
+    }
+
     /// Screen-space box `(rect, (font_size, font_weight))` of the active database inline input
     /// (cell or popover text box), accounting for horizontal table scroll and page vertical
     /// scroll.
@@ -328,14 +357,10 @@ impl PlaygroundView {
         let session = self.database_input.as_ref()?;
         if matches!(session.target, DatabaseInlineTarget::DatabaseTitle { .. }) {
             let block_id = session.target.block_id();
-            let hit = self
-                .flow
-                .database_authoring_hits(block_id)
-                .iter()
-                .find(|hit| hit.kind == database::DatabaseAuthoringHitKind::EditDatabaseTitle)?;
-            let rect = self.database_local_rect_to_screen(block_id, hit.rect, false, w)?;
+            let local = self.database_title_local_rect(block_id)?;
+            let rect = self.database_local_rect_to_screen(block_id, local, false, w)?;
             let (font, weight) = database::DATABASE_TITLE_FONT;
-            return Some((rect, (font * rect.h / hit.rect.h, weight)));
+            return Some((rect, (font * rect.h / local.h, weight)));
         }
         if matches!(session.target, DatabaseInlineTarget::RecordTitle { .. }) {
             return self.record_title_screen_box(w);

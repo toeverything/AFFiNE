@@ -1,14 +1,18 @@
 use super::*;
-use crate::block_flow::FlowRect;
+use crate::block_flow::{FlowLayout, FlowRect};
 use crate::overlays::{BookmarkPromptKind, EquationTarget};
 
 impl PlaygroundView {
-    pub(crate) fn reveal_caret(&mut self, height: f32, bottom_margin: f32) {
+    pub(crate) fn reveal_caret(&mut self, layout: &FlowLayout, height: f32, bottom_margin: f32) {
         if !std::mem::take(&mut self.editor.reveal) {
             return;
         }
         let margin = bottom_margin.max(0.0);
-        if let Some(caption) = self.caption_editor.as_ref() {
+        if self.ime_insets.last_keyboard > 0.0
+            && let Some(rect) = self.database_input_page_rect(layout)
+        {
+            self.reveal_page_rect(rect, height, margin);
+        } else if let Some(caption) = self.caption_editor.as_ref() {
             if let Some(layout) = self.flow_layout()
                 && let Some(block) = layout.block(&caption.block_id)
                 && let Some(slot) = block.body.caption_slot.as_ref()

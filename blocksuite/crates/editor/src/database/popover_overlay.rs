@@ -16,7 +16,7 @@ use crate::{
 
 use super::{
     ActiveToolbarPanel, DatabaseUiState, add_group,
-    authoring::{DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabasePopoverAnchor},
+    authoring::{DatabaseAuthoringHit, DatabaseAuthoringHitKind},
     calculate, column_ops, date_picker, filter_search_and_sort_view_rows, filter_sort_bar,
     render::{DatabasePrim, DbRenderCtx},
     row_ops::{ROW_MENU_ITEM_H, ROW_MENU_PAD, ROW_MENU_W, RowMenuState, push_menu_item},
@@ -77,20 +77,50 @@ impl DatabasePopoverOverlay {
     }
 }
 
+const POPOVER_GAP: f32 = 4.0;
+const POPOVER_MARGIN: f32 = 8.0;
+
+/// Anchor and available viewport in the same view coordinates.
+#[derive(Clone, Copy)]
+pub struct DatabasePopoverGeometry {
+    pub anchor: FlowRect,
+    pub viewport: FlowRect,
+    pub avoid_keyboard: bool,
+    pub fit_option_menu_to_viewport: bool,
+}
+
+impl DatabasePopoverGeometry {
+    fn viewport_height(self) -> f32 {
+        (self.viewport.h - 2.0 * POPOVER_MARGIN).max(0.0)
+    }
+
+    /// Keep the picker beside its cell when there is room for the input and list.
+    pub fn select_height_limit(self) -> f32 {
+        if !self.avoid_keyboard {
+            return select_popover::SELECT_POPOVER_MAX_HEIGHT;
+        }
+        let above = self.anchor.y - self.viewport.y;
+        let below = self.viewport.bottom() - self.anchor.bottom();
+        let side_height = above.max(below) - POPOVER_GAP - POPOVER_MARGIN;
+        let viewport_height = self.viewport_height();
+        let available = if side_height >= select_popover::SELECT_POPOVER_MIN_LIST_HEIGHT {
+            side_height.min(viewport_height)
+        } else {
+            viewport_height
+        };
+        available.min(select_popover::SELECT_POPOVER_MAX_HEIGHT)
+    }
+}
+
 /// Lay out whichever floating popover is currently open for one `affine:database` block in
-/// screen space, anchored to `anchor` (translated by `block_screen_origin` and `scroll_x`) and
-/// placed inside the viewport below `topbar_h` via [`place_popover`].
+/// screen space via [`place_popover`].
 #[allow(clippy::too_many_arguments)]
 pub fn layout_database_popover_overlay(
     data: &DatabaseData,
     ui_state: &DatabaseUiState,
-    block_screen_origin: (f32, f32),
     block_width: f32,
-    scroll_x: f32,
-    anchor: Option<DatabasePopoverAnchor>,
+    geometry: DatabasePopoverGeometry,
     overflow_tabs: &[usize],
-    window_size: (f32, f32),
-    topbar_h: f32,
     theme: PlaygroundTheme,
     direction: Direction,
     locale: Locale,
@@ -155,26 +185,11 @@ pub fn layout_database_popover_overlay(
         window,
     };
 
-    let viewport = FlowRect::new(
-        0.0,
-        topbar_h,
-        window_size.0.max(1.0),
-        (window_size.1 - topbar_h).max(1.0),
-    );
-    let anchor_screen = match anchor {
-        Some(a) => FlowRect::new(
-            block_screen_origin.0 + a.rect.x - if a.scrolls_x { scroll_x } else { 0.0 },
-            block_screen_origin.1 + a.rect.y,
-            a.rect.w,
-            a.rect.h,
-        ),
-        None => FlowRect::new(
-            block_screen_origin.0 + 16.0,
-            block_screen_origin.1 + 72.0,
-            120.0,
-            28.0,
-        ),
-    };
+    let DatabasePopoverGeometry {
+        anchor: anchor_screen,
+        viewport,
+        ..
+    } = geometry;
 
     let mut prims = Vec::new();
     let mut hits = Vec::new();
@@ -184,8 +199,8 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
-            4.0,
-            8.0,
+            POPOVER_GAP,
+            POPOVER_MARGIN,
         )
         .rect
     };
@@ -206,8 +221,8 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
-            4.0,
-            8.0,
+            POPOVER_GAP,
+            POPOVER_MARGIN,
         );
         let (input_rect, submenu_rect) = column_ops::render_column_menu_at(
             &ctx,
@@ -244,8 +259,8 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
-            4.0,
-            8.0,
+            POPOVER_GAP,
+            POPOVER_MARGIN,
         );
         super::row_ops::render_lane_menu_at(&ctx, menu, placed.rect, &mut prims, &mut hits);
         (placed.rect, None, None)
@@ -255,18 +270,22 @@ pub fn layout_database_popover_overlay(
             .as_ref()
             .filter(|e| matches!(e.col_type.as_str(), "select" | "multi-select"))
     {
-        let size = select_popover::measure_select_popover_size(&ctx, ed)?;
-        let placed = place_popover(
-            anchor_screen,
-            size,
-            viewport,
-            Placement::BelowStart,
-            4.0,
-            8.0,
-        );
-        let input_rect =
-            select_popover::render_select_popover_at(&ctx, ed, placed.rect, &mut prims, &mut hits);
-        (placed.rect, None, input_rect)
+        let fit_option_menu = auth.option_menu.is_some() && geometry.fit_option_menu_to_viewport;
+        let height_limit = if fit_option_menu {
+            geometry.viewport_height()
+        } else {
+            geometry.select_height_limit()
+        };
+        let (bounds, input_rect) = select_popover::layout_select_popover(
+            &ctx,
+            ed,
+            height_limit,
+            fit_option_menu,
+            place,
+            &mut prims,
+            &mut hits,
+        )?;
+        (bounds, None, input_rect)
     } else if !mobile_readonly
         && let Some(ed) = auth.active_cell.as_ref().filter(|e| e.col_type == "date")
     {
@@ -292,8 +311,8 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
-            4.0,
-            8.0,
+            POPOVER_GAP,
+            POPOVER_MARGIN,
         );
         let input_rect = filter_sort_bar::render_toolbar_panel_at(
             &ctx,
@@ -316,8 +335,8 @@ pub fn layout_database_popover_overlay(
             (menu_w, menu_h),
             viewport,
             Placement::BelowStart,
-            4.0,
-            8.0,
+            POPOVER_GAP,
+            POPOVER_MARGIN,
         );
         render_more_views_popover_at(
             &ctx,

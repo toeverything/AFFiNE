@@ -1,7 +1,7 @@
 //! Capped (`max-height: 400 px`) subpixel-scrollable `Select` / `Multi-select` dropdown popover
 //! for `affine:database` cells.
 
-use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData};
+use blocksuite_playground_doc::read::{DatabaseCellValue, DatabaseData, DatabaseSelectOption};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -24,97 +24,117 @@ pub const SELECT_POPOVER_MAX_HEIGHT: f32 = 400.0;
 const SELECT_POP_PAD: f32 = 6.0;
 const SELECT_INPUT_H: f32 = 28.0;
 const SELECT_ROW_H: f32 = 28.0;
+const SELECT_ROW_MIN_VISIBLE_H: f32 = 4.0;
 const SELECT_DIV_H: f32 = 1.0;
 const SELECT_DIV_GAP: f32 = 4.0;
 const SELECT_HEADER_OFFSET: f32 =
     SELECT_POP_PAD + SELECT_INPUT_H + SELECT_DIV_GAP + SELECT_DIV_H + SELECT_DIV_GAP;
 const SELECT_CHROME_H: f32 = SELECT_HEADER_OFFSET + SELECT_POP_PAD;
 const SELECT_CREATE_SEP_GAP: f32 = 5.0;
+pub(super) const SELECT_POPOVER_MIN_LIST_HEIGHT: f32 =
+    SELECT_CHROME_H + 2.0 * SELECT_ROW_H + SELECT_CREATE_SEP_GAP;
 
 #[derive(Clone, Copy, Debug)]
 struct SelectPopoverLayout {
-    has_list_rows: bool,
+    show_empty: bool,
     content_h: f32,
+    list_h: f32,
     create_section_h: f32,
+    create_gap: f32,
     max_scroll: f32,
     total_h: f32,
 }
 
+fn filtered_options<'a>(
+    options: &'a [DatabaseSelectOption],
+    query_lower: &'a str,
+) -> impl Iterator<Item = &'a DatabaseSelectOption> {
+    options.iter().filter(move |o| {
+        query_lower.is_empty() || o.value.to_ascii_lowercase().contains(query_lower)
+    })
+}
+
 fn compute_select_popover_layout(
-    data: &DatabaseData,
-    editor: &ActiveCellEditor,
-) -> Option<SelectPopoverLayout> {
-    let col = data.columns.iter().find(|c| c.id == editor.column_id)?;
-    let options = col.select_options();
-    let query = editor.select_filter.trim();
-    let query_lower = query.to_ascii_lowercase();
-    let filtered_len = options
-        .iter()
-        .filter(|o| query_lower.is_empty() || o.value.to_ascii_lowercase().contains(&query_lower))
-        .count();
-    let exact_match =
-        !query.is_empty() && options.iter().any(|o| o.value.eq_ignore_ascii_case(query));
-    let show_create = !query.is_empty() && !exact_match;
-    let list_rows = filtered_len.max(usize::from(!show_create));
-    let has_list_rows = list_rows > 0;
-    let create_section_h = if show_create {
-        SELECT_ROW_H
-            + if has_list_rows {
-                SELECT_CREATE_SEP_GAP
-            } else {
-                0.0
-            }
+    options: &[DatabaseSelectOption],
+    query: &str,
+    filtered_len: usize,
+    selected_len: usize,
+    height_limit: f32,
+) -> SelectPopoverLayout {
+    let body_h = (height_limit - SELECT_CHROME_H).max(0.0);
+    let create_requested =
+        !query.is_empty() && !options.iter().any(|o| o.value.eq_ignore_ascii_case(query));
+    let create_gap = if filtered_len > 0 {
+        SELECT_CREATE_SEP_GAP
     } else {
         0.0
     };
-    let chip_rows = data
-        .cells
-        .get(&(editor.row_id.clone(), editor.column_id.clone()))
-        .map_or(0, |v| v.as_string_list().len().div_ceil(2));
-    let content_h = (list_rows + chip_rows) as f32 * SELECT_ROW_H;
-    let max_list_h = (SELECT_POPOVER_MAX_HEIGHT - SELECT_CHROME_H - create_section_h).max(0.0);
-    let list_h = content_h.min(max_list_h);
-    let max_scroll = (content_h - list_h).max(0.0);
-    let total_h = (SELECT_CHROME_H + list_h + create_section_h).min(SELECT_POPOVER_MAX_HEIGHT);
-    Some(SelectPopoverLayout {
-        has_list_rows,
+    let create_section_h = if create_requested && body_h >= SELECT_ROW_H + create_gap {
+        SELECT_ROW_H + create_gap
+    } else {
+        0.0
+    };
+    let show_empty = filtered_len == 0 && !create_requested && body_h >= SELECT_ROW_H;
+    let list_rows = filtered_len + usize::from(show_empty) + selected_len.div_ceil(2);
+    let content_h = list_rows as f32 * SELECT_ROW_H;
+    let list_h = content_h.min(body_h - create_section_h);
+    let max_scroll = if list_h >= SELECT_ROW_MIN_VISIBLE_H {
+        content_h - list_h
+    } else {
+        0.0
+    };
+    let total_h = (SELECT_CHROME_H + list_h + create_section_h).min(height_limit);
+    SelectPopoverLayout {
+        show_empty,
         content_h,
+        list_h,
         create_section_h,
+        create_gap,
         max_scroll,
         total_h,
-    })
+    }
 }
 
 /// Compute the maximum vertical scroll offset (logical px) for an open `Select` / `Multi-select`
 /// popover. Returns `0.0` when all rows fit within [`SELECT_POPOVER_MAX_HEIGHT`].
-pub fn select_popover_max_scroll(data: &DatabaseData, editor: &ActiveCellEditor) -> f32 {
-    compute_select_popover_layout(data, editor).map_or(0.0, |l| l.max_scroll)
-}
-
-/// Compute screen-space `(width, height)` for the `Select` / `Multi-select` picker popover,
-/// capped at [`SELECT_POPOVER_MAX_HEIGHT`].
-pub(super) fn measure_select_popover_size(
-    ctx: &DbRenderCtx<'_>,
+pub fn select_popover_max_scroll(
+    data: &DatabaseData,
     editor: &ActiveCellEditor,
-) -> Option<(f32, f32)> {
-    if ctx.ui_state.authoring.option_menu.is_some() {
-        return Some((260.0, 144.0));
-    }
-    let layout = compute_select_popover_layout(ctx.data, editor)?;
-    Some((236.0, layout.total_h))
+    height_limit: f32,
+) -> f32 {
+    let Some(column) = data.columns.iter().find(|c| c.id == editor.column_id) else {
+        return 0.0;
+    };
+    let options = column.select_options();
+    let query = editor.select_filter.trim();
+    let filtered_len = filtered_options(&options, &query.to_ascii_lowercase()).count();
+    let selected_len = data
+        .cells
+        .get(&(editor.row_id.clone(), editor.column_id.clone()))
+        .map_or(0, |v| v.as_string_list().len());
+    compute_select_popover_layout(&options, query, filtered_len, selected_len, height_limit)
+        .max_scroll
 }
 
-/// Render the `Select` / `Multi-select` option picker popover at `pop_rect` (screen space),
-/// returning the screen-space rect of its search/create input box.
+/// Lay out and paint the picker, returning its card and input bounds in screen space.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_select_popover_at(
+pub(super) fn layout_select_popover(
     ctx: &DbRenderCtx<'_>,
     editor: &ActiveCellEditor,
-    pop_rect: FlowRect,
+    height_limit: f32,
+    fit_option_menu: bool,
+    place: impl FnOnce((f32, f32)) -> FlowRect,
     prims: &mut Vec<DatabasePrim>,
     authoring_hits: &mut Vec<DatabaseAuthoringHit>,
-) -> Option<FlowRect> {
-    let col = ctx.data.columns.iter().find(|c| c.id == editor.column_id)?;
+) -> Option<(FlowRect, Option<FlowRect>)> {
+    let option_menu = ctx.ui_state.authoring.option_menu.as_ref();
+    let fixed_size = (260.0, 144.0_f32.min(height_limit));
+    let Some(col) = ctx.data.columns.iter().find(|c| c.id == editor.column_id) else {
+        // Keep the fixed menu's pointer shield when the active column disappears.
+        option_menu?;
+        let bounds = place(fixed_size);
+        return (bounds.h >= SELECT_POP_PAD + SELECT_INPUT_H).then_some((bounds, None));
+    };
     let options = col.select_options();
     let selected_ids: Vec<String> = ctx
         .data
@@ -125,26 +145,25 @@ pub(super) fn render_select_popover_at(
 
     let query = editor.select_filter.trim();
     let query_lower = query.to_ascii_lowercase();
-    let filtered: Vec<_> = options
-        .iter()
-        .filter(|o| query_lower.is_empty() || o.value.to_ascii_lowercase().contains(&query_lower))
-        .collect();
-    let exact_match =
-        !query.is_empty() && options.iter().any(|o| o.value.eq_ignore_ascii_case(query));
-    let show_create = !query.is_empty() && !exact_match;
+    let filtered: Vec<_> = filtered_options(&options, &query_lower).collect();
+    let layout = compute_select_popover_layout(
+        &options,
+        query,
+        filtered.len(),
+        selected_ids.len(),
+        height_limit,
+    );
+    let size = if option_menu.is_some() {
+        fixed_size
+    } else {
+        (236.0, layout.total_h)
+    };
+    let pop_rect = place(size);
 
     let pop_w = pop_rect.w;
     let pad = SELECT_POP_PAD;
     let input_h = SELECT_INPUT_H;
     let row_h = SELECT_ROW_H;
-
-    prims.push(DatabasePrim::Quad {
-        rect: pop_rect,
-        fill: Some(ctx.palette.panel),
-        border: Some(ctx.palette.border),
-        radius: 8.0,
-        dashed: false,
-    });
 
     let input_rect = FlowRect::new(
         pop_rect.x + pad,
@@ -152,6 +171,16 @@ pub(super) fn render_select_popover_at(
         (pop_w - 2.0 * pad).max(1.0),
         input_h,
     );
+    if input_rect.bottom() > pop_rect.bottom() {
+        return None;
+    }
+    prims.push(DatabasePrim::Quad {
+        rect: pop_rect,
+        fill: Some(ctx.palette.panel),
+        border: Some(ctx.palette.border),
+        radius: 8.0,
+        dashed: false,
+    });
     prims.push(DatabasePrim::Quad {
         rect: input_rect,
         fill: Some(ctx.palette.background),
@@ -159,7 +188,8 @@ pub(super) fn render_select_popover_at(
         radius: 4.0,
         dashed: false,
     });
-    if let Some(option_id) = &ctx.ui_state.authoring.option_menu {
+    if let Some(option_id) = option_menu {
+        let fits = |rect: FlowRect| !fit_option_menu || rect.bottom() <= pop_rect.bottom();
         let mut colors = super::column_ops::TAG_COLOR_PALETTE.to_vec();
         colors.extend(["var(--affine-tag-white)", "#bfa889"]);
         for (i, color) in colors.into_iter().enumerate() {
@@ -170,6 +200,9 @@ pub(super) fn render_select_popover_at(
                 size - 2.0,
                 22.0,
             );
+            if !fits(rect) {
+                continue;
+            }
             let (fill, _) = resolve_tag_color(color, ctx.theme);
             prims.push(DatabasePrim::Quad {
                 rect,
@@ -208,6 +241,9 @@ pub(super) fn render_select_popover_at(
                 input_rect.w,
                 28.0,
             );
+            if !fits(rect) {
+                continue;
+            }
             prims.push(ctx.single_line_clipped(
                 label.t(ctx.locale),
                 InlineStyle::new(FONT_SANS, 13.0, 500.0, ctx.palette.text_primary),
@@ -223,7 +259,7 @@ pub(super) fn render_select_popover_at(
                 scrolls_x: false,
             });
         }
-        return Some(input_rect);
+        return Some((pop_rect, Some(input_rect)));
     }
     if editor.select_filter.is_empty() {
         prims.push(ctx.single_line_clipped(
@@ -242,14 +278,11 @@ pub(super) fn render_select_popover_at(
         ));
     }
 
-    let layout = compute_select_popover_layout(ctx.data, editor)?;
-    let div_y = input_rect.bottom() + SELECT_DIV_GAP;
-    let list_top = div_y + SELECT_DIV_H + SELECT_DIV_GAP;
-    let avail_body_h = (pop_rect.bottom() - pad - list_top).max(0.0);
-    let list_h = (avail_body_h - layout.create_section_h).max(0.0);
+    let list_top = pop_rect.y + SELECT_HEADER_OFFSET;
+    let list_h = layout.list_h;
     let list_bottom = list_top + list_h;
     let content_h = layout.content_h;
-    let max_scroll = (content_h - list_h).max(0.0);
+    let max_scroll = layout.max_scroll;
     let scroll_y = ctx
         .ui_state
         .authoring
@@ -296,6 +329,9 @@ pub(super) fn render_select_popover_at(
                 layout,
                 clip: Some(chip),
             });
+            if chip.h < 14.0 {
+                continue;
+            }
             let close = FlowRect::new(chip.right() - 22.0, chip.y, 22.0, chip.h);
             prims.push(DatabasePrim::Icon {
                 rect: FlowRect::new(
@@ -319,13 +355,7 @@ pub(super) fn render_select_popover_at(
         }
         ry += row_h;
     }
-    if filtered.is_empty() && !show_create {
-        let empty_rect = FlowRect::new(
-            pop_rect.x + pad,
-            ry.max(list_top),
-            row_w,
-            (list_bottom - ry.max(list_top)).clamp(0.0, row_h),
-        );
+    if layout.show_empty && ry >= list_top && ry + row_h <= list_bottom {
         prims.push(ctx.single_line_clipped(
             Key::EditorDatabaseSelectNoOptions.t(ctx.locale),
             InlineStyle::new(
@@ -334,9 +364,9 @@ pub(super) fn render_select_popover_at(
                 400.0,
                 ctx.palette.text_secondary,
             ),
-            empty_rect.x + 8.0,
-            empty_rect.y,
-            (empty_rect.w - 16.0).max(1.0),
+            pop_rect.x + pad + 8.0,
+            ry,
+            (row_w - 16.0).max(1.0),
             row_h,
             InlineAlign::Left,
         ));
@@ -350,7 +380,7 @@ pub(super) fn render_select_popover_at(
             let vis_top = row_rect.y.max(list_top);
             let vis_bot = row_rect.bottom().min(list_bottom);
             let vis_h = (vis_bot - vis_top).max(0.0);
-            if vis_h < 4.0 {
+            if vis_h < SELECT_ROW_MIN_VISIBLE_H {
                 continue;
             }
             let is_selected = selected_ids
@@ -393,6 +423,17 @@ pub(super) fn render_select_popover_at(
                         (pill_bot - pill_top).max(1.0),
                     )),
                 });
+                let select_hit_rect =
+                    FlowRect::new(row_rect.x, vis_top, (row_rect.w - 26.0).max(1.0), vis_h);
+                authoring_hits.push(DatabaseAuthoringHit {
+                    rect: select_hit_rect,
+                    kind: DatabaseAuthoringHitKind::SelectToggleOption {
+                        row_id: editor.row_id.clone(),
+                        column_id: editor.column_id.clone(),
+                        option_id: opt.id.clone(),
+                    },
+                    scrolls_x: false,
+                });
             }
 
             if is_selected && row_rect.y + 7.0 >= list_top && row_rect.y + 21.0 <= list_bottom {
@@ -417,17 +458,6 @@ pub(super) fn render_select_popover_at(
                 });
             }
 
-            let select_hit_rect =
-                FlowRect::new(row_rect.x, vis_top, (row_rect.w - 26.0).max(1.0), vis_h);
-            authoring_hits.push(DatabaseAuthoringHit {
-                rect: select_hit_rect,
-                kind: DatabaseAuthoringHitKind::SelectToggleOption {
-                    row_id: editor.row_id.clone(),
-                    column_id: editor.column_id.clone(),
-                    option_id: opt.id.clone(),
-                },
-                scrolls_x: false,
-            });
             if more_visible {
                 authoring_hits.push(DatabaseAuthoringHit {
                     rect: del_rect,
@@ -440,9 +470,9 @@ pub(super) fn render_select_popover_at(
         }
     }
 
-    if show_create {
+    if layout.create_section_h > 0.0 {
         let create_w = (pop_w - 2.0 * pad).max(1.0);
-        if layout.has_list_rows {
+        if layout.create_gap > 0.0 {
             prims.push(DatabasePrim::Quad {
                 rect: FlowRect::new(pop_rect.x + pad, list_bottom + 2.0, create_w, 1.0),
                 fill: Some(ctx.palette.border),
@@ -451,11 +481,7 @@ pub(super) fn render_select_popover_at(
                 dashed: false,
             });
         }
-        let create_y = if layout.has_list_rows {
-            list_bottom + SELECT_CREATE_SEP_GAP
-        } else {
-            list_top
-        };
+        let create_y = list_bottom + layout.create_gap;
         let create_rect = FlowRect::new(pop_rect.x + pad, create_y, create_w, row_h);
         prims.push(DatabasePrim::Quad {
             rect: create_rect,
@@ -515,7 +541,7 @@ pub(super) fn render_select_popover_at(
         });
     }
 
-    if max_scroll > 0.0 && list_h > 4.0 {
+    if max_scroll > 0.0 {
         let thumb_w = 4.0_f32;
         let thumb_h = ((list_h / content_h) * list_h).clamp(24.0_f32.min(list_h), list_h);
         let travel = (list_h - thumb_h).max(0.0);
@@ -535,7 +561,7 @@ pub(super) fn render_select_popover_at(
         });
     }
 
-    Some(input_rect)
+    Some((pop_rect, Some(input_rect)))
 }
 
 pub(super) fn close_option_menu(flow: &mut super::DatabaseFlowState, block: &str) {
@@ -603,7 +629,7 @@ mod tests {
     };
 
     #[test]
-    fn select_popover_more_icon_and_option_menu_hit_share_scroll_clip_visibility() {
+    fn select_popover_hits_follow_visible_labels_and_more_icons() {
         let options: Vec<_> = (0..20)
             .map(|i| json!({ "id": format!("opt-{i}"), "value": format!("Option {i}"), "color": "var(--affine-tag-blue)" }))
             .collect();
@@ -643,8 +669,7 @@ mod tests {
         app.update(|cx| {
             win.update(cx, |_, window, _| {
                 let mut ui_state = DatabaseUiState::default();
-                let pop_rect = FlowRect::new(40.0, 40.0, 236.0, SELECT_POPOVER_MAX_HEIGHT);
-                let mut run_pass = |scroll_y: f32| {
+                let mut run_pass = |scroll_y: f32, height_limit: f32| {
                     ui_state.authoring.select_scroll_y = scroll_y;
                     let ctx = DbRenderCtx {
                         cell_cache: None,
@@ -668,7 +693,16 @@ mod tests {
                     };
                     let mut prims = Vec::new();
                     let mut hits = Vec::new();
-                    render_select_popover_at(&ctx, &editor, pop_rect, &mut prims, &mut hits);
+                    layout_select_popover(
+                        &ctx,
+                        &editor,
+                        height_limit,
+                        false,
+                        |(width, height)| FlowRect::new(40.0, 40.0, width, height),
+                        &mut prims,
+                        &mut hits,
+                    )
+                    .unwrap();
                     let more_icons = prims
                         .iter()
                         .filter(|p| {
@@ -688,17 +722,28 @@ mod tests {
                             _ => None,
                         })
                         .collect();
-                    (more_icons, menu_hits)
+                    let first_toggle = hits.iter().any(|hit| {
+                        matches!(&hit.kind, DatabaseAuthoringHitKind::SelectToggleOption { option_id, .. }
+                            if option_id == "opt-0")
+                    });
+                    (more_icons, menu_hits, first_toggle)
                 };
+
+                for (height_limit, first_toggle) in [(53.0, false), (54.0, true)] {
+                    let (icons, menus, toggle) = run_pass(0.0, height_limit);
+                    assert_eq!(toggle, first_toggle);
+                    assert_eq!(icons, 0);
+                    assert!(menus.is_empty());
+                }
 
                 // At scroll_y = 10.0, opt-0 top is clipped past row_rect.y + 6.0 < list_top:
                 // neither the MoreHorizontalIcon nor SelectOptionMenu hit is emitted for opt-0.
-                let (icons_clipped, hits_clipped) = run_pass(10.0);
+                let (icons_clipped, hits_clipped, _) = run_pass(10.0, SELECT_POPOVER_MAX_HEIGHT);
                 assert_eq!(icons_clipped, hits_clipped.len());
                 assert!(!hits_clipped.iter().any(|id| id == "opt-0"));
 
                 // Scrolling back to 0.0 restores both the MoreHorizontalIcon and hit for opt-0.
-                let (icons_restored, hits_restored) = run_pass(0.0);
+                let (icons_restored, hits_restored, _) = run_pass(0.0, SELECT_POPOVER_MAX_HEIGHT);
                 assert_eq!(icons_restored, hits_restored.len());
                 assert!(hits_restored.iter().any(|id| id == "opt-0"));
             })

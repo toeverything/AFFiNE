@@ -103,7 +103,9 @@ pub use format::{
 pub use group::{DatabaseGroupBucket, group_database_rows_with_titles};
 pub use group_label::GroupLabel;
 use group_label::MONTH_SHORT;
-pub use popover_overlay::{DatabasePopoverOverlay, PopoverTarget, layout_database_popover_overlay};
+pub use popover_overlay::{
+    DatabasePopoverGeometry, DatabasePopoverOverlay, PopoverTarget, layout_database_popover_overlay,
+};
 pub use query::{eval_database_filter_with_titles, sort_database_rows_with_titles};
 pub(crate) use render::layout_database_block_cached;
 pub use render::{DatabaseLayoutOutput, DatabasePrim, layout_database_block};
@@ -1105,13 +1107,18 @@ mod tests {
                                         popover_overlay::layout_database_popover_overlay(
                                             data,
                                             state,
-                                            (40.0, 120.0),
                                             720.0,
-                                            0.0,
-                                            None,
+                                            DatabasePopoverGeometry {
+                                                anchor: crate::block_flow::FlowRect::new(
+                                                    56.0, 192.0, 120.0, 28.0,
+                                                ),
+                                                viewport: crate::block_flow::FlowRect::new(
+                                                    0.0, 48.0, 800.0, 552.0,
+                                                ),
+                                                avoid_keyboard: false,
+                                                fit_option_menu_to_viewport: false,
+                                            },
                                             overflow,
-                                            (800.0, 600.0),
-                                            48.0,
                                             crate::theme::PlaygroundTheme::Light,
                                             ui::Direction::Ltr,
                                             crate::i18n::Locale::En,

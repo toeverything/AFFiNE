@@ -14,6 +14,7 @@ impl PlaygroundView {
         &mut self,
         dy: f32,
         height: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(block_id) = self.active_database_authoring_block() else {
@@ -21,7 +22,7 @@ impl PlaygroundView {
         };
         let state = self.flow.database_state.state_for(&block_id);
         if state.authoring.column_menu.is_none() && state.authoring.toolbar_panel.is_none() {
-            return self.scroll_open_select_popover(dy, cx);
+            return self.scroll_open_select_popover(dy, window, cx);
         }
         let snap = self.snapshot.clone();
         let Some(db) = snap

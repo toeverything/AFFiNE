@@ -6,7 +6,7 @@ use blocksuite_editor::{
         FlowLayout, FlowRect, InlineAlign, InlineBaseline, InlineLayout, InlineStyle,
         PAGE_SURFACE_ID, PageViewport, layout_inline,
     },
-    database::DatabasePrim,
+    database::{self, DatabasePrim},
     inline_input::Utf16ImeBuffer,
     theme::{FONT_SANS, Palette},
 };
@@ -494,6 +494,31 @@ impl PlaygroundView {
         let bounds = overlay.bounds;
         let submenu_bounds = overlay.submenu_bounds;
         let move_to_scroll_limit = overlay.move_to_scroll_limit;
+        let hover = match self.database_hover.target.as_ref() {
+            Some(
+                super::hover::DatabaseHoverTargetKind::PopoverItem { .. }
+                | super::hover::DatabaseHoverTargetKind::PopoverBackground,
+            ) => self
+                .database_hover
+                .last_pointer
+                .and_then(|(x, y)| overlay.target_at(x, y)),
+            _ => None,
+        };
+        let hovered_item = match hover {
+            Some(database::PopoverTarget::Item(index)) => overlay.hits.get(index),
+            _ => None,
+        };
+        let hovered_item_rect = hovered_item.map(|hit| hit.rect);
+        let cursor = match hover {
+            Some(database::PopoverTarget::Input) => Some(ui::CursorStyle::IBeam),
+            Some(database::PopoverTarget::Background) => Some(ui::CursorStyle::Arrow),
+            _ => hovered_item.map(|hit| {
+                database::database_authoring_hit_cursor(
+                    &hit.kind,
+                    self.is_database_write_readonly(),
+                )
+            }),
+        };
         let prims = overlay.prims;
         let palette = self.theme.palette();
         let (dx, dy) = self.view_window_offset();
@@ -543,7 +568,7 @@ impl PlaygroundView {
                 .w(px(rect.w))
                 .h(px(rect.h))
                 .occlude()
-                .when_some(self.database_hover.cursor, |el, cursor| el.cursor(cursor))
+                .when_some(cursor, |el, cursor| el.cursor(cursor))
                 .on_mouse_move(cx.listener(|this, event: &ui::MouseMoveEvent, window, cx| {
                     let x = f32::from(event.position.x);
                     let y = f32::from(event.position.y);
@@ -596,10 +621,6 @@ impl PlaygroundView {
             }
             out.push(shield.into_any_element());
         }
-        let hovered_item_rect = match &self.database_hover.target {
-            Some(super::hover::DatabaseHoverTargetKind::PopoverItem { rect, .. }) => Some(*rect),
-            _ => None,
-        };
         let hover_fill_color = palette.hover;
         out.push(
             canvas(

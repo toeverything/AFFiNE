@@ -1,9 +1,11 @@
 use crate::PlaygroundView;
 use blocksuite_editor::{
     block_flow::{FlowLayout, FlowRect},
-    database::{self, DatabasePopoverOverlay, DatabasePrim, layout_database_popover_overlay},
+    database::{
+        self, DatabasePopoverGeometry, DatabasePopoverOverlay, DatabasePrim,
+        layout_database_popover_overlay,
+    },
 };
-use blocksuite_playground_doc::read::BlockContent;
 use ui::{Pixels, Point, Window, point, px};
 
 impl PlaygroundView {
@@ -12,31 +14,21 @@ impl PlaygroundView {
         (f32::from(window_pt.x) - x, f32::from(window_pt.y) - y)
     }
 
-    /// Compute the active window-space [`DatabasePopoverOverlay`] (`ColumnMenu`, `SelectPicker`,
-    /// or `ToolbarPanel`) if any writable database block currently has one open.
-    pub(crate) fn database_popover_overlay(
+    fn database_popover_geometry(
         &self,
         layout: &FlowLayout,
+        block_id: &str,
         window: &Window,
-    ) -> Option<(String, DatabasePopoverOverlay)> {
-        let block_id = self.active_database_authoring_block()?;
-        let ui_state = self.flow.database_state.state_for(&block_id);
+    ) -> Option<(f32, DatabasePopoverGeometry)> {
         // In an Edgeless Active Note the database lives in the Note flow, mapped by the camera.
         let note = (self.mode == crate::PlaygroundMode::Edgeless)
             .then(|| self.active_overlay_target())
             .flatten()
             .and_then(|(_, note_layout, t)| Some((note_layout, t?)));
         let block = match &note {
-            Some((note_layout, _)) => note_layout.block(&block_id)?,
-            None => layout.block(&block_id)?,
+            Some((note_layout, _)) => note_layout.block(block_id)?,
+            None => layout.block(block_id)?,
         };
-        let data =
-            self.snapshot
-                .as_ref()
-                .and_then(|snap| match &snap.block(&block_id)?.content {
-                    BlockContent::Database(db) => Some(db),
-                    _ => None,
-                })?;
         let (_, canvas_size) = self.canvas_rect(window);
         let topbar = self.topbar_height();
         let geom = self.current_page_geometry(f32::from(canvas_size.width));
@@ -53,12 +45,13 @@ impl PlaygroundView {
         let scroll_x = block
             .body
             .code_scroll
-            .map_or(0.0, |cs| self.overlays.code_scroll_x_for(&block_id, cs))
+            .map_or(0.0, |cs| self.overlays.code_scroll_x_for(block_id, cs))
             * scale;
         let record_anchor = self.database_record_sheet.as_ref().and_then(|sheet| {
             if sheet.block_id != block_id {
                 return None;
             }
+            let ui_state = self.flow.database_state.state_for(block_id);
             let slot = if ui_state.authoring.toolbar_panel
                 == Some(database::ActiveToolbarPanel::NewProperty)
             {
@@ -70,35 +63,94 @@ impl PlaygroundView {
                 }
                 super::RecordSlot::Field(&ed.column_id)
             };
-            let rect = self.record_value_rect(slot, window)?;
-            Some(database::DatabasePopoverAnchor {
-                rect: rect.translated(-block_screen_origin.0, -block_screen_origin.1),
-                scrolls_x: false,
+            self.record_value_rect(slot, window)
+        });
+        let anchor = record_anchor
+            .or_else(|| {
+                let a = self.flow.database_popover_anchor(block_id)?;
+                Some(FlowRect::new(
+                    block_screen_origin.0 + a.rect.x * scale
+                        - if a.scrolls_x { scroll_x } else { 0.0 },
+                    block_screen_origin.1 + a.rect.y * scale,
+                    a.rect.w * scale,
+                    a.rect.h * scale,
+                ))
             })
-        });
-        let anchor = record_anchor.or_else(|| {
-            let mut anchor = self.flow.database_popover_anchor(&block_id)?;
-            anchor.rect = FlowRect::new(
-                anchor.rect.x * scale,
-                anchor.rect.y * scale,
-                anchor.rect.w * scale,
-                anchor.rect.h * scale,
-            );
-            Some(anchor)
-        });
+            .unwrap_or_else(|| {
+                FlowRect::new(
+                    block_screen_origin.0 + 16.0,
+                    block_screen_origin.1 + 72.0,
+                    120.0,
+                    28.0,
+                )
+            });
+        let (width, height) = self.window_size;
+        let avoid_keyboard =
+            self.ime_insets.last_keyboard > 0.0 && self.database_record_sheet.is_none();
+        let bottom_occlusion = if !avoid_keyboard {
+            0.0
+        } else if self.mode == crate::PlaygroundMode::Page {
+            self.page_bottom_occlusion(layout, width)
+        } else {
+            self.ime_insets.last_bottom
+        };
+        Some((
+            block.body.width * scale,
+            DatabasePopoverGeometry {
+                anchor,
+                viewport: FlowRect::new(
+                    0.0,
+                    topbar,
+                    width.max(1.0),
+                    (height - topbar - bottom_occlusion).max(1.0),
+                ),
+                avoid_keyboard,
+                fit_option_menu_to_viewport: avoid_keyboard
+                    && self.mode == crate::PlaygroundMode::Page,
+            },
+        ))
+    }
+
+    /// Scroll limit for the same picker and visible region that the overlay paints.
+    pub(crate) fn database_select_popover_scroll_limit(
+        &self,
+        block_id: &str,
+        window: &Window,
+    ) -> Option<f32> {
+        let ui_state = self.flow.database_state.state_for(block_id);
+        let auth = &ui_state.authoring;
+        let ed = auth.active_cell.as_ref().filter(|ed| {
+            matches!(ed.col_type.as_str(), "select" | "multi-select") && auth.option_menu.is_none()
+        })?;
+        let data = self.database_data(block_id)?;
+        let layout = self.flow_layout()?;
+        let (_, geometry) = self.database_popover_geometry(&layout, block_id, window)?;
+        Some(database::select_popover_max_scroll(
+            data,
+            ed,
+            geometry.select_height_limit(),
+        ))
+    }
+
+    /// Lay out the active database popover in window coordinates.
+    pub(crate) fn database_popover_overlay(
+        &self,
+        layout: &FlowLayout,
+        window: &Window,
+    ) -> Option<(String, DatabasePopoverOverlay)> {
+        let block_id = self.active_database_authoring_block()?;
+        let ui_state = self.flow.database_state.state_for(&block_id);
+        let data = self.database_data(&block_id)?;
+        let (width, geometry) = self.database_popover_geometry(layout, &block_id, window)?;
         let overflow_tabs = self.flow.database_overflow_tabs(&block_id);
         let offset_at = self.utc_offset_resolver();
         let (px_view, py_view) = self.point_in_view(window.mouse_position());
         let mut overlay = layout_database_popover_overlay(
             data,
             &ui_state,
-            block_screen_origin,
-            block.body.width * scale,
-            scroll_x,
-            anchor,
+            width,
+            geometry,
             overflow_tabs,
-            self.window_size,
-            topbar,
             self.theme,
             window.layout_direction(),
             self.locale,
