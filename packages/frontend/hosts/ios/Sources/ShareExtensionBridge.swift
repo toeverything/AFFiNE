@@ -168,6 +168,7 @@ private struct ShareIngestOutcomePayload: Decodable {
 /// `ShareInbox/Attachments/<id>/<fileName>` through a single atomic Rust SQLite transaction
 /// (`blobs` + `updates` + `clocks` + `db$docProperties` + `share_ingest_receipts`).
 final class ShareExtensionBridge: @unchecked Sendable {
+  typealias ShellIngest = @Sendable (_ spaceId: String, _ request: String, _ blob: Data) -> String?
   static let appGroupIdentifier = "group.app.affine.pro"
   static let unbundledStorageDirectory = FileManager.default.temporaryDirectory
     .appendingPathComponent("affine-ios-\(UUID().uuidString)", isDirectory: true)
@@ -362,6 +363,7 @@ final class ShareExtensionBridge: @unchecked Sendable {
   func drainInBackground(
     workspace: WorkspaceStorageBridge?,
     mountedWorkspaces: [String: WorkspaceStorageBridge] = [:],
+    shellIngest: ShellIngest? = nil,
     onMainThreadCompletion: @escaping @MainActor @Sendable (Int) -> Void
   ) {
     guard workspace != nil || !mountedWorkspaces.isEmpty else {
@@ -373,7 +375,8 @@ final class ShareExtensionBridge: @unchecked Sendable {
       let count = bridge.drainAndIngestIntoHost(
         nil,
         workspace: workspace,
-        resolveWorkspace: mountedWorkspaces.isEmpty ? nil : { wsId in mountedWorkspaces[wsId] }
+        resolveWorkspace: mountedWorkspaces.isEmpty ? nil : { wsId in mountedWorkspaces[wsId] },
+        shellIngest: shellIngest
       )
       await onMainThreadCompletion(count)
     }
@@ -386,7 +389,8 @@ final class ShareExtensionBridge: @unchecked Sendable {
     _ host: OpaquePointer?,
     workspace: WorkspaceStorageBridge?,
     resolveWorkspace: ((String) -> WorkspaceStorageBridge?)? = nil,
-    docId overrideDocId: String? = nil
+    docId overrideDocId: String? = nil,
+    shellIngest: ShellIngest? = nil
   ) -> Int {
     guard workspace != nil || resolveWorkspace != nil else {
       return 0
@@ -580,13 +584,14 @@ final class ShareExtensionBridge: @unchecked Sendable {
         client_id: UInt64(UInt32.random(in: 1...UInt32.max)),
         now_ms: Int64(Date().timeIntervalSince1970 * 1000.0)
       )
-      guard
-        let reqData = try? JSONEncoder().encode(request),
-        let reqJson = String(data: reqData, encoding: .utf8),
-        let outcomeJson = targetWorkspace.ingestShareItem(
-          requestJson: reqJson,
-          blobBytes: blobBuffer
-        ),
+      let outcomeJson: String? = (try? JSONEncoder().encode(request)).flatMap { reqData in
+        let reqJson = String(decoding: reqData, as: UTF8.self)
+        if let shellIngest {
+          return shellIngest(targetWorkspace.spaceId, reqJson, blobBuffer)
+        }
+        return targetWorkspace.ingestShareItem(requestJson: reqJson, blobBytes: blobBuffer)
+      }
+      guard let outcomeJson,
         let outcomeData = outcomeJson.data(using: .utf8),
         let outcome = try? JSONDecoder().decode(ShareIngestOutcomePayload.self, from: outcomeData)
       else {
@@ -602,7 +607,9 @@ final class ShareExtensionBridge: @unchecked Sendable {
         newlyIngested += 1
       }
 
-      let checkpointOk = checkpointHook?(targetWorkspace) ?? targetWorkspace.checkpointPassive()
+      // The shell returns its receipt only after the detached SQLite transaction commits.
+      let checkpointOk = checkpointHook?(targetWorkspace)
+        ?? (shellIngest != nil || targetWorkspace.checkpointPassive())
       guard checkpointOk else {
         continue
       }

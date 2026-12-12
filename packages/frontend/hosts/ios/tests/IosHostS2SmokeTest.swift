@@ -82,6 +82,7 @@ struct IosHostS2SmokeTest {
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
     let coordinator = HostBootstrapCoordinator(documentsDirectory: tmpDir)
+    try coordinator.applyLocalWorkspaceAllowlist(["ws-1"])
     let mixed = LegacyLocalStorageSnapshot(
       origin: "capacitor://localhost",
       length: 2,
@@ -128,6 +129,7 @@ struct IosHostS2SmokeTest {
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
     let coordinator = HostBootstrapCoordinator(documentsDirectory: tmpDir)
+    try coordinator.applyLocalWorkspaceAllowlist(["ws-bg"])
     let snap = LegacyLocalStorageSnapshot(
       origin: "capacitor://localhost",
       length: 1,
@@ -274,6 +276,7 @@ struct IosHostS2SmokeTest {
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
     let coordinator = HostBootstrapCoordinator(documentsDirectory: tmpDir)
+    try coordinator.applyLocalWorkspaceAllowlist(["ws-a"])
     let snap = LegacyLocalStorageSnapshot(
       origin: "capacitor://localhost",
       length: 4,
@@ -345,6 +348,7 @@ struct IosHostS2SmokeTest {
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
     let coordinator = HostBootstrapCoordinator(documentsDirectory: tmpDir)
+    try coordinator.applyLocalWorkspaceAllowlist(["ws-a"])
     let snap = LegacyLocalStorageSnapshot(
       origin: "capacitor://localhost",
       length: 3,
@@ -388,6 +392,7 @@ struct IosHostS2SmokeTest {
       ],
       idbAccessCount: 0
     )
+    try coordinator.applyLocalWorkspaceAllowlist(["ws-same"])
     _ = try coordinator.applySnapshot(sameIdSnap)
     try coordinator.applyLocalWorkspaceAllowlist([])
     let planSameId = try coordinator.buildRollbackWriteBackPlan()
@@ -405,6 +410,7 @@ struct IosHostS2SmokeTest {
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
     let coordinator = HostBootstrapCoordinator(documentsDirectory: tmpDir)
+    try coordinator.applyLocalWorkspaceAllowlist(["ws-b", "ws-c"])
     let partialSnap = LegacyLocalStorageSnapshot(
       origin: "capacitor://localhost",
       length: 1,

@@ -443,6 +443,32 @@ pub unsafe extern "C" fn affine_ios_workspace_open(
     }
 }
 
+/// Open a checked, existing local workspace of the imported allowlist.
+///
+/// # Safety
+/// The strings must be null or valid NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_workspace_open_existing_local(
+    documents_dir: *const c_char,
+    space_id: *const c_char,
+    allowlist_json: *const c_char,
+) -> *mut AffineIosWorkspace {
+    let (Some(docs), Some(id), Some(raw)) = (
+        unsafe { c_str_opt(documents_dir) },
+        unsafe { c_str_opt(space_id) },
+        unsafe { c_str_opt(allowlist_json) },
+    ) else {
+        return core::ptr::null_mut();
+    };
+    let Ok(allowlist) = serde_json::from_str::<Vec<String>>(raw) else {
+        return core::ptr::null_mut();
+    };
+    match IosWorkspaceHandle::open_existing_local(Path::new(docs), id, &allowlist) {
+        Ok(handle) => Box::into_raw(Box::new(AffineIosWorkspace { handle })),
+        Err(_) => core::ptr::null_mut(),
+    }
+}
+
 /// # Safety
 /// `ws` must be null or a pointer returned once by `affine_ios_workspace_open`.
 #[unsafe(no_mangle)]

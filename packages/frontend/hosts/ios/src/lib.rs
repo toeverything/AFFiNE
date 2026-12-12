@@ -26,6 +26,7 @@ pub mod ffi_s3;
 pub mod ffi_selection;
 pub mod ffi_shell;
 pub mod ffi_text;
+mod first_workspace;
 pub mod haptics;
 pub mod keyboard_insets;
 pub mod legacy_storage;

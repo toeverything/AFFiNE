@@ -6,7 +6,7 @@ use affine_store::{
         SqliteDocStorage, millis_to_naive_utc, naive_utc_to_millis,
         resolve_allowlisted_workspace_paths, resolve_workspace_db_path,
     },
-    workspace_db::PendingDocUpdate,
+    workspace_db::{PendingDocUpdate, WorkspaceRootDoc},
 };
 use blocksuite_playground_doc::{
     DocError,
@@ -200,6 +200,48 @@ pub fn resolve_allowlisted_local_workspaces(
     )?)
 }
 
+/// Inspect the root before opening a local store for writes. Opening with a different ID can
+/// rename root rows, and loading a missing root can initialize it.
+pub(crate) async fn read_local_root(
+    storage: &SqliteDocStorage,
+    space_id: &str,
+    allow_missing_meta_id: bool,
+) -> Result<WorkspaceRootDoc, StoreError> {
+    let meta_id = storage.get_space_id().await?;
+    if meta_id.as_deref() != Some(space_id) && !(allow_missing_meta_id && meta_id.is_none()) {
+        return Err(StoreError::InvalidBinary(
+            "workspace ID does not match".into(),
+        ));
+    }
+    let record = storage
+        .get_doc_readonly(space_id)
+        .await?
+        .ok_or_else(|| StoreError::InvalidBinary("the workspace root is missing".into()))?;
+    let client_id = blocksuite_playground_doc::try_random_client_id()
+        .map_err(|e| StoreError::YOcto(e.to_string()))?;
+    let root = WorkspaceRootDoc::from_update_v1(space_id, client_id, &record.bin)?;
+    if !root.is_meta_initialized() {
+        return Err(StoreError::InvalidBinary(
+            "the workspace root has no metadata".into(),
+        ));
+    }
+    Ok(root)
+}
+
+pub(crate) async fn validate_existing_local(
+    base_dir: &Path,
+    space_id: &str,
+    allow_missing_meta_id: bool,
+) -> Result<(), StoreError> {
+    let path = resolve_workspace_db_path(base_dir, "workspace", "local", space_id)?;
+    let storage = SqliteDocStorage::open_read_only(path.to_string_lossy().into_owned());
+    let result = read_local_root(&storage, space_id, allow_missing_meta_id)
+        .await
+        .map(drop);
+    storage.close().await;
+    result
+}
+
 /// Handle to an opened 0.27.5-compatible in-place SQLite WAL workspace or userspace database.
 pub struct IosWorkspaceHandle {
     pub(crate) storage: SqliteDocStorage,
@@ -209,6 +251,30 @@ pub struct IosWorkspaceHandle {
 }
 
 impl IosWorkspaceHandle {
+    pub(crate) fn open_existing_local(
+        documents_dir: &Path,
+        space_id: &str,
+        allowlist: &[String],
+    ) -> Result<Self, WorkspaceStoreError> {
+        if !allowlist.iter().any(|id| id == space_id) {
+            return Err(WorkspaceStoreError::WorkspaceNotAllowlisted(
+                space_id.into(),
+            ));
+        }
+        // The old iOS store can write a root without adding the workspace ID to meta.
+        Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(validate_existing_local(documents_dir, space_id, true))?;
+        Self::open(
+            documents_dir,
+            "workspace",
+            "local",
+            space_id,
+            Some(allowlist),
+        )
+    }
+
     /// Open an existing or new SQLite WAL database in place under `<documents_dir>/workspaces/...`.
     ///
     /// Fail-closed invariant F1: when `space_type == "workspace"` and `peer == "local"`,
@@ -477,6 +543,71 @@ mod tests {
             )
             .unwrap();
         session.encode_update_v1().unwrap()
+    }
+
+    #[test]
+    fn legacy_local_open_fills_missing_id_only_for_a_matching_initialized_root() {
+        let id = "ws-local";
+        let allowlist = [id.to_owned()];
+        for (label, stored_id, root_id, initialized, accepted) in [
+            ("missing-id", None, id, true, true),
+            ("different-id", Some("ws-other"), id, true, false),
+            ("different-root", None, "ws-other", true, false),
+            ("uninitialized-root", None, id, false, false),
+        ] {
+            let base = unique_temp_dir(label);
+            let store = IosWorkspaceHandle::open(&base, "workspace", "local", id, Some(&allowlist))
+                .unwrap();
+            let path = store.db_path().to_owned();
+            store.runtime.block_on(async {
+                let mut root = WorkspaceRootDoc::new(root_id, 1);
+                if initialized {
+                    root.initialize_meta().unwrap();
+                }
+                store
+                    .storage
+                    .push_update(root_id, root.encode_update_v1().unwrap(), 1)
+                    .await
+                    .unwrap();
+                let mut conn = sqlx::SqliteConnection::connect_with(
+                    &SqliteConnectOptions::new().filename(&path),
+                )
+                .await
+                .unwrap();
+                sqlx::query("DELETE FROM meta")
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                if let Some(stored_id) = stored_id {
+                    sqlx::query("INSERT INTO meta (space_id) VALUES (?)")
+                        .bind(stored_id)
+                        .execute(&mut conn)
+                        .await
+                        .unwrap();
+                }
+                conn.close().await.unwrap();
+                assert!(validate_existing_local(&base, id, false).await.is_err());
+            });
+            store.checkpoint().unwrap();
+            store.close();
+
+            let before = std::fs::read(&path).unwrap();
+            let opened = IosWorkspaceHandle::open_existing_local(&base, id, &allowlist);
+            assert_eq!(opened.is_ok(), accepted, "{label}");
+            if let Ok(store) = opened {
+                store.runtime.block_on(async {
+                    assert_eq!(
+                        store.storage.get_space_id().await.unwrap().as_deref(),
+                        Some(id)
+                    );
+                    validate_existing_local(&base, id, false).await.unwrap();
+                });
+                store.close();
+            } else {
+                assert_eq!(std::fs::read(&path).unwrap(), before, "{label}");
+            }
+            std::fs::remove_dir_all(base).unwrap();
+        }
     }
 
     #[test]

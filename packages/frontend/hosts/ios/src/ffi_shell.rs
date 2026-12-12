@@ -12,11 +12,12 @@ use affine_store::share_ingest::ShareIngestRequest;
 use super::{
     editor_runtime::IosEditorRuntime,
     ffi::{AffineIosHost, c_str_opt},
+    first_workspace::prepare_first_workspace,
 };
 
-/// Replaces the showcase with the allowlisted local workspaces `space_ids_json` (a JSON array
+/// Replaces the launch placeholder with the allowlisted local workspaces `space_ids_json` (a JSON array
 /// of workspace IDs) under `<base_dir>/workspaces/workspace/local/`, and mounts the one that
-/// the shell showed last, else the first. A database is created when absent.
+/// the shell showed last, else the first. An empty list defers the local mount.
 ///
 /// # Safety
 /// `host` must be null or a live pointer returned by `affine_ios_host_create_shell`; the
@@ -43,6 +44,61 @@ pub unsafe extern "C" fn affine_ios_host_shell_mount_workspaces(
     });
     host.state.request_frame();
     mounted
+}
+
+/// Whether the shell has no cloud workspace, account, or in-progress sign-in.
+///
+/// # Safety
+/// `host` must be null or a live pointer returned by `affine_ios_host_create_shell`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_first_workspace_has_no_cloud_target(
+    host: *mut AffineIosHost,
+) -> bool {
+    unsafe { host.as_mut() }.is_some_and(|host| {
+        host.editor
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(IosEditorRuntime::first_workspace_has_no_cloud_target)
+    })
+}
+
+/// The ID of the currently mounted local workspace. Free with `affine_ios_string_free`.
+///
+/// # Safety
+/// `host` must be null or a live pointer returned by `affine_ios_host_create_shell`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_shell_mounted_local_workspace_id(
+    host: *const AffineIosHost,
+) -> *mut c_char {
+    unsafe { host.as_ref() }
+        .and_then(|host| {
+            let editor = host.editor.borrow();
+            let id = editor.as_ref()?.mounted_local_workspace_id()?;
+            CString::new(id).ok()
+        })
+        .map_or(core::ptr::null_mut(), CString::into_raw)
+}
+
+/// Prepare the reserved first workspace on disk. Returns its first page ID, to be freed with
+/// `affine_ios_string_free`, or null on failure. The host registers it before mounting it.
+///
+/// # Safety
+/// Both strings must be null or valid NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_prepare_first_workspace(
+    base_dir: *const c_char,
+    space_id: *const c_char,
+    now_ms: i64,
+) -> *mut c_char {
+    let (Some(base), Some(id)) = (unsafe { c_str_opt(base_dir) }, unsafe {
+        c_str_opt(space_id)
+    }) else {
+        return core::ptr::null_mut();
+    };
+    prepare_first_workspace(Path::new(base), id, now_ms)
+        .ok()
+        .and_then(|id| CString::new(id).ok())
+        .map_or(core::ptr::null_mut(), CString::into_raw)
 }
 
 /// Commits the shell's changes to the mounted workspace now; the shell also syncs them every

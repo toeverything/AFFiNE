@@ -85,6 +85,7 @@ pub(crate) struct ShellHost {
     pub(crate) sync: Option<HostSyncBridge>,
     /// Unix epoch milliseconds and scheduler time of the mount.
     pub(crate) epoch: Option<(i64, Instant)>,
+    pub(crate) local_catalog_mounted: bool,
     /// Workspace links that wait for the mount.
     pub(crate) pending_links: Vec<affine_mobile::host_sync_bridge::DeepLink>,
 }

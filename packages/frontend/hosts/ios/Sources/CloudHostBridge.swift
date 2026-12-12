@@ -15,6 +15,12 @@ protocol CloudKeychainStore: AnyObject, Sendable {
 }
 
 final class SystemKeychainStore: CloudKeychainStore, @unchecked Sendable {
+  func hasNoRestorableCredentials() -> Bool {
+    ["app.affine.pro.auth-token", "app.affine.pro.credential-vault"].allSatisfy { service in
+      list(service: service).0 == errSecItemNotFound
+    }
+  }
+
   private func query(service: String, account: String?) -> [String: Any] {
     var query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,

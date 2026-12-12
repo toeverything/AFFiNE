@@ -8,7 +8,8 @@ use std::{
 
 use affine_client::{ClientError, ClientResult, HostBridge, SqliteSyncHost, SqliteWorkspaceStore};
 use affine_mobile::{
-    Locale, MobileAppState, ThemePreference, host_sync_bridge::StoreRuntime, seed_showcase_state,
+    Locale, MobileAppState, ThemePreference, WorkspaceData, host_sync_bridge::StoreRuntime,
+    seed_showcase_state,
 };
 use ui_tokens::ThemeMode;
 
@@ -46,13 +47,16 @@ impl ShellLaunch {
         }
     }
 
-    /// Deterministic showcase workspaces, shown until the host mounts the local workspaces.
-    pub(crate) fn showcase_state(&self) -> MobileAppState {
+    /// The shell can show Settings and incoming links while it checks its workspaces.
+    pub(crate) fn bootstrap_state(&self) -> MobileAppState {
         let mut state = seed_showcase_state(self.locale, self.theme(), &self.today);
+        state.workspace_store = vec![WorkspaceData::pending_local(self.locale)];
+        state.active_workspace_idx = 0;
         state.utc_offset_minutes = self.utc_offset_minutes;
         state.settings.theme_preference = ThemePreference::System;
         state.system_dark = self.dark;
         state.search_query.clear();
+        state.search_selection = 0..0;
         state
     }
 
@@ -87,12 +91,12 @@ impl StoreRuntime for TokioStoreRuntime {
         peer: &str,
         space_id: &str,
     ) -> ClientResult<SqliteWorkspaceStore> {
-        self.0.block_on(SqliteWorkspaceStore::open(
-            base_dir,
-            "workspace",
-            peer,
-            space_id,
-        ))
+        self.0.block_on(async {
+            if peer == "local" {
+                super::workspace_store::validate_existing_local(base_dir, space_id, false).await?;
+            }
+            SqliteWorkspaceStore::open(base_dir, "workspace", peer, space_id).await
+        })
     }
 
     fn sync_host(

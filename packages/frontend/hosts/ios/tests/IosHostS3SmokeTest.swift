@@ -243,7 +243,7 @@ struct IosHostS3SmokeTest {
       .appendingPathComponent("bootstrap-shell-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let workspaceID = "ws-shell-retry"
+    let workspaceID = try prepareLocalWorkspace(directory)
     let key = "affine-local-workspace"
     let bootstrap = HostBootstrapCoordinator(documentsDirectory: directory)
     _ = try bootstrap.applySnapshot(LegacyLocalStorageSnapshot(
@@ -259,10 +259,17 @@ struct IosHostS3SmokeTest {
     }
     requireS3(probe.checkpointPassive(), "The bootstrap workspace must start open")
 
+    var emptyRosterCalls = 0
     var calls = 0
     var mountReady = false
     var mounted = false
     let controller = MetalHostViewController(bootstrapCoordinator: bootstrap) { handle, _, ids, now in
+      if String(cString: ids) == "[]" {
+        emptyRosterCalls += 1
+        return directory.path.withCString { base in
+          affine_ios_host_shell_mount_workspaces(handle, base, ids, now)
+        }
+      }
       calls += 1
       requireS3(!probe.checkpointPassive(), "Each shell attempt must start with its probe closed")
       guard mountReady else { return false }
@@ -279,8 +286,75 @@ struct IosHostS3SmokeTest {
     controller.retryBootstrapIfNeeded()
     requireS3(calls == 2 && mounted, "The same controller must mount on its second attempt")
     controller.retryBootstrapIfNeeded()
+    requireS3(emptyRosterCalls == 1, "The host must deliver the empty roster once")
     requireS3(calls == 2 && !probe.checkpointPassive(), "A successful mount must keep the probe closed")
     smokeLog("PASS: controller retries shell mount with its bootstrap store closed")
+  }
+
+  private static func prepareLocalWorkspace(_ base: URL) throws -> String {
+    let id = UUID().uuidString.lowercased()
+    let page = base.path.withCString { dir in
+      id.withCString { affine_ios_host_prepare_first_workspace(dir, $0, 1_764_000_000_000) }
+    }
+    guard let page else { throw HostBootstrapError.firstWorkspacePreparationFailed }
+    affine_ios_string_free(page)
+    return id
+  }
+
+  @MainActor
+  private static func testFirstLocalWorkspaceRequiresTrustedEmptyStateAndResumesReservation() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("first-workspace-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let key = LegacyLocalStorageProbe.localWorkspaceKey
+    func snapshot(_ entries: [String: String] = [:]) -> LegacyLocalStorageSnapshot {
+      LegacyLocalStorageSnapshot(
+        origin: "capacitor://localhost", length: entries.count,
+        keys: entries.keys.sorted(), entries: entries, idbAccessCount: 0
+      )
+    }
+    func createDirectory(_ label: String) throws -> URL {
+      let directory = root.appendingPathComponent(label)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      return directory
+    }
+    for (label, legacy, cloudIsClear) in [
+      ("explicit-empty", snapshot([key: "[]"]), true),
+      ("corrupt-allowlist", snapshot([key: "{"]), true),
+      ("cloud-unresolved", snapshot(), false),
+      ("old-directory", snapshot(), true),
+    ] {
+      let directory = try createDirectory(label)
+      if label == "old-directory" {
+        try FileManager.default.createDirectory(
+          at: directory.appendingPathComponent("workspaces"), withIntermediateDirectories: false
+        )
+      }
+      let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      let coordinator = HostBootstrapCoordinator(documentsDirectory: directory)
+      _ = try coordinator.applySnapshot(legacy)
+      try coordinator.createFirstLocalWorkspaceIfNeeded(nowMs: 10, cloudIsClear: cloudIsClear)
+      let after = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      requireS3(coordinator.allowlistedLocalIds.isEmpty && before == after, "\(label) must create nothing")
+    }
+
+    let directory = try createDirectory("resume")
+    let id = try prepareLocalWorkspace(directory)
+    let roster = directory.appendingPathComponent("affine-local-workspaces.json")
+    let reservation = try JSONSerialization.data(withJSONObject: ["preparing": ["_0": id]])
+    try reservation.write(to: roster, options: .atomic)
+    let resumed = HostBootstrapCoordinator(documentsDirectory: directory)
+    _ = try resumed.applySnapshot(snapshot())
+    try resumed.createFirstLocalWorkspaceIfNeeded(nowMs: 20, cloudIsClear: true)
+    requireS3(resumed.allowlistedLocalIds == [id], "an interrupted seed must reuse its reserved ID")
+    resumed.closeAll()
+    let reopened = HostBootstrapCoordinator(documentsDirectory: directory)
+    _ = try reopened.applySnapshot(snapshot())
+    requireS3(reopened.allowlistedLocalIds == [id], "the native roster must reopen after an empty sentinel")
+    reopened.closeAll()
+    _ = try reopened.applySnapshot(snapshot([key: "[]"]))
+    requireS3(reopened.allowlistedLocalIds.isEmpty, "explicit legacy empty takes precedence on this launch")
+    smokeLog("PASS: first local workspace trusts the probe and resumes the same reserved ID")
   }
 
   @MainActor
@@ -297,6 +371,7 @@ struct IosHostS3SmokeTest {
       smokeLog("START [5/12]: MetalHostViewController end to end")
       testMetalHostViewControllerEndToEndTextSelectionDragCopyAndMenu()
       try testControllerRetriesShellMountAfterClosingBootstrapStore()
+      try testFirstLocalWorkspaceRequiresTrustedEmptyStateAndResumesReservation()
       smokeLog("START [6/12]: native GPU editor mount and IME")
       try await testS6NativeEditorMountImeAndStageOneReadonly()
       smokeLog("START [7/12]: WKWebView and SQLite upgrade drill")
@@ -2076,15 +2151,30 @@ struct IosHostS3SmokeTest {
   ///    the route history with `MobileBackCoordinator`, and reopen a flushed SQLite workspace.
   @MainActor
   static func testMobileShellRootRoutesTextInputSearchBackAndSqliteReopen() throws {
-    let vc = MetalHostViewController(root: .shell)
-    vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-    vc.loadViewIfNeeded()
-    vc.view.layoutIfNeeded()
-    guard let host = vc.hostPointer else {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent("shell-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let bootstrap = HostBootstrapCoordinator(documentsDirectory: base)
+    let snapshot = LegacyLocalStorageSnapshot(
+      origin: "capacitor://localhost", length: 0, keys: [], entries: [:], idbAccessCount: 0
+    )
+    _ = try bootstrap.applySnapshot(snapshot)
+    try bootstrap.createFirstLocalWorkspaceIfNeeded(nowMs: 1_764_000_000_000, cloudIsClear: true)
+    guard let workspaceID = bootstrap.allowlistedLocalIds.first else {
+      requireS3(false, "the first workspace must be registered before the shell mounts")
+      return
+    }
+    var controller: MetalHostViewController? = MetalHostViewController(
+      root: .shell, bootstrapCoordinator: bootstrap
+    )
+    controller?.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+    controller?.loadViewIfNeeded()
+    controller?.retryBootstrapIfNeeded()
+    controller?.view.layoutIfNeeded()
+    guard let host = controller?.hostPointer, let view = controller?.textHostView else {
       requireS3(false, "shell MetalHostViewController must initialize hostHandle")
       return
     }
-    let view = vc.textHostView
     _ = affine_ios_host_render_frame(host, 0.1)
     requireS3(affine_ios_host_shell_route(host) == 1, "shell must launch on Home")
     requireS3(shellNodeCenter(host, "mobile.tab.new_page") != nil, "The tab bar must show New Page")
@@ -2130,16 +2220,26 @@ struct IosHostS3SmokeTest {
       requireS3(steps < 8, "back must reach the root route")
     }
     requireS3(affine_ios_host_shell_route(host) == 1, "back must unwind to Home")
+    controller?.flushShellWorkspace()
+    controller = nil
 
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent("shell-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: base) }
     func openShell() -> OpaquePointer? {
       let shell = "en-US".withCString { tag in
         affine_ios_host_create_shell(nil, 390, 844, 3, tag, 1_764_000_000_000, 480, false)
       }
       guard let shell else { return nil }
+      let reopenedBootstrap = HostBootstrapCoordinator(documentsDirectory: base)
+      guard (try? reopenedBootstrap.applySnapshot(snapshot)) != nil,
+        reopenedBootstrap.allowlistedLocalIds == [workspaceID]
+      else {
+        affine_ios_host_destroy(shell)
+        return nil
+      }
+      reopenedBootstrap.closeAllForShell()
       let mounted = base.path.withCString { dir in
-        affine_ios_host_shell_mount_workspaces(shell, dir, "[\"ws-local\"]", 1_764_000_000_000)
+        "[\"\(workspaceID)\"]".withCString { ids in
+          affine_ios_host_shell_mount_workspaces(shell, dir, ids, 1_764_000_000_000)
+        }
       }
       requireS3(mounted, "shell must mount the local SQLite workspace")
       _ = affine_ios_host_render_frame(shell, 0.1)
@@ -2149,16 +2249,27 @@ struct IosHostS3SmokeTest {
       requireS3(false, "shell host create failed")
       return
     }
-    requireS3(shellNodeCenter(first, "mobile.home.doc.") == nil, "local workspace must hide showcase rows")
-    shellTap(first, view, 10, "mobile.tab.new_page")
-    requireS3(affine_ios_host_shell_route(first) == 5, "new document must open the Page route")
-    shellTap(first, view, 11, "mobile.page.block.")
-    let saved = Array("Saved 本地".utf16)
-    saved.withUnsafeBufferPointer { buf in
-      affine_ios_host_insert_text(first, buf.baseAddress, buf.count)
+    requireS3(shellNodeCenter(first, "mobile.home.doc.") != nil, "local workspace must show Getting Started")
+    let existingRows = Set(shellNodeIds(first).filter { $0.hasPrefix("mobile.home.doc.") })
+    var savedTexts: [String] = []
+    for (index, body) in ["First 本地", "Second 本地"].enumerated() {
+      let frame = UInt64(10 + 4 * index)
+      shellTap(first, view, frame, "mobile.tab.new_page")
+      requireS3(affine_ios_host_shell_route(first) == 5, "new document must open the Page route")
+      shellTap(first, view, frame + 1, "mobile.page.block.")
+      Array(body.utf16).withUnsafeBufferPointer { buf in
+        affine_ios_host_insert_text(first, buf.baseAddress, buf.count)
+      }
+      let savedText = shellText(first)
+      requireS3(savedText.contains(body), "shell page must hold typed text, got '\(savedText)'")
+      savedTexts.append(savedText)
+      requireS3(affine_ios_host_handle_back(first), "back must return from the new document")
+      _ = affine_ios_host_render_frame(first, Double(frame + 2))
     }
-    let savedText = shellText(first)
-    requireS3(savedText.contains("Saved 本地"), "shell page must hold typed text, got '\(savedText)'")
+    let createdRows = shellNodeIds(first).filter {
+      $0.hasPrefix("mobile.home.doc.") && !existingRows.contains($0)
+    }
+    requireS3(createdRows.count == 2, "the mounted workspace must list both new documents")
     requireS3(affine_ios_host_shell_flush_workspace(first) >= 0, "flush must commit the shell edits")
     affine_ios_host_destroy(first)
 
@@ -2167,10 +2278,26 @@ struct IosHostS3SmokeTest {
       return
     }
     defer { affine_ios_host_destroy(reopened) }
-    shellTap(reopened, view, 12, "mobile.home.doc.")
-    requireS3(affine_ios_host_shell_route(reopened) == 5, "reopened Home row must open the page")
-    shellTap(reopened, view, 13, "mobile.page.block.")
-    requireS3(shellText(reopened) == savedText, "cold reopen must show '\(savedText)', got '\(shellText(reopened))'")
+    var reopenedTexts: [String] = []
+    for (index, row) in createdRows.enumerated() {
+      let frame = UInt64(20 + 4 * index)
+      shellTap(reopened, view, frame, row)
+      requireS3(affine_ios_host_shell_route(reopened) == 5, "reopened Home row must open the page")
+      shellTap(reopened, view, frame + 1, "mobile.page.block.")
+      reopenedTexts.append(shellText(reopened))
+      if index == 0 {
+        let beforeEdit = shellText(reopened)
+        let edit = Array(" Reopened".utf16)
+        edit.withUnsafeBufferPointer { buf in
+          affine_ios_host_insert_text(reopened, buf.baseAddress, buf.count)
+        }
+        requireS3(shellText(reopened) != beforeEdit, "the reopened page must remain editable")
+        requireS3(affine_ios_host_shell_flush_workspace(reopened) >= 0, "the reopened edit must flush")
+      }
+      requireS3(affine_ios_host_handle_back(reopened), "back must leave the reopened document")
+      _ = affine_ios_host_render_frame(reopened, Double(frame + 2))
+    }
+    requireS3(reopenedTexts.sorted() == savedTexts.sorted(), "cold reopen must recover both exact bodies")
 
     smokeLog("PASS [8/8]: mobile shell root Home -> Page UITextInput CJK + caret, back, Search UITextInput, back unwind, and SQLite cold reopen passed")
   }
@@ -2927,6 +3054,15 @@ extension IosHostS3SmokeTest {
       return
     }
     defer { affine_ios_host_destroy(host) }
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent("shell-export-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: base) }
+    let workspaceID = try prepareLocalWorkspace(base)
+    let mounted = base.path.withCString { dir in
+      "[\"\(workspaceID)\"]".withCString { ids in
+        affine_ios_host_shell_mount_workspaces(host, dir, ids, 1_764_000_000_000)
+      }
+    }
+    requireS3(mounted, "the export fixture must mount")
     _ = affine_ios_host_render_frame(host, 0.1)
     try await shellTapAndSettle(host, 1, "mobile.home.doc.")
     requireS3(affine_ios_host_shell_route(host) == 5, "Home row tap must open the Page route")

@@ -2,6 +2,7 @@ import Foundation
 
 struct ParsedLegacyStateSummary: Decodable, Equatable {
   let localWorkspaceIds: [String]
+  let hasLocalWorkspaceKey: Bool
 }
 
 struct ParsedLegacyDisposition: Decodable, Equatable {
@@ -19,6 +20,12 @@ enum HostBootstrapError: Error, Equatable {
   case missingImportedState
   case writeBackPlanFailed
   case mountFailures([String])
+  case firstWorkspacePreparationFailed
+}
+
+private enum NativeLocalWorkspaceRoster: Codable {
+  case preparing(UUID)
+  case registered([String])
 }
 
 /// Startup coordinator wiring `LegacyLocalStorageProbe` -> Rust sentinel validation ->
@@ -27,22 +34,26 @@ enum HostBootstrapError: Error, Equatable {
 @MainActor
 final class HostBootstrapCoordinator {
   private let probe: LegacyLocalStorageProbe
-  private let documentsDirectory: URL?
-  private(set) var imported: Bool = false
+  let documentsDirectory: URL?
+  private(set) var hasValidatedSnapshot = false
   private(set) var allowlistedLocalIds: [String] = []
   private(set) var lastFailedMountIds: [String] = []
   private(set) var lastSnapshot: LegacyLocalStorageSnapshot?
   private(set) var importedStateJson: String?
   private var activeWorkspaces: [String: WorkspaceStorageBridge] = [:]
+  private var firstWorkspaceCandidate = false
 
-  /// True only after legacy storage bootstrap completed cleanly with zero local workspaces.
-  /// Remains false when `LegacyLocalStorageProbe` fails or times out (fail-closed).
+  var imported: Bool {
+    hasValidatedSnapshot && lastFailedMountIds.isEmpty
+  }
+
   var canCreateDefaultWorkspace: Bool {
-    imported && lastFailedMountIds.isEmpty && allowlistedLocalIds.isEmpty
+    imported && firstWorkspaceCandidate && allowlistedLocalIds.isEmpty
   }
 
   init(documentsDirectory: URL? = nil, probe: LegacyLocalStorageProbe? = nil) {
     self.documentsDirectory = documentsDirectory
+      ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
     self.probe = probe ?? LegacyLocalStorageProbe()
   }
 
@@ -56,6 +67,8 @@ final class HostBootstrapCoordinator {
   /// (preserving any corrupt raw `affine-local-workspace` verbatim), and reconcile mounted
   /// local workspaces against the parsed allowlist.
   func applySnapshot(_ snapshot: LegacyLocalStorageSnapshot) throws -> ParsedLegacyDisposition {
+    hasValidatedSnapshot = false
+    firstWorkspaceCandidate = false
     let snapshotData = try JSONEncoder().encode(snapshot)
     guard let snapshotJson = String(data: snapshotData, encoding: .utf8) else {
       throw HostBootstrapError.invalidSentinelSnapshot
@@ -79,11 +92,63 @@ final class HostBootstrapCoordinator {
       throw HostBootstrapError.invalidSentinelSnapshot
     }
 
+    let roster = disposition.state.hasLocalWorkspaceKey ? nil : try readNativeRoster()
+    let ids: [String]
+    if case .registered(let nativeIds) = roster {
+      ids = nativeIds
+    } else {
+      ids = disposition.state.localWorkspaceIds
+    }
     lastSnapshot = snapshot
     importedStateJson = stateJson
-    try reconcileActiveWorkspaces(disposition.state.localWorkspaceIds)
-    imported = true
+    if ids != disposition.state.localWorkspaceIds {
+      updateImportedLocalWorkspaceIds(ids)
+    }
+    hasValidatedSnapshot = true
+    if case .registered = roster {
+      firstWorkspaceCandidate = false
+    } else {
+      firstWorkspaceCandidate = disposition.status == "fresh_install"
+        && !snapshot.keys.contains("is-first-open")
+        && !snapshot.keys.contains(LegacyLocalStorageProbe.localWorkspaceKey)
+    }
+    try reconcileActiveWorkspaces(ids, existingOnly: true)
     return disposition
+  }
+
+  /// Reserve the ID before writing SQLite and expose it only after the seed is durable.
+  func createFirstLocalWorkspaceIfNeeded(nowMs: Int64, cloudIsClear: Bool) throws {
+    guard canCreateDefaultWorkspace, cloudIsClear, let documentsDirectory else { return }
+    let directory = documentsDirectory.appendingPathComponent("workspaces", isDirectory: true)
+    guard try !itemExists(directory.appendingPathComponent("shell-active-workspace.json")) else {
+      return
+    }
+
+    let id: UUID
+    switch try readNativeRoster() {
+    case .registered(let ids):
+      updateImportedLocalWorkspaceIds(ids)
+      try reconcileActiveWorkspaces(ids, existingOnly: true)
+      firstWorkspaceCandidate = false
+      return
+    case .preparing(let reserved):
+      id = reserved
+    case nil:
+      guard try !itemExists(directory) else { return }
+      id = UUID()
+      try writeNativeRoster(.preparing(id))
+    }
+
+    let spaceId = id.uuidString.lowercased()
+    let prepared = documentsDirectory.path.withCString { base in
+      spaceId.withCString { affine_ios_host_prepare_first_workspace(base, $0, nowMs) }
+    }
+    guard let prepared else { throw HostBootstrapError.firstWorkspacePreparationFailed }
+    affine_ios_string_free(prepared)
+    try writeNativeRoster(.registered([spaceId]))
+    updateImportedLocalWorkspaceIds([spaceId])
+    try reconcileActiveWorkspaces([spaceId], existingOnly: true)
+    firstWorkspaceCandidate = false
   }
 
   /// Explicitly update the local workspace allowlist after bootstrap:
@@ -91,8 +156,18 @@ final class HostBootstrapCoordinator {
   /// deleted workspaces never resurrect on rollback), evicts removed handles, mounts all
   /// valid entries, and throws a summarized error if any entry fails to mount.
   func applyLocalWorkspaceAllowlist(_ nextAllowlist: [String]) throws {
+    if try readNativeRoster() != nil {
+      try writeNativeRoster(.registered(nextAllowlist))
+    }
+    firstWorkspaceCandidate = false
     updateImportedLocalWorkspaceIds(nextAllowlist)
-    try reconcileActiveWorkspaces(nextAllowlist)
+    try reconcileActiveWorkspaces(nextAllowlist, existingOnly: false)
+  }
+
+  func retryFailedWorkspaceMounts() throws {
+    if hasValidatedSnapshot && !lastFailedMountIds.isEmpty {
+      try reconcileActiveWorkspaces(allowlistedLocalIds, existingOnly: true)
+    }
   }
 
   /// Generate a rollback write-back plan preserving all imported whitelisted entries
@@ -101,7 +176,7 @@ final class HostBootstrapCoordinator {
     guard lastFailedMountIds.isEmpty else {
       throw HostBootstrapError.mountFailures(lastFailedMountIds)
     }
-    guard let stateJson = importedStateJson, let snapshot = lastSnapshot else {
+    guard hasValidatedSnapshot, let stateJson = importedStateJson, let snapshot = lastSnapshot else {
       throw HostBootstrapError.missingImportedState
     }
     let prevKeysData = try JSONEncoder().encode(snapshot.keys)
@@ -159,7 +234,7 @@ final class HostBootstrapCoordinator {
     activeWorkspaces.removeAll()
   }
 
-  private func reconcileActiveWorkspaces(_ nextAllowlist: [String]) throws {
+  private func reconcileActiveWorkspaces(_ nextAllowlist: [String], existingOnly: Bool) throws {
     let nextSet = Set(nextAllowlist)
     let removedIds = activeWorkspaces.keys.filter { !nextSet.contains($0) }
     for id in removedIds {
@@ -176,7 +251,8 @@ final class HostBootstrapCoordinator {
           peer: "local",
           spaceId: workspaceId,
           allowlistedLocalIds: allowlistedLocalIds,
-          documentsDirectory: documentsDirectory
+          documentsDirectory: documentsDirectory,
+          existingLocalOnly: existingOnly
         )
         activeWorkspaces[workspaceId] = bridge
       } catch {
@@ -186,6 +262,37 @@ final class HostBootstrapCoordinator {
     lastFailedMountIds = failedIds
     if !failedIds.isEmpty {
       throw HostBootstrapError.mountFailures(failedIds)
+    }
+  }
+
+  private var rosterURL: URL? {
+    documentsDirectory?.appendingPathComponent("affine-local-workspaces.json")
+  }
+
+  private func readNativeRoster() throws -> NativeLocalWorkspaceRoster? {
+    guard let rosterURL else { throw WorkspaceStorageBridgeError.documentsDirectoryUnavailable }
+    do {
+      let bytes = try Data(contentsOf: rosterURL)
+      return try JSONDecoder().decode(NativeLocalWorkspaceRoster.self, from: bytes)
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+      if try itemExists(rosterURL) { throw error }
+      return nil
+    }
+  }
+
+  private func writeNativeRoster(_ roster: NativeLocalWorkspaceRoster) throws {
+    guard let rosterURL else { throw WorkspaceStorageBridgeError.documentsDirectoryUnavailable }
+    try JSONEncoder().encode(roster).write(to: rosterURL, options: .atomic)
+  }
+
+  private func itemExists(_ url: URL) throws -> Bool {
+    do {
+      _ = try FileManager.default.attributesOfItem(atPath: url.path)
+      return true
+    } catch let error as CocoaError
+      where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+    {
+      return false
     }
   }
 
@@ -200,6 +307,7 @@ final class HostBootstrapCoordinator {
     let previousLocalIds = (stateObj["localWorkspaceIds"] as? [String]) ?? allowlistedLocalIds
     let removedLocalIds = Set(previousLocalIds).subtracting(Set(nextAllowlist))
     stateObj["localWorkspaceIds"] = nextAllowlist
+    stateObj["hasLocalWorkspaceKey"] = true
     if var rawEntries = stateObj["rawUnparsedEntries"] as? [String: String] {
       rawEntries.removeValue(forKey: LegacyLocalStorageProbe.localWorkspaceKey)
       stateObj["rawUnparsedEntries"] = rawEntries

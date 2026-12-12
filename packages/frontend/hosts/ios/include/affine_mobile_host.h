@@ -243,7 +243,18 @@ bool affine_ios_host_shell_mount_workspaces(
     const char *space_ids_json,
     int64_t now_ms);
 
+/* Prepare the reserved first workspace on disk. Free the page ID with affine_ios_string_free. */
+char *affine_ios_host_prepare_first_workspace(
+    const char *base_dir,
+    const char *space_id,
+    int64_t now_ms);
+
 int64_t affine_ios_host_shell_flush_workspace(AffineIosHost *host);
+
+bool affine_ios_host_first_workspace_has_no_cloud_target(AffineIosHost *host);
+
+/* Free with affine_ios_string_free. */
+char *affine_ios_host_shell_mounted_local_workspace_id(const AffineIosHost *host);
 
 bool affine_ios_host_shell_release_memory(AffineIosHost *host);
 
@@ -423,6 +434,11 @@ AffineIosWorkspace *affine_ios_workspace_open(
     const char *peer,
     const char *space_id,
     const char *allowlist_json_or_null);
+
+AffineIosWorkspace *affine_ios_workspace_open_existing_local(
+    const char *documents_dir,
+    const char *space_id,
+    const char *allowlist_json);
 
 void affine_ios_workspace_close(AffineIosWorkspace *ws);
 

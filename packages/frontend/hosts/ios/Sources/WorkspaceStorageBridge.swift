@@ -15,16 +15,14 @@ final class WorkspaceStorageBridge: @unchecked Sendable {
   let spaceId: String
   private let lock = NSLock()
   private var handle: OpaquePointer?
-  /// Writes a share item through the shell while it shows this workspace, so its store stays
-  /// the only writer. Returns `nil` when the shell does not show this workspace.
-  var shellIngest: (@Sendable (String, Data) -> String?)?
 
   init(
     spaceType: String,
     peer: String,
     spaceId: String,
     allowlistedLocalIds: [String]? = nil,
-    documentsDirectory: URL? = nil
+    documentsDirectory: URL? = nil,
+    existingLocalOnly: Bool = false
   ) throws {
     let isLocalWorkspace = spaceType == "workspace" && peer == "local"
     if isLocalWorkspace {
@@ -59,7 +57,10 @@ final class WorkspaceStorageBridge: @unchecked Sendable {
           spaceId.withCString { cSpace in
             if let allowlistJson {
               return allowlistJson.withCString { cAllow in
-                affine_ios_workspace_open(cDocs, cType, cPeer, cSpace, cAllow)
+                if existingLocalOnly && isLocalWorkspace {
+                  return affine_ios_workspace_open_existing_local(cDocs, cSpace, cAllow)
+                }
+                return affine_ios_workspace_open(cDocs, cType, cPeer, cSpace, cAllow)
               }
             }
             return affine_ios_workspace_open(cDocs, cType, cPeer, cSpace, nil)
@@ -206,9 +207,6 @@ final class WorkspaceStorageBridge: @unchecked Sendable {
   }
 
   func ingestShareItem(requestJson: String, blobBytes: Data) -> String? {
-    if let outcome = shellIngest?(requestJson, blobBytes) {
-      return outcome
-    }
     lock.lock()
     defer { lock.unlock() }
     guard let handle else { return nil }

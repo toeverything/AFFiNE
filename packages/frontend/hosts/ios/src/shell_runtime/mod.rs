@@ -45,7 +45,7 @@ pub(crate) fn route_code(route: &MobileRoute) -> u8 {
 }
 
 impl IosEditorRuntime {
-    /// Mount the mobile shell with the showcase workspaces until a local workspace is mounted.
+    /// Mount the mobile shell with a read-only placeholder while the host checks storage.
     pub(crate) fn new_shell(
         width_pt: f32,
         height_pt: f32,
@@ -53,11 +53,12 @@ impl IosEditorRuntime {
         form_factor: FormFactor,
         launch: &ShellLaunch,
     ) -> Option<Self> {
-        let state = launch.showcase_state();
+        let state = launch.bootstrap_state();
         let host = ShellHost {
             a11y: affine_mobile::InMemoryPlatformAccessibility::new(),
             sync: None,
             epoch: None,
+            local_catalog_mounted: false,
             pending_links: Vec::new(),
         };
         let sink = host.a11y.clone();
@@ -341,10 +342,8 @@ impl IosEditorRuntime {
         out.ok()
     }
 
-    /// Replace the showcase with the allowlisted local workspaces `space_ids` of
-    /// `<base_dir>/workspaces/workspace/local/` and mount the one that the shell showed last,
-    /// else the first. Only its root document and `db$*` tables load now; pages load when the
-    /// shell opens them.
+    /// Start the sync bridge even while the local catalog is empty so cloud restore can run.
+    /// Once available, pass the checked local catalog to the same bridge.
     pub(crate) fn mount_shell_workspaces(
         &mut self,
         base_dir: &Path,
@@ -354,12 +353,31 @@ impl IosEditorRuntime {
         let Some(shell) = self.root.shell() else {
             return false;
         };
-        if self.shell.as_ref().is_none_or(|h| h.sync.is_some()) {
-            return false;
-        }
-        let Ok(runtime) = TokioStoreRuntime::new() else {
+        let Some(host) = self.shell.as_mut() else {
             return false;
         };
+        if host.sync.is_some() && space_ids.is_empty() {
+            return false;
+        }
+        if host.sync.is_none() {
+            let Ok(runtime) = TokioStoreRuntime::new() else {
+                return false;
+            };
+            let mut sync = HostSyncBridge::new(Box::new(runtime), base_dir);
+            sync.defer_local_mount();
+            sync.set_cloud_binder(super::cloud::shell_cloud_binder());
+            let Ok(now) = self.app.update(|cx| {
+                let now = cx.background_executor().now();
+                shell.update(cx, |s, _, _| {
+                    s.set_prefs_path(base_dir.join("mobile-preferences.json"));
+                })?;
+                Ok::<_, anyhow::Error>(now)
+            }) else {
+                return false;
+            };
+            host.sync = Some(sync);
+            host.epoch = Some((now_ms, now));
+        }
         let entries: Vec<LocalWorkspace> = space_ids
             .iter()
             .map(|id| LocalWorkspace {
@@ -367,48 +385,78 @@ impl IosEditorRuntime {
                 name: id.clone(),
             })
             .collect();
-        let mut sync = HostSyncBridge::new(Box::new(runtime), base_dir);
-        // Cloud workspaces sync through the peers of the cloud runtime.
-        sync.set_cloud_binder(super::cloud::shell_cloud_binder());
-        let mounted = self.app.update(|cx| {
-            let now = cx.background_executor().now();
-            shell
-                .update(cx, |s, _, cx| {
-                    s.set_prefs_path(base_dir.join("mobile-preferences.json"));
+        let mounted = entries.is_empty()
+            || self
+                .with_shell_sync(|sync, s, _, cx| {
                     let mounted = sync.mount(s, &entries, now_ms, cx).is_ok();
                     cx.notify();
                     mounted
                 })
-                .map(|mounted| mounted.then_some(now))
-        });
-        let Ok(Some(now)) = mounted else {
-            return false;
-        };
-        let Some(host) = self.shell.as_mut() else {
-            return false;
-        };
-        host.sync = Some(sync);
-        host.epoch = Some((now_ms, now));
-        let links = std::mem::take(&mut host.pending_links);
-        for link in links {
-            let _ = self
-                .with_shell_sync(|sync, s, now_ms, cx| sync.open_deep_link(s, link, now_ms, cx));
+                .unwrap_or(false);
+        if let Some(host) = self.shell.as_mut() {
+            host.local_catalog_mounted |= mounted && !entries.is_empty();
         }
-        // A page that a link opened loads before the first frame shows it.
         self.sync_shell_workspace();
         self.window.request_frame_now();
-        true
+        mounted
+    }
+
+    pub(crate) fn first_workspace_has_no_cloud_target(&mut self) -> bool {
+        let Some(shell) = self.root.shell() else {
+            return false;
+        };
+        self.app
+            .update(|cx| {
+                shell.read_with(cx, |s, _| {
+                    let cloud = &s.state.cloud;
+                    cloud.accounts.is_empty()
+                        && cloud.active_account.is_none()
+                        && !cloud.auth_in_flight
+                        && !cloud.native_sign_in_busy
+                        && cloud.sign_in_flow.is_none()
+                        && !cloud.cloud_request_in_flight
+                        && !s.state.workspace_store.iter().any(|ws| ws.summary.is_cloud)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn mounted_local_workspace_id(&self) -> Option<&str> {
+        let key = self.shell.as_ref()?.sync.as_ref()?.mounted()?;
+        key.account.is_none().then_some(key.space_id.as_str())
     }
 
     /// Mount the workspace that the shell selected, then load the page that it shows from
     /// SQLite before it renders.
     pub(crate) fn sync_shell_workspace(&mut self) {
+        let Some(host) = self.shell.as_mut().filter(|h| h.sync.is_some()) else {
+            return;
+        };
+        let mut links = std::mem::take(&mut host.pending_links);
+        let catalog_mounted = host.local_catalog_mounted;
         let _ = self.with_shell_sync(|sync, s, now_ms, cx| {
             let switched = sync.reconcile(s, now_ms, cx);
+            links.retain(|link| {
+                if !catalog_mounted
+                    && let DeepLink::Workspace { workspace_id, .. } = link
+                    && !s
+                        .state
+                        .workspace_store
+                        .iter()
+                        .any(|ws| ws.summary.id == *workspace_id)
+                {
+                    return true;
+                }
+                sync.open_deep_link(s, link.clone(), now_ms, cx);
+                false
+            });
             if sync.hydrate_shown_page(s, now_ms) || switched {
                 cx.notify();
             }
         });
+        if let Some(host) = self.shell.as_mut() {
+            host.pending_links = links;
+        }
     }
 
     /// Commit the shell's changes to the mounted SQLite workspace now.
@@ -469,9 +517,16 @@ impl IosEditorRuntime {
             return false;
         };
         let opened = match link {
-            DeepLink::Workspace { .. } if self.shell.as_ref().is_some_and(|h| h.sync.is_none()) => {
+            DeepLink::Workspace { .. }
+                if self
+                    .shell
+                    .as_ref()
+                    .is_some_and(|h| !h.local_catalog_mounted) =>
+            {
                 if let Some(host) = self.shell.as_mut() {
-                    host.pending_links.push(link);
+                    if !host.pending_links.contains(&link) {
+                        host.pending_links.push(link);
+                    }
                 }
                 true
             }
@@ -610,6 +665,47 @@ mod tests {
         rt.mount_shell_workspaces(base, &ids, now_ms)
     }
 
+    fn seed_empty_locals(base: &std::path::Path, ids: &[&str]) {
+        use affine_store::workspace_db::{PendingDocUpdate, WorkspaceRootDoc};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for id in ids {
+            runtime.block_on(async {
+                let store =
+                    affine_client::SqliteWorkspaceStore::open(base, "workspace", "local", id)
+                        .await
+                        .unwrap();
+                let mut root = WorkspaceRootDoc::new(*id, 1);
+                let update = root.initialize_meta().unwrap().unwrap();
+                store
+                    .storage()
+                    .push_updates_batch(
+                        &[PendingDocUpdate {
+                            doc_id: (*id).into(),
+                            update,
+                        }],
+                        None,
+                        1,
+                    )
+                    .await
+                    .unwrap();
+                store.close().await;
+            });
+        }
+    }
+
+    fn show_test_pages(rt: &mut IosEditorRuntime) {
+        with_shell(rt, |shell| {
+            let locale = shell.state.locale();
+            let theme = shell.state.resolved_theme();
+            let date = &shell.state.today_date;
+            shell.state.workspace_store =
+                affine_mobile::seed_showcase_state(locale, theme, date).workspace_store;
+        });
+    }
+
     fn mounted_id(rt: &IosEditorRuntime) -> Option<String> {
         let key = rt.shell.as_ref()?.sync.as_ref()?.mounted()?;
         Some(key.space_id.clone())
@@ -687,6 +783,7 @@ mod tests {
     fn shell_routes_page_ime_search_ime_and_back_coordinator() {
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
             .expect("shell runtime");
+        show_test_pages(&mut rt);
         let _ = rt.render_frame(0.1);
         assert_eq!(rt.shell_route(), 1, "launch shows Home");
         assert!(node_center(&rt, "mobile.tab.new_page").is_some());
@@ -815,28 +912,115 @@ mod tests {
     }
 
     #[test]
-    fn shell_workspaces_switch_tick_and_restore_through_one_store_owner() {
+    fn first_workspace_is_read_only_until_mount_and_keeps_two_documents_on_reopen() {
+        use affine_client::{DirectKind, Origin};
+        use affine_mobile::host_sync_bridge::FIRST_WORKSPACE_NAME;
+        let base = std::env::temp_dir().join(format!("affine-ios-first-{}", uuid::Uuid::new_v4()));
+        let id = "67e35dd7-ee96-4c93-b844-0ba9da349d7e";
+        let open = || {
+            IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch()).unwrap()
+        };
+        let mut writer = open();
+        assert!(mount(&mut writer, &base, &[], 10));
+        let _ = writer.render_frame(0.1);
+        if let Some((_, x, y)) = node_center(&writer, "mobile.tab.new_page") {
+            writer.dispatch_touch(1, 0, x, y);
+            writer.dispatch_touch(1, 2, x, y);
+        }
+        assert_eq!(writer.shell_route(), 1);
+        assert!(node_center(&writer, "mobile.home.doc.").is_none());
+        assert_eq!(writer.flush_shell_workspace(), -1);
+        let entry_page = crate::first_workspace::prepare_first_workspace(&base, id, 20).unwrap();
+        assert_eq!(
+            crate::first_workspace::prepare_first_workspace(&base, id, 21).unwrap(),
+            entry_page,
+        );
+        assert!(mount(&mut writer, &base, &[id], 22));
+        assert_eq!(writer.mounted_local_workspace_id(), Some(id));
+        assert_eq!(
+            with_shell(&mut writer, |s| s
+                .state
+                .active_workspace()
+                .summary
+                .name
+                .clone()),
+            FIRST_WORKSPACE_NAME
+        );
+        assert!(read_first_page(&mut writer, 1).contains("Welcome to AFFiNE"));
+        write_page(&mut writer, 2, "First persisted body");
+        write_page(&mut writer, 3, "Second persisted body");
+        assert!(writer.flush_shell_workspace() > 0);
+        drop(writer);
+
+        let mut reader = open();
+        assert!(mount(&mut reader, &base, &[id], 30));
+        assert_eq!(reader.mounted_local_workspace_id(), Some(id));
+        let docs = with_shell(&mut reader, |s| {
+            s.state
+                .active_workspace()
+                .docs()
+                .iter()
+                .map(|doc| doc.id.clone())
+                .filter(|id| id != &entry_page)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(docs.len(), 2);
+        let mut bodies = Vec::new();
+        for id in docs {
+            with_shell(&mut reader, |s| {
+                s.state.open_doc(&id, Origin::Direct(DirectKind::Link))
+            });
+            focus_page_text(&mut reader);
+            bodies.push(String::from_utf16_lossy(&reader.utf16_text()));
+            back_to_home(&mut reader);
+        }
+        bodies.sort();
+        assert_eq!(bodies, ["First persisted body", "Second persisted body"]);
+        drop(reader);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn shell_appends_a_workspace_without_reopening_the_editor_and_restores_the_last_store() {
         let base =
             std::env::temp_dir().join(format!("affine-ios-shell-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        seed_empty_locals(&base, &["ws-a"]);
         let mut writer =
             IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
                 .expect("shell runtime");
-        assert!(mount(&mut writer, &base, &["ws-a", "ws-b"], 10));
-        assert!(
-            !mount(&mut writer, &base, &["ws-a", "ws-b"], 11),
-            "one mount per shell"
-        );
+        assert!(mount(&mut writer, &base, &[], 10));
+        assert!(mount(&mut writer, &base, &["ws-a"], 11));
         let _ = writer.render_frame(0.1);
         assert_eq!(mounted_id(&writer).as_deref(), Some("ws-a"));
         assert!(
             node_center(&writer, "mobile.home.doc.").is_none(),
             "no showcase rows"
         );
-        let listed = with_shell(&mut writer, |s| s.state.workspace_store.len());
-        assert_eq!(listed, 2, "every allowlisted workspace is listed");
-
         write_page(&mut writer, 1, "Durable A");
+        tap(&mut writer, 2, "mobile.home.doc.");
+        focus_page_text(&mut writer);
+        let editor = writer.app.update(|cx| writer.root.editor(cx)).unwrap();
+        let text = writer.utf16_text();
+        assert_eq!(String::from_utf16_lossy(&text), "Durable A");
+
+        seed_empty_locals(&base, &["ws-b"]);
+        assert!(mount(&mut writer, &base, &["ws-a", "ws-b"], 12));
+        assert!(!mount(&mut writer, &base, &["ws-a", "ws-b"], 13));
+        assert_eq!(mounted_id(&writer).as_deref(), Some("ws-a"));
+        let current = writer.app.update(|cx| writer.root.editor(cx)).unwrap();
+        assert_eq!(editor.entity_id(), current.entity_id());
+        assert_eq!(writer.utf16_text(), text);
+        let listed = with_shell(&mut writer, |s| {
+            s.state
+                .workspace_store
+                .iter()
+                .map(|workspace| workspace.scope.workspace_id.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(listed, ["ws-a", "ws-b"]);
+        back_to_home(&mut writer);
+
         // One second of scheduler time runs the shell's sync tick, which commits page A.
         writer
             .dispatcher
@@ -889,6 +1073,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("affine-ios-shell-share-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        seed_empty_locals(&base, &["ws-share"]);
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
             .expect("shell runtime");
         assert!(mount(&mut rt, &base, &["ws-share"], 10));
@@ -965,6 +1150,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("affine-ios-shell-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        seed_empty_locals(&base, &["ws-link"]);
         let mut writer =
             IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
                 .expect("writer shell");
@@ -1112,6 +1298,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("affine-ios-shell-cloud-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        seed_empty_locals(&base, &["ws-local"]);
         // A cloud workspace that the catalog lists mounts through the production binder without
         // a running cloud runtime and keeps its edits.
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
@@ -1139,12 +1326,17 @@ mod tests {
         // Once the catalog lists it, the cloud workspace mounts again and decodes no page.
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
             .expect("shell runtime");
-        assert!(mount(&mut rt, &base, &["ws-local"], 50));
+        assert!(mount(&mut rt, &base, &[], 50));
+        assert!(!mount(&mut rt, &base, &["missing-local"], 50));
+        assert_eq!(mounted_id(&rt), None);
+        assert!(rt.open_shell_url("affine://workspace/cloud-notebook/unknown"));
         sign_in_and_list_cloud_notebook(&mut rt);
         rt.sync_shell_workspace();
         assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
         assert_eq!(loaded_pages(&rt), 0, "a restored mount decodes no page");
         assert_eq!(read_first_page(&mut rt, 2), "Cloud page");
+        assert!(mount(&mut rt, &base, &["ws-local"], 51));
+        assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
         drop(rt);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1155,6 +1347,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("affine-ios-shell-mode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        seed_empty_locals(&base, &["ws-link"]);
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
             .expect("shell runtime");
         assert!(mount(&mut rt, &base, &["ws-link"], 10));
@@ -1289,6 +1482,7 @@ mod tests {
     fn shell_export_sheet_offers_png_beside_markdown_and_pdf() {
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch())
             .expect("shell runtime");
+        show_test_pages(&mut rt);
         let _ = rt.render_frame(0.1);
         tap(&mut rt, 1, "mobile.home.doc.");
         assert_eq!(rt.shell_route(), 5);
@@ -1622,6 +1816,7 @@ mod tests {
         assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
         let _ = rt.render_frame(0.3);
 
+        show_test_pages(&mut rt);
         tap(&mut rt, 1, "mobile.home.doc.");
         assert_eq!(rt.shell_route(), 5);
         focus_page_text(&mut rt);
@@ -1761,6 +1956,7 @@ mod tests {
         launch.configure = Some(configure);
         let mut rt = IosEditorRuntime::new_shell(390.0, 844.0, 3.0, FormFactor::Phone, &launch)
             .expect("shell runtime");
+        show_test_pages(&mut rt);
         let _ = rt.render_frame(0.1);
         tap(&mut rt, 1, "mobile.home.doc.");
         assert_eq!(rt.shell_route(), 5);

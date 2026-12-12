@@ -1845,7 +1845,9 @@ final class MetalHostViewController:
   UIEditMenuInteractionDelegate
 {
   let root: MetalHostRoot
-  private var shellWorkspaceMounted = false
+  private var shellSyncStarted = false
+  private var shellLocalWorkspaceIds: Set<String> = []
+  private var cloudRestoreStarted = false
   /// Shell links that arrived before the host existed.
   private var pendingShellUrls: [URL] = []
 
@@ -1991,11 +1993,10 @@ final class MetalHostViewController:
       wakeDisplayLink()
       return opened
     case "share-inbox":
-      guard let handle = hostHandle else {
-        return false
-      }
       drainPendingShareInboxInBackground()
-      affine_ios_host_request_frame(handle)
+      if let handle = hostHandle {
+        affine_ios_host_request_frame(handle)
+      }
       wakeDisplayLink()
       return true
     default:
@@ -2005,7 +2006,7 @@ final class MetalHostViewController:
 
   /// Writes one share item through the shell while it shows `spaceId`; `nil` otherwise.
   private func ingestIntoShell(spaceId: String, request: String, blob: Data) -> String? {
-    guard shellWorkspaceMounted, let handle = hostHandle else {
+    guard !shellLocalWorkspaceIds.isEmpty, let handle = hostHandle else {
       return nil
     }
     let ptr: UnsafeMutablePointer<CChar>? = spaceId.withCString { cSpace in
@@ -2025,20 +2026,25 @@ final class MetalHostViewController:
   }
 
   private func drainPendingShareInboxInBackground() {
-    guard bootstrapCoordinator.imported,
-      root != .shell || bootstrapCoordinator.allowlistedLocalIds.isEmpty || shellWorkspaceMounted
-    else {
-      return
-    }
-    let preferredWorkspaceId = bootstrapCoordinator.lastSnapshot?.entries["last_workspace_id"]
-    let activeWorkspace = preferredWorkspaceId.flatMap { bootstrapCoordinator.workspace(id: $0) }
-      ?? bootstrapCoordinator.allowlistedLocalIds
-        .compactMap { bootstrapCoordinator.workspace(id: $0) }
-        .first
+    guard bootstrapCoordinator.imported else { return }
     let mountedMap = bootstrapCoordinator.mountedWorkspacesSnapshot()
-    for (spaceId, workspace) in mountedMap {
+    let activeWorkspace: WorkspaceStorageBridge?
+    let shellIngest: ShareExtensionBridge.ShellIngest?
+    if root == .shell {
+      guard !shellLocalWorkspaceIds.isEmpty,
+        mountedMap.keys.allSatisfy(shellLocalWorkspaceIds.contains),
+        let handle = hostHandle
+      else {
+        return
+      }
+      if let id = affine_ios_host_shell_mounted_local_workspace_id(handle) {
+        activeWorkspace = mountedMap[String(cString: id)]
+        affine_ios_string_free(id)
+      } else {
+        activeWorkspace = nil
+      }
       // The drain runs on a background queue; the shell lives on the main thread.
-      workspace.shellIngest = { [weak self] request, blob in
+      shellIngest = { [weak self] spaceId, request, blob in
         let controller = self
         let ingest: @Sendable () -> String? = {
           MainActor.assumeIsolated {
@@ -2047,10 +2053,16 @@ final class MetalHostViewController:
         }
         return Thread.isMainThread ? ingest() : DispatchQueue.main.sync(execute: ingest)
       }
+    } else {
+      let lastUsed = bootstrapCoordinator.lastSnapshot?.entries["last_workspace_id"]
+      activeWorkspace = lastUsed.flatMap { mountedMap[$0] }
+        ?? bootstrapCoordinator.allowlistedLocalIds.lazy.compactMap { mountedMap[$0] }.first
+      shellIngest = nil
     }
     shareExtensionBridge.drainInBackground(
       workspace: activeWorkspace,
       mountedWorkspaces: mountedMap,
+      shellIngest: shellIngest,
       onMainThreadCompletion: { [weak self] (ingested: Int) in
         guard let self, ingested > 0, let handle = self.hostHandle else {
           return
@@ -2190,6 +2202,8 @@ final class MetalHostViewController:
       hapticsBridge.prepareAll()
     }
     observeNotifications()
+    // Bind device preferences before the first visible frame.
+    _ = mountShellWorkspaceIfNeeded(includeLocalWorkspaces: false)
     startDisplayLink()
     if view.window != nil {
       retryBootstrapIfNeeded()
@@ -2222,10 +2236,14 @@ final class MetalHostViewController:
   @MainActor
   func retryBootstrapIfNeeded() {
     guard bootstrapTask == nil else { return }
-    if bootstrapCoordinator.imported {
-      if mountShellWorkspaceIfNeeded() {
-        drainPendingShareInboxInBackground()
+    if bootstrapCoordinator.hasValidatedSnapshot {
+      do {
+        try bootstrapCoordinator.retryFailedWorkspaceMounts()
+        lastBootstrapError = nil
+      } catch {
+        lastBootstrapError = error
       }
+      finishBootstrapAttempt()
       return
     }
     bootstrapTask = Task { @MainActor [weak self] in
@@ -2235,16 +2253,39 @@ final class MetalHostViewController:
       defer { self.bootstrapTask = nil }
       do {
         _ = try await self.bootstrapCoordinator.bootstrapFromLegacyStorage()
-        guard !Task.isCancelled else { return }
         self.lastBootstrapError = nil
-        self.cloudBridge?.presentationWindow = self.view.window
-        self.cloudBridge?.restore()
-        _ = self.mountShellWorkspaceIfNeeded()
-        self.drainPendingShareInboxInBackground()
       } catch {
         self.lastBootstrapError = error
       }
+      guard !Task.isCancelled else { return }
+      self.finishBootstrapAttempt()
     }
+  }
+
+  private func finishBootstrapAttempt() {
+    if bootstrapCoordinator.imported {
+      do {
+        if root == .shell, let handle = hostHandle,
+          bootstrapCoordinator.canCreateDefaultWorkspace,
+          UIApplication.shared.isProtectedDataAvailable,
+          affine_ios_host_first_workspace_has_no_cloud_target(handle),
+          SystemKeychainStore().hasNoRestorableCredentials()
+        {
+          try bootstrapCoordinator.createFirstLocalWorkspaceIfNeeded(nowMs: Self.nowMs, cloudIsClear: true)
+        }
+        lastBootstrapError = nil
+      } catch {
+        lastBootstrapError = error
+      }
+    }
+    if mountShellWorkspaceIfNeeded() {
+      shareExtensionBridge.resetFailedBackoff()
+    }
+    if !cloudRestoreStarted {
+      cloudBridge?.presentationWindow = view.window
+      cloudRestoreStarted = cloudBridge?.restore() == true
+    }
+    drainPendingShareInboxInBackground()
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -2792,10 +2833,8 @@ final class MetalHostViewController:
 
   /// A device that was locked at launch kept its accounts as `vault_locked`; load them again.
   @objc private func handleProtectedDataAvailable() {
-    guard bootstrapCoordinator.imported else {
-      return
-    }
-    cloudBridge?.restore()
+    cloudRestoreStarted = false
+    retryBootstrapIfNeeded()
   }
 
   @objc private func handleKeyboardNotification() {
@@ -2812,33 +2851,38 @@ final class MetalHostViewController:
     bootstrapCoordinator.checkpointAllPassive()
   }
 
-  /// Lists the allowlisted local workspaces that bootstrap opened in the shell in place of the
-  /// showcase. Rust mounts the one that the shell showed last, else the legacy last used one,
-  /// which comes first, else the first.
-  private func mountShellWorkspaceIfNeeded() -> Bool {
-    guard root == .shell, !shellWorkspaceMounted else { return false }
-    bootstrapCoordinator.closeAllForShell()
+  /// Deliver checked local workspaces in legacy selection order, or start cloud-only sync.
+  private func mountShellWorkspaceIfNeeded(includeLocalWorkspaces: Bool = true) -> Bool {
+    guard root == .shell else { return false }
     let lastUsed = bootstrapCoordinator.lastSnapshot?.entries["last_workspace_id"]
     var spaceIds: [String] = []
-    for id in (lastUsed.map { [$0] } ?? []) + bootstrapCoordinator.allowlistedLocalIds
-    where bootstrapCoordinator.workspace(id: id) != nil && !spaceIds.contains(id) {
-      spaceIds.append(id)
+    if includeLocalWorkspaces && bootstrapCoordinator.hasValidatedSnapshot {
+      for id in (lastUsed.map { [$0] } ?? []) + bootstrapCoordinator.allowlistedLocalIds
+      where bootstrapCoordinator.workspace(id: id) != nil && !spaceIds.contains(id) {
+        spaceIds.append(id)
+      }
     }
-    guard let handle = hostHandle, !spaceIds.isEmpty,
-      let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+    let localIds = Set(spaceIds)
+    guard let handle = hostHandle, !shellSyncStarted || !localIds.isSubset(of: shellLocalWorkspaceIds),
+      let documents = bootstrapCoordinator.documentsDirectory,
       let idsData = try? JSONSerialization.data(withJSONObject: spaceIds),
       let idsJson = String(data: idsData, encoding: .utf8)
     else {
       return false
     }
-    shellWorkspaceMounted = documents.path.withCString { base in
+    if !spaceIds.isEmpty {
+      bootstrapCoordinator.closeAllForShell()
+    }
+    let updated = documents.path.withCString { base in
       idsJson.withCString { ids in
         mountShell(handle, base, ids, Self.nowMs)
       }
     }
-    affine_ios_host_request_frame(handle)
     wakeDisplayLink()
-    return shellWorkspaceMounted
+    guard updated else { return false }
+    shellSyncStarted = true
+    shellLocalWorkspaceIds.formUnion(localIds)
+    return !spaceIds.isEmpty
   }
 
   /// Lets the shell follow the system appearance while the app runs.
@@ -2860,7 +2904,7 @@ final class MetalHostViewController:
 
   /// Frees the block search index of the shown workspace. The next search builds it again.
   private func releaseShellMemory() {
-    guard root == .shell, shellWorkspaceMounted, let handle = hostHandle else {
+    guard root == .shell, let handle = hostHandle else {
       return
     }
     _ = affine_ios_host_shell_release_memory(handle)
@@ -2868,7 +2912,7 @@ final class MetalHostViewController:
 
   /// Commits the shell's local changes to its SQLite workspace.
   func flushShellWorkspace() {
-    guard shellWorkspaceMounted, let handle = hostHandle else {
+    guard root == .shell, let handle = hostHandle else {
       return
     }
     _ = affine_ios_host_shell_flush_workspace(handle)
