@@ -4,6 +4,8 @@
 //! `ui::WgpuRenderer` + `ui::CosmicTextSystem`) and on JVM/Linux/macOS parity
 //! hosts via `editor_fallback`.
 
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub(crate) mod serif;
 mod window;
 
 use std::{

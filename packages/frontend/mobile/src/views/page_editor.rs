@@ -12,7 +12,7 @@ use blocksuite_playground_doc::{
 };
 use playground::{
     FormFactor, PlaygroundMode, PlaygroundOptions, PlaygroundTheme, PlaygroundView,
-    room_client::DocState,
+    block_flow::EditorTypography, room_client::DocState,
 };
 use ui::{Context, Entity, Window, prelude::*};
 use ui_tokens::ThemeMode;
@@ -574,7 +574,14 @@ impl EmbeddedPageEditor {
             pv.set_locale(locale, cx);
             pv.set_mode_immediate(mode, cx);
             if pv.editor_font_style() != editor_font_style {
-                pv.set_editor_font_style(editor_font_style, cx);
+                if let Some(family) = crate::page_serif_family(cx, editor_font_style) {
+                    let typography =
+                        EditorTypography::new(editor_font_style, pv.editor_font_size())
+                            .with_serif_family(family.into());
+                    pv.set_editor_typography(typography, cx);
+                } else {
+                    pv.set_editor_font_style(editor_font_style, cx);
+                }
             }
             // A phone editor starts with Database edits gated, so the first sync applies the
             // gates too. Each gate change leaves the editor in one consistent state.
@@ -1070,6 +1077,120 @@ mod tests {
             })
             .expect("cycle font style");
             platform.run_until_parked();
+        }
+    }
+
+    #[test]
+    fn page_serif_font_uses_one_load_for_all_editors_and_shapes_title_and_body() {
+        use std::cell::Cell;
+
+        use playground::{EditorFontStyle::*, PlaygroundView, block_flow::FlowKind};
+        use ui_tokens::{FONT_CODE, FONT_SANS};
+
+        thread_local! {
+            static LOADS: Cell<u32> = const { Cell::new(0) };
+        }
+
+        for (loader, serif, changes_width) in [
+            (
+                (|_| {
+                    LOADS.set(LOADS.get() + 1);
+                    "Source Serif 4"
+                }) as fn(&ui::TextSystem) -> &'static str,
+                "Source Serif 4",
+                true,
+            ),
+            (
+                |_: &ui::TextSystem| {
+                    LOADS.set(LOADS.get() + 1);
+                    FONT_SANS
+                },
+                FONT_SANS,
+                false,
+            ),
+        ] {
+            LOADS.set(0);
+            let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+            let (platform, app, window, headless) = mount(state);
+            app.update(|cx| {
+                crate::set_page_serif_font_loader(cx, loader);
+                #[cfg(not(any(
+                    target_family = "wasm",
+                    target_os = "ios",
+                    target_os = "android"
+                )))]
+                PlaygroundView::register_editor_serif(cx);
+                window.update(cx, |shell, _, cx| {
+                    shell
+                        .state
+                        .open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+                    cx.notify();
+                })
+            })
+            .unwrap();
+
+            let mut widths = Vec::new();
+            for (style, family, loads, reopen) in [
+                (Sans, FONT_SANS, 0, false),
+                (Serif, serif, 1, false),
+                (Mono, FONT_CODE, 1, false),
+                (Serif, serif, 1, true),
+                (Sans, FONT_SANS, 1, false),
+            ] {
+                app.update(|cx| {
+                    crate::set_page_serif_font_loader(cx, loader);
+                    window.update(cx, |shell, _, cx| {
+                        if reopen {
+                            shell.page_editor.drop_editor();
+                        }
+                        shell.state.settings.editor_font_style = style;
+                        cx.notify();
+                    })
+                })
+                .unwrap();
+                platform.run_until_parked();
+                headless.request_frame();
+
+                let measured = app
+                    .update(|cx| {
+                        window.update(cx, |shell, _, cx| {
+                            let editor = shell.page_editor.entity().unwrap().read(cx);
+                            assert_eq!(editor.editor_font_style(), style);
+                            assert_eq!(editor.editor_font_family().as_ref(), family);
+                            let layout = editor.flow_layout().unwrap();
+                            [
+                                FlowKind::Title,
+                                FlowKind::Paragraph(super::ParagraphType::Text),
+                            ]
+                            .map(|kind| {
+                                layout
+                                    .blocks
+                                    .iter()
+                                    .find(|block| block.body.kind == kind)
+                                    .unwrap()
+                                    .body
+                                    .text
+                                    .as_ref()
+                                    .unwrap()
+                                    .layout
+                                    .natural_width()
+                            })
+                        })
+                    })
+                    .unwrap();
+                assert_eq!(LOADS.get(), loads);
+                widths.push(measured);
+            }
+
+            for column in 0..2 {
+                assert_eq!(widths[0][column], widths[4][column]);
+                assert_eq!(widths[1][column], widths[3][column]);
+                assert_ne!(widths[1][column], widths[2][column]);
+                assert_eq!(widths[0][column] != widths[1][column], changes_width);
+            }
+            eprintln!(
+                "{serif}: title and body widths in Sans, Serif, Mono, Serif, Sans: {widths:?}"
+            );
         }
     }
 }

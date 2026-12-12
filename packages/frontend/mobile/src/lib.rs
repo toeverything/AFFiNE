@@ -44,9 +44,10 @@ mod telemetry_hub;
 pub mod views;
 pub mod workspace_bridge;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::LazyCell, sync::Arc};
 
-use ui::App;
+use playground::EditorFontStyle;
+use ui::{App, Global, TextSystem};
 use ui_tokens::{bundled_font_bytes, bundled_script_font_bytes};
 
 pub use a11y::{
@@ -101,6 +102,28 @@ pub fn register_mobile_fonts(cx: &App) -> anyhow::Result<()> {
     let fonts: Vec<Cow<'static, [u8]>> = base_fonts.collect();
 
     cx.text_system().add_fonts(fonts)
+}
+
+struct PageSerifFont(LazyCell<&'static str, Box<dyn FnOnce() -> &'static str>>);
+
+impl Global for PageSerifFont {}
+
+/// Set the font loader for the application's text system before opening the first page.
+pub fn set_page_serif_font_loader(
+    cx: &mut App,
+    load: impl FnOnce(&TextSystem) -> &'static str + 'static,
+) {
+    if !cx.has_global::<PageSerifFont>() {
+        let text = Arc::clone(cx.text_system());
+        cx.set_global(PageSerifFont(LazyCell::new(Box::new(move || load(&text)))));
+    }
+}
+
+fn page_serif_family(cx: &App, style: EditorFontStyle) -> Option<&'static str> {
+    if style != EditorFontStyle::Serif || !cx.has_global::<PageSerifFont>() {
+        return None;
+    }
+    Some(*cx.global::<PageSerifFont>().0)
 }
 
 #[cfg(not(target_family = "wasm"))]

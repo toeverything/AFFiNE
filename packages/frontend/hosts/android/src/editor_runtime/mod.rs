@@ -127,6 +127,10 @@ impl AndroidEditorRuntime {
 
         let platform = Rc::new(AndroidEditorPlatform::new(w, h, d));
         let platform_ref = Rc::clone(&platform);
+        #[cfg(target_os = "android")]
+        let serif_platform = shell
+            .as_ref()
+            .map(|_| ui::Platform::text_system(platform.as_ref()));
         let root_slot: Rc<RefCell<Option<RuntimeRoot>>> = Rc::new(RefCell::new(None));
         let root_slot_init = Rc::clone(&root_slot);
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(w), px(h)));
@@ -134,6 +138,12 @@ impl AndroidEditorRuntime {
         let app = Application::with_platform(platform).run_embedded(move |cx| {
             let _ = affine_mobile::register_mobile_fonts(cx);
             let _ = playground::register_bundled_fonts(cx);
+            #[cfg(target_os = "android")]
+            if let Some(platform_text) = serif_platform {
+                affine_mobile::set_page_serif_font_loader(cx, move |text| {
+                    crate::editor_platform::serif::load(text, platform_text.as_ref())
+                });
+            }
             if let Ok(handle) = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

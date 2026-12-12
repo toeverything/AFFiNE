@@ -48,7 +48,7 @@ impl EditorFontStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorTypography {
     style: EditorFontStyle,
-    custom_family: Option<SharedString>,
+    family_override: Option<SharedString>,
     size_px: f32,
 }
 
@@ -62,7 +62,7 @@ impl EditorTypography {
     pub fn new(style: EditorFontStyle, size_px: f32) -> Self {
         Self {
             style,
-            custom_family: None,
+            family_override: None,
             size_px: EDITOR_FONT_SIZE_DEFAULT,
         }
         .with_size(size_px)
@@ -79,17 +79,28 @@ impl EditorTypography {
 
     pub fn with_custom_family(mut self, family: Option<SharedString>) -> Self {
         if self.style == EditorFontStyle::Custom {
-            self.custom_family = family;
+            self.family_override = family;
+        }
+        self
+    }
+
+    pub fn with_serif_family(mut self, family: SharedString) -> Self {
+        if self.style == EditorFontStyle::Serif {
+            self.family_override = Some(family);
         }
         self
     }
 
     pub fn custom_family(&self) -> Option<&SharedString> {
-        self.custom_family.as_ref()
+        if self.style == EditorFontStyle::Custom {
+            self.family_override.as_ref()
+        } else {
+            None
+        }
     }
 
     pub fn family(&self) -> SharedString {
-        self.custom_family
+        self.family_override
             .clone()
             .unwrap_or_else(|| self.style.family().into())
     }
