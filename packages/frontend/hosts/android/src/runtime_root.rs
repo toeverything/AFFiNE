@@ -4,8 +4,12 @@
 //! `InputConnection`, selection handles, and selection actions reach the root editor, or the
 //! shell's embedded editor while the shell shows a `Page` route.
 
-use affine_mobile::host_sync_bridge::HostSyncBridge;
+use std::{cell::Cell, rc::Rc};
+
+use affine_client::Scope;
+use affine_mobile::host_sync_bridge::{DeepLink, HostSyncBridge};
 use affine_mobile::{InMemoryPlatformAccessibility, MobileRoute, MobileSheet, MobileShellView};
+use affine_store::AccountScope;
 use anyhow::Context as _;
 use playground::PlaygroundView;
 use ui::{
@@ -89,6 +93,51 @@ pub(crate) struct ShellHost {
     pub(crate) runtime: Option<TokioStoreRuntime>,
     /// Unix epoch milliseconds and scheduler time of the mount.
     pub(crate) epoch: Option<(i64, Instant)>,
-    /// Workspace links that wait for the mount.
-    pub(crate) pending_links: Vec<affine_mobile::host_sync_bridge::DeepLink>,
+    /// The last workspace link that waits for the workspace list.
+    pub(crate) pending_link: Option<PendingWorkspaceLink>,
+    /// The vault or workspace list has new data to apply to a waiting link.
+    pub(crate) catalog_changed: Rc<Cell<bool>>,
+}
+
+pub(crate) struct PendingWorkspaceLink {
+    pub(crate) link: DeepLink,
+    pub(crate) navigation: LinkNavigation,
+    pub(crate) account: Option<(AccountScope, Option<u64>)>,
+}
+
+/// The place that a late link can leave, until the person navigates somewhere else.
+pub(crate) struct LinkNavigation {
+    scope: Scope,
+    visit: Option<u64>,
+    route: MobileRoute,
+    sheet: MobileSheet,
+}
+
+impl LinkNavigation {
+    pub(crate) fn of(shell: &MobileShellView) -> Self {
+        let state = &shell.state;
+        let workspace = state.active_workspace();
+        Self {
+            scope: workspace.scope.clone(),
+            visit: workspace
+                .history
+                .current()
+                .map(affine_client::NavEntry::visit_seq),
+            route: state.route.clone(),
+            sheet: state.active_sheet,
+        }
+    }
+
+    pub(crate) fn is_current(&self, shell: &MobileShellView) -> bool {
+        let state = &shell.state;
+        let workspace = state.active_workspace();
+        self.scope == workspace.scope
+            && self.visit
+                == workspace
+                    .history
+                    .current()
+                    .map(affine_client::NavEntry::visit_seq)
+            && self.route == state.route
+            && self.sheet == state.active_sheet
+    }
 }

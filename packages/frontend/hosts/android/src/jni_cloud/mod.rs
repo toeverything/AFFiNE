@@ -729,14 +729,26 @@ mod tests {
         );
         assert_ne!(id, 0);
         assert!(cloud_send(id, Some(CloudCommand::Restore), 1));
-        // An empty DataStore has no legacy entry and no vault entry, so restore finishes
-        // without a host call. The next command answers with an error event.
+        // An empty DataStore needs no Keystore call. Restore posts ready before the next
+        // command answers with an error event.
         let callback = "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22c%22%2C%22state%22%3A%22s%22%7D";
         assert!(cloud_send(
             id,
             Some(CloudCommand::OpenUrl(callback.into())),
             2
         ));
+        let ready = cloud_next_call(id);
+        assert_eq!(with_call(id, ready, call_kind), Some(CLOUD_CALL_EVENT));
+        let body = with_call(id, ready, |kind| call_body(kind).map(<[u8]>::to_vec))
+            .flatten()
+            .expect("restore event body");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).expect("restore event JSON"),
+            serde_json::json!({ "type": "accountRestore", "state": "ready" }),
+        );
+        assert!(!cloud_complete(id, ready, HostReply::default()));
+        cloud_release(id, ready);
+        assert_eq!(with_call(id, ready, call_kind), None);
         let call = cloud_next_call(id);
         assert_eq!(with_call(id, call, call_kind), Some(CLOUD_CALL_EVENT));
         let event = with_call(id, call, |kind| call_body(kind).map(<[u8]>::to_vec)).flatten();

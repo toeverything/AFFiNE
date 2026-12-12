@@ -5,7 +5,7 @@ use affine_client::remote::{InviteToken, PublicDocAddress};
 use affine_store::CanonicalOrigin;
 use ui::Context;
 
-use super::{DeepLink, WorkspaceKey};
+use super::{DeepLink, HostSyncBridge, WorkspaceKey};
 use crate::{MobileShellView, state::MobileAppState};
 
 impl MobileShellView {
@@ -13,6 +13,27 @@ impl MobileShellView {
     /// the `Search` query can take input.
     pub fn has_text_field(&mut self) -> bool {
         self.state.active_text_field().is_some() || self.contributed_sheet_takes_text()
+    }
+}
+
+impl HostSyncBridge {
+    /// Whether a workspace link names a workspace that the host can select now.
+    pub fn lists_workspace_link(&self, shell: &MobileShellView, link: &DeepLink) -> bool {
+        let DeepLink::Workspace {
+            origin,
+            workspace_id,
+            ..
+        } = link
+        else {
+            return false;
+        };
+        linked_workspace(&shell.state, origin.as_ref(), workspace_id).is_some_and(|idx| {
+            if shell.state.workspace_store[idx].summary.is_cloud {
+                !shell.native_accounts_restoring()
+            } else {
+                !self.local_catalog_pending
+            }
+        })
     }
 }
 

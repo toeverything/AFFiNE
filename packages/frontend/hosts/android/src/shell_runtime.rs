@@ -11,6 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use affine_client::AccountAccess;
 use affine_mobile::{
     BackOutcome, MobileBackCoordinator, MobileRoute, MobileSheet, MobileShellView, MobileTab,
     NativeSelectionUi, ThemePreference,
@@ -18,12 +19,13 @@ use affine_mobile::{
         DeepLink, HostSyncBridge, LocalWorkspace, open_reader_link, parse_deep_link,
     },
 };
+use affine_store::AccountScope;
 use playground::{FormFactor, PlaygroundTheme};
 use ui::{AppContext, Context};
 
 use super::{
     editor_runtime::AndroidEditorRuntime,
-    runtime_root::{RuntimeRoot, ShellHost},
+    runtime_root::{LinkNavigation, PendingWorkspaceLink, RuntimeRoot, ShellHost},
     shell_workspace::{ShellLaunch, TokioStoreRuntime},
 };
 
@@ -54,9 +56,11 @@ impl AndroidEditorRuntime {
             sync: None,
             runtime: None,
             epoch: None,
-            pending_links: Vec::new(),
+            pending_link: None,
+            catalog_changed: Default::default(),
         };
         let sink = host.a11y.clone();
+        let catalog_changed = host.catalog_changed.clone();
         let configure = launch.configure;
         Self::open(
             width_dp,
@@ -77,6 +81,7 @@ impl AndroidEditorRuntime {
                     shell.enable_native_media();
                     shell.enable_native_export(true);
                     shell.set_native_auth_dispatch(super::cloud::dispatch_shell_auth);
+                    shell.on_native_catalog_changed(move || catalog_changed.set(true));
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
                     shell.set_stream_ports(std::rc::Rc::new(super::cloud::active_byte_stream_port));
@@ -407,14 +412,29 @@ impl AndroidEditorRuntime {
                 name: id.clone(),
             })
             .collect();
+        let mut pending = host.pending_link.take();
         let mounted = !entries.is_empty()
             && self
                 .with_shell_sync(|sync, s, _, cx| {
+                    let first_mount = sync.mounted().is_none();
+                    pending = pending.take().filter(|link| link.navigation.is_current(s));
                     let mounted = sync.mount(s, &entries, now_ms, cx).is_ok();
+                    if first_mount
+                        && mounted
+                        && let Some(link) = &mut pending
+                    {
+                        link.navigation = LinkNavigation::of(s);
+                    }
                     cx.notify();
                     mounted
                 })
                 .unwrap_or(false);
+        if let Some(host) = self.shell.as_mut() {
+            host.pending_link = pending;
+            if !entries.is_empty() {
+                host.catalog_changed.set(true);
+            }
+        }
         // A page that a link opened loads before the first frame shows it.
         self.sync_shell_workspace();
         self.window.request_frame_now();
@@ -424,32 +444,34 @@ impl AndroidEditorRuntime {
     /// Mount the workspace that the shell selected, then load the page that it shows from
     /// SQLite before it renders.
     pub(crate) fn sync_shell_workspace(&mut self) {
+        let Some(host) = self.shell.as_mut() else {
+            return;
+        };
+        let mut pending = host.pending_link.take();
+        let catalog_changed = host.catalog_changed.replace(false);
         let _ = self.with_shell_sync(|sync, s, now_ms, cx| {
+            pending = pending.take().filter(|link| {
+                link.navigation.is_current(s)
+                    && link.account.as_ref().is_none_or(|(scope, epoch)| {
+                        s.state.cloud.active_account.as_ref() == Some(scope)
+                            && s.state.cloud.session_epoch_for(scope) == *epoch
+                            && s.state.cloud.effective_access(scope) == AccountAccess::Active
+                    })
+            });
             let switched = sync.reconcile(s, now_ms, cx);
+            let probe_finished = sync.mounted().is_some_and(|key| key.account.is_some())
+                && s.finish_native_legacy_probe();
+            if (catalog_changed || probe_finished)
+                && let Some(link) = pending.take()
+            {
+                pending = Self::open_workspace_link(sync, s, link.link, now_ms, cx).1;
+            }
             if sync.hydrate_shown_page(s, now_ms) || switched {
                 cx.notify();
             }
         });
-        let Some(host) = self.shell.as_mut() else {
-            return;
-        };
-        // An empty local list can leave the first mount to the cloud catalog.
-        if !host.pending_links.is_empty()
-            && host
-                .sync
-                .as_ref()
-                .and_then(HostSyncBridge::mounted)
-                .is_some()
-        {
-            let links = std::mem::take(&mut host.pending_links);
-            let _ = self.with_shell_sync(|sync, s, now_ms, cx| {
-                for link in links {
-                    sync.open_deep_link(s, link, now_ms, cx);
-                }
-                if sync.hydrate_shown_page(s, now_ms) {
-                    cx.notify();
-                }
-            });
+        if let Some(host) = self.shell.as_mut() {
+            host.pending_link = pending;
         }
     }
 
@@ -554,41 +576,107 @@ impl AndroidEditorRuntime {
         written
     }
 
-    /// Open an `affine://` or server link in the shell. A workspace link waits for the mount.
+    /// Open an `affine://` or server link in the shell. A workspace link can wait for its list.
     /// Returns `false` for a URL that is not a shell link.
     pub(crate) fn open_shell_url(&mut self, url: &str) -> bool {
         let (Some(link), Some(shell)) = (parse_deep_link(url), self.root.shell()) else {
             return false;
         };
-        let opened = match link {
-            DeepLink::Workspace { .. }
-                if self.shell.as_ref().is_some_and(|h| {
-                    h.sync.as_ref().and_then(HostSyncBridge::mounted).is_none()
-                }) =>
-            {
-                if let Some(host) = self.shell.as_mut() {
-                    host.pending_links.push(link);
-                }
-                true
-            }
-            DeepLink::Workspace { .. } => self
-                .with_shell_sync(|sync, s, now_ms, cx| sync.open_deep_link(s, link, now_ms, cx))
-                .unwrap_or(false),
-            link => self
-                .app
-                .update(|cx| {
-                    shell.update(cx, |s, _, cx| {
-                        let opened = open_reader_link(s, link, cx);
-                        cx.notify();
-                        opened
+        let (opened, pending) = match link {
+            link @ DeepLink::Workspace { .. } => {
+                if self.shell.as_ref().is_some_and(|h| h.sync.is_some()) {
+                    self.with_shell_sync(|sync, s, now_ms, cx| {
+                        Self::open_workspace_link(sync, s, link, now_ms, cx)
                     })
-                })
-                .unwrap_or(false),
+                    .unwrap_or((false, None))
+                } else {
+                    self.app
+                        .update(|cx| {
+                            shell.read_with(cx, |s, _| {
+                                (true, Some(PendingWorkspaceLink::new(link, s)))
+                            })
+                        })
+                        .unwrap_or((false, None))
+                }
+            }
+            link => {
+                let opened = self
+                    .app
+                    .update(|cx| {
+                        shell.update(cx, |s, _, cx| {
+                            let opened = open_reader_link(s, link, cx);
+                            cx.notify();
+                            opened
+                        })
+                    })
+                    .unwrap_or(false);
+                (opened, None)
+            }
         };
+        if opened && let Some(host) = self.shell.as_mut() {
+            host.pending_link = pending;
+        }
         self.sync_shell_workspace();
         self.window.request_frame_now();
         opened
     }
+
+    fn open_workspace_link(
+        sync: &mut HostSyncBridge,
+        shell: &mut MobileShellView,
+        link: DeepLink,
+        now_ms: i64,
+        cx: &mut Context<MobileShellView>,
+    ) -> (bool, Option<PendingWorkspaceLink>) {
+        if let DeepLink::Workspace { origin, .. } = &link {
+            let mounted = sync.mounted();
+            let waiting_for_probe = !mounted.is_some_and(|key| key.account.is_some())
+                && shell.native_legacy_probe_pending(origin.as_ref());
+            if !waiting_for_probe && sync.lists_workspace_link(shell, &link) {
+                return (sync.open_deep_link(shell, link, now_ms, cx), None);
+            }
+            let waiting_for_mount = origin.is_none()
+                && shell.native_local_catalog_ready().map_or_else(
+                    || mounted.is_none() && !shell.native_account_restore_settled(),
+                    |ready| !ready,
+                );
+            if waiting_for_probe
+                || waiting_for_mount
+                || shell.native_catalog_pending(origin.as_ref())
+            {
+                return (true, Some(PendingWorkspaceLink::new(link, shell)));
+            }
+            if mounted.is_some() && origin.is_some() {
+                return (sync.open_deep_link(shell, link, now_ms, cx), None);
+            }
+        }
+        (open_reader_link(shell, link, cx), None)
+    }
+}
+
+impl PendingWorkspaceLink {
+    fn new(link: DeepLink, shell: &MobileShellView) -> Self {
+        let account = link_account(shell, &link);
+        Self {
+            link,
+            navigation: LinkNavigation::of(shell),
+            account,
+        }
+    }
+}
+
+fn link_account(shell: &MobileShellView, link: &DeepLink) -> Option<(AccountScope, Option<u64>)> {
+    let DeepLink::Workspace { origin, .. } = link else {
+        return None;
+    };
+    let cloud = &shell.state.cloud;
+    let scope = cloud.active_account.as_ref()?;
+    let origin = origin.as_ref().map_or_else(
+        || cloud.official_cloud_url(),
+        affine_store::CanonicalOrigin::as_str,
+    );
+    (scope.origin.as_str() == origin && cloud.effective_access(scope) == AccountAccess::Active)
+        .then(|| (scope.clone(), cloud.session_epoch_for(scope)))
 }
 
 #[cfg(test)]
@@ -1236,9 +1324,9 @@ mod tests {
         assert_eq!(rt.shell_route(), 1);
         assert!(!mount(&mut rt, &base, &[], 19));
         assert_eq!(rt.shell_route(), 1);
-        assert_eq!(rt.shell.as_ref().unwrap().pending_links.len(), 1);
+        assert!(rt.shell.as_ref().unwrap().pending_link.is_some());
         assert!(rt.open_shell_url(&format!("affine://workspace/ws-link/{doc_id}")));
-        assert_eq!(rt.shell.as_ref().unwrap().pending_links.len(), 2);
+        assert!(rt.shell.as_ref().unwrap().pending_link.is_some());
         assert!(mount(&mut rt, &base, &["ws-link"], 20));
         let _ = rt.render_frame();
         assert_eq!(rt.shell_route(), 5, "the link opened its page");
@@ -1304,19 +1392,29 @@ mod tests {
         assert_ne!(url, official_cloud_base_url(PlatformKind::Ios, channel));
     }
 
-    fn sign_in_and_list_cloud_notebook(rt: &mut AndroidEditorRuntime) {
+    const SELF_HOSTED_TEST_SERVER_ID: &str = "test-server";
+
+    fn sign_in_and_list_cloud_notebook(rt: &mut AndroidEditorRuntime, origin: &str) {
         let account = affine_store::AccountScope {
-            origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro").expect("origin"),
+            origin: affine_store::CanonicalOrigin::parse(origin).expect("origin"),
             user_id: "alice".into(),
         };
         with_shell(rt, |s| {
+            if origin != s.state.cloud.official_cloud_url() {
+                s.state
+                    .cloud
+                    .registry
+                    .add_self_hosted_server(SELF_HOSTED_TEST_SERVER_ID, origin, None)
+                    .unwrap();
+                s.persist_native_servers();
+            }
             s.state
                 .register_signed_in_account(account.clone(), "lin@example.com", "Cloud", 0.0);
             s.state.cloud.active_account = Some(account);
             s.state
                 .workspace_store
                 .push(affine_mobile::WorkspaceData::empty(
-                    affine_client::Scope::new("alice", "https://app.affine.pro", "cloud-notebook"),
+                    affine_client::Scope::new("alice", origin, "cloud-notebook"),
                     affine_mobile::WorkspaceSummary {
                         id: "cloud-notebook".into(),
                         name: "Cloud Notebook".into(),
@@ -1328,6 +1426,348 @@ mod tests {
         });
     }
 
+    fn seed_link_local_store(base: &Path) {
+        TokioStoreRuntime::new().unwrap().block_on(async {
+            let store =
+                affine_client::SqliteWorkspaceStore::open(base, "workspace", "local", "ws-local")
+                    .await
+                    .unwrap();
+            let mut root = affine_store::workspace_db::WorkspaceRootDoc::new("ws-local", 1);
+            let update = root.initialize_meta().unwrap().unwrap();
+            store
+                .storage()
+                .push_update("ws-local", update, 1)
+                .await
+                .unwrap();
+            store.close().await;
+        });
+    }
+
+    #[test]
+    fn shell_cold_https_links_keep_the_legacy_origin_and_ignore_an_unavailable_preference() {
+        use affine_legacy_import::{LegacyLocalStorageSnapshot, LegacyServerMetadata};
+        use serde_json::json;
+
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let base = std::env::temp_dir().join(format!(
+            "affine-android-shell-legacy-link-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let origin = "https://legacy.example.com:8443";
+        let other = "https://legacy.example.com:8444";
+        let pref = base.join("android-cloud-preferences.json");
+        let active = base.join("workspaces/shell-active-workspace.json");
+        seed_link_local_store(&base);
+        let new_shell = || {
+            AndroidEditorRuntime::new_shell(390.0, 844.0, 1.0, FormFactor::Phone, &launch())
+                .unwrap()
+        };
+        let mut writer = new_shell();
+        assert!(mount(&mut writer, &base, &["ws-local"], 10));
+        sign_in_and_list_cloud_notebook(&mut writer, origin);
+        with_shell(&mut writer, |s| s.state.select_workspace(1, 20.0));
+        writer.sync_shell_workspace();
+        write_page(&mut writer, 1, "Legacy-only server page");
+        assert!(writer.flush_shell_workspace() > 0);
+        let doc_id = with_shell(&mut writer, |s| {
+            s.state.active_workspace().docs()[0].id.clone()
+        });
+        drop(writer);
+
+        let legacy = LegacyLocalStorageSnapshot {
+            server_list: vec![LegacyServerMetadata {
+                id: SELF_HOSTED_TEST_SERVER_ID.into(),
+                base_url: origin.into(),
+            }],
+            ..Default::default()
+        };
+        for (name, endpoint, kind, before_probe, preference) in [
+            ("legacy before probe", origin, "workspace", true, None),
+            ("different port", other, "workspace", true, None),
+            ("public share before probe", origin, "share", true, None),
+            (
+                "missing preferred account",
+                origin,
+                "workspace",
+                false,
+                Some(false),
+            ),
+            (
+                "locked preferred account",
+                origin,
+                "workspace",
+                false,
+                Some(true),
+            ),
+        ] {
+            std::fs::remove_file(&pref).unwrap();
+            std::fs::remove_file(&active).unwrap();
+            if preference.is_some() {
+                std::fs::write(
+                    &pref,
+                    json!({"ext.cloud.account": json!([other, "bob"]).to_string()}).to_string(),
+                )
+                .unwrap();
+            }
+            let mut rt = new_shell();
+            assert!(!mount(&mut rt, &base, &[], 30));
+            assert!(rt.apply_native_cloud_event(r#"{"type":"accountRestore","state":"pending"}"#));
+            with_shell(&mut rt, |s| {
+                assert!(
+                    !s.state
+                        .cloud
+                        .registry
+                        .list()
+                        .iter()
+                        .any(|entry| entry.base_url == origin)
+                );
+                assert!(s.state.cloud.active_account.is_none());
+            });
+            let link = format!("{endpoint}/{kind}/cloud-notebook/{doc_id}");
+            let reader = |rt: &mut AndroidEditorRuntime| {
+                with_shell(rt, |s| {
+                    s.public_doc_viewer().map(|view| {
+                        assert_eq!(view.address.doc_id, doc_id);
+                        view.address.origin.as_str().to_owned()
+                    })
+                })
+            };
+            if before_probe {
+                assert!(rt.open_shell_url(&link));
+                let opened = reader(&mut rt);
+                let waiting = rt.shell.as_ref().unwrap().pending_link.is_some();
+                eprintln!("{name}: before probe reader={opened:?}, pending={waiting}");
+                assert_eq!(opened.as_deref(), (kind == "share").then_some(endpoint));
+                assert_eq!(waiting, kind == "workspace");
+            }
+            rt.restore_legacy_servers(&legacy);
+            assert!(mount(&mut rt, &base, &["ws-local"], 40));
+            assert!(rt.apply_native_cloud_event(
+                r#"{"type":"androidBootstrap","localCatalogReady":true}"#,
+            ));
+            if preference == Some(true) {
+                assert!(
+                    rt.apply_native_cloud_event(
+                        &json!({
+                            "type": "account", "origin": other, "userId": "bob",
+                            "access": "vault_locked", "restored": true,
+                        })
+                        .to_string()
+                    )
+                );
+            }
+            if !before_probe {
+                assert!(rt.open_shell_url(&link));
+            }
+            // MainActivity requests a frame after delivering the bootstrap event.
+            rt.mark_dirty();
+            assert!(rt.render_frame());
+            let private = kind == "workspace" && endpoint == origin;
+            let opened = reader(&mut rt);
+            let waiting = rt.shell.as_ref().unwrap().pending_link.is_some();
+            eprintln!("{name}: before account restore reader={opened:?}, pending={waiting}");
+            assert_eq!(opened.as_deref(), (!private).then_some(endpoint));
+            assert_eq!(waiting, private);
+
+            assert!(
+                rt.apply_native_cloud_event(
+                    &json!({
+                        "type": "account", "origin": origin, "userId": "alice",
+                        "access": "active", "restored": true,
+                    })
+                    .to_string()
+                )
+            );
+            with_shell(&mut rt, |s| {
+                let scope = s.state.cloud.active_account.as_ref().unwrap();
+                assert_eq!(scope.origin.as_str(), origin);
+                assert_eq!(
+                    s.state.cloud.accounts[scope].server_id,
+                    SELF_HOSTED_TEST_SERVER_ID
+                );
+                s.state
+                    .workspace_store
+                    .push(affine_mobile::WorkspaceData::empty(
+                        affine_client::Scope::new("alice", origin, "cloud-notebook"),
+                        affine_mobile::WorkspaceSummary {
+                            id: "cloud-notebook".into(),
+                            name: "Cloud Notebook".into(),
+                            doc_count: 0,
+                            is_cloud: true,
+                        },
+                        affine_mobile::Locale::En,
+                    ));
+            });
+            let restored = if preference == Some(true) {
+                "locked"
+            } else {
+                "ready"
+            };
+            assert!(rt.apply_native_cloud_event(
+                &json!({"type":"accountRestore","state": restored}).to_string(),
+            ));
+            rt.mark_dirty();
+            assert!(rt.render_frame());
+            let (route, opens) = with_shell(&mut rt, |s| {
+                let opens = s.state.workspace_store.iter().flat_map(|ws| ws.history.entries()).filter(|entry| {
+                    matches!(&entry.target, affine_client::NavTarget::Doc(id) if id == &doc_id)
+                }).count();
+                (s.state.route.clone(), opens)
+            });
+            let opened = reader(&mut rt);
+            eprintln!("{name}: after catalog reader={opened:?}, route={route:?}, opens={opens}");
+            if private {
+                assert_eq!((route, opens), (MobileRoute::Page(doc_id.clone()), 1));
+                assert!(opened.is_none());
+                focus_page_text(&mut rt);
+                assert_eq!(
+                    String::from_utf16_lossy(&rt.utf16_text()),
+                    "Legacy-only server page"
+                );
+            } else {
+                assert_eq!((route, opens), (MobileRoute::Home, 0));
+                assert_eq!(opened.as_deref(), Some(endpoint));
+            }
+            assert!(rt.shell.as_ref().unwrap().pending_link.is_none());
+            drop(rt);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shell_unknown_https_link_waits_until_legacy_probe_retry_ends() {
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let origin = "https://legacy.example.com:8443";
+        let official = "https://app.affine.pro";
+        for (name, cloud_mount, local_ready) in [
+            ("probe completed", false, true),
+            ("retry budget exhausted", false, false),
+            ("cloud mounted", true, false),
+        ] {
+            let base = std::env::temp_dir().join(format!(
+                "affine-android-pending-legacy-link-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            if cloud_mount {
+                let workspaces = base.join("workspaces");
+                std::fs::create_dir_all(&workspaces).unwrap();
+                std::fs::write(
+                    workspaces.join("shell-active-workspace.json"),
+                    serde_json::json!({
+                        "space_id": "cloud-notebook", "account": [official, "alice"]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            let mut rt =
+                AndroidEditorRuntime::new_shell(390.0, 844.0, 1.0, FormFactor::Phone, &launch())
+                    .unwrap();
+            assert!(!mount(&mut rt, &base, &[], 30));
+            let reader = |rt: &mut AndroidEditorRuntime| {
+                with_shell(rt, |s| {
+                    s.public_doc_viewer()
+                        .map(|view| view.address.origin.as_str().to_owned())
+                })
+            };
+            assert!(rt.apply_native_cloud_event(r#"{"type":"accountRestore","state":"pending"}"#));
+            assert!(rt.open_shell_url(&format!("{origin}/workspace/ws-legacy/doc-legacy")));
+            assert!(rt.apply_native_cloud_event(
+                r#"{"type":"androidBootstrap","localCatalogReady":false,"legacyProbePending":true}"#,
+            ));
+            assert!(rt.apply_native_cloud_event(r#"{"type":"accountRestore","state":"ready"}"#));
+            rt.mark_dirty();
+            assert!(rt.render_frame());
+            let opened = reader(&mut rt);
+            let pending = rt.shell.as_ref().unwrap().pending_link.is_some();
+            eprintln!(
+                "unknown HTTPS after first no-result and vault completion: reader={opened:?}, pending={pending}"
+            );
+            assert!(opened.is_none(), "{name}");
+            assert!(pending, "{name}");
+            assert!(mounted_id(&rt).is_none());
+            if cloud_mount {
+                sign_in_and_list_cloud_notebook(&mut rt, official);
+                assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
+            } else {
+                assert!(
+                    rt.apply_native_cloud_event(
+                        &serde_json::json!({
+                            "type":"androidBootstrap",
+                            "localCatalogReady":local_ready,
+                            "legacyProbePending":false,
+                        })
+                        .to_string(),
+                    )
+                );
+                rt.mark_dirty();
+                assert!(rt.render_frame());
+            }
+            let opened = reader(&mut rt);
+            let pending = rt.shell.as_ref().unwrap().pending_link.is_some();
+            eprintln!("{name}: reader={opened:?}, pending={pending}");
+            assert_eq!(opened.as_deref(), Some(origin));
+            assert!(!pending);
+            drop(rt);
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
+    #[test]
+    fn shell_local_link_waits_for_the_bootstrap_retry_after_account_restore() {
+        let base = std::env::temp_dir().join(format!(
+            "affine-android-shell-local-link-retry-{}",
+            std::process::id(),
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        seed_link_local_store(&base);
+        let new_shell = || {
+            AndroidEditorRuntime::new_shell(390.0, 844.0, 1.0, FormFactor::Phone, &launch())
+                .unwrap()
+        };
+        let mut writer = new_shell();
+        assert!(mount(&mut writer, &base, &["ws-local"], 10));
+        write_page(&mut writer, 1, "Page after local bootstrap retry");
+        assert!(writer.flush_shell_workspace() > 0);
+        let doc_id = with_shell(&mut writer, |s| {
+            s.state.active_workspace().docs()[0].id.clone()
+        });
+        drop(writer);
+        let mut rt = new_shell();
+        assert!(!mount(&mut rt, &base, &[], 20));
+        assert!(rt.apply_native_cloud_event(r#"{"type":"accountRestore","state":"pending"}"#));
+        assert!(rt.open_shell_url(&format!("affine://workspace/ws-local/{doc_id}")));
+        assert!(rt.apply_native_cloud_event(
+            r#"{"type":"androidBootstrap","localCatalogReady":false}"#,
+        ));
+        assert!(rt.apply_native_cloud_event(r#"{"type":"accountRestore","state":"ready"}"#));
+        rt.mark_dirty();
+        assert!(rt.render_frame());
+        let waiting = rt.shell.as_ref().unwrap().pending_link.is_some();
+        eprintln!("bootstrap failed and account restore settled: pending={waiting}");
+        assert!(waiting);
+        assert!(mount(&mut rt, &base, &["ws-local"], 30));
+        assert!(
+            rt.apply_native_cloud_event(r#"{"type":"androidBootstrap","localCatalogReady":true}"#,)
+        );
+        rt.mark_dirty();
+        assert!(rt.render_frame());
+        assert_eq!(rt.shell_route(), 5);
+        assert!(rt.shell.as_ref().unwrap().pending_link.is_none());
+        focus_page_text(&mut rt);
+        assert_eq!(
+            String::from_utf16_lossy(&rt.utf16_text()),
+            "Page after local bootstrap retry",
+        );
+        back_to_home(&mut rt);
+        rt.sync_shell_workspace();
+        assert_eq!(rt.shell_route(), 1);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn first_workspace_empty_probe_keeps_the_cloud_restore_before_and_after_its_catalog_arrives() {
         let _guard = crate::cloud::active_cloud_test_guard();
@@ -1335,9 +1775,10 @@ mod tests {
         let workspaces = files.0.join("workspaces");
         std::fs::create_dir(&workspaces).unwrap();
         let active = workspaces.join("shell-active-workspace.json");
+        let origin = "https://app.affine.pro";
         std::fs::write(
             &active,
-            r#"{"space_id":"cloud-notebook","account":["https://app.affine.pro","alice"]}"#,
+            serde_json::json!({"space_id":"cloud-notebook","account":[origin,"alice"]}).to_string(),
         )
         .unwrap();
         let mut rt =
@@ -1346,7 +1787,7 @@ mod tests {
         assert!(!mount(&mut rt, &files.0, &[], 10));
         assert!(bootstrap(&files.0, FRESH, true).is_err());
         assert!(with_shell(&mut rt, |s| s.create_doc_action(None, 0.0)).is_empty());
-        sign_in_and_list_cloud_notebook(&mut rt);
+        sign_in_and_list_cloud_notebook(&mut rt, origin);
         rt.sync_shell_workspace();
         assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
         let restored = std::fs::read(&active).unwrap();
@@ -1355,6 +1796,513 @@ mod tests {
         assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
         assert_eq!(std::fs::read(active).unwrap(), restored);
         assert!(!workspaces.join("workspace/local").exists());
+    }
+
+    #[test]
+    fn shell_cold_affine_links_follow_the_active_account_catalog() {
+        use ColdLinkCase::*;
+        check_cold_workspace_links(&[
+            BeforeLocal,
+            AfterLocal,
+            CloudOnly,
+            MixedVault,
+            Navigate,
+            SignOut,
+            SwitchAccount,
+            Missing,
+            Failed,
+            EmptyVault,
+            LockedVault,
+        ]);
+    }
+
+    #[test]
+    fn shell_cold_https_links_wait_only_for_a_catalog_on_the_link_server() {
+        use ColdLinkCase::*;
+        check_cold_workspace_links(&[
+            OfficialHttps,
+            SelfHostedHttps,
+            HttpsMissing,
+            OtherOrigin,
+            Share,
+            PublicOnly,
+        ]);
+    }
+
+    #[test]
+    fn shell_self_hosted_https_pending_link_on_rejected_or_accepted_second_link() {
+        use ColdLinkCase::*;
+        check_cold_workspace_links(&[
+            SelfHostedHttps,
+            SelfHostedHttpsRejectedSecond,
+            SelfHostedHttpsShareSecond,
+            SelfHostedHttpsListedSecond,
+        ]);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum ColdLinkCase {
+        BeforeLocal,
+        AfterLocal,
+        CloudOnly,
+        MixedVault,
+        Navigate,
+        SignOut,
+        SwitchAccount,
+        Missing,
+        Failed,
+        EmptyVault,
+        LockedVault,
+        OfficialHttps,
+        SelfHostedHttps,
+        SelfHostedHttpsRejectedSecond,
+        SelfHostedHttpsShareSecond,
+        SelfHostedHttpsListedSecond,
+        HttpsMissing,
+        OtherOrigin,
+        Share,
+        PublicOnly,
+    }
+
+    fn check_cold_workspace_links(cases: &[ColdLinkCase]) {
+        use affine_client::AccountAccess;
+        use affine_client::remote::{CatalogPort, RemoteError, RemoteFuture, RemoteWorkspace};
+        use affine_store::{AccountScope, CanonicalOrigin};
+        use futures::channel::oneshot;
+        use serde_json::json;
+
+        use ColdLinkCase as Case;
+
+        struct Catalog {
+            scope: AccountScope,
+            reply: Option<oneshot::Receiver<Result<Vec<RemoteWorkspace>, RemoteError>>>,
+        }
+
+        impl CatalogPort for Catalog {
+            fn list_workspaces<'a>(
+                &'a mut self,
+                scope: &'a AccountScope,
+            ) -> RemoteFuture<'a, Vec<RemoteWorkspace>> {
+                assert_eq!(scope, &self.scope);
+                let reply = self.reply.take().expect("one catalog read");
+                Box::pin(async move { reply.await.map_err(|_| RemoteError::PermissionRevoked)? })
+            }
+
+            fn create_workspace<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+                _: Option<Vec<u8>>,
+            ) -> RemoteFuture<'a, RemoteWorkspace> {
+                unreachable!()
+            }
+
+            fn delete_workspace<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+            ) -> RemoteFuture<'a, ()> {
+                unreachable!()
+            }
+
+            fn quota<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+            ) -> RemoteFuture<'a, affine_client::remote::Quota> {
+                unreachable!()
+            }
+
+            fn account_profile<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+            ) -> RemoteFuture<'a, affine_client::remote::AccountProfile> {
+                Box::pin(async { Err(RemoteError::PermissionRevoked) })
+            }
+        }
+
+        impl affine_mobile::state::MobileCloudHost for Catalog {
+            fn catalog_port(&mut self) -> Option<&mut dyn CatalogPort> {
+                Some(self)
+            }
+        }
+
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let base = std::env::temp_dir().join(format!(
+            "affine-android-shell-delayed-catalog-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let new_shell = || {
+            AndroidEditorRuntime::new_shell(390.0, 844.0, 1.0, FormFactor::Phone, &launch())
+                .expect("shell runtime")
+        };
+        create_empty_stores(&base, &["ws-local"]);
+        let official = "https://app.affine.pro";
+        let self_hosted = "https://notes.example.com:8443";
+        let seed_page = |origin| {
+            let mut writer = new_shell();
+            assert!(mount(&mut writer, &base, &["ws-local"], 10));
+            sign_in_and_list_cloud_notebook(&mut writer, origin);
+            with_shell(&mut writer, |s| s.state.select_workspace(1, 20.0));
+            writer.sync_shell_workspace();
+            write_page(&mut writer, 1, "Saved cloud page");
+            assert!(writer.flush_shell_workspace() > 0);
+            let doc_id = with_shell(&mut writer, |s| {
+                s.state.active_workspace().docs()[0].id.clone()
+            });
+            drop(writer);
+            if origin == self_hosted {
+                let path = affine_store::sqlite::resolve_workspace_db_path(
+                    &base,
+                    "workspace",
+                    SELF_HOSTED_TEST_SERVER_ID,
+                    "cloud-notebook",
+                )
+                .unwrap();
+                assert!(
+                    path.is_file(),
+                    "the self-hosted page uses the server's store"
+                );
+            }
+            // Start from the local workspace even though the cloud page exists on disk.
+            std::fs::remove_file(base.join("workspaces/shell-active-workspace.json")).unwrap();
+            doc_id
+        };
+        let official_doc = seed_page(official);
+        let is_self_hosted = |case| {
+            matches!(
+                case,
+                Case::SelfHostedHttps
+                    | Case::SelfHostedHttpsRejectedSecond
+                    | Case::SelfHostedHttpsShareSecond
+                    | Case::SelfHostedHttpsListedSecond
+            )
+        };
+        let self_hosted_doc = cases
+            .iter()
+            .copied()
+            .any(is_self_hosted)
+            .then(|| seed_page(self_hosted));
+        let local_second_doc = cases.contains(&Case::SelfHostedHttpsListedSecond).then(|| {
+            let mut writer = new_shell();
+            assert!(mount(&mut writer, &base, &["ws-local"], 10));
+            write_page(&mut writer, 2, "Second local page");
+            assert!(writer.flush_shell_workspace() > 0);
+            with_shell(&mut writer, |s| {
+                s.state.active_workspace().docs()[0].id.clone()
+            })
+        });
+        for &case in cases {
+            let (origin, doc_id) = if is_self_hosted(case) {
+                (self_hosted, self_hosted_doc.as_ref().unwrap())
+            } else {
+                (official, &official_doc)
+            };
+            let outside = "https://app.affine.pro:8443";
+            let (prefix, kind) = match case {
+                Case::OfficialHttps
+                | Case::SelfHostedHttps
+                | Case::SelfHostedHttpsRejectedSecond
+                | Case::SelfHostedHttpsShareSecond
+                | Case::SelfHostedHttpsListedSecond
+                | Case::HttpsMissing
+                | Case::PublicOnly => (format!("{origin}/"), "workspace"),
+                Case::OtherOrigin => (format!("{outside}/"), "workspace"),
+                Case::Share => (format!("{origin}/"), "share"),
+                _ => ("affine://".into(), "workspace"),
+            };
+            let link = format!("{prefix}{kind}/cloud-notebook/{doc_id}");
+            let mut rt = new_shell();
+            let (respond, receive) = oneshot::channel();
+            with_shell(&mut rt, |s| {
+                s.set_cloud_host(Box::new(Catalog {
+                    scope: AccountScope {
+                        origin: CanonicalOrigin::parse(origin).unwrap(),
+                        user_id: "alice".into(),
+                    },
+                    reply: Some(receive),
+                }));
+            });
+            rt.apply_native_cloud_event(r#"{"type":"accountRestore","state":"pending"}"#);
+            let before_mount = matches!(case, Case::BeforeLocal | Case::CloudOnly);
+            if before_mount {
+                rt.open_shell_url(&link);
+            }
+            let locals: &[&str] = if case == Case::CloudOnly {
+                &[]
+            } else {
+                &["ws-local"]
+            };
+            assert_eq!(mount(&mut rt, &base, locals, 30), !locals.is_empty());
+            assert!(rt.apply_native_cloud_event(
+                r#"{"type":"androidBootstrap","localCatalogReady":true}"#,
+            ));
+            if !before_mount {
+                rt.open_shell_url(&link);
+            }
+            assert_eq!(mounted_id(&rt).as_deref(), locals.first().copied());
+            assert_eq!(rt.shell_route(), 1);
+            let reader_origin = |rt: &mut AndroidEditorRuntime| {
+                with_shell(rt, |s| {
+                    s.public_doc_viewer().map(|v| {
+                        let expected_doc = if case == Case::SelfHostedHttpsShareSecond {
+                            "second-doc"
+                        } else {
+                            doc_id.as_str()
+                        };
+                        assert_eq!(v.address.doc_id, expected_doc);
+                        v.address.origin.as_str().to_owned()
+                    })
+                })
+            };
+            let immediate_reader = match case {
+                Case::OtherOrigin => Some(outside),
+                Case::Share => Some(official),
+                _ => None,
+            };
+            let reader_before_catalog = reader_origin(&mut rt);
+            eprintln!("{case:?} before account restore: reader={reader_before_catalog:?}");
+            assert_eq!(
+                reader_before_catalog.as_deref(),
+                immediate_reader,
+                "{case:?}"
+            );
+            if !matches!(
+                case,
+                Case::EmptyVault | Case::LockedVault | Case::PublicOnly
+            ) {
+                assert!(
+                    rt.apply_native_cloud_event(
+                        &json!({
+                            "type": "account", "origin": origin, "userId": "alice",
+                            "access": "active", "restored": true,
+                        })
+                        .to_string()
+                    )
+                );
+            }
+            if case == Case::MixedVault {
+                assert!(
+                    rt.apply_native_cloud_event(
+                        &json!({
+                            "type": "account", "origin": origin, "userId": "bob",
+                            "access": "vault_locked", "restored": true,
+                        })
+                        .to_string()
+                    )
+                );
+                with_shell(&mut rt, |s| {
+                    let scope = |user_id: &str| AccountScope {
+                        origin: CanonicalOrigin::parse(origin).unwrap(),
+                        user_id: user_id.into(),
+                    };
+                    assert_eq!(s.state.cloud.active_account, Some(scope("alice")));
+                    assert_eq!(
+                        s.state.cloud.effective_access(&scope("alice")),
+                        AccountAccess::Active
+                    );
+                    assert_eq!(
+                        s.state.cloud.effective_access(&scope("bob")),
+                        AccountAccess::VaultLocked
+                    );
+                });
+            }
+            let state = if matches!(case, Case::LockedVault | Case::MixedVault) {
+                "locked"
+            } else {
+                "ready"
+            };
+            rt.apply_native_cloud_event(
+                &serde_json::json!({"type": "accountRestore", "state": state}).to_string(),
+            );
+            let _ = rt.render_frame();
+            if is_self_hosted(case)
+                || matches!(
+                    case,
+                    Case::MixedVault | Case::OfficialHttps | Case::HttpsMissing
+                )
+            {
+                let pending = rt.shell.as_ref().unwrap().pending_link.is_some();
+                eprintln!("{case:?} after account restore: pending={pending}");
+                assert!(pending, "{case:?} waits for the active account's list");
+                assert!(reader_origin(&mut rt).is_none());
+            }
+            let second = match case {
+                Case::SelfHostedHttpsRejectedSecond => {
+                    Some(("affine://workspace/not-listed/doc".into(), false))
+                }
+                Case::SelfHostedHttpsShareSecond => {
+                    Some((format!("{origin}/share/published/second-doc"), true))
+                }
+                Case::SelfHostedHttpsListedSecond => Some((
+                    format!(
+                        "affine://workspace/ws-local/{}",
+                        local_second_doc.as_ref().unwrap()
+                    ),
+                    true,
+                )),
+                _ => None,
+            };
+            let kept_first = if let Some((url, expected)) = second {
+                with_shell(&mut rt, |s| {
+                    assert!(s.native_account_restore_settled());
+                    assert_eq!(s.native_local_catalog_ready(), Some(true));
+                    assert!(
+                        s.native_catalog_pending(Some(&CanonicalOrigin::parse(origin).unwrap()))
+                    );
+                });
+                let old_link = rt.shell.as_ref().unwrap().pending_link.as_ref().unwrap();
+                assert_eq!(old_link.link, parse_deep_link(&link).unwrap());
+                let accepted = rt.open_shell_url(&url);
+                let host = rt.shell.as_ref().unwrap();
+                let pending = host.pending_link.is_some();
+                let kept_first = host
+                    .pending_link
+                    .as_ref()
+                    .is_some_and(|pending| pending.link == parse_deep_link(&link).unwrap());
+                let catalog_changed = host.catalog_changed.get();
+                eprintln!(
+                    "{case:?}: second={accepted}, pending={pending}, catalog_changed={catalog_changed}"
+                );
+                assert_eq!(accepted, expected, "{case:?}");
+                if accepted {
+                    assert!(
+                        !pending,
+                        "{case:?} an accepted link replaces the first link"
+                    );
+                }
+                assert_eq!(
+                    reader_origin(&mut rt).as_deref(),
+                    match case {
+                        Case::SelfHostedHttpsShareSecond => Some(origin),
+                        _ => None,
+                    }
+                );
+                assert_eq!(
+                    rt.shell_route(),
+                    if case == Case::SelfHostedHttpsListedSecond {
+                        5
+                    } else {
+                        1
+                    }
+                );
+                kept_first
+            } else {
+                false
+            };
+            match case {
+                Case::Navigate => tap(&mut rt, 2, "mobile.tab.explorer"),
+                Case::SignOut => {
+                    assert!(rt.apply_native_cloud_event(
+                        r#"{"type":"account","origin":"https://app.affine.pro","userId":"alice","access":"signed_out"}"#
+                    ));
+                }
+                Case::SwitchAccount => with_shell(&mut rt, |s| {
+                    let account = AccountScope {
+                        origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro")
+                            .unwrap(),
+                        user_id: "bob".into(),
+                    };
+                    s.state.register_signed_in_account(
+                        account.clone(),
+                        "bob@example.com",
+                        "Cloud",
+                        0.0,
+                    );
+                    s.state.cloud.active_account = Some(account);
+                }),
+                _ => {}
+            }
+            let listed = vec![RemoteWorkspace {
+                id: "cloud-notebook".into(),
+                name: "Cloud Notebook".into(),
+                read_only: false,
+            }];
+            let answer = match case {
+                Case::Missing | Case::HttpsMissing => Ok(vec![]),
+                Case::Failed => Err(RemoteError::PermissionRevoked),
+                _ => Ok(listed),
+            };
+            let _ = respond.send(answer);
+            let _ = rt.render_frame();
+            let (route, opens) = with_shell(&mut rt, |s| {
+                let opens = s.state.workspace_store.iter().flat_map(|ws| ws.history.entries()).filter(|entry| {
+                    matches!(&entry.target, affine_client::NavTarget::Doc(id) if id == doc_id)
+                }).count();
+                (s.state.route.clone(), opens)
+            });
+            eprintln!(
+                "{case:?}: workspace={:?}, route={route:?}, opens={opens}",
+                mounted_id(&rt)
+            );
+            if case == Case::SelfHostedHttpsRejectedSecond {
+                assert!(
+                    kept_first,
+                    "a rejected second link must preserve the first link"
+                );
+            }
+            let opens_page = matches!(
+                case,
+                Case::BeforeLocal
+                    | Case::AfterLocal
+                    | Case::CloudOnly
+                    | Case::MixedVault
+                    | Case::OfficialHttps
+                    | Case::SelfHostedHttps
+                    | Case::SelfHostedHttpsRejectedSecond
+            );
+            let expected_route = if opens_page {
+                MobileRoute::Page(doc_id.clone())
+            } else if case == Case::SelfHostedHttpsListedSecond {
+                MobileRoute::Page(local_second_doc.as_ref().unwrap().clone())
+            } else if case == Case::Navigate {
+                MobileRoute::Explorer
+            } else {
+                MobileRoute::Home
+            };
+            assert_eq!(
+                (route, opens),
+                (expected_route, usize::from(opens_page)),
+                "{case:?}",
+            );
+            assert!(rt.shell.as_ref().unwrap().pending_link.is_none());
+            let expected_reader = match case {
+                Case::HttpsMissing | Case::PublicOnly | Case::SelfHostedHttpsShareSecond => {
+                    Some(origin)
+                }
+                _ => immediate_reader,
+            };
+            let reader = reader_origin(&mut rt);
+            eprintln!("{case:?} after catalog: reader={reader:?}");
+            assert_eq!(reader.as_deref(), expected_reader, "{case:?}");
+            if opens_page {
+                assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
+                assert!(
+                    node_center(&rt, "mobile.page.").is_some(),
+                    "page accessibility nodes"
+                );
+                focus_page_text(&mut rt);
+                assert_eq!(
+                    String::from_utf16_lossy(&rt.utf16_text()),
+                    "Saved cloud page"
+                );
+                back_to_home(&mut rt);
+            }
+            if case == Case::SelfHostedHttpsListedSecond {
+                assert_eq!(mounted_id(&rt).as_deref(), Some("ws-local"));
+                focus_page_text(&mut rt);
+                assert_eq!(
+                    String::from_utf16_lossy(&rt.utf16_text()),
+                    "Second local page"
+                );
+                back_to_home(&mut rt);
+            }
+            rt.sync_shell_workspace();
+            assert_eq!(rt.shell_route(), if case == Case::Navigate { 2 } else { 1 });
+            drop(rt);
+            std::fs::remove_file(base.join("workspaces/shell-active-workspace.json")).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1371,7 +2319,7 @@ mod tests {
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
         assert!(mount(&mut rt, &base, &["ws-local"], 10));
-        sign_in_and_list_cloud_notebook(&mut rt);
+        sign_in_and_list_cloud_notebook(&mut rt, "https://app.affine.pro");
         with_shell(&mut rt, |s| s.state.select_workspace(1, 20.0));
         rt.sync_shell_workspace();
         assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
@@ -1395,7 +2343,7 @@ mod tests {
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
         assert!(mount(&mut rt, &base, &["ws-local"], 50));
-        sign_in_and_list_cloud_notebook(&mut rt);
+        sign_in_and_list_cloud_notebook(&mut rt, "https://app.affine.pro");
         rt.sync_shell_workspace();
         assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
         assert_eq!(loaded_pages(&rt), 0, "a restored mount decodes no page");

@@ -3518,9 +3518,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       nativeHandle, filesDir.absolutePath, "[]", System.currentTimeMillis(),
     )
     startCloudRuntime()
-    retryBootstrapIfNeeded(manual = true) { cloudBridge?.restore() }
+    applyAccountRestoreState("pending")
+    retryBootstrapIfNeeded(manual = true) {
+      if (cloudBridge?.restore() != true) applyAccountRestoreState("failed")
+    }
     forwardAuthCallback(intent)
     forwardShellLink(intent)
+  }
+
+  private fun applyAccountRestoreState(state: String) {
+    if (nativeHandle != 0L &&
+      NativeBridge.nativeApplyCloudEvent(nativeHandle, """{"type":"accountRestore","state":"$state"}""")
+    ) requestFrameAndSchedule()
   }
 
   /**
@@ -3539,7 +3548,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       cipher = AuthTokenCipher(),
       openBrowser = { url, current -> mainHandler.post { if (current()) openCustomTab(url, null, null) } },
       onEvent = { type, json ->
-        if (type in setOf("signInStep", "account", "accessChanged", "error", "signedIn", "signOut")) {
+        if (type in setOf("signInStep", "account", "accountRestore", "accessChanged", "error", "signedIn", "signOut")) {
           val step = if (type == "signInStep") NativeBridge.nativeExtractJsonStringField(json, "step") else null
           val attempt = CloudHostBridge.authAttempt(json)
           mainHandler.post {
@@ -3608,7 +3617,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
    */
   private fun forwardShellLink(intent: Intent?): Boolean {
     val data = intent?.dataString ?: return false
-    if (nativeHandle == 0L || !isShellLink(data)) return false
+    val scheme = intent.data?.scheme
+    if (nativeHandle == 0L || (!scheme.equals("affine", ignoreCase = true) &&
+        !scheme.equals("https", ignoreCase = true))) return false
     val opened = NativeBridge.nativeShellOpenUrl(nativeHandle, data)
     if (opened) {
       intent.data = null
@@ -3616,12 +3627,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     }
     return opened
   }
-
-  private fun isShellLink(url: String): Boolean = runCatching {
-    val uri = Uri.parse(url)
-    uri.scheme.equals("affine", ignoreCase = true) &&
-      (uri.host?.lowercase() in setOf("workspace", "share", "invite"))
-  }.getOrDefault(false)
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
@@ -3824,10 +3829,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     onComplete: (BootstrapOutcome) -> Unit,
   ) {
     if (nativeHandle == 0L || !bootstrap.finish(run, outcome, ::mountShellWorkspace)) return
+    reportBootstrapCatalog(outcome)
     drainPendingShareIntentIfReady()
     requestFrameAndSchedule()
     onComplete(outcome)
     scheduleProbeRetry()
+  }
+
+  private fun reportBootstrapCatalog(outcome: BootstrapOutcome) {
+    val localReady = outcome.isComplete &&
+      (bootstrap.workspaceMounted || outcome.connectedWorkspaceKeys.isEmpty())
+    NativeBridge.nativeApplyCloudEvent(
+      nativeHandle,
+      """{"type":"androidBootstrap","localCatalogReady":$localReady,"legacyProbePending":${bootstrap.probeRetryPending}}""",
+    )
   }
 
   /**

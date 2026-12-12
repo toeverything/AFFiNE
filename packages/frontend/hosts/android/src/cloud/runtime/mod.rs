@@ -19,7 +19,7 @@ use affine_client::{
     auth::{
         AccountAccess, AuthCoordinator, AuthEffect, AuthError, NATIVE_REFRESH_WINDOW_MS,
         NativeCredential, NativeRefresh, NativeRefreshQueue, SignInFlow, SignInStep, SignOutChoice,
-        SignOutGuard, SignOutProgress, TokenStamp, native_access_error,
+        SignOutGuard, SignOutProgress, TokenStamp, VaultError, native_access_error,
     },
     remote::RemoteError,
 };
@@ -506,11 +506,27 @@ impl Worker {
                 self.emit(json!({ "type": "legacyNeedsSignIn", "origin": origin.as_str() }));
             }
         }
-        let effects = self.auth.restore(&mut self.vault).await?;
+        let effects = match self.auth.restore(&mut self.vault).await {
+            Ok(effects) => effects,
+            Err(error) => {
+                let state = if matches!(error, AuthError::Vault(VaultError::TemporarilyUnavailable))
+                {
+                    "locked"
+                } else {
+                    "failed"
+                };
+                self.emit(json!({ "type": "accountRestore", "state": state }));
+                return Err(error);
+            }
+        };
         // Publish the restored accounts before any refresh can wait for a network response.
+        let mut locked = matches!(imports, Err(VaultError::TemporarilyUnavailable));
         for scope in self.auth.visible_accounts() {
+            locked |= self.auth.access(&scope) == AccountAccess::VaultLocked;
             self.report_account(&scope, true);
         }
+        let state = if locked { "locked" } else { "ready" };
+        self.emit(json!({ "type": "accountRestore", "state": state }));
         for effect in effects {
             let AuthEffect::ResumeSync { scope, .. } = effect else {
                 continue;
@@ -2639,14 +2655,25 @@ mod tests {
         );
         events.extend(posted(&host).0);
         assert_eq!(worker.auth.access(&healthy), AccountAccess::Active);
+        let ready = events
+            .iter()
+            .position(|e| kind(e) == "accountRestore")
+            .expect("restore completion event");
+        assert_eq!(events[ready]["state"], "ready");
+        assert!(events[..ready].iter().any(|e| {
+            kind(e) == "account" && e["userId"] == healthy.user_id && e["access"] == "active"
+        }));
         let reported: Vec<_> = events
             .iter()
             .filter(|e| kind(e) != "account")
-            .map(|e| (e["type"].clone(), e["userId"].clone()))
+            .cloned()
             .collect();
         assert_eq!(
             reported,
-            vec![(json!("vaultEntryUnreadable"), json!("damaged"))]
+            vec![
+                json!({ "type": "accountRestore", "state": "ready" }),
+                json!({ "type": "vaultEntryUnreadable", "origin": "https://app.affine.pro", "userId": "damaged" }),
+            ]
         );
         let store = worker.vault.datastore().expect("datastore");
         assert_eq!(store.get_string(&damaged), Some("{not json"));
