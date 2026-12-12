@@ -323,7 +323,7 @@ fn settings_account_card_direct_sign_in_and_grouped_sections() {
     assert!(app.has_element("mobile.settings.row.font_style"));
     assert!(app.has_element("mobile.settings.row.language"));
     assert!(app.has_element("mobile.settings.row.workspace"));
-    assert!(app.has_element("mobile.settings.row.editor"));
+    assert!(!app.has_element("mobile.settings.row.editor"));
     assert!(app.has_element("mobile.settings.row.experimental"));
     assert!(app.has_element("mobile.settings.group.9"));
     assert!(!app.has_element("mobile.settings.sign_out_btn"));

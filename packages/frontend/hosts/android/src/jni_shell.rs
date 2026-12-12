@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use affine_mobile::MobileA11yAction;
 use playground::FormFactor;
 
 use crate::{
@@ -106,20 +107,26 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellAccess
     }
 }
 
-/// Activate a shell editor control by its accessibility ID. Returns 1 on success, 0 if the
+/// Focus or activate a shell control by its accessibility ID. Returns 1 on success, 0 if the
 /// action was refused, or -1 if the host owns the control.
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*` and `node_id` must be null or a valid `jstring`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellActivateAccessibility(
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellPerformAccessibilityAction(
     env: JniEnvPtr,
     _class: JClass,
     handle: JLong,
     node_id: JString,
+    focus: JBoolean,
 ) -> JInt {
     let Some(node_id) = (unsafe { read_jstring_utf8(env, node_id) }) else {
         return 0;
+    };
+    let action = if focus != 0 {
+        MobileA11yAction::Focus
+    } else {
+        MobileA11yAction::Activate
     };
     with_editor_mut(handle, |editor| {
         let Some(shell) = editor.root.shell() else {
@@ -127,7 +134,7 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellActiva
         };
         match editor.app.update(|cx| {
             shell.update(cx, |shell, window, cx| {
-                shell.activate_editor_a11y_control(&node_id, window, cx)
+                shell.perform_platform_a11y_action(&node_id, action, window, cx)
             })
         }) {
             Ok(Some(true)) => {

@@ -3,8 +3,10 @@
 
 mod account_card;
 mod groups;
+#[cfg(test)]
+mod tests;
 
-use affine_client::AccountAccess;
+use affine_client::{AccessibilityNode, AccountAccess};
 use affine_i18n::Key;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -14,7 +16,7 @@ use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
-use crate::state::{MobileAppState, MobileBackCoordinator};
+use crate::state::{MobileAppState, MobileBackCoordinator, SettingsGroupId};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe, row_dir,
@@ -28,6 +30,9 @@ use self::{
     },
 };
 
+pub(super) const MEMBERS_ROW_ID: &str = "mobile.settings.row.members";
+pub(super) const SIGN_OUT_ROW_ID: &str = "mobile.settings.sign_out_btn";
+
 pub(in crate::views) fn render_settings(
     state: &mut MobileAppState,
     viewport_h: f32,
@@ -36,7 +41,7 @@ pub(in crate::views) fn render_settings(
     locale: Locale,
     a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
-) -> impl IntoElement {
+) -> (impl IntoElement, Vec<AccessibilityNode>) {
     let landscape = viewport_h < 520.0;
 
     let back_btn = row_dir(dir)
@@ -107,7 +112,7 @@ pub(in crate::views) fn render_settings(
     let account_h = 68.0;
     let general_h = 26.0 + 3.0 * 44.0 + 2.0;
     let workspace_h = 26.0 + 54.0 + (ws_rows as f32) * 44.0 + 2.0;
-    let editor_h = 26.0 + 2.0 * 44.0 + 2.0;
+    let editor_h = 26.0 + 44.0 + 2.0;
     let about_h = 26.0 + 2.0 * 44.0 + 2.0;
     let others_h = 26.0 + 5.0 * 44.0 + 2.0;
     let sign_out_h = if is_signed_in { 46.0 + gap } else { 0.0 };
@@ -137,6 +142,7 @@ pub(in crate::views) fn render_settings(
         palette,
         dir,
         a11y_bounds,
+        a11y_rows: Default::default(),
         scroll_y,
         avail_h,
     };
@@ -177,7 +183,7 @@ pub(in crate::views) fn render_settings(
             .child(others);
         if is_signed_in {
             let right_y3 = right_y2 + others_h + gap;
-            right_col = right_col.child(render_sign_out_card(state, &gctx, right_y3, cx));
+            right_col = right_col.child(render_sign_out_card(&gctx, right_y3, cx));
         }
 
         row_dir(dir)
@@ -214,12 +220,12 @@ pub(in crate::views) fn render_settings(
             .child(others);
         if is_signed_in {
             let y6 = y5 + others_h + gap;
-            col = col.child(render_sign_out_card(state, &gctx, y6, cx));
+            col = col.child(render_sign_out_card(&gctx, y6, cx));
         }
         col.into_any_element()
     };
 
-    div()
+    let view = div()
         .size_full()
         .flex()
         .flex_col()
@@ -235,9 +241,11 @@ pub(in crate::views) fn render_settings(
                 .overflow_hidden()
                 .on_scroll(cx.listener(move |this, event: &ui::ScrollEvent, _, cx| {
                     let dy: f32 = event.delta.pixel_delta(px(24.0)).y.into();
-                    if dy.abs() > 0.01 {
-                        this.state.settings_scroll_y =
-                            (this.state.settings_scroll_y - dy).clamp(0.0, max_scroll);
+                    let old_offset = this.state.settings_scroll_y;
+                    let new_offset = (old_offset - dy).clamp(0.0, max_scroll);
+                    if dy.abs() > 0.01 && old_offset != new_offset {
+                        this.state.settings_scroll_y = new_offset;
+                        this.settings_a11y_scroll_pending = true;
                         cx.notify();
                     }
                 }))
@@ -248,5 +256,42 @@ pub(in crate::views) fn render_settings(
                         .p(px(pad))
                         .child(body_content),
                 ),
-        )
+        );
+    (view, gctx.a11y_rows.into_inner())
+}
+
+impl MobileShellView {
+    pub(super) fn activate_settings_group(
+        &mut self,
+        group: SettingsGroupId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now_ms = self.now_ms(cx);
+        if !self.state.activate_setting(group, now_ms) {
+            return false;
+        }
+        if group == SettingsGroupId::Account
+            && let Some(scope) = self.state.cloud.active_account.clone()
+            && self.state.cloud.effective_access(&scope) != AccountAccess::Sealed
+        {
+            self.refresh_account_sessions_action(scope, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn activate_settings_sign_out(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(info) =
+            self.state.cloud.active_account_info().filter(|info| {
+                self.state.cloud.effective_access(&info.scope) != AccountAccess::Sealed
+            })
+        else {
+            return false;
+        };
+        let scope = info.scope.clone();
+        let pending = self.state.pending_updates_for_scope(&scope);
+        self.request_sign_out_action(&scope, pending, cx);
+        cx.notify();
+        true
+    }
 }

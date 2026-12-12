@@ -408,31 +408,12 @@ fn mobile_shell_locale_back_doc_actions_journals_settings_search_and_backlinks()
     ));
     assert_eq!(state.selected_journal_date, "2026-11-25");
 
-    // Settings Editor font scale; Sync & Offline only reports the workspace sync status.
+    // Sync & Offline only reports the workspace sync status.
     state.open_settings();
-    assert!(state.activate_setting(SettingsGroupId::Editor, 115.0));
-    assert!((state.font_scale - 1.15).abs() < 0.01);
     assert!(!state.activate_setting(SettingsGroupId::SyncOffline, 115.0));
     assert_eq!(
         state.active_workspace().sync_status,
         WorkspaceSyncStatus::Offline
-    );
-    let settings_tree = build_accessibility_tree(&mut state, 390.0, 844.0);
-    assert!(
-        settings_tree
-            .nodes
-            .contains_key("mobile.settings.row.account")
-    );
-    assert_eq!(
-        settings_tree.nodes["mobile.settings.group.5"]
-            .value
-            .as_deref(),
-        Some("Offline")
-    );
-    assert!(
-        settings_tree
-            .nodes
-            .contains_key("mobile.settings.row.editor")
     );
 
     // Search route publishes input, clear_btn, and hits in A11y tree.

@@ -18,21 +18,6 @@ pub const WEEKDAY_SHORT: [Key; 7] = [
     Key::MobileShellWeekdayShortSun,
 ];
 
-/// Titles of the settings groups, in `SettingsGroupId` order.
-pub const SETTINGS_GROUPS: [Key; 11] = [
-    Key::MobileShellSettingsGroupsAccount,
-    Key::MobileShellSettingsGroupsWorkspace,
-    Key::MobileShellSettingsGroupsAppearance,
-    Key::MobileShellSettingsGroupsLanguage,
-    Key::MobileShellSettingsGroupsEditor,
-    Key::MobileShellSettingsGroupsSyncOffline,
-    Key::MobileShellSettingsGroupsStorage,
-    Key::MobileShellSettingsGroupsNotifications,
-    Key::MobileShellSettingsGroupsExperimental,
-    Key::MobileShellSettingsGroupsAbout,
-    Key::MobileShellSettingsGroupsFontStyle,
-];
-
 /// Inline direction of the shell layout for `locale`.
 pub const fn direction(locale: Locale) -> Direction {
     if locale.is_rtl() {

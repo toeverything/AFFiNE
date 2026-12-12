@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn settings_has_10_groups_clean_defaults_and_never_exposes_enable_editor_rtl() {
         let settings = SettingsState::default();
-        assert_eq!(SettingsGroupId::ALL.len(), 11);
+        assert_eq!(SettingsGroupId::ALL.len(), 10);
         assert_eq!(settings.app_version, "0.27.5");
         assert_eq!(settings.editor_version, "0.27.5");
         assert_eq!(

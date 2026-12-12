@@ -7,7 +7,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use affine_client::{AccessibilityTree, PlatformAccessibility};
+use affine_client::{
+    AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityTree,
+    PlatformAccessibility,
+};
 use ui::{Context, IntoElement, Styled, Window, WindowInsets, canvas, px};
 
 use crate::{
@@ -16,10 +19,15 @@ use crate::{
         SafeAreaMetrics, build_accessibility_tree_with_layout, build_frame_accessibility_tree,
         database_action, parse_explorer_star_id, perform_a11y_action_with_layout,
     },
-    state::{DocMode, MobileAppState, MobileRoute, MobileSheet, SettingsOthersLink},
+    state::{
+        DocMode, MobileAppState, MobileRoute, MobileSheet, SettingsGroupId, SettingsOthersLink,
+    },
 };
 
-use super::{A11yBoundsMap, MobileShellView, apply_measured_bounds};
+use super::{
+    A11yBoundsMap, MobileShellView, apply_measured_bounds,
+    settings::{MEMBERS_ROW_ID, SIGN_OUT_ROW_ID},
+};
 
 pub(super) fn default_a11y_sink() -> Arc<Mutex<dyn PlatformAccessibility + Send>> {
     Arc::new(Mutex::new(InMemoryPlatformAccessibility::new()))
@@ -31,6 +39,39 @@ pub(super) fn new_a11y_bounds() -> A11yBoundsMap {
 
 pub(super) fn initial_a11y_tree(state: &mut MobileAppState) -> AccessibilityTree {
     build_accessibility_tree_with_layout(state, 390.0, 844.0, SafeAreaMetrics::default())
+}
+
+fn insert_visible_settings_rows(
+    tree: &mut AccessibilityTree,
+    rows: Vec<AccessibilityNode>,
+    measured: &HashMap<ui::SharedString, AccessibilityBounds>,
+    focused_id: Option<&str>,
+) {
+    let Some(main) = tree.nodes.get_mut("app.main") else {
+        return;
+    };
+    let mut visible = Vec::new();
+    for mut node in rows {
+        let Some(&bounds) = measured.get(node.id.as_str()) else {
+            continue;
+        };
+        if bounds.width == 0.0 || bounds.height == 0.0 {
+            continue;
+        }
+        node.bounds = bounds;
+        node.focused = focused_id == Some(node.id.as_str());
+        if node.focused {
+            main.focused = false;
+        }
+        main.children.push(node.id.clone());
+        visible.push(node);
+    }
+    tree.nodes
+        .extend(visible.into_iter().map(|node| (node.id.clone(), node)));
+}
+
+fn is_settings_row(id: &str) -> bool {
+    id.starts_with("mobile.settings.") && id != "mobile.settings.back_btn"
 }
 
 impl MobileShellView {
@@ -100,6 +141,7 @@ impl MobileShellView {
     pub(super) fn a11y_publish_canvas(
         &self,
         sync_bounds: A11yBoundsMap,
+        settings_rows: Vec<AccessibilityNode>,
         cx: &Context<Self>,
     ) -> ui::AnyElement {
         let view_entity = cx.entity().clone();
@@ -110,6 +152,13 @@ impl MobileShellView {
                 let _ = view_entity.update(cx, |this, cx| {
                     this.measure_page_semantics(&sync_bounds, window, cx);
                     apply_measured_bounds(&mut this.published_a11y_tree, &measured);
+                    insert_visible_settings_rows(
+                        &mut this.published_a11y_tree,
+                        settings_rows,
+                        &measured,
+                        this.state.focused_a11y_id.as_deref(),
+                    );
+                    this.settings_a11y_scroll_pending = false;
                     if let Ok(mut sink) = this.a11y_sink.lock() {
                         sink.publish_tree(&this.published_a11y_tree);
                     }
@@ -128,6 +177,9 @@ impl MobileShellView {
         action: MobileA11yAction,
         cx: &mut Context<Self>,
     ) -> bool {
+        if is_settings_row(node_id) {
+            return self.perform_settings_row_a11y_action(node_id, action, cx);
+        }
         if action == MobileA11yAction::Focus && node_id.starts_with(DATABASE_PREFIX) {
             let Some(doc_id) = self.state.page_doc_id() else {
                 return false;
@@ -214,6 +266,74 @@ impl MobileShellView {
             return changed;
         }
         self.perform_other_a11y_action(node_id, action, now_ms, cx)
+    }
+
+    fn perform_settings_row_a11y_action(
+        &mut self,
+        id: &str,
+        action: MobileA11yAction,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.state.route != MobileRoute::Settings
+            || self.state.active_sheet_captures_input()
+            || self.settings_a11y_scroll_pending
+        {
+            return false;
+        }
+        let Some(node) = self.published_a11y_tree.node(id) else {
+            return false;
+        };
+        match action {
+            MobileA11yAction::Focus => {
+                self.state.focused_a11y_id = Some(id.to_string());
+                cx.notify();
+                true
+            }
+            MobileA11yAction::Activate
+                if matches!(
+                    node.role,
+                    AccessibilityRole::Button | AccessibilityRole::Link
+                ) =>
+            {
+                if let Some(link) = SettingsOthersLink::from_a11y_id(id) {
+                    cx.open_url(link.url());
+                    return true;
+                }
+                match id {
+                    MEMBERS_ROW_ID => {
+                        self.open_members_action(Some(id), cx);
+                        cx.notify();
+                        true
+                    }
+                    SIGN_OUT_ROW_ID => self.activate_settings_sign_out(cx),
+                    _ => SettingsGroupId::ALL
+                        .into_iter()
+                        .find(|group| {
+                            id.strip_prefix("mobile.settings.row.") == Some(group.a11y_key())
+                        })
+                        .is_some_and(|group| self.activate_settings_group(group, cx)),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Dispatch by node ID when the shell owns the platform accessibility action.
+    /// `None` leaves the action to the platform, even if the node ID is unknown to the shell.
+    pub fn perform_platform_a11y_action(
+        &mut self,
+        node_id: &str,
+        action: MobileA11yAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        if is_settings_row(node_id) {
+            return Some(self.perform_settings_row_a11y_action(node_id, action, cx));
+        }
+        if action == MobileA11yAction::Activate {
+            return self.activate_editor_a11y_control(node_id, window, cx);
+        }
+        None
     }
 
     /// Activate a painted editor control, or return `None` for a control owned by the host.
@@ -341,14 +461,6 @@ impl MobileShellView {
             return handled;
         }
         if action == MobileA11yAction::Activate
-            && self.state.route == MobileRoute::Settings
-            && self.state.active_sheet == MobileSheet::None
-            && let Some(link) = SettingsOthersLink::from_a11y_id(node_id)
-        {
-            cx.open_url(link.url());
-            return true;
-        }
-        if action == MobileA11yAction::Activate
             && node_id == "mobile.sheet.sign_in.change_email_btn"
         {
             self.cancel_native_auth();
@@ -365,13 +477,6 @@ impl MobileShellView {
         );
         #[cfg(not(target_family = "wasm"))]
         let handled = self.detach_inactive_workspace(now_ms) && handled;
-        if handled
-            && node_id == "mobile.settings.row.account"
-            && self.state.active_sheet == MobileSheet::Account
-            && let Some(scope) = self.state.cloud.active_account.clone()
-        {
-            self.refresh_account_sessions_action(scope, cx);
-        }
         if handled {
             cx.notify();
         }

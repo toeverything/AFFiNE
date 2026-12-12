@@ -430,7 +430,7 @@ object NativeBridge {
   ): Long
   external fun nativeShellRoute(handle: Long): Int
   external fun nativeShellAccessibilityJson(handle: Long): String?
-  external fun nativeShellActivateAccessibility(handle: Long, nodeId: String): Int
+  external fun nativeShellPerformAccessibilityAction(handle: Long, nodeId: String, focus: Boolean): Int
   external fun nativeShellMountWorkspaces(
     handle: Long,
     filesDir: String,
@@ -2765,7 +2765,10 @@ internal class AffineSurfaceView(
       when (action) {
         AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
         AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS -> {
-          if (!accessibilityViews.performFocusAction(virtualViewId, action)) return false
+          val handled = accessibilityViews.performFocusAction(virtualViewId, action) { nodeId ->
+            NativeBridge.nativeShellPerformAccessibilityAction(handleProvider(), nodeId, focus = true) != 0
+          }
+          if (!handled) return false
           invalidate()
           return true
         }
@@ -2775,14 +2778,15 @@ internal class AffineSurfaceView(
       if (handle == 0L || action != AccessibilityNodeInfo.ACTION_CLICK || !node.clickable) {
         return false
       }
-      when (NativeBridge.nativeShellActivateAccessibility(handle, node.id)) {
-        0 -> return false
+      when (NativeBridge.nativeShellPerformAccessibilityAction(handle, node.id, focus = false)) {
+        1 -> Unit
         -1 -> {
           val x = node.x + node.width / 2f
           val y = node.y + node.height / 2f
           NativeBridge.nativeOnTouchEvent(handle, ACCESSIBILITY_POINTER_ID, 0, x, y)
           NativeBridge.nativeOnTouchEvent(handle, ACCESSIBILITY_POINTER_ID, 2, x, y)
         }
+        else -> return false
       }
       onTouchDispatched()
       accessibilityViews.announce(virtualViewId, AccessibilityEvent.TYPE_VIEW_CLICKED)
@@ -4420,8 +4424,9 @@ internal class ShellAccessibilityViews(
   fun node(virtualViewId: Int): ShellAccessibilityNode? = nodes[virtualViewId]
 
   /** Returns `true` when focus moved to `virtualViewId`. */
-  fun focus(virtualViewId: Int): Boolean {
-    if (virtualViewId !in nodes || focusedVirtualId == virtualViewId) return false
+  fun focus(virtualViewId: Int, accept: (String) -> Boolean = { true }): Boolean {
+    val node = nodes[virtualViewId] ?: return false
+    if (focusedVirtualId == virtualViewId || !accept(node.id)) return false
     focusedVirtualId = virtualViewId
     return true
   }
@@ -4437,10 +4442,10 @@ internal class ShellAccessibilityViews(
    * Apply `ACTION_ACCESSIBILITY_FOCUS` or `ACTION_CLEAR_ACCESSIBILITY_FOCUS` to
    * `virtualViewId` and announce the change. Returns `true` when the focus changed.
    */
-  fun performFocusAction(virtualViewId: Int, action: Int): Boolean {
+  fun performFocusAction(virtualViewId: Int, action: Int, accept: (String) -> Boolean = { true }): Boolean {
     val event = when (action) {
       AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS ->
-        if (focus(virtualViewId)) AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED else return false
+        if (focus(virtualViewId, accept)) AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED else return false
       AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS ->
         if (clearFocus(virtualViewId)) AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED else return false
       else -> return false

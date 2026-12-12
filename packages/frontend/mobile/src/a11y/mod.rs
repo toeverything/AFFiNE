@@ -38,10 +38,8 @@ use affine_client::{
 use affine_i18n::Key;
 
 use crate::{
-    locale_format::{SETTINGS_GROUPS, WEEKDAY_SHORT},
-    state::{
-        MobileAppState, MobileRoute, MobileSheet, MobileTab, SettingRowInteraction, SettingsGroupId,
-    },
+    locale_format::WEEKDAY_SHORT,
+    state::{MobileAppState, MobileRoute, MobileSheet, MobileTab},
 };
 
 use self::{
@@ -241,90 +239,6 @@ pub(crate) fn build_frame_accessibility_tree(
             &mut nodes,
             &mut main_children,
         );
-    }
-
-    if let MobileRoute::Settings = state.route {
-        let row_x = content_left + 14.0;
-        let row_w = (content_w - 28.0).max(44.0);
-        for (idx, group) in SettingsGroupId::ALL.iter().copied().enumerate() {
-            let row_id = group.a11y_id();
-            let val = state.setting_value(group);
-            let (role, expanded) = match group.interaction() {
-                SettingRowInteraction::Info => (AccessibilityRole::Region, None),
-                SettingRowInteraction::Cycle => (AccessibilityRole::Button, None),
-                SettingRowInteraction::Sheet(sheet) => {
-                    (AccessibilityRole::Button, Some(state.active_sheet == sheet))
-                }
-            };
-            nodes.insert(
-                row_id.clone(),
-                AccessibilityNode {
-                    id: row_id.clone(),
-                    role,
-                    name: SETTINGS_GROUPS[idx].t(locale).to_string(),
-                    value: Some(val),
-                    state: AccessibilityState {
-                        expanded,
-                        ..AccessibilityState::default()
-                    },
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: row_x,
-                        y: safe_top + 66.0 + (idx as f32) * 44.0,
-                        width: row_w,
-                        height: 44.0,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(row_id);
-        }
-        let base_y = safe_top + 66.0 + (SettingsGroupId::ALL.len() as f32) * 44.0;
-        let editor_version_id = crate::state::EDITOR_VERSION_ROW_ID.to_string();
-        nodes.insert(
-            editor_version_id.clone(),
-            AccessibilityNode {
-                id: editor_version_id.clone(),
-                role: AccessibilityRole::Region,
-                name: Key::MobileAuthAboutEditorVersionTitle.t(locale).to_string(),
-                value: Some(state.settings.editor_version.to_string()),
-                state: AccessibilityState::default(),
-                focused: false,
-                bounds: AccessibilityBounds {
-                    x: row_x,
-                    y: base_y,
-                    width: row_w,
-                    height: 44.0,
-                },
-                children: Vec::new(),
-            },
-        );
-        main_children.push(editor_version_id);
-        for (offset, link) in crate::state::SettingsOthersLink::ALL
-            .into_iter()
-            .enumerate()
-        {
-            let link_id = link.a11y_id().to_string();
-            nodes.insert(
-                link_id.clone(),
-                AccessibilityNode {
-                    id: link_id.clone(),
-                    role: AccessibilityRole::Button,
-                    name: link.label(locale).to_string(),
-                    value: None,
-                    state: AccessibilityState::default(),
-                    focused: false,
-                    bounds: AccessibilityBounds {
-                        x: row_x,
-                        y: base_y + ((offset + 1) as f32) * 44.0,
-                        width: row_w,
-                        height: 44.0,
-                    },
-                    children: Vec::new(),
-                },
-            );
-            main_children.push(link_id);
-        }
     }
 
     if let MobileRoute::Page(doc_id) = state.route.clone() {

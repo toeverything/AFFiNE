@@ -3828,6 +3828,58 @@ fun main() {
       NativeBridge.nativeOnFrameTick(h, id * 16_000_000L)
     }
 
+    val settingsShell = openShell()
+    try {
+      NativeBridge.nativeOnSurfaceInsetsPx(settingsShell, 36, 0, 24, 0, 0, 1f)
+      NativeBridge.nativeOnSurfaceChanged(settingsShell, 1, 360, 640)
+      NativeBridge.nativeOnFrameTick(settingsShell, 1L)
+      shellTap(settingsShell, 7, "mobile.home.settings_btn")
+      checkEq(NativeBridge.nativeShellRoute(settingsShell), 6, "seq33 Settings opens from Home")
+      val terms = "mobile.settings.row.others_terms"
+      val back = "mobile.settings.back_btn"
+      fun nodes() = ShellAccessibilityNode.parse(NativeBridge.nativeShellAccessibilityJson(settingsShell) ?: "")
+      fun scroll(delta: Float, frame: Long) {
+        NativeBridge.nativeOnScrollWheel(settingsShell, 180f, 300f, 0f, delta)
+        NativeBridge.nativeOnFrameTick(settingsShell, frame)
+      }
+      fun action(id: String, focus: Boolean) =
+        NativeBridge.nativeShellPerformAccessibilityAction(settingsShell, id, focus)
+
+      scroll(-2_000f, 128_000_000L)
+      val cached = ShellAccessibilityViews()
+      val bottom = nodes()
+      checkEq(bottom.single { it.id == terms }.clickable, true, "seq33 Terms is clickable at the bottom")
+      cached.update(bottom)
+      val savedId = requireNotNull(cached.virtualId(terms))
+      val focusAction = AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS
+      val clearAction = AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS
+
+      scroll(2_000f, 144_000_000L)
+      checkEq(nodes().none { it.id == terms }, true, "seq33 fresh shell tree drops Terms at the top")
+      checkEq(cached.node(savedId)?.id, terms, "seq33 Android still has the old Terms node")
+      val staleFocus = cached.performFocusAction(savedId, focusAction) { action(it, true) != 0 }
+      val staleClick = action(terms, false)
+      checkEq(staleFocus to staleClick, false to 0, "seq33 stale Settings Focus/Activate are refused without fallback")
+      checkEq(cached.focusedVirtualId, -1, "seq33 refused focus leaves Android focus clear")
+      checkEq(NativeBridge.nativeTakePendingOpenUrl(settingsShell), null, "seq33 stale click queues no external link")
+      for (id in listOf(back, "mobile.tab.home")) {
+        checkEq(action(id, true) to action(id, false), -1 to -1, "seq33 host owns both actions for $id")
+      }
+
+      scroll(-2_000f, 160_000_000L)
+      cached.update(nodes())
+      checkEq(cached.virtualId(terms), savedId, "seq33 Terms retains its Android virtual ID")
+      checkEq(cached.performFocusAction(savedId, focusAction) { action(it, true) != 0 },
+        true, "seq33 freshly visible Terms takes focus")
+      checkEq(cached.performFocusAction(savedId, clearAction) { error("Clear must stay in Android") },
+        true, "seq33 freshly focused Terms clears in Android")
+      checkEq(action(terms, false), 1, "seq33 visible Terms activates by ID")
+      checkEq(NativeBridge.nativeTakePendingOpenUrl(settingsShell), "https://affine.pro/terms",
+        "seq33 fresh link reaches the native queue")
+    } finally {
+      NativeBridge.nativeDestroyHost(settingsShell)
+    }
+
     val shell = openShell()
     try {
       val ic = AffineSurfaceView.createInputConnection({ shell })

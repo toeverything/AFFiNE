@@ -1,7 +1,7 @@
 //! Top Account profile card for Mobile Settings: signed-out direct sign-in card and signed-in
 //! avatar + display name + plan badge + email card.
 
-use affine_client::AccountAccess;
+use affine_client::{AccessibilityRole, AccountAccess};
 use affine_i18n::Key;
 use ui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -12,7 +12,7 @@ use ui_tokens::icons;
 
 use crate::state::{MobileAppState, SettingsGroupId};
 
-use super::{MobileFlexExt, MobileShellView, a11y_bounds_probe, groups::GroupRenderCtx, row_dir};
+use super::{MobileFlexExt, MobileShellView, groups::GroupRenderCtx, row_dir};
 
 pub(super) fn render_account_card(
     state: &MobileAppState,
@@ -167,16 +167,14 @@ pub(super) fn render_account_card(
         .border_color(palette.border)
         .overflow_hidden()
         .on_click(cx.listener(|this, _, _, cx| {
-            let t = this.now_ms(cx);
-            this.state.activate_setting(SettingsGroupId::Account, t);
-            if let Some(scope) = this.state.cloud.active_account.clone()
-                && this.state.cloud.effective_access(&scope) != AccountAccess::Sealed
-            {
-                this.refresh_account_sessions_action(scope, cx);
-            }
-            cx.notify();
+            this.activate_settings_group(SettingsGroupId::Account, cx);
         }))
-        .child(a11y_bounds_probe(row_id.clone(), gctx.a11y_bounds.clone()))
+        .child(gctx.a11y_row(
+            &row_id,
+            AccessibilityRole::Button,
+            SettingsGroupId::Account.label(gctx.locale),
+            Some(subtitle_text.clone()),
+        ))
         .child(avatar_el)
         .child(
             div()

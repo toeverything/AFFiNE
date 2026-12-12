@@ -546,16 +546,6 @@ impl MobileAppState {
                 self.search_preedit = None;
                 true
             }
-            SettingsGroupId::Editor => {
-                let next_pct = match self.settings.editor_font_scale_pct {
-                    ..=105 => 115,
-                    106..=122 => 130,
-                    _ => 100,
-                };
-                self.settings.editor_font_scale_pct = next_pct;
-                self.font_scale = f32::from(next_pct) / 100.0;
-                true
-            }
             SettingsGroupId::Account => {
                 let trigger = group.a11y_id();
                 if let Some(info) = self.cloud.active_account_info().cloned()
@@ -628,7 +618,6 @@ impl MobileAppState {
                 .to_string()
             }
             SettingsGroupId::Language => self.settings.locale.original_name().to_string(),
-            SettingsGroupId::Editor => format!("{}%", self.settings.editor_font_scale_pct),
             SettingsGroupId::SyncOffline => {
                 locale_format::sync_status_label(locale, ws.sync_status)
             }

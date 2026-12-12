@@ -158,6 +158,7 @@ pub struct MobileShellView {
     pub(crate) contrib_sheet_focus: FocusHandle,
     pub published_a11y_tree: AccessibilityTree,
     a11y_sink: Arc<Mutex<dyn PlatformAccessibility + Send>>,
+    settings_a11y_scroll_pending: bool,
     insets_override: Option<WindowInsets>,
     last_viewport: (f32, f32),
     pub(crate) last_safe_area: SafeAreaMetrics,
@@ -220,6 +221,7 @@ impl MobileShellView {
             contrib_sheet_focus: cx.focus_handle(),
             published_a11y_tree,
             a11y_sink,
+            settings_a11y_scroll_pending: false,
             insets_override: None,
             last_viewport: (390.0, 844.0),
             last_safe_area: SafeAreaMetrics::default(),
@@ -541,6 +543,7 @@ impl Render for MobileShellView {
         let home_scope =
             (!self.contributions.header_actions.is_empty()).then(|| self.doc_scope(""));
         let mut editor_owns_bottom = false;
+        let mut settings_a11y_rows = Vec::new();
         let body: ui::AnyElement = match self.state.route.clone() {
             MobileRoute::Home => home_tree::render_home(
                 &mut self.state,
@@ -589,16 +592,19 @@ impl Render for MobileShellView {
                 cx,
             )
             .into_any_element(),
-            MobileRoute::Settings => settings::render_settings(
-                &mut self.state,
-                avail_h,
-                palette,
-                dir,
-                locale,
-                &a11y_bounds,
-                cx,
-            )
-            .into_any_element(),
+            MobileRoute::Settings => {
+                let (view, rows) = settings::render_settings(
+                    &mut self.state,
+                    avail_h,
+                    palette,
+                    dir,
+                    locale,
+                    &a11y_bounds,
+                    cx,
+                );
+                settings_a11y_rows = rows;
+                view.into_any_element()
+            }
             MobileRoute::Page(doc_id) => {
                 editor_owns_bottom =
                     editor_entity.is_some() && self.state.page_view_mode(&doc_id) == DocMode::Page;
@@ -749,7 +755,7 @@ impl Render for MobileShellView {
         }
 
         self.sync_a11y_tree(viewport_w, viewport_h, safe_metrics);
-        root.child(self.a11y_publish_canvas(a11y_bounds, cx))
+        root.child(self.a11y_publish_canvas(a11y_bounds, settings_a11y_rows, cx))
             .into_any_element()
     }
 }

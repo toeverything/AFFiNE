@@ -14,8 +14,7 @@ use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::SharedString;
 
 use crate::state::{
-    MobileAppState, MobileBackCoordinator, MobileRoute, MobileSheet, MobileTab, SettingsGroupId,
-    TocEntry,
+    MobileAppState, MobileBackCoordinator, MobileRoute, MobileSheet, MobileTab, TocEntry,
 };
 
 use super::sheet_actions::perform_sheet_a11y_action;
@@ -564,17 +563,6 @@ pub(crate) fn perform_a11y_action_with_layout(
                 return false;
             };
             state.request_delete_doc_scoped(ws_id, doc_id, Some(node_id), now_ms)
-        }
-        _ if node_id.starts_with("mobile.settings.row.") => {
-            let key = &node_id["mobile.settings.row.".len()..];
-            let Some(group) = SettingsGroupId::ALL
-                .iter()
-                .copied()
-                .find(|g| g.a11y_key() == key)
-            else {
-                return false;
-            };
-            state.activate_setting(group, now_ms)
         }
         "mobile.page.journal_strip.calendar_btn" => state.toggle_journal_calendar(),
         "mobile.page.journal_strip.prev_btn" => state.shift_journal_strip(-1),

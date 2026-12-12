@@ -37,7 +37,6 @@ pub enum SettingsGroupId {
     Workspace,
     Appearance,
     Language,
-    Editor,
     SyncOffline,
     Storage,
     Notifications,
@@ -56,12 +55,11 @@ pub enum SettingRowInteraction {
 }
 
 impl SettingsGroupId {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Account,
         Self::Workspace,
         Self::Appearance,
         Self::Language,
-        Self::Editor,
         Self::SyncOffline,
         Self::Storage,
         Self::Notifications,
@@ -73,9 +71,7 @@ impl SettingsGroupId {
     pub const fn interaction(self) -> SettingRowInteraction {
         match self {
             Self::Account => SettingRowInteraction::Sheet(MobileSheet::Account),
-            Self::Appearance | Self::Language | Self::Editor | Self::FontStyle => {
-                SettingRowInteraction::Cycle
-            }
+            Self::Appearance | Self::Language | Self::FontStyle => SettingRowInteraction::Cycle,
             Self::Workspace => SettingRowInteraction::Sheet(MobileSheet::WorkspaceSelector),
             Self::Experimental => SettingRowInteraction::Sheet(MobileSheet::Experimental),
             Self::SyncOffline | Self::Storage | Self::Notifications | Self::About => {
@@ -84,13 +80,31 @@ impl SettingsGroupId {
         }
     }
 
-    /// Accessibility and snapshot ID of the row: by position for a read-only row, by key for a
-    /// row that reacts to a tap.
+    /// Stable accessibility and snapshot ID of the row.
     pub fn a11y_id(self) -> String {
-        match self.interaction() {
-            SettingRowInteraction::Info => format!("mobile.settings.group.{}", self as usize),
+        match self {
+            Self::SyncOffline => "mobile.settings.group.5".to_string(),
+            Self::Storage => "mobile.settings.group.6".to_string(),
+            Self::Notifications => "mobile.settings.group.7".to_string(),
+            Self::About => "mobile.settings.group.9".to_string(),
             _ => format!("mobile.settings.row.{}", self.a11y_key()),
         }
+    }
+
+    pub(crate) fn label(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::Account => Key::MobileShellSettingsGroupsAccount,
+            Self::Workspace => Key::MobileShellSettingsGroupsWorkspace,
+            Self::Appearance => Key::MobileShellSettingsGroupsAppearance,
+            Self::Language => Key::MobileShellSettingsGroupsLanguage,
+            Self::SyncOffline => Key::MobileShellSettingsGroupsSyncOffline,
+            Self::Storage => Key::MobileShellSettingsGroupsStorage,
+            Self::Notifications => Key::MobileShellSettingsGroupsNotifications,
+            Self::Experimental => Key::MobileShellSettingsGroupsExperimental,
+            Self::About => Key::MobileShellSettingsGroupsAbout,
+            Self::FontStyle => Key::MobileShellSettingsGroupsFontStyle,
+        };
+        key.t(locale)
     }
 
     pub const fn a11y_key(self) -> &'static str {
@@ -99,7 +113,6 @@ impl SettingsGroupId {
             Self::Workspace => "workspace",
             Self::Appearance => "appearance",
             Self::Language => "language",
-            Self::Editor => "editor",
             Self::SyncOffline => "sync_offline",
             Self::Storage => "storage",
             Self::Notifications => "notifications",
@@ -208,7 +221,6 @@ pub struct SettingsState {
     pub theme_preference: ThemePreference,
     pub locale: Locale,
     pub editor_font_style: EditorFontStyle,
-    pub editor_font_scale_pct: u16,
     pub enable_mobile_edgeless_editing: bool,
     pub app_version: &'static str,
     pub editor_version: &'static str,
@@ -238,7 +250,6 @@ impl Default for SettingsState {
             theme_preference: ThemePreference::Light,
             locale: Locale::En,
             editor_font_style: EditorFontStyle::Sans,
-            editor_font_scale_pct: 100,
             enable_mobile_edgeless_editing: false,
             app_version: "0.27.5",
             editor_version: "0.27.5",
