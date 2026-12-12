@@ -287,6 +287,24 @@ pub struct PreparedCopilotSseStream {
   pub stream: CopilotSseStream,
 }
 
+/// Outcome that a client reports for an editor tool call of a `stream-object` turn.
+/// It serializes as `{ "result": {…} }` or `{ "error": { "code", "message" } }`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CopilotClientToolOutcome {
+  Result(serde_json::Map<String, Value>),
+  Error { code: String, message: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct SubmitCopilotToolResultSpiInput {
+  pub user_id: String,
+  pub session_id: String,
+  pub message_id: String,
+  pub tool_call_id: String,
+  pub outcome: CopilotClientToolOutcome,
+}
+
 fn copilot_disabled() -> DomainError {
   DomainError::Forbidden("Copilot is disabled.".into())
 }
@@ -424,6 +442,17 @@ pub trait CopilotRuntimeSpi: Send + Sync + 'static {
     &self,
     _input: CopilotStreamSpiInput,
   ) -> Result<PreparedCopilotSseStream, DomainError> {
+    Err(copilot_disabled())
+  }
+
+  /// Tells if `stream-object` turns can run editor tools on the client that opened the stream.
+  fn supports_client_tools(&self) -> bool {
+    false
+  }
+
+  /// Gives a client tool outcome to the turn that waits for it.
+  /// Returns `false` when no turn waits for this call.
+  async fn submit_tool_result(&self, _input: SubmitCopilotToolResultSpiInput) -> Result<bool, DomainError> {
     Err(copilot_disabled())
   }
 }
