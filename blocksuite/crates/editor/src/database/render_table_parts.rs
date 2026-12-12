@@ -15,7 +15,7 @@ use crate::{
 use super::{
     DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseGroupBucket, DatabaseHitKind,
     DatabaseHitTarget, DatabasePopoverAnchor, DatabaseViewAction, ROW_SELECT_GUTTER_W,
-    cell_editor::rich_cell_prim,
+    cell_editor::{is_editable_column_type, rich_cell_prim},
     column_ops::{ResolvedTableCol, SelectColumnStyleCache, render_table_select_pills},
     format_database_created_time, format_database_date, format_database_progress,
     format_number_cell, isolate_ltr,
@@ -308,7 +308,15 @@ pub(super) fn render_table_cell_value<'a>(
 
     match col.col_type.as_str() {
         "title" => {
-            row_ops::maybe_set_row_menu_anchor(ctx, &row.row_id, false, cell_rect, popover_anchor);
+            if !ctx.form_factor.is_touch_form_factor() {
+                row_ops::maybe_set_row_menu_anchor(
+                    ctx,
+                    &row.row_id,
+                    false,
+                    cell_rect,
+                    popover_anchor,
+                );
+            }
             if let Some(laid) = rich_layout {
                 prims.push(rich_cell_prim(
                     laid.clone(),
@@ -537,5 +545,24 @@ pub(super) fn render_table_cell_value<'a>(
                 }
             }
         }
+    }
+    let title = ctx
+        .view
+        .header
+        .as_ref()
+        .and_then(|header| header.title_column.as_deref())
+        .filter(|id| !id.is_empty())
+        .map_or(col.col_type == "title", |id| col.id == id);
+    if title && is_editable_column_type(&col.col_type) {
+        row_ops::push_touch_row_ops(
+            ctx,
+            &row.row_id,
+            None,
+            cell_rect,
+            cell_rect.y + 5.0,
+            prims,
+            authoring_hits,
+            popover_anchor,
+        );
     }
 }

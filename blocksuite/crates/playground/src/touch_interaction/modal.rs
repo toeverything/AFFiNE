@@ -102,14 +102,13 @@ impl PlaygroundView {
                     }
                 }
                 TouchGesture::Tap { position, count: 1 } => {
+                    // The record sheet scrim handles bridged clicks. The tap that opens a
+                    // sheet can also reach this handler on the first frame of that sheet.
+                    if sheet_geom.is_some() {
+                        continue;
+                    }
                     let (x, y) = (f32::from(position.x), f32::from(position.y));
-                    if let Some((sheet_left, sheet_top, sheet_w, _, _)) = sheet_geom {
-                        let outside = y < sheet_top || x < sheet_left || x > sheet_left + sheet_w;
-                        if outside {
-                            self.close_database_record_sheet(cx);
-                        }
-                    } else if let Some(rect) = self.overlays.code_lang_picker().and_then(|p| p.rect)
-                    {
+                    if let Some(rect) = self.overlays.code_lang_picker().and_then(|p| p.rect) {
                         if !rect.contains(x, y) {
                             self.overlays.close_code_lang_picker(now_ms);
                             cx.notify();

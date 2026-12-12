@@ -17,6 +17,94 @@ pub(in crate::database) const ROW_MENU_W: f32 = 176.0;
 pub(in crate::database) const ROW_MENU_ITEM_H: f32 = 30.0;
 pub(in crate::database) const ROW_MENU_PAD: f32 = 4.0;
 
+/// Paint touch row actions and emit their hit targets in the same scroll space as the row.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::database) fn push_touch_row_ops(
+    ctx: &DbRenderCtx<'_>,
+    row_id: &str,
+    bucket_key: Option<&str>,
+    host_rect: FlowRect,
+    top: f32,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+    popover_anchor: &mut Option<DatabasePopoverAnchor>,
+) {
+    if !ctx.form_factor.is_touch_form_factor()
+        || ctx.mobile_readonly
+        || ctx
+            .ui_state
+            .authoring
+            .active_cell
+            .as_ref()
+            .is_some_and(|cell| cell.row_id == row_id)
+    {
+        return;
+    }
+
+    use DatabaseAuthoringHitKind as Hit;
+    use ui_tokens::icons;
+
+    let rtl = ctx.direction.is_rtl();
+    let menu_x = if rtl {
+        host_rect.x + 8.0
+    } else {
+        host_rect.right() - 32.0
+    };
+    let menu = FlowRect::new(menu_x, top, 24.0, 24.0);
+    let peek = menu.translated(if rtl { 28.0 } else { -28.0 }, 0.0);
+    if ctx
+        .ui_state
+        .authoring
+        .row_menu
+        .as_ref()
+        .is_some_and(|m| m.row_id == row_id && m.origin_bucket_key.as_deref() == bucket_key)
+    {
+        *popover_anchor = Some(DatabasePopoverAnchor {
+            rect: menu,
+            scrolls_x: true,
+        });
+    }
+    for (rect, icon, kind) in [
+        (
+            peek,
+            &icons::CENTER_PEEK,
+            Hit::OpenRowPeek {
+                row_id: row_id.to_string(),
+            },
+        ),
+        (
+            menu,
+            &icons::MORE_HORIZONTAL,
+            Hit::OpenRowMenu {
+                row_id: row_id.to_string(),
+                origin_bucket_key: bucket_key.map(str::to_string),
+            },
+        ),
+    ] {
+        // Leave room to edit the title in a narrow column. More still offers Expand Row.
+        if bucket_key.is_none() && host_rect.w < 100.0 && rect == peek {
+            continue;
+        }
+        prims.push(DatabasePrim::Quad {
+            rect,
+            fill: Some(ctx.palette.background),
+            border: Some(ui::Hsla::from(ui::rgb(0x424149)).opacity(0.14)),
+            radius: 4.0,
+            dashed: false,
+        });
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(rect.x + 4.0, rect.y + 4.0, 16.0, 16.0),
+            icon: IconPaint::from_def(icon),
+            color: ctx.palette.icon,
+        });
+        hits.push(DatabaseAuthoringHit {
+            rect,
+            kind,
+            scrolls_x: true,
+        });
+    }
+}
+
 pub(in crate::database) fn push_menu_item(
     ctx: &DbRenderCtx<'_>,
     menu_rect: FlowRect,
@@ -149,6 +237,9 @@ pub(in crate::database) fn render_row_menu_at(
     let touch = ctx.form_factor.is_touch_form_factor();
     let mut y = menu_rect.y + ROW_MENU_PAD;
     for (idx, (label, icon, kind)) in items.into_iter().enumerate() {
+        if touch && !is_kanban && (1..4).contains(&idx) {
+            continue;
+        }
         if !touch && (idx == 4 || (is_kanban && idx == 2)) {
             prims.push(DbRenderCtx::hairline(
                 FlowRect::new(menu_rect.x + 6.0, y + 2.0, menu_rect.w - 12.0, 1.0),

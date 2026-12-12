@@ -354,14 +354,14 @@ impl PlaygroundView {
             self.editor_focus.focus(window, cx);
             return true;
         }
-        if let database::DatabaseAuthoringHitKind::OpenRowPeek { row_id } = &hit.kind {
-            self.flow
-                .database_state
-                .authoring_mut(&block_id)
-                .dismiss_popovers();
-            self.open_database_record_sheet(&block_id, row_id, cx);
-            self.clear_database_hover(cx);
-            return true;
+        if matches!(hit.kind, DatabaseAuthoringHitKind::OpenRowPeek { .. }) {
+            return self.dispatch_database_authoring_hit(
+                &block_id,
+                hit,
+                screen_x,
+                Some(window),
+                cx,
+            );
         }
 
         if let DatabaseAuthoringHitKind::RowMenuMoveToGroup {

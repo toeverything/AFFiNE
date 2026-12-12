@@ -26,7 +26,8 @@ mod menus;
 
 pub(super) use menus::{
     ROW_MENU_ITEM_H, ROW_MENU_PAD, ROW_MENU_W, maybe_set_row_menu_anchor, measure_lane_menu_size,
-    push_add_view_button, push_menu_item, render_lane_menu_at, render_row_menu_at,
+    push_add_view_button, push_menu_item, push_touch_row_ops, render_lane_menu_at,
+    render_row_menu_at,
 };
 
 /// Active row or Kanban card `…` context menu popover state.

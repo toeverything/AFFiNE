@@ -20,6 +20,7 @@ use super::{
     render::{DatabasePrim, DbRenderCtx},
     resolve_rich_text_display,
     rich_cell_cache::CellSlot,
+    row_ops,
 };
 
 const CARD_PAD: f32 = 8.0;
@@ -693,7 +694,18 @@ pub(super) fn render_kanban_card<'a>(
         py += this_prop_h + PROP_GAP;
     }
 
+    row_ops::push_touch_row_ops(
+        ctx,
+        &row.row_id,
+        Some(bucket_key),
+        card_rect,
+        card_rect.y + 8.0,
+        prims,
+        authoring_hits,
+        popover_anchor,
+    );
     if !ctx.mobile_readonly
+        && !ctx.form_factor.is_touch_form_factor()
         && ctx.ui_state.authoring.row_menu.as_ref().is_some_and(|m| {
             m.origin_bucket_key.as_deref() == Some(bucket_key) && m.row_id == row.row_id
         })

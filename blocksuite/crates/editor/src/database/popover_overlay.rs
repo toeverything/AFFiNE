@@ -345,16 +345,18 @@ pub fn layout_database_popover_overlay(
 }
 
 fn measure_row_menu_size(menu: &RowMenuState, touch: bool) -> (f32, f32) {
+    let is_kanban = menu.origin_bucket_key.is_some();
+    let rows = if touch && !is_kanban { 2.0 } else { 5.0 };
     let separators = if touch {
         0.0
-    } else if menu.origin_bucket_key.is_some() {
+    } else if is_kanban {
         10.0
     } else {
         5.0
     };
     (
         ROW_MENU_W,
-        ROW_MENU_PAD * 2.0 + 5.0 * ROW_MENU_ITEM_H + separators,
+        ROW_MENU_PAD * 2.0 + rows * ROW_MENU_ITEM_H + separators,
     )
 }
 

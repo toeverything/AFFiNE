@@ -57,6 +57,8 @@ mod tests_table_clipboard;
 #[cfg(test)]
 mod tests_title_menus_and_keys;
 #[cfg(test)]
+mod tests_touch_row_ops;
+#[cfg(test)]
 mod tests_view_controls;
 #[cfg(test)]
 mod tests_view_controls_board;
@@ -604,6 +606,15 @@ impl PlaygroundView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let DatabaseAuthoringHitKind::OpenRowPeek { row_id } = &hit.kind {
+            self.flow
+                .database_state
+                .authoring_mut(block_id)
+                .dismiss_popovers();
+            self.open_database_record_sheet(block_id, row_id, cx);
+            self.clear_database_hover(cx);
+            return true;
+        }
         let snap = self.snapshot.clone();
         let Some(db_data) = snap.as_deref().and_then(|s| snapshot_database(s, block_id)) else {
             return false;
