@@ -3,6 +3,7 @@
 //! Gregorian calendar week derivation.
 
 use affine_i18n::Key;
+use ui::prelude::FluentBuilder;
 use ui::{
     ClickEvent, Context, Direction, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled,
@@ -139,7 +140,8 @@ pub(super) fn render_journals(
                 .text_size(px(15.0))
                 .text_color(palette.accent)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.select_journal_date(&today_target);
+                    let t = this.now_ms(cx);
+                    this.pick_journal_day(&today_target, t);
                     cx.notify();
                 }))
                 .child(a11y_bounds_probe(
@@ -234,7 +236,8 @@ pub(super) fn render_journals(
                             return;
                         }
                     }
-                    this.state.select_journal_date(&click_date);
+                    let t = this.now_ms(cx);
+                    this.pick_journal_day(&click_date, t);
                     cx.notify();
                 })),
         );
@@ -290,6 +293,12 @@ pub(super) fn render_journals(
     } else {
         Key::MobileShellCreateJournal.t(locale)
     };
+    let cta_id = if has_entry {
+        "mobile.journals.open_btn"
+    } else {
+        "mobile.journals.create_btn"
+    };
+    let create_disabled = !has_entry && state.active_workspace_read_only();
     let card_date = selected_date.clone();
     let btn_conflict_date = selected_date.clone();
     let btn_date = selected_date;
@@ -306,11 +315,13 @@ pub(super) fn render_journals(
         .flex()
         .flex_col()
         .gap(px(if compact { 3.0 } else { 6.0 }))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let t = this.now_ms(cx);
-            this.open_or_create_journal_action(&card_date, t);
-            cx.notify();
-        }))
+        .when(has_entry, |card| {
+            card.on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                this.pick_journal_day(&card_date, t);
+                cx.notify();
+            }))
+        })
         .child(
             div()
                 .w_full()
@@ -337,28 +348,39 @@ pub(super) fn render_journals(
         );
 
     let create_btn = div()
-        .id("mobile.journals.create_btn")
-        .snapshot("mobile.journals.create_btn", Some("mobile.shell.root"))
+        .id(cta_id)
+        .snapshot(cta_id, Some("mobile.shell.root"))
         .relative()
         .w_full()
         .h(px(46.0))
         .px(px(14.0))
         .rounded(px(12.0))
-        .bg(palette.button_primary)
-        .text_color(ui::white())
+        .bg(if create_disabled {
+            palette.bg_pill
+        } else {
+            palette.button_primary
+        })
+        .text_color(if create_disabled {
+            palette.text_secondary
+        } else {
+            ui::white()
+        })
         .text_size(px(14.0))
         .flex()
         .items_center()
         .justify_center()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let t = this.now_ms(cx);
-            this.open_or_create_journal_action(&btn_date, t);
-            cx.notify();
-        }))
-        .child(a11y_bounds_probe(
-            "mobile.journals.create_btn",
-            a11y_bounds.clone(),
-        ))
+        .when(!create_disabled, |button| {
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                if has_entry {
+                    this.pick_journal_day(&btn_date, t);
+                } else {
+                    this.open_or_create_journal_action(&btn_date, t);
+                }
+                cx.notify();
+            }))
+        })
+        .child(a11y_bounds_probe(cta_id, a11y_bounds.clone()))
         .child(cta_label);
 
     // Same-day duplicates: a danger row that opens the conflict list of the selected date.

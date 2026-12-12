@@ -236,25 +236,12 @@ impl MobileShellView {
         true
     }
 
-    /// Single authoritative UI entry point for opening or creating a journal document.
+    /// Explicit journal creation. If a live journal arrived for the date, open it instead.
     ///
     /// When a live [`MobileWorkspaceBridge`] is mounted, errors never fall back to ephemeral
     /// in-memory UI state. While a cloud switch fences the active workspace, it only opens the
     /// existing journal of `date`.
     pub fn open_or_create_journal_action(&mut self, date: &str, now_ms: f64) -> String {
-        if self.state.active_workspace_read_only() {
-            let existing = self
-                .state
-                .active_workspace()
-                .docs()
-                .iter()
-                .find(|d| !d.trashed && d.journal_date.as_deref() == Some(date))
-                .map(|d| d.id.clone());
-            return match existing {
-                Some(id) if self.open_doc_action(&id, now_ms as i64) => id,
-                _ => String::new(),
-            };
-        }
         let time = self.doc_edit_time_ms(now_ms);
         if let Some(shared) = &self.workspace_bridge {
             let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -585,11 +572,6 @@ impl MobileShellView {
                     return Some(false);
                 };
                 self.create_doc_action(Some(&folder_id), now_ms);
-                Some(true)
-            }
-            "mobile.journals.card" | "mobile.journals.open_btn" | "mobile.journals.create_btn" => {
-                let date = self.state.selected_journal_date.clone();
-                self.open_or_create_journal_action(&date, now_ms);
                 Some(true)
             }
             "mobile.search.create_doc_btn" => {

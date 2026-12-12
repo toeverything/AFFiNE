@@ -157,11 +157,28 @@ impl MobileShellView {
                 self.state.open_explorer_doc_actions(doc, node_id, now_ms)
             } else if node_id == "mobile.tab.journals" {
                 self.open_today_journal(now_ms)
-            } else if let Some(date) = node_id.strip_prefix("mobile.page.journal_strip.day.") {
+            } else if let Some(date) = node_id
+                .strip_prefix("mobile.page.journal_strip.day.")
+                .or_else(|| node_id.strip_prefix("mobile.journals.day."))
+            {
                 self.pick_journal_day(date, now_ms)
-            } else if node_id == "mobile.page.journal_strip.today_btn" {
+            } else if matches!(
+                node_id,
+                "mobile.page.journal_strip.today_btn" | "mobile.journals.today_btn"
+            ) {
                 let today = self.state.today_date.clone();
                 self.pick_journal_day(&today, now_ms)
+            } else if node_id == "mobile.journals.open_btn" {
+                let date = self.state.selected_journal_date.clone();
+                self.pick_journal_day(&date, now_ms)
+            } else if node_id == "mobile.journals.create_btn" {
+                if self.state.route != MobileRoute::Journals
+                    || self.state.active_workspace_read_only()
+                {
+                    return false;
+                }
+                let date = self.state.selected_journal_date.clone();
+                !self.open_or_create_journal_action(&date, now_ms).is_empty()
             } else if node_id == crate::state::NEW_PAGE_ID {
                 !self.create_doc_action(None, now_ms).is_empty()
             } else if let Some(doc_id) = node_id.strip_prefix("mobile.home.star.") {

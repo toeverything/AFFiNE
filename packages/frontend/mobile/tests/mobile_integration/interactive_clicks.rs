@@ -1048,8 +1048,15 @@ fn search_no_results_omits_bordered_list_and_shows_empty_state() {
 }
 
 #[test]
-fn journal_tab_opens_today_and_the_month_picker_creates_an_empty_day() {
-    let t = TestApp::launch(390, 844, Locale::En);
+fn journal_tab_opens_first_entry_and_cross_month_create_keeps_the_old_journal_in_trash() {
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+    let ws = state.active_workspace_mut();
+    let mut duplicate = ws.doc("doc-journal").unwrap().clone();
+    duplicate.id = "doc-journal-duplicate".into();
+    ws.docs_mut().push(duplicate);
+    ws.doc_mut("doc-trash").unwrap().journal_date = Some("2026-10-27".into());
+    state.cloud.local_write_fenced_ws_id = Some(state.active_workspace_id().into());
+    let t = TestApp::launch_with_state(390, 844, state);
     let count = t.read(|v, _| v.state.active_workspace().docs().len());
     t.click_id("mobile.tab.journals");
     assert_eq!(
@@ -1060,12 +1067,84 @@ fn journal_tab_opens_today_and_the_month_picker_creates_an_empty_day() {
         t.read(|v, _| v.state.active_workspace().docs().len()),
         count
     );
+    t.read(|v, _| {
+        assert_eq!(v.state.active_tab, affine_mobile::MobileTab::Journals);
+        assert_eq!(
+            v.state
+                .active_workspace()
+                .history
+                .peek_back()
+                .unwrap()
+                .target,
+            affine_client::NavTarget::Home
+        );
+    });
+    t.click_id("mobile.page.back_btn");
+    assert_eq!(t.read(|v, _| v.state.route.clone()), MobileRoute::Home);
+    t.click_id("mobile.tab.journals");
     t.click_id("mobile.page.journal_strip.calendar_btn");
     assert!(t.has_element("mobile.page.journal_strip.day.2026-11-01"));
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |v, _, cx| {
+                assert!(v.perform_a11y_action(
+                    "mobile.tab.journals",
+                    MobileA11yAction::Activate,
+                    cx,
+                ));
+            })
+            .unwrap();
+    });
+    t.headless_win.request_frame();
+    t.platform.run_until_parked();
+    assert!(!t.has_element("mobile.page.journal_strip.day.2026-11-01"));
+    t.click_id("mobile.page.journal_strip.calendar_btn");
     t.click_id("mobile.page.journal_strip.prev_btn");
     assert!(t.has_element("mobile.page.journal_strip.day.2026-10-01"));
-    t.click_id("mobile.page.journal_strip.next_btn");
-    t.click_id("mobile.page.journal_strip.day.2026-11-26");
+    let day = "mobile.page.journal_strip.day.2026-10-27";
+    let bounds = t.read(|v, _| v.published_a11y_tree().nodes[day].bounds);
+    for phase in [ui::TouchPhase::Started, ui::TouchPhase::Ended] {
+        t.headless_win
+            .dispatch_input(PlatformInput::Touch(ui::TouchEvent {
+                id: ui::TouchId(1),
+                phase,
+                position: point(
+                    px(bounds.x + bounds.width * 0.5),
+                    px(bounds.y + bounds.height * 0.5),
+                ),
+                predicted_position: None,
+                force: None,
+            }));
+    }
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+    t.read(|v, _| {
+        assert_eq!(v.state.route, MobileRoute::Journals);
+        assert_eq!(v.state.selected_journal_date, "2026-10-27");
+        assert!(v.state.doc_by_id("doc-trash").unwrap().trashed);
+    });
+    t.click_id("mobile.journals.today_card");
+    t.click_id("mobile.journals.create_btn");
+    assert_eq!(t.read(|v, _| v.state.route.clone()), MobileRoute::Journals);
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |v, _, cx| {
+                v.state.cloud.local_write_fenced_ws_id = None;
+                cx.notify();
+            })
+            .unwrap();
+    });
+    t.click_id("mobile.journals.day.2026-10-28");
+    assert_eq!(
+        t.read(|v, _| v.state.selected_journal_date.clone()),
+        "2026-10-28"
+    );
+    assert_eq!(
+        t.read(|v, _| v.state.active_workspace().docs().len()),
+        count
+    );
+    t.click_id("mobile.journals.day.2026-10-27");
+    t.click_id("mobile.journals.create_btn");
     let (new_route, new_title, new_date, origin) = t
         .app
         .update(|cx| {
@@ -1091,9 +1170,16 @@ fn journal_tab_opens_today_and_the_month_picker_creates_an_empty_day() {
         })
         .unwrap();
     assert_ne!(new_route, "doc-journal");
-    assert_eq!(new_title, "Journal 2026-11-26");
-    assert_eq!(new_date.as_deref(), Some("2026-11-26"));
+    assert_ne!(new_route, "doc-trash");
+    assert_eq!(new_title, "Journal 2026-10-27");
+    assert_eq!(new_date.as_deref(), Some("2026-10-27"));
     assert_eq!(origin, Origin::Journal);
+    t.read(|v, _| {
+        let old = v.state.doc_by_id("doc-trash").unwrap();
+        assert!(old.trashed);
+        assert_eq!(old.journal_date.as_deref(), Some("2026-10-27"));
+        assert_eq!(v.state.active_workspace().docs().len(), count + 1);
+    });
 }
 
 #[test]
@@ -2311,7 +2397,7 @@ fn view_info_sheet_toggles_doc_tags_and_lists_times_and_link_counts() {
 }
 
 #[test]
-fn journal_strip_returns_to_today_and_opens_a_dated_journal_in_place_or_creates_an_empty_day() {
+fn journal_strip_returns_to_today_and_opens_existing_journals_or_placeholders() {
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
     let ws = state.active_workspace_mut();
     let mut monday = ws.doc("doc-journal").expect("journal").clone();
@@ -2368,11 +2454,11 @@ fn journal_strip_returns_to_today_and_opens_a_dated_journal_in_place_or_creates_
     assert!(t.has_element("mobile.page.journal_strip.day.2026-11-16"));
     t.click_id("mobile.page.journal_strip.next_btn");
     t.click_id("mobile.page.journal_strip.day.2026-11-27");
-    let date = t.read(|v, _| {
-        let id = v.state.page_doc_id().unwrap();
-        v.state.doc_by_id(id).unwrap().journal_date.clone()
+    t.read(|v, _| {
+        assert_eq!(v.state.route, MobileRoute::Journals);
+        assert_eq!(v.state.selected_journal_date, "2026-11-27");
+        assert!(!v.state.has_journal_on("2026-11-27"));
     });
-    assert_eq!(date.as_deref(), Some("2026-11-27"));
 }
 
 fn element_bounds(t: &TestApp, id: &str) -> Option<(f32, f32, f32, f32)> {
@@ -3622,13 +3708,11 @@ fn compact_journal_month_scrolls_to_late_dates_for_accessibility() {
         last,
         MobileA11yAction::Activate
     ));
-    let date = t.read(|view, _| {
-        view.state
-            .page_doc_id()
-            .and_then(|id| view.state.doc_by_id(id))
-            .and_then(|doc| doc.journal_date.clone())
+    t.read(|view, _| {
+        assert_eq!(view.state.route, MobileRoute::Journals);
+        assert_eq!(view.state.selected_journal_date, "2026-11-30");
+        assert!(!view.state.has_journal_on("2026-11-30"));
     });
-    assert_eq!(date.as_deref(), Some("2026-11-30"));
 }
 
 #[test]

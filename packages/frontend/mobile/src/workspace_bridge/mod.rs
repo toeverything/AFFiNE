@@ -334,6 +334,23 @@ impl MobileWorkspaceBridge {
         intent_id: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<(EditorDocSummary, Vec<PendingDocUpdate>)> {
+        self.create_document_from(
+            state,
+            title,
+            intent_id,
+            Origin::Direct(DirectKind::AllDocs),
+            now_ms,
+        )
+    }
+
+    fn create_document_from(
+        &mut self,
+        state: &mut MobileAppState,
+        title: &str,
+        intent_id: Option<&str>,
+        origin: Origin,
+        now_ms: i64,
+    ) -> ClientResult<(EditorDocSummary, Vec<PendingDocUpdate>)> {
         self.sync_from_state(state, now_ms)?;
         let (summary, pending) =
             self.session
@@ -361,7 +378,7 @@ impl MobileWorkspaceBridge {
             ws.link_graph.replace_edges(&doc_id, Vec::new(), 1);
             ws.summary.doc_count = ws.active_doc_count();
         }
-        state.open_doc(&doc_id, Origin::Direct(DirectKind::AllDocs));
+        state.open_doc(&doc_id, origin);
         self.sync_into_state(state, now_ms);
         Ok((summary, pending))
     }
@@ -377,11 +394,21 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<()> {
+        self.prepare_document(state, doc_id, now_ms)?;
+        state.open_document(doc_id, state.last_now_ms);
+        Ok(())
+    }
+
+    fn prepare_document(
+        &mut self,
+        state: &mut MobileAppState,
+        doc_id: &str,
+        now_ms: i64,
+    ) -> ClientResult<()> {
         self.sync_from_state(state, now_ms)?;
         let _ = self.session.open_document(doc_id)?;
         self.sync_root_and_folders_into_state(state);
         self.sync_single_doc_into_state(state, doc_id, true);
-        state.open_document(doc_id, state.last_now_ms);
         Ok(())
     }
 

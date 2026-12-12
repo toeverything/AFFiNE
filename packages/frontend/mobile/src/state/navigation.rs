@@ -106,14 +106,15 @@ impl MobileAppState {
     }
 
     pub fn sync_route_from_history(&mut self) {
-        let Some(target) = self
+        let Some((target, origin)) = self
             .active_workspace()
             .history
             .current()
-            .map(|e| e.target.clone())
+            .map(|e| (e.target.clone(), &e.origin))
         else {
             return;
         };
+        let journal = *origin == Origin::Journal;
         match target {
             NavTarget::Home => {
                 self.active_tab = MobileTab::Home;
@@ -136,6 +137,9 @@ impl MobileAppState {
                 self.route = MobileRoute::Search;
             }
             NavTarget::Doc(id) => {
+                if journal {
+                    self.active_tab = MobileTab::Journals;
+                }
                 let ws = self.active_workspace_mut();
                 if ws.doc(&id).is_some_and(|doc| !doc.trashed)
                     && ws.recent_doc_ids.first() != Some(&id)

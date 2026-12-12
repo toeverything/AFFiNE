@@ -56,7 +56,7 @@
 Run inside `packages/frontend/` with root NAPI flags cleared:
 
 ```sh
-CARGO_ENCODED_RUSTFLAGS="" cargo check --locked -p affine-mobile --target wasm32-unknown-unknown
+CARGO_ENCODED_RUSTFLAGS="" cargo check --locked -p affine-mobile --lib --target wasm32-unknown-unknown --features ui/web-webgpu
 CARGO_ENCODED_RUSTFLAGS="" cargo test --locked -p affine-mobile --all-targets
 CARGO_ENCODED_RUSTFLAGS="" cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- audit-matrix
 CARGO_ENCODED_RUSTFLAGS="" cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- fps-replay

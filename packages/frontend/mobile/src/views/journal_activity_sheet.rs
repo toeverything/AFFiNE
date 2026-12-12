@@ -13,7 +13,7 @@ use ui_kit::LogicalStyled;
 use crate::{
     a11y::a11y_bounds_probe_clipped,
     home_model::HomeDocIcon,
-    state::{MobileAppState, MobileDocRecord, MobileTab},
+    state::{MobileAppState, MobileDocRecord},
 };
 
 use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, row_dir};
@@ -177,19 +177,21 @@ pub(super) fn render_journal_activity_content(
 
 impl MobileShellView {
     pub(super) fn open_today_journal(&mut self, now_ms: f64) -> bool {
-        self.state.switch_tab(MobileTab::Journals, now_ms);
         let today = self.state.today_date.clone();
-        self.state.select_journal_date(&today);
-        self.state.page_session.reset_journal_calendar();
-        self.open_or_create_journal_action(&today, now_ms);
-        true
+        let reset = self.state.page_session.reset_journal_calendar();
+        self.pick_journal_day(&today, now_ms) || reset
     }
 
     pub(super) fn pick_journal_day(&mut self, date: &str, now_ms: f64) -> bool {
-        if self.state.has_journal_on(date) {
+        let Some(shared) = &self.workspace_bridge else {
             return self.state.open_journal_date(date, now_ms);
+        };
+        let time = self.doc_edit_time_ms(now_ms);
+        let mut bridge = shared.lock().unwrap_or_else(|error| error.into_inner());
+        match bridge.prepare_journal_date(&mut self.state, date, time) {
+            Ok(doc_id) => self.state.show_journal_date(date, doc_id, now_ms),
+            Err(_) => false,
         }
-        !self.open_or_create_journal_action(date, now_ms).is_empty()
     }
 }
 

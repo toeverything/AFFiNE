@@ -110,10 +110,13 @@ pub(super) fn insert_journals_a11y_nodes(
     }
     let content_top = header_h + strip_h + 16.0;
 
-    let has_entry = state.active_workspace().docs().iter().any(|d| {
-        !d.trashed && d.journal_date.as_deref() == Some(state.selected_journal_date.as_str())
-    });
-    let cta_id = "mobile.journals.create_btn".to_string();
+    let has_entry = state.has_journal_on(&state.selected_journal_date);
+    let cta_id = if has_entry {
+        "mobile.journals.open_btn"
+    } else {
+        "mobile.journals.create_btn"
+    }
+    .to_string();
     nodes.insert(
         cta_id.clone(),
         AccessibilityNode {
@@ -125,7 +128,10 @@ pub(super) fn insert_journals_a11y_nodes(
                 Key::MobileShellCreateJournal.t(locale).to_string()
             },
             value: None,
-            state: AccessibilityState::default(),
+            state: AccessibilityState {
+                disabled: !has_entry && state.active_workspace_read_only(),
+                ..AccessibilityState::default()
+            },
             focused: false,
             bounds: AccessibilityBounds {
                 x: content_left + 16.0,

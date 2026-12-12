@@ -154,36 +154,14 @@ impl MobileAppState {
         self.selected_journal_date = date.to_string();
     }
 
-    /// Open the existing journal document for `date` (restoring a trashed journal for `date` if
-    /// present to prevent duplicate per-date journals), or create a new one bound to `date` and
-    /// open it with `Origin::Journal`.
+    /// Open the first untrashed journal for `date`, or create and open one in a writable workspace.
     pub fn open_or_create_journal_for_date(&mut self, date: &str, now_ms: f64) -> String {
-        if let Some(existing_id) = self
-            .active_workspace()
-            .docs()
-            .iter()
-            .find(|d| !d.trashed && d.journal_date.as_deref() == Some(date))
-            .map(|d| d.id.clone())
-        {
+        if let Some(existing_id) = self.first_journal_on(date).map(|doc| doc.id.clone()) {
             self.open_doc(&existing_id, Origin::Journal);
             return existing_id;
         }
         if self.active_workspace_read_only() {
             return String::new();
-        }
-        if let Some(trashed_id) = self
-            .active_workspace()
-            .docs()
-            .iter()
-            .find(|d| d.trashed && d.journal_date.as_deref() == Some(date))
-            .map(|d| d.id.clone())
-        {
-            let ws_id = self.active_workspace_id().to_string();
-            if !self.restore_doc_scoped(&ws_id, &trashed_id) {
-                return String::new();
-            }
-            self.open_doc(&trashed_id, Origin::Journal);
-            return trashed_id;
         }
         let locale = self.locale();
         let Ok(doc_id) = random_entity_id("doc") else {

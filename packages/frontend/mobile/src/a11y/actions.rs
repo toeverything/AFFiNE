@@ -372,12 +372,9 @@ pub(crate) fn perform_a11y_action_with_layout(
             true
         }
         "mobile.tab.journals" => {
-            state.switch_tab(MobileTab::Journals, now_ms);
             let today = state.today_date.clone();
-            state.select_journal_date(&today);
-            state.page_session.reset_journal_calendar();
-            state.open_or_create_journal_for_date(&today, now_ms);
-            true
+            let reset = state.page_session.reset_journal_calendar();
+            state.open_journal_date(&today, now_ms) || reset
         }
         "mobile.home.quick_search" => {
             state.open_home_search();
@@ -474,8 +471,7 @@ pub(crate) fn perform_a11y_action_with_layout(
         }
         "mobile.journals.today_btn" => {
             let today = state.today_date.clone();
-            state.select_journal_date(&today);
-            true
+            state.open_journal_date(&today, now_ms)
         }
         _ if node_id.starts_with("mobile.home.doc.") => {
             let doc_id = &node_id["mobile.home.doc.".len()..];
@@ -547,8 +543,13 @@ pub(crate) fn perform_a11y_action_with_layout(
         }
         "mobile.journals.create_btn" => {
             let date = state.selected_journal_date.clone();
-            state.open_or_create_journal_for_date(&date, now_ms);
-            true
+            !state
+                .open_or_create_journal_for_date(&date, now_ms)
+                .is_empty()
+        }
+        "mobile.journals.open_btn" => {
+            let date = state.selected_journal_date.clone();
+            state.open_journal_date(&date, now_ms)
         }
         _ if node_id.starts_with("mobile.page.trash_restore_btn.") => {
             let rest = &node_id["mobile.page.trash_restore_btn.".len()..];
@@ -580,28 +581,15 @@ pub(crate) fn perform_a11y_action_with_layout(
         "mobile.page.journal_strip.next_btn" => state.shift_journal_strip(1),
         "mobile.page.journal_strip.today_btn" => {
             let today = state.today_date.clone();
-            if state.has_journal_on(&today) {
-                state.open_journal_date(&today, now_ms)
-            } else {
-                !state
-                    .open_or_create_journal_for_date(&today, now_ms)
-                    .is_empty()
-            }
+            state.open_journal_date(&today, now_ms)
         }
         _ if node_id.starts_with("mobile.page.journal_strip.day.") => {
-            let date = node_id["mobile.page.journal_strip.day.".len()..].to_string();
-            if state.has_journal_on(&date) {
-                state.open_journal_date(&date, now_ms)
-            } else {
-                !state
-                    .open_or_create_journal_for_date(&date, now_ms)
-                    .is_empty()
-            }
+            let date = &node_id["mobile.page.journal_strip.day.".len()..];
+            state.open_journal_date(date, now_ms)
         }
         _ if node_id.starts_with("mobile.journals.day.") => {
             let date = &node_id["mobile.journals.day.".len()..];
-            state.select_journal_date(date);
-            true
+            state.open_journal_date(date, now_ms)
         }
         "mobile.explorer.tab.docs" => {
             state.navigate_target(NavTarget::AllDocs, Origin::Direct(DirectKind::AllDocs));

@@ -179,7 +179,6 @@ pub(super) fn render_journal_date_strip(
     } else {
         0.0
     };
-    let read_only = state.active_workspace_read_only();
     let mut week_rows = div().w_full().flex().flex_col();
     for (row, week) in weeks.into_iter().enumerate() {
         let top = row as f32 * 48.0 - scroll_y;
@@ -251,7 +250,7 @@ pub(super) fn render_journal_date_strip(
             );
             if is_selected {
                 cell = cell.bg(palette.accent);
-            } else if !read_only || has_journal {
+            } else {
                 cell = cell.on_click(cx.listener(move |this, _, _, cx| {
                     let t = this.now_ms(cx);
                     this.pick_journal_day(&date, t);

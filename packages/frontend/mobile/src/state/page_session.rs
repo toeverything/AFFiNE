@@ -167,10 +167,11 @@ pub struct PageSession {
 }
 
 impl PageSession {
-    pub(crate) fn reset_journal_calendar(&mut self) {
-        self.journal_week = None;
+    pub(crate) fn reset_journal_calendar(&mut self) -> bool {
+        let changed = self.journal_week.take().is_some() || self.journal_month_expanded;
         self.journal_month_expanded = false;
         self.journal_month_scroll_y = 0.0;
+        changed
     }
 
     pub(crate) fn release_toc(&mut self) {
@@ -590,26 +591,46 @@ impl MobileAppState {
         true
     }
 
-    /// Show the journal of `date` in place of the open page, as the `0.27.5` journal date
-    /// picker does: the first journal of that date replaces the current history entry, and a
-    /// date without a journal opens the `Journals` tab on that date.
+    /// Show the first journal of `date`, or its placeholder.
     pub fn open_journal_date(&mut self, date: &str, now_ms: f64) -> bool {
-        let Some(journal_id) = self.journals_on(date).next().map(|d| d.id.clone()) else {
-            self.switch_tab(MobileTab::Journals, now_ms);
-            self.select_journal_date(date);
-            return true;
-        };
-        if self.page_doc_id() == Some(journal_id.as_str()) {
+        let journal_id = self.first_journal_on(date).map(|doc| doc.id.clone());
+        self.show_journal_date(date, journal_id, now_ms)
+    }
+
+    pub(crate) fn show_journal_date(
+        &mut self,
+        date: &str,
+        journal_id: Option<String>,
+        now_ms: f64,
+    ) -> bool {
+        self.select_journal_date(date);
+        if journal_id.is_some() && self.page_doc_id() == journal_id.as_deref() {
             // The open journal stays; only the strip returns to its week.
-            return self.page_session.journal_week.take().is_some();
+            let tab_changed = self.active_tab != MobileTab::Journals;
+            self.active_tab = MobileTab::Journals;
+            return self.page_session.journal_week.take().is_some() || tab_changed;
         }
         self.page_session.journal_week = None;
         self.page_scroll_y = 0.0;
-        let ws = self.active_workspace_mut();
-        let scope = ws.scope.clone();
-        ws.history
-            .replace_current(scope, NavTarget::Doc(journal_id), Origin::Journal, None);
-        self.sync_route_from_history();
+        self.last_now_ms = now_ms;
+        let target = journal_id.map_or(NavTarget::Journals, NavTarget::Doc);
+        if self
+            .page_doc_id()
+            .is_some_and(|id| self.journal_strip_date(id).is_some())
+        {
+            // The date picker replaces the journal page and keeps the route before it.
+            if target == NavTarget::Journals {
+                self.navigate_back_or_replace(target, now_ms);
+            } else {
+                let ws = self.active_workspace_mut();
+                let scope = ws.scope.clone();
+                ws.history
+                    .replace_current(scope, target, Origin::Journal, None);
+                self.sync_route_from_history();
+            }
+        } else {
+            self.navigate_target(target, Origin::Journal);
+        }
         true
     }
 

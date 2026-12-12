@@ -673,12 +673,6 @@ fn insert_journal_strip_nodes(
                             state: AccessibilityState {
                                 selected,
                                 expanded: id.ends_with(".calendar_btn").then_some(expanded),
-                                disabled: id
-                                    .strip_prefix("mobile.page.journal_strip.day.")
-                                    .is_some_and(|date| {
-                                        state.active_workspace_read_only()
-                                            && !state.has_journal_on(date)
-                                    }),
                                 ..AccessibilityState::default()
                             },
                             focused: false,

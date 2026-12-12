@@ -158,51 +158,48 @@ impl MobileWorkspaceBridge {
         Ok(changed)
     }
 
-    /// Open an existing journal for `date`, restore a trashed journal for `date`, or create a new
-    /// journal registered in `WorkspaceRootDoc` + `db$docProperties` and queued for SQLite WAL.
+    pub(crate) fn prepare_journal_date(
+        &mut self,
+        state: &mut MobileAppState,
+        date: &str,
+        now_ms: i64,
+    ) -> ClientResult<Option<String>> {
+        self.sync_root_and_folders_into_state(state);
+        let Some(id) = state.first_journal_on(date).map(|doc| doc.id.clone()) else {
+            return Ok(None);
+        };
+        match self.prepare_document(state, &id, now_ms) {
+            // The host hydrates an uncached page when its route becomes visible.
+            Ok(()) | Err(ClientError::DocNotFound(_)) => Ok(Some(id)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Resolve the date again when the user requests creation. A journal that arrived in the
+    /// meantime opens without adding another entry.
     pub fn open_or_create_journal(
         &mut self,
         state: &mut MobileAppState,
         date: &str,
         now_ms: i64,
     ) -> ClientResult<String> {
-        if let Some(existing_id) = state
-            .active_workspace()
-            .docs()
-            .iter()
-            .find(|d| !d.trashed && d.journal_date.as_deref() == Some(date))
-            .map(|d| d.id.clone())
-        {
-            self.open_document(state, &existing_id, now_ms)?;
-            state.open_doc(&existing_id, Origin::Journal);
+        if let Some(existing_id) = self.prepare_journal_date(state, date, now_ms)? {
+            state.show_journal_date(date, Some(existing_id.clone()), state.last_now_ms);
             return Ok(existing_id);
         }
-        if let Some(trashed_id) = state
-            .active_workspace()
-            .docs()
-            .iter()
-            .find(|d| d.trashed && d.journal_date.as_deref() == Some(date))
-            .map(|d| d.id.clone())
-        {
-            let ws_id = state.active_workspace_id().to_string();
-            if !state.can_write_doc(&ws_id, &trashed_id) {
-                return Ok(String::new());
-            }
-            self.restore_document(state, &ws_id, &trashed_id, now_ms)?;
-            self.open_document(state, &trashed_id, now_ms)?;
-            state.open_doc(&trashed_id, Origin::Journal);
-            return Ok(trashed_id);
+        if state.active_workspace_read_only() {
+            return Ok(String::new());
         }
         let locale = state.locale();
         let title = affine_i18n::mobile_journal_title(locale, &date);
-        let (summary, pending) = self.create_and_open_document(state, &title, None, now_ms)?;
+        let (summary, pending) =
+            self.create_document_from(state, &title, None, Origin::Journal, now_ms)?;
         let doc_id = summary.id.as_str().to_string();
         self.session.enqueue_pending_persist_updates(pending);
         self.session.set_doc_journal_date(&doc_id, date, now_ms)?;
         if let Some(doc) = state.active_workspace_mut().doc_mut(&doc_id) {
             doc.journal_date = Some(date.to_string());
         }
-        state.open_doc(&doc_id, Origin::Journal);
         self.sync_into_state(state, now_ms);
         Ok(doc_id)
     }
