@@ -21,36 +21,66 @@ use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 use crate::state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord, NavigationTargets};
 
 fn body_preview_from_blocks(blocks: &[MobileDocBlock]) -> String {
+    first_paragraph_text(blocks).trim().to_owned()
+}
+
+pub(super) fn first_paragraph_text(blocks: &[MobileDocBlock]) -> &str {
     blocks
         .iter()
         .find_map(|block| match block {
-            MobileDocBlock::Paragraph { text, .. } => {
-                let trimmed = text.trim();
-                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            MobileDocBlock::Paragraph { text, .. } if !text.trim().is_empty() => {
+                Some(text.as_str())
             }
             _ => None,
         })
         .unwrap_or_default()
 }
 
-/// Convert a typed [`PageSnapshot`] into renderable mobile document blocks.
-pub fn blocks_from_snapshot(
-    snapshot: &PageSnapshot,
-    blob_lookup: &impl Fn(&str) -> Option<IngestedBlobRecord>,
-) -> Vec<MobileDocBlock> {
-    let Some(root) = &snapshot.root else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for node in root.walk() {
-        match &node.content {
+pub(super) enum SnapshotBlock<'a> {
+    Paragraph { id: &'a str, text: &'a str },
+    Media(MobileDocBlock),
+}
+
+impl SnapshotBlock<'_> {
+    pub(super) fn matches(&self, block: &MobileDocBlock) -> bool {
+        match (self, block) {
+            (
+                Self::Paragraph { id, text },
+                MobileDocBlock::Paragraph {
+                    id: old,
+                    text: body,
+                },
+            ) => *id == old && *text == body,
+            (Self::Media(media), block) => media == block,
+            _ => false,
+        }
+    }
+
+    pub(super) fn into_block(self) -> MobileDocBlock {
+        match self {
+            Self::Paragraph { id, text } => MobileDocBlock::Paragraph {
+                id: id.to_owned(),
+                text: text.to_owned(),
+            },
+            Self::Media(block) => block,
+        }
+    }
+}
+
+pub(super) fn snapshot_blocks<'a>(
+    snapshot: &'a PageSnapshot,
+    blob_lookup: &'a impl Fn(&str) -> Option<IngestedBlobRecord>,
+) -> impl Iterator<Item = SnapshotBlock<'a>> {
+    snapshot
+        .root
+        .iter()
+        .flat_map(|root| root.walk())
+        .filter_map(move |node| match &node.content {
             BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
-                if !text.plain.trim().is_empty() {
-                    out.push(MobileDocBlock::Paragraph {
-                        id: node.id.clone(),
-                        text: text.plain.clone(),
-                    });
-                }
+                (!text.plain.trim().is_empty()).then_some(SnapshotBlock::Paragraph {
+                    id: &node.id,
+                    text: &text.plain,
+                })
             }
             BlockContent::Image {
                 source_id,
@@ -59,22 +89,20 @@ pub fn blocks_from_snapshot(
                 height,
                 ..
             } => {
-                let key = source_id.clone();
-                let meta = blob_lookup(&key);
-                out.push(MobileDocBlock::Image {
+                let meta = blob_lookup(source_id);
+                let upload_state = meta
+                    .as_ref()
+                    .map_or(BlobUploadState::Queued, |m| m.upload_state);
+                Some(SnapshotBlock::Media(MobileDocBlock::Image {
                     id: node.id.clone(),
-                    blob_key: key,
+                    blob_key: source_id.clone(),
                     caption: caption.clone(),
                     width: width.map(|v| v.max(1.0) as u32).unwrap_or(640),
                     height: height.map(|v| v.max(1.0) as u32).unwrap_or(400),
                     byte_size: meta.as_ref().map_or(0, |m| m.byte_size),
-                    mime_type: meta
-                        .as_ref()
-                        .map_or_else(|| "image/png".to_string(), |m| m.mime_type.clone()),
-                    upload_state: meta
-                        .as_ref()
-                        .map_or(BlobUploadState::Queued, |m| m.upload_state),
-                });
+                    mime_type: meta.map_or_else(|| "image/png".to_string(), |m| m.mime_type),
+                    upload_state,
+                }))
             }
             BlockContent::Attachment {
                 name,
@@ -83,23 +111,28 @@ pub fn blocks_from_snapshot(
                 source_id,
                 ..
             } => {
-                let key = source_id.clone();
-                let meta = blob_lookup(&key);
-                out.push(MobileDocBlock::Attachment {
+                let meta = blob_lookup(source_id);
+                Some(SnapshotBlock::Media(MobileDocBlock::Attachment {
                     id: node.id.clone(),
-                    blob_key: key,
+                    blob_key: source_id.clone(),
                     name: name.clone(),
                     mime_type: mime_type.clone(),
                     byte_size: (*size).max(0) as usize,
-                    upload_state: meta
-                        .as_ref()
-                        .map_or(BlobUploadState::Queued, |m| m.upload_state),
-                });
+                    upload_state: meta.map_or(BlobUploadState::Queued, |m| m.upload_state),
+                }))
             }
-            _ => {}
-        }
-    }
-    out
+            _ => None,
+        })
+}
+
+/// Convert a typed [`PageSnapshot`] into renderable mobile document blocks.
+pub fn blocks_from_snapshot(
+    snapshot: &PageSnapshot,
+    blob_lookup: &impl Fn(&str) -> Option<IngestedBlobRecord>,
+) -> Vec<MobileDocBlock> {
+    snapshot_blocks(snapshot, blob_lookup)
+        .map(SnapshotBlock::into_block)
+        .collect()
 }
 
 /// Live workspace controller synchronizing [`WorkspaceSession`] into [`MobileAppState`].

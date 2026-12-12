@@ -6,7 +6,7 @@ use affine_client::{
     InsertedMediaBlock, PickedMediaInput, PickedMediaKind, Scope, prepare_ingested_blob,
 };
 use blocksuite_playground_doc::{
-    read::BlockContent,
+    read::{BlockContent, PageSnapshot},
     schema::{BlockSpec, ParagraphType},
     session::WorkspaceSession as DocWorkspaceSession,
 };
@@ -24,8 +24,11 @@ use super::page_directory::{
 };
 use crate::{
     editor_awareness::PageAwareness,
-    state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord, MobileSheet, TocEntry},
-    workspace_bridge::blocks_from_snapshot,
+    state::{
+        DocMode, MobileAppState, MobileDocBlock, MobileDocRecord, MobileSheet, TocEntry,
+        WorkspaceData,
+    },
+    workspace_bridge::{first_paragraph_text, snapshot_blocks},
 };
 
 /// Populate `DocState` from `doc` inside a real `PageDocSession` with a clean undo stack.
@@ -250,33 +253,56 @@ pub(super) fn sync_playground_edits_back(
                 .set_doc_crdt_update(doc_id, update_v1)
         });
     let snap = pv.page_snapshot()?;
-    let title = snap
-        .root
-        .as_ref()
-        .and_then(|root| match &root.content {
-            BlockContent::Page { title } => Some(title.plain.clone()),
-            _ => None,
-        })
-        .unwrap_or_default();
-    let blocks = blocks_from_snapshot(snap, &|_| None);
-    let body_preview = blocks
-        .iter()
-        .find_map(|b| match b {
-            MobileDocBlock::Paragraph { text, .. } if !text.trim().is_empty() => Some(text.clone()),
-            _ => None,
-        })
-        .unwrap_or_default();
     let ws = state.active_workspace_mut();
-    if ws
-        .doc(doc_id)
-        .is_some_and(|d| d.title != title || d.body_preview != body_preview || d.blocks != blocks)
-        && let Some(doc) = ws.doc_mut(doc_id)
-    {
-        doc.title = title;
-        doc.body_preview = body_preview;
-        doc.blocks = blocks;
-    }
+    sync_document_projection(ws, doc_id, snap);
     crdt_rev.or_else(|| ws.doc_crdt_revision(doc_id))
+}
+
+fn sync_document_projection(ws: &mut WorkspaceData, doc_id: &str, snap: &PageSnapshot) {
+    let Some(doc) = ws.doc(doc_id) else {
+        return;
+    };
+    let title = snap.title();
+    let mut blocks = snapshot_blocks(snap, &|_| None).peekable();
+    let unchanged = doc
+        .blocks
+        .iter()
+        .take_while(|old| blocks.next_if(|block| block.matches(old)).is_some())
+        .count();
+    if unchanged == doc.blocks.len()
+        && blocks.peek().is_none()
+        && doc.title == title
+        && doc.body_preview == first_paragraph_text(&doc.blocks)
+    {
+        return;
+    }
+
+    if let Some(doc) = ws.doc_mut(doc_id) {
+        let mut len = unchanged;
+        for block in blocks {
+            if let Some(old) = doc.blocks.get_mut(len) {
+                if !block.matches(old) {
+                    *old = block.into_block();
+                }
+            } else {
+                doc.blocks.push(block.into_block());
+            }
+            len += 1;
+        }
+        if len < doc.blocks.len() {
+            doc.blocks.truncate(len);
+            if len <= doc.blocks.capacity() / 4 {
+                doc.blocks.shrink_to_fit();
+            }
+        }
+        if doc.title != title {
+            doc.title = title.to_owned();
+        }
+        let preview = first_paragraph_text(&doc.blocks);
+        if doc.body_preview != preview {
+            doc.body_preview = preview.to_owned();
+        }
+    }
 }
 
 /// Outline of the editor's page as `0.27.5` `MobileOutlineMenu` lists it: nothing in Edgeless
@@ -1192,5 +1218,303 @@ mod tests {
                 "{serif}: title and body widths in Sans, Serif, Mono, Serif, Sans: {widths:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use affine_client::{BlobUploadState, IngestedBlobRecord};
+    use blocksuite_playground_doc::{
+        read::{BlockNode, NoteDisplayMode, RichText},
+        schema::ListType,
+    };
+
+    use super::*;
+    use crate::{Locale, seed_showcase_state, workspace_bridge::blocks_from_snapshot};
+
+    const ID: &str = "doc-arch";
+
+    fn node(id: &str, content: BlockContent) -> BlockNode {
+        BlockNode {
+            id: id.to_owned(),
+            flavour: String::new(),
+            version: None,
+            content,
+            props: Default::default(),
+            children: Vec::new(),
+        }
+    }
+
+    fn paragraph(id: &str, text: &str) -> BlockNode {
+        node(
+            id,
+            BlockContent::Paragraph {
+                kind: ParagraphType::Text,
+                text: rich(text),
+                collapsed: false,
+                text_align: None,
+            },
+        )
+    }
+
+    fn rich(text: &str) -> RichText {
+        RichText {
+            plain: text.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn fixture() -> PageSnapshot {
+        let mut root = node(
+            "page",
+            BlockContent::Page {
+                title: rich("Title"),
+            },
+        );
+        let mut note = node(
+            "note",
+            BlockContent::Note {
+                hidden: false,
+                xywh: String::new(),
+                background: serde_json::Value::Null,
+                display_mode: NoteDisplayMode::Both,
+            },
+        );
+        let mut list = node(
+            "list",
+            BlockContent::List {
+                kind: ListType::Bulleted,
+                checked: false,
+                collapsed: false,
+                text: rich("  List text  "),
+                order: None,
+                numbered_index: None,
+                text_align: None,
+            },
+        );
+        list.children.push(paragraph("nested", "Nested text"));
+        note.children = vec![
+            paragraph("first", "  First text  "),
+            list,
+            node(
+                "image",
+                BlockContent::Image {
+                    source_id: "image-blob".into(),
+                    width: Some(80.0),
+                    height: None,
+                    caption: "Caption".into(),
+                    text_align: None,
+                },
+            ),
+            node(
+                "attachment",
+                BlockContent::Attachment {
+                    name: "File".into(),
+                    size: 42,
+                    mime_type: "text/plain".into(),
+                    source_id: "file-blob".into(),
+                    caption: String::new(),
+                    embed: false,
+                },
+            ),
+            paragraph("last", "Last text"),
+        ];
+        root.children.push(note);
+        PageSnapshot {
+            doc_id: ID.to_owned(),
+            root: Some(root),
+            detached: vec![paragraph("detached", "Detached text")],
+            surface_ref_registration: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn image_projection_uses_blob_metadata_or_local_defaults() {
+        let snapshot = fixture();
+        let lookup = |key: &str| {
+            (key == "image-blob").then(|| IngestedBlobRecord {
+                key: key.into(),
+                filename: "example.webp".into(),
+                mime_type: "image/webp".into(),
+                byte_size: 321,
+                dimensions: Some((120, 100)),
+                kind: PickedMediaKind::Image,
+                upload_state: BlobUploadState::Uploaded,
+                created_at_ms: 0,
+            })
+        };
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+        let ws = state.active_workspace_mut();
+        sync_document_projection(ws, ID, &snapshot);
+        let with_metadata = blocks_from_snapshot(&snapshot, &lookup);
+
+        for (blocks, mime_type, byte_size, upload_state) in [
+            (
+                with_metadata.as_slice(),
+                "image/webp",
+                321,
+                BlobUploadState::Uploaded,
+            ),
+            (
+                &ws.doc(ID).unwrap().blocks[..],
+                "image/png",
+                0,
+                BlobUploadState::Queued,
+            ),
+        ] {
+            assert_eq!(
+                blocks
+                    .iter()
+                    .find(|block| matches!(block, MobileDocBlock::Image { .. })),
+                Some(&MobileDocBlock::Image {
+                    id: "image".into(),
+                    blob_key: "image-blob".into(),
+                    caption: "Caption".into(),
+                    width: 80,
+                    height: 400,
+                    byte_size,
+                    mime_type: mime_type.into(),
+                    upload_state,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn document_projection_matches_rebuild_and_marks_each_change_once() {
+        use BlockContent::{Attachment, Image, Page, Paragraph};
+
+        let before = fixture();
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+        let ws = state.active_workspace_mut();
+        sync_document_projection(ws, ID, &before);
+        assert_eq!(ws.doc(ID).unwrap().body_preview, "  First text  ");
+        let original = ws.clone();
+
+        for case in [
+            "unchanged",
+            "format only",
+            "first edit",
+            "middle edit",
+            "last edit",
+            "first empty",
+            "insert",
+            "delete",
+            "reorder",
+            "append",
+            "image replacement",
+            "attachment replacement",
+            "title only",
+            "stale preview",
+            "no root",
+        ] {
+            let mut ws = original.clone();
+            let mut after = before.clone();
+            let root = after.root.as_mut().unwrap();
+            let blocks = &mut root.children[0].children;
+            match case {
+                "format only" => {
+                    let Paragraph { kind, .. } = &mut blocks[0].content else {
+                        unreachable!()
+                    };
+                    *kind = ParagraphType::H2;
+                }
+                "first edit" => blocks[0] = paragraph("first", "Changed"),
+                "middle edit" => blocks[1].children[0] = paragraph("nested", "Changed"),
+                "last edit" => blocks[4] = paragraph("last", "Changed"),
+                "first empty" => blocks[0] = paragraph("first", " \n "),
+                "insert" => blocks.insert(2, paragraph("new", "New text")),
+                "delete" => {
+                    blocks.remove(2);
+                }
+                "reorder" => blocks.swap(0, 4),
+                "append" => blocks.push(paragraph("new", "New text")),
+                "image replacement" => {
+                    let Image { height, .. } = &mut blocks[2].content else {
+                        unreachable!()
+                    };
+                    *height = Some(100.0);
+                }
+                "attachment replacement" => {
+                    let Attachment { size, .. } = &mut blocks[3].content else {
+                        unreachable!()
+                    };
+                    *size += 1;
+                }
+                "title only" => {
+                    root.content = Page {
+                        title: rich("New title"),
+                    }
+                }
+                "stale preview" => ws.doc_mut(ID).unwrap().body_preview = "Stale".into(),
+                "no root" => after.root = None,
+                "unchanged" => {}
+                _ => unreachable!(),
+            }
+
+            let expected = blocks_from_snapshot(&after, &|_| None);
+            let preview = expected
+                .iter()
+                .find_map(|block| match block {
+                    MobileDocBlock::Paragraph { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let revision = ws.docs_revision();
+            let bulk = ws.doc_bulk_revision();
+            sync_document_projection(&mut ws, ID, &after);
+            let doc = ws.doc(ID).unwrap();
+            assert_eq!(doc.blocks, expected, "{case}");
+            assert_eq!(doc.body_preview, preview, "{case}");
+            let title = match case {
+                "title only" => "New title",
+                "no root" => "",
+                _ => "Title",
+            };
+            assert_eq!(doc.title, title, "{case}");
+            assert_eq!(
+                doc.updated_at_ms,
+                original.doc(ID).unwrap().updated_at_ms,
+                "{case}"
+            );
+            let count = ws.doc_changes_since(revision, bulk).unwrap().count();
+            assert_eq!(
+                count,
+                usize::from(!matches!(case, "unchanged" | "format only")),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn document_projection_reuses_matching_text_and_releases_a_large_removed_tail() {
+        let mut snapshot = fixture();
+        let blocks = &mut snapshot.root.as_mut().unwrap().children[0].children;
+        blocks.extend((0..128).map(|i| paragraph(&format!("p-{i}"), &"Text ".repeat(128))));
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+        let ws = state.active_workspace_mut();
+        sync_document_projection(ws, ID, &snapshot);
+        let doc = ws.doc(ID).unwrap();
+        let keep = &doc.blocks[1];
+        let MobileDocBlock::Paragraph { id, text } = keep else {
+            unreachable!()
+        };
+        let storage = (id.as_ptr(), text.as_ptr(), doc.body_preview.as_ptr());
+        let capacity = doc.blocks.capacity();
+
+        let blocks = &mut snapshot.root.as_mut().unwrap().children[0].children;
+        blocks.truncate(3);
+        blocks[1].children[0] = paragraph("nested", "Edited text");
+        sync_document_projection(ws, ID, &snapshot);
+        let doc = ws.doc(ID).unwrap();
+        let MobileDocBlock::Paragraph { id, text } = &doc.blocks[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            storage,
+            (id.as_ptr(), text.as_ptr(), doc.body_preview.as_ptr())
+        );
+        assert_eq!(doc.blocks.len(), 4);
+        assert!(doc.blocks.capacity() < capacity);
     }
 }
