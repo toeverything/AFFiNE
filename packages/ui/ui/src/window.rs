@@ -158,7 +158,7 @@ impl WindowInvalidator {
         let mut inner = self.inner.borrow_mut();
         inner.update_count += 1;
         inner.dirty_views.insert(entity);
-        if inner.draw_phase == DrawPhase::None {
+        if matches!(inner.draw_phase, DrawPhase::None | DrawPhase::Focus) {
             let became_dirty = !inner.dirty;
             inner.mark_dirty_now();
             let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();

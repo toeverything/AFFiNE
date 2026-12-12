@@ -852,3 +852,342 @@ mod tests {
         })
     }
 }
+
+#[cfg(test)]
+mod focus_tests {
+    use super::{
+        Bounds, HeadlessPlatform, HeadlessWindow, PlatformInput, RequestFrameOptions, Result,
+        WindowBounds, point, size,
+    };
+    use crate::{
+        App, AppContext, Application, Context, Entity, FocusHandle, InteractiveElement,
+        IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, Styled, Window, WindowHandle,
+        WindowOptions, canvas, div, px, rgb,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    const MENU_COLOR: u32 = 0x315eb5;
+
+    struct TestView {
+        stops: Option<[FocusHandle; 2]>,
+        menu: Option<Entity<bool>>,
+    }
+
+    impl Render for TestView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div()
+                .size_full()
+                .p(px(12.0))
+                .gap(px(8.0))
+                .flex()
+                .flex_col()
+                .bg(rgb(0xf0f2f5));
+            if let Some([search, next]) = &self.stops {
+                root = root
+                    .on_key_down(|event, window, cx| {
+                        if event.keystroke.key == "tab" {
+                            window.focus_next(cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(focus_stop(search, window))
+                    .child(focus_stop(next, window));
+            }
+            if self.menu.as_ref().is_some_and(|open| *open.read(cx)) {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .top(px(37.0))
+                        .left(px(12.0))
+                        .w(px(96.0))
+                        .h(px(42.0))
+                        .rounded(px(5.0))
+                        .bg(rgb(MENU_COLOR)),
+                );
+            }
+            root
+        }
+    }
+
+    fn focus_stop(focus: &FocusHandle, window: &Window) -> impl IntoElement {
+        let border = if focus.is_focused(window) {
+            MENU_COLOR
+        } else {
+            0xc2c9d2
+        };
+        div()
+            .track_focus(focus)
+            .w(px(96.0))
+            .h(px(17.0))
+            .bg(rgb(0xffffff))
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(rgb(border))
+    }
+
+    fn window_options() -> WindowOptions {
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(128.0), px(96.0)),
+            ))),
+            ..WindowOptions::default()
+        }
+    }
+
+    fn open_view(
+        cx: &mut App,
+        retained: bool,
+        stops: Option<[FocusHandle; 2]>,
+        menu: Option<Entity<bool>>,
+    ) -> Result<WindowHandle<TestView>> {
+        cx.open_window(window_options(), |window, cx| {
+            window.set_view_retention(retained);
+            if let Some([first, _]) = stops.as_ref() {
+                window.focus(first, cx);
+            }
+            cx.new(|_| TestView { stops, menu })
+        })
+    }
+
+    fn display_tick(headless: &HeadlessWindow) {
+        let mut callback = headless.0.lock().request_frame_callback.take().unwrap();
+        callback(RequestFrameOptions::default());
+        headless.0.lock().request_frame_callback = Some(callback);
+    }
+
+    fn watch_window<V: Render>(handle: WindowHandle<V>, cx: &mut App) -> Result<Rc<Cell<usize>>> {
+        let wakes = Rc::new(Cell::new(0));
+        handle.update(cx, |_, window, _| {
+            let wakes = wakes.clone();
+            window.invalidator.set_platform_waker(Some(Rc::new(move || {
+                wakes.set(wakes.get() + 1);
+            })));
+        })?;
+        Ok(wakes)
+    }
+
+    fn frame_state<V: Render>(handle: WindowHandle<V>, cx: &mut App) -> Result<(bool, bool)> {
+        handle.update(cx, |_, window, _| {
+            let menu_visible = window
+                .rendered_frame
+                .scene
+                .quads
+                .iter()
+                .any(|quad| quad.background == rgb(MENU_COLOR).into());
+            (window.invalidator.is_dirty(), menu_visible)
+        })
+    }
+
+    fn window_states(
+        handles: [WindowHandle<TestView>; 3],
+        cx: &mut App,
+    ) -> Result<[(bool, bool); 3]> {
+        let [source, mirror, idle] = handles;
+        Ok([
+            frame_state(source, cx)?,
+            frame_state(mirror, cx)?,
+            frame_state(idle, cx)?,
+        ])
+    }
+
+    #[test]
+    fn focus_notify_tab_hides_menu_in_windows_that_use_it() -> Result<()> {
+        for retained in [true, false] {
+            let platform = HeadlessPlatform::new(128, 96, 2.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let (handles, stops, menu, wakes, notices, _observer, _blur) = app.update(|cx| {
+                let menu = cx.new(|_| true);
+                let stops = [
+                    cx.focus_handle().tab_index(0).tab_stop(true),
+                    cx.focus_handle().tab_index(1).tab_stop(true),
+                ];
+                let handles = [
+                    open_view(cx, retained, Some(stops.clone()), Some(menu.clone()))?,
+                    open_view(cx, retained, None, Some(menu.clone()))?,
+                    open_view(cx, retained, None, None)?,
+                ];
+                let wakes = [
+                    watch_window(handles[0], cx)?,
+                    watch_window(handles[1], cx)?,
+                    watch_window(handles[2], cx)?,
+                ];
+                let notices = Rc::new(Cell::new(0));
+                let observer = cx.observe(&menu, {
+                    let notices = notices.clone();
+                    move |_, _| notices.set(notices.get() + 1)
+                });
+                let blur = handles[0].update(cx, |_, window, cx| {
+                    let menu = menu.clone();
+                    window.on_focus_out(&stops[0], cx, move |_, _, cx| {
+                        menu.update(cx, |open, cx| {
+                            *open = false;
+                            cx.notify();
+                            cx.notify();
+                        });
+                    })
+                })?;
+                Ok::<_, anyhow::Error>((handles, stops, menu, wakes, notices, observer, blur))
+            })?;
+
+            let windows = platform.windows();
+            for window in &windows {
+                display_tick(window);
+            }
+            app.update(|cx| {
+                assert_eq!(frame_state(handles[0], cx)?, (false, true));
+                assert_eq!(frame_state(handles[1], cx)?, (false, true));
+                assert_eq!(frame_state(handles[2], cx)?, (false, false));
+                handles[0].update(cx, |_, window, _| assert!(stops[0].is_focused(window)))
+            })?;
+
+            windows[0].dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse("tab")?,
+                is_held: false,
+                prefer_character_input: false,
+            }));
+            assert!(wakes[0].get() > 0);
+            for count in &wakes {
+                count.set(0);
+            }
+            display_tick(&windows[0]);
+            let first_frame = app.update(|cx| {
+                handles[0].update(cx, |_, window, _| {
+                    assert!(stops[1].is_focused(window));
+                    assert_eq!(window.rendered_frame.focus, Some(stops[1].id));
+                })?;
+                assert!(!*menu.read(cx));
+                window_states(handles, cx)
+            })?;
+            let follow_up_wakes = wakes.each_ref().map(|count| count.get());
+            for window in &windows {
+                display_tick(window);
+            }
+            let next_frame = app.update(|cx| window_states(handles, cx))?;
+            assert_eq!(
+                (first_frame, follow_up_wakes, next_frame, notices.get()),
+                (
+                    [(true, true), (true, true), (false, false)],
+                    [2, 1, 0],
+                    [(false, false); 3],
+                    1,
+                ),
+            );
+
+            for window in &windows {
+                display_tick(window);
+            }
+            assert_eq!(wakes.each_ref().map(|count| count.get()), follow_up_wakes);
+            app.update(|cx| {
+                for handle in handles {
+                    assert_eq!(frame_state(handle, cx)?, (false, false));
+                }
+                Ok::<_, anyhow::Error>(())
+            })?;
+            assert_eq!(notices.get(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn focus_notify_with_a_fallback_outside_the_tree_settles() -> Result<()> {
+        for notify in [false, true] {
+            let platform = HeadlessPlatform::new(128, 96, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let (handle, fallback, calls, _listener) = app.update(|cx| {
+                let menu = cx.new(|_| true);
+                let stops = [cx.focus_handle(), cx.focus_handle()];
+                let fallback = cx.focus_handle();
+                let calls = Rc::new(Cell::new(0));
+                let handle = open_view(cx, true, Some(stops), Some(menu.clone()))?;
+                let listener = handle.update(cx, |_, window, _| {
+                    let fallback = fallback.clone();
+                    let calls = calls.clone();
+                    window
+                        .focus_lost_listeners
+                        .insert(Box::new(move |window, cx| {
+                            calls.set(calls.get() + 1);
+                            window.focus(&fallback, cx);
+                            if notify {
+                                menu.update(cx, |open, cx| {
+                                    *open = false;
+                                    cx.notify();
+                                });
+                            }
+                            true
+                        }))
+                })?;
+                Ok::<_, anyhow::Error>((handle, fallback, calls, listener))
+            })?;
+            let window = &platform.windows()[0];
+            display_tick(window);
+            app.update(|cx| handle.update(cx, |_, window, cx| window.blur(cx)))?;
+            display_tick(window);
+            let after_fallback = app.update(|cx| {
+                handle.update(cx, |_, window, _| assert!(fallback.is_focused(window)))?;
+                frame_state(handle, cx)
+            })?;
+            display_tick(window);
+            let after_follow_up = app.update(|cx| frame_state(handle, cx))?;
+            display_tick(window);
+            assert_eq!(
+                (after_fallback, after_follow_up, calls.get()),
+                ((notify, true), (false, !notify), 1),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn focus_notify_leaves_prepaint_and_paint_without_frame_demand() -> Result<()> {
+        struct DrawNotifies {
+            notify: Entity<()>,
+            calls: Rc<Cell<usize>>,
+        }
+
+        impl Render for DrawNotifies {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.notify.read(cx);
+                let notify = self.notify.clone();
+                let calls = self.calls.clone();
+                canvas(
+                    move |_, _, cx| {
+                        cx.notify(notify.entity_id());
+                        notify.clone()
+                    },
+                    move |_, notify, _, cx| {
+                        calls.set(calls.get() + 1);
+                        cx.notify(notify.entity_id());
+                    },
+                )
+                .size_full()
+            }
+        }
+
+        let platform = HeadlessPlatform::new(128, 96, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let (handle, wakes, calls) = app.update(|cx| {
+            let notify = cx.new(|_| ());
+            let calls = Rc::new(Cell::new(0));
+            let handle = cx.open_window(window_options(), |_, cx| {
+                cx.new(|_| DrawNotifies {
+                    notify,
+                    calls: calls.clone(),
+                })
+            })?;
+            Ok::<_, anyhow::Error>((handle, watch_window(handle, cx)?, calls))
+        })?;
+        let window = &platform.windows()[0];
+        display_tick(window);
+        let before_refresh = calls.get();
+        app.update(|cx| handle.update(cx, |_, window, _| window.refresh()))?;
+        assert_eq!(wakes.get(), 1);
+        display_tick(window);
+        assert_eq!(calls.get(), before_refresh + 1);
+        assert_eq!(app.update(|cx| frame_state(handle, cx))?, (false, false));
+        display_tick(window);
+        assert_eq!(calls.get(), before_refresh + 1);
+        assert_eq!(wakes.get(), 1);
+        Ok(())
+    }
+}
