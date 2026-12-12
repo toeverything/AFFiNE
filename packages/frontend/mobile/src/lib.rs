@@ -30,7 +30,7 @@ mod connected_workspace;
 mod editor_awareness;
 mod explorer_model;
 mod export;
-pub use export::{ExportFormat, ExportPayload};
+pub use export::{ExportFormat, ExportOutcome, ExportPayload};
 mod home_model;
 #[cfg(not(target_family = "wasm"))]
 pub mod host_sync_bridge;

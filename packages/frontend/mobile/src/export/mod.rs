@@ -47,18 +47,80 @@ impl ExportFormat {
     }
 }
 
+/// Completion codes shared with the Android and iOS hosts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ExportOutcome {
+    Failed = 0,
+    Completed = 1,
+    Dismissed = 2,
+}
+
+impl ExportOutcome {
+    pub fn from_host(code: i32) -> Self {
+        match code {
+            1 => Self::Completed,
+            2 => Self::Dismissed,
+            _ => Self::Failed,
+        }
+    }
+}
+
+pub enum ExportContent {
+    Document(ExportFormat),
+    #[cfg(not(target_family = "wasm"))]
+    Original {
+        mime_type: String,
+    },
+}
+
 pub struct ExportPayload {
     pub generation: u64,
     pub filename: String,
-    pub format: ExportFormat,
+    pub content: ExportContent,
     pub bytes: Vec<u8>,
 }
 
 impl ExportPayload {
-    /// The bridge reads the generation, name length, UTF-8 name, and bytes in that order.
+    pub fn document_format(&self) -> Option<ExportFormat> {
+        match self.content {
+            ExportContent::Document(format) => Some(format),
+            #[cfg(not(target_family = "wasm"))]
+            ExportContent::Original { .. } => None,
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn original(generation: u64, blob: playground::DownloadedBlob) -> Self {
+        let mime = blob.mime_type.trim();
+        let mime_type =
+            if mime.len() <= 255 && mime.contains('/') && !mime.chars().any(char::is_control) {
+                mime.to_owned()
+            } else {
+                "application/octet-stream".into()
+            };
+        Self {
+            generation,
+            filename: original_filename(&blob.filename),
+            content: ExportContent::Original { mime_type },
+            bytes: blob.bytes,
+        }
+    }
+
+    /// A zero before the name marks an original file. Its MIME type precedes the name.
+    /// Both strings have a one-byte length in UTF-8.
     pub fn into_host_bytes(self) -> Vec<u8> {
-        let mut wire = Vec::with_capacity(9 + self.filename.len() + self.bytes.len());
+        let mime = match &self.content {
+            ExportContent::Document(_) => "",
+            #[cfg(not(target_family = "wasm"))]
+            ExportContent::Original { mime_type } => mime_type.as_str(),
+        };
+        let mut wire = Vec::with_capacity(11 + mime.len() + self.filename.len() + self.bytes.len());
         wire.extend(self.generation.to_be_bytes());
+        if !mime.is_empty() {
+            wire.extend([0, mime.len() as u8]);
+            wire.extend(mime.bytes());
+        }
         wire.push(self.filename.len() as u8);
         wire.extend(self.filename.bytes());
         wire.extend(self.bytes);
@@ -68,6 +130,7 @@ impl ExportPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExportScope {
+    sheet: MobileSheet,
     workspace: Scope,
     doc: String,
     pub(crate) mode: DocMode,
@@ -75,7 +138,7 @@ pub(crate) struct ExportScope {
 
 impl ExportScope {
     pub(crate) fn current(state: &MobileAppState) -> Option<Self> {
-        if state.active_sheet != MobileSheet::Export {
+        if !matches!(state.active_sheet, MobileSheet::Export | MobileSheet::None) {
             return None;
         }
         let doc = state.page_doc_id()?.to_owned();
@@ -93,6 +156,7 @@ impl ExportScope {
             return None;
         }
         Some(Self {
+            sheet: state.active_sheet,
             workspace: workspace.scope.clone(),
             mode: state.page_view_mode(&doc),
             doc,
@@ -292,10 +356,10 @@ impl ExportState {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn filename(title: &str, format: ExportFormat) -> String {
+fn safe_name(title: &str, limit: usize) -> String {
     let mut name = String::new();
     for ch in title.trim().chars() {
-        if name.len() + ch.len_utf8() > 120 {
+        if name.len() + ch.len_utf8() > limit {
             break;
         }
         name.push(if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
@@ -311,7 +375,26 @@ pub(crate) fn filename(title: &str, format: ExportFormat) -> String {
     } else {
         &name
     };
-    format!("{name}.{}", format.extension())
+    name.to_owned()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn original_filename(name: &str) -> String {
+    let name = name.trim();
+    if let Some((base, ext)) = name.rsplit_once('.')
+        && !base.is_empty()
+        && !ext.is_empty()
+        && ext.len() <= 32
+        && ext.chars().all(char::is_alphanumeric)
+    {
+        return format!("{}.{ext}", safe_name(base, 254 - ext.len()));
+    }
+    safe_name(name, 255)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn filename(title: &str, format: ExportFormat) -> String {
+    format!("{}.{}", safe_name(title, 120), format.extension())
 }
 
 #[cfg(not(target_family = "wasm"))]

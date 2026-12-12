@@ -1,6 +1,12 @@
 import Foundation
 import UIKit
 
+enum ExportOutcome: Int32 {
+  case failed = 0
+  case completed = 1
+  case dismissed = 2
+}
+
 private enum DocumentExportError: Error {
   case invalidPayload
   case emptyDocument
@@ -12,19 +18,39 @@ struct DocumentExportRequest: Sendable {
   let generation: UInt64
   let filename: String
   let content: Data
+  let originalMime: String?
+
+  var needsPrint: Bool {
+    originalMime == nil && (filename as NSString).pathExtension == "pdf"
+  }
 
   init?(wire: Data) {
     guard wire.count > 9 else { return nil }
     let generation = wire.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-    let nameLength = Int(wire[wire.startIndex + 8])
-    let end = wire.startIndex + 9 + nameLength
-    guard nameLength > 0, end < wire.endIndex,
-      let filename = String(data: wire[(wire.startIndex + 9)..<end], encoding: .utf8),
-      DocumentExportFiles.isValid(filename)
+    var offset = wire.startIndex + 8
+    func readString() -> String? {
+      guard offset < wire.endIndex else { return nil }
+      let count = Int(wire[offset])
+      offset += 1
+      guard count > 0, offset + count < wire.endIndex else { return nil }
+      defer { offset += count }
+      return String(data: wire[offset..<(offset + count)], encoding: .utf8)
+    }
+    let original = wire[offset] == 0
+    if original {
+      guard generation > 0 else { return nil }
+      offset += 1
+      guard let mime = readString(), mime.contains("/") else { return nil }
+      originalMime = mime
+    } else {
+      originalMime = nil
+    }
+    // Validate original names in prepare so a rejected name completes the pending save.
+    guard let filename = readString(), original || DocumentExportFiles.isValid(filename)
     else { return nil }
     self.generation = generation
     self.filename = filename
-    content = Data(wire[end...])
+    content = Data(wire[offset...])
   }
 }
 
@@ -34,11 +60,20 @@ enum DocumentExportFiles {
     FileManager.default.temporaryDirectory.appendingPathComponent("affine-exports", isDirectory: true)
   }
 
-  static func isValid(_ filename: String) -> Bool {
-    guard filename.utf8.count <= 124, !filename.hasPrefix("."), !filename.contains(".."),
-      filename.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))) == nil
+  static func isValid(_ filename: String, original: Bool = false) -> Bool {
+    let separators = CharacterSet(charactersIn: "/\\:")
+    guard !filename.isEmpty, filename.utf8.count <= (original ? 255 : 124),
+      !filename.hasPrefix("."), !filename.contains(".."), filename.rangeOfCharacter(from: separators) == nil
     else { return false }
-    return ["md", "pdf", "png"].contains((filename as NSString).pathExtension)
+    if original {
+      // Match Rust's control and bidi checks without rejecting emoji joiners.
+      return filename.unicodeScalars.allSatisfy {
+        $0.properties.generalCategory != .control &&
+          !(0x202A...0x202E).contains($0.value) && !(0x2066...0x2069).contains($0.value)
+      }
+    }
+    return filename.rangeOfCharacter(from: .controlCharacters) == nil &&
+      ["md", "pdf", "png"].contains((filename as NSString).pathExtension)
   }
 
   static func clean(in root: URL, now: Date) {
@@ -59,7 +94,7 @@ enum DocumentExportFiles {
   }
 
   static func prepare(_ request: DocumentExportRequest) throws -> URL {
-    guard isValid(request.filename) else { throw DocumentExportError.invalidPayload }
+    guard isValid(request.filename, original: request.originalMime != nil) else { throw DocumentExportError.invalidPayload }
     let fm = FileManager.default
     clean(in: root, now: Date())
     try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -71,7 +106,7 @@ enum DocumentExportFiles {
     try fm.createDirectory(at: dir, withIntermediateDirectories: false)
     let file = dir.appendingPathComponent(request.filename, isDirectory: false)
     do {
-      if file.pathExtension != "pdf" {
+      if !request.needsPrint {
         try request.content.write(to: file, options: .atomic)
       }
     } catch {
@@ -176,6 +211,33 @@ enum DocumentExportPDF {
   }
 }
 
+// The activity holds the reply until completion. If UIKit refuses the presentation,
+// releasing the activity also releases the file and ends the pending request.
+@MainActor
+private final class OriginalShare {
+  private var reply: (@MainActor (ExportOutcome) -> Void)?
+
+  init(reply: @escaping @MainActor (ExportOutcome) -> Void) {
+    self.reply = reply
+  }
+
+  func finish(_ error: Error?) {
+    guard let reply else { return }
+    self.reply = nil
+    if let error, (error as? CocoaError)?.code != .userCancelled {
+      reply(.failed)
+    } else {
+      reply(.dismissed)
+    }
+  }
+
+  deinit {
+    if let reply {
+      Task { @MainActor in reply(.failed) }
+    }
+  }
+}
+
 @MainActor
 enum NativeDocumentExport {
   static func clean() {
@@ -198,7 +260,7 @@ enum NativeDocumentExport {
     _ request: DocumentExportRequest,
     presenter: UIViewController,
     isCurrent: @escaping (UInt64) -> Bool,
-    finish: @escaping (UInt64, Bool) -> Void
+    finish: @escaping (UInt64, ExportOutcome) -> Void
   ) {
     Task { [weak presenter] in
       var prepared: URL?
@@ -207,7 +269,7 @@ enum NativeDocumentExport {
           try DocumentExportFiles.prepare(request)
         }.value
         prepared = file
-        if file.pathExtension == "pdf" {
+        if request.needsPrint {
           try await DocumentExportPDF.write(request.content, to: file) {
             isCurrent(request.generation)
           }
@@ -218,13 +280,29 @@ enum NativeDocumentExport {
           presenter.presentedViewController == nil
         else { throw DocumentExportError.cancelled }
         try DocumentExportFiles.refresh(file)
-        presenter.present(shareController(for: file, in: source), animated: true)
-        finish(request.generation, true)
+        let controller = shareController(for: file, in: source)
+        if request.originalMime == nil {
+          presenter.present(controller, animated: true)
+          finish(request.generation, .completed)
+          return
+        }
+        guard !presenter.isBeingDismissed, !presenter.isBeingPresented else {
+          throw DocumentExportError.cancelled
+        }
+        let generation = request.generation
+        let share = OriginalShare { outcome in
+          Task.detached(priority: .utility) { DocumentExportFiles.discard(file) }
+          if isCurrent(generation) { finish(generation, outcome) }
+        }
+        controller.completionWithItemsHandler = { _, _, _, error in
+          share.finish(error)
+        }
+        presenter.present(controller, animated: true)
       } catch {
         if let prepared {
           Task.detached(priority: .utility) { DocumentExportFiles.discard(prepared) }
         }
-        if isCurrent(request.generation) { finish(request.generation, false) }
+        if isCurrent(request.generation) { finish(request.generation, .failed) }
       }
     }
   }

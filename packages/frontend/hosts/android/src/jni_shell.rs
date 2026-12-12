@@ -397,7 +397,7 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeTakeExport(
     let raw = unsafe { new_jbyte_array(env, &payload.into_host_bytes()) };
     if raw.is_null() {
         let _ = with_editor_mut(handle, |editor| {
-            editor.finish_native_export(generation, false)
+            editor.finish_native_export(generation, affine_mobile::ExportOutcome::Failed)
         });
     }
     raw
@@ -424,10 +424,13 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeFinishExport(
     _class: JClass,
     handle: JLong,
     generation: JLong,
-    success: JBoolean,
+    outcome: JInt,
 ) {
     let _ = with_editor_mut(handle, |editor| {
-        editor.finish_native_export(generation as u64, success != 0);
+        editor.finish_native_export(
+            generation as u64,
+            affine_mobile::ExportOutcome::from_host(outcome),
+        );
     });
 }
 

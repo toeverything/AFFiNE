@@ -266,6 +266,7 @@ impl MobileShellView {
     }
 
     pub(super) fn bind_native_media(&mut self, cx: &mut Context<Self>) {
+        self.bind_native_download(cx);
         if !self.native_media.enabled || self.connection.is_none() {
             return;
         }

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use affine_client::{DirectKind, Origin};
-use affine_mobile::{ExportFormat, Locale, MobileA11yAction, seed_showcase_state};
+use affine_mobile::{ExportFormat, ExportOutcome, Locale, MobileA11yAction, seed_showcase_state};
 use anyhow::{Context, Result, ensure};
 use ui::{Edges, WindowInsets, px};
 use ui_tokens::ThemeMode;
@@ -123,10 +123,10 @@ pub(super) fn run(args: GalleryArgs) -> Result<()> {
         let markdown = session
             .update_view(|shell, _| shell.take_native_export())?
             .context("Markdown export did not reach the host.")?;
-        ensure!(markdown.format == ExportFormat::Markdown);
+        ensure!(markdown.document_format() == Some(ExportFormat::Markdown));
         ensure!(String::from_utf8(markdown.bytes)?.starts_with("# "));
         session.update_view(|shell, cx| {
-            shell.finish_native_export(markdown.generation, false, cx);
+            shell.finish_native_export(markdown.generation, ExportOutcome::Failed, cx);
         })?;
         session.draw();
         session.update_view(|shell, _| {
@@ -146,11 +146,13 @@ pub(super) fn run(args: GalleryArgs) -> Result<()> {
         let png = session
             .update_view(|shell, _| shell.take_native_export())?
             .context("PNG export did not reach the host.")?;
-        ensure!(png.format == ExportFormat::Png);
+        ensure!(png.document_format() == Some(ExportFormat::Png));
         ensure!(png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         let image = image::load_from_memory(&png.bytes)?;
         ensure!(image.width() == 390 && image.height() > 0);
-        session.update_view(|shell, cx| shell.finish_native_export(png.generation, true, cx))?;
+        session.update_view(|shell, cx| {
+            shell.finish_native_export(png.generation, ExportOutcome::Completed, cx)
+        })?;
         session.update_view(|shell, _| {
             ensure!(shell.state.active_sheet == affine_mobile::MobileSheet::None);
             Ok::<_, anyhow::Error>(())

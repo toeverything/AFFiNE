@@ -6,7 +6,7 @@ use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use crate::{
-    ExportFormat, ExportPayload, MobileAppState, MobileSheet,
+    ExportFormat, ExportOutcome, ExportPayload, MobileAppState, MobileSheet,
     export::{ExportError, ExportScope},
 };
 
@@ -15,9 +15,35 @@ use super::{
     sheet_actions::{RowTone, action_row},
 };
 
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct SaveResult {
+    outcome: std::cell::Cell<Option<ExportOutcome>>,
+    waker: std::cell::Cell<Option<std::task::Waker>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct PendingSave(std::rc::Rc<SaveResult>);
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for PendingSave {
+    fn drop(&mut self) {
+        if self.0.outcome.get().is_none() {
+            self.0.outcome.set(Some(ExportOutcome::Dismissed));
+        }
+        if let Some(waker) = self.0.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct NativeExport {
     enabled: bool,
+    #[cfg(not(target_family = "wasm"))]
+    bound_editor: Option<(ui::EntityId, u64)>,
+    #[cfg(not(target_family = "wasm"))]
+    save: Option<PendingSave>,
     ready: Option<ExportPayload>,
     window: Option<ui::AnyWindowHandle>,
 }
@@ -28,12 +54,109 @@ impl MobileShellView {
         self.state.export.supports_image = supports_image;
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn bind_native_download(&mut self, cx: &mut Context<Self>) {
+        if !self.native_export.enabled {
+            return;
+        }
+        let Some(editor) = self.page_editor().cloned() else {
+            return;
+        };
+        let key = (editor.entity_id(), editor.read(cx).page_generation());
+        if self.native_export.bound_editor == Some(key) {
+            return;
+        }
+        self.native_export.bound_editor = Some(key);
+        let shell = cx.weak_entity();
+        let workspace = self.state.active_workspace().scope.clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_on_blob_download(Some(Box::new(move |blob, origin, app| {
+                let shell = shell.clone();
+                let workspace = workspace.clone();
+                app.spawn(async move |app| {
+                    let source = |shell: &Self, cx: &ui::App| {
+                        let editor = shell.page_editor()?;
+                        let view = editor.read(cx);
+                        (workspace == shell.state.active_workspace().scope
+                            && editor.entity_id() == key.0
+                            && view.download_origin() == origin
+                            && view.active_page_id() == shell.state.page_doc_id())
+                        .then(|| editor.clone())
+                    };
+                    let Ok(Some(reply)) = shell.update(app, |shell, cx| {
+                        source(shell, cx)?;
+                        shell.start_download(blob, cx)
+                    }) else {
+                        return false;
+                    };
+                    let outcome = std::future::poll_fn(|cx| {
+                        if let Some(outcome) = reply.outcome.get() {
+                            return std::task::Poll::Ready(outcome);
+                        }
+                        reply.waker.set(Some(cx.waker().clone()));
+                        std::task::Poll::Pending
+                    })
+                    .await;
+                    if outcome == ExportOutcome::Dismissed {
+                        return false;
+                    }
+                    shell
+                        .update(app, |shell, cx| {
+                            let editor = source(shell, cx)?;
+                            shell.export_scope()?;
+                            if outcome == ExportOutcome::Failed {
+                                editor.update(cx, |view, cx| {
+                                    let message =
+                                        affine_i18n::Key::DocExportExportFailed.t(view.locale());
+                                    view.show_timed_context_toast(message, cx);
+                                    cx.notify();
+                                });
+                            }
+                            Some(outcome == ExportOutcome::Completed)
+                        })
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false)
+                })
+            })));
+            cx.notify();
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn start_download(
+        &mut self,
+        blob: playground::DownloadedBlob,
+        cx: &mut Context<Self>,
+    ) -> Option<std::rc::Rc<SaveResult>> {
+        if !self.native_export.enabled
+            || self.state.active_sheet != MobileSheet::None
+            || blob.source_id.is_empty()
+            || blob.bytes.is_empty()
+        {
+            return None;
+        }
+        let scope = self.export_scope()?;
+        let generation = self.state.export.start(scope)?;
+        let reply = std::rc::Rc::new(SaveResult::default());
+        self.native_export.save = Some(PendingSave(reply.clone()));
+        self.native_export.ready = Some(ExportPayload::original(generation, blob));
+        cx.notify();
+        Some(reply)
+    }
+
     pub(super) fn sync_export_scope(&mut self, window: &ui::Window) {
         self.native_export.window = Some(window.window_handle());
-        let scope = self.export_scope();
-        self.state.export.discard_if_scope_changed(scope.as_ref());
+        if self.state.export.busy() {
+            let scope = self.export_scope();
+            self.state.export.discard_if_scope_changed(scope.as_ref());
+        }
         if !self.state.export.busy() {
             self.native_export.ready = None;
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.native_export.save = None;
+            }
         }
     }
 
@@ -56,12 +179,23 @@ impl MobileShellView {
             .accepts(generation, self.export_scope().as_ref())
     }
 
-    pub fn finish_native_export(&mut self, generation: u64, success: bool, cx: &mut Context<Self>) {
+    pub fn finish_native_export(
+        &mut self,
+        generation: u64,
+        outcome: ExportOutcome,
+        cx: &mut Context<Self>,
+    ) {
         if !self.native_export_is_current(generation) {
             return;
         }
         self.state.export.reset();
-        if success {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(save) = self.native_export.save.take() {
+            save.0.outcome.set(Some(outcome));
+            cx.notify();
+            return;
+        }
+        if outcome == ExportOutcome::Completed {
             let now = self.now_ms(cx);
             self.state.close_sheet(now);
         } else {
@@ -79,7 +213,10 @@ impl MobileShellView {
     }
 
     fn start_export(&mut self, format: ExportFormat, cx: &mut Context<Self>) -> bool {
-        if self.state.export.busy() || !self.state.export_formats().any(|item| item == format) {
+        if self.state.active_sheet != MobileSheet::Export
+            || self.state.export.busy()
+            || !self.state.export_formats().any(|item| item == format)
+        {
             return false;
         }
         let Some(scope) = self.export_scope() else {
@@ -115,6 +252,8 @@ impl MobileShellView {
         let Some(generation) = self.state.export.start(scope) else {
             return;
         };
+        self.native_export.save = None;
+        self.native_export.ready = None;
         let snapshot = editor.read(cx).page_snapshot();
         let filename =
             crate::export::filename(snapshot.map_or("", |snapshot| snapshot.title()), format);
@@ -170,7 +309,7 @@ impl MobileShellView {
                         shell.native_export.ready = Some(ExportPayload {
                             generation,
                             filename,
-                            format,
+                            content: crate::export::ExportContent::Document(format),
                             bytes,
                         })
                     }
@@ -281,5 +420,306 @@ mod tests {
             icons::EXPORT_TO_MARKDOWN
         );
         assert_eq!(export_format_icon(ExportFormat::Png), icons::EXPORT_TO_PNG);
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod downloads {
+    use super::*;
+    use crate::{Locale, seed_showcase_state, state::MobileDocBlock};
+    use affine_client::{DirectKind, Origin, blob_ingest::BlobUploadState};
+    use playground::{DownloadedBlob, overlays::OverlayEvent};
+    use ui::{Application, HeadlessPlatform, WindowOptions, point, prelude::*};
+
+    fn file() -> DownloadedBlob {
+        DownloadedBlob {
+            source_id: "sample".into(),
+            filename: "附件.pdf".into(),
+            mime_type: "application/pdf".into(),
+            bytes: b"%PDF-1.7\0\xff".to_vec(),
+        }
+    }
+
+    #[test]
+    fn host_completion_codes_distinguish_dismissal_from_failure() {
+        use ExportOutcome::{Completed, Dismissed, Failed};
+        for (code, expected) in [(0, Failed), (1, Completed), (2, Dismissed), (-1, Failed)] {
+            assert_eq!(ExportOutcome::from_host(code), expected);
+        }
+    }
+
+    #[test]
+    fn original_wire_preserves_mime_utf8_and_binary_content() {
+        for (name, expected) in [
+            ("附件.pdf".into(), "附件.pdf".into()),
+            ("👩‍💻.png".into(), "👩‍💻.png".into()),
+            ("../a:b.png".into(), "_a_b.png".into()),
+            (
+                format!("{}.pdf", "界".repeat(100)),
+                format!("{}.pdf", "界".repeat(83)),
+            ),
+        ] {
+            let blob = DownloadedBlob {
+                filename: name,
+                ..file()
+            };
+            let mut expected_wire = 17_u64.to_be_bytes().to_vec();
+            expected_wire.extend([0, 15]);
+            expected_wire.extend(b"application/pdf");
+            expected_wire.push(expected.len() as u8);
+            expected_wire.extend(expected.bytes());
+            expected_wire.extend(&blob.bytes);
+            let payload = ExportPayload::original(17, blob);
+            assert_eq!(payload.document_format(), None);
+            assert_eq!(payload.into_host_bytes(), expected_wire);
+        }
+    }
+
+    #[test]
+    fn save_rejects_missing_files_busy_hosts_and_stale_replies() {
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_mobile_fonts(cx).unwrap();
+            let mut state =
+                seed_showcase_state(Locale::En, ui_tokens::ThemeMode::Light, "2026-11-28");
+            state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+            let window = cx
+                .open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| MobileShellView::new(state, cx))
+                })
+                .unwrap();
+            window
+                .update(cx, |shell, window, cx| {
+                    assert!(shell.start_download(file(), cx).is_none());
+                    shell.enable_native_export(true);
+                    assert!(!shell.start_export(ExportFormat::Pdf, cx));
+                    let missing = DownloadedBlob {
+                        bytes: vec![],
+                        ..file()
+                    };
+                    assert!(shell.start_download(missing, cx).is_none());
+                    let first = shell.start_download(file(), cx).unwrap();
+                    assert!(shell.start_download(file(), cx).is_none());
+                    let old = shell.take_native_export().unwrap().generation;
+                    assert!(shell.take_native_export().is_none());
+                    shell
+                        .state
+                        .open_doc("doc-sync", Origin::Direct(DirectKind::Home));
+                    assert!(!shell.native_export_is_current(old));
+                    shell.sync_export_scope(window);
+                    assert_eq!(first.outcome.get(), Some(ExportOutcome::Dismissed));
+                    for outcome in [
+                        ExportOutcome::Failed,
+                        ExportOutcome::Dismissed,
+                        ExportOutcome::Completed,
+                    ] {
+                        let reply = shell.start_download(file(), cx).unwrap();
+                        let generation = shell.take_native_export().unwrap().generation;
+                        shell.finish_native_export(old, ExportOutcome::Completed, cx);
+                        assert_eq!(reply.outcome.get(), None);
+                        shell.finish_native_export(generation, outcome, cx);
+                        shell.finish_native_export(generation, ExportOutcome::Failed, cx);
+                        assert_eq!(reply.outcome.get(), Some(outcome));
+                        assert!(shell.state.export.message.is_none());
+                        assert_eq!(shell.state.active_sheet, MobileSheet::None);
+                    }
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn media_download_preserves_bytes_and_reports_only_current_results() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_fn(240, 160, |x, y| {
+            image::Rgba([
+                48 + (x * 160 / 240) as u8,
+                110 + (y * 110 / 160) as u8,
+                210 - (x * 70 / 240) as u8,
+                255,
+            ])
+        })
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+        let sample = b"Sample attachment. Local simple test only.\n";
+        use ExportOutcome::{Completed, Dismissed, Failed};
+        for (kind, readonly, outcome, hidden, expected) in [
+            ("attachment", false, Failed, false, Some("Export failed")),
+            (
+                "attachment",
+                true,
+                Completed,
+                false,
+                Some("File downloaded"),
+            ),
+            ("image", false, Completed, false, Some("Image downloaded")),
+            ("image", true, Dismissed, false, None),
+            ("attachment", true, Failed, true, None),
+            ("image", true, Failed, false, Some("Export failed")),
+            ("image", false, Completed, true, None),
+        ] {
+            let (name, bytes) = if kind == "image" {
+                ("image.png", png.get_ref().as_slice())
+            } else {
+                ("示例附件.txt", sample.as_slice())
+            };
+            let mut state =
+                seed_showcase_state(Locale::En, ui_tokens::ThemeMode::Light, "2026-11-28");
+            let workspace = state.active_workspace_mut();
+            let key = affine_store::blob::compute_blob_key(bytes);
+            let doc = workspace.doc_mut("doc-arch").unwrap();
+            let mime = if kind == "image" {
+                "image/png"
+            } else {
+                "text/plain"
+            };
+            doc.blocks = vec![if kind == "image" {
+                MobileDocBlock::Image {
+                    id: "sample".into(),
+                    blob_key: key.clone(),
+                    caption: String::new(),
+                    width: 240,
+                    height: 160,
+                    byte_size: bytes.len(),
+                    mime_type: mime.into(),
+                    upload_state: BlobUploadState::Uploaded,
+                }
+            } else {
+                MobileDocBlock::Attachment {
+                    id: "sample".into(),
+                    blob_key: key.clone(),
+                    name: name.into(),
+                    byte_size: bytes.len(),
+                    mime_type: mime.into(),
+                    upload_state: BlobUploadState::Uploaded,
+                }
+            }];
+            workspace.put_local_blob(&key, mime, bytes.to_vec());
+            state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+            if readonly {
+                assert!(state.toggle_page_readonly());
+            }
+            let platform = HeadlessPlatform::new(390, 844, 1.0);
+            let handle = std::rc::Rc::new(std::cell::Cell::new(None));
+            let out = handle.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                crate::register_mobile_fonts(cx).unwrap();
+                let options = WindowOptions {
+                    window_bounds: Some(ui::WindowBounds::Windowed(ui::Bounds::new(
+                        point(px(0.), px(0.)),
+                        ui::size(px(390.), px(844.)),
+                    ))),
+                    ..WindowOptions::default()
+                };
+                let win = cx
+                    .open_window(options, |_, cx| {
+                        cx.new(|cx| MobileShellView::new(state, cx))
+                    })
+                    .unwrap();
+                out.set(Some(win));
+            });
+            let win = handle.take().unwrap();
+            let headless = platform.windows().remove(0);
+            headless.request_frame();
+            let before = app.update(|cx| {
+                win.update(cx, |shell, window, cx| {
+                    shell.page_editor().unwrap().update(cx, |view, cx| {
+                        assert_eq!(view.page_readonly(), readonly);
+                        view.dispatch_overlay(
+                            OverlayEvent::SelectBlock("sample".into()),
+                            window,
+                            cx,
+                        );
+                        view.document()
+                            .workspace
+                            .page("doc-arch")
+                            .unwrap()
+                            .encode_update_v1()
+                            .unwrap()
+                    })
+                })
+                .unwrap()
+            });
+            for enabled in [false, true] {
+                if enabled {
+                    app.update(|cx| {
+                        win.update(cx, |shell, _, cx| {
+                            shell.enable_native_export(true);
+                            cx.notify();
+                        })
+                        .unwrap()
+                    });
+                }
+                platform.run_until_parked();
+                headless.request_frame();
+                let button = app.update(|cx| {
+                    win.update(cx, |_, window, _| {
+                        if let Some(dir) = std::env::var_os("MOBILE_DOWNLOAD_EVIDENCE") {
+                            let stage = if enabled { "after" } else { "before" };
+                            let name = format!("{kind}-{stage}-readonly-{readonly}.png");
+                            window
+                                .render_to_image()
+                                .unwrap()
+                                .save(std::path::PathBuf::from(dir).join(name))
+                                .unwrap();
+                        }
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .get(&format!("overlay.{kind}_toolbar.download"))
+                            .map(|el| el.bounds)
+                    })
+                    .unwrap()
+                });
+                assert_eq!(button.is_some(), enabled, "readonly={readonly}");
+                if let Some(b) = button {
+                    headless
+                        .simulate_click(point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5)));
+                    platform.run_until_parked();
+                }
+            }
+            app.update(|cx| {
+                win.update(cx, |shell, _, cx| {
+                    let payload = shell.take_native_export().unwrap();
+                    assert_eq!(payload.filename, name);
+                    assert_eq!(payload.bytes, bytes);
+                    if hidden {
+                        shell.page_editor().unwrap().clone().update(cx, |view, _| {
+                            view.invalidate_download_feedback();
+                        });
+                    }
+                    shell.finish_native_export(payload.generation, outcome, cx);
+                    shell.finish_native_export(payload.generation, Failed, cx);
+                })
+                .unwrap()
+            });
+            platform.run_until_parked();
+            headless.request_frame();
+            app.update(|cx| {
+                win.update(cx, |shell, window, cx| {
+                    let view = shell.page_editor().unwrap().read(cx);
+                    assert_eq!(view.overlays().context_toast_message(), expected);
+                    assert!(shell.state.export.message.is_none());
+                    if !hidden && let Some(dir) = std::env::var_os("MOBILE_DOWNLOAD_EVIDENCE") {
+                        let name = format!("{kind}-{outcome:?}-readonly-{readonly}.png");
+                        window
+                            .render_to_image()
+                            .unwrap()
+                            .save(std::path::PathBuf::from(dir).join(name))
+                            .unwrap();
+                    }
+                    assert_eq!(
+                        view.document()
+                            .workspace
+                            .page("doc-arch")
+                            .unwrap()
+                            .encode_update_v1()
+                            .unwrap(),
+                        before
+                    );
+                })
+                .unwrap()
+            });
+        }
     }
 }

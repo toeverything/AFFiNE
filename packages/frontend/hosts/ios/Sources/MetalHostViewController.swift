@@ -2790,9 +2790,9 @@ final class MetalHostViewController:
         guard let current = self?.hostHandle, current == handle else { return false }
         return affine_ios_host_export_is_current(current, generation)
       },
-      finish: { [weak self] generation, success in
+      finish: { [weak self] generation, outcome in
         guard let current = self?.hostHandle, current == handle else { return }
-        affine_ios_host_finish_export(current, generation, success)
+        affine_ios_host_finish_export(current, generation, outcome.rawValue)
       }
     )
   }

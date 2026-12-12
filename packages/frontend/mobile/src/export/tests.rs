@@ -412,7 +412,7 @@ fn export_format_png_metadata_gate_and_capture_error_labels() {
     let wire = super::ExportPayload {
         generation: 42,
         filename: "doc.png".into(),
-        format: ExportFormat::Png,
+        content: super::ExportContent::Document(ExportFormat::Png),
         bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
     }
     .into_host_bytes();

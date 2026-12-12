@@ -3121,7 +3121,7 @@ extension IosHostS3SmokeTest {
       }
     }
     requireS3(colors.count > 1, "The PNG export must show the page, not one flat color")
-    affine_ios_host_finish_export(host, request.generation, true)
+    affine_ios_host_finish_export(host, request.generation, ExportOutcome.completed.rawValue)
     smokeLog("PASS [12/12]: shell PNG export through Metal readback returned \(request.content.count) bytes, \(width)x\(height), \(colors.count) sampled colors")
   }
 }

@@ -226,11 +226,15 @@ impl AndroidEditorRuntime {
         })
     }
 
-    pub(crate) fn finish_native_export(&mut self, generation: u64, success: bool) {
+    pub(crate) fn finish_native_export(
+        &mut self,
+        generation: u64,
+        outcome: affine_mobile::ExportOutcome,
+    ) {
         if let Some(shell) = self.root.shell() {
             let _ = self.app.update(|cx| {
                 shell.update(cx, |s, _, cx| {
-                    s.finish_native_export(generation, success, cx)
+                    s.finish_native_export(generation, outcome, cx)
                 })
             });
             self.window.request_frame_now();

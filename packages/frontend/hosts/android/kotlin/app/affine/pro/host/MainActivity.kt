@@ -422,7 +422,7 @@ object NativeBridge {
   external fun nativeApplyCloudEvent(handle: Long, json: String): Boolean
   external fun nativeTakeExport(handle: Long): ByteArray?
   external fun nativeExportIsCurrent(handle: Long, generation: Long): Boolean
-  external fun nativeFinishExport(handle: Long, generation: Long, success: Boolean)
+  external fun nativeFinishExport(handle: Long, generation: Long, outcome: Int)
   external fun nativeTakeMediaRequest(handle: Long): Int
   external fun nativeIngestMedia(
     handle: Long, request: Int, name: String, mime: String, bytes: ByteArray,
@@ -3787,9 +3787,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   private val nativeExport by lazy {
     NativeDocumentExport(this, { generation ->
       nativeHandle != 0L && NativeBridge.nativeExportIsCurrent(nativeHandle, generation)
-    }, { generation, success ->
-      if (nativeHandle != 0L) NativeBridge.nativeFinishExport(nativeHandle, generation, success)
-    })
+    }) { generation, outcome ->
+      if (nativeHandle != 0L) NativeBridge.nativeFinishExport(nativeHandle, generation, outcome.code)
+    }
   }
 
   private val nativeMediaPicker by lazy {
@@ -3802,7 +3802,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
 
   @Deprecated("Uses the result callback of the framework Activity.")
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-    if (!nativeMediaPicker.onResult(requestCode, resultCode, data)) {
+    if (!nativeExport.onResult(requestCode, resultCode, data) &&
+      !nativeMediaPicker.onResult(requestCode, resultCode, data)
+    ) {
       super.onActivityResult(requestCode, resultCode, data)
     }
   }

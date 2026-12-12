@@ -1532,18 +1532,113 @@ class ExportFileProvider : ContentProvider() {
   override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
 }
 
+/** An original goes directly to the document the user picks. It never enters the export provider. */
+internal class OriginalDownload(private val wire: ByteArray) {
+  private val input = ByteBuffer.wrap(wire)
+  val generation = input.long
+
+  private fun readString(): String {
+    val size = input.get().toInt() and 0xff
+    require(size in 1 until input.remaining())
+    return ByteArray(size).also { input.get(it) }.decodeToString(throwOnInvalidSequence = true)
+  }
+
+  init { require(input.get().toInt() == 0) }
+  val mime = readString()
+  val name = readString()
+
+  init {
+    require(mime.contains('/') && mime.none { it.isISOControl() })
+    require(!name.startsWith('.') && !name.contains("..") &&
+      name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() })
+  }
+
+  fun intent() = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+    addCategory(Intent.CATEGORY_OPENABLE)
+    type = mime
+    putExtra(Intent.EXTRA_TITLE, name)
+  }
+
+  fun writeTo(output: java.io.OutputStream?) {
+    requireNotNull(output).use { it.write(wire, input.position(), input.remaining()) }
+  }
+}
+
+internal enum class ExportOutcome(val code: Int) {
+  FAILED(0), COMPLETED(1), DISMISSED(2)
+}
+
 internal class NativeDocumentExport(
   private val activity: Activity,
   private val isCurrent: (Long) -> Boolean,
-  private val finish: (Long, Boolean) -> Unit,
+  private val openOutput: (Uri) -> java.io.OutputStream? = { activity.contentResolver.openOutputStream(it, "w") },
+  private val finish: (Long, ExportOutcome) -> Unit,
 ) {
   fun clean() {
     worker.execute { runCatching { ExportFiles.clean(ExportFiles.root(activity), System.currentTimeMillis()) } }
   }
 
+  private var pending: OriginalDownload? = null
+  private var requestCode = 0x4000
+  // Keep only the codes of abandoned pickers until their results arrive.
+  private val retired = java.util.BitSet()
+
+  @Suppress("DEPRECATION")
+  private fun saveOriginal(bytes: ByteArray, generation: Long) {
+    if (!isCurrent(generation)) return
+    pending?.let {
+      if (isCurrent(it.generation)) return
+      retired.set(requestCode)
+      pending = null
+    }
+    try {
+      check(!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus())
+      val download = OriginalDownload(bytes)
+      val next = retired.nextClearBit(requestCode + 1)
+      requestCode = if (next < 0x8000) next else retired.nextClearBit(0x4000)
+      check(requestCode < 0x8000)
+      activity.startActivityForResult(download.intent(), requestCode)
+      pending = download
+    } catch (_: Exception) {
+      finish(generation, ExportOutcome.FAILED)
+    }
+  }
+
+  fun onResult(code: Int, result: Int, data: Intent?): Boolean {
+    if (code in 0x4000 until 0x8000 && retired[code]) {
+      retired.clear(code)
+      return true
+    }
+    if (code != requestCode) return false
+    val download = pending ?: return false
+    pending = null
+    val generation = download.generation
+    if (!isCurrent(generation)) return true
+    val uri = data?.data
+    if (result == Activity.RESULT_CANCELED) {
+      finish(generation, ExportOutcome.DISMISSED)
+    } else if (result != Activity.RESULT_OK || uri == null || uri.scheme != ContentResolver.SCHEME_CONTENT) {
+      finish(generation, ExportOutcome.FAILED)
+    } else {
+      worker.execute {
+        val saved = runCatching { download.writeTo(openOutput(uri)) }.isSuccess
+        activity.runOnUiThread {
+          if (isCurrent(generation)) {
+            finish(generation, if (saved) ExportOutcome.COMPLETED else ExportOutcome.FAILED)
+          }
+        }
+      }
+    }
+    return true
+  }
+
   fun submit(bytes: ByteArray) {
     if (bytes.size < 9) return
     val generation = ByteBuffer.wrap(bytes).long
+    if (bytes[8].toInt() == 0) {
+      saveOriginal(bytes, generation)
+      return
+    }
     worker.execute {
       val file = runCatching { prepare(bytes) }.getOrNull()
       activity.runOnUiThread {
@@ -1554,7 +1649,7 @@ internal class NativeDocumentExport(
         val presented = file != null && !activity.isFinishing && !activity.isDestroyed &&
           activity.hasWindowFocus() && present(file)
         if (!presented && file != null) worker.execute { discard(file) }
-        finish(generation, presented)
+        finish(generation, if (presented) ExportOutcome.COMPLETED else ExportOutcome.FAILED)
       }
     }
   }

@@ -338,11 +338,11 @@ pub unsafe extern "C" fn affine_ios_host_export_is_current(
 pub unsafe extern "C" fn affine_ios_host_finish_export(
     host: *const AffineIosHost,
     generation: u64,
-    success: bool,
+    outcome: i32,
 ) {
     if let Some(host) = unsafe { host.as_ref() }
         && let Some(editor) = host.editor.borrow_mut().as_mut()
     {
-        editor.finish_native_export(generation, success);
+        editor.finish_native_export(generation, affine_mobile::ExportOutcome::from_host(outcome));
     }
 }

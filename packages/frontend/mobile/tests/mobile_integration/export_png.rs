@@ -3,8 +3,8 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use affine_client::{DirectKind, Origin};
 use affine_i18n::Key;
 use affine_mobile::{
-    ExportFormat, Locale, MobileA11yAction, MobileAppState, MobileSheet, MobileShellView,
-    register_mobile_fonts, seed_showcase_state, state::DocMode,
+    ExportFormat, ExportOutcome, Locale, MobileA11yAction, MobileAppState, MobileSheet,
+    MobileShellView, register_mobile_fonts, seed_showcase_state, state::DocMode,
 };
 use blocksuite_playground_doc::{
     schema::{BlockSpec, ParagraphType, SurfaceElementSpec, json_to_session_value},
@@ -242,7 +242,7 @@ fn mobile_png_export_captures_full_long_page_and_preserves_scroll_and_selection(
     let payload = app
         .update_shell(|shell, _| shell.take_native_export())
         .expect("PNG payload");
-    assert_eq!(payload.format, ExportFormat::Png);
+    assert_eq!(payload.document_format(), Some(ExportFormat::Png));
     assert_eq!(payload.filename, "Long _ Mobile_ Spec.png");
     let (w, h) = ihdr_dimensions(&payload.bytes);
     assert_eq!(w, 390);
@@ -266,7 +266,7 @@ fn mobile_png_export_captures_full_long_page_and_preserves_scroll_and_selection(
     assert_eq!(after_selection, before_selection);
 
     app.update_shell(|shell, cx| {
-        shell.finish_native_export(payload.generation, true, cx);
+        shell.finish_native_export(payload.generation, ExportOutcome::Completed, cx);
     });
     assert_eq!(
         app.update_shell(|shell, _| shell.state.active_sheet),
@@ -339,7 +339,7 @@ fn mobile_png_export_captures_out_of_bounds_edgeless_and_preserves_camera_and_se
     let payload = app
         .update_shell(|shell, _| shell.take_native_export())
         .expect("Edgeless PNG payload");
-    assert_eq!(payload.format, ExportFormat::Png);
+    assert_eq!(payload.document_format(), Some(ExportFormat::Png));
     assert_eq!(payload.filename, "Edgeless Board.png");
     let (w, h) = ihdr_dimensions(&payload.bytes);
     assert!(
@@ -446,7 +446,9 @@ fn mobile_png_export_respects_doc_mode_and_allows_readonly_documents() {
     let (pw, ph) = ihdr_dimensions(&page_png.bytes);
     assert_eq!(pw, 390);
     assert!(ph > 400);
-    app.update_shell(|shell, cx| shell.finish_native_export(page_png.generation, true, cx));
+    app.update_shell(|shell, cx| {
+        shell.finish_native_export(page_png.generation, ExportOutcome::Completed, cx)
+    });
 
     app.update_shell(|shell, _| {
         shell
@@ -670,7 +672,9 @@ fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors(
     let payload = app
         .update_shell(|shell, _| shell.take_native_export())
         .expect("PNG payload after drag ends");
-    app.update_shell(|shell, cx| shell.finish_native_export(payload.generation, false, cx));
+    app.update_shell(|shell, cx| {
+        shell.finish_native_export(payload.generation, ExportOutcome::Failed, cx)
+    });
     app.frame();
     assert_eq!(
         app.update_shell(|shell, _| shell.state.active_sheet),
@@ -764,7 +768,7 @@ fn mobile_native_export_png_matches_rgba_capture_and_ignores_stale_generation() 
             .update_shell(|shell, _| shell.take_native_export())
             .expect("PNG payload for generation 2");
         assert_eq!(payload.generation, 2);
-        assert_eq!(payload.format, ExportFormat::Png);
+        assert_eq!(payload.document_format(), Some(ExportFormat::Png));
 
         let decoded = image::load_from_memory_with_format(&payload.bytes, image::ImageFormat::Png)
             .expect("decode PNG")

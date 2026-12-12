@@ -228,7 +228,7 @@ fn reference_container_flags(
 
 impl PlaygroundView {
     /// Show a scheduler-timed transient context toast (2.2s), reusing the single `context_toast`.
-    pub(crate) fn show_timed_context_toast(&mut self, message: &str, cx: &mut Context<Self>) {
+    pub fn show_timed_context_toast(&mut self, message: &str, cx: &mut Context<Self>) {
         let generation = self.overlays.show_context_toast(message);
         self.context_toast_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
