@@ -1,22 +1,23 @@
-//! Official `v0.27.5` `/api/copilot/*` REST & SSE routes.
+//! Official `v0.27.5` `/api/copilot/*` REST & SSE routes, plus the client tool capability and result routes.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use futures_util::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use server_domain::safe_fetch::{SafeFetchPolicy, SafeFetchRequest, safe_fetch};
 use server_spi::{
-  CopilotSseFrame, CopilotStreamSpiInput, DownloadCopilotAttachmentSpiInput, PreparedCopilotSseStream,
-  UploadCopilotAttachmentSpiInput,
+  CopilotClientToolOutcome, CopilotSseFrame, CopilotStreamSpiInput, DownloadCopilotAttachmentSpiInput,
+  PreparedCopilotSseStream, SubmitCopilotToolResultSpiInput, UploadCopilotAttachmentSpiInput,
 };
 use server_types::DomainError;
 
@@ -31,6 +32,7 @@ use crate::legacy_compat::errors::{domain_error_to_envelope, safe_fetch_error_to
 
 const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ATTACHMENT_BODY_LIMIT: usize = 21 * 1024 * 1024;
+const MAX_TOOL_RESULT_BODY_BYTES: usize = 512 * 1024;
 const SSE_PING_INTERVAL: Duration = Duration::from_secs(5);
 const UNSPLASH_TIMEOUT: Duration = Duration::from_secs(15);
 const UNSPLASH_MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024;
@@ -58,6 +60,22 @@ struct DownloadAttachmentQuery {
   file_name: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ToolResultBody {
+  message_id: String,
+  tool_call_id: String,
+  result: Option<serde_json::Map<String, Value>>,
+  error: Option<ToolResultError>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolResultError {
+  code: String,
+  message: String,
+}
+
 #[derive(Serialize)]
 struct AttachmentUrlResponse {
   url: String,
@@ -71,7 +89,12 @@ pub(crate) fn router() -> Router<RouterState> {
     )
     .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BODY_LIMIT));
 
+  let tool_result = Router::new()
+    .route("/api/copilot/chat/{session_id}/tool-result", post(handle_tool_result))
+    .layer(DefaultBodyLimit::max(MAX_TOOL_RESULT_BODY_BYTES));
+
   Router::new()
+    .route("/api/copilot/capabilities", get(handle_capabilities))
     .route("/api/copilot/chat/{session_id}/stream", get(handle_chat_stream))
     .route(
       "/api/copilot/chat/{session_id}/stream-object",
@@ -81,6 +104,7 @@ pub(crate) fn router() -> Router<RouterState> {
     .route("/api/copilot/chat/{session_id}/images", get(handle_images_stream))
     .route("/api/copilot/unsplash/photos", get(handle_unsplash_photos))
     .merge(attachment_upload)
+    .merge(tool_result)
 }
 
 async fn authorize_copilot_request(
@@ -292,6 +316,79 @@ async fn handle_images_stream(
   Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
   handle_sse_stream(state, headers, session_id, query, SseStreamKind::Images).await
+}
+
+async fn handle_capabilities(State(state): State<RouterState>, headers: HeaderMap) -> Response {
+  let (_user_id, cookie_action, throttle) = match authorize_copilot_request(&state, &headers, true).await {
+    Ok(ok) => ok,
+    Err(resp) => return *resp,
+  };
+  let https = state.app.config.load().https;
+  let mut resp = if state.app.extension.copilot_runtime().supports_client_tools() {
+    json_utf8_response(StatusCode::OK, json!({ "clientTools": true }), true)
+  } else {
+    domain_error_to_http_response(&DomainError::NotFound("Not Found".into()))
+  };
+  apply_throttle(resp.headers_mut(), throttle);
+  cookie_action.apply_to(resp.headers_mut(), https);
+  resp
+}
+
+fn parse_tool_result_body(body: &[u8]) -> Result<(String, String, CopilotClientToolOutcome), DomainError> {
+  let invalid = || DomainError::Validation("invalid tool result".into());
+  let parsed: ToolResultBody = serde_json::from_slice(body).map_err(|_| invalid())?;
+  if parsed.message_id.is_empty() || parsed.tool_call_id.is_empty() || parsed.tool_call_id.len() > 256 {
+    return Err(invalid());
+  }
+  let outcome = match (parsed.result, parsed.error) {
+    (Some(result), None) => CopilotClientToolOutcome::Result(result),
+    (None, Some(error)) if (1..=64).contains(&error.code.len()) && error.message.len() <= 500 => {
+      CopilotClientToolOutcome::Error {
+        code: error.code,
+        message: error.message,
+      }
+    }
+    _ => return Err(invalid()),
+  };
+  Ok((parsed.message_id, parsed.tool_call_id, outcome))
+}
+
+async fn handle_tool_result(
+  State(state): State<RouterState>,
+  headers: HeaderMap,
+  Path(session_id): Path<String>,
+  body: Bytes,
+) -> Response {
+  // Only a pending call takes a result, and the stream that made the call is throttled already.
+  let (user_id, cookie_action, throttle) = match authorize_copilot_request(&state, &headers, false).await {
+    Ok(ok) => ok,
+    Err(resp) => return *resp,
+  };
+  let https = state.app.config.load().https;
+  let submitted = match parse_tool_result_body(&body) {
+    Ok((message_id, tool_call_id, outcome)) => {
+      state
+        .app
+        .extension
+        .copilot_runtime()
+        .submit_tool_result(SubmitCopilotToolResultSpiInput {
+          user_id,
+          session_id,
+          message_id,
+          tool_call_id,
+          outcome,
+        })
+        .await
+    }
+    Err(err) => Err(err),
+  };
+  let mut resp = match submitted {
+    Ok(accepted) => json_utf8_response(StatusCode::OK, json!({ "accepted": accepted }), true),
+    Err(err) => domain_error_to_http_response(&err),
+  };
+  apply_throttle(resp.headers_mut(), throttle);
+  cookie_action.apply_to(resp.headers_mut(), https);
+  resp
 }
 
 async fn handle_unsplash_photos(

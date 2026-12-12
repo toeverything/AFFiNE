@@ -33,13 +33,13 @@ pub use byok::{
 use chrono::{DateTime, Utc};
 pub use copilot::{
   CleanupCopilotSessionsSpiInput, CommunityCopilotPolicySpi, CommunityCopilotRuntime, CopilotAttachmentObject,
-  CopilotChatMessageRecord, CopilotHistoryOrder, CopilotHistoryRecord, CopilotPolicySpi, CopilotQuotaRecord,
-  CopilotRouteOptionsRecord, CopilotRouteTargetRecord, CopilotRuntimeSpi, CopilotScopeMode,
+  CopilotChatMessageRecord, CopilotClientToolOutcome, CopilotHistoryOrder, CopilotHistoryRecord, CopilotPolicySpi,
+  CopilotQuotaRecord, CopilotRouteOptionsRecord, CopilotRouteTargetRecord, CopilotRuntimeSpi, CopilotScopeMode,
   CopilotSessionSummaryRecord, CopilotSseFrame, CopilotSseStream, CopilotStreamObjectRecord, CopilotStreamSpiInput,
   CreateCopilotMessageSpiInput, CreateCopilotSessionSpiInput, DownloadCopilotAttachmentSpiInput,
   ForkCopilotSessionSpiInput, ListCopilotChatsSpiInput, ListCopilotHistoriesSpiInput, ListCopilotSessionsSpiInput,
-  PaginatedCopilotHistoriesRecord, PreparedCopilotSseStream, UpdateCopilotSessionSpiInput,
-  UploadCopilotAttachmentSpiInput, UploadedCopilotFile,
+  PaginatedCopilotHistoriesRecord, PreparedCopilotSseStream, SubmitCopilotToolResultSpiInput,
+  UpdateCopilotSessionSpiInput, UploadCopilotAttachmentSpiInput, UploadedCopilotFile,
 };
 pub use disposition::DomainDispositionHandler;
 pub use embedding::{

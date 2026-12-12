@@ -175,7 +175,7 @@ fn community_copilot_schema_guards_role_isolation_and_quota_usage() {
     "CommunityExtension must not advertise ServerFeature::Copilot: {features:?}"
   );
 
-  // 4. Unauthenticated GraphQL & all 7 /api/copilot/* routes return 401 AUTHENTICATION_REQUIRED.
+  // 4. Unauthenticated GraphQL & all 9 /api/copilot/* routes return 401 AUTHENTICATION_REQUIRED.
   let (_, unauth_gql) = graphql_post(
     addr,
     r#"mutation { createCopilotSession(options: { workspaceId: "ws-1", promptName: "Chat With AFFiNE AI" }) }"#,
@@ -193,6 +193,8 @@ fn community_copilot_schema_guards_role_isolation_and_quota_usage() {
     ("GET", "/api/copilot/unsplash/photos?query=cat"),
     ("PUT", "/api/copilot/chat/s1/attachments/abc?workspaceId=ws1"),
     ("GET", "/api/copilot/chat/s1/attachments/abc?workspaceId=ws1"),
+    ("GET", "/api/copilot/capabilities"),
+    ("POST", "/api/copilot/chat/s1/tool-result"),
   ];
   for (method, path) in rest_routes {
     let (status, _, body) = http_request(addr, method, path, &[], b"").await;
