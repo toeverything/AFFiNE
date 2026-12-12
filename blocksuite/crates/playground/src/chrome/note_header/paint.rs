@@ -26,6 +26,8 @@ pub(super) struct ActiveNoteFrameStyle {
 
 #[derive(Clone, Copy)]
 pub(super) struct NoteScreenGeometry {
+    slot: usize,
+    pub(super) hover_enabled: bool,
     pub(super) sx: f32,
     pub(super) sy: f32,
     pub(super) sw: f32,
@@ -34,6 +36,31 @@ pub(super) struct NoteScreenGeometry {
     pub(super) zoom: f32,
     pub(super) world_h: f32,
     pub(super) radius: f32,
+}
+
+impl NoteScreenGeometry {
+    pub(super) fn accepts_press(self, view: &PlaygroundView, position: ui::Point<Pixels>) -> bool {
+        let camera = view.edgeless.camera;
+        let world = camera.screen_to_world(position, view.canvas_origin());
+        view.edgeless
+            .hit_test_layers(
+                self.slot + 1..view.edgeless.authoring.painted_items.len(),
+                world.x.into(),
+                world.y.into(),
+            )
+            .is_none()
+    }
+
+    pub(super) fn block_press(
+        self,
+        cx: &Context<PlaygroundView>,
+    ) -> impl Fn(&ui::MouseDownEvent, &mut Window, &mut ui::App) + 'static {
+        cx.listener(move |view, event: &ui::MouseDownEvent, _, cx| {
+            if self.accepts_press(view, event.position) {
+                cx.stop_propagation();
+            }
+        })
+    }
 }
 
 /// Element id of one header control: a static prefix and the hash of the block id.
@@ -70,6 +97,7 @@ pub(super) fn chevron_canvas(collapsed: bool, size_px: f32, color: Hsla) -> AnyE
 
 pub(super) fn header_icon_button(
     id: impl Into<ElementId>,
+    geom: NoteScreenGeometry,
     icon: (&'static str, Hsla),
     palette: &Palette,
     scale: f32,
@@ -77,7 +105,12 @@ pub(super) fn header_icon_button(
     cx: &mut Context<PlaygroundView>,
 ) -> Stateful<Div> {
     let hover_bg = palette.hover;
-    let listener = cx.listener(move |this, _, window, cx| {
+    let listener = cx.listener(move |this, event: &ui::ClickEvent, window, cx| {
+        if !geom.accepts_press(this, event.position())
+            || matches!(event, ui::ClickEvent::Mouse(mouse) if !geom.accepts_press(this, mouse.down.position))
+        {
+            return;
+        }
         cx.stop_propagation();
         on_click(this, window, cx);
     });
@@ -91,11 +124,14 @@ pub(super) fn header_icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg));
+        .when(geom.hover_enabled, |btn| {
+            btn.cursor_pointer().hover(move |s| s.bg(hover_bg))
+        })
+        // The pointer can cross a covering edge without leaving the button.
+        .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()));
     btn = btn
         .child(icon_canvas(icon.0, 24.0 * scale, icon.1))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, geom.block_press(cx))
         .on_click(listener);
     btn
 }
@@ -227,6 +263,8 @@ pub(super) fn paint_note_collapse_fade(geom: NoteScreenGeometry, note_bg: Hsla) 
 impl PlaygroundView {
     pub(super) fn note_screen_geometry(
         &self,
+        slot: usize,
+        hover_enabled: bool,
         item: &SpatialItemInfo,
         radius: f32,
     ) -> NoteScreenGeometry {
@@ -237,6 +275,8 @@ impl PlaygroundView {
             .world_to_screen(point(px(item.rect.x), px(item.rect.y)), origin);
         let zoom = self.edgeless.camera.zoom;
         NoteScreenGeometry {
+            slot,
+            hover_enabled,
             sx: f32::from(tl.x),
             sy: f32::from(tl.y),
             sw: item.rect.w * zoom,

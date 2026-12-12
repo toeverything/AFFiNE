@@ -14,17 +14,7 @@ use crate::{
     overlays::InlineTargetEnd,
 };
 
-use super::{NOTE_CARD_PADDING, WorldRect, point_in_rotated_rect, rotate_point_around};
-
-fn dilated_active_note_rect(rect: WorldRect, scale: f32, extra_padding: f32) -> WorldRect {
-    let pad = extra_padding * scale;
-    WorldRect::new(
-        rect.x - pad,
-        rect.y - pad,
-        rect.w + pad * 2.0,
-        rect.h + pad * 2.0,
-    )
-}
+use super::{NOTE_CARD_PADDING, point_in_rotated_rect, rotate_point_around};
 
 impl PlaygroundView {
     /// Dismiss every Active Note overlay state (table cell and table hover drags, database
@@ -75,24 +65,29 @@ impl PlaygroundView {
         else {
             return false;
         };
-        let Some(info) = self
-            .edgeless
-            .authoring
+        let authoring = &self.edgeless.authoring;
+        let Some(slot) = authoring
             .painted_items
             .iter()
-            .find(|i| i.id == editing_id)
-            .cloned()
+            .position(|i| i.id == editing_id)
         else {
             return false;
         };
+        if is_note
+            && self
+                .edgeless
+                .hit_test_layers(slot + 1..authoring.painted_items.len(), wx, wy)
+                .is_some()
+        {
+            return false;
+        }
+        let info = authoring.painted_items[slot].clone();
         let now_ms = self.now_ms(cx);
         if !point_in_rotated_rect(wx, wy, info.rect, info.rotate_deg) {
             if is_note {
-                let expanded = dilated_active_note_rect(
-                    info.rect,
-                    info.scale,
-                    Self::ACTIVE_NOTE_EXTRA_PADDING,
-                );
+                let expanded = info
+                    .rect
+                    .dilate(Self::ACTIVE_NOTE_EXTRA_PADDING * info.scale);
                 if point_in_rotated_rect(wx, wy, expanded, info.rotate_deg) {
                     self.overlays.pointer_pressed(now_ms);
                     cx.notify();

@@ -11,8 +11,8 @@ use std::{
 use ui::{CursorStyle, Pixels, Point, point, px};
 
 use super::{
-    EdgelessCamera, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor, EdgelessProps,
-    EdgelessTool, ElementSubMenu, LinkPicker, LiveGeomOverride, NOTE_MIN_WIDTH,
+    EdgelessCamera, EdgelessCanvasState, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor,
+    EdgelessProps, EdgelessTool, ElementSubMenu, LinkPicker, LiveGeomOverride, NOTE_MIN_WIDTH,
     QuickConnectHoverState, ResizeMode, ShapePreset, WorldRect, constrain_shift_drag,
     distance_to_polyline, edgeless_handle_cursor, hit_test_auto_complete_arrow,
     point_in_rotated_rect, resized_rect_constrained, rotate_point_around, rotated_bounds,
@@ -205,6 +205,19 @@ fn build_polyline_aabbs(items: &[SpatialItemInfo]) -> Box<[Option<[f32; 4]>]> {
         .collect()
 }
 
+impl EdgelessCanvasState {
+    /// Include the extra background around the Page note during editing.
+    pub fn hit_test_layers(
+        &self,
+        slots: std::ops::Range<usize>,
+        x: f32,
+        y: f32,
+    ) -> Option<&SpatialItemInfo> {
+        self.authoring
+            .hit_test_world_in(slots, x, y, self.camera.zoom, Some(&self.note_headers))
+    }
+}
+
 impl EdgelessAuthoringState {
     pub(super) fn set_painted_items(
         &mut self,
@@ -256,7 +269,7 @@ impl EdgelessAuthoringState {
         self.painted_items.iter().find(|i| i.id == id)
     }
 
-    fn borrow_polyline_aabbs(&self) -> Option<Ref<'_, [Option<[f32; 4]>]>> {
+    fn borrow_polyline_aabbs(&self, build: bool) -> Option<Ref<'_, [Option<[f32; 4]>]>> {
         let items_ptr = Rc::as_ptr(&self.painted_items);
         let guard = self.polyline_aabbs.try_borrow().ok()?;
         if let Ok(aabbs) = Ref::filter_map(guard, |slot| {
@@ -266,6 +279,10 @@ impl EdgelessAuthoringState {
             })
         }) {
             return Some(aabbs);
+        }
+        // Hover already visits each visible slot. A single slot must not rebuild the scene cache.
+        if !build {
+            return None;
         }
         let built = build_polyline_aabbs(&self.painted_items);
         *self.polyline_aabbs.try_borrow_mut().ok()? =
@@ -402,14 +419,54 @@ impl EdgelessAuthoringState {
         world_y: f32,
         zoom: f32,
     ) -> Option<&SpatialItemInfo> {
+        self.hit_test_world_in(0..self.painted_items.len(), world_x, world_y, zoom, None)
+    }
+
+    /// Test a range of paint slots in reverse order, including only the visible shape interiors.
+    fn hit_test_world_in(
+        &self,
+        slots: std::ops::Range<usize>,
+        world_x: f32,
+        world_y: f32,
+        zoom: f32,
+        headers: Option<&super::canvas::NoteHeaderIndexCache>,
+    ) -> Option<&SpatialItemInfo> {
         let inv_zoom = 1.0 / zoom.max(0.1);
         let finite_query = world_x.is_finite() && world_y.is_finite();
         let mut aabbs: Option<Ref<'_, [Option<[f32; 4]>]>> = None;
 
-        for (idx, item) in self.painted_items.iter().enumerate().rev() {
+        for (idx, item) in self
+            .painted_items
+            .iter()
+            .enumerate()
+            .take(slots.end)
+            .skip(slots.start)
+            .rev()
+        {
             match item.kind {
-                SpatialItemKind::Shape
-                | SpatialItemKind::SurfaceText
+                SpatialItemKind::Shape => {
+                    use blocksuite_playground_doc::read::ShapeType;
+                    let rect = item.rect;
+                    let (cx, cy) = rect.center();
+                    let (x, y) = rotate_point_around(world_x, world_y, cx, cy, -item.rotate_deg);
+                    if !(rect.x..=rect.right()).contains(&x)
+                        || !(rect.y..=rect.bottom()).contains(&y)
+                    {
+                        continue;
+                    }
+                    // Match the local contours in surface/shapes.rs after undoing rotation.
+                    let dx = (x - cx).abs() * 2.0 / rect.w;
+                    let dy = (y - cy) * 2.0 / rect.h;
+                    if match item.shape_type {
+                        Some(ShapeType::Ellipse) => dx * dx + dy * dy <= 1.0,
+                        Some(ShapeType::Diamond) => dx + dy.abs() <= 1.0,
+                        Some(ShapeType::Triangle) => dx * 2.0 <= dy + 1.0,
+                        Some(ShapeType::Rect) | None => true,
+                    } {
+                        return Some(item);
+                    }
+                }
+                SpatialItemKind::SurfaceText
                 | SpatialItemKind::EdgelessText
                 | SpatialItemKind::SurfaceBlock => {
                     if point_in_rotated_rect(world_x, world_y, item.rect, item.rotate_deg) {
@@ -417,10 +474,19 @@ impl EdgelessAuthoringState {
                     }
                 }
                 SpatialItemKind::Note => {
-                    if world_x >= item.rect.x
-                        && world_x <= item.rect.right()
-                        && world_y >= item.rect.y
-                        && world_y <= item.rect.bottom()
+                    let mut rect = item.rect;
+                    if let Some(headers) = headers
+                        && self.editing_spatial_block() == Some((item.id.as_str(), true))
+                        && let Some(entry) = headers.note(&item.id)
+                        && headers.first_page_note() == Some(entry.child_index)
+                    {
+                        rect = rect
+                            .dilate(EdgelessCanvasState::ACTIVE_NOTE_EXTRA_PADDING * item.scale);
+                    }
+                    if world_x >= rect.x
+                        && world_x <= rect.right()
+                        && world_y >= rect.y
+                        && world_y <= rect.bottom()
                     {
                         return Some(item);
                     }
@@ -432,7 +498,8 @@ impl EdgelessAuthoringState {
                     if !item.polyline.is_empty() {
                         if finite_query && threshold.is_finite() {
                             if aabbs.is_none() {
-                                aabbs = self.borrow_polyline_aabbs();
+                                aabbs = self
+                                    .borrow_polyline_aabbs(headers.is_none() || slots.len() > 1);
                             }
                             if let Some(cache) = aabbs.as_deref()
                                 && let Some(Some([min_x, min_y, max_x, max_y])) = cache.get(idx)
@@ -608,6 +675,40 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn note_header_hit_test_world_follows_rotated_shape_contours() {
+        use blocksuite_playground_doc::read::ShapeType;
+        for (kind, near_base, near_tip) in [
+            (ShapeType::Rect, true, true),
+            (ShapeType::Triangle, true, false),
+            (ShapeType::Diamond, false, false),
+            (ShapeType::Ellipse, false, false),
+        ] {
+            let mut shape = polyline_item(
+                "front",
+                SpatialItemKind::Shape,
+                WorldRect::new(0., 0., 200., 100.),
+                90.,
+                1.,
+                vec![],
+            );
+            shape.shape_type = Some(kind);
+            let mut state = EdgelessAuthoringState::default();
+            state.painted_items = vec![shape].into();
+            for (x, y, expected) in [
+                (100., 50., true),
+                (60., 120., near_base),
+                (140., 120., near_tip),
+            ] {
+                assert_eq!(
+                    state.hit_test_world(x, y, 1.).is_some(),
+                    expected,
+                    "{kind:?} at {x},{y}"
+                );
+            }
+        }
     }
 
     #[test]

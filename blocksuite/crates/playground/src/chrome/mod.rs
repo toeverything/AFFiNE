@@ -506,8 +506,13 @@ impl PlaygroundView {
         if self.active_note_touch_table_bar(viewport_width) {
             toolbar = None;
         }
-        let note_headers =
-            self.render_edgeless_note_headers(palette, viewport_width, viewport_height, cx);
+        let note_headers = self.render_edgeless_note_headers(
+            palette,
+            viewport_width,
+            viewport_height,
+            window.mouse_position(),
+            cx,
+        );
         let caption_elements =
             self.edgeless_caption_elements(window, palette, self.caret_blink_alpha(now_ms));
         let doc_dir = self

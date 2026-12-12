@@ -1701,7 +1701,31 @@ mod doc_info {
             });
         });
         desktop.frame();
-        desktop.click("edgeless.block.info-fixture.header.info");
+        // At equal indices the default note covers the card. Use the same target after reordering.
+        const INFO: &str = "edgeless.block.info-fixture.header.info";
+        desktop.click(INFO);
+        desktop.inspect(|shell, window, cx| {
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.header.dialog")
+            );
+            let editor = shell
+                .editor_host()
+                .pane_entity(shell.state.split.active().id)
+                .unwrap();
+            editor.update(cx, |editor, cx| {
+                editor
+                    .edit_page(cx, |page| {
+                        page.set_block_index("info-fixture", "a1", 1_796_169_600_002)?;
+                        Ok(())
+                    })
+                    .unwrap();
+            });
+        });
+        desktop.frame();
+        desktop.click(INFO);
         desktop.frame();
         desktop.inspect(|shell, window, _| {
             assert_eq!(

@@ -80,7 +80,7 @@ pub fn build_edgeless_layer_prepared(
     prepared: PreparedEdgelessScene,
     input: &EdgelessRenderInput<'_>,
     window: &Window,
-    note_headers: Vec<AnyElement>,
+    mut note_headers: Vec<(String, AnyElement)>,
     toolbar_hidden: bool,
     controls: impl IntoIterator<Item = AnyElement>,
 ) -> AnyElement {
@@ -107,6 +107,9 @@ pub fn build_edgeless_layer_prepared(
     let theme = input.theme;
     let capture_keep_ids = state.capture_keep_ids.clone();
     let capturing = capture_keep_ids.is_some();
+    if let Some(keep) = &capture_keep_ids {
+        note_headers.retain(|(id, _)| keep.contains(id));
+    }
     let visible_world =
         camera.visible_world_bounds(size(px(input.viewport_width), px(input.viewport_height)));
 
@@ -326,8 +329,13 @@ pub fn build_edgeless_layer_prepared(
     };
 
     let paint_canvas = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, cx| {
+        move |bounds, window, cx| {
+            for (_, header) in &mut note_headers {
+                header.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            }
+            note_headers.into_iter().peekable()
+        },
+        move |bounds, mut headers, window, cx| {
             // 1. Solid canvas fill during offscreen image capture; procedural dot-grid otherwise.
             if capturing {
                 window.paint_quad(ui::fill(bounds, palette.background));
@@ -348,6 +356,7 @@ pub fn build_edgeless_layer_prepared(
             }
 
             let cam_matrix = camera.to_transformation_matrix(bounds.origin);
+            let screen_matrix = cam_matrix.inverse();
             let cull_world = visible_world.dilate(120.0);
 
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -655,6 +664,15 @@ pub fn build_edgeless_layer_prepared(
                         let opacity = (!faded_items.is_empty() && faded_items.contains(id))
                             .then_some(faded_opacity);
                         window.with_element_opacity(opacity, paint);
+                        // The scene and the headers share paint order. Only the headers use screen coordinates.
+                        if matches!(item, PaintItem::Note(_) | PaintItem::SurfaceBlock(_))
+                            && let Some(screen_matrix) = screen_matrix
+                            && let Some((_, mut header)) = headers.next_if(|(owner, _)| owner == id)
+                        {
+                            window.with_paint_transformation(screen_matrix, |window| {
+                                header.paint(window, cx);
+                            });
+                        }
                     }
                     if let Some(drag) = &mindmap_branch {
                         spatial_items::paint_dragged_mindmap_node(
@@ -694,7 +712,6 @@ pub fn build_edgeless_layer_prepared(
         .child(paint_canvas)
         .children(snapshot_markers)
         .children(remote_presence_overlays)
-        .children(note_headers)
         .children(authoring_overlays)
         .children(controls)
         .into_any_element()
@@ -902,6 +919,7 @@ mod tests {
         state: EdgelessCanvasState,
         snapshot: PageSnapshot,
         items: PresenceItems,
+        painted_headers: Rc<std::cell::RefCell<Vec<String>>>,
     }
 
     impl ui::Render for PresenceView {
@@ -950,16 +968,54 @@ mod tests {
                     authoring.painted_items = vec![second, first].into();
                 }
             }
-            build_edgeless_layer_prepared(
-                &mut self.state,
-                scene,
-                &input,
-                window,
-                Vec::new(),
-                true,
-                [],
-            )
+            let headers = scene
+                .notes
+                .iter()
+                .map(|note| {
+                    let painted = Rc::clone(&self.painted_headers);
+                    let id = note.id.clone();
+                    let header = canvas(
+                        |_, _, _| (),
+                        move |_, (), _, _| painted.borrow_mut().push(id),
+                    )
+                    .size_full();
+                    (note.id.clone(), header.into_any_element())
+                })
+                .collect();
+            build_edgeless_layer_prepared(&mut self.state, scene, &input, window, headers, true, [])
         }
+    }
+
+    #[test]
+    fn note_header_capture_skips_the_first_note_and_paints_the_next_header() {
+        let first = white_note(&[]);
+        let mut second = white_note(&[]);
+        second.id = "second".into();
+        let platform = HeadlessPlatform::new(200, 200, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let painted = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    let mut state = EdgelessCanvasState::new();
+                    state.camera_initialized = true;
+                    state.capture_keep_ids = Some(["second".to_string()].into());
+                    cx.new(|_| PresenceView {
+                        state,
+                        snapshot: page_with_children(vec![first, second]),
+                        items: PresenceItems::Scene,
+                        painted_headers: Rc::clone(&painted),
+                    })
+                })
+            })
+            .unwrap();
+        painted.borrow_mut().clear();
+        app.update(|cx| win.update(cx, |_, _, cx| cx.notify()))
+            .unwrap();
+        platform.windows()[0].request_frame();
+        assert_eq!(painted.borrow().as_slice(), ["second"]);
     }
 
     #[test]
@@ -999,6 +1055,7 @@ mod tests {
                             state,
                             snapshot,
                             items: PresenceItems::Scene,
+                            painted_headers: Default::default(),
                         })
                     },
                 )
