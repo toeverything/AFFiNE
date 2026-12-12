@@ -411,6 +411,7 @@ impl SettingsModal {
             );
             input.register_stop(stops);
         });
+        stops.track_input(&input, None);
 
         let click_bounds = anchor.clone();
         let keyboard_menu = menu.clone();

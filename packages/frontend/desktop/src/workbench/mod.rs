@@ -48,7 +48,7 @@ use crate::{
     pane_render::render_pane_content,
     peek_view::PeekFocus,
     quick_search::{QUICK_SEARCH_HEIGHT, render_quick_search_modal},
-    settings_modal::{SettingsStartPage, render_settings_modal},
+    settings_modal::{SettingsStartPage, SettingsTabInputs, render_settings_modal},
     sidebar_tree::SidebarRowIndex,
 };
 
@@ -91,6 +91,7 @@ pub struct DesktopShellView {
     pub(crate) quick_search_focus: FocusHandle,
     pub(crate) settings_focus: FocusHandle,
     settings_start_page: Option<SettingsStartPage>,
+    settings_tab_inputs: Option<SettingsTabInputs>,
     collection_editor_focus: FocusHandle,
     header_focus: FocusHandle,
     pub(crate) page_header_focus: FocusHandle,
@@ -168,6 +169,7 @@ impl DesktopShellView {
             quick_search_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
             settings_start_page: None,
+            settings_tab_inputs: None,
             collection_editor_focus: cx.focus_handle(),
             header_focus: cx.focus_handle(),
             page_header_focus: cx.focus_handle(),
@@ -269,6 +271,7 @@ impl Focusable for DesktopShellView {
 
 impl Render for DesktopShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settings_tab_inputs = None;
         let _rendering = self.rendering_contributions();
         let capturing_editor = self.editor_host.edgeless_capture_stage(cx);
         if capturing_editor.is_none() {
@@ -674,13 +677,14 @@ impl Render for DesktopShellView {
                     cx,
                 ));
             } else if settings_open {
+                let inputs = SettingsTabInputs::default();
+                self.settings_tab_inputs = Some(inputs.clone());
                 root = root.child(render_settings_modal(
                     self.state.theme_preference,
-                    &self.state.store,
-                    &self.state.draft_store,
                     &self.settings_focus,
                     self.settings_start_page.take(),
                     palette,
+                    inputs,
                     cx,
                 ));
             }
@@ -741,6 +745,20 @@ impl Render for DesktopShellView {
 }
 
 impl DesktopShellView {
+    fn tab_input_needs_protection(&self, app: &ui::App) -> bool {
+        if self.state.quick_search.open {
+            return self.search_input.composing();
+        }
+        match self.state.modal {
+            Some(DesktopModal::Admin) => true,
+            Some(DesktopModal::Settings) => self
+                .settings_tab_inputs
+                .as_ref()
+                .is_some_and(|inputs| inputs.protects_tab_change(app)),
+            None => false,
+        }
+    }
+
     /// Show Settings and move the shell's focus into the dialog.
     pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);

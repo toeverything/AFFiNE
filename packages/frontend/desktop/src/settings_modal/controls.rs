@@ -9,7 +9,7 @@ use ui::{
     Styled, WeakEntity, Window, div, px,
 };
 
-use super::MODAL_ID;
+use super::{MODAL_ID, SettingsTabInputs, text_input::SettingsTextInput};
 use crate::{
     DesktopAppState, DesktopFlexExt, DesktopPalette,
     doc_store::PageWidth,
@@ -254,9 +254,23 @@ impl FocusStop {
 pub(crate) struct FocusStops {
     stops: Vec<FocusStop>,
     scroll: Option<ScrollRegion>,
+    tab_inputs: Option<SettingsTabInputs>,
 }
 
 impl FocusStops {
+    pub(super) fn with_tab_inputs(tab_inputs: &SettingsTabInputs) -> Self {
+        Self {
+            tab_inputs: Some(tab_inputs.clone()),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn track_input(&self, input: &Entity<SettingsTextInput>, saved: Option<&str>) {
+        if let Some(tab_inputs) = &self.tab_inputs {
+            tab_inputs.track(input, saved);
+        }
+    }
+
     pub(super) fn set_scroll(&mut self, scroll: Option<ScrollRegion>) {
         self.scroll = scroll;
     }

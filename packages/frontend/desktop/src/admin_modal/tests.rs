@@ -1396,6 +1396,78 @@ mod cases {
     }
 
     #[test]
+    fn app_tab_commands_keep_the_admin_form_and_its_running_request() {
+        let shell = Shell::new();
+        let is_mac = shell.update(|view, _, cx| {
+            for _ in 0..3 {
+                view.state.open_app_tab(crate::DocViewMode::Page);
+            }
+            let split = &mut view.state.split;
+            assert!(split.close_app_tab(split.panes[0].active_tab().id));
+            cx.platform_info().is_mac()
+        });
+        shell.open();
+        shell.click("desktop.admin.accounts.add");
+        shell.click("desktop.admin.field.add.email");
+        shell.paste("new@example.com");
+        let primary = |mac, other| if is_mac { mac } else { other };
+        for busy in [false, true] {
+            if busy {
+                shell.type_into(&[("add.password", "test password")]);
+                shell.server.hold(true);
+                shell.click("desktop.admin.dialog.submit");
+                assert_eq!(calls_with(&shell, "create_user").len(), 1);
+                shell.update(|_, _, _| {});
+            }
+            let (focus, tab, tabs) = shell.update(|view, window, cx| {
+                let pane = &view.state.split.panes[0];
+                let focus = window.focused(cx);
+                assert!(view.settings_focus.contains_focused(window, cx));
+                (focus, pane.active_tab().id, pane.tabs.len())
+            });
+            assert!(shell.session(|session| session.busy == busy));
+            shell.update(|view, window, cx| {
+                assert!(!view.open_app_tab_from_menu(window, cx));
+                assert!(!view.reopen_app_tab_from_menu(window, cx));
+                assert!(!view.cycle_app_tab_from_menu(true, window, cx));
+                assert!(!view.cycle_app_tab_from_menu(false, window, cx));
+                assert!(view.close_view(window, cx));
+                assert_eq!(window.focused(cx), focus, "menu, busy={busy}");
+            });
+            for key in [
+                primary("cmd-t", "ctrl-t"),
+                primary("cmd-shift-t", "ctrl-shift-t"),
+                "ctrl-tab",
+                "ctrl-shift-tab",
+                primary("cmd-1", "ctrl-1"),
+                primary("cmd-w", "ctrl-w"),
+            ] {
+                shell.press(key);
+                shell.update(|_, window, cx| {
+                    assert_eq!(window.focused(cx), focus, "{key}, busy={busy}");
+                });
+            }
+            shell.update(|view, window, cx| {
+                let pane = &view.state.split.panes[0];
+                assert_eq!(pane.tabs.len(), tabs);
+                assert_eq!(pane.active_tab().id, tab);
+                assert_eq!(window.focused(cx), focus);
+            });
+            assert!(shell.open_now());
+            assert_eq!(
+                shell.session(|session| session.value("add.email")),
+                "new@example.com"
+            );
+        }
+        shell.server.hold(false);
+        shell.update(|_, _, _| {});
+        assert_eq!(
+            shell.session(|session| (session.busy, session.notice.clone())),
+            (false, Some(AdminNotice::Saved))
+        );
+    }
+
+    #[test]
     fn a_pasted_apple_key_keeps_its_line_breaks() {
         let shell = Shell::new();
         open_settings(&shell);

@@ -65,13 +65,12 @@ use controls::button;
 pub(crate) use controls::page_width_picker;
 pub(crate) use controls::{FocusStops, ScrollRegion, focus_stop, scroll_area};
 use pages::Page;
+pub(crate) use text_input::SettingsTabInputs;
 pub(crate) use text_input::keyed_input;
 pub(crate) use workspace_profile::{WorkspaceAvatar, workspace_avatar_for_id};
 
 use crate::{
     DesktopFlexExt, DesktopPalette,
-    doc_store::DesktopDocStore,
-    draft_store::{ComposerDraftStore, DesktopDraftBackend},
     motion::OverlayTransform,
     rgba_to_hsla,
     state::ThemePreference,
@@ -98,15 +97,15 @@ pub(super) struct SettingsModal {
     pub(super) palette: DesktopPalette,
     pub(super) pref: ThemePreference,
     start_page: Option<SettingsStartPage>,
+    tab_inputs: SettingsTabInputs,
 }
 
 pub(crate) fn render_settings_modal(
     pref: ThemePreference,
-    _store: &DesktopDocStore,
-    _draft_store: &ComposerDraftStore<DesktopDraftBackend>,
     focus: &FocusHandle,
     start_page: Option<SettingsStartPage>,
     palette: DesktopPalette,
+    tab_inputs: SettingsTabInputs,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
     ui::ViewElement::new(SettingsModal {
@@ -115,6 +114,7 @@ pub(crate) fn render_settings_modal(
         palette,
         pref,
         start_page,
+        tab_inputs,
     })
 }
 
@@ -213,7 +213,7 @@ impl RenderOnce for SettingsModal {
         let palette = self.palette;
         let shell = self.shell.downgrade();
         let theme = crate::theme_tokens_for(mode);
-        let mut stops = FocusStops::default();
+        let mut stops = FocusStops::with_tab_inputs(&self.tab_inputs);
         let nav_scroll =
             (!compact).then(|| ScrollRegion::use_state("settings-nav-scroll-state", window, app));
         let nav_width = (width * 0.25).min(242.0);
@@ -303,6 +303,7 @@ impl RenderOnce for SettingsModal {
             &self.shell,
             palette,
             mode,
+            &self.tab_inputs,
             window,
             app,
         );
@@ -1831,6 +1832,131 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn app_tab_commands_keep_a_blurred_workspace_name_until_it_saves() {
+        use ui::PlatformWindow as _;
+
+        const NAME: &str = "desktop.settings.preference.workspace_name";
+        const SAVE: &str = "desktop.settings.preference.save_name";
+        let mut app = Session::new(1280, 800, ThemeMode::Light);
+        let is_mac = app.shell(|view, _, cx| {
+            for _ in 0..3 {
+                view.state.open_app_tab(crate::DocViewMode::Page);
+            }
+            let split = &mut view.state.split;
+            assert!(split.close_app_tab(split.panes[0].active_tab().id));
+            cx.notify();
+            cx.platform_info().is_mac()
+        });
+        app.window.request_frame();
+        app.click(Page::Preference.id());
+        app.click(NAME);
+        let name_focus = app.shell(|_, window, cx| window.focused(cx).unwrap());
+        let mut input = app.window.take_input_handler().expect("name input");
+        input.replace_text_in_range(Some(0..usize::MAX), "Workspace draft");
+        app.window.set_input_handler(input);
+        app.window.request_frame();
+        assert!(app.press_key("tab"));
+        let (focused, tabs, active) = app.shell(|view, window, cx| {
+            let pane = &view.state.split.panes[0];
+            let focus = window.focused(cx).unwrap();
+            assert!(focus != name_focus);
+            assert_ne!(pane.active_tab().id, pane.tabs[0].id);
+            (focus, pane.tabs.len(), pane.active_tab().id)
+        });
+        app.shell(|view, window, cx| {
+            assert!(!view.open_app_tab_from_menu(window, cx));
+            assert!(!view.reopen_app_tab_from_menu(window, cx));
+            for forward in [true, false] {
+                assert!(!view.cycle_app_tab_from_menu(forward, window, cx));
+            }
+            assert!(view.close_view(window, cx));
+        });
+        let primary = |mac, other| if is_mac { mac } else { other };
+        let new_tab = primary("cmd-t", "ctrl-t");
+        for key in [
+            new_tab,
+            primary("cmd-shift-t", "ctrl-shift-t"),
+            "ctrl-tab",
+            "ctrl-shift-tab",
+            primary("cmd-1", "ctrl-1"),
+            primary("cmd-w", "ctrl-w"),
+        ] {
+            assert!(app.press_key(key), "{key}");
+        }
+        app.shell(|view, window, _| {
+            let pane = &view.state.split.panes[0];
+            assert_eq!(pane.tabs.len(), tabs);
+            assert_eq!(pane.active_tab().id, active);
+            assert_eq!(view.state.modal, Some(DesktopModal::Settings));
+            assert!(focused.is_focused(window));
+            assert_ne!(view.state.store.active_workspace().name, "Workspace draft");
+            assert!(window.frame_snapshot().elements.contains_key(SAVE));
+        });
+        app.click(SAVE);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.store.active_workspace().name, "Workspace draft");
+        });
+        assert!(app.press_key(new_tab));
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.modal, None);
+            assert_eq!(view.state.split.panes[0].tabs.len(), tabs + 1);
+        });
+    }
+
+    #[test]
+    fn app_tab_commands_wait_for_settings_composition_and_drop_unmounted_inputs() {
+        use ui::PlatformWindow as _;
+
+        const NAME: &str = "desktop.settings.preference.workspace_name";
+        let mut app = Session::new(1280, 800, ThemeMode::Light);
+        app.click(Page::Preference.id());
+        app.click(NAME);
+        let mut input = app.window.take_input_handler().expect("name input");
+        input.replace_and_mark_text_in_range(None, "候補", Some(2..2));
+        app.window.set_input_handler(input);
+        let focus = app.shell(|view, window, cx| {
+            assert!(!view.open_app_tab_from_menu(window, cx));
+            assert!(view.close_view(window, cx));
+            window.focused(cx).unwrap()
+        });
+        let new_tab = app.shell(|_, _, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd-t"
+            } else {
+                "ctrl-t"
+            }
+        });
+        assert!(app.press_key(new_tab));
+        app.shell(|view, window, _| {
+            assert_eq!(view.state.modal, Some(DesktopModal::Settings));
+            assert_eq!(view.state.split.panes[0].tabs.len(), 1);
+            assert!(focus.is_focused(window));
+        });
+        assert!(app.press_key("escape"));
+        assert!(app.press_key(new_tab));
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.modal, None);
+            assert_eq!(view.state.split.panes[0].tabs.len(), 2);
+        });
+        app.shell(DesktopShellView::open_settings);
+        app.window.request_frame();
+        app.click(Page::Preference.id());
+        app.click(NAME);
+        let mut input = app.window.take_input_handler().expect("name input");
+        input.replace_text_in_range(Some(0..usize::MAX), "Transient draft");
+        app.window.set_input_handler(input);
+        app.window.request_frame();
+        app.click(Page::Appearance.id());
+        assert!(app.shell(DesktopShellView::open_app_tab_from_menu));
+        app.window.request_frame();
+        app.shell(DesktopShellView::open_settings);
+        app.window.request_frame();
+        app.click(Page::Preference.id());
+        assert!(app.shell(DesktopShellView::open_app_tab_from_menu));
+        app.shell(|view, _, _| assert_eq!(view.state.split.panes[0].tabs.len(), 4));
     }
 
     #[test]

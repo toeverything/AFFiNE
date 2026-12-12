@@ -177,6 +177,9 @@ impl TitleInput {
                     else {
                         return false;
                     };
+                    if action != 0 && shell.tab_input_needs_protection(cx) {
+                        return true;
+                    }
                     if !shell.can_apply_app_tab_shortcut(action) {
                         return false;
                     }

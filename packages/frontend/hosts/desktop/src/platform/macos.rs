@@ -10,9 +10,9 @@ use affine_store::directory::DocMode;
 use anyhow::{Context as _, Result};
 use futures::{StreamExt as _, channel::mpsc};
 use ui::{
-    AnyWindowHandle, App, AppContext as _, KeyBinding, Keystroke, Menu, MenuItem, PromptLevel,
-    TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions, point,
-    px, size,
+    AnyWindowHandle, App, AppContext as _, KeyBinding, Keystroke, Menu, MenuItem, OsMenu,
+    PromptLevel, SystemMenuType, TitlebarOptions, Window, WindowAppearance, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
 };
 use ui_tokens::ThemeMode;
 
@@ -50,6 +50,13 @@ ui::actions!(
         Paste,
         SelectAll,
         QuickSearch,
+        ToggleFullScreen,
+        NewTab,
+        UndoCloseTab,
+        NextTab,
+        PreviousTab,
+        LearnMore,
+        Documentation,
     ]
 );
 
@@ -460,13 +467,14 @@ fn bind_menus(
             });
         });
     });
-    // The editor and the shell take these keys themselves. A menu click sends the same key.
+    // Edit commands send their keys to the focused input.
     let keystroke = move |cx: &mut App, source: &'static str| {
         let Ok(keystroke) = Keystroke::parse(source) else {
             return;
         };
         on_front_window(cx, move |window, cx| {
-            let _ = window.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+            let _ = AnyWindowHandle::from(window)
+                .update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
         });
     };
     cx.on_action(move |_: &Undo, cx| keystroke(cx, "cmd-z"));
@@ -475,6 +483,41 @@ fn bind_menus(
     cx.on_action(move |_: &Copy, cx| keystroke(cx, "cmd-c"));
     cx.on_action(move |_: &Paste, cx| keystroke(cx, "cmd-v"));
     cx.on_action(move |_: &SelectAll, cx| keystroke(cx, "cmd-a"));
+    cx.on_action(|_: &NewTab, cx| {
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, DesktopShellView::open_app_tab_from_menu);
+        });
+    });
+    cx.on_action(|_: &UndoCloseTab, cx| {
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, DesktopShellView::reopen_app_tab_from_menu);
+        });
+    });
+    cx.on_action(|_: &NextTab, cx| {
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, |shell, window, cx| {
+                shell.cycle_app_tab_from_menu(true, window, cx)
+            });
+        });
+    });
+    cx.on_action(|_: &PreviousTab, cx| {
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, |shell, window, cx| {
+                shell.cycle_app_tab_from_menu(false, window, cx)
+            });
+        });
+    });
+    cx.on_action(|_: &ToggleFullScreen, cx| {
+        on_front_window(cx, |window, cx| {
+            let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
+        });
+    });
+    cx.on_action(|_: &LearnMore, cx| cx.defer(|cx| cx.open_url("https://affine.pro/")));
+    cx.on_action(|_: &Documentation, cx| {
+        cx.defer(|cx| {
+            cx.open_url("https://docs.affine.pro/docs/hello-bonjour-aloha-%E4%BD%A0%E5%A5%BD");
+        });
+    });
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -484,15 +527,21 @@ fn bind_menus(
         KeyBinding::new("cmd-w", CloseView, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-,", Settings, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
     ]);
     cx.set_menus(application_menus());
 }
 
-fn application_menus() -> [Menu; 5] {
+fn application_menus() -> [Menu; 6] {
     [
         Menu::new("AFFiNE").items([
             MenuItem::action("About AFFiNE", About),
             MenuItem::action("Settings…", Settings),
+            MenuItem::separator(),
+            MenuItem::SystemMenu(OsMenu {
+                name: "Services".into(),
+                menu_type: SystemMenuType::Services,
+            }),
             MenuItem::separator(),
             MenuItem::action("Hide AFFiNE", Hide),
             MenuItem::action("Hide Others", HideOthers),
@@ -507,7 +556,6 @@ fn application_menus() -> [Menu; 5] {
             MenuItem::separator(),
             MenuItem::action("New Window", NewWindow),
             MenuItem::separator(),
-            MenuItem::action("Close View", CloseView),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
@@ -519,9 +567,21 @@ fn application_menus() -> [Menu; 5] {
             MenuItem::action("Paste", Paste),
             MenuItem::action("Select All", SelectAll),
         ]),
-        Menu::new("View").items([MenuItem::action("Quick Search", QuickSearch)]),
+        Menu::new("View").items([
+            MenuItem::action("Quick Search", QuickSearch),
+            MenuItem::separator(),
+            MenuItem::action("New tab", NewTab),
+            MenuItem::action("Close view", CloseView),
+            MenuItem::action("Undo close tab", UndoCloseTab),
+            MenuItem::action("Switch to next tab", NextTab),
+            MenuItem::action("Switch to previous tab", PreviousTab),
+        ]),
         // AppKit adds the window items to the menu that is named "Window".
         Menu::new("Window"),
+        Menu::new("Help").items([
+            MenuItem::action("Learn More", LearnMore),
+            MenuItem::action("Documentation", Documentation),
+        ]),
     ]
 }
 
@@ -649,30 +709,103 @@ mod tests {
     }
 
     #[test]
-    fn application_menu_keeps_settings_and_the_standard_hide_and_quit_items() {
+    fn application_menu_order_and_system_services_submenu() {
         let menus = application_menus();
         assert_eq!(
             menus.each_ref().map(|menu| menu.name.as_ref()),
-            ["AFFiNE", "File", "Edit", "View", "Window"]
+            ["AFFiNE", "File", "Edit", "View", "Window", "Help"]
         );
-        let labels: Vec<_> = menus[0]
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                MenuItem::Action { name, .. } => Some(name.as_ref()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            labels,
-            [
+        assert!(matches!(
+            &menus[0].items[3],
+            MenuItem::SystemMenu(OsMenu { name, menu_type: SystemMenuType::Services })
+                if name.as_ref() == "Services"
+        ));
+        let expected: [&[&str]; 6] = [
+            &[
                 "About AFFiNE",
                 "Settings…",
+                "",
+                "Services",
+                "",
                 "Hide AFFiNE",
                 "Hide Others",
                 "Show All",
+                "",
                 "Quit AFFiNE",
-            ]
+            ],
+            &[
+                "New Doc",
+                "New Page",
+                "New Edgeless",
+                "",
+                "New Window",
+                "",
+                "Close Window",
+            ],
+            &["Undo", "Redo", "", "Cut", "Copy", "Paste", "Select All"],
+            &[
+                "Quick Search",
+                "",
+                "New tab",
+                "Close view",
+                "Undo close tab",
+                "Switch to next tab",
+                "Switch to previous tab",
+            ],
+            &[],
+            &["Learn More", "Documentation"],
+        ];
+        for (menu, expected) in menus.iter().zip(expected) {
+            let labels: Vec<_> =
+                menu.items
+                    .iter()
+                    .map(|item| match item {
+                        MenuItem::Action { name, .. }
+                        | MenuItem::SystemMenu(OsMenu { name, .. }) => name.as_ref(),
+                        MenuItem::Separator => "",
+                        MenuItem::Submenu(menu) => menu.name.as_ref(),
+                    })
+                    .collect();
+            assert_eq!(labels, expected, "{}", menu.name);
+        }
+    }
+
+    #[test]
+    fn view_menu_creates_cycles_closes_and_reopens_app_tabs_in_the_front_window() {
+        let host = Host::new("view-tabs", 2, None);
+        let back = host.windows.borrow()[0]
+            .0
+            .downcast::<DesktopShellView>()
+            .unwrap();
+        let front_tab = || {
+            host.shell(|shell, _, _| {
+                let pane = &shell.state().split.panes[0];
+                (pane.tabs.len(), pane.active_tab().id)
+            })
+        };
+        let first = front_tab().1;
+        host.menu(&NewTab);
+        let (tabs, second) = front_tab();
+        assert_eq!(tabs, 2);
+        assert_ne!(first, second);
+
+        let steps: [(&dyn ui::Action, usize, u64); 3] = [
+            (&NextTab, 2, first),
+            (&PreviousTab, 2, second),
+            (&CloseView, 1, first),
+        ];
+        for (action, tabs, active) in steps {
+            host.menu(action);
+            assert_eq!(front_tab(), (tabs, active));
+        }
+        host.menu(&UndoCloseTab);
+        let (tabs, reopened) = front_tab();
+        assert_eq!(tabs, 2);
+        assert_ne!(reopened, first);
+        assert_eq!(
+            host.app
+                .update(|cx| back.read(cx).unwrap().state().split.panes[0].tabs.len()),
+            1
         );
     }
 
@@ -826,8 +959,9 @@ mod tests {
         type Step<'a> = &'a dyn Fn(&Host);
         // The setup, the close command, then (peek view, split view, app tabs, pinned active
         // tab, Quick Search, open windows).
-        let steps: [(Step, Step, _); 8] = [
+        let steps: [(Step, Step, _); 9] = [
             (&peek, &close_view, (false, false, 1, false, false, 3)),
+            (&peek, &menu_close_view, (false, false, 1, false, false, 3)),
             (&split, &close_view, (false, false, 1, false, false, 3)),
             (&tab, &close_view, (false, false, 1, false, false, 3)),
             (&pin, &close_view, (false, false, 1, true, false, 3)),
@@ -846,6 +980,45 @@ mod tests {
             close(&host);
             assert_eq!(host.shown(), after, "step {index} after {before:?}");
         }
+    }
+
+    #[test]
+    fn close_view_keeps_one_tab_and_window_while_quick_search_composes() {
+        use ui::PlatformWindow as _;
+
+        let host = Host::new("close-search", 2, None);
+        host.menu(&QuickSearch);
+        let mut window = host.platform.windows().pop().unwrap();
+        let mut input = window.take_input_handler().expect("search input");
+        input.replace_and_mark_text_in_range(None, "候補", Some(2..2));
+        window.set_input_handler(input);
+        let front = AnyWindowHandle::from(host.front());
+        let focus = host.shell(|_, window, cx| window.focused(cx));
+
+        for menu in [true, false] {
+            if menu {
+                host.menu(&CloseView);
+            } else {
+                host.key("cmd-w");
+            }
+            assert!(
+                host.app.update(|cx| cx.windows().contains(&front)),
+                "Close View closed the composing window, menu={menu}"
+            );
+            host.shell(|shell, window, cx| {
+                assert!(shell.state().quick_search.open);
+                assert_eq!(shell.state().split.panes[0].tabs.len(), 1);
+                assert_eq!(window.focused(cx), focus);
+            });
+        }
+
+        let mut input = window.take_input_handler().expect("search input");
+        input.unmark_text();
+        window.set_input_handler(input);
+        host.menu(&CloseView);
+        let windows = host.app.update(|cx| cx.windows());
+        assert!(!windows.contains(&front));
+        assert_eq!(windows.len(), 1);
     }
 
     #[test]
@@ -877,6 +1050,34 @@ mod tests {
             host.platform.windows()[0].simulate_click(center);
             host.frame();
         }
+    }
+
+    #[test]
+    fn edit_menu_select_all_keeps_quick_search_focus_and_selects_its_text() {
+        let host = Host::new("edit-selection", 1, None);
+        host.menu(&QuickSearch);
+        host.key("a");
+        host.key("b");
+        let focus = host.shell(|shell, window, cx| {
+            assert_eq!(shell.state().quick_search.query, "ab");
+            window.focused(cx).expect("search focus")
+        });
+
+        let menus = application_menus();
+        let select_all = menus[2]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Action { name, action, .. } if name.as_ref() == "Select All" => {
+                    Some(action.as_ref())
+                }
+                _ => None,
+            })
+            .expect("Edit > Select All");
+        host.menu(select_all);
+        host.shell(|_, window, cx| assert_eq!(window.focused(cx), Some(focus)));
+        host.key("x");
+        host.shell(|shell, _, _| assert_eq!(shell.state().quick_search.query, "x"));
     }
 
     #[test]

@@ -327,6 +327,7 @@ pub(super) fn render_delete_account_overlay(
     shell: &Entity<DesktopShellView>,
     palette: DesktopPalette,
     mode: ThemeMode,
+    tab_inputs: &super::SettingsTabInputs,
     window: &mut Window,
     app: &mut App,
 ) -> Option<ui::AnyElement> {
@@ -375,7 +376,7 @@ pub(super) fn render_delete_account_overlay(
         let (prompt, shell) = (prompt.clone(), shell.clone());
         Rc::new(move |window, app| DeleteAccountPrompt::close(&prompt, &shell, window, app))
     };
-    let mut stops = FocusStops::default();
+    let mut stops = FocusStops::with_tab_inputs(tab_inputs);
     let tokens = theme_tokens_for(mode);
     let panel_bg = rgba_to_hsla(tokens.background_overlay_panel);
     let mut body = div().flex().flex_col().gap(px(12.0));

@@ -1,13 +1,17 @@
 //! Single-line IME-aware text input control for settings forms.
 
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 use blocksuite_editor::inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte};
 use ui::{
     App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Point, Render, ShapedLine, Styled, TextAlign, TextRun, UTF16Selection,
-    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
+    WeakEntity, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::controls::{FocusStop, FocusStops, push_focus_stop};
@@ -15,6 +19,41 @@ use crate::{DesktopFlexExt, DesktopPalette};
 
 pub(crate) type InputCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(crate) type CancelCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Clone, Default)]
+pub(crate) struct SettingsTabInputs(Rc<RefCell<Vec<TabInput>>>);
+
+struct TabInput {
+    input: WeakEntity<SettingsTextInput>,
+    /// Value supplied by the page. A search field only reports composition.
+    saved: Option<String>,
+}
+
+impl SettingsTabInputs {
+    pub(super) fn track(&self, input: &Entity<SettingsTextInput>, saved: Option<&str>) {
+        self.0.borrow_mut().push(TabInput {
+            input: input.downgrade(),
+            saved: saved.map(str::to_owned),
+        });
+    }
+
+    pub(crate) fn protects_tab_change(&self, app: &App) -> bool {
+        self.0.borrow().iter().any(|entry| {
+            entry.input.upgrade().is_some_and(|input| {
+                let input = input.read(app);
+                input.buffer.composing()
+                    || entry.saved.as_deref().is_some_and(|saved| {
+                        let text = input.text();
+                        if saved.is_empty() {
+                            !text.is_empty()
+                        } else {
+                            text.trim() != saved.trim()
+                        }
+                    })
+            })
+        })
+    }
+}
 
 pub(crate) struct SettingsTextInput {
     id: ElementId,
@@ -573,6 +612,7 @@ pub(crate) fn keyed_input(
             cx,
         )
     });
+    let saved = on_submit.is_some().then_some(initial_text);
     entity.update(app, |input, _| {
         input.sync(
             initial_text,
@@ -585,6 +625,7 @@ pub(crate) fn keyed_input(
         );
         input.register_stop(stops);
     });
+    stops.track_input(&entity, saved);
     entity
 }
 

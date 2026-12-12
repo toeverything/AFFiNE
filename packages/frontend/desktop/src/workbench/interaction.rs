@@ -10,13 +10,21 @@ use crate::{
     DesktopFlexExt, DesktopPalette, DocInspectorTab,
     sidebar::{Popup, capture_collection_confirm_key, icon_picker::SidebarIconPicker},
     split_view::DocViewMode,
-    views_extra::capture_trash_confirm_key,
+    views_extra::{capture_trash_confirm_key, has_active_explorer_modal, has_active_trash_confirm},
 };
 
 use super::{
     DesktopShellView,
     search_input::{ShellToastOverlay, show_shell_toast},
 };
+
+enum AppTabCommand {
+    New,
+    Close,
+    Reopen,
+    Cycle(bool),
+    Select(u8),
+}
 
 pub(in crate::workbench) fn is_primary_cmd(m: Modifiers, is_mac: bool) -> bool {
     if is_mac {
@@ -64,6 +72,7 @@ impl DesktopShellView {
     pub(crate) fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.quick_search.close();
         self.state.close_modal();
+        self.settings_tab_inputs = None;
         self.admin.close();
         self.update_shell_focus(None, window, cx);
         cx.notify();
@@ -116,9 +125,7 @@ impl DesktopShellView {
         {
             return;
         }
-        if self.state.collection_editor.is_none()
-            && !(self.state.quick_search.open && self.search_input.composing())
-            && self.handle_app_tab_shortcut(event, window, cx)
+        if self.state.collection_editor.is_none() && self.handle_app_tab_shortcut(event, window, cx)
         {
             window.prevent_default();
             cx.stop_propagation();
@@ -202,10 +209,12 @@ impl DesktopShellView {
     }
 
     pub(super) fn has_foreground_modal(&self) -> bool {
+        self.state.quick_search.open || self.state.modal.is_some() || self.blocks_tab_commands()
+    }
+
+    fn blocks_tab_commands(&self) -> bool {
         let state = &self.state;
-        state.quick_search.open
-            || state.modal.is_some()
-            || state.collection_editor.is_some()
+        state.collection_editor.is_some()
             || state.sidebar.has_confirm_modal()
             || state.peek_view.is_open()
             || self.header_overlay.is_some()
@@ -302,48 +311,116 @@ impl DesktopShellView {
             cx.notify();
             return true;
         }
+        if self.tab_input_needs_protection(cx) {
+            return true;
+        }
         if !self.can_apply_app_tab_shortcut(action) {
             return false;
         }
+        let command = match action {
+            1 => AppTabCommand::New,
+            2 => AppTabCommand::Close,
+            3 => AppTabCommand::Reopen,
+            4 => AppTabCommand::Cycle(!event.keystroke.modifiers.shift),
+            5 => AppTabCommand::Cycle(event.keystroke.key == "]"),
+            n => AppTabCommand::Select(n - 10),
+        };
+        self.change_app_tabs(command, window, cx);
+        true
+    }
+
+    /// Open a new tab from the application menu.
+    pub fn open_app_tab_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.apply_app_tab_menu_command(AppTabCommand::New, window, cx)
+    }
+
+    /// Reopen the most recently closed tab from the application menu.
+    pub fn reopen_app_tab_from_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.can_apply_app_tab_shortcut(3)
+            && self.apply_app_tab_menu_command(AppTabCommand::Reopen, window, cx)
+    }
+
+    /// Select the next or previous tab from the application menu.
+    pub fn cycle_app_tab_from_menu(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.can_apply_app_tab_shortcut(4)
+            && self.apply_app_tab_menu_command(AppTabCommand::Cycle(forward), window, cx)
+    }
+
+    fn apply_app_tab_menu_command(
+        &mut self,
+        command: AppTabCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if cfg!(target_arch = "wasm32")
+            || self.state.web_chrome
+            || self.blocks_tab_commands()
+            || has_active_trash_confirm(self, cx)
+            || has_active_explorer_modal(self, cx)
+            || self.tab_input_needs_protection(cx)
+            || self.title_is_composing(cx)
+            || self.editor_host.edgeless_capture_stage(cx).is_some()
+            || self
+                .editor_host
+                .pane_entity(self.state.split.active().id)
+                .is_some_and(|editor| editor.read(cx).is_presentation_fullscreen())
+        {
+            return false;
+        }
+        self.finish_title_edit(true, cx);
+        self.change_app_tabs(command, window, cx);
+        true
+    }
+
+    fn change_app_tabs(
+        &mut self,
+        command: AppTabCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.quick_search.open || self.state.modal.is_some() {
             self.dismiss_modal(window, cx);
         }
         self.sync_editors(cx);
-        let m = event.keystroke.modifiers;
-        let key = event.keystroke.key.as_str();
         let scope = self.state.current_scope();
         let store = &self.state.store;
-        let changed = match action {
-            1 => {
+        let changed = match command {
+            AppTabCommand::New => {
                 self.state.open_app_tab(DocViewMode::Page);
                 true
             }
-            2 => self.state.split.close_active_view_or_tab(scope),
-            3 => self.state.split.reopen_closed_tab(scope, |id| {
+            AppTabCommand::Close => self.state.split.close_active_view_or_tab(scope),
+            AppTabCommand::Reopen => self.state.split.reopen_closed_tab(scope, |id| {
                 store.get_doc(id).is_some_and(|e| !e.meta.trashed)
             }),
-            4 => self.state.split.cycle_app_tab(!m.shift),
-            5 => self.state.split.cycle_app_tab(key == "]"),
-            n => self
-                .state
-                .split
-                .select_app_tab_shortcut(usize::from(n - 10)),
+            AppTabCommand::Cycle(forward) => self.state.split.cycle_app_tab(forward),
+            AppTabCommand::Select(n) => self.state.split.select_app_tab_shortcut(usize::from(n)),
         };
         if changed {
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
-        true
     }
 
     /// Close the front view for the Close View command of the app menu, in the order of the
     /// Electron app: the peek view, then the active split view, then the active app tab. A
-    /// pinned active tab stays open, also when it is the last tab. Returns `false` when the
-    /// window shows one view in one unpinned tab, so that the host closes the window.
+    /// pinned active tab stays open, also when it is the last tab. A protected input keeps
+    /// the view open and takes the command. Returns `false` when the window can close.
     pub fn close_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let split = &self.state.split;
         if self.state.peek_view.is_open() {
             self.state.peek_view.close();
+        } else if self.tab_input_needs_protection(cx) {
+            return true;
         } else if split.is_split()
             || split.panes[0].tabs.len() > 1
             || split.panes[0].active_tab().pinned
@@ -870,5 +947,100 @@ mod tests {
             });
             assert_eq!((closed, shown), (handled, after), "step {index}");
         }
+    }
+
+    #[test]
+    fn blocked_app_tab_menu_commands_keep_focused_code_and_peek() {
+        use blocksuite_playground_doc::read::BlockContent;
+        use playground::editor_session::{DocPoint, DocumentSelection};
+
+        for peek in [false, true] {
+            let app = crate::workbench::interaction_tests::Workbench::new(1280, 800);
+            app.shell(|view, _, cx| {
+                view.state.open_doc_in_active_pane("doc-sync");
+                if peek {
+                    view.state.open_app_tab(DocViewMode::Page);
+                    assert!(view.state.split.cycle_app_tab(false));
+                }
+                cx.notify();
+            });
+            app.window.request_frame();
+            let code = app.shell(|view, window, cx| {
+                let pane = view.state.split.active().id;
+                let editor = view.editor_host.pane_entity(pane).unwrap();
+                editor.update(cx, |editor, cx| {
+                    let caret = DocPoint::new("code-sync", 1);
+                    editor.select_document_range(
+                        DocumentSelection {
+                            anchor: caret.clone(),
+                            focus: caret,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+                if peek {
+                    view.state.open_peek_view("doc-arch");
+                    cx.notify();
+                }
+                editor
+            });
+            app.window.request_frame();
+
+            let code_text = |cx: &ui::App| {
+                let snapshot = code.read(cx).page_snapshot().unwrap();
+                let BlockContent::Code { text, .. } = &snapshot.block("code-sync").unwrap().content
+                else {
+                    panic!("missing code fixture");
+                };
+                text.clone()
+            };
+            app.shell(|view, window, cx| {
+                let before = code_text(cx);
+                let active = view.state.split.active().active_tab().id;
+                let tabs = view.state.split.panes[0].tabs.len();
+                assert_eq!(tabs, if peek { 2 } else { 1 });
+                for forward in [false, true] {
+                    assert!(!view.cycle_app_tab_from_menu(forward, window, cx));
+                }
+                assert!(!view.reopen_app_tab_from_menu(window, cx));
+                if peek {
+                    assert!(!view.open_app_tab_from_menu(window, cx));
+                }
+                assert_eq!(view.state.peek_view.is_open(), peek);
+                assert_eq!(view.state.split.active().active_tab().id, active);
+                assert_eq!(view.state.split.panes[0].tabs.len(), tabs);
+                assert_eq!(code_text(cx), before);
+            });
+        }
+    }
+
+    #[test]
+    fn new_tab_menu_waits_for_quick_search_composition_then_dismisses_search() {
+        use ui::PlatformWindow;
+
+        let mut app = crate::workbench::interaction_tests::Workbench::new(1280, 800);
+        app.shell(|view, window, cx| view.open_search(window, cx));
+        app.window.request_frame();
+        let mut input = app.window.take_input_handler().expect("search input");
+        input.replace_and_mark_text_in_range(None, "候補", Some(2..2));
+        app.window.set_input_handler(input);
+        app.shell(|view, window, cx| {
+            assert!(view.tab_input_needs_protection(cx));
+            assert!(!view.open_app_tab_from_menu(window, cx));
+            assert!(view.close_view(window, cx));
+            assert_eq!(view.state.split.panes[0].tabs.len(), 1);
+            assert!(view.state.quick_search.open);
+        });
+
+        let mut input = app.window.take_input_handler().expect("search input");
+        input.unmark_text();
+        app.window.set_input_handler(input);
+        app.shell(|view, window, cx| {
+            assert!(!view.tab_input_needs_protection(cx));
+            assert!(view.open_app_tab_from_menu(window, cx));
+            assert_eq!(view.state.split.panes[0].tabs.len(), 2);
+            assert!(!view.state.quick_search.open);
+        });
     }
 }
