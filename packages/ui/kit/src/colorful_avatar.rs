@@ -66,17 +66,17 @@ const GRID: usize = SIDE + 2 * MARGIN;
 fn blurred_gradient(palette: &[u32; 3], dark: bool) -> ui::RenderImage {
     let rgb = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 0xff) as f32);
     let mut pixels = vec![rgb(if dark { 0x1c9ee4 } else { 0x1e96eb }); SIDE * SIDE];
+    let mut mask = Vec::with_capacity(GRID * GRID);
     for (([x, y, w, h], [a, b, c, d, e, f]), color) in LAYERS.into_iter().zip(palette.iter().rev())
     {
         let det = a * d - b * c;
-        let mut mask: Vec<f32> = (0..GRID * GRID)
-            .map(|i| {
-                let px = (i % GRID) as f32 + 0.5 - MARGIN as f32 - e;
-                let py = (i / GRID) as f32 + 0.5 - MARGIN as f32 - f;
-                let (u, v) = ((d * px - c * py) / det, (a * py - b * px) / det);
-                f32::from(u8::from((x..x + w).contains(&u) && (y..y + h).contains(&v)))
-            })
-            .collect();
+        mask.clear();
+        mask.extend((0..GRID * GRID).map(|i| {
+            let px = (i % GRID) as f32 + 0.5 - MARGIN as f32 - e;
+            let py = (i / GRID) as f32 + 0.5 - MARGIN as f32 - f;
+            let (u, v) = ((d * px - c * py) / det, (a * py - b * px) / det);
+            f32::from(u8::from((x..x + w).contains(&u) && (y..y + h).contains(&v)))
+        }));
         for _ in 0..3 {
             box_blur(&mut mask, 1, GRID);
             box_blur(&mut mask, GRID, 1);
@@ -87,6 +87,7 @@ fn blurred_gradient(palette: &[u32; 3], dark: bool) -> ui::RenderImage {
             *pixel = [0, 1, 2].map(|k| pixel[k] * (1.0 - alpha) + color[k] * alpha);
         }
     }
+    drop(mask);
     let bgra = pixels
         .iter()
         .flat_map(|[r, g, b]| [*b as u8, *g as u8, *r as u8, 255])
@@ -100,7 +101,7 @@ fn blurred_gradient(palette: &[u32; 3], dark: bool) -> ui::RenderImage {
 fn box_blur(mask: &mut [f32], step: usize, line: usize) {
     const RADIUS: usize = 30;
     for start in (0..GRID).map(|index| index * line) {
-        let source: Vec<f32> = (0..GRID).map(|i| mask[start + i * step]).collect();
+        let source: [f32; GRID] = std::array::from_fn(|i| mask[start + i * step]);
         let mut sum = 0.0;
         for i in 0..GRID + RADIUS {
             sum += source.get(i).copied().unwrap_or(0.0);
@@ -159,7 +160,7 @@ pub fn render_colorful_avatar(
 mod tests {
     use std::sync::Arc;
 
-    use super::{colorful_avatar_image, colorful_avatar_variant};
+    use super::{GRID, box_blur, colorful_avatar_image, colorful_avatar_variant};
 
     fn sample_bgra(image: &ui::RenderImage, fx: f32, fy: f32) -> [u8; 4] {
         let img_size = image.size(0);
@@ -175,6 +176,28 @@ mod tests {
             bytes[offset + 2],
             bytes[offset + 3],
         ]
+    }
+
+    #[test]
+    fn box_blur_pads_line_edges_with_zero() {
+        for (step, line) in [(1, GRID), (GRID, 1)] {
+            let mut mask = vec![0.0; GRID * GRID];
+            mask[line] = 1.0;
+            mask[line + (GRID - 1) * step] = 1.0;
+
+            box_blur(&mut mask, step, line);
+
+            for (index, value) in mask.into_iter().enumerate() {
+                let (line_index, sample) = ((index / line) % GRID, (index / step) % GRID);
+                let at_edge = !(31..GRID - 31).contains(&sample);
+                let expected = if line_index == 1 && at_edge {
+                    1.0 / 61.0
+                } else {
+                    0.0
+                };
+                assert_eq!(value, expected, "step={step}, index={index}");
+            }
+        }
     }
 
     #[test]
