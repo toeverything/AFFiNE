@@ -132,6 +132,8 @@ pub struct WorkspaceSession {
     pub(crate) sync_scope: Option<AccountScope>,
     #[cfg(feature = "cloud-sync")]
     pub(crate) ws_handle: Option<crate::WsHandle>,
+    pub(crate) edited_pages: Option<BTreeSet<String>>,
+    pub(crate) edit_windows: BTreeMap<String, crate::session_ops::EditWindow>,
     pub(crate) open_docs: BTreeMap<String, PageDocSession>,
     pub(crate) unopened_unpushed_docs: BTreeMap<String, PageDocSession>,
     pub(crate) disk_baseline_doc_ids: BTreeSet<String>,
@@ -242,6 +244,8 @@ impl WorkspaceSession {
             sync_scope,
             #[cfg(feature = "cloud-sync")]
             ws_handle: None,
+            edited_pages: None,
+            edit_windows: BTreeMap::new(),
             open_docs: BTreeMap::new(),
             unopened_unpushed_docs: BTreeMap::new(),
             disk_baseline_doc_ids: BTreeSet::new(),
@@ -639,6 +643,7 @@ impl WorkspaceSession {
                 },
                 push.stamp(),
             );
+            self.record_page_edit(doc_id, None, now_ms)?;
         }
         Ok(inserted)
     }
@@ -670,6 +675,7 @@ impl WorkspaceSession {
                     },
                     push.stamp(),
                 );
+                self.record_page_edit(doc_id, None, now_ms)?;
             }
             return Ok(Some(c.update));
         }

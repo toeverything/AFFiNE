@@ -407,7 +407,7 @@ mod tests {
         }
     }
 
-    fn edit(session: &mut WorkspaceSession, id: &str, index: u64, text: &str) {
+    fn edit(session: &mut WorkspaceSession, id: &str, index: u64, text: &str, now: i64) {
         let mut editor = PageDocSession::new(id, 42 + index).unwrap();
         editor
             .apply_remote_update_v1(&session.doc_update_v1(id).unwrap())
@@ -418,8 +418,123 @@ mod tests {
             .unwrap();
         assert!(
             session
-                .merge_local_doc_update(id, &frame.update, 100 + index as i64)
+                .merge_local_doc_update(id, &frame.update, now)
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn web_sign_out_checks_the_last_edit_after_the_peer_acknowledges_both_frames() {
+        const START: i64 = 1_799_876_543_210;
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: "user".into(),
+        };
+        let mut db = WorkspaceDb::new(SPACE, &scope.user_id, 1);
+        db.initialize_meta().unwrap();
+        let mut frames =
+            StoredDocs::from([(SPACE.into(), vec![db.root().encode_update_v1().unwrap()])]);
+        let seed = web_cloud_workspace(&scope, SPACE, frames.clone(), [], [], START - 2).unwrap();
+        let (doc, initial) = seed
+            .session
+            .lock()
+            .unwrap()
+            .create_document("Test", EditorDocMode::Page, Some("existing"), START - 1)
+            .unwrap();
+        for frame in initial {
+            frames.entry(frame.doc_id).or_default().push(frame.update);
+        }
+        let workspace = web_cloud_workspace(&scope, SPACE, frames.clone(), [], [], START).unwrap();
+        let mut session = workspace.session.lock().unwrap();
+        let network = Arc::new(Mutex::new(Network {
+            ready: true,
+            ..Network::default()
+        }));
+        session
+            .bind_document_peer(Box::new(TestPeer {
+                network: network.clone(),
+            }))
+            .unwrap();
+        let mut host = MemoryHostBridge::new(HostKind::Web, "web-test");
+        let id = doc.id.as_str();
+        let mut pending = BTreeMap::new();
+        let initial_root_frames = frames[SPACE].len();
+        edit(&mut session, id, 0, "a", START);
+        edit(&mut session, id, 1, "b", START + 100);
+        save_frames(&mut session, &mut frames, &mut pending);
+        for (elapsed, expected) in [(300, &[(id, 1), (SPACE, 1)][..]), (400, &[(id, 2)][..])] {
+            {
+                let mut peer = network.lock().unwrap();
+                let sent = std::mem::take(&mut peer.sent);
+                assert_eq!(sent.len(), expected.len());
+                for &(key, seq) in expected {
+                    let address = session.doc_address(key).unwrap();
+                    assert!(sent.iter().any(|r| r.address == address && r.seq.0 == seq));
+                }
+                peer.events
+                    .extend(sent.into_iter().map(|receipt| PeerSyncEvent::Committed {
+                        receipt,
+                        timestamp_ms: START + elapsed,
+                    }));
+            }
+            session.on_tick(&mut host, ORIGIN, START + elapsed).unwrap();
+            save_frames(&mut session, &mut frames, &mut pending);
+            if elapsed == 300 {
+                assert_eq!(pending, BTreeMap::from([(id.to_owned(), 2)]));
+                assert_eq!(session.pending_push_doc_ids(), [id]);
+            }
+        }
+        assert!(pending.is_empty());
+        assert!(session.pending_push_doc_ids().is_empty());
+        assert_eq!(session.sync_status(), WorkspaceSyncStatus::Synced);
+        assert_eq!(frames[SPACE].len(), initial_root_frames + 1);
+        crate::doc_store::flush_pending_updates(
+            &workspace.editor_updates,
+            &mut session,
+            START + 500,
+        )
+        .unwrap();
+        save_frames(&mut session, &mut frames, &mut pending);
+        assert_eq!(session.pending_push_doc_ids(), [SPACE]);
+        assert!(matches!(
+            AuthCoordinator::sign_out_guard(session.pending_push_doc_ids().len()),
+            SignOutGuard::UnsyncedChanges {
+                pending_count: 1,
+                ..
+            }
+        ));
+        assert_eq!(frames[SPACE].len(), initial_root_frames + 2);
+        assert_eq!(pending, BTreeMap::from([(SPACE.to_owned(), 2)]));
+        session
+            .sign_out_sync(&mut host, ORIGIN, START + 501)
+            .unwrap();
+        crate::doc_store::merge_pending_updates(
+            &workspace.editor_updates,
+            &mut session,
+            START + 1500,
+        )
+        .unwrap();
+        assert!(session.drain_web_replica_updates().is_empty());
+        let cold = web_cloud_workspace(
+            &scope,
+            SPACE,
+            frames,
+            pending.keys().cloned(),
+            [],
+            START + 2000,
+        )
+        .unwrap();
+        let cold = cold.session.lock().unwrap();
+        assert_eq!(cold.pending_push_doc_ids(), [SPACE]);
+        let dir = cold.directory().lock_directory();
+        assert_eq!(
+            dir.db()
+                .root()
+                .get_page(id)
+                .unwrap()
+                .unwrap()
+                .updated_date_ms,
+            Some(START + 500)
         );
     }
 
@@ -444,8 +559,8 @@ mod tests {
             .unwrap();
         let id = doc.id.as_str();
         session.enqueue_pending_persist_updates(initial);
-        edit(&mut session, id, 0, "a");
-        edit(&mut session, id, 1, "b");
+        edit(&mut session, id, 0, "a", 100);
+        edit(&mut session, id, 1, "b", 101);
 
         let mut pending = BTreeMap::new();
         save_frames(&mut session, &mut frames, &mut pending);
@@ -459,81 +574,96 @@ mod tests {
         );
         drop(session);
 
-        let cold = web_cloud_workspace(
-            &scope,
-            SPACE,
-            frames.clone(),
-            pending.keys().cloned(),
-            [],
-            3,
-        )
-        .unwrap();
-        let mut session = cold.session.lock().unwrap();
-        pending.values_mut().for_each(|seq| *seq = 1);
-        let snapshot = session.doc_snapshot(id).unwrap();
-        assert!(snapshot.root.unwrap().walk().any(|block| matches!(
-            &block.content, blocksuite_playground_doc::read::BlockContent::Paragraph { text, .. }
-                if text.plain == "ab"
-        )));
-        assert_eq!(session.pending_push_doc_ids().len(), 2);
-        assert!(matches!(
-            AuthCoordinator::sign_out_guard(session.pending_push_doc_ids().len()),
-            SignOutGuard::UnsyncedChanges {
-                pending_count: 2,
-                ..
-            }
-        ));
-        let network = Arc::new(Mutex::new(Network {
-            ready: true,
-            events: vec![PeerSyncEvent::Ready],
-            ..Network::default()
-        }));
-        session
-            .bind_document_peer(Box::new(TestPeer {
-                network: network.clone(),
-            }))
+        for (now, body, date) in [(3, "ab", 100), (8, "abc", 102)] {
+            let cold = web_cloud_workspace(
+                &scope,
+                SPACE,
+                frames.clone(),
+                pending.keys().cloned(),
+                [],
+                now,
+            )
             .unwrap();
-        let mut host = MemoryHostBridge::new(HostKind::Web, "web-test");
-        session.on_tick(&mut host, ORIGIN, 4).unwrap();
-        session.on_tick(&mut host, ORIGIN, 5).unwrap();
-        assert_eq!(session.pending_push_doc_ids().len(), 2);
-        assert!(web_acknowledged_docs(&session, &pending).is_empty());
-        {
-            let mut peer = network.lock().unwrap();
-            let sent = std::mem::take(&mut peer.sent);
-            assert_eq!(sent.len(), 2);
-            peer.events
-                .extend(sent.into_iter().map(|receipt| PeerSyncEvent::Committed {
-                    receipt,
-                    timestamp_ms: 11,
-                }));
-        }
-        session.on_tick(&mut host, ORIGIN, 6).unwrap();
-        save_frames(&mut session, &mut frames, &mut pending);
-        assert!(session.pending_push_doc_ids().is_empty());
-        assert!(pending.is_empty());
-        let clean = web_cloud_workspace(
-            &scope,
-            SPACE,
-            frames.clone(),
-            pending.keys().cloned(),
-            [],
-            7,
-        )
-        .unwrap();
-        assert!(
-            clean
-                .session
-                .lock()
+            let mut session = cold.session.lock().unwrap();
+            pending.values_mut().for_each(|seq| *seq = 1);
+            let snapshot = session.doc_snapshot(id).unwrap();
+            assert!(snapshot.root.unwrap().walk().any(|block| matches!(
+                &block.content, blocksuite_playground_doc::read::BlockContent::Paragraph { text, .. }
+                    if text.plain == body
+            )));
+            assert_eq!(session.pending_push_doc_ids(), [id, SPACE]);
+            let row = session
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .get_page(id)
                 .unwrap()
-                .pending_push_doc_ids()
-                .is_empty()
-        );
+                .unwrap();
+            assert_eq!(row.updated_date_ms, Some(date));
+            assert!(matches!(
+                AuthCoordinator::sign_out_guard(session.pending_push_doc_ids().len()),
+                SignOutGuard::UnsyncedChanges {
+                    pending_count: 2,
+                    ..
+                }
+            ));
+            let network = Arc::new(Mutex::new(Network {
+                ready: true,
+                events: vec![PeerSyncEvent::Ready],
+                ..Network::default()
+            }));
+            session
+                .bind_document_peer(Box::new(TestPeer {
+                    network: network.clone(),
+                }))
+                .unwrap();
+            let mut host = MemoryHostBridge::new(HostKind::Web, "web-test");
+            session.on_tick(&mut host, ORIGIN, now + 1).unwrap();
+            session.on_tick(&mut host, ORIGIN, now + 2).unwrap();
+            assert_eq!(session.pending_push_doc_ids().len(), 2);
+            assert!(web_acknowledged_docs(&session, &pending).is_empty());
+            {
+                let mut peer = network.lock().unwrap();
+                let sent = std::mem::take(&mut peer.sent);
+                assert_eq!(sent.len(), 2);
+                for key in [id, SPACE] {
+                    let address = session.doc_address(key).unwrap();
+                    assert!(sent.iter().any(|receipt| receipt.address == address));
+                }
+                peer.events
+                    .extend(sent.into_iter().map(|receipt| PeerSyncEvent::Committed {
+                        receipt,
+                        timestamp_ms: 11,
+                    }));
+            }
+            session.on_tick(&mut host, ORIGIN, now + 3).unwrap();
+            save_frames(&mut session, &mut frames, &mut pending);
+            assert!(session.pending_push_doc_ids().is_empty());
+            assert!(pending.is_empty());
+            let clean = web_cloud_workspace(
+                &scope,
+                SPACE,
+                frames.clone(),
+                pending.keys().cloned(),
+                [],
+                now + 4,
+            )
+            .unwrap();
+            assert!(
+                clean
+                    .session
+                    .lock()
+                    .unwrap()
+                    .pending_push_doc_ids()
+                    .is_empty()
+            );
 
-        edit(&mut session, id, 2, "c");
-        save_frames(&mut session, &mut frames, &mut pending);
-        let cold = web_cloud_workspace(&scope, SPACE, frames, pending.into_keys(), [], 8).unwrap();
-        assert_eq!(cold.session.lock().unwrap().pending_push_doc_ids(), [id]);
+            if body == "ab" {
+                edit(&mut session, id, 2, "c", 102);
+                save_frames(&mut session, &mut frames, &mut pending);
+            }
+        }
     }
 
     #[test]

@@ -61,6 +61,7 @@ impl SqliteSyncHost {
 
     /// Commit the old session before its shell releases the writable store.
     pub fn save_local(&self, session: &mut WorkspaceSession, now_ms: i64) -> ClientResult<()> {
+        session.flush_page_edits(now_ms, true)?;
         self.save_local_with(|runtime, store| {
             runtime
                 .block_on(store.commit_session_mutations(session, None, now_ms))

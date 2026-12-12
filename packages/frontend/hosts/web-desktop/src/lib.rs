@@ -196,6 +196,8 @@ mod mount {
             .filter(|_| !public_only)
             .and_then(crate::search::block_search);
         let link_workspace = workspace_id.clone();
+        let replicas = Replicas::default();
+        let to_save = replicas.clone();
         mount_web_desktop_with_configure(
             dark,
             split_view,
@@ -205,6 +207,11 @@ mod mount {
             now_ms,
             host,
             public_only,
+            move |now| {
+                for replica in to_save.borrow_mut().values_mut() {
+                    let _ = replica.flush(now);
+                }
+            },
             move |shell, cx| {
                 if let Some(search) = block_search {
                     shell
@@ -226,7 +233,6 @@ mod mount {
                     let notices = SessionNotices::default();
                     let services =
                         || CookiePorts::new(http.clone(), origin.clone(), notices.clone());
-                    let replicas = Replicas::default();
                     let opaque_events = OpaqueEventHub::new(is_reserved_event);
                     let web_host = || WebHost {
                         browser: browser.clone(),

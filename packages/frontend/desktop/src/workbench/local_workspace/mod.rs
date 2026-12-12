@@ -134,7 +134,8 @@ pub(super) struct LocalSession {
 }
 
 impl LocalSession {
-    pub(super) fn new(session: WorkspaceSession, submitted: StoredBlobs) -> Self {
+    pub(super) fn new(mut session: WorkspaceSession, submitted: StoredBlobs) -> Self {
+        session.track_page_edit_dates();
         Self {
             session: Arc::new(Mutex::new(session)),
             pending: PendingUpdates::default(),
@@ -176,23 +177,39 @@ pub struct LocalWorkspaces {
     now_ms: Box<dyn Fn() -> i64>,
 }
 
+type PageEditDates = BTreeMap<String, Vec<(String, i64)>>;
+
 impl LocalWorkspaces {
     /// Flush queued changes now, including writes that paused after a failure.
     pub fn save(&self) {
-        self.save_queued(true);
-        if !self.sessions.borrow().is_empty() {
-            self.store.retry_blob_writes();
-        }
+        self.save_batch(true, None);
     }
 
-    pub(super) fn save_queued(&self, flush: bool) {
+    pub(super) fn save_queued(&self, flush: bool) -> PageEditDates {
+        let mut dates = BTreeMap::new();
+        self.save_batch(flush, Some(&mut dates));
+        dates
+    }
+
+    fn save_batch(&self, flush: bool, mut dates: Option<&mut PageEditDates>) {
         let now_ms = (self.now_ms)();
         let sessions = self.sessions.borrow();
         for (workspace_id, local) in sessions.iter() {
             let (updates, deleted) = {
                 let mut session = local.session.lock().unwrap_or_else(|e| e.into_inner());
-                if merge_pending_updates(&local.pending, &mut session, now_ms).is_err() {
+                let merge = if flush {
+                    crate::doc_store::flush_pending_updates
+                } else {
+                    merge_pending_updates
+                };
+                if merge(&local.pending, &mut session, now_ms).is_err() {
                     continue;
+                }
+                if let Some(dates) = dates.as_deref_mut() {
+                    let batch = session.take_page_edit_dates();
+                    if !batch.is_empty() {
+                        dates.insert(workspace_id.clone(), batch);
+                    }
                 }
                 (
                     session.drain_persist_updates(),
@@ -231,6 +248,11 @@ impl LocalWorkspaces {
                     }
                 }
             }
+        }
+        let retry = flush && !sessions.is_empty();
+        drop(sessions);
+        if retry {
+            self.store.retry_blob_writes();
         }
     }
 
@@ -1943,6 +1965,49 @@ mod tests {
         let texts = body_texts(&reopened.store, DOC);
         assert!(texts.ends_with(&lines));
         assert!(reopened.store.get_doc("doc-legacy-draft").is_none());
+    }
+
+    #[test]
+    fn host_save_keeps_edit_dates_for_the_next_shell_batch_and_uses_wall_time() {
+        let local = Rc::new(MemoryStore::default());
+        let (mut state, sessions) = open(&local);
+        let time = Rc::new(Cell::new(NOW_MS));
+        let clock = time.clone();
+        state.set_wall_clock(Rc::new(move || clock.get()));
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                let store = &mut shell.state.store;
+                let id = store.open_or_create_journal("1999-01-02", 42);
+                let read = || {
+                    let sessions = bound.sessions.borrow();
+                    let session = sessions[SHOWCASE_WORKSPACE_ID].session.lock().unwrap();
+                    let row = session
+                        .directory()
+                        .lock_directory()
+                        .db()
+                        .root()
+                        .get_page(&id)
+                        .unwrap()
+                        .unwrap();
+                    row.updated_date_ms
+                };
+                assert_eq!(read(), Some(NOW_MS));
+                time.set(NOW_MS + 1);
+                assert!(store.rename_doc(&id, "daily", 43));
+                assert_eq!(read(), Some(NOW_MS + 1));
+                bound.save();
+                bound.save();
+                let batch = bound.save_queued(false);
+                assert_eq!(batch.len(), 1);
+                assert_eq!(batch[SHOWCASE_WORKSPACE_ID], [(id, NOW_MS + 1)]);
+                assert!(bound.save_queued(true).is_empty());
+                shell
+            })
+        });
     }
 
     #[test]

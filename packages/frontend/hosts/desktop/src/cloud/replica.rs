@@ -30,7 +30,7 @@ use affine_client::{
     space_sync::{BlobSyncAccess, BlobSyncQueue, LocalBlobReader, tick_waker},
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
-use affine_desktop::doc_store::{PendingUpdates, merge_pending_updates};
+use affine_desktop::doc_store::{PendingUpdates, flush_pending_updates, merge_pending_updates};
 use affine_store::{
     AccountScope, PeerSyncEvent, PeerSyncState, blob::compute_sha256_hex,
     sqlite::sanitize_peer_name,
@@ -278,16 +278,18 @@ impl Replica {
         self.set_events_enabled(false);
         self.next_epoch();
         let mut session = self.session.lock().map_err(lock_error)?;
+        let saved = flush_pending_updates(&self.editor, &mut session, crate::platform::unix_ms());
         self.blobs.stop(Some(&mut session));
         let mut sockets = lock(&self.sockets);
         let stopped = session.sign_out_sync(&mut *sockets, &self.url, now_ms);
         sockets.close_all();
-        stopped
+        stopped.and(saved)
     }
 
     /// Count the editor edits and the documents that the server has not acknowledged.
     pub(crate) fn pending(&self) -> ClientResult<usize> {
-        let session = self.session.lock().map_err(lock_error)?;
+        let mut session = self.session.lock().map_err(lock_error)?;
+        flush_pending_updates(&self.editor, &mut session, crate::platform::unix_ms())?;
         let editor = self.editor.lock().map_err(lock_error)?;
         let queued = match session.sync_status() {
             WorkspaceSyncStatus::Syncing { pending_updates }

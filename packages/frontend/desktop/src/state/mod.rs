@@ -130,7 +130,6 @@ pub struct DesktopAppState {
     pub editor_settings: EditorSettings,
     pub today_date: String,
     pub logical_clock_ms: i64,
-    pub(crate) wall_clock: Option<std::rc::Rc<dyn Fn() -> i64>>,
     pub store: DesktopDocStore,
     cloud_nav_scope: Option<(String, AccountScope)>,
     pub draft_store: ComposerDraftStore<DesktopDraftBackend>,
@@ -307,7 +306,6 @@ impl DesktopAppState {
             editor_settings,
             today_date: today_date.to_string(),
             logical_clock_ms: calendar::initial_logical_clock_ms(today_date),
-            wall_clock: None,
             store,
             cloud_nav_scope: None,
             draft_store,
@@ -376,7 +374,7 @@ impl DesktopAppState {
 
     pub(crate) fn duplicate_header_doc(&mut self, doc_id: &str) -> Option<String> {
         use affine_client::ClientError;
-        use affine_store::directory::{CreateDocId, CreateDocRequest, DocId};
+        use affine_store::directory::DocId;
         use blocksuite_playground_doc::{session::PageDocSession, try_random_client_id};
 
         if self.store.is_readonly_sqlite()
@@ -386,6 +384,7 @@ impl DesktopAppState {
             return None;
         }
         let now = self.next_timestamp_ms();
+        let now = self.store.doc_time_ms(now);
         let source = self.store.get_doc(doc_id)?;
         let client_id = try_random_client_id().ok()?;
         let id = format!("doc-{client_id:x}");
@@ -412,25 +411,10 @@ impl DesktopAppState {
         meta.page_width = None;
         meta.updated_at_ms = now;
         let update = page.encode_update_v1().ok()?;
-        let request = CreateDocRequest {
-            id: CreateDocId::explicit(typed_id),
-            title: meta.title.clone(),
-            mode: meta.default_mode,
-            now_ms: now,
-        };
         if let Some(result) = self.store.with_session(now, |session| {
             let empty_page = PageDocSession::new(&id, client_id)
                 .map_err(|error| ClientError::Store(error.to_string()))?;
-            session
-                .directory()
-                .lock_directory()
-                .create_doc(request)
-                .map_err(|error| ClientError::Store(error.to_string()))?;
-            let updates = session.directory_mut().drain_pending_updates();
-            session.enqueue_pending_persist_updates(updates.clone());
-            for update in updates {
-                session.queue_doc_update(&update.doc_id, update.update, now)?;
-            }
+            session.register_shell_page(typed_id, &meta.title, meta.default_mode, now)?;
             session.register_loaded_doc(id.clone(), empty_page);
             session.merge_local_doc_update(&id, &update, now)
         }) {
@@ -809,8 +793,14 @@ mod tests {
         state.store.unbind_writer();
         let mut session = Arc::into_inner(session).unwrap().into_inner().unwrap();
         let queued = peer.take_pushes();
-        assert!(queued.iter().any(|push| matches!(&push.address.route,
-            DocRoute::Workspace { id, resource: WorkspaceResource::Root } if id == &space)));
+        assert_eq!(
+            queued
+                .iter()
+                .filter(|push| matches!(&push.address.route,
+            DocRoute::Workspace { id, resource: WorkspaceResource::Root } if id == &space))
+                .count(),
+            1
+        );
         assert!(queued.iter().any(|push| matches!(&push.address.route,
             DocRoute::Workspace { id, resource: WorkspaceResource::Page(page) } if id == &space && page == &copy)));
         sqlite
@@ -830,6 +820,15 @@ mod tests {
             .unwrap()
             .expect("copy in persisted directory");
         assert_eq!(entry.title, title);
+        let row = reopened
+            .directory()
+            .lock_directory()
+            .db()
+            .root()
+            .get_page(&copy)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.updated_date_ms, Some(state.logical_clock_ms));
         let page = sqlite.load_doc_session(&copy, 42).await.unwrap().unwrap();
         let root = page.read_page_snapshot().unwrap().root.unwrap();
         assert!(matches!(&root.content, BlockContent::Page { title: text } if text.plain == title));

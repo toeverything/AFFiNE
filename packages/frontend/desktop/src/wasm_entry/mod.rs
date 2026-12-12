@@ -457,6 +457,7 @@ pub fn wasm_desktop_main(
         now_ms,
         host,
         false,
+        |_| {},
         |_, _| {},
     )
 }
@@ -472,6 +473,7 @@ pub fn mount_web_desktop_with_configure(
     now_ms: f64,
     host: Option<WebDesktopHost>,
     public_only: bool,
+    flush_cloud: impl Fn(i64) + 'static,
     configure: impl FnOnce(&mut crate::DesktopShellView, &mut ui::Context<crate::DesktopShellView>)
     + 'static,
 ) -> Result<(), wasm_bindgen::JsError> {
@@ -616,27 +618,29 @@ pub fn mount_web_desktop_with_configure(
                 // Loads the pools of a catalog that `configure` added after the host loaded the
                 // pools of the stored language.
                 language_pools::request_language_pools(shell.state.locale());
-                if let Some((sessions, store, initial_blobs)) = local {
-                    let workspaces = shell.bind_local_workspaces_with_blobs(
+                let workspaces = local.map(|(sessions, store, initial_blobs)| {
+                    shell.bind_local_workspaces_with_blobs(
                         sessions,
                         std::rc::Rc::new(store),
                         initial_blobs,
                         now_ms,
                         cx,
-                    );
-                    let shell = cx.weak_entity();
-                    let app = cx.to_async();
-                    web_store::keep_bound(move || {
-                        app.update(|app| {
-                            if shell
-                                .update(app, |shell, cx| shell.save_mounted_local_media(cx, true))
-                                .is_err()
-                            {
-                                workspaces.save();
-                            }
-                        });
+                    )
+                });
+                let weak = cx.weak_entity();
+                let app = cx.to_async();
+                web_store::keep_bound(move || {
+                    app.update(|app| {
+                        if weak
+                            .update(app, |shell, cx| shell.save_mounted_local_media(cx, true))
+                            .is_err()
+                            && let Some(workspaces) = &workspaces
+                        {
+                            workspaces.save();
+                        }
                     });
-                }
+                    flush_cloud(js_sys::Date::now() as i64);
+                });
                 shell
             })
         }) {

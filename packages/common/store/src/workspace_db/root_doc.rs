@@ -250,6 +250,16 @@ impl WorkspaceRootDoc {
         title: &str,
         create_date_ms: i64,
     ) -> StoreResult<CreatePageOutcome> {
+        self.create_page_with_dates(id_source, title, create_date_ms, None)
+    }
+
+    pub(super) fn create_page_with_dates(
+        &mut self,
+        id_source: PageIdSource<'_>,
+        title: &str,
+        create_date_ms: i64,
+        updated_date_ms: Option<i64>,
+    ) -> StoreResult<CreatePageOutcome> {
         let effective_page_id = match id_source {
             PageIdSource::DerivedFromOp(op_id) => {
                 if op_id.is_empty() {
@@ -308,8 +318,10 @@ impl WorkspaceRootDoc {
                 .map_err(|err| StoreError::YOcto(err.to_string()))?,
         );
         let pages_target = TypeTarget::Path(TypePath::root("meta").key("pages"));
+        // Repairing a missing row for an existing subdocument is not a new edit.
+        let updated_date_ms = updated_date_ms.filter(|_| !has_space);
         let page_map = (!has_page).then(|| {
-            SessionValue::Map(vec![
+            let mut fields = vec![
                 (
                     "id".into(),
                     SessionValue::Any(Any::String(effective_page_id.clone())),
@@ -323,7 +335,14 @@ impl WorkspaceRootDoc {
                     SessionValue::Any(Any::Float64((create_date_ms as f64).into())),
                 ),
                 ("tags".into(), SessionValue::Array(Vec::new())),
-            ])
+            ];
+            if let Some(ms) = updated_date_ms {
+                fields.push((
+                    "updatedDate".into(),
+                    SessionValue::Any(Any::Float64((ms as f64).into())),
+                ));
+            }
+            SessionValue::Map(fields)
         });
 
         let update = self.with_tx(|root| {
@@ -351,7 +370,7 @@ impl WorkspaceRootDoc {
                 id: effective_page_id.clone(),
                 title: title.to_string(),
                 create_date_ms: (create_date_ms as f64) as i64,
-                updated_date_ms: None,
+                updated_date_ms: updated_date_ms.map(|ms| (ms as f64) as i64),
                 tags: Vec::new(),
                 trashed: false,
                 trash_date_ms: None,
@@ -368,37 +387,75 @@ impl WorkspaceRootDoc {
 
     /// Update the title of `page_id` in `meta.pages`. Returns `Ok(None)` when unchanged.
     pub fn rename_page(&mut self, page_id: &str, new_title: &str) -> StoreResult<Option<Vec<u8>>> {
+        self.edit_page_meta(page_id, Some(new_title), None)
+    }
+
+    pub(super) fn edit_page_meta(
+        &mut self,
+        page_id: &str,
+        title: Option<&str>,
+        updated_date_ms: Option<i64>,
+    ) -> StoreResult<Option<Vec<u8>>> {
         let Some(target) = self.find_page_map_target(page_id)? else {
             return Err(StoreError::DocNotFound(page_id.to_string()));
         };
-
-        if matches!(
+        let read = |key| {
             self.root
-                .get_map_value(&target, "title")
-                .map_err(|err| StoreError::YOcto(err.to_string()))?,
-            Some(SessionReadValue::Any(Any::String(ref current))) if current == new_title
-        ) {
+                .get_map_value(&target, key)
+                .map_err(|err| StoreError::YOcto(err.to_string()))
+        };
+        let mut title = title;
+        if let Some(new_title) = title
+            && matches!(
+                read("title")?,
+                Some(SessionReadValue::Any(Any::String(ref current))) if current == new_title
+            )
+        {
+            title = None;
+        }
+        let mut date = updated_date_ms.map(|ms| (ms as f64) as i64);
+        if date.is_some()
+            && read("updatedDate")?
+                .as_ref()
+                .and_then(super::root_doc_pages::any_to_i64)
+                == date
+        {
+            date = None;
+        }
+        if title.is_none() && date.is_none() {
             return Ok(None);
         }
-
-        let commit = self
-            .root
-            .map_set(
-                &target,
-                "title".to_string(),
-                SessionValue::Any(Any::String(new_title.to_string())),
-            )
-            .map_err(|err| StoreError::YOcto(err.to_string()))?;
-        if commit.is_some() {
-            let prev_rev = self.revision;
-            self.local_writeback = true;
-            self.revision = self.revision.wrapping_add(1);
+        let prev_rev = self.revision;
+        let update = self.with_tx(|root| {
+            if let Some(title) = title {
+                root.map_set(
+                    &target,
+                    "title".into(),
+                    SessionValue::Any(Any::String(title.to_string())),
+                )
+                .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            }
+            if let Some(ms) = date {
+                root.map_set(
+                    &target,
+                    "updatedDate".into(),
+                    SessionValue::Any(Any::Float64((ms as f64).into())),
+                )
+                .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            }
+            Ok(())
+        })?;
+        if update.is_some() {
             self.sync_page_edit(prev_rev, page_id, |page| {
-                new_title.clone_into(&mut page.title)
+                if let Some(title) = title {
+                    title.clone_into(&mut page.title);
+                }
+                if date.is_some() {
+                    page.updated_date_ms = date;
+                }
             });
         }
-
-        Ok(commit.map(|c| c.update))
+        Ok(update)
     }
 
     /// Define a tag using the BlockSuite tag option format.

@@ -156,6 +156,53 @@ impl WorkspaceSession {
         })
     }
 
+    /// Register a page that the shell created. Send its root and mode before its content.
+    pub fn register_shell_page(
+        &mut self,
+        id: affine_store::directory::DocId,
+        title: &str,
+        mode: affine_store::directory::DocMode,
+        now_ms: i64,
+    ) -> ClientResult<()> {
+        use affine_store::directory::{CreateDocId, CreateDocRequest};
+
+        let (previous, updates) = {
+            let mut dir = self.directory.lock_directory();
+            if dir.get_doc(&id)?.is_some() {
+                return Ok(());
+            }
+            let previous = dir.db().pending_updates().len();
+            dir.create_live_doc(CreateDocRequest {
+                id: CreateDocId::explicit(id),
+                title: title.to_owned(),
+                mode,
+                now_ms,
+            })?;
+            (previous, dir.drain_pending_updates())
+        };
+        let mut updates = updates.into_iter();
+        for row in updates.by_ref().take(previous) {
+            self.push_stamped_persist_update(row, RowStamp::UNPROVEN);
+        }
+        while let Some(row) = updates.next() {
+            let result = self.push_local_doc_update(
+                &row.doc_id,
+                row.update.as_slice(),
+                PushIntent::Update,
+                now_ms,
+            );
+            match result {
+                Ok(push) => self.push_stamped_persist_update(row, push.stamp()),
+                Err(error) => {
+                    self.push_stamped_persist_update(row, RowStamp::UNPROVEN);
+                    self.enqueue_pending_persist_updates(updates.collect());
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Queue the pending directory updates for SQLite. An update that `push` sent is proven by
     /// it, and any other one stays unproven.
     pub(crate) fn drain_directory_updates_stamped(&mut self, push: LocalPush) {
@@ -323,6 +370,11 @@ mod tests {
         assert_eq!(body_writes.len(), 100);
         assert!(body_writes.iter().all(|update| update.doc_id == id));
         writes.extend(body_writes);
+        session.flush_page_edits(2_020, false).unwrap();
+        let tail = session.drain_persist_updates();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].doc_id, SPACE);
+        writes.extend(tail);
         assert_eq!(session.pending_persist_count(), 0);
         #[cfg(feature = "cloud-sync")]
         assert!(session.document_peer().is_none());
@@ -342,6 +394,7 @@ mod tests {
         }
         let meta = db.root().get_page(id).unwrap().unwrap();
         assert_eq!(meta.title, "Renamed");
+        assert_eq!(meta.updated_date_ms, Some(2_020));
         assert_eq!(meta.tags, tags);
 
         let mut reopened =

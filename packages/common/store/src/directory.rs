@@ -403,14 +403,31 @@ impl WorkspaceDirectory {
     ///
     /// Existing explicit IDs preserve legacy `Page` documents that lack a `DocProperties` row.
     pub fn create_doc(&mut self, request: CreateDocRequest) -> StoreResult<CreateDocResult> {
+        self.register_doc(request, None)
+    }
+
+    /// Create a document for a user action. An existing page keeps its original dates.
+    pub fn create_live_doc(&mut self, request: CreateDocRequest) -> StoreResult<CreateDocResult> {
+        let now_ms = request.now_ms;
+        self.register_doc(request, Some(now_ms))
+    }
+
+    fn register_doc(
+        &mut self,
+        request: CreateDocRequest,
+        updated_date_ms: Option<i64>,
+    ) -> StoreResult<CreateDocResult> {
         let id_source = match &request.id {
             CreateDocId::DerivedFromOp(op_id) => PageIdSource::DerivedFromOp(op_id.as_str()),
             CreateDocId::Explicit(doc_id) => PageIdSource::Explicit(doc_id.as_str()),
         };
         let is_derived_retry = matches!(request.id, CreateDocId::DerivedFromOp(_));
-        let outcome = self
-            .db
-            .create_page(id_source, &request.title, request.now_ms)?;
+        let outcome = self.db.create_page_with_dates(
+            id_source,
+            &request.title,
+            request.now_ms,
+            updated_date_ms,
+        )?;
         if request.mode != DocMode::Page {
             let has_existing_row = self
                 .db
@@ -589,6 +606,43 @@ mod tests {
         db.initialize_meta().unwrap();
         let _ = db.drain_pending_updates();
         WorkspaceDirectory::new(db)
+    }
+
+    #[test]
+    fn live_creation_preserves_legacy_dates_and_edits_only_one_cached_row() {
+        let mut dir = new_initialized_directory();
+        let request = |id: &str, now_ms| CreateDocRequest {
+            id: CreateDocId::explicit(DocId::new(id).unwrap()),
+            title: id.to_owned(),
+            mode: DocMode::Page,
+            now_ms,
+        };
+        dir.create_doc(request("legacy", 10)).unwrap();
+        dir.create_live_doc(request("new", 20)).unwrap();
+        assert_eq!(dir.drain_pending_updates().len(), 2);
+        for id in ["legacy", "new"] {
+            assert!(!dir.create_live_doc(request(id, 30)).unwrap().created_new);
+        }
+        let before = dir.db().root().list_pages_shared().unwrap();
+        assert_eq!(before[0].updated_date_ms, None);
+        assert_eq!(before[1].updated_date_ms, Some(20));
+        assert!(dir.drain_pending_updates().is_empty());
+        let revision = dir.db().root().revision();
+        dir.db_mut()
+            .edit_page_meta("legacy", Some("edited"), Some(40))
+            .unwrap();
+        assert!(
+            dir.db_mut()
+                .edit_page_meta("legacy", Some("edited"), Some(40))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(dir.db().root().revision(), revision + 1);
+        let after = dir.db().root().list_pages_shared().unwrap();
+        assert_eq!(before[1], after[1]);
+        assert_eq!(after[0].create_date_ms, 10);
+        assert_eq!(after[0].updated_date_ms, Some(40));
+        assert_eq!(dir.drain_pending_updates().len(), 1);
     }
 
     #[test]

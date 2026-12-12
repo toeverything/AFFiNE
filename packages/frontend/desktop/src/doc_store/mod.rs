@@ -51,7 +51,7 @@ pub use views::DerivedWork;
 pub(crate) use views::{
     DerivedCache, DocViews, FolderChild, QUICK_SEARCH_DOC_LIMIT, SidebarFolderTree,
 };
-pub use writer::{PendingUpdates, SessionWriter, merge_pending_updates};
+pub use writer::{PendingUpdates, SessionWriter, flush_pending_updates, merge_pending_updates};
 
 /// User table ID used by older desktop backups.
 #[cfg(not(target_family = "wasm"))]
@@ -245,6 +245,7 @@ pub struct DesktopDocStore {
     pub next_seq: u64,
     pub(crate) workspace_buckets: BTreeMap<usize, WorkspaceBucket>,
     pub(crate) derived: DerivedCache,
+    pub(crate) wall_clock: Option<Rc<dyn Fn() -> i64>>,
     pub(crate) writer: Option<SessionWriter>,
     /// The wake of the cloud replica clock, which each writer of a synced session takes.
     pub(crate) replica_wake: Option<affine_client::doc_sync::SyncWake>,

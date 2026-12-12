@@ -260,6 +260,7 @@ impl DesktopDocStore {
     /// document behind and a successful clone never duplicates work. The new document gets a fresh
     /// document ID and fresh block IDs, and never inherits `isTemplate` or `journal`.
     pub fn create_doc_from_template(&mut self, template_id: &str, now_ms: i64) -> Option<String> {
+        let now_ms = self.doc_time_ms(now_ms);
         if self.is_readonly_sqlite()
             || !self
                 .get_doc(template_id)
@@ -317,21 +318,7 @@ impl DesktopDocStore {
             let store_err =
                 |err: &dyn std::fmt::Display| affine_client::ClientError::Store(err.to_string());
             let empty = PageDocSession::new(&id, client_id).map_err(|e| store_err(&e))?;
-            ws_session
-                .directory()
-                .lock_directory()
-                .create_doc(CreateDocRequest {
-                    id: CreateDocId::explicit(typed_id.clone()),
-                    title: title.clone(),
-                    mode,
-                    now_ms,
-                })
-                .map_err(|e| store_err(&e))?;
-            let updates = ws_session.directory_mut().drain_pending_updates();
-            ws_session.enqueue_pending_persist_updates(updates.clone());
-            for update in updates {
-                ws_session.queue_doc_update(&update.doc_id, update.update, now_ms)?;
-            }
+            ws_session.register_shell_page(typed_id.clone(), &title, mode, now_ms)?;
             ws_session.register_loaded_doc(id.clone(), empty);
             if !ws_session.merge_local_doc_update(&id, &full_update, now_ms)? {
                 return Err(affine_client::ClientError::Store(
@@ -374,7 +361,7 @@ impl DesktopDocStore {
         };
         if self
             .directory
-            .create_doc(CreateDocRequest {
+            .create_live_doc(CreateDocRequest {
                 id: CreateDocId::explicit(typed_id),
                 title: title.clone(),
                 mode,

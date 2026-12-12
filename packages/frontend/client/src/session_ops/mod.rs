@@ -6,6 +6,9 @@ mod custom_properties;
 mod organize;
 mod persist;
 mod remote_apply;
+mod updated_date;
+
+pub(crate) use updated_date::EditWindow;
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use persist::RowProof;
@@ -105,6 +108,13 @@ impl WorkspaceSession {
         let Some(page) = page_opt else {
             // Document is not yet hydrated from SQLite; stage the delta without inserting an
             // empty PageDocSession into `open_docs` so later hydration merges with the disk base.
+            if self
+                .unhydrated_pending_deltas
+                .get(doc_id)
+                .is_some_and(|staged| staged.iter().any(|delta| delta.update == update_v1))
+            {
+                return Ok(false);
+            }
             let push = self.push_local_doc_update(doc_id, update_v1, PushIntent::Update, now_ms)?;
             self.unhydrated_pending_deltas
                 .entry(doc_id.to_string())
@@ -121,6 +131,10 @@ impl WorkspaceSession {
                 },
                 push.stamp(),
             );
+            // The disk base is not in memory yet. Only a nonempty V1 delta can be an edit.
+            if crdt_update_waits_beyond_sv_v1(&[0], update_v1).unwrap_or(false) {
+                self.record_page_edit(doc_id, None, now_ms)?;
+            }
             return Ok(true);
         };
         let applied = page
@@ -128,6 +142,7 @@ impl WorkspaceSession {
             .map_err(|e| ClientError::Store(e.to_string()))?;
         rotate_page_client_if_required(page)?;
         let commit = merge_commit_updates(applied.commits.into_iter().map(|c| c.update))?;
+        let integrated = commit.is_some();
         let diff = match commit {
             // A single local edit comes back as its own commit.
             Some(diff) if diff == update_v1 => diff,
@@ -148,30 +163,10 @@ impl WorkspaceSession {
                 }
             }
         };
-        if is_open {
-            // Read both before the next `self` call ends the borrow of `page`.
-            let page_rev = page.revision();
-            let page_snap = page.read_page_snapshot_arc().ok();
-            if let Some(snap) = page_snap {
-                if let Some(root) = &snap.root
-                    && let BlockContent::Page { title } = &root.content
-                    && let Some(bytes) = self
-                        .directory
-                        .sync_page_title_if_present(doc_id, &title.plain)
-                        .map_err(|e| ClientError::Store(e.to_string()))?
-                {
-                    let root_push = self.push_local_doc_update(
-                        self.space_id.clone(),
-                        bytes,
-                        PushIntent::Update,
-                        now_ms,
-                    )?;
-                    self.drain_directory_updates_stamped(root_push);
-                }
-                self.directory
-                    .upsert_doc_snapshot(&EditorDocId::new(doc_id), snap, page_rev);
-            }
-        }
+        let page_rev = page.revision();
+        let snapshot = is_open
+            .then(|| page.read_page_snapshot_arc().ok())
+            .flatten();
         let push =
             self.push_local_doc_update(doc_id, diff.as_slice(), PushIntent::Update, now_ms)?;
         self.push_stamped_persist_update(
@@ -181,6 +176,20 @@ impl WorkspaceSession {
             },
             push.stamp(),
         );
+        // A waiting fragment also goes to storage, but has no local transaction yet.
+        if integrated {
+            let title = snapshot
+                .as_ref()
+                .and_then(|snap| match &snap.root.as_ref()?.content {
+                    BlockContent::Page { title } => Some(title.plain.as_str()),
+                    _ => None,
+                });
+            self.record_page_edit(doc_id, title, now_ms)?;
+        }
+        if let Some(snap) = snapshot {
+            self.directory
+                .upsert_doc_snapshot(&EditorDocId::new(doc_id), snap, page_rev);
+        }
         Ok(true)
     }
 
@@ -193,23 +202,15 @@ impl WorkspaceSession {
         new_title: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        let mut changed = false;
-        let root_update = {
-            let mut dir = self.directory.lock_directory();
-            dir.db_mut()
-                .rename_page(doc_id, new_title)
-                .map_err(|e| ClientError::Store(e.to_string()))?
-        };
-        if let Some(bytes) = root_update {
-            let push = self.push_local_doc_update(
-                self.space_id.clone(),
-                bytes,
-                PushIntent::Update,
-                now_ms,
-            )?;
-            self.drain_directory_updates_stamped(push);
-            changed = true;
-        }
+        let mut changed = self
+            .directory
+            .lock_directory()
+            .db()
+            .root()
+            .get_page(doc_id)?
+            .ok_or_else(|| ClientError::DocNotFound(doc_id.to_owned()))?
+            .title
+            != new_title;
         if let Some(page) = self.open_docs.get_mut(doc_id) {
             let snap = page
                 .read_page_snapshot_arc()
@@ -232,7 +233,6 @@ impl WorkspaceSession {
                     page.insert_text(&root.id, "prop:title", 0, new_title, ts)
                         .map_err(|e| ClientError::Store(e.to_string()))?
                 };
-                // The root rename above can already have set `changed`.
                 if let Some(diff) =
                     merge_commit_updates(removed.into_iter().chain(inserted).map(|c| c.update))?
                 {
@@ -261,6 +261,9 @@ impl WorkspaceSession {
                     changed = true;
                 }
             }
+        }
+        if changed {
+            self.record_page_edit(doc_id, Some(new_title), now_ms)?;
         }
         Ok(changed)
     }
@@ -318,6 +321,7 @@ impl WorkspaceSession {
                 .delete_page(doc_id)
                 .map_err(|e| ClientError::Store(e.to_string()))?
         };
+        self.edit_windows.remove(doc_id);
         self.open_docs.remove(doc_id);
         self.unopened_unpushed_docs.remove(doc_id);
         self.disk_baseline_doc_ids.remove(doc_id);
@@ -764,8 +768,23 @@ mod local_merge_tests {
                 let changed = session.merge_local_doc_update(&id, update, now_ms).unwrap();
                 assert_eq!(changed, expected, "open={open}: {label}");
                 let writes = session.drain_persist_updates();
-                assert_eq!(writes.len(), usize::from(expected), "open={open}: {label}");
-                for write in writes {
+                let date_writes = usize::from(open && label == "insert");
+                assert_eq!(
+                    writes.len(),
+                    usize::from(expected) + date_writes,
+                    "open={open}: {label}"
+                );
+                assert_eq!(
+                    writes
+                        .iter()
+                        .filter(|w| w.doc_id == session.space_id())
+                        .count(),
+                    date_writes
+                );
+                for write in writes
+                    .into_iter()
+                    .filter(|w| w.doc_id != session.space_id())
+                {
                     assert_eq!(write.doc_id, id, "open={open}: {label}");
                     remote.apply_remote_update_v1(&write.update).unwrap();
                 }

@@ -174,33 +174,37 @@ impl StoreBackedDocDirectory {
         });
     }
 
-    /// Sync the root title of `doc_id` when it is present in `meta.pages`.
-    /// Skips decoding `meta.pages` when `(root_rev, page_title)` matches the cached entry.
-    pub(crate) fn sync_page_title_if_present(
+    /// Write the page title and edit time together. A cached title cannot suppress a new date.
+    pub(crate) fn sync_page_meta_if_present(
         &self,
         doc_id: &str,
-        page_title: &str,
+        title: Option<&str>,
+        updated_date_ms: Option<i64>,
     ) -> Result<Option<Vec<u8>>, affine_store::StoreError> {
-        let root_rev = self.lock_directory().db().root().revision();
-        if self
-            .lock_page_cache()
-            .get(doc_id)
-            .and_then(|c| c.synced_root_title.as_ref())
-            .is_some_and(|(rev, t)| *rev == root_rev && t == page_title)
-        {
-            return Ok(None);
+        if updated_date_ms.is_none() {
+            let Some(title) = title else {
+                return Ok(None);
+            };
+            let root_rev = self.lock_directory().db().root().revision();
+            if self
+                .lock_page_cache()
+                .get(doc_id)
+                .and_then(|c| c.synced_root_title.as_ref())
+                .is_some_and(|(rev, t)| *rev == root_rev && t == title)
+            {
+                return Ok(None);
+            }
         }
         let (root_update, synced_rev) = {
             let mut dir = self.lock_directory();
-            let Some(meta) = dir.db().root().get_page(doc_id)? else {
-                return Ok(None);
-            };
-            let update = if meta.title != page_title {
-                dir.db_mut().rename_page(doc_id, page_title)?
-            } else {
-                None
+            let update = match dir.db_mut().edit_page_meta(doc_id, title, updated_date_ms) {
+                Err(affine_store::StoreError::DocNotFound(_)) => return Ok(None),
+                result => result?,
             };
             (update, dir.db().root().revision())
+        };
+        let Some(page_title) = title else {
+            return Ok(root_update);
         };
         self.with_page_cache_entry(doc_id, |e| {
             if e.synced_root_title
@@ -467,7 +471,7 @@ impl WorkspaceDocDirectory for StoreBackedDocDirectory {
             };
             let mut dir = self.lock_directory();
             let outcome = dir
-                .create_doc(CreateDocRequest {
+                .create_live_doc(CreateDocRequest {
                     id: create_id,
                     title: title.to_string(),
                     mode: store_mode,
@@ -1012,7 +1016,7 @@ mod tests {
 
         // Pre-upsert sync populates synced_root_title while leaving snapshot absent.
         assert!(
-            dir.sync_page_title_if_present(doc_id, "Initial")
+            dir.sync_page_meta_if_present(doc_id, Some("Initial"), None)
                 .unwrap()
                 .is_none()
         );
@@ -1050,7 +1054,7 @@ mod tests {
                 Some((root_rev, "SyntheticHit".to_string()));
         }
         assert!(
-            dir.sync_page_title_if_present(doc_id, "SyntheticHit")
+            dir.sync_page_meta_if_present(doc_id, Some("SyntheticHit"), None)
                 .unwrap()
                 .is_none()
         );
@@ -1067,7 +1071,7 @@ mod tests {
 
         // Orphan open doc not in meta.pages never throws DocNotFound and never caches title.
         assert!(
-            dir.sync_page_title_if_present("orphan-page", "Orphan")
+            dir.sync_page_meta_if_present("orphan-page", Some("Orphan"), None)
                 .unwrap()
                 .is_none()
         );
@@ -1082,7 +1086,7 @@ mod tests {
         let store_id = DocId::new(doc_id).unwrap();
         dir.lock_directory().trash_doc(&store_id, 2_000).unwrap();
         assert!(
-            dir.sync_page_title_if_present(doc_id, "Trashed Title")
+            dir.sync_page_meta_if_present(doc_id, Some("Trashed Title"), None)
                 .unwrap()
                 .is_some()
         );
@@ -1115,7 +1119,7 @@ mod tests {
             .apply_remote_root_update(&remote_rename)
             .unwrap();
         assert!(
-            dir.sync_page_title_if_present(doc_id, "Trashed Title")
+            dir.sync_page_meta_if_present(doc_id, Some("Trashed Title"), None)
                 .unwrap()
                 .is_some()
         );
@@ -1133,7 +1137,7 @@ mod tests {
         // Deleting the page from meta.pages invalidates cache and returns Ok(None).
         dir.lock_directory().db_mut().delete_page(doc_id).unwrap();
         assert!(
-            dir.sync_page_title_if_present(doc_id, "After Delete")
+            dir.sync_page_meta_if_present(doc_id, Some("After Delete"), None)
                 .unwrap()
                 .is_none()
         );
@@ -1196,7 +1200,7 @@ mod tests {
             .with_doc_loader(move |_| Some((0, loader_bytes.clone())));
         assert!(
             dir_with_loader
-                .sync_page_title_if_present(created2.id.as_str(), "Loader Doc")
+                .sync_page_meta_if_present(created2.id.as_str(), Some("Loader Doc"), None)
                 .unwrap()
                 .is_none()
         );

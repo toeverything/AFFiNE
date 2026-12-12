@@ -571,11 +571,20 @@ async fn mobile_shell_home_new_document_button_persists_to_sqlite_and_reopens() 
 
 #[cfg(not(target_family = "wasm"))]
 #[tokio::test]
-async fn shell_created_linked_docs_stay_listed_with_their_content_across_trash_and_sqlite_reopens()
-{
-    use affine_client::{SqliteWorkspaceStore, WorkspaceSession};
+async fn linked_pages_sync_once_to_an_empty_peer_and_keep_receipts_and_trash_after_reopen() {
+    use affine_client::{MemoryHostBridge, SqliteWorkspaceStore, WorkspaceSession};
     use affine_mobile::MobileDocRecord;
-    use affine_store::directory::{DocId, DocMode};
+    use affine_store::{
+        CommitReceipt, PeerSyncEvent, PeerSyncState,
+        directory::{DocId, DocMode, WorkspaceDirectory},
+        workspace_db::{TableDocId, WorkspaceDb},
+    };
+    mod memory_peer {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../client/tests/support/document_peer.rs"
+        ));
+    }
     use blocksuite_playground_doc::{
         schema::{BlockSpec, ParagraphType},
         session::PageDocSession,
@@ -595,7 +604,7 @@ async fn shell_created_linked_docs_stay_listed_with_their_content_across_trash_a
         ws_id: &str,
         now_ms: i64,
     ) -> (SqliteWorkspaceStore, WorkspaceSession) {
-        let store = SqliteWorkspaceStore::open(base_dir, "workspace", "local", ws_id)
+        let store = SqliteWorkspaceStore::open(base_dir, "workspace", "cloud", ws_id)
             .await
             .expect("open sqlite store");
         let session = store
@@ -603,7 +612,7 @@ async fn shell_created_linked_docs_stay_listed_with_their_content_across_trash_a
                 "u-linked",
                 9402,
                 HostKind::Native,
-                "local",
+                "cloud",
                 "https://app.affine.pro",
                 now_ms,
             )
@@ -650,7 +659,24 @@ async fn shell_created_linked_docs_stay_listed_with_their_content_across_trash_a
         (FIRST, "Board", DocMode::Edgeless, None),
         (SECOND, "Notes", DocMode::Page, Some(FIRST)),
     ] {
-        let (store, session) = open(&base_dir, ws_id, now).await;
+        let (store, mut session) = open(&base_dir, ws_id, now).await;
+        let peer = memory_peer::MemoryDocumentPeer::default();
+        let root = session
+            .directory()
+            .lock_directory()
+            .db()
+            .root()
+            .encode_update_v1()
+            .unwrap();
+        if doc == FIRST {
+            peer.set_state(PeerSyncState::Ready);
+            session.bind_document_peer(Box::new(peer.clone())).unwrap();
+        } else {
+            assert!(session.pending_push_doc_ids().is_empty());
+            let dir = session.directory().lock_directory();
+            let row = dir.db().root().get_page(FIRST).unwrap().unwrap();
+            assert_eq!(row.updated_date_ms, Some(6_030));
+        }
         let mut bridge = MobileWorkspaceBridge::new(session);
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-04");
         bridge.sync_into_state(&mut state, now + 10);
@@ -682,6 +708,62 @@ async fn shell_created_linked_docs_stay_listed_with_their_content_across_trash_a
             .flush_session_mutations(&state, &store, now + 30)
             .await
             .expect("flush");
+        if doc == FIRST {
+            let mut replica =
+                WorkspaceDb::from_root_update_v1(ws_id, "u-linked", 31, &root, &[]).unwrap();
+            assert!(replica.root().list_pages().unwrap().is_empty());
+            let mut page = PageDocSession::new(doc, 32).unwrap();
+            let pushes = peer.take_pushes();
+            assert_eq!(pushes.len(), 3);
+            let keys: Vec<_> = pushes
+                .iter()
+                .map(|p| {
+                    p.address
+                        .workspace_storage_key(&p.address.scope, ws_id)
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(keys, [ws_id, "db$docProperties", doc]);
+            replica
+                .apply_remote_root_update(&pushes[0].update_v1)
+                .unwrap();
+            let table = TableDocId::parse(&keys[1], "u-linked").unwrap();
+            replica.load_table_doc(table, &pushes[1].update_v1).unwrap();
+            page.apply_remote_update_v1(&pushes[2].update_v1).unwrap();
+            let row = replica.root().get_page(doc).unwrap().unwrap();
+            assert_eq!(row.updated_date_ms, Some(now + 30));
+            let entry = WorkspaceDirectory::new(replica)
+                .get_doc(&DocId::new(doc).unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!((entry.title.as_str(), entry.mode), (title, mode));
+            assert!(page.read_page_snapshot().unwrap().block("seed-p").is_some());
+
+            let mut host = MemoryHostBridge::new(HostKind::Native, "cloud");
+            let session = bridge.session_mut();
+            let mut remaining = session.pending_push_doc_ids();
+            assert_eq!(remaining.len(), pushes.len());
+            for (index, push) in pushes.into_iter().enumerate() {
+                let time = now + 40 + index as i64;
+                peer.set_event(PeerSyncEvent::Committed {
+                    receipt: CommitReceipt {
+                        address: push.address,
+                        seq: push.seq,
+                    },
+                    timestamp_ms: time,
+                });
+                session
+                    .on_tick(&mut host, "https://app.affine.pro", time)
+                    .unwrap();
+                store
+                    .flush_session_mutations(session, None, time)
+                    .await
+                    .unwrap();
+                remaining.retain(|key| key != &keys[index]);
+                assert_eq!(session.pending_push_doc_ids(), remaining);
+                assert!(peer.take_pushes().is_empty());
+            }
+        }
         drop(bridge);
         store.close().await;
         now += 100;

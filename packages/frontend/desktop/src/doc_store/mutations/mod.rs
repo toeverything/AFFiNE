@@ -101,6 +101,7 @@ impl DesktopDocStore {
         now_ms: i64,
         intent_id: Option<&str>,
     ) -> String {
+        let now_ms = self.doc_time_ms(now_ms);
         let intent_doc_id =
             intent_id.map(|intent| derive_page_id_for_op(&self.active_workspace().id, intent));
         if let Some(id) = &intent_doc_id
@@ -192,7 +193,7 @@ impl DesktopDocStore {
         };
         if self
             .directory
-            .create_doc(CreateDocRequest {
+            .create_live_doc(CreateDocRequest {
                 id: CreateDocId::explicit(typed_id),
                 title: title.clone(),
                 mode,
@@ -305,19 +306,34 @@ impl DesktopDocStore {
         if self.ensure_doc_hydrated(doc_id).is_err() || !self.docs.contains_key(doc_id) {
             return false;
         }
-        let Ok(id) = DocId::new(doc_id) else {
-            return false;
-        };
-        let renamed_page = match self.with_session(now_ms, |s| {
+        let now_ms = self.doc_time_ms(now_ms);
+        let (renamed_page, date) = match self.with_session(now_ms, |s| {
             s.rename_document(doc_id, new_title, now_ms)?;
-            Ok(s.doc_update_v1(doc_id))
+            let date = s
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .get_page(doc_id)?
+                .and_then(|meta| meta.updated_date_ms);
+            Ok((s.doc_update_v1(doc_id), date))
         }) {
-            Some(Ok(page)) => page,
+            Some(Ok(result)) => result,
             Some(Err(_)) => return false,
-            None => None,
+            None => {
+                let changed = self
+                    .docs
+                    .get(doc_id)
+                    .is_some_and(|doc| doc.meta.title != new_title);
+                (None, changed.then_some(now_ms))
+            }
         };
         if self.directory.db().root().is_meta_initialized()
-            && self.directory.rename_doc(&id, new_title).is_err()
+            && self
+                .directory
+                .db_mut()
+                .edit_page_meta(doc_id, Some(new_title), date)
+                .is_err()
         {
             return false;
         }

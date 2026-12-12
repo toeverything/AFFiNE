@@ -77,6 +77,7 @@ impl ConnectedWorkspace {
     /// Write the queued media and the session mutations of `bridge` to SQLite, and checkpoint
     /// the WAL after rows were written. Returns the number of written rows.
     fn commit(&self, bridge: &mut MobileWorkspaceBridge, now_ms: i64) -> ClientResult<usize> {
+        bridge.session_mut().flush_page_edits(now_ms, true)?;
         self.host.save_local_with(|runtime, store| {
             let written = runtime.block_on(bridge.commit_to_store(store, now_ms))?;
             if written > 0 {

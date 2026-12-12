@@ -60,6 +60,7 @@ impl SqliteWorkspaceStore {
         peer: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<usize> {
+        session.flush_page_edits(now_ms, false)?;
         self.persist_queued_blobs(session, peer).await?;
         struct FlushRollbackGuard<'a> {
             session: &'a mut WorkspaceSession,

@@ -25,7 +25,7 @@ use affine_desktop::{
             web_sign_out_copy,
         },
     },
-    doc_store::{PendingUpdates, merge_pending_updates},
+    doc_store::{PendingUpdates, flush_pending_updates, merge_pending_updates},
 };
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast as _, prelude::*};
@@ -75,7 +75,8 @@ impl Replica {
 
     /// Merge the editor queue, exchange frames when `sends`, and write the result to the store.
     fn tick_sending(&mut self, docs: &[String], sends: bool, now: i64) -> ClientResult<()> {
-        let mut session = self.session.lock().map_err(Self::lock_error)?;
+        let shared = self.session.clone();
+        let mut session = shared.lock().map_err(Self::lock_error)?;
         merge_pending_updates(&self.editor, &mut session, now)?;
         self.control.update(
             docs.iter()
@@ -91,6 +92,27 @@ impl Replica {
         } else {
             Ok(())
         };
+        self.persist(&mut session)?;
+        sync?;
+        if !online {
+            return Ok(());
+        }
+        match session.sync_status() {
+            WorkspaceSyncStatus::AuthRequired => Err(RemoteError::SessionExpired.into()),
+            WorkspaceSyncStatus::PermissionRevoked => Err(RemoteError::PermissionRevoked.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Save the final editor state without driving the network.
+    pub(crate) fn flush(&mut self, now: i64) -> ClientResult<()> {
+        let shared = self.session.clone();
+        let mut session = shared.lock().map_err(Self::lock_error)?;
+        flush_pending_updates(&self.editor, &mut session, now)?;
+        self.persist(&mut session)
+    }
+
+    fn persist(&mut self, session: &mut WorkspaceSession) -> ClientResult<()> {
         for (update, receipt) in session.drain_web_replica_updates() {
             if let Some(seq) = receipt {
                 let required = self.unpushed.entry(update.doc_id.clone()).or_default();
@@ -103,19 +125,19 @@ impl Replica {
                 receipt.is_some(),
             ));
         }
-        crate::blobs::queue_blob_writes(&mut session, &self.pending_ops);
+        crate::blobs::queue_blob_writes(session, &self.pending_ops);
         for id in session.drain_pending_deleted_docs() {
             self.unpushed.remove(&id);
             self.pending_ops
                 .push(&storage_op(&id, "delete", true.into(), false));
             self.deleted.insert(id);
         }
-        let settled = web_acknowledged_docs(&session, &self.unpushed);
+        let settled = web_acknowledged_docs(session, &self.unpushed);
         let acknowledged = settled
             .iter()
             .map(|id| JsValue::from_str(id))
             .collect::<Array>();
-        let settled_deletes = web_acknowledged_deletes(&session, &self.deleted);
+        let settled_deletes = web_acknowledged_deletes(session, &self.deleted);
         let acknowledged_deletes = settled_deletes
             .iter()
             .map(|id| JsValue::from_str(id))
@@ -132,15 +154,7 @@ impl Replica {
         for id in settled_deletes {
             self.deleted.remove(&id);
         }
-        sync?;
-        if !online {
-            return Ok(());
-        }
-        match session.sync_status() {
-            WorkspaceSyncStatus::AuthRequired => Err(RemoteError::SessionExpired.into()),
-            WorkspaceSyncStatus::PermissionRevoked => Err(RemoteError::PermissionRevoked.into()),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
     /// Read blobs in each active tab. Only the tab with the write lease uploads them.
@@ -182,7 +196,8 @@ impl Replica {
             .filter(|error| *error == RemoteError::PermissionRevoked)
     }
 
-    fn pending(&self) -> ClientResult<usize> {
+    fn pending(&mut self) -> ClientResult<usize> {
+        self.flush(js_sys::Date::now() as i64)?;
         let session = self.session.lock().map_err(Self::lock_error)?;
         let editor = self.editor.lock().map_err(Self::lock_error)?;
         let statuses = session.sync_status();
@@ -205,7 +220,7 @@ impl Replica {
     }
 
     fn collect_write_snapshot(
-        &self,
+        &mut self,
         workspace_id: &str,
         out: &mut affine_desktop::cloud::PendingWriteSnapshot,
     ) -> ClientResult<()> {
@@ -396,18 +411,22 @@ impl DesktopCloudHost for WebHost {
                     workspace_id,
                 } => {
                     let mut replicas = self.replicas.borrow_mut();
+                    let mut result = Ok(());
                     for ((account, id), replica) in replicas.iter_mut() {
                         if &scope == account
                             && workspace_id.as_ref().is_none_or(|wanted| wanted == id)
                         {
                             replica.active = false;
                             replica.events.set_enabled(false);
+                            let saved = replica.flush(js_sys::Date::now() as i64);
                             let mut session =
-                                replica.session.lock().map_err(Replica::lock_error)?;
+                                replica.session.lock().unwrap_or_else(|e| e.into_inner());
                             replica.blobs.stop(Some(&mut session));
-                            replica.socket.stop(&mut session, now)?;
+                            let stopped = replica.socket.stop(&mut session, now);
+                            result = result.and(stopped).and(saved);
                         }
                     }
+                    result?;
                 }
                 AuthEffect::DiscardUnsynced { scope } => {
                     let workspaces = self
@@ -428,9 +447,9 @@ impl DesktopCloudHost for WebHost {
                 }
                 AuthEffect::SaveLocalCopy { scope } => {
                     let workspaces = {
-                        let replicas = self.replicas.borrow();
+                        let mut replicas = self.replicas.borrow_mut();
                         let mut workspaces = Vec::new();
-                        for ((account, id), replica) in replicas.iter() {
+                        for ((account, id), replica) in replicas.iter_mut() {
                             if account == &scope && replica.pending()? > 0 {
                                 workspaces.push((id.clone(), replica.session.clone()));
                             }
@@ -464,8 +483,8 @@ impl DesktopCloudHost for WebHost {
     fn pending_changes<'a>(&'a mut self, scope: &'a AccountScope) -> SourceFuture<'a, usize> {
         Box::pin(async move {
             self.replicas
-                .borrow()
-                .iter()
+                .borrow_mut()
+                .iter_mut()
                 .filter(|((account, _), _)| account == scope)
                 .try_fold(0usize, |total, (_, replica)| {
                     Ok(total.saturating_add(replica.pending()?))
@@ -479,7 +498,7 @@ impl DesktopCloudHost for WebHost {
     ) -> SourceFuture<'a, affine_desktop::cloud::PendingWriteSnapshot> {
         Box::pin(async move {
             let mut snap = affine_desktop::cloud::PendingWriteSnapshot::default();
-            for ((account, ws_id), replica) in self.replicas.borrow().iter() {
+            for ((account, ws_id), replica) in self.replicas.borrow_mut().iter_mut() {
                 if account == scope {
                     replica.collect_write_snapshot(ws_id, &mut snap)?;
                 }
@@ -630,7 +649,8 @@ impl DesktopCloudHost for WebHost {
         let cookie = self.web_cookie_scope();
         let mut replicas = self.replicas.borrow_mut();
         for ((scope, id), replica) in replicas.iter_mut() {
-            if replica.active && cookie.as_ref() != Some(scope) {
+            let expired = replica.active && cookie.as_ref() != Some(scope);
+            if expired {
                 replica.active = false;
                 replica.events.set_enabled(false);
                 // The cookie names another account, or none: the session endpoint decides.
@@ -640,7 +660,11 @@ impl DesktopCloudHost for WebHost {
                 .filter(|(account, workspace, _)| *account == scope && *workspace == id)
                 .map_or(&[][..], |(_, _, docs)| docs);
             let sending = sends(scope, id);
-            let sync = replica.tick_sending(docs, sending, now);
+            let sync = if expired {
+                replica.flush(now)
+            } else {
+                replica.tick_sending(docs, sending, now)
+            };
             if let Some((ports, wake)) = &self.blob_sync
                 && let Some(error) = replica.tick_blobs(sending && sync.is_ok(), ports, wake, now)
             {
@@ -666,11 +690,12 @@ impl DesktopCloudHost for WebHost {
     }
 
     fn close_web_workspace(&mut self, scope: &AccountScope, id: &str) {
-        if let Some(replica) = self
+        if let Some(mut replica) = self
             .replicas
             .borrow_mut()
             .remove(&(scope.clone(), id.into()))
         {
+            let _ = replica.flush(js_sys::Date::now() as i64);
             let _ = replica.io.close();
         }
     }

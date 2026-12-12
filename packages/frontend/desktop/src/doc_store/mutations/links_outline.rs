@@ -307,7 +307,7 @@ impl DesktopDocStore {
         let Ok(snapshot) = session.read_page_snapshot() else {
             return;
         };
-        let _ = self.directory.create_doc(CreateDocRequest {
+        let _ = self.directory.create_live_doc(CreateDocRequest {
             id: CreateDocId::explicit(doc_id.clone()),
             title: meta.title.clone(),
             mode: meta.default_mode,
@@ -368,6 +368,36 @@ mod tests {
         load::record_deferred_session_docs, merge_pending_updates,
         mutations::tests::bind_test_writer,
     };
+
+    #[test]
+    fn only_a_new_showcase_journal_takes_the_seed_time() {
+        use affine_store::{directory::WorkspaceDirectory, workspace_db::WorkspaceDb};
+
+        let id = "doc-journal-today";
+        let now = 1_800_000_000_000;
+        for existing in [false, true] {
+            let mut db = WorkspaceDb::new("space", "user", 1);
+            db.initialize_meta().unwrap();
+            let mut store = DesktopDocStore::showcase_shell(WorkspaceDirectory::new(db));
+            if existing {
+                store
+                    .directory
+                    .create_doc(CreateDocRequest {
+                        id: CreateDocId::explicit(DocId::new(id).unwrap()),
+                        title: String::new(),
+                        mode: DocMode::Page,
+                        now_ms: 10,
+                    })
+                    .unwrap();
+            }
+            for time in [now, now + 1] {
+                store.seed_doc_journal("2026-12-09", time).unwrap();
+                let page = store.directory.db().root().get_page(id).unwrap().unwrap();
+                assert_eq!(page.updated_date_ms, (!existing).then_some(now));
+                assert_eq!(page.create_date_ms, if existing { 10 } else { now });
+            }
+        }
+    }
 
     fn reference_full_scan_backlinks<'a>(
         store: &'a DesktopDocStore,

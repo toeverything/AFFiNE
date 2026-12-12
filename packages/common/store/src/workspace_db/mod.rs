@@ -166,7 +166,19 @@ impl WorkspaceDb {
         title: &str,
         create_date_ms: i64,
     ) -> StoreResult<CreatePageOutcome> {
-        let outcome = self.root.create_page(id_source, title, create_date_ms)?;
+        self.create_page_with_dates(id_source, title, create_date_ms, None)
+    }
+
+    pub(crate) fn create_page_with_dates(
+        &mut self,
+        id_source: PageIdSource<'_>,
+        title: &str,
+        create_date_ms: i64,
+        updated_date_ms: Option<i64>,
+    ) -> StoreResult<CreatePageOutcome> {
+        let outcome =
+            self.root
+                .create_page_with_dates(id_source, title, create_date_ms, updated_date_ms)?;
         if let Some(ref bytes) = outcome.update {
             self.record_update(self.space_id.clone(), bytes.clone());
         }
@@ -189,7 +201,17 @@ impl WorkspaceDb {
 
     /// Rename a page in the root doc and record any emitted update.
     pub fn rename_page(&mut self, page_id: &str, new_title: &str) -> StoreResult<Option<Vec<u8>>> {
-        let update = self.root.rename_page(page_id, new_title)?;
+        self.edit_page_meta(page_id, Some(new_title), None)
+    }
+
+    /// Commit the title and edit time of one page in a single root update.
+    pub fn edit_page_meta(
+        &mut self,
+        page_id: &str,
+        title: Option<&str>,
+        updated_date_ms: Option<i64>,
+    ) -> StoreResult<Option<Vec<u8>>> {
+        let update = self.root.edit_page_meta(page_id, title, updated_date_ms)?;
         if let Some(ref bytes) = update {
             self.record_update(self.space_id.clone(), bytes.clone());
         }

@@ -27,12 +27,31 @@ pub fn merge_pending_updates(
     session: &mut WorkspaceSession,
     time: i64,
 ) -> ClientResult<()> {
+    merge_edits(pending, session, time, false)
+}
+
+/// Finish the editor queue and the last edit time before a save or an account change.
+pub fn flush_pending_updates(
+    pending: &PendingUpdates,
+    session: &mut WorkspaceSession,
+    time: i64,
+) -> ClientResult<()> {
+    merge_edits(pending, session, time, true)
+}
+
+fn merge_edits(
+    pending: &PendingUpdates,
+    session: &mut WorkspaceSession,
+    time: i64,
+    flush: bool,
+) -> ClientResult<()> {
     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
     while let Some((doc_id, bytes)) = pending.front() {
         session.merge_local_doc_update(doc_id, bytes, time)?;
         pending.pop_front();
     }
-    Ok(())
+    drop(pending);
+    session.flush_page_edits(time, flush)
 }
 
 /// The connected session bound to one workspace of the store.
@@ -114,6 +133,13 @@ impl SessionWriter {
 }
 
 impl DesktopDocStore {
+    /// A shell command can carry a logical ordering key. Document edits use the host time.
+    pub(crate) fn doc_time_ms(&self, supplied_ms: i64) -> i64 {
+        self.wall_clock
+            .as_ref()
+            .map_or(supplied_ms, |clock| clock())
+    }
+
     pub(crate) fn editor_awareness(&self) -> Option<(&AwarenessWorkspace, SyncWake, &str)> {
         let writer = self
             .writer
@@ -200,6 +226,7 @@ impl DesktopDocStore {
         now_ms: i64,
         op: impl FnOnce(&mut WorkspaceSession) -> ClientResult<T>,
     ) -> Option<ClientResult<T>> {
+        let now_ms = self.doc_time_ms(now_ms);
         let writer = self.active_writer()?;
         let wake = writer.wake.clone();
         let queued = !writer

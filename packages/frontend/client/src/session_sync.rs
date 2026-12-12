@@ -371,6 +371,7 @@ impl WorkspaceSession {
         url: &str,
         now_ms: i64,
     ) -> ClientResult<Vec<PeerSyncEvent>> {
+        self.flush_page_edits(now_ms, false)?;
         self.on_peer_input(host, url, PeerInput::Tick, now_ms)
     }
 

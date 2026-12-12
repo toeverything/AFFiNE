@@ -24,10 +24,13 @@ impl DesktopShellView {
             return 0;
         };
         let queued = binding.editor_updates.lock().map_or(1, |queue| queue.len());
-        let unpushed = binding
-            .session
-            .lock()
-            .map_or(1, |session| session.pending_push_doc_ids().len());
+        let unpushed = binding.session.lock().map_or(1, |mut session| {
+            let now = self.state.store.doc_time_ms(self.state.logical_clock_ms);
+            if session.flush_page_edits(now, true).is_err() {
+                return 1;
+            }
+            session.pending_push_doc_ids().len()
+        });
         queued.saturating_add(unpushed)
     }
 
@@ -228,10 +231,10 @@ impl DesktopShellView {
                         let mut session = source_session
                             .lock()
                             .map_err(|_| anyhow::anyhow!("Cannot read the workspace session"))?;
-                        crate::doc_store::merge_pending_updates(
+                        crate::doc_store::flush_pending_updates(
                             &editor_updates,
                             &mut session,
-                            this.state.logical_clock_ms,
+                            this.state.store.doc_time_ms(this.state.logical_clock_ms),
                         )?;
                         let snapshot = this.state.store.snapshot_workspace_for_local_copy(
                             &shell_id, &local_id, &session, blobs,

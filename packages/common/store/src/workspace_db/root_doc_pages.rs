@@ -282,7 +282,7 @@ impl WorkspaceRootDoc {
     }
 }
 
-fn any_to_i64(value: &SessionReadValue) -> Option<i64> {
+pub(super) fn any_to_i64(value: &SessionReadValue) -> Option<i64> {
     match value {
         SessionReadValue::Any(Any::Integer(n)) => Some(i64::from(*n)),
         SessionReadValue::Any(Any::BigInt64(n)) => Some(*n),

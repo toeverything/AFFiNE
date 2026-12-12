@@ -41,14 +41,14 @@ impl DesktopAppState {
     /// Attach the host wall clock and seed the logical clock from its current reading.
     pub(crate) fn set_wall_clock(&mut self, now_ms: Rc<dyn Fn() -> i64>) -> i64 {
         let current = now_ms();
-        self.wall_clock = Some(now_ms);
+        self.store.wall_clock = Some(now_ms);
         self.seed_clock_ms(current);
         current
     }
 
     /// Return the next strictly increasing Unix millisecond timestamp for a shell mutation.
     pub(crate) fn next_timestamp_ms(&mut self) -> i64 {
-        let next = if let Some(clock) = &self.wall_clock {
+        let next = if let Some(clock) = &self.store.wall_clock {
             stored_ms(clock())
                 .unwrap_or(0)
                 .max(self.logical_clock_ms + 1)
