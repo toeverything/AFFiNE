@@ -60,6 +60,19 @@ struct MountedEditor {
     _subscription: ui::Subscription,
 }
 
+impl MountedEditor {
+    fn hide(&mut self, cx: &mut Context<DesktopShellView>) {
+        self.entity.update(cx, |view, cx| {
+            view.cancel_media_pick();
+            view.invalidate_download_feedback();
+            view.clear_wasm_html_embeds();
+            if self.awareness.take().is_some() {
+                view.clear_embedded_awareness(cx);
+            }
+        });
+    }
+}
+
 /// Manages mounted interactive `Entity<PlaygroundView>` instances across split panes and `PeekView`.
 #[derive(Default)]
 pub struct DesktopEditorHost {
@@ -93,11 +106,13 @@ fn to_pg_mode(mode: DocViewMode) -> PlaygroundMode {
 fn load_doc_into_playground(
     view: &mut PlaygroundView,
     doc_id: &str,
-    workspace_id: &str,
+    store: &DesktopDocStore,
     source_session: &PageDocSession,
     initial_blobs: Option<HashMap<String, Arc<Vec<u8>>>>,
     cx: &mut Context<PlaygroundView>,
 ) -> (u64, Vec<u8>) {
+    view.cancel_media_pick();
+    let workspace_id = &store.active_workspace().id;
     let update = source_session.encode_update_v1().unwrap_or_default();
     view.edit_document(cx, |doc_state| {
         if let Ok(client_id) = try_random_client_id()
@@ -116,12 +131,18 @@ fn load_doc_into_playground(
                 }
             }
             doc_state.workspace = ws;
-            if let Some(blobs) = initial_blobs {
+            if store.has_readonly_sqlite_backing() {
+                doc_state.blobs = Default::default();
+            } else if let Some(blobs) = initial_blobs {
                 doc_state.blobs.replace_synced(blobs);
             }
         }
     });
     view.set_active_page_id(doc_id, cx);
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(backing) = &store.sqlite_backing {
+        mount::load_sqlite_media(view, backing, cx);
+    }
     view.document()
         .workspace
         .page(doc_id)
@@ -480,12 +501,7 @@ impl DesktopEditorHost {
                     view.set_host_embeds_shielded(panes_shielded, cx)
                 });
             } else {
-                mounted.entity.read(cx).clear_wasm_html_embeds();
-                if mounted.awareness.take().is_some() {
-                    mounted
-                        .entity
-                        .update(cx, PlaygroundView::clear_embedded_awareness);
-                }
+                mounted.hide(cx);
             }
         }
         if let Some(mounted) = &mut self.peek_editor {
@@ -494,12 +510,7 @@ impl DesktopEditorHost {
                     .entity
                     .update(cx, |view, cx| view.set_host_embeds_shielded(false, cx));
             } else {
-                mounted.entity.read(cx).clear_wasm_html_embeds();
-                if mounted.awareness.take().is_some() {
-                    mounted
-                        .entity
-                        .update(cx, PlaygroundView::clear_embedded_awareness);
-                }
+                mounted.hide(cx);
             }
         }
     }

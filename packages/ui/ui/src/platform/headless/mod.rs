@@ -452,6 +452,8 @@ impl PlatformWindow for HeadlessWindow {
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
 }
 
+type PathReply<T> = oneshot::Receiver<Result<Option<T>>>;
+
 /// Deterministic headless `Platform` backed by `TestScheduler`, real text shaping
 /// (`AppleTextSystem` / `CosmicTextSystem`), and a real offscreen GPU renderer.
 pub struct HeadlessPlatform {
@@ -464,6 +466,8 @@ pub struct HeadlessPlatform {
     active_window: RefCell<Option<AnyWindowHandle>>,
     windows: RefCell<Vec<HeadlessWindow>>,
     clipboard: Mutex<Option<ClipboardItem>>,
+    next_open: RefCell<Option<PathReply<Vec<PathBuf>>>>,
+    next_save: RefCell<Option<PathReply<PathBuf>>>,
     weak: Weak<Self>,
 }
 
@@ -537,12 +541,28 @@ impl HeadlessPlatform {
             active_window: RefCell::new(None),
             windows: RefCell::new(Vec::new()),
             clipboard: Mutex::new(None),
+            next_open: RefCell::default(),
+            next_save: RefCell::default(),
             weak: weak.clone(),
         })
     }
 
     pub fn scheduler(&self) -> &Arc<TestScheduler> {
         &self.scheduler
+    }
+
+    /// Supply one answer to the next file picker on this platform.
+    pub fn next_open_dialog(&self) -> oneshot::Sender<Result<Option<Vec<PathBuf>>>> {
+        let (send, receive) = oneshot::channel();
+        self.next_open.replace(Some(receive));
+        send
+    }
+
+    /// Supply one answer to the next save dialog on this platform.
+    pub fn next_save_dialog(&self) -> oneshot::Sender<Result<Option<PathBuf>>> {
+        let (send, receive) = oneshot::channel();
+        self.next_save.replace(Some(receive));
+        send
     }
 
     pub fn advance_clock(&self, delta: Duration) {
@@ -642,7 +662,9 @@ impl Platform for HeadlessPlatform {
         &self,
         _options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
-        oneshot::channel().1
+        self.next_open
+            .take()
+            .unwrap_or_else(|| oneshot::channel().1)
     }
 
     fn prompt_for_new_path(
@@ -650,7 +672,9 @@ impl Platform for HeadlessPlatform {
         _directory: &Path,
         _suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
-        oneshot::channel().1
+        self.next_save
+            .take()
+            .unwrap_or_else(|| oneshot::channel().1)
     }
 
     fn can_select_mixed_files_and_dirs(&self) -> bool {

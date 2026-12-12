@@ -514,7 +514,10 @@ mod tests {
         let sink: Rc<RefCell<Vec<DownloadedBlob>>> = Rc::default();
         let received = sink.clone();
         session.view(|v, cx| {
-            v.set_on_blob_download(Some(Box::new(move |blob| received.borrow_mut().push(blob))));
+            v.set_on_blob_download(Some(Box::new(move |blob, _, _| {
+                received.borrow_mut().push(blob);
+                ui::Task::ready(true)
+            })));
             cx.notify();
         });
         assert!(
@@ -1322,7 +1325,10 @@ mod tests {
         let received: Rc<RefCell<Vec<DownloadedBlob>>> = Rc::default();
         let sink = received.clone();
         session.view(|v, cx| {
-            v.set_on_blob_download(Some(Box::new(move |blob| sink.borrow_mut().push(blob))));
+            v.set_on_blob_download(Some(Box::new(move |blob, _, _| {
+                sink.borrow_mut().push(blob);
+                ui::Task::ready(true)
+            })));
             cx.notify();
         });
         let frame = session.settle();

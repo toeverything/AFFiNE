@@ -17,7 +17,7 @@ pub(super) use super::{
 use media_insert::sniff_image_mime_and_ext;
 
 impl PlaygroundView {
-    pub(super) fn active_mode_readonly(&self) -> bool {
+    pub(crate) fn active_mode_readonly(&self) -> bool {
         (self.mode == PlaygroundMode::Page && self.page_readonly)
             || (self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly)
     }
@@ -268,7 +268,7 @@ impl PlaygroundView {
 
     /// Non-mutating check that `request_id` still matches the active, writable origin page & anchor.
     pub(crate) fn is_media_pick_request_valid(&self, request_id: u64) -> bool {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return false;
         }
         self.pending_media_pick.as_ref().is_some_and(|p| {

@@ -746,8 +746,9 @@ fn canvas_media_download_requires_host_channel_and_cached_bytes() {
                             .insert(source_id.into(), payload.clone().into());
                     }
                     if has_callback {
-                        v.set_on_blob_download(Some(Box::new(move |blob| {
+                        v.set_on_blob_download(Some(Box::new(move |blob, _, _| {
                             sink.borrow_mut().push(blob);
+                            ui::Task::ready(true)
                         })));
                     } else {
                         v.set_on_blob_download(None);

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use playground::PlaygroundView;
+use playground::{DownloadOrigin, DownloadedBlob, PlaygroundView};
 use ui::{App, Entity, PathPromptOptions, Window};
 
 use super::{
@@ -173,6 +173,48 @@ fn capture_png(
     PlaygroundView::capture_full_document_png_with_scale(editor, window, window.scale_factor(), cx)
 }
 
+fn choose_destination(
+    name: &str,
+    cx: &App,
+) -> impl Future<Output = Result<Option<PathBuf>>> + use<> {
+    let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let picked = cx.prompt_for_new_path(&directory, Some(name));
+    async move { picked.await.unwrap_or(Ok(None)) }
+}
+
+pub(crate) fn save_blob(
+    blob: DownloadedBlob,
+    origin: DownloadOrigin,
+    editor: ui::WeakEntity<PlaygroundView>,
+    cx: &mut App,
+) -> ui::Task<bool> {
+    let picked = choose_destination(&blob.filename, cx);
+    cx.spawn(async move |cx| {
+        let result = match picked.await {
+            Ok(Some(path)) => {
+                cx.background_executor()
+                    .spawn(async move {
+                        write_atomic(&path, &blob.bytes)
+                            .with_context(|| format!("Cannot write {}.", blob.filename))
+                    })
+                    .await
+            }
+            Ok(None) => return false,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            let _ = editor.update_in(cx, |view, window, cx| {
+                if view.download_origin() == origin {
+                    let title = affine_i18n::Key::DocExportExportFailed.t(view.locale());
+                    show_error(title, error, window, cx);
+                }
+            });
+            return false;
+        }
+        true
+    })
+}
+
 fn save(
     format: ExportFormat,
     mut file: ExportFile,
@@ -181,8 +223,7 @@ fn save(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let picked = cx.prompt_for_new_path(&directory, Some(&file.name));
+    let picked = choose_destination(&file.name, cx);
     let executor = cx.background_executor().clone();
     let print = format == ExportFormat::Print;
     if print {
@@ -193,8 +234,8 @@ fn save(
     window
         .spawn(cx, async move |cx| {
             let path = match picked.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Err(error)) => {
+                Ok(Some(path)) => path,
+                Err(error) => {
                     let _ = cx.update(|window, cx| show_error(failed_title, error, window, cx));
                     return;
                 }

@@ -19,7 +19,7 @@ mod web;
 mod zip_install;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{choose_files, deliver, deliver_visual};
+pub(crate) use native::{choose_files, deliver, deliver_visual, save_blob};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::{choose_files, deliver, pick_file_head};
 

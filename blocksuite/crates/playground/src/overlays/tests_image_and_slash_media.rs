@@ -58,7 +58,7 @@ fn image_selection_toolbar_resize_align_caption_and_card_view_undo_cleanly() {
     //    saves downloads, so the toolbar offers `Download`.
     app.update(|cx| {
         win.update(cx, |v, _, cx| {
-            v.set_on_blob_download(Some(Box::new(|_| {})));
+            v.set_on_blob_download(Some(Box::new(|_, _, _| ui::Task::ready(false))));
             let y = v
                 .flow_layout()
                 .unwrap()

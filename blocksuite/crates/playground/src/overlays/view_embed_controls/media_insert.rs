@@ -33,7 +33,7 @@ impl PlaygroundView {
         ignore_pending: bool,
         allow_note_fallback: bool,
     ) -> bool {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             if !ignore_pending {
                 self.pending_media_pick = None;
             }
@@ -168,11 +168,10 @@ impl PlaygroundView {
             self.pending_media_pick.take_if(|pending| pending.replace)
         };
         if let Some(pending) = &replacement
-            && (self.active_mode_readonly()
-                || !self
-                    .page_snapshot()
-                    .and_then(|page| page.block(&pending.anchor.0))
-                    .is_some_and(|node| matches!(node.content, BlockContent::Attachment { .. })))
+            && !self
+                .page_snapshot()
+                .and_then(|page| page.block(&pending.anchor.0))
+                .is_some_and(|node| matches!(node.content, BlockContent::Attachment { .. }))
         {
             return Ok(());
         }

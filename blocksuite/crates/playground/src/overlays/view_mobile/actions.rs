@@ -667,8 +667,10 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) -> DocResult {
         self.insert_picked_image_for_request(None, false, bytes, caption, window, cx)
+            .map(|_| ())
     }
 
+    /// Return false if the editor rejects the request or the image data.
     pub(crate) fn insert_picked_image_for_request(
         &mut self,
         request_id: Option<u64>,
@@ -677,14 +679,14 @@ impl PlaygroundView {
         caption: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> DocResult {
+    ) -> DocResult<bool> {
         if !self.validate_media_pick_delivery(request_id, ignore_pending, false) || bytes.is_empty()
         {
-            return Ok(());
+            return Ok(false);
         }
         if bytes.len() > Self::MAX_PICKED_IMAGE_BYTES {
             self.show_timed_context_toast(Key::EditorMediaPickerImageTooLarge.t(self.locale), cx);
-            return Ok(());
+            return Ok(false);
         }
         let Some(crate::block_flow::ImageHeader {
             width: px_w,
@@ -692,7 +694,7 @@ impl PlaygroundView {
             ..
         }) = crate::block_flow::probe_image_header(bytes)
         else {
-            return Ok(());
+            return Ok(false);
         };
         let w = (px_w.max(1) as f64).min(720.0);
         let scale = w / (px_w.max(1) as f64);
@@ -714,7 +716,8 @@ impl PlaygroundView {
             .decode_into_slot(source_id.clone(), &shared_bytes);
         self.queue_blob_upload(source_id, shared_bytes, cx);
         self.env_rev += 1;
-        self.commit_picked_media_block(spec, ignore_pending, false, window, cx)
+        self.commit_picked_media_block(spec, ignore_pending, false, window, cx)?;
+        Ok(true)
     }
 
     pub(crate) fn insert_bookmark_after_block_with(

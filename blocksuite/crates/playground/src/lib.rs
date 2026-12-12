@@ -65,7 +65,7 @@ mod wasm_preview;
 pub use block_flow::ensure_native_preview_providers_installed;
 pub use doc_panel::{DocPanelTab, DocStats, TocHeading, compute_doc_stats, extract_toc_headings};
 pub use editor_session::{EditRejected, PageEdit};
-pub use image_cache::{BlobDownloadFn, DownloadedBlob};
+pub use image_cache::{BlobDownloadFn, DownloadOrigin, DownloadedBlob};
 pub use options::{PlaygroundMode, PlaygroundOptions};
 #[cfg(any(not(target_arch = "wasm32"), feature = "standalone-web"))]
 pub use showcase::seed_showcase_doc;

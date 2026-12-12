@@ -293,7 +293,9 @@ fn image_500ms_hover_inner_bar_and_all_four_corner_handles() {
     // A host with a download channel shows `Download` on images with bytes.
     s.app.update(|cx| {
         s.window
-            .update(cx, |v, _, _| v.set_on_blob_download(Some(Box::new(|_| {}))))
+            .update(cx, |v, _, _| {
+                v.set_on_blob_download(Some(Box::new(|_, _, _| ui::Task::ready(false))))
+            })
             .expect("register download callback")
     });
     let f0 = s.frame();

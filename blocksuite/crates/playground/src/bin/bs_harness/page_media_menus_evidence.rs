@@ -133,7 +133,7 @@ fn session(theme: PlaygroundTheme) -> Result<HeadlessSession> {
     let state = build_doc()?;
     session.view(|v, cx| {
         v.set_attachment_picker(Some(Rc::new(|| {})));
-        v.set_on_blob_download(Some(Box::new(|_| {})));
+        v.set_on_blob_download(Some(Box::new(|_, _, _| ui::Task::ready(false))));
         v.set_document(state, cx);
     })?;
     session.frame()?;

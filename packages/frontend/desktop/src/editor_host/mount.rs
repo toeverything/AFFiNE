@@ -27,6 +27,58 @@ use crate::{
 
 struct ReadonlyPreviewDirectory(directory::DesktopDirectory);
 
+/// Read only the media of the current page from a read-only backup.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn load_sqlite_media(
+    view: &PlaygroundView,
+    backing: &crate::sqlite_loader::SqliteLazyBacking,
+    cx: &Context<PlaygroundView>,
+) {
+    use blocksuite_playground_doc::read::BlockContent;
+
+    let Some(root) = view.page_snapshot().and_then(|page| page.root.as_ref()) else {
+        return;
+    };
+    let sources: std::collections::BTreeSet<_> = root
+        .walk()
+        .filter_map(|node| match &node.content {
+            BlockContent::Image { source_id, .. } | BlockContent::Attachment { source_id, .. }
+                if !source_id.is_empty() =>
+            {
+                Some(source_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    if sources.is_empty() {
+        return;
+    }
+    let generation = view.page_generation();
+    let backing = backing.clone();
+    cx.spawn(async move |editor, cx| {
+        let blobs = cx
+            .background_executor()
+            .spawn(async move {
+                sources
+                    .into_iter()
+                    .filter_map(|key| {
+                        let bytes = backing.load_blob(&key).ok().flatten()?;
+                        Some((key, Arc::new(bytes)))
+                    })
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .await;
+        if !blobs.is_empty() {
+            let _ = editor.update(cx, |view, cx| {
+                if view.page_generation() == generation {
+                    view.edit_document(cx, |doc| doc.blobs.replace_synced(blobs));
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 fn bind_awareness(
     view: &mut PlaygroundView,
     doc_id: &str,
@@ -191,6 +243,14 @@ impl DesktopEditorHost {
             view.set_web_desktop_link_mode(cfg!(target_arch = "wasm32"));
             view.set_embedded_bounds(width, height);
             self.host_settings.apply_to_new_view(view, cx);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                view.register_platform_file_pickers(cx);
+                let editor = cx.weak_entity();
+                view.set_on_blob_download(Some(Box::new(move |blob, origin, app| {
+                    crate::import_export::save_blob(blob, origin, editor.clone(), app)
+                })));
+            }
             if let Some(pane_id) = pane_id {
                 bind_doc_info(view, pane_id, workspace_id, shell.clone(), cx);
                 view.set_on_presentation_fullscreen_change(move |_| fullscreen_callback.set(true));
@@ -217,7 +277,7 @@ impl DesktopEditorHost {
             let (rev, state) = load_doc_into_playground(
                 view,
                 doc_id,
-                workspace_id,
+                store,
                 &entry.session,
                 Some(initial_blobs),
                 cx,
@@ -324,7 +384,6 @@ impl DesktopEditorHost {
     ) -> Option<Entity<PlaygroundView>> {
         let entry = store.get_doc(doc_id)?;
         let readonly = readonly || store.is_readonly_sqlite() || entry.meta.trashed;
-        let workspace_id = &store.active_workspace().id;
         let switched_doc = mounted.doc_id != doc_id;
         let awareness = store.editor_awareness();
         let awareness_changed = match (&mounted.awareness, &awareness) {
@@ -348,7 +407,7 @@ impl DesktopEditorHost {
                 Some(load_doc_into_playground(
                     view,
                     doc_id,
-                    workspace_id,
+                    store,
                     &entry.session,
                     None,
                     cx,

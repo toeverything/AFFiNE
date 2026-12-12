@@ -328,7 +328,6 @@ impl SlashCommand {
                 | Self::Callout
                 | Self::Align(_)
                 | Self::Style(_)
-                | Self::Pdf
                 | Self::Embed(_)
                 | Self::EdgelessFrame
                 | Self::EdgelessMindMap

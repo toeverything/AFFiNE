@@ -34,8 +34,16 @@ pub struct DownloadedBlob {
     pub bytes: Vec<u8>,
 }
 
-/// Host callback that takes ownership of each downloaded blob.
-pub type BlobDownloadFn = Box<dyn FnMut(DownloadedBlob)>;
+/// Return true only after the host saves the file. Cancellation and errors return false.
+pub type BlobDownloadFn =
+    Box<dyn FnMut(DownloadedBlob, DownloadOrigin, &mut ui::App) -> ui::Task<bool>>;
+
+/// One visit to a page in a visible editor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DownloadOrigin {
+    page: u64,
+    visibility: u64,
+}
 
 fn image_ext_and_mime(bytes: &[u8]) -> (&'static str, &'static str) {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -105,6 +113,7 @@ pub(crate) struct ImageStore {
     dirty_sources: Option<BTreeSet<String>>,
     pending_dropped: HashMap<ImageId, Arc<RenderImage>>,
     download_sink: Option<BlobDownloadFn>,
+    download_visibility: u64,
     /// Number of the browser decode that each source waits for; a newer slot drops its result.
     decodes_in_flight: HashMap<String, u64>,
     decode_counter: u64,
@@ -128,18 +137,6 @@ impl ImageStore {
     /// needs a registered callback.
     pub(crate) fn can_deliver_downloads(&self) -> bool {
         cfg!(target_family = "wasm") || self.download_sink.is_some()
-    }
-
-    /// Hand `blob` to the host callback, or else to the browser. Returns `false` when nothing
-    /// took it.
-    fn deliver_download(&mut self, blob: DownloadedBlob) -> bool {
-        match self.download_sink.as_mut() {
-            Some(sink) => {
-                sink(blob);
-                true
-            }
-            None => web_download(&blob),
-        }
     }
 
     pub(crate) fn queue_retired(&mut self, img: Arc<RenderImage>) {
@@ -435,6 +432,18 @@ impl PlaygroundView {
         self.images.download_sink = callback;
     }
 
+    /// Invalidate pending messages when the host hides the editor. The file writes continue.
+    pub fn invalidate_download_feedback(&mut self) {
+        self.images.download_visibility = self.images.download_visibility.wrapping_add(1);
+    }
+
+    pub fn download_origin(&self) -> DownloadOrigin {
+        DownloadOrigin {
+            page: self.page_generation(),
+            visibility: self.images.download_visibility,
+        }
+    }
+
     /// Whether `source_id` has non-empty bytes cached in the document blob store.
     pub(crate) fn has_blob_bytes(&self, source_id: &str) -> bool {
         !source_id.is_empty()
@@ -452,7 +461,7 @@ impl PlaygroundView {
 
     /// Download the bytes of an `affine:image` or `affine:attachment` block through the single
     /// host/Web download channel. Checks channel availability before copying blob bytes and shows
-    /// confirmation only after the host or browser took the bytes.
+    /// confirmation after the host saves the file or the browser starts the download.
     pub(crate) fn download_media_block(&mut self, block_id: &str, cx: &mut Context<Self>) -> bool {
         if !self.images.can_deliver_downloads() {
             return false;
@@ -517,17 +526,32 @@ impl PlaygroundView {
             mime_type,
             bytes,
         };
-        if self.images.deliver_download(blob) {
-            let toast = if is_image {
-                Key::EditorDownloadToastImage
-            } else {
-                Key::EditorDownloadToastFile
-            };
+        let toast = if is_image {
+            Key::EditorDownloadToastImage
+        } else {
+            Key::EditorDownloadToastFile
+        };
+        let origin = self.download_origin();
+        if let Some(save) = self.images.download_sink.as_mut() {
+            let saved = save(blob, origin, cx);
+            cx.spawn(async move |view, cx| {
+                if saved.await {
+                    let _ = view.update(cx, |view, cx| {
+                        if view.download_origin() == origin {
+                            view.show_timed_context_toast(toast.t(view.locale), cx);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        } else if web_download(&blob) {
             self.show_timed_context_toast(toast.t(self.locale), cx);
             cx.notify();
-            return true;
+        } else {
+            return false;
         }
-        false
+        true
     }
 }
 

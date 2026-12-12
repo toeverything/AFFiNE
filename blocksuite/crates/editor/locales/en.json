@@ -638,6 +638,7 @@
   "editor.linked_doc_menu.new_named_edgeless": "New \"{query}\" edgeless",
   "editor.linked_doc_title_prompt.message": "Enter a title for the new doc.",
   "editor.media_picker.attachment_too_large": "Attachment exceeds 64 MB limit",
+  "editor.media_picker.failed": "Could not add one or more files.",
   "editor.media_picker.image_too_large": "Image exceeds 32 MB limit",
   "editor.mindmap_style.style_1": "Style 1",
   "editor.mindmap_style.style_2": "Style 2",

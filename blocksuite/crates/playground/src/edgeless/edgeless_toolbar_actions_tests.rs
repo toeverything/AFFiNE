@@ -338,7 +338,10 @@ fn media_open_embed_doc_info_reload_download_toggle_and_canvas_block_duplicate()
 
             let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let sink = seen.clone();
-            v.set_on_blob_download(Some(Box::new(move |blob| sink.borrow_mut().push(blob))));
+            v.set_on_blob_download(Some(Box::new(move |blob, _, _| {
+                sink.borrow_mut().push(blob);
+                ui::Task::ready(true)
+            })));
             v.apply_edgeless_element_action(EdgelessElementAction::MediaDownload, cx);
             let downloads = seen.borrow();
             assert_eq!(downloads.len(), 1);

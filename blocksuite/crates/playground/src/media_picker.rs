@@ -78,127 +78,140 @@ fn infer_attachment_mime(name: &str) -> &'static str {
 }
 
 fn make_platform_picker_callback(
-    win: ui::WindowHandle<PlaygroundView>,
+    editor: ui::WeakEntity<PlaygroundView>,
     req_cell: std::rc::Rc<std::cell::Cell<u64>>,
-    app_handle: ui::AsyncApp,
-    max_bytes: u64,
+    app: ui::AsyncApp,
     is_attachment: bool,
-) -> std::rc::Rc<dyn Fn()> {
+) -> crate::ImagePickerFn {
     std::rc::Rc::new(move || {
         let req_id = req_cell.get();
         if req_id == 0 {
             return;
         }
-        let app = app_handle.clone();
-        let app2 = app_handle.clone();
-        app.spawn(async move |_| {
-            let rx = app2.update(|cx| {
+        let editor = editor.clone();
+        app.spawn(async move |app| {
+            let valid = |app: &ui::AsyncApp| {
+                editor
+                    .read_with(app, |view, _| view.is_media_pick_request_valid(req_id))
+                    .unwrap_or(false)
+            };
+            if !valid(app) {
+                return;
+            }
+            let picked = app.update(|cx| {
                 cx.prompt_for_paths(ui::PathPromptOptions {
                     files: true,
                     directories: false,
-                    multiple: true,
+                    multiple: !is_attachment,
                     prompt: None,
                 })
             });
-            let Ok(Ok(Some(paths))) = rx.await else {
-                app2.update(|cx| {
-                    let _ = win.update(cx, |view, _, _| view.finish_media_pick(req_id));
-                });
-                return;
+            let (paths, mut error) = match picked.await {
+                Ok(Ok(Some(paths))) => (paths, None),
+                Ok(Err(_)) => (Vec::new(), Some(Key::EditorMediaPickerFailed)),
+                Ok(Ok(None)) | Err(_) => (Vec::new(), None),
             };
+            let max_bytes = if is_attachment { 64 } else { 32 } * 1024 * 1024;
             for path in paths {
-                let valid = app2.update(|cx| {
-                    win.read_with(cx, |view, _| view.is_media_pick_request_valid(req_id))
-                        .unwrap_or(false)
-                });
-                if !valid {
+                if !valid(app) {
                     break;
                 }
-                let bg = app2.background_executor().clone();
-                let p = path.clone();
-                let res = bg
-                    .spawn(async move { read_picked_file_bounded(&p, max_bytes) })
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let result = app
+                    .background_executor()
+                    .spawn(async move { read_picked_file_bounded(&path, max_bytes) })
                     .await;
-                match res {
-                    Ok(bytes) => {
-                        let name = path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("attachment")
-                            .to_string();
-                        let mime_type = infer_attachment_mime(&name).to_string();
-                        app2.update(|cx| {
-                            let _ = win.update(cx, |view, window, cx| {
-                                if is_attachment {
-                                    let _ = view.insert_picked_attachment_for_request(
+                let _ = editor.update_in(app, |view, window, cx| {
+                    if !view.is_media_pick_request_valid(req_id) {
+                        return;
+                    }
+                    let accepted = match result {
+                        Err(PickedFileError::TooLarge) => {
+                            error = Some(if is_attachment {
+                                Key::EditorMediaPickerAttachmentTooLarge
+                            } else {
+                                Key::EditorMediaPickerImageTooLarge
+                            });
+                            return;
+                        }
+                        Err(PickedFileError::Io) => false,
+                        Ok(bytes) if is_attachment => {
+                            !bytes.is_empty()
+                                && view
+                                    .insert_picked_attachment_for_request(
                                         Some(req_id),
                                         false,
                                         &bytes,
                                         &name,
-                                        &mime_type,
+                                        infer_attachment_mime(&name),
                                         window,
                                         cx,
-                                    );
-                                } else {
-                                    let _ = view.insert_picked_image_for_request(
-                                        Some(req_id),
-                                        false,
-                                        &bytes,
-                                        "",
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            });
-                        });
+                                    )
+                                    .is_ok()
+                        }
+                        Ok(bytes) => view
+                            .insert_picked_image_for_request(
+                                Some(req_id),
+                                false,
+                                &bytes,
+                                "",
+                                window,
+                                cx,
+                            )
+                            .unwrap_or(false),
+                    };
+                    if !accepted {
+                        error.get_or_insert(Key::EditorMediaPickerFailed);
                     }
-                    Err(PickedFileError::TooLarge) => {
-                        let msg = if is_attachment {
-                            Key::EditorMediaPickerAttachmentTooLarge
-                        } else {
-                            Key::EditorMediaPickerImageTooLarge
-                        };
-                        app2.update(|cx| {
-                            let _ = win.update(cx, |view, _, cx| {
-                                if view.is_media_pick_request_valid(req_id) {
-                                    view.show_timed_context_toast(msg.t(view.locale), cx);
-                                }
-                            });
-                        });
-                    }
-                    Err(PickedFileError::Io) => {}
+                });
+                if is_attachment {
+                    break;
                 }
             }
-            app2.update(|cx| {
-                let _ = win.update(cx, |view, _, _| view.finish_media_pick(req_id));
+            let _ = editor.update(app, |view, cx| {
+                if let Some(key) = error
+                    && view.is_media_pick_request_valid(req_id)
+                {
+                    view.show_timed_context_toast(key.t(view.locale), cx);
+                }
+                view.finish_media_pick(req_id);
             });
         })
         .detach();
     })
 }
 
-/// Wire native desktop `PathPromptOptions` file pickers onto `win` (`native-playground` on macOS).
+/// Install the native pickers in a standalone editor window.
 pub fn register_platform_file_pickers(win: ui::WindowHandle<PlaygroundView>, cx: &mut ui::App) {
-    const MAX_IMG: u64 = 32 * 1024 * 1024;
-    const MAX_ATT: u64 = 64 * 1024 * 1024;
-    let _ = win.update(cx, |v, _, cx| {
-        let req_img = v.last_media_pick_request_id.clone();
-        let req_att = v.last_media_pick_request_id.clone();
-        let app = cx.to_async();
-        v.set_image_picker(Some(make_platform_picker_callback(
-            win,
-            req_img,
-            app.clone(),
-            MAX_IMG,
-            false,
-        )));
-        v.set_attachment_picker(Some(make_platform_picker_callback(
-            win, req_att, app, MAX_ATT, true,
-        )));
-    });
+    let _ = win.update(cx, |view, _, cx| view.register_platform_file_pickers(cx));
 }
 
 impl PlaygroundView {
+    /// Send each file to the editor that opened the native dialog.
+    pub fn register_platform_file_pickers(&mut self, cx: &Context<Self>) {
+        let picker = |is_attachment| {
+            make_platform_picker_callback(
+                cx.weak_entity(),
+                self.media_picker_request_id(),
+                cx.to_async(),
+                is_attachment,
+            )
+        };
+        let image = picker(false);
+        let attachment = picker(true);
+        self.set_image_picker(Some(image));
+        self.set_attachment_picker(Some(attachment));
+    }
+
+    /// Discard replies from a dialog that belongs to a hidden editor.
+    pub fn cancel_media_pick(&mut self) {
+        self.pending_media_pick = None;
+    }
+
     /// Recognize the file signatures accepted by the editor's image decoder.
     pub fn picked_image_mime(bytes: &[u8]) -> Option<&'static str> {
         use image::ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
@@ -282,7 +295,7 @@ impl PlaygroundView {
         anchor: Option<(String, bool)>,
         allow_note_fallback: bool,
     ) -> Option<u64> {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return None;
         }
         let resolved_anchor = if let Some((id, rem)) = anchor {
@@ -415,5 +428,98 @@ impl PlaygroundView {
     pub fn set_attachment_picker(&mut self, picker: Option<crate::ImagePickerFn>) {
         self.attachment_picker = picker;
         self.sync_keyboard_toolbar_state();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui::{AppContext, HeadlessPlatform};
+
+    #[test]
+    fn media_picker_reports_one_error_per_live_request_and_keeps_size_warnings() {
+        use Key::{EditorMediaPickerFailed as Failed, EditorMediaPickerImageTooLarge as Large};
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        std::fs::write(path("empty"), []).unwrap();
+        std::fs::write(path("text"), b"text").unwrap();
+        std::fs::File::create(path("large"))
+            .unwrap()
+            .set_len(33 * 1024 * 1024)
+            .unwrap();
+
+        for (case, expected) in [
+            ("empty", Some(Failed)),
+            ("missing", Some(Failed)),
+            ("dialog", Some(Failed)),
+            ("invalid", Some(Failed)),
+            ("mixed", Some(Large)),
+            ("cancel", None),
+            ("closed", None),
+            ("lock", None),
+        ] {
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+            let answer = platform.next_open_dialog();
+            let win = app.update(|cx| {
+                let win = cx
+                    .open_window(ui::WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| PlaygroundView::with_options(Default::default(), cx))
+                    })
+                    .unwrap();
+                win.update(cx, |v, _, cx| {
+                    v.register_platform_file_pickers(cx);
+                    let anchor = Some((v.first_note_child_id().unwrap(), false));
+                    if matches!(case, "invalid" | "mixed") {
+                        v.trigger_image_picker_with_anchor(anchor, cx);
+                    } else {
+                        v.trigger_attachment_picker(anchor, cx);
+                    }
+                })
+                .unwrap();
+                win
+            });
+            platform.run_until_parked();
+            if case == "lock" {
+                app.update(|cx| {
+                    win.update(cx, |v, _, cx| {
+                        v.set_readonly_immediate(true, cx);
+                        v.set_readonly_immediate(false, cx);
+                    })
+                    .unwrap()
+                });
+            }
+            if case == "closed" {
+                drop(answer);
+            } else {
+                let result = match case {
+                    "dialog" | "lock" => Err(std::io::Error::other("dialog error").into()),
+                    "cancel" => Ok(None),
+                    "invalid" => Ok(Some(vec![path("text"), path("text")])),
+                    "mixed" => Ok(Some(vec![path("missing"), path("large"), path("text")])),
+                    _ => Ok(Some(vec![path(case)])),
+                };
+                answer.send(result).unwrap();
+            }
+            platform.run_until_parked();
+            app.update(|cx| {
+                win.update(cx, |v, _, _| {
+                    assert!(v.pending_media_pick.is_none(), "{case}");
+                    assert_eq!(
+                        v.overlays.context_toast_message(),
+                        expected.map(|k| k.t(v.locale)),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        v.overlays.context_toast_expired(1),
+                        expected.is_some(),
+                        "{case}"
+                    );
+                })
+                .unwrap()
+            });
+        }
     }
 }

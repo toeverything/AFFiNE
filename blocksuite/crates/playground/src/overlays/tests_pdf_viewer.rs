@@ -788,7 +788,10 @@ mod titlebar {
         session.view(|view, cx| {
             view.set_document(doc, cx);
             let received = downloads.clone();
-            view.set_on_blob_download(Some(Box::new(move |blob| received.borrow_mut().push(blob))));
+            view.set_on_blob_download(Some(Box::new(move |blob, _, _| {
+                received.borrow_mut().push(blob);
+                ui::Task::ready(true)
+            })));
         });
         crate::block_flow::flush_native_pdf_previews();
         session.platform.run_until_parked();

@@ -82,6 +82,7 @@ impl PlaygroundView {
         }
         let mut changed = false;
         if readonly {
+            self.cancel_media_pick();
             if self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, None, Some(cx)) {
                 changed = true;
             }
@@ -115,12 +116,14 @@ impl PlaygroundView {
             return false;
         }
         if readonly {
-            if self.mode == PlaygroundMode::Edgeless && self.overlays.card_alias_prompt().is_some()
-            {
-                let input = self.link_input_state();
-                self.overlays.close_bookmark_prompt();
-                if let Some(window) = window.as_deref_mut() {
-                    self.sync_link_input(input, window, cx);
+            if self.mode == PlaygroundMode::Edgeless {
+                self.cancel_media_pick();
+                if self.overlays.card_alias_prompt().is_some() {
+                    let input = self.link_input_state();
+                    self.overlays.close_bookmark_prompt();
+                    if let Some(window) = window.as_deref_mut() {
+                        self.sync_link_input(input, window, cx);
+                    }
                 }
             }
             self.edgeless_commit_inline_edit_inner(window, cx);

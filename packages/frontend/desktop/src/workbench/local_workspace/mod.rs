@@ -1114,6 +1114,379 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
+    fn native_media_pickers_undo_replace_reopen_and_only_confirm_a_completed_save() {
+        use std::fs;
+
+        use playground::overlays::{AttachmentToolbarAction, OverlayEvent};
+
+        use crate::editor_host::tests::open_test_shell;
+
+        let root = std::env::temp_dir().join(format!("affine-media-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let local = Rc::new(MemoryStore {
+            blob_dir: Some(root.join("blobs")),
+            ..Default::default()
+        });
+        let sample = b"Sample attachment. Local simple test only.\n";
+        let pdf = include_bytes!("../../../../../../tests/fixtures/lorem-ipsum.pdf");
+        let files = [
+            ("attachment", "Sample.txt", sample.as_slice()),
+            ("image", "Photo.png", MEDIA_PNG.as_slice()),
+            ("pdf", "Test.pdf", pdf.as_slice()),
+        ];
+        let mount = || {
+            let (mut state, sessions) = open(&local);
+            state.open_doc_in_active_pane("doc-sync");
+            let (platform, app, shell, window) = open_test_shell(state, 1280, 800);
+            app.update(|cx| {
+                shell
+                    .update(cx, |shell, _, cx| {
+                        shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                        shell.state.open_doc_in_active_pane("doc-sync");
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            platform.run_until_parked();
+            let editor = app.update(|cx| {
+                shell
+                    .update(cx, |shell, _, _| {
+                        shell
+                            .editor_host()
+                            .pane_entity(shell.state.split.active().id)
+                            .unwrap()
+                    })
+                    .unwrap()
+            });
+            (platform, app, shell, window, editor)
+        };
+        let media = |view: &playground::PlaygroundView| {
+            view.page_snapshot()
+                .unwrap()
+                .block("note-sync")
+                .unwrap()
+                .children
+                .iter()
+                .filter_map(|block| match &block.content {
+                    BlockContent::Attachment {
+                        source_id,
+                        name,
+                        size,
+                        mime_type,
+                        embed,
+                        ..
+                    } => {
+                        assert_eq!(*size as usize, view.document().blobs[source_id].len());
+                        assert_eq!(*embed, name == "Test.pdf");
+                        assert_eq!(
+                            mime_type,
+                            if name == "Test.pdf" {
+                                "application/pdf"
+                            } else {
+                                "text/plain"
+                            }
+                        );
+                        Some((block.id.clone(), name.clone(), source_id.clone()))
+                    }
+                    BlockContent::Image { source_id, .. } => {
+                        Some((block.id.clone(), "Photo.png".to_string(), source_id.clone()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let saved = {
+            let (platform, app, shell, window, editor) = mount();
+            let dispatch = |event| {
+                app.update(|cx| {
+                    shell
+                        .update(cx, |_, window, cx| {
+                            editor.update(cx, |view, cx| view.dispatch_overlay(event, window, cx));
+                        })
+                        .unwrap();
+                });
+                window.request_frame();
+                platform.run_until_parked();
+            };
+            let slash = |query: &str| {
+                dispatch(OverlayEvent::OpenSlashMenu {
+                    block_id: "p-sync".into(),
+                    utf16_offset: 0,
+                });
+                dispatch(OverlayEvent::SetSlashQuery {
+                    query: query.into(),
+                    in_document: false,
+                });
+                platform.advance_clock(Duration::from_millis(320));
+                window.request_frame();
+                platform.run_until_parked();
+                app.update(|cx| {
+                    shell
+                        .update(cx, |_, window, _| {
+                            let id = format!("overlay.slash_menu.item.{query}");
+                            assert!(window.frame_snapshot().elements.contains_key(&id), "{id}");
+                        })
+                        .unwrap();
+                });
+                let request = app.update(|cx| editor.read(cx).media_picker_request_id());
+                let previous = request.get();
+                dispatch(OverlayEvent::SlashExecute(0));
+                assert_ne!(request.get(), previous, "/{query} must open the picker");
+            };
+            let sample_path = root.join("Sample.txt");
+            fs::write(&sample_path, sample).unwrap();
+            for case in ["cancel", "readonly", "navigate"] {
+                let answer = platform.next_open_dialog();
+                slash("attachment");
+                match case {
+                    "readonly" => app.update(|cx| {
+                        editor.update(cx, |view, cx| {
+                            view.set_readonly_immediate(true, cx);
+                            view.set_readonly_immediate(false, cx);
+                        })
+                    }),
+                    "navigate" => {
+                        for id in ["doc-arch", "doc-sync"] {
+                            app.update(|cx| {
+                                shell
+                                    .update(cx, |shell, _, cx| {
+                                        shell.state.open_doc_in_active_pane(id);
+                                        cx.notify();
+                                    })
+                                    .unwrap()
+                            });
+                            window.request_frame();
+                            platform.run_until_parked();
+                        }
+                    }
+                    _ => {}
+                }
+                answer
+                    .send(Ok((case != "cancel").then(|| vec![sample_path.clone()])))
+                    .unwrap();
+                platform.run_until_parked();
+                app.update(|cx| {
+                    let view = editor.read(cx);
+                    assert!(media(view).is_empty(), "{case}");
+                    assert!(view.document().blobs.is_empty(), "{case}");
+                });
+            }
+            for (query, name, bytes) in files {
+                let path = root.join(name);
+                fs::write(&path, bytes).unwrap();
+                let answer = platform.next_open_dialog();
+                slash(query);
+                answer.send(Ok(Some(vec![path]))).unwrap();
+                platform.run_until_parked();
+                window.request_frame();
+                platform.run_until_parked();
+                let inserted = app.update(|cx| {
+                    let view = editor.read(cx);
+                    let blocks = media(view);
+                    assert_eq!(blocks[0].1, name);
+                    assert_eq!(view.document().blobs[&blocks[0].2].as_slice(), bytes);
+                    blocks
+                });
+                for (redo, expected) in [(false, &inserted[1..]), (true, &inserted[..])] {
+                    app.update(|cx| {
+                        shell
+                            .update(cx, |_, window, cx| {
+                                editor.update(cx, |view, cx| {
+                                    view.history(redo, window, cx).unwrap();
+                                    assert_eq!(media(view), expected, "{query} redo={redo}");
+                                });
+                            })
+                            .unwrap();
+                    });
+                    window.request_frame();
+                    platform.run_until_parked();
+                }
+            }
+            let before = app.update(|cx| media(editor.read(cx)));
+            assert_eq!(before.len(), 3);
+            let block_id = &before[2].0;
+            for (name, bytes) in [
+                ("Other.txt", b"other".as_slice()),
+                ("Sample.txt", sample.as_slice()),
+            ] {
+                let path = root.join(name);
+                fs::write(&path, bytes).unwrap();
+                let answer = platform.next_open_dialog();
+                dispatch(OverlayEvent::AttachmentToolbarAction {
+                    block_id: block_id.clone(),
+                    action: AttachmentToolbarAction::Replace,
+                });
+                answer.send(Ok(Some(vec![path]))).unwrap();
+                platform.run_until_parked();
+                app.update(|cx| {
+                    let view = editor.read(cx);
+                    let blocks = media(view);
+                    assert_eq!(blocks.len(), 3);
+                    assert_eq!(&blocks[2].0, block_id);
+                    assert_eq!(blocks[2].1, name);
+                    assert_eq!(view.document().blobs[&blocks[2].2].as_slice(), bytes);
+                });
+            }
+            app.update(|cx| {
+                shell
+                    .update(cx, |shell, _, cx| shell.save_mounted_local_media(cx, true))
+                    .unwrap()
+            });
+            before
+        };
+        let backup = {
+            let (_, app, shell, _, editor) = mount();
+            app.update(|cx| {
+                let view = editor.read(cx);
+                assert_eq!(media(view), saved);
+                for ((_, _, source), (_, _, bytes)) in saved.iter().rev().zip(files) {
+                    assert_eq!(view.document().blobs[source].as_slice(), bytes);
+                }
+                shell
+                    .update(cx, |shell, _, _| {
+                        let blobs = shell
+                            .editor_host()
+                            .workspace_blobs_snapshot(SHOWCASE_WORKSPACE_ID);
+                        shell
+                            .state
+                            .store
+                            .export_workspace_backup_with_blobs(&blobs, NOW_MS)
+                            .unwrap()
+                            .bytes
+                    })
+                    .unwrap()
+            })
+        };
+        let path = root.join("backup.affine");
+        fs::write(&path, &backup).unwrap();
+        for (route, result) in [
+            ("stay", "cancel"),
+            ("stay", "error"),
+            ("stay", "save"),
+            ("hide", "save"),
+            ("hide", "error"),
+            ("switch", "error"),
+            ("switch", "save"),
+            ("back", "error"),
+            ("unhide", "save"),
+        ] {
+            let (store, _) = DesktopDocStore::open_sqlite_file(&path).unwrap();
+            let mut state =
+                DesktopAppState::from_doc_store_in_memory(store, ThemeMode::Light, "2026-12-01");
+            state.open_doc_in_active_pane("doc-sync");
+            let (platform, app, shell, window) = open_test_shell(state, 1280, 800);
+            window.request_frame();
+            platform.run_until_parked();
+            let editor = app.update(|cx| {
+                shell
+                    .update(cx, |shell, _, cx| {
+                        let editor = shell
+                            .editor_host()
+                            .pane_entity(shell.state.split.active().id)
+                            .unwrap();
+                        let view = editor.read(cx);
+                        assert!(view.page_readonly());
+                        assert_eq!(media(view), saved);
+                        assert_eq!(view.document().blobs.len(), saved.len());
+                        assert_eq!(view.document().blobs.last_seq(), 0);
+                        editor
+                    })
+                    .unwrap()
+            });
+            let toast = || {
+                app.update(|cx| {
+                    editor
+                        .read(cx)
+                        .overlays()
+                        .context_toast_message()
+                        .map(str::to_owned)
+                })
+            };
+            let answer = platform.next_save_dialog();
+            app.update(|cx| {
+                shell
+                    .update(cx, |_, window, cx| {
+                        editor.update(cx, |view, cx| {
+                            view.dispatch_overlay(
+                                OverlayEvent::AttachmentToolbarAction {
+                                    block_id: saved[2].0.clone(),
+                                    action: AttachmentToolbarAction::Download,
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .unwrap()
+            });
+            platform.run_until_parked();
+            assert_eq!(toast(), None);
+            let navigate = |doc: Option<&str>| {
+                app.update(|cx| {
+                    shell
+                        .update(cx, |shell, _, cx| {
+                            if let Some(id) = doc {
+                                shell.state.open_doc_in_active_pane(id);
+                            } else {
+                                shell.state.navigate_active_pane(DesktopRoute::AllDocs);
+                            }
+                            cx.notify();
+                        })
+                        .unwrap();
+                });
+                window.request_frame();
+                platform.run_until_parked();
+                app.update(|cx| {
+                    shell
+                        .update(cx, |shell, _, _| {
+                            assert_eq!(shell.state.split.active().active_route().doc_id(), doc);
+                        })
+                        .unwrap();
+                });
+            };
+            match route {
+                "hide" | "unhide" => navigate(None),
+                "switch" | "back" => navigate(Some("doc-arch")),
+                _ => {}
+            }
+            if matches!(route, "back" | "unhide") {
+                navigate(Some("doc-sync"));
+            }
+            let output = root.join(format!("{route}-{result}.txt"));
+            let destination = match result {
+                "save" => Some(output.clone()),
+                "error" => Some(root.clone()),
+                _ => None,
+            };
+            answer.send(Ok(destination)).unwrap();
+            platform.run_until_parked();
+            let prompt = app.update(|cx| {
+                shell
+                    .update(cx, |_, window, _| window.has_active_prompt())
+                    .unwrap()
+            });
+            assert_eq!(
+                prompt,
+                route == "stay" && result == "error",
+                "{route} {result}"
+            );
+            assert_eq!(
+                toast().as_deref(),
+                (route == "stay" && result == "save").then_some("File downloaded"),
+                "{route} {result}"
+            );
+            assert_eq!(output.exists(), result == "save");
+            if result == "save" {
+                assert_eq!(fs::read(output).unwrap(), sample);
+            }
+        }
+        assert_eq!(fs::read(&path).unwrap(), backup);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
     fn peek_image_waits_for_flush_after_a_failed_write_and_reopens_with_workspace_local_bytes() {
         use playground::overlays::{SharedNoteBlockItem, SharedNoteBlockKind};
 

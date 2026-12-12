@@ -1,5 +1,5 @@
 //! Extended desktop Slash `/` command executors (`Callout`, `InlineEquation`, `Align`,
-//! `Style`, `Pdf`, `Embed`, `Date`, `DatabaseKanban`, `DatabaseCalendar`, `EdgelessFrame`,
+//! `Style`, `Embed`, `Date`, `DatabaseKanban`, `DatabaseCalendar`, `EdgelessFrame`,
 //! `EdgelessMindMap`, `SurfaceRef`, and `Actions`: `MoveUp`/`MoveDown`/`Copy`/`Duplicate`/`Delete`).
 
 use blocksuite_playground_doc::{

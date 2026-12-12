@@ -211,7 +211,7 @@ fn canvas_attachment_toolbar_orders_actions_replaces_files_and_only_offers_reloa
     session.view(|v, cx| {
         v.set_document(state, cx);
         v.set_edgeless_camera(0.0, 0.0, 1.0, cx);
-        v.set_on_blob_download(Some(Box::new(|_| {})));
+        v.set_on_blob_download(Some(Box::new(|_, _, _| ui::Task::ready(false))));
     });
     session.frame();
 

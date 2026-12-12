@@ -696,7 +696,10 @@ fn synced_docs_external_embeds_and_attachments_dispatch_their_card_actions() {
     app.update(|cx| {
         win.update(cx, |v, _, cx| {
             v.state.blobs.insert("bytes".into(), vec![1, 2, 3].into());
-            v.set_on_blob_download(Some(Box::new(move |b| sink.borrow_mut().push(b))));
+            v.set_on_blob_download(Some(Box::new(move |b, _, _| {
+                sink.borrow_mut().push(b);
+                ui::Task::ready(true)
+            })));
             let commit = v
                 .page_mut()
                 .unwrap()

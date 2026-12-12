@@ -137,6 +137,57 @@ fn note_summary(v: &PlaygroundView) -> Vec<String> {
 }
 
 #[test]
+fn media_picker_board_lock_cancels_only_an_active_board_request() {
+    use crate::PlaygroundMode::{Edgeless, Page};
+
+    let platform = HeadlessPlatform::new(1280, 800, 1.0);
+    let app = ui::Application::with_platform(platform).run_embedded(|cx| {
+        crate::register_bundled_fonts(cx).unwrap();
+    });
+    app.update(|cx| {
+        let win = cx
+            .open_window(ui::WindowOptions::default(), |_, cx| {
+                cx.new(|cx| PlaygroundView::with_options(PlaygroundOptions::default(), cx))
+            })
+            .unwrap();
+        win.update(cx, |view, window, cx| {
+            for mode in [Edgeless, Page] {
+                view.set_document(build_multi_media_doc(), cx);
+                view.set_mode_immediate(mode, cx);
+                let before = note_summary(view);
+                let id = view
+                    .begin_media_pick(Some(("p-a".into(), true)), true)
+                    .unwrap();
+                view.set_edgeless_readonly(true, window, cx);
+                assert_eq!(view.is_media_pick_request_valid(id), mode == Page);
+                if mode == Edgeless {
+                    assert!(view.pending_media_pick.is_none());
+                    assert!(view.begin_media_pick(None, true).is_none());
+                    view.insert_picked_attachment_bytes(b"x", "x.txt", "text/plain", window, cx)
+                        .unwrap();
+                    assert!(view.state.blobs.is_empty());
+                }
+                view.set_edgeless_readonly(false, window, cx);
+                assert_eq!(view.is_media_pick_request_valid(id), mode == Page);
+                view.insert_picked_attachment_for_request(
+                    Some(id),
+                    false,
+                    b"x",
+                    "x.txt",
+                    "text/plain",
+                    window,
+                    cx,
+                )
+                .unwrap();
+                assert_eq!(view.state.blobs.len(), usize::from(mode == Page));
+                assert_eq!(note_summary(view) == before, mode == Edgeless);
+            }
+        })
+        .unwrap();
+    });
+}
+
+#[test]
 fn multi_file_picker_ordering_cancel_readonly_and_capability_gating() {
     // 1. Empty paragraph `/image` with 2 files replaces `p-a` and appends second image right after it.
     for (is_image, on_empty) in [(true, true), (false, true), (true, false), (false, false)] {
