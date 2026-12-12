@@ -18,7 +18,7 @@ export const textPropertyModelConfig = textPropertyType.modelConfig({
   rawValue: {
     schema: zod.string(),
     default: () => '',
-    toString: ({ value }) => value,
+    toString: ({ value }) => value ?? '',
     fromString: ({ value }) => {
       return { value: value };
     },
