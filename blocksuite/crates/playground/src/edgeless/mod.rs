@@ -213,9 +213,15 @@ impl crate::PlaygroundView {
         }
     }
 
+    pub(crate) fn new_document_canvas(&self) -> EdgelessCanvasState {
+        let mut canvas = EdgelessCanvasState::new();
+        canvas.set_note_font_family(self.editor_typography.custom_family().cloned());
+        canvas
+    }
+
     pub(crate) fn reset_document_canvas(&mut self) {
         self.reset_presentation();
-        self.edgeless = EdgelessCanvasState::new();
+        self.edgeless = self.new_document_canvas();
         self.edgeless_camera_transition = None;
         self.edgeless_shape_picker_presence = None;
         self.edgeless_element_color_picker = None;

@@ -458,7 +458,7 @@ impl PlaygroundView {
                     .h(px(rect.h))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .font_family(self.editor_font_style().family())
+                    .font_family(self.editor_font_family())
                     .text_size(px(spec.font_size))
                     .line_height(px(rect.h))
                     .font_weight(ui::FontWeight(spec.font_weight))

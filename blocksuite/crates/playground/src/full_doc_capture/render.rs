@@ -176,7 +176,7 @@ impl Content {
                 ))
             }
             PlaygroundMode::Edgeless => {
-                let mut state = Box::new(EdgelessCanvasState::new());
+                let mut state = Box::new(view.new_document_canvas());
                 state.camera = EdgelessCamera {
                     pan_x: 0.0,
                     pan_y: 0.0,

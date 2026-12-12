@@ -32,6 +32,8 @@ pub use host_actions::{
 pub mod editor_session;
 mod editor_typography;
 #[cfg(test)]
+mod editor_typography_lifecycle_tests;
+#[cfg(test)]
 mod embed_preview_tests;
 mod embedded;
 mod image_cache;

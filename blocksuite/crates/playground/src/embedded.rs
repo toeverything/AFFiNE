@@ -277,7 +277,7 @@ impl PlaygroundView {
         self.layout = None;
         self.images.discard_dirty_tracking();
         self.reset_presentation();
-        self.edgeless = crate::edgeless::EdgelessCanvasState::new();
+        self.edgeless = self.new_document_canvas();
         self.active_touch_owner = crate::TouchStrokeOwner::None;
         self.modal_touch_target = crate::touch_interaction::ModalTouchTarget::None;
         self.touch_long_press_anchor = None;
