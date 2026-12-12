@@ -4,9 +4,10 @@ use std::{
     rc::Rc,
 };
 
-use affine_desktop::{DesktopShellView, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore};
+use affine_desktop::{DesktopRoute, DesktopShellView, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore};
 use affine_desktop_host::{
-    launch::{Boot, Running, boot},
+    deep_link::{LinkRoute, WorkspaceTarget},
+    launch::{Boot, Running, boot, open_target},
     local_host::{HostClock, SqliteLocalStore},
     session_pool::WorkspaceSessionPool,
 };
@@ -177,6 +178,69 @@ fn setup_native(fixture: &Fixture) -> Vec<u8> {
     let original = fs::read(&path).unwrap();
     fs::write(path, b"unreadable native file").unwrap();
     original
+}
+
+#[test]
+fn an_electron_import_opens_the_cold_link_only_on_its_original_visit() {
+    const IMPORTED: &str = "imported";
+
+    let mut actual_visits = Vec::new();
+    let mut expected_visits = Vec::new();
+    for change in ["unchanged", "newer-link", "navigate-and-back"] {
+        let fixture = Fixture::new(change);
+        fixture.seed(&fixture.source(IMPORTED), IMPORTED);
+        let pool = fixture.pool();
+        let platform = HeadlessPlatform::new(900, 600, 1.0);
+        platform.scheduler().allow_parking();
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let executor = app.update(|cx| cx.foreground_executor().clone());
+        let target = WorkspaceTarget {
+            workspace_id: IMPORTED.into(),
+            route: LinkRoute::Doc(PAGE.into()),
+            ..Default::default()
+        };
+        let boot = pool.boot(Some(&target), ThemeMode::Light).unwrap();
+        let (shell, running) = mount(&app, boot);
+        let imported = workspace_ready(&app, &shell, IMPORTED);
+        let (original_workspace, original_route) = app.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                let state = shell.state();
+                assert!(state.store.workspaces.iter().all(|ws| ws.id != IMPORTED));
+                let workspace = state.store.active_workspace().id.clone();
+                let route = state.split.active().active_route().clone();
+                if change == "newer-link" {
+                    let local = WorkspaceTarget {
+                        workspace_id: workspace.clone(),
+                        ..Default::default()
+                    };
+                    assert!(open_target(shell, &local, cx));
+                } else if change == "navigate-and-back" {
+                    shell.state_mut().navigate_active_pane(DesktopRoute::Trash);
+                    assert!(shell.state_mut().go_back());
+                }
+                assert_eq!(shell.state().split.active().active_route(), &route);
+                (workspace, route)
+            })
+        });
+        executor.block_test(imported).unwrap();
+        app.update(|cx| {
+            let state = shell.read(cx).state();
+            assert!(state.store.workspaces.iter().any(|ws| ws.id == IMPORTED));
+            let (workspace, route) = if change == "unchanged" {
+                (IMPORTED.into(), DesktopRoute::Doc(PAGE.into()))
+            } else {
+                (original_workspace, original_route)
+            };
+            expected_visits.push((change, workspace, route));
+            actual_visits.push((
+                change,
+                state.store.active_workspace().id.clone(),
+                state.split.active().active_route().clone(),
+            ));
+        });
+        running.close().unwrap();
+    }
+    assert_eq!(actual_visits, expected_visits);
 }
 
 #[test]

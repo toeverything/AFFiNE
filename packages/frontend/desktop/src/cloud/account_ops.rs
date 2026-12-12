@@ -1259,6 +1259,14 @@ pub(super) mod tests {
             fake: Rc<Fake>,
             configure: impl FnOnce(DesktopCloud) -> DesktopCloud,
         ) -> Self {
+            Self::with_cloud(PlatformKind::Web, fake, configure)
+        }
+
+        pub(crate) fn with_cloud(
+            platform_kind: PlatformKind,
+            fake: Rc<Fake>,
+            configure: impl FnOnce(DesktopCloud) -> DesktopCloud,
+        ) -> Self {
             let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-09");
             let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
             let harness = Self {
@@ -1272,7 +1280,7 @@ pub(super) mod tests {
                 let ports = Ports(fake);
                 view.attach_cloud(
                     configure(DesktopCloud::new(
-                        PlatformKind::Web,
+                        platform_kind,
                         origin(),
                         Box::new(ports.clone()),
                         Box::new(ports.clone()),

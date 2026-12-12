@@ -121,12 +121,7 @@ impl DesktopShellView {
                     _ => Destination::Docs,
                 };
                 self.state.navigate_active_pane(DesktopRoute::AllDocs);
-                let pane = self.state.split.active();
-                self.state.quick_search.explorer_overview_request.set(Some((
-                    pane.id,
-                    pane.active_tab().id,
-                    destination,
-                )));
+                self.show_explorer_overview(destination);
                 self.finish_search(true, window, cx);
             }
             ShellCommand::Trash => {
@@ -151,6 +146,15 @@ impl DesktopShellView {
                 }
             }
         }
+    }
+
+    pub(crate) fn show_explorer_overview(&mut self, destination: Destination) {
+        let pane = self.state.split.active();
+        self.state.quick_search.explorer_overview_request.set(Some((
+            pane.id,
+            pane.active_tab().id,
+            destination,
+        )));
     }
 
     fn finish_search(&mut self, close_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {

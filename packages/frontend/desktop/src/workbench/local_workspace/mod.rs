@@ -67,6 +67,11 @@ pub trait LocalDocStore {
         StoredBlobs::new()
     }
 
+    /// Check whether the host has registered a workspace without loading it.
+    fn has_stored_workspace(&self, _workspace: &str) -> bool {
+        false
+    }
+
     /// Read a workspace that another window added.
     fn load_stored_workspace(
         &self,

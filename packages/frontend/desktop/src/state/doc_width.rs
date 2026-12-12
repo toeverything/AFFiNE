@@ -23,8 +23,12 @@ impl DesktopAppState {
         let Some(mode) = self.openable_doc_mode(doc_id) else {
             return;
         };
+        self.open_route_in_new_app_tab(DesktopRoute::Doc(doc_id.to_owned()), mode);
+    }
+
+    pub(crate) fn open_route_in_new_app_tab(&mut self, route: DesktopRoute, mode: DocViewMode) {
         let scope = self.current_scope();
-        self.split.panes[0].push_tab(scope, DesktopRoute::Doc(doc_id.to_owned()), mode);
+        self.split.panes[0].push_tab(scope, route, mode);
         self.split.sync_app_tab();
         self.split.focus_pane(0);
     }

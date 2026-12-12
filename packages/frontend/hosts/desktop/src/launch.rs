@@ -7,8 +7,8 @@ use std::{
 
 use affine_client::WorkspaceSession;
 use affine_desktop::{
-    DesktopAppState, DesktopShellView, DocViewMode, WebDesktopMountOptions,
-    split_view::DesktopRoute,
+    DesktopAppState, DesktopRoute, DesktopShellView, DocViewMode, WebDesktopMountOptions,
+    cloud::{WorkspaceLinkDestination, WorkspaceLinkRoute},
 };
 use affine_store::directory::DocMode;
 use anyhow::Result;
@@ -118,16 +118,18 @@ impl WorkspaceSessionPool {
             saved_tabs: self.store.saved_tabs(),
             ..Default::default()
         };
-        let set_route = |options: &mut WebDesktopMountOptions| {
-            if let Some(target) = link {
+        let set_route = |options: &mut WebDesktopMountOptions,
+                         stored: &affine_desktop::StoredWorkspaces| {
+            if let Some(target) = link.filter(|target| stored.contains_key(&target.workspace_id)) {
                 options.initial_workspace_id = Some(target.workspace_id.clone());
+                options.initial_doc_id = None;
             } else {
                 let (workspace, doc) = self.store.route().unzip();
                 options.initial_workspace_id = workspace;
                 options.initial_doc_id = doc.flatten();
             }
         };
-        set_route(&mut options);
+        set_route(&mut options, &stored);
         let (state, sessions) = match options.build_state(Some(&stored), now_ms) {
             Ok(ready) => ready,
             Err(error) => {
@@ -150,7 +152,7 @@ impl WorkspaceSessionPool {
                     return Err(error);
                 }
                 stored = self.store.load_for_boot()?;
-                set_route(&mut options);
+                set_route(&mut options, &stored);
                 options.build_state(Some(&stored), now_ms)?
             }
         };
@@ -194,6 +196,9 @@ impl WorkspaceSessionPool {
                     }
                 }
             }
+            if let Some(owner) = pool.upgrade() {
+                owner.finish_electron_import_links();
+            }
         })
         .detach();
     }
@@ -212,14 +217,19 @@ impl Boot {
         shell.set_clock(self.pool.clock.clone(), cx);
         let (window, store) = self.pool.window_store();
         let workspaces = shell.bind_local_workspaces(self.sessions, store.clone(), self.now_ms, cx);
-        let pending_link = self.link.filter(|target| !open_target(&mut shell, target));
-        self.pool
-            .add_window(window, cx.weak_entity(), workspaces, pending_link, store);
         if let Some(cloud) = self.pool.cloud()
             && let Err(error) = cloud.attach(&mut shell, cx)
         {
             eprintln!("AFFiNE could not start its cloud accounts: {error:#}");
         }
+        let pending_link = self.link.and_then(|target| {
+            let may_import = !self.pool.electron_dirs.borrow().is_empty()
+                && !shell.ensure_stored_workspace(&target.workspace_id);
+            open_target(&mut shell, &target, cx);
+            may_import.then(|| (target, shell.workspace_link_visit()))
+        });
+        self.pool
+            .add_window(window, cx.weak_entity(), workspaces, pending_link, store);
         crate::search::attach(&self.pool, window, &mut shell, cx);
         self.pool.start_electron_import(cx);
         if !self.pool.store.quarantined_workspaces().is_empty() {
@@ -247,58 +257,37 @@ impl Running {
 }
 
 /// Show the route of `target` in the shell, at start and for a link that comes later.
-/// Returns `false` when the workspace or document is missing.
-pub fn open_target(shell: &mut DesktopShellView, target: &WorkspaceTarget) -> bool {
-    if !shell.ensure_stored_workspace(&target.workspace_id) {
-        return false;
-    }
-    let state = shell.state_mut();
-    let Some(index) = state
-        .store
-        .workspaces
-        .iter()
-        .position(|workspace| workspace.id == target.workspace_id)
-    else {
-        return false;
+/// Returns `true` when the route opened or the cloud can resolve it asynchronously.
+pub fn open_target(
+    shell: &mut DesktopShellView,
+    target: &WorkspaceTarget,
+    cx: &mut ui::Context<DesktopShellView>,
+) -> bool {
+    use WorkspaceLinkDestination as Link;
+
+    let destination = match &target.route {
+        LinkRoute::Workspace => Link::Workspace,
+        LinkRoute::Collections => Link::Collections,
+        LinkRoute::Tags => Link::Tags,
+        LinkRoute::Settings => Link::Settings,
+        LinkRoute::AllDocs => Link::Workbench(DesktopRoute::AllDocs),
+        LinkRoute::Trash => Link::Workbench(DesktopRoute::Trash),
+        LinkRoute::Journals => Link::Workbench(DesktopRoute::Journals),
+        LinkRoute::Collection(id) => Link::Workbench(DesktopRoute::Collection(id.clone())),
+        LinkRoute::Tag(id) => Link::Workbench(DesktopRoute::Tag(id.clone())),
+        LinkRoute::Doc(id) => Link::Workbench(DesktopRoute::Doc(id.clone())),
     };
-    state.switch_workspace(index);
-    shell.apply_active_stored_changes();
-    let state = shell.state_mut();
-    let doc = match &target.route {
-        LinkRoute::Workspace => return true,
-        LinkRoute::AllDocs => {
-            state.navigate_active_pane(DesktopRoute::AllDocs);
-            return true;
-        }
-        LinkRoute::Collection(id) => {
-            state.navigate_active_pane(DesktopRoute::Collection(id.clone()));
-            return true;
-        }
-        LinkRoute::Tag(id) => {
-            state.navigate_active_pane(DesktopRoute::Tag(id.clone()));
-            return true;
-        }
-        LinkRoute::Doc(doc) if state.store.get_doc(doc).is_some() => doc,
-        LinkRoute::Doc(_) => return false,
+    let route = WorkspaceLinkRoute {
+        destination,
+        new_tab: target.new_tab,
+        mode: target.mode.map(|mode| match mode {
+            DocMode::Edgeless => DocViewMode::Edgeless,
+            DocMode::Page => DocViewMode::Page,
+        }),
+        block_ids: target.block_ids.clone(),
+        element_ids: target.element_ids.clone(),
     };
-    let edgeless = target.mode == Some(DocMode::Edgeless);
-    let selects = !target.block_ids.is_empty() || (edgeless && !target.element_ids.is_empty());
-    let mode = match target.mode {
-        Some(DocMode::Edgeless) => Some(DocViewMode::Edgeless),
-        Some(DocMode::Page) => Some(DocViewMode::Page),
-        None => selects.then_some(DocViewMode::Page),
-    };
-    state.open_doc_in_active_pane_with_mode(doc, mode);
-    if selects {
-        shell.reveal_link_targets(
-            target.workspace_id.clone(),
-            doc.clone(),
-            target.block_ids.clone(),
-            target.element_ids.clone(),
-            edgeless,
-        );
-    }
-    true
+    shell.open_desktop_workspace_link(&target.workspace_id, target.origin.clone(), route, cx)
 }
 
 #[cfg(test)]
@@ -641,17 +630,16 @@ mod tests {
         first.save().unwrap();
         app.update(|cx| {
             pool.deliver(cx);
-            b.update(cx, |shell, _| {
+            b.update(cx, |shell, cx| {
                 assert!(shell.state.store.get_doc(&new).is_none());
                 assert!(open_target(
                     shell,
                     &WorkspaceTarget {
                         workspace_id: workspace.clone(),
                         route: LinkRoute::Doc(new.clone()),
-                        mode: None,
-                        block_ids: Vec::new(),
-                        element_ids: Vec::new(),
-                    }
+                        ..Default::default()
+                    },
+                    cx,
                 ));
                 assert!(shell.state.store.get_doc(&removed_while_away).is_none());
                 assert_eq!(paragraphs(shell, &new), [BODY]);
@@ -701,24 +689,22 @@ mod tests {
             let target = WorkspaceTarget {
                 workspace_id: workspace.clone(),
                 route: LinkRoute::Doc(id.clone()),
-                mode: None,
-                block_ids: Vec::new(),
-                element_ids: Vec::new(),
+                ..Default::default()
             };
-            b.update(cx, |shell, _| {
-                assert!(open_target(shell, &target));
+            b.update(cx, |shell, cx| {
+                assert!(open_target(shell, &target, cx));
                 check_page(shell);
                 let missing_doc = WorkspaceTarget {
                     route: LinkRoute::Doc("missing-page".into()),
                     block_ids: vec!["missing-block".into()],
                     ..target.clone()
                 };
-                assert!(!open_target(shell, &missing_doc));
+                assert!(!open_target(shell, &missing_doc, cx));
                 let missing_workspace = WorkspaceTarget {
                     workspace_id: "missing-workspace".into(),
                     ..target
                 };
-                assert!(!open_target(shell, &missing_workspace));
+                assert!(!open_target(shell, &missing_workspace, cx));
                 check_page(shell);
             });
             assert_eq!(pool.undelivered(), 0);
@@ -813,15 +799,13 @@ mod tests {
         app.update(|cx| {
             assert_eq!(workspace_count(b.read(cx)), 0);
             assert_eq!(workspace_count(c.read(cx)), 0);
-            b.update(cx, |shell, _| {
+            b.update(cx, |shell, cx| {
                 let target = WorkspaceTarget {
                     workspace_id: workspace.clone(),
                     route: LinkRoute::Doc(id.clone()),
-                    mode: None,
-                    block_ids: Vec::new(),
-                    element_ids: Vec::new(),
+                    ..Default::default()
                 };
-                assert!(open_target(shell, &target));
+                assert!(open_target(shell, &target, cx));
                 check_route(shell);
                 for missing in [
                     WorkspaceTarget {
@@ -833,7 +817,7 @@ mod tests {
                         ..target
                     },
                 ] {
-                    assert!(!open_target(shell, &missing));
+                    assert!(!open_target(shell, &missing, cx));
                 }
                 check_route(shell);
             });
@@ -871,23 +855,50 @@ mod tests {
             route,
             mode,
             block_ids: vec!["block-1".into()],
-            element_ids: Vec::new(),
+            ..Default::default()
         };
         let shown = |shell: &DesktopShellView| {
             let pane = shell.state().split.active();
-            (pane.active_route().clone(), pane.active_mode())
+            (
+                pane.active_route().clone(),
+                pane.active_mode(),
+                shell.state().modal,
+            )
         };
         let app = headless();
-        for (target, route) in [
+        for (target, route, modal) in [
             (
                 target(LinkRoute::Doc(doc.clone()), Some(DocMode::Edgeless)),
                 DesktopRoute::Doc(doc.clone()),
+                None,
             ),
             (
                 target(LinkRoute::Doc(doc.clone()), None),
                 DesktopRoute::Doc(doc.clone()),
+                None,
             ),
-            (target(LinkRoute::AllDocs, None), DesktopRoute::AllDocs),
+            (
+                target(LinkRoute::AllDocs, None),
+                DesktopRoute::AllDocs,
+                None,
+            ),
+            (target(LinkRoute::Trash, None), DesktopRoute::Trash, None),
+            (
+                target(LinkRoute::Journals, None),
+                DesktopRoute::Doc("doc-journal-today".into()),
+                None,
+            ),
+            (
+                target(LinkRoute::Collections, None),
+                DesktopRoute::AllDocs,
+                None,
+            ),
+            (target(LinkRoute::Tags, None), DesktopRoute::AllDocs, None),
+            (
+                target(LinkRoute::Settings, None),
+                DesktopRoute::AllDocs,
+                Some(affine_desktop::DesktopModal::Settings),
+            ),
         ] {
             let cold = boot(&dir, Some(&target), ThemeMode::Light, clock()).unwrap();
             let (cold_shown, hot_shown) = app.update(|cx| {
@@ -898,28 +909,62 @@ mod tests {
                     shell
                 });
                 let cold_shown = shell.update(cx, |shell, _| shown(shell));
-                let hot_shown = shell.update(cx, |shell, _| {
+                let hot_shown = shell.update(cx, |shell, cx| {
                     shell.state_mut().navigate_active_pane(DesktopRoute::Trash);
-                    assert!(open_target(shell, &target));
+                    assert!(open_target(shell, &target, cx));
                     let unknown = WorkspaceTarget {
                         workspace_id: "missing".into(),
                         ..target.clone()
                     };
-                    assert!(!open_target(shell, &unknown));
+                    assert!(!open_target(shell, &unknown, cx));
                     shown(shell)
                 });
                 (cold_shown, hot_shown)
             });
             assert_eq!(cold_shown.0, route, "{target:?}");
-            assert_eq!(cold_shown, hot_shown, "{target:?}");
-            if target.route != LinkRoute::AllDocs {
+            assert_eq!(cold_shown.0, hot_shown.0, "{target:?}");
+            assert_eq!(cold_shown.2, modal, "{target:?}");
+            assert_eq!(hot_shown.2, modal, "{target:?}");
+            if matches!(target.route, LinkRoute::Doc(_)) {
                 let mode = match target.mode {
                     Some(DocMode::Edgeless) => DocViewMode::Edgeless,
                     _ => DocViewMode::Page,
                 };
                 assert_eq!(cold_shown.1, mode, "{target:?}");
+                assert_eq!(hot_shown.1, mode, "{target:?}");
             }
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deep_link_opens_an_edgeless_doc_in_a_new_tab_and_keeps_the_original_tab() {
+        let dir = fresh_dir("link-tab");
+        let app = headless();
+        let (shell, running) = mount(&app, boot(&dir, None, ThemeMode::Light, clock()).unwrap());
+        app.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                let doc = shell.state.create_new_doc(DocMode::Edgeless);
+                shell.state.navigate_active_pane(DesktopRoute::AllDocs);
+                let pane = shell.state.split.active();
+                let original = pane.active_tab().clone();
+                let original_count = pane.tabs.len();
+                let workspace = &shell.state.store.active_workspace().id;
+                let raw =
+                    format!("affine://h/workspace/{workspace}/{doc}?new-tab=1&elementIds=shape");
+                let Some(DeepLink::Open(target)) = DeepLink::parse(&raw) else {
+                    panic!("expected a workspace link");
+                };
+                assert!(open_target(shell, &target, cx));
+                let pane = shell.state.split.active();
+                assert_eq!(pane.tabs.len(), original_count + 1);
+                assert!(pane.tabs.contains(&original));
+                assert_eq!(pane.active_route(), &DesktopRoute::Doc(doc));
+                assert_eq!(pane.active_mode(), DocViewMode::Edgeless);
+            });
+        });
+        running.close().unwrap();
+        drop(running);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

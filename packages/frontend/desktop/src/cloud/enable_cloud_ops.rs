@@ -161,7 +161,7 @@ impl DesktopShellView {
         self.run_cloud(
             async move |cloud| Ok(cloud.open_workspace(&task_scope, &task_id).await),
             move |this, outcome, cx| {
-                if restore.is_some_and(|nav_gen| !this.finish_workspace_restore(nav_gen)) {
+                if restore.is_some_and(|nav_gen| !this.finish_workspace_restore(nav_gen, cx)) {
                     return;
                 }
                 match outcome {

@@ -12,6 +12,18 @@ use crate::{
 };
 
 impl DesktopShellView {
+    pub(crate) fn has_stored_local_workspace(&self, id: &str) -> bool {
+        self.state
+            .store
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == id && workspace.kind == WorkspaceKind::Local)
+            || self
+                .local
+                .as_ref()
+                .is_some_and(|local| local.workspaces.store.has_stored_workspace(id))
+    }
+
     /// Open a committed local workspace that the shell has not received yet.
     pub fn ensure_stored_workspace(&mut self, id: &str) -> bool {
         if self

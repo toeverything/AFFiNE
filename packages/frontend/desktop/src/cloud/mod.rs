@@ -43,6 +43,9 @@ pub(crate) mod view;
 pub mod web;
 pub mod web_replica;
 mod web_session;
+mod workspace_link;
+#[cfg(test)]
+mod workspace_link_tests;
 mod workspace_names;
 mod workspace_settings_ops;
 
@@ -75,6 +78,7 @@ pub use settings_ops::{
 pub use sign_in_style::ExternalUrlObserver;
 #[cfg(not(target_family = "wasm"))]
 pub use vault::{DesktopCredentialCipher, DesktopFileCredentialVault, DesktopInstanceLock};
+pub use workspace_link::{WorkspaceLinkDestination, WorkspaceLinkRoute, WorkspaceLinkVisit};
 pub use workspace_names::WorkspaceNameStore;
 
 use std::{

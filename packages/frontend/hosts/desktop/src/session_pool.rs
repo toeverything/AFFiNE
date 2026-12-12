@@ -20,7 +20,8 @@ use std::{
 use affine_client::{ClientResult, search::BlockSearchHit};
 use affine_desktop::{
     DesktopShellView, DesktopWorkspace, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore,
-    LocalWorkspaces, StoredDocs, WorkspaceKind, cloud::DesktopInstanceLock,
+    LocalWorkspaces, StoredDocs, WorkspaceKind,
+    cloud::{DesktopInstanceLock, WorkspaceLinkVisit},
     doc_store::WorkspaceArchivePort,
 };
 use anyhow::{Context as _, Result};
@@ -71,7 +72,7 @@ struct PoolWindow {
     id: u64,
     shell: WeakEntity<DesktopShellView>,
     workspaces: Rc<LocalWorkspaces>,
-    pending_link: Rc<RefCell<Option<WorkspaceTarget>>>,
+    pending_link: Rc<RefCell<Option<(WorkspaceTarget, WorkspaceLinkVisit)>>>,
     store: Rc<WindowStore>,
     archive_attached: Cell<bool>,
 }
@@ -167,13 +168,14 @@ impl WorkspaceSessionPool {
                     entry["name"] = Value::String(shown.name.clone());
                     window.store.remember_registry_entry(entry);
                 }
-                let link = window.pending_link.borrow().clone();
-                if link.as_ref().is_some_and(|target| {
-                    target.workspace_id == workspace.id && open_target(shell, target)
-                }) {
-                    window.pending_link.borrow_mut().take();
-                    shell.sync_editors(cx);
-                    cx.notify();
+                let mut pending = window.pending_link.borrow_mut();
+                if pending
+                    .as_ref()
+                    .is_some_and(|(target, _)| target.workspace_id == workspace.id)
+                    && let Some((target, visit)) = pending.take()
+                    && shell.workspace_link_visit_is_current(&visit)
+                {
+                    open_target(shell, &target, cx);
                 }
                 anyhow::Ok(())
             }) {
@@ -184,6 +186,12 @@ impl WorkspaceSessionPool {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn finish_electron_import_links(&self) {
+        for window in self.windows.borrow().iter() {
+            window.pending_link.borrow_mut().take();
+        }
     }
 
     pub(crate) fn show_import_error(&self, cx: &mut App) {
@@ -280,7 +288,7 @@ impl WorkspaceSessionPool {
         id: u64,
         shell: WeakEntity<DesktopShellView>,
         workspaces: Rc<LocalWorkspaces>,
-        pending_link: Option<WorkspaceTarget>,
+        pending_link: Option<(WorkspaceTarget, WorkspaceLinkVisit)>,
         store: Rc<WindowStore>,
     ) {
         self.windows.borrow_mut().push(PoolWindow {
@@ -624,21 +632,19 @@ impl LocalDocStore for WindowStore {
         });
     }
 
+    fn has_stored_workspace(&self, workspace: &str) -> bool {
+        self.live(workspace, |pool| {
+            pool.store.allows(workspace) && !pool.store.is_quarantined(workspace)
+        })
+    }
+
     fn load_stored_workspace(
         &self,
         workspace: &str,
     ) -> Option<(String, StoredDocs, StoredBlobs, i64)> {
         self.live(workspace, |pool| {
             pool.drain_outbox();
-            if pool.store.is_quarantined(workspace) || !pool.store.allows(workspace) {
-                return None;
-            }
-            let entry = pool
-                .store
-                .registry(false)
-                .ok()?
-                .into_iter()
-                .find(|entry| entry["id"] == workspace)?;
+            let entry = pool.store.registered_workspace_entry(workspace)?;
             let name = entry["name"].as_str()?.to_owned();
             let docs = pool.store.read_workspace(workspace).ok()?;
             if !docs.contains_key(workspace) {

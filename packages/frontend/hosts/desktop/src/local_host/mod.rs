@@ -215,6 +215,17 @@ impl SqliteLocalStore {
         read_registry(self.index.borrow().registry.get(REGISTRY_DOC))
     }
 
+    /// Read an allowlisted workspace entry from the committed index.
+    pub(crate) fn registered_workspace_entry(&self, workspace: &str) -> Option<Value> {
+        if self.is_quarantined(workspace) || !self.allows(workspace) {
+            return None;
+        }
+        self.registry(false)
+            .ok()?
+            .into_iter()
+            .find(|entry| entry["id"] == workspace)
+    }
+
     pub(crate) fn on_change(&mut self, callback: OnChange) {
         self.on_change = Some(callback);
     }

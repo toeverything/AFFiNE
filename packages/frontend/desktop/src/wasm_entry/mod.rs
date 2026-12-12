@@ -260,7 +260,7 @@ impl WebDesktopMountOptions {
                 tag: self.initial_tag_id.clone(),
                 collection: self.initial_collection_id.clone(),
                 reveal: self.has_initial_selection().then(|| self.initial_reveal()),
-                visit_seq: None,
+                ..Default::default()
             };
             shell.keep_cloud_link_route(link, route);
         }

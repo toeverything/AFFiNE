@@ -36,7 +36,7 @@ fn last(id: &str) -> LastCloudWorkspace {
     }
 }
 
-fn workspace(id: &str) -> RemoteWorkspace {
+pub(super) fn workspace(id: &str) -> RemoteWorkspace {
     RemoteWorkspace {
         id: id.into(),
         name: format!("Team {id}"),
@@ -65,7 +65,7 @@ fn start(
     (harness, record)
 }
 
-fn release_catalog(harness: &Harness) {
+pub(super) fn release_catalog(harness: &Harness) {
     let waker = {
         let mut held = harness.fake.catalog_held.borrow_mut();
         held.0 = false;
@@ -76,7 +76,7 @@ fn release_catalog(harness: &Harness) {
 }
 
 /// The remote ID of the bound cloud workspace, when the active workspace is one.
-fn bound(harness: &Harness) -> Option<String> {
+pub(super) fn bound(harness: &Harness) -> Option<String> {
     harness.shell(|view, _| {
         let active = view.state.store.active_workspace().id.clone();
         (view.cloud.binding.as_ref())
@@ -272,7 +272,7 @@ fn bind_routes(harness: &Harness) -> Rc<Routes> {
     routes
 }
 
-fn other_route(view: &crate::DesktopShellView) -> DesktopRoute {
+pub(super) fn other_route(view: &crate::DesktopShellView) -> DesktopRoute {
     if *view.state.split.active().active_route() == DesktopRoute::Trash {
         DesktopRoute::AllDocs
     } else {
@@ -457,13 +457,13 @@ fn start_with_missing_document() -> (Harness, Rc<Routes>, String) {
     (harness, routes, link)
 }
 
-fn tick_cloud(harness: &Harness) {
+pub(super) fn tick_cloud(harness: &Harness) {
     harness.platform.run_until_parked();
     harness.platform.advance_clock(Duration::from_millis(250));
     harness.platform.run_until_parked();
 }
 
-fn add_replica_page(view: &crate::DesktopShellView, id: &str) {
+pub(super) fn add_replica_page(view: &crate::DesktopShellView, id: &str) {
     let session = view.cloud.binding.as_ref().unwrap().session.lock().unwrap();
     let mut directory = session.directory().lock_directory();
     let db = directory.db_mut();
@@ -577,7 +577,7 @@ fn choosing_the_workspace_of_an_in_flight_restore_uses_the_same_open() {
     assert_eq!(*record.borrow(), Some(last("ws-1").encode()));
 }
 
-fn release_open(harness: &Harness) {
+pub(super) fn release_open(harness: &Harness) {
     let waker = {
         let mut held = harness.fake.open_held.borrow_mut();
         held.0 = false;

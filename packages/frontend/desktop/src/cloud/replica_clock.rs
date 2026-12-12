@@ -139,6 +139,7 @@ impl DesktopShellView {
         if self.cloud.retry_web_catalog && !self.cloud.busy {
             self.web_cloud_online(cx);
         }
+        let linked_doc = self.pending_native_link_doc_to_hydrate();
         let host = match pump {
             Some(pump) => pump,
             None => match self.cloud_runtime.as_mut() {
@@ -153,13 +154,16 @@ impl DesktopShellView {
             host.close_web_workspace(&scope, &id);
         }
         let binding = self.cloud.binding.as_ref();
-        let visible: Vec<_> = self
+        let mut visible: Vec<_> = self
             .state
             .split
             .panes
             .iter()
             .filter_map(|pane| pane.active_route().doc_id().map(str::to_owned))
             .collect();
+        if let Some(doc) = linked_doc.filter(|doc| !visible.contains(doc)) {
+            visible.push(doc);
+        }
         // Only an active account sends, and never for a sealed workspace: also while an
         // account operation that ends the account still runs, and not for an account that this
         // shell does not know yet.
@@ -191,7 +195,7 @@ impl DesktopShellView {
         }
         // A route of the start link opens once the replica holds its target.
         let projected = self.project_web_cloud(&visible);
-        if self.retry_cloud_link_route() || projected {
+        if self.retry_cloud_link_route(cx) || projected {
             self.sync_editors(cx);
             cx.notify();
         } else if self.cloud.binding.is_some()

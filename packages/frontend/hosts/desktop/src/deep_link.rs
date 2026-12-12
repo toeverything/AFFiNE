@@ -3,7 +3,7 @@
 //! The release channel sets the scheme (`affine`, `affine-beta`, `affine-canary`,
 //! `affine-internal`, `affine-dev`). The host name is either `authentication` (a sign-in
 //! callback) or the host of the web page that made the link. The path of a web page link
-//! is a workspace route: `/workspace/<id>[/<doc>|/all|/collection/<id>|/tag/<id>]`.
+//! is a workspace route under `/workspace/<id>`.
 //!
 //! The parser rejects a link longer than [`MAX_LINK_BYTES`], an ID longer than
 //! [`MAX_ID_BYTES`], more than [`MAX_TARGET_IDS`] block or element IDs, and an ID with a
@@ -12,9 +12,9 @@
 //! A sign-in callback keeps only the fields that the started sign-in checks: the OAuth code
 //! and state, or the magic link email and token. Its `Debug` output hides them.
 
-use affine_store::directory::DocMode;
+use affine_store::{CanonicalOrigin, directory::DocMode};
 use percent_encoding::percent_decode_str;
-use url::Url;
+use url::{Position, Url};
 
 const SCHEMES: [&str; 5] = [
     "affine",
@@ -105,6 +105,11 @@ pub enum LinkRoute {
     #[default]
     Workspace,
     AllDocs,
+    Trash,
+    Journals,
+    Collections,
+    Tags,
+    Settings,
     Doc(String),
     Collection(String),
     Tag(String),
@@ -115,6 +120,8 @@ pub enum LinkRoute {
 pub struct WorkspaceTarget {
     pub workspace_id: String,
     pub route: LinkRoute,
+    pub origin: Option<CanonicalOrigin>,
+    pub new_tab: bool,
     pub mode: Option<DocMode>,
     pub block_ids: Vec<String>,
     pub element_ids: Vec<String>,
@@ -164,23 +171,44 @@ impl DeepLink {
                 checked_id(decoded.into_owned())
             })
             .collect::<Option<Vec<_>>>()?;
-        let (workspace_id, route) = match segments.as_slice() {
-            [workspace, id] if workspace == "workspace" => (id, LinkRoute::Workspace),
-            [workspace, id, all] if workspace == "workspace" && all == "all" => {
-                (id, LinkRoute::AllDocs)
-            }
-            [workspace, id, kind, item] if workspace == "workspace" && kind == "collection" => {
-                (id, LinkRoute::Collection(item.clone()))
-            }
-            [workspace, id, kind, item] if workspace == "workspace" && kind == "tag" => {
-                (id, LinkRoute::Tag(item.clone()))
-            }
-            [workspace, id, doc] if workspace == "workspace" => (id, LinkRoute::Doc(doc.clone())),
+        let [workspace, workspace_id, path @ ..] = segments.as_slice() else {
+            return None;
+        };
+        if workspace != "workspace" {
+            return None;
+        }
+        let route = match path {
+            [] => LinkRoute::Workspace,
+            [name] => match name.as_str() {
+                "all" => LinkRoute::AllDocs,
+                "trash" => LinkRoute::Trash,
+                "journals" => LinkRoute::Journals,
+                "collection" => LinkRoute::Collections,
+                "tag" => LinkRoute::Tags,
+                "settings" => LinkRoute::Settings,
+                doc => LinkRoute::Doc(doc.to_owned()),
+            },
+            [kind, item] if kind == "collection" => LinkRoute::Collection(item.clone()),
+            [kind, item] if kind == "tag" => LinkRoute::Tag(item.clone()),
             _ => return None,
+        };
+        // A self-hosted link gives its HTTP(S) origin, since the app scheme hides it.
+        let origin = if let Some(server) = query("server") {
+            Url::parse(&server)
+                .ok()
+                .filter(|server| server.username().is_empty() && server.password().is_none())
+                .and_then(|server| CanonicalOrigin::parse(server.as_str()).ok())
+        } else {
+            url.host_str().and_then(|_| {
+                let authority = &url[Position::BeforeHost..Position::AfterPort];
+                CanonicalOrigin::parse(&format!("https://{authority}")).ok()
+            })
         };
         let mut target = WorkspaceTarget {
             workspace_id: workspace_id.clone(),
             route,
+            origin,
+            new_tab: query("new-tab").is_some(),
             ..Default::default()
         };
         if matches!(target.route, LinkRoute::Doc(_)) {
@@ -216,10 +244,12 @@ impl DeepLink {
 mod tests {
     use super::*;
 
-    fn open(workspace: &str, route: LinkRoute) -> Option<DeepLink> {
+    fn open(host: &str, workspace: &str, route: LinkRoute, new_tab: bool) -> Option<DeepLink> {
         Some(DeepLink::Open(WorkspaceTarget {
             workspace_id: workspace.into(),
             route,
+            origin: Some(CanonicalOrigin::parse(&format!("https://{host}")).unwrap()),
+            new_tab,
             ..Default::default()
         }))
     }
@@ -230,17 +260,19 @@ mod tests {
         let cases: Vec<(&str, Option<DeepLink>)> = vec![
             (
                 "affine://app.affine.pro/workspace/ws-1/doc-1?new-tab=1",
-                open("ws-1", doc("doc-1")),
+                open("app.affine.pro", "ws-1", doc("doc-1"), true),
             ),
             (
                 "affine-canary://localhost/workspace/ws%201/doc%20one",
-                open("ws 1", doc("doc one")),
+                open("localhost", "ws 1", doc("doc one"), false),
             ),
             (
                 "affine://h/workspace/ws/doc?mode=edgeless&blockIds=b1,,b2&elementIds=e1",
                 Some(DeepLink::Open(WorkspaceTarget {
                     workspace_id: "ws".into(),
                     route: doc("doc"),
+                    origin: Some(CanonicalOrigin::parse("https://h").unwrap()),
+                    new_tab: false,
                     mode: Some(DocMode::Edgeless),
                     block_ids: vec!["b1".into(), "b2".into()],
                     element_ids: vec!["e1".into()],
@@ -248,16 +280,19 @@ mod tests {
             ),
             (
                 "affine://h/workspace/ws/all?mode=page",
-                open("ws", LinkRoute::AllDocs),
+                open("h", "ws", LinkRoute::AllDocs, false),
             ),
-            ("affine://h/workspace/ws/", open("ws", LinkRoute::Workspace)),
+            (
+                "affine://h/workspace/ws/",
+                open("h", "ws", LinkRoute::Workspace, false),
+            ),
             (
                 "affine://h/workspace/ws/collection/c1",
-                open("ws", LinkRoute::Collection("c1".into())),
+                open("h", "ws", LinkRoute::Collection("c1".into()), false),
             ),
             (
                 "affine://h/workspace/ws/tag/t1",
-                open("ws", LinkRoute::Tag("t1".into())),
+                open("h", "ws", LinkRoute::Tag("t1".into()), false),
             ),
             (
                 "affine://authentication?method=oauth&payload=%7B%22code%22%3A%22c+1%22%2C%22state%22%3A%22s%22%7D&server=https%3A%2F%2Fa.example",
@@ -323,6 +358,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_standard_workspace_paths_with_tab_and_server_parameters() {
+        for (path, route) in [
+            ("trash", LinkRoute::Trash),
+            ("journals", LinkRoute::Journals),
+            ("collection", LinkRoute::Collections),
+            ("tag", LinkRoute::Tags),
+            ("settings", LinkRoute::Settings),
+        ] {
+            let raw = format!(
+                "affine-dev://self.example:3000/workspace/ws/{path}?new-tab=0&server=http%3A%2F%2Fself.example%3A3000"
+            );
+            let Some(DeepLink::Open(target)) = DeepLink::parse(&raw) else {
+                panic!("expected a workspace link");
+            };
+            assert_eq!(target.route, route);
+            assert!(target.new_tab);
+            assert_eq!(target.origin.unwrap().as_str(), "http://self.example:3000");
+        }
+        let raw = "affine://h/workspace/ws/doc?new-tab=&server=ftp%3A%2F%2Fh";
+        let Some(DeepLink::Open(target)) = DeepLink::parse(raw) else {
+            panic!("expected a workspace link");
+        };
+        assert!(!target.new_tab);
+        assert!(target.origin.is_none());
+    }
+
+    #[test]
     fn rejects_links_and_ids_over_their_limits() {
         let id = "a".repeat(MAX_ID_BYTES);
         let ids = vec!["b"; MAX_TARGET_IDS].join(",");
@@ -354,7 +416,7 @@ mod tests {
         ];
         assert_eq!(
             DeepLink::from_args(args.map(String::from)),
-            open("a", LinkRoute::Doc("b".into()))
+            open("h", "a", LinkRoute::Doc("b".into()), false)
         );
         assert_eq!(DeepLink::from_args(["--data-dir".to_owned()]), None);
     }

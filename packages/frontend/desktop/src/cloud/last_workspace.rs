@@ -12,13 +12,16 @@
 
 use std::rc::Rc;
 
-use affine_client::auth::AccountAccess;
+use affine_client::{auth::AccountAccess, remote::RemoteWorkspace};
 use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::{Value, json};
 use ui::Context;
 
-use super::{cloud_shell_workspace_id, controller::DesktopCloud};
-use crate::{DesktopRoute, DesktopShellView};
+use super::{
+    WorkspaceLinkDestination, WorkspaceLinkRoute, WorkspaceLinkVisit, cloud_shell_workspace_id,
+    controller::DesktopCloud,
+};
+use crate::{DesktopRoute, DesktopShellView, WorkspaceKind};
 
 /// The storage of the host for the record of the last cloud workspace.
 pub trait LastWorkspaceStore {
@@ -79,6 +82,19 @@ enum RestoreTarget {
     Last(LastCloudWorkspace),
     /// The cloud shell ID of a `?workspace=` link.
     Link(String),
+    /// The server and remote workspace ID of a native desktop link.
+    Native {
+        origin: CanonicalOrigin,
+        id: String,
+        account: Option<LinkAccount>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkAccount {
+    scope: AccountScope,
+    epoch: u64,
+    selected: Option<AccountScope>,
 }
 
 /// The route of a `?workspace=` link of a cloud workspace. The shell opens it once the start
@@ -91,6 +107,13 @@ pub(crate) struct CloudLinkRoute {
     pub(crate) collection: Option<String>,
     pub(crate) reveal: Option<crate::workbench::BlockReveal>,
     pub(crate) visit_seq: Option<u64>,
+    pub(crate) native: Option<NativeCloudLinkRoute>,
+}
+
+pub(crate) struct NativeCloudLinkRoute {
+    pub(super) route: WorkspaceLinkRoute,
+    deadline_ms: i64,
+    selected_scope: Option<AccountScope>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,11 +128,8 @@ pub(crate) struct WorkspaceRestore {
     target: RestoreTarget,
     /// The route of the link of the start.
     route: Option<CloudLinkRoute>,
-    nav_gen: u64,
+    visit: WorkspaceLinkVisit,
     deadline_ms: Option<i64>,
-    /// The active workspace and route of the start, once the mount finished. A change is a
-    /// navigation of the user.
-    start: Option<(String, DesktopRoute, Option<u64>)>,
     opening: bool,
     pub(super) mode: RestoreMode,
 }
@@ -134,6 +154,146 @@ impl DesktopCloud {
 }
 
 impl DesktopShellView {
+    /// Open an allowlisted local workspace, or wait for a signed-in server to list the target.
+    pub fn open_desktop_workspace_link(
+        &mut self,
+        id: &str,
+        origin: Option<CanonicalOrigin>,
+        route: WorkspaceLinkRoute,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let input_protected = self.tab_input_needs_protection(cx);
+        if input_protected && matches!(route.destination, WorkspaceLinkDestination::Settings) {
+            return false;
+        }
+        let local =
+            if input_protected {
+                let active = self.state.store.active_workspace();
+                (active.id == id && active.kind == WorkspaceKind::Local)
+                    .then_some(self.state.store.active_workspace_idx)
+            } else if self.ensure_stored_workspace(id) {
+                self.state.store.workspaces.iter().position(|workspace| {
+                    workspace.id == id && workspace.kind == WorkspaceKind::Local
+                })
+            } else {
+                None
+            };
+        if let Some(index) = local {
+            let changes_workspace = self.state.store.active_workspace_idx != index;
+            if changes_workspace {
+                self.select_local_workspace(index, false, cx);
+            }
+            if self.state.store.active_workspace().id != id {
+                return false;
+            }
+            self.apply_active_stored_changes();
+            let opened = self.apply_workspace_link_route(&route);
+            if opened {
+                if !changes_workspace {
+                    self.note_user_navigation();
+                }
+                self.sync_editors(cx);
+                cx.notify();
+            }
+            return opened;
+        }
+
+        let Some(origin) = origin.filter(|_| self.cloud_available()) else {
+            return false;
+        };
+        let account = self.link_account(&origin);
+        if input_protected
+            && (!self.keeps_bound_link_context(id, account.as_ref())
+                || self.has_stored_local_workspace(id))
+        {
+            return false;
+        }
+        let workspace = if self.cloud.busy {
+            None
+        } else {
+            let Some(account) = &account else {
+                return false;
+            };
+            let Some(workspace) = self.cloud.native_link_workspace(&account.scope, id) else {
+                return false;
+            };
+            Some((account.scope.clone(), workspace.clone()))
+        };
+        self.note_user_navigation();
+        let deadline = self.cloud_now_ms().saturating_add(RESTORE_WAIT_MS);
+        self.cloud.restore = Some(WorkspaceRestore {
+            target: RestoreTarget::Native {
+                origin,
+                id: id.to_owned(),
+                account,
+            },
+            route: Some(CloudLinkRoute {
+                native: Some(NativeCloudLinkRoute {
+                    route,
+                    deadline_ms: deadline,
+                    selected_scope: None,
+                }),
+                ..Default::default()
+            }),
+            visit: self.workspace_link_visit(),
+            deadline_ms: Some(deadline),
+            opening: false,
+            mode: RestoreMode::Waiting,
+        });
+        if let Some((scope, workspace)) = workspace {
+            self.open_workspace_restore(scope, workspace, cx);
+        }
+        true
+    }
+
+    fn link_account(&self, origin: &CanonicalOrigin) -> Option<LinkAccount> {
+        let mut matches = self.cloud.access.iter().filter_map(|(scope, access)| {
+            (&scope.origin == origin && *access == AccountAccess::Active).then_some(scope)
+        });
+        let selected = self.cloud.active_scope.as_ref();
+        let scope = if let Some(scope) = selected.filter(|scope| {
+            &scope.origin == origin && self.cloud.access(scope) == AccountAccess::Active
+        }) {
+            scope
+        } else {
+            let scope = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            scope
+        };
+        Some(LinkAccount {
+            scope: scope.clone(),
+            epoch: *self.cloud.session_epochs.get(scope)?,
+            selected: selected.cloned(),
+        })
+    }
+
+    fn keeps_bound_link_context(&self, id: &str, account: Option<&LinkAccount>) -> bool {
+        account.is_some_and(|account| {
+            self.cloud.active_scope.as_ref() == Some(&account.scope)
+                && self.is_bound_to(&account.scope, id)
+        })
+    }
+
+    fn workspace_restore_input_needs_protection(
+        &self,
+        restore: &WorkspaceRestore,
+        cx: &ui::App,
+    ) -> bool {
+        let (RestoreTarget::Native { id, account, .. }, Some(native)) = (
+            &restore.target,
+            restore
+                .route
+                .as_ref()
+                .and_then(|route| route.native.as_ref()),
+        ) else {
+            return false;
+        };
+        let keeps_context = self.keeps_bound_link_context(id, account.as_ref());
+        self.workspace_link_input_needs_protection(&native.route, !keeps_context, cx)
+    }
+
     /// Start to wait for the workspace of the link, else for the last cloud workspace.
     pub(super) fn begin_workspace_restore(
         &mut self,
@@ -158,9 +318,11 @@ impl DesktopShellView {
                 .filter(|(link, _)| target == RestoreTarget::Link(link.clone()))
                 .map(|(_, route)| route),
             target,
-            nav_gen: self.cloud.nav_gen,
+            visit: WorkspaceLinkVisit {
+                nav_gen: self.cloud.nav_gen,
+                start: None,
+            },
             deadline_ms: Some(self.cloud_now_ms().saturating_add(RESTORE_WAIT_MS)),
-            start: None,
             opening: false,
             mode: RestoreMode::Waiting,
         });
@@ -169,10 +331,11 @@ impl DesktopShellView {
         let shell = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = shell.update(cx, |this, _| {
-                let (workspace, route, visit_seq) = this.cloud_restore_navigation();
-                let start = (workspace.to_owned(), route.clone(), visit_seq);
-                if let Some(restore) = &mut this.cloud.restore {
-                    restore.start.get_or_insert(start);
+                let start = this.workspace_link_visit().start;
+                if let Some(restore) = &mut this.cloud.restore
+                    && restore.visit.start.is_none()
+                {
+                    restore.visit.start = start;
                 }
             });
         });
@@ -191,7 +354,7 @@ impl DesktopShellView {
         let Some(restore) = &self.cloud.restore else {
             return false;
         };
-        let (nav_gen, opening, mode) = (restore.nav_gen, restore.opening, restore.mode);
+        let (nav_gen, opening, mode) = (restore.visit.nav_gen, restore.opening, restore.mode);
         if !self.restore_is_current(nav_gen) || self.restore_wait_expired() {
             // Keep an open that the user can still choose while its answer is out.
             if opening && nav_gen == self.cloud.nav_gen {
@@ -213,45 +376,44 @@ impl DesktopShellView {
         self.cloud.pending_link_route = None;
     }
 
-    /// A sign-in of `scope` drops a wait for the workspace of another account.
+    /// Keep pending links within the sign-in that received them.
     pub(super) fn note_sign_in(&mut self, scope: &AccountScope) {
-        let other = self.cloud.restore.as_ref().is_some_and(
-            |restore| matches!(&restore.target, RestoreTarget::Last(last) if last.scope != *scope),
-        );
-        if other {
+        let old_restore =
+            self.cloud
+                .restore
+                .as_ref()
+                .is_some_and(|restore| match &restore.target {
+                    RestoreTarget::Last(last) => last.scope != *scope,
+                    RestoreTarget::Native { .. } => true,
+                    RestoreTarget::Link(_) => false,
+                });
+        let old_route = self
+            .cloud
+            .pending_link_route
+            .as_ref()
+            .is_some_and(|(_, _, route)| route.native.is_some());
+        if old_restore || old_route {
             self.note_user_navigation();
         }
     }
 
     fn restore_is_current(&self, nav_gen: u64) -> bool {
         self.cloud.restore.as_ref().is_some_and(|restore| {
-            restore.nav_gen == nav_gen
-                && self.cloud.nav_gen == nav_gen
+            restore.visit.nav_gen == nav_gen
                 && match restore.mode {
-                    RestoreMode::Explicit => true,
+                    RestoreMode::Explicit => self.cloud.nav_gen == nav_gen,
                     RestoreMode::Abandoned => false,
-                    RestoreMode::Waiting => {
-                        restore
-                            .start
-                            .as_ref()
-                            .is_none_or(|(workspace, route, visit_seq)| {
-                                self.cloud_restore_navigation()
-                                    == (workspace.as_str(), route, *visit_seq)
-                            })
-                    }
+                    RestoreMode::Waiting => self.workspace_link_visit_is_current(&restore.visit),
+                }
+                && match &restore.target {
+                    RestoreTarget::Native {
+                        origin,
+                        account: Some(account),
+                        ..
+                    } => self.link_account(origin).as_ref() == Some(account),
+                    _ => true,
                 }
         })
-    }
-
-    fn cloud_restore_navigation(&self) -> (&str, &DesktopRoute, Option<u64>) {
-        let pane = self.state.split.active();
-        (
-            self.state.store.active_workspace().id.as_str(),
-            pane.active_route(),
-            pane.history
-                .current()
-                .map(affine_client::NavEntry::visit_seq),
-        )
     }
 
     fn restore_wait_expired(&mut self) -> bool {
@@ -288,7 +450,7 @@ impl DesktopShellView {
                             && cloud_shell_workspace_id(&last.scope, &last.workspace_id) == *link
                     })
             }
-            RestoreTarget::Link(_) => false,
+            RestoreTarget::Link(_) | RestoreTarget::Native { .. } => false,
         };
         if waiting_for_sign_in {
             restore.deadline_ms = None;
@@ -307,8 +469,18 @@ impl DesktopShellView {
         let same = match &restore.target {
             RestoreTarget::Last(last) => last.scope == *scope && last.workspace_id == id,
             RestoreTarget::Link(link) => *link == cloud_shell_workspace_id(scope, id),
+            RestoreTarget::Native {
+                id: target,
+                account,
+                ..
+            } => {
+                target == id
+                    && account
+                        .as_ref()
+                        .is_some_and(|account| &account.scope == scope)
+            }
         };
-        if !restore.opening || !same || restore.nav_gen != self.cloud.nav_gen {
+        if !restore.opening || !same || restore.visit.nav_gen != self.cloud.nav_gen {
             return false;
         }
         restore.mode = RestoreMode::Explicit;
@@ -350,11 +522,14 @@ impl DesktopShellView {
         let Some(restore) = &self.cloud.restore else {
             return;
         };
-        let nav_gen = restore.nav_gen;
+        let nav_gen = restore.visit.nav_gen;
         if restore.opening {
             return;
         }
-        if !self.restore_is_current(nav_gen) || self.restore_wait_expired() {
+        if self.workspace_restore_input_needs_protection(restore, cx)
+            || !self.restore_is_current(nav_gen)
+            || self.restore_wait_expired()
+        {
             self.cloud.restore = None;
             return;
         }
@@ -412,27 +587,81 @@ impl DesktopShellView {
                 }
                 found
             }
+            RestoreTarget::Native {
+                origin,
+                id,
+                account,
+            } => {
+                let Some(account) = account.clone().or_else(|| self.link_account(origin)) else {
+                    self.cloud.restore = None;
+                    return;
+                };
+                let scope = &account.scope;
+                let Some(workspace) = cloud.native_link_workspace(scope, id).cloned() else {
+                    self.cloud.restore = None;
+                    return;
+                };
+                let scope = scope.clone();
+                if let Some(WorkspaceRestore {
+                    target:
+                        RestoreTarget::Native {
+                            account: pinned, ..
+                        },
+                    ..
+                }) = &mut self.cloud.restore
+                {
+                    *pinned = Some(account);
+                }
+                Some((scope, workspace))
+            }
         };
         let Some((scope, workspace)) = found else {
             return;
         };
-        if let Some(restore) = &mut self.cloud.restore {
+        self.open_workspace_restore(scope, workspace, cx);
+    }
+
+    fn open_workspace_restore(
+        &mut self,
+        scope: AccountScope,
+        workspace: RemoteWorkspace,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .cloud
+            .restore
+            .as_ref()
+            .is_some_and(|restore| matches!(restore.target, RestoreTarget::Native { .. }))
+            && self.is_bound_to(&scope, &workspace.id)
+        {
+            if let Some(restore) = self.cloud.restore.take() {
+                self.open_cloud_link_route(restore);
+                self.sync_editors(cx);
+                cx.notify();
+            }
+        } else if let Some(restore) = &mut self.cloud.restore {
             restore.opening = true;
+            let nav_gen = restore.visit.nav_gen;
+            self.open_cloud_workspace(scope, workspace.id, workspace.name, Some(nav_gen), cx);
         }
-        self.open_cloud_workspace(scope, workspace.id, workspace.name, Some(nav_gen), cx);
     }
 
     /// The answer of an open for the start: whether the user stayed where the start left them.
     /// The wait stays until the mount took the workspace, so the mount keeps the link of the
     /// page.
-    pub(super) fn finish_workspace_restore(&mut self, nav_gen: u64) -> bool {
-        let current = self.restore_is_current(nav_gen) && !self.restore_wait_expired();
+    pub(super) fn finish_workspace_restore(&mut self, nav_gen: u64, cx: &ui::App) -> bool {
+        let current =
+            self.restore_is_current(nav_gen)
+                && self.cloud.restore.as_ref().is_some_and(|restore| {
+                    !self.workspace_restore_input_needs_protection(restore, cx)
+                })
+                && !self.restore_wait_expired();
         if !current
             && self
                 .cloud
                 .restore
                 .as_ref()
-                .is_some_and(|restore| restore.nav_gen == nav_gen)
+                .is_some_and(|restore| restore.visit.nav_gen == nav_gen)
         {
             self.cloud.restore = None;
         }
@@ -446,6 +675,9 @@ impl DesktopShellView {
             return;
         };
         if !self.apply_cloud_link_route(&mut route) {
+            if let Some(native) = &mut route.native {
+                native.selected_scope = self.cloud.active_scope.clone();
+            }
             let (workspace, shown, visit_seq) = self.cloud_restore_navigation();
             route.visit_seq = visit_seq;
             self.cloud.pending_link_route = Some((workspace.to_owned(), shown.clone(), route));
@@ -454,11 +686,20 @@ impl DesktopShellView {
 
     /// Open the route of the link that waits for the replica, while the user stays on the route
     /// of the mount. Returns `true` when it opened the route.
-    pub(super) fn retry_cloud_link_route(&mut self) -> bool {
+    pub(super) fn retry_cloud_link_route(&mut self, cx: &ui::App) -> bool {
         self.cancel_cloud_link_route_if_left();
         let Some((workspace, shown, mut route)) = self.cloud.pending_link_route.take() else {
             return false;
         };
+        if let Some(native) = &route.native {
+            let changes_scope =
+                self.cloud.binding.as_ref().is_some_and(|binding| {
+                    self.cloud.active_scope.as_ref() != Some(&binding.scope)
+                });
+            if self.workspace_link_input_needs_protection(&native.route, changes_scope, cx) {
+                return false;
+            }
+        }
         if self.apply_cloud_link_route(&mut route) {
             return true;
         }
@@ -473,6 +714,11 @@ impl DesktopShellView {
             .as_ref()
             .is_some_and(|(workspace, shown, route)| {
                 self.cloud_restore_navigation() != (workspace.as_str(), shown, route.visit_seq)
+                    || route.native.as_ref().is_some_and(|native| {
+                        self.cloud_now_ms() >= native.deadline_ms
+                            || self.cloud.active_scope != native.selected_scope
+                            || self.cloud.active_access(workspace) != Some(AccountAccess::Active)
+                    })
             })
         {
             self.cloud.pending_link_route = None;
@@ -480,6 +726,35 @@ impl DesktopShellView {
     }
 
     fn apply_cloud_link_route(&mut self, route: &mut CloudLinkRoute) -> bool {
+        if let Some(native) = &route.native {
+            let link = &native.route;
+            if self.workspace_link_doc_to_hydrate(link).is_some() {
+                return false;
+            }
+            match &link.destination {
+                WorkspaceLinkDestination::Workbench(DesktopRoute::Tag(tag))
+                    if self.state.store.views().tag(tag).is_none() =>
+                {
+                    return false;
+                }
+                WorkspaceLinkDestination::Workbench(DesktopRoute::Collection(id))
+                    if !self
+                        .state
+                        .store
+                        .collections
+                        .iter()
+                        .any(|collection| collection.id == *id) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+            let opened = self.apply_workspace_link_route(link);
+            if opened && let Some(binding) = &self.cloud.binding {
+                self.cloud.active_scope = Some(binding.scope.clone());
+            }
+            return opened;
+        }
         if let Some(doc) = &route.doc {
             let Some(default_mode) = self.state.openable_doc_mode(doc) else {
                 return false;

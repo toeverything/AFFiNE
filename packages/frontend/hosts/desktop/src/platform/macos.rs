@@ -189,10 +189,7 @@ fn receive_open_events(mut received: mpsc::UnboundedReceiver<OpenEvent>, cx: &mu
             let _ = cx.update(|cx| match event {
                 OpenEvent::Link(DeepLink::Open(target)) => {
                     focus_front_window(cx, |shell, _, cx| {
-                        if open_target(shell, &target) {
-                            shell.sync_editors(cx);
-                            cx.notify();
-                        }
+                        open_target(shell, &target, cx);
                     });
                 }
                 OpenEvent::Link(DeepLink::Authentication { link, .. }) => {

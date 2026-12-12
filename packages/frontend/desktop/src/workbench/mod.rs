@@ -745,7 +745,7 @@ impl Render for DesktopShellView {
 }
 
 impl DesktopShellView {
-    fn tab_input_needs_protection(&self, app: &ui::App) -> bool {
+    pub(crate) fn tab_input_needs_protection(&self, app: &ui::App) -> bool {
         if self.state.quick_search.open {
             return self.search_input.composing();
         }
