@@ -57,7 +57,7 @@ use affine_client::{
         PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
     },
 };
-use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind};
+use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind, read_account_avatar};
 use affine_desktop::{
     DesktopShellView,
     cloud::{
@@ -225,6 +225,15 @@ impl NativeCloud {
         let (http, ports_shared) = (self.http.clone(), shared.clone());
         let blob_ports: host::BlobPorts =
             Rc::new(move || Box::new(bearer_ports(&http, &ports_shared)) as Box<dyn BlobPort>);
+        let stream_ports = self.stream_ports();
+        let avatar_ports = stream_ports.clone();
+        shell.set_account_avatar_reader(
+            move |scope, url| {
+                let mut port = avatar_ports();
+                Box::pin(async move { read_account_avatar(port.as_mut(), &scope, &url).await })
+            },
+            cx,
+        );
         shell.attach_collab_ports(
             DesktopCollabPorts {
                 comments: Some(Box::new(self.ports())),
@@ -250,7 +259,7 @@ impl NativeCloud {
                     local: self.local_store.clone(),
                 })),
                 workspace_blob_ports: Some(blob_ports.clone()),
-                stream_ports: Some(self.stream_ports()),
+                stream_ports: Some(stream_ports),
                 opaque_events: Some(shared.opaque_events.clone()),
             },
             cx,

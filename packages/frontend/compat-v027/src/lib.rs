@@ -26,5 +26,6 @@ pub mod workspace_settings;
 
 use affine_store::{error, id_converter};
 
+pub use account_settings::read_account_avatar;
 pub use http::CompatV027Adapter;
 pub use public_reader::CompatV027PublicReader;

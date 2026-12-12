@@ -7,7 +7,7 @@ use affine_client::{
 use affine_i18n::Key;
 use ui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, px, svg,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_i18n::Locale;
 
@@ -16,7 +16,10 @@ use super::{
     controls::{FocusStops, focus_stop, section},
     navigation::action,
 };
-use crate::{DesktopFlexExt, cloud::BillingEntry, cloud::view::action_button};
+use crate::{
+    DesktopFlexExt,
+    cloud::{BillingEntry, avatar_image, view::action_button},
+};
 
 impl SettingsModal {
     pub(super) fn account_sections(
@@ -211,7 +214,7 @@ pub(super) enum AccountCard {
     Profile {
         name: String,
         email: String,
-        avatar_url: Option<String>,
+        avatar: Option<std::sync::Arc<ui::RenderImage>>,
         /// The plan badge, once a billing read of the account answered.
         plan: Option<PlanBadge>,
     },
@@ -233,7 +236,7 @@ impl AccountCard {
                     Self::Profile {
                         name,
                         email,
-                        avatar_url: profile.avatar_url.clone(),
+                        avatar: active.and_then(|scope| cloud.account_avatar_image(scope)),
                         plan: PlanBadge::of(shell),
                     }
                 }
@@ -302,28 +305,21 @@ impl AccountCard {
             Self::Profile {
                 name,
                 email,
-                avatar_url,
+                avatar,
                 ..
             } => {
                 let letter = initial(&name);
-                let fallback = move || {
+                let fallback = || {
                     div()
                         .size_full()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(letter.clone())
+                        .child(letter)
                         .into_any_element()
                 };
-                let content = match avatar_url
-                    .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
-                {
-                    Some(url) => ui::img(url)
-                        .size_full()
-                        .object_fit(ui::ObjectFit::Cover)
-                        .with_fallback(fallback.clone())
-                        .with_loading(fallback)
-                        .into_any_element(),
+                let content = match avatar {
+                    Some(image) => avatar_image(image, 28.0).into_any_element(),
                     None => fallback(),
                 };
                 (

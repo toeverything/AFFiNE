@@ -17,43 +17,13 @@ use super::{
 use crate::{
     DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, SETTINGS_ICON_SVG,
     cloud::{
-        DesktopCloudAccount, DesktopCloudState,
+        DesktopCloudAccount, DesktopCloudState, unknown_user_avatar, user_avatar_circle,
         workspace_avatar::{VisibleWorkspaceAvatars, WorkspaceAvatarRow},
     },
     doc_store::{DesktopDocStore, WorkspaceKind},
     settings_modal::WorkspaceAvatar,
     workbench::DesktopShellView,
 };
-
-fn unknown_user_avatar(palette: DesktopPalette) -> ui::Div {
-    let fg = palette.text_muted;
-    div()
-        .size(px(20.0))
-        .flex_shrink(0.0)
-        .rounded(px(10.0))
-        .bg(palette.bg_pill)
-        .overflow_hidden()
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .left(px(6.5))
-                .top(px(3.5))
-                .size(px(7.0))
-                .rounded(px(4.0))
-                .bg(fg),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(3.0))
-                .top(px(12.5))
-                .w(px(14.0))
-                .h(px(10.0))
-                .rounded(px(7.0))
-                .bg(fg),
-        )
-}
 
 /// The account of the avatar and whether its session expired.
 fn active_cloud_account(
@@ -73,30 +43,6 @@ fn active_cloud_account(
     Some((scope, account, expired))
 }
 
-fn avatar_initial(label: &str) -> String {
-    label
-        .trim()
-        .chars()
-        .next()
-        .map(|ch| ch.to_uppercase().to_string())
-        .unwrap_or_else(|| "U".to_owned())
-}
-
-fn user_avatar_circle(initial: String, size: f32, palette: DesktopPalette) -> ui::Div {
-    div()
-        .size(px(size))
-        .flex_shrink(0.0)
-        .rounded(px(size / 2.0))
-        .bg(palette.accent)
-        .text_color(ui::white())
-        .text_size(px((size * 0.5).clamp(10.0, 14.0)))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(initial)
-}
-
 /// Top-row `<UserInfo />` avatar button beside the workspace switcher (`0.27.5`).
 pub(super) fn user_info_button(
     sidebar: &SidebarState,
@@ -112,7 +58,7 @@ pub(super) fn user_info_button(
     let avatar = match active {
         Some((scope, account, _)) => {
             let name = account.display_name(scope);
-            user_avatar_circle(avatar_initial(name), 20.0, palette).into_any_element()
+            user_avatar_circle(cloud, scope, name, 20.0, palette).into_any_element()
         }
         None => unknown_user_avatar(palette).into_any_element(),
     };
@@ -125,10 +71,12 @@ pub(super) fn user_info_button(
                 .account_security
                 .get(scope)
                 .and_then(|account| account.quota.as_ref());
+            let avatar = user_avatar_circle(cloud, scope, &name, 28.0, palette);
             user_info_menu(
                 scope.clone(),
                 name,
                 email,
+                avatar,
                 (quota, cloud.is_server_admin(scope)),
                 locale,
                 palette,
@@ -198,20 +146,20 @@ fn user_info_menu(
     scope: AccountScope,
     name: String,
     email: Option<String>,
+    avatar: ui::Div,
     (quota, admin): (Option<&Quota>, bool),
     locale: Locale,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
-    let initial = avatar_initial(&name);
     let header = div()
         .flex()
         .items_center()
         .gap(px(10.0))
         .px(px(8.0))
         .py(px(6.0))
-        .child(user_avatar_circle(initial, 28.0, palette))
+        .child(avatar)
         .child(
             div()
                 .flex_1()

@@ -1,5 +1,6 @@
 //! Desktop account, workspace, and collaboration state.
 
+mod account_avatar;
 mod account_ops;
 mod billing_ops;
 pub(crate) mod chrome;
@@ -52,6 +53,7 @@ mod workspace_link_tests;
 mod workspace_names;
 mod workspace_settings_ops;
 
+pub(crate) use account_avatar::{avatar_image, unknown_user_avatar, user_avatar_circle};
 pub use account_ops::AccountSecurityState;
 pub(crate) use account_ops::DeferredAccountAction;
 pub(crate) use billing_ops::{BillingEntry, BillingKey, BillingTarget, next_billing_view};
@@ -202,6 +204,7 @@ pub struct DesktopCloudState {
     pub(crate) native: bool,
     pub(crate) servers: Vec<ServerEntry>,
     pub(crate) accounts: BTreeMap<AccountScope, DesktopCloudAccount>,
+    account_avatar: account_avatar::AccountAvatar,
     pub(crate) account_security: BTreeMap<AccountScope, AccountSecurityState>,
     pub(crate) settings: CloudSettingsState,
     pub(crate) billing: BillingState,

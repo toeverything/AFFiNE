@@ -126,7 +126,7 @@ pub struct DesktopShellView {
 
 impl DesktopShellView {
     pub fn new(state: DesktopAppState, cx: &mut Context<Self>) -> Self {
-        cx.on_release(|shell, cx| shell.cloud.workspace_avatars.release(cx))
+        cx.on_release(|shell, cx| shell.cloud.release_avatar_images(cx))
             .detach();
         let mut state = state;
         #[cfg(target_arch = "wasm32")]
@@ -450,6 +450,9 @@ impl Render for DesktopShellView {
         let panels = self.step_workbench_motion(vp_w, compact, window, cx);
         let (sidebar_w, inspector_w) = (panels.sidebar_w, panels.inspector_w);
         let (drawer_open, inspector_floating) = (panels.drawer_open, panels.inspector_floating);
+        let sidebar = sidebar_w > 0.0 || drawer_open || self.state.sidebar.hover_floating;
+        let settings = settings_open && self.state.modal == Some(DesktopModal::Settings);
+        self.sync_account_avatar(sidebar, settings, cx);
         let workbench_w = (vp_w - sidebar_w - inspector_w).max(0.0);
         let panes_shielded = cloud_open
             || crate::cloud::has_collab_overlay(self)

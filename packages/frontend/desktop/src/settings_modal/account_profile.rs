@@ -9,8 +9,7 @@ use affine_store::AccountScope;
 use ui::prelude::FluentBuilder as _;
 use ui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window,
-    div, px, svg,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, svg,
 };
 use ui_i18n::Locale;
 use ui_tokens::icons;
@@ -26,7 +25,8 @@ use super::{
     workspace_profile::initial,
 };
 use crate::{
-    DesktopFlexExt, DesktopPalette, cloud::AccountSettingsState, cloud::view::action_button,
+    DesktopFlexExt, DesktopPalette,
+    cloud::{AccountSettingsState, avatar_image, view::action_button},
     workbench::DesktopShellView,
 };
 
@@ -163,10 +163,11 @@ impl SettingsModal {
             .as_ref()
             .and_then(|p| p.name.clone())
             .unwrap_or_default();
-        let avatar_url = profile
+        let has_avatar = profile
             .as_ref()
-            .and_then(|p| p.avatar_url.clone())
-            .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
+            .and_then(|p| p.avatar_url.as_deref())
+            .is_some_and(|url| !url.is_empty());
+        let image = self.shell.read(app).cloud.account_avatar_image(scope);
         let local_error = window.use_keyed_state(
             ("desktop.settings.account.name.error", ui::hash(scope)),
             app,
@@ -180,7 +181,7 @@ impl SettingsModal {
         } else {
             &name
         });
-        let fallback = move || {
+        let fallback = || {
             div()
                 .size_full()
                 .flex()
@@ -188,16 +189,11 @@ impl SettingsModal {
                 .justify_center()
                 .text_size(px(22.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(letter.clone())
+                .child(letter)
                 .into_any_element()
         };
-        let face = match &avatar_url {
-            Some(url) => ui::img(url.clone())
-                .size_full()
-                .object_fit(ui::ObjectFit::Cover)
-                .with_fallback(fallback.clone())
-                .with_loading(fallback)
-                .into_any_element(),
+        let face = match image {
+            Some(image) => avatar_image(image, 56.0).into_any_element(),
             None => fallback(),
         };
         let pick = {
@@ -243,7 +239,7 @@ impl SettingsModal {
         .child(face);
         avatar.style().flex_shrink = Some(0.0);
         let mut avatar_box = div().relative().flex_shrink(0.0).child(avatar);
-        if avatar_url.is_some() {
+        if has_avatar {
             let remove_scope = scope.clone();
             let remove = picture_button(
                 REMOVE_AVATAR_ID,

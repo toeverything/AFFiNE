@@ -79,12 +79,13 @@ mod mount {
         },
     };
     use affine_compat_v027::{
-        CompatV027PublicReader, api_client::ApiClientKind, sync::is_reserved_event,
+        CompatV027PublicReader, api_client::ApiClientKind, read_account_avatar,
+        sync::is_reserved_event,
     };
     use affine_desktop::{
         cloud::{
             CanonicalOrigin, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
-            DesktopReleaseChannel, DocFactsPorts,
+            DesktopReleaseChannel, DocFactsPorts, StreamPorts,
         },
         wasm_entry::{WebDesktopHost, WebDesktopStore, mount_web_desktop_with_configure},
     };
@@ -335,11 +336,22 @@ mod mount {
                             Box::new(CookiePorts::new(http, origin, notices)) as Box<dyn BlobPort>
                         }));
                         let stream = (http.clone(), origin.clone(), notices.clone());
-                        ports.stream_ports = Some(Rc::new(move || {
+                        let stream_ports: StreamPorts = Rc::new(move || {
                             let (http, origin, notices) = stream.clone();
                             Box::new(CookiePorts::new(http, origin, notices))
                                 as Box<dyn ByteStreamPort>
-                        }));
+                        });
+                        let account_avatar_ports = stream_ports.clone();
+                        shell.set_account_avatar_reader(
+                            move |scope, url| {
+                                let mut port = account_avatar_ports();
+                                Box::pin(async move {
+                                    read_account_avatar(port.as_mut(), &scope, &url).await
+                                })
+                            },
+                            cx,
+                        );
+                        ports.stream_ports = Some(stream_ports);
                         ports.opaque_events = Some(opaque_events);
                         ports.local_copy_host = Some(Box::new(CopyHost {
                             sink: browser.local_copy(),

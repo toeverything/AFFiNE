@@ -11,7 +11,7 @@ use affine_client::{
     },
 };
 use affine_store::AccountScope;
-use ui::Context;
+use ui::{App, Context};
 
 pub use super::workspace_settings_ops::WorkspaceSettingsState;
 use super::{DesktopCloud, DesktopCloudServices, DesktopCloudState, account_ops::services_mut};
@@ -215,6 +215,21 @@ impl DesktopShellView {
         apply: impl FnOnce(&mut DesktopCloudState, Result<T, RemoteError>) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.run_settings_task_with_app(
+            scope,
+            task,
+            move |state, result, _| apply(state, result),
+            cx,
+        )
+    }
+
+    fn run_settings_task_with_app<T: 'static>(
+        &mut self,
+        scope: &AccountScope,
+        task: SettingsTask<T>,
+        apply: impl FnOnce(&mut DesktopCloudState, Result<T, RemoteError>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.cloud_runtime.is_none() || self.cloud.access(scope) != AccountAccess::Active {
             return false;
         }
@@ -229,7 +244,7 @@ impl DesktopShellView {
                 {
                     this.cloud.settings.forget(&scope);
                 } else {
-                    apply(&mut this.cloud, result);
+                    apply(&mut this.cloud, result, cx);
                 }
                 cx.notify();
             },
@@ -364,7 +379,7 @@ impl DesktopShellView {
     fn start_profile_task(
         &mut self,
         scope: AccountScope,
-        task: SettingsTask<Option<AccountProfile>>,
+        task: SettingsTask<()>,
         name_change: bool,
         cx: &mut Context<Self>,
     ) {
@@ -379,14 +394,17 @@ impl DesktopShellView {
             return;
         }
         let key = scope.clone();
-        let started = self.run_settings_task(
+        let started = self.run_settings_task_with_app(
             &scope,
             task,
-            move |state, result| {
+            move |state, result, cx| {
+                if result.is_ok() && !name_change {
+                    state.account_avatar.invalidate(&key, cx);
+                }
                 let entry = state.settings.accounts.entry(key).or_default();
                 entry.profile_busy = false;
                 match result {
-                    Ok(_) => entry.name_saved = name_change,
+                    Ok(()) => entry.name_saved = name_change,
                     Err(error) => entry.profile_error = Some(SettingsError::Remote(error)),
                 }
             },
@@ -417,8 +435,8 @@ impl DesktopShellView {
                         .settings_services(scope)?
                         .rename_account(scope, &name)
                         .await?;
-                    cloud.store_profile(scope, profile.clone());
-                    Ok(Some(profile))
+                    cloud.store_profile(scope, profile);
+                    Ok(())
                 })
             }),
             true,
@@ -442,8 +460,8 @@ impl DesktopShellView {
                         .settings_services(scope)?
                         .upload_avatar(scope, mime, bytes)
                         .await?;
-                    cloud.store_profile(scope, profile.clone());
-                    Ok(Some(profile))
+                    cloud.store_profile(scope, profile);
+                    Ok(())
                 })
             }),
             false,
@@ -464,7 +482,7 @@ impl DesktopShellView {
                     {
                         profile.avatar_url = None;
                     }
-                    Ok(None)
+                    Ok(())
                 })
             }),
             false,
