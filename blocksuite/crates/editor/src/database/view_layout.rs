@@ -86,7 +86,14 @@ pub(super) fn set_layout(
                     json!([])
                 };
                 replacement["header"] = if view.mode == DatabaseViewMode::Calendar {
-                    json!({ "titleColumn": view.card.as_ref().and_then(|card| card.title_column_id.as_deref()) })
+                    let title = if field(page, &entries[index], "card")?.is_some() {
+                        view.card.as_ref().and_then(|card| card.title_column_id.as_deref())
+                    } else {
+                        // Older Calendar views kept the fixed title property in the header.
+                        view.header.as_ref().and_then(|header| header.title_column.as_deref())
+                            .filter(|id| *id == "title" || data.columns.iter().any(|col| col.id == *id))
+                    };
+                    json!({ "titleColumn": title })
                 } else {
                     json!({ "titleColumn": title_column, "iconColumn": "type" })
                 };
@@ -166,18 +173,22 @@ mod tests {
 
     use super::*;
 
-    fn seed() -> PageDocSession {
-        let view = |id: &str, raw| DatabaseViewSpec {
+    fn seed_with_target(mode: &str, raw: serde_json::Value) -> PageDocSession {
+        let view = |id: &str, mode: &str, raw| DatabaseViewSpec {
             id: id.to_string(),
             name: id.to_string(),
-            mode: "table".into(),
+            mode: mode.into(),
             raw,
         };
+        let mut columns = vec![("status", "select"), ("cost", "number")];
+        if mode == "table" {
+            columns.insert(0, ("title", "title"));
+        }
         let mut page = PageDocSession::new("layouts", 11).unwrap();
         page.add_block(
             "db",
             BlockSpec::Database(DatabaseSpec {
-                columns: [("title", "title"), ("status", "select"), ("cost", "number")]
+                columns: columns
                     .into_iter()
                     .map(|(id, column_type)| DatabaseColumnSpec {
                         id: id.into(),
@@ -187,22 +198,9 @@ mod tests {
                     })
                     .collect(),
                 views: vec![
-                    view("before", json!({})),
-                    view(
-                        "target",
-                        json!({
-                            "columns": [{ "id": "cost" }, { "id": "status" }],
-                            "filter": { "type": "group", "op": "and", "conditions": [] },
-                            "sort": {
-                                "sortBy": [
-                                    { "ref": { "type": "ref", "name": "cost" }, "desc": true },
-                                    { "ref": { "type": "ref", "name": "status" }, "desc": false },
-                                ],
-                                "manuallySort": ["r2", "r1"],
-                            },
-                        }),
-                    ),
-                    view("after", json!({})),
+                    view("before", "table", json!({})),
+                    view("target", mode, raw),
+                    view("after", "table", json!({})),
                 ],
                 ..Default::default()
             }),
@@ -213,6 +211,23 @@ mod tests {
         .unwrap();
         page.stop_capturing().unwrap();
         page
+    }
+
+    fn seed() -> PageDocSession {
+        seed_with_target(
+            "table",
+            json!({
+                "columns": [{ "id": "cost" }, { "id": "status" }],
+                "filter": { "type": "group", "op": "and", "conditions": [] },
+                "sort": {
+                    "sortBy": [
+                        { "ref": { "type": "ref", "name": "cost" }, "desc": true },
+                        { "ref": { "type": "ref", "name": "status" }, "desc": false },
+                    ],
+                    "manuallySort": ["r2", "r1"],
+                },
+            }),
+        )
     }
 
     fn data(page: &PageDocSession) -> DatabaseData {
@@ -234,6 +249,82 @@ mod tests {
                 .unwrap()
                 .doc_mutated
         );
+    }
+
+    #[test]
+    fn calendar_layout_roundtrips_legacy_and_explicit_card_titles() {
+        for (legacy, card, expected) in [
+            ("title", None, Some("title")),
+            ("cost", None, Some("cost")),
+            ("deleted", None, None),
+            (
+                "title",
+                Some(json!({ "titleColumnId": "title" })),
+                Some("title"),
+            ),
+            (
+                "title",
+                Some(json!({ "titleColumnId": "cost" })),
+                Some("cost"),
+            ),
+            (
+                "title",
+                Some(json!({ "visiblePropertyIds": ["cost"] })),
+                None,
+            ),
+            ("title", Some(json!({ "titleColumnId": null })), None),
+            ("title", Some(json!(null)), None),
+        ] {
+            let mut raw = json!({ "header": { "titleColumn": legacy }, "date": {} });
+            if let Some(card) = card {
+                raw["card"] = card;
+            }
+            for mode in [DatabaseViewMode::Table, DatabaseViewMode::Kanban] {
+                let mut page = seed_with_target("calendar", raw.clone());
+                let original = data(&page);
+                let mut replica = PageDocSession::new("layouts", 22).unwrap();
+                replica
+                    .apply_remote_update_v1(&page.encode_update_v1().unwrap())
+                    .unwrap();
+                let base = page.encode_state_vector_v1().unwrap();
+
+                convert(&mut page, mode.clone(), 2);
+                let converted = data(&page);
+                assert_eq!(converted.views[1].mode, mode);
+                assert_eq!(
+                    converted.views[1]
+                        .header
+                        .as_ref()
+                        .unwrap()
+                        .title_column
+                        .as_deref(),
+                    expected,
+                    "{raw}"
+                );
+                assert_eq!(converted.columns, original.columns);
+                replica
+                    .apply_remote_update_v1(&page.encode_diff_v1(&base).unwrap())
+                    .unwrap();
+                assert_eq!(data(&replica), converted);
+                let mut reopened = PageDocSession::new("layouts", 33).unwrap();
+                reopened
+                    .apply_remote_update_v1(&page.encode_update_v1().unwrap())
+                    .unwrap();
+                assert_eq!(data(&reopened), converted);
+
+                convert(&mut page, DatabaseViewMode::Calendar, 3);
+                let current = data(&page);
+                let calendar = &current.views[1];
+                assert_eq!(
+                    calendar.card.as_ref().unwrap().title_column_id.as_deref(),
+                    expected
+                );
+                assert!(page.undo().unwrap().is_some());
+                assert_eq!(data(&page), converted);
+                assert!(page.undo().unwrap().is_some());
+                assert_eq!(data(&page), original);
+            }
+        }
     }
 
     #[test]

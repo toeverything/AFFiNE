@@ -16,6 +16,7 @@ mod tests {
     use std::{rc::Rc, time::Duration};
 
     use blocksuite_editor::{
+        database::{DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseViewAction},
         directory::{EditorDocId, EditorDocMode, EditorDocSummary, InMemoryDocDirectory},
         overlays::{
             ActiveSelection, OverlayEvent, SLASH_MENU_MAX_HEIGHT, SLASH_PREVIEW_DELAY_MS,
@@ -282,22 +283,31 @@ mod tests {
             let _ = session.frame();
             session.overlay(OverlayEvent::SlashExecute(0));
             let _ = session.frame();
-            let found = session.app.update(|cx| {
-            session
-                .window
-                .update(cx, |v, _, _| {
+            session.app.update(|cx| {
+                session.window.update(cx, |v, window, cx| {
                     let snap = v.page_snapshot().unwrap();
                     let root = snap.root.as_ref().unwrap();
-                    root.walk().any(|n| match expected_check {
+                    let node = root.walk().find(|n| match expected_check {
                         "affine:callout" => n.flavour == "affine:callout",
                         "kanban" => matches!(&n.content, BlockContent::Database(db) if db.views.iter().any(|vw| vw.mode == DatabaseViewMode::Kanban)),
-                        "calendar" => matches!(&n.content, BlockContent::Database(db) if db.views.iter().any(|vw| vw.mode == DatabaseViewMode::Calendar && vw.date.as_ref().and_then(|d| d.start_column_id.as_deref()) == Some("col-date"))),
+                        "calendar" => matches!(&n.content, BlockContent::Database(db) if db.views.iter().any(|vw| vw.mode == DatabaseViewMode::Calendar && vw.date.as_ref().is_some_and(|d| d.start_column_id.is_none()))),
                         _ => false,
-                    })
-                })
-                .unwrap()
-        });
-            assert!(found, "Slash `{query}` must create `{expected_check}`");
+                    }).unwrap_or_else(|| panic!("Slash `{query}` must create `{expected_check}`"));
+                    if query == "calendar" {
+                        let block_id = node.id.clone();
+                        let hit = DatabaseAuthoringHit {
+                            rect: Default::default(),
+                            kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::CreateCalendarDateColumn { end: false }),
+                            scrolls_x: false,
+                        };
+                        assert!(v.dispatch_database_authoring_hit(&block_id, &hit, 0.0, Some(window), cx));
+                        let db = v.database_data(&block_id).unwrap();
+                        let start = db.views[0].date.as_ref().unwrap().start_column_id.as_deref().unwrap();
+                        assert!(db.columns.iter().any(|column| column.id == start && column.column_type == "date"));
+                        v.dismiss_all_database_authoring(None, cx);
+                    }
+                }).unwrap();
+            });
         }
 
         // Execute `InlineEquation`, `Align Center`, `Now` (YYYY-MM-DD HH:MM), `Embed`, and `Bookmark`.

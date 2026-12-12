@@ -2,14 +2,11 @@
 //! `Style`, `Pdf`, `Embed`, `Date`, `DatabaseKanban`, `DatabaseCalendar`, `EdgelessFrame`,
 //! `EdgelessMindMap`, `SurfaceRef`, and `Actions`: `MoveUp`/`MoveDown`/`Copy`/`Duplicate`/`Delete`).
 
-use std::collections::BTreeMap;
-
 use blocksuite_playground_doc::{
     DocError, DocResult,
     read::{BlockContent, BlockNode},
-    schema::{BlockSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec, ParagraphType},
+    schema::{BlockSpec, ParagraphType},
 };
-use serde_json::json;
 use ui::{Context, Window};
 use y_octo::{Any, SessionValue, TextAttributes, TextDeltaOp, TextInsert};
 
@@ -30,66 +27,6 @@ struct EmbedAnchor<'a> {
     block_id: &'a str,
     strip: Option<(u64, u64)>,
     remove_empty_block: bool,
-}
-
-fn kanban_database_spec() -> DatabaseSpec {
-    DatabaseSpec {
-        title: "Database".to_string(),
-        columns: vec![DatabaseColumnSpec {
-            id: "col-status".into(),
-            column_type: "select".into(),
-            name: "Status".into(),
-            data: json!({
-                "options": [
-                    {"id": "opt-todo", "value": "To Do", "color": "var(--affine-tag-gray)"},
-                    {"id": "opt-doing", "value": "In Progress", "color": "var(--affine-tag-blue)"},
-                    {"id": "opt-done", "value": "Done", "color": "var(--affine-tag-green)"}
-                ]
-            }),
-        }],
-        views: vec![DatabaseViewSpec {
-            id: "view-kanban".into(),
-            name: "Kanban View".into(),
-            mode: "kanban".into(),
-            raw: json!({
-                "columns": [
-                    {"id": "title", "hide": false},
-                    {"id": "col-status", "hide": false}
-                ],
-                "filter": {"type": "group", "op": "and", "conditions": []},
-                "groupBy": {"type": "groupBy", "columnId": "col-status", "name": "select"},
-                "header": {"titleColumn": "title", "iconColumn": "type"}
-            }),
-        }],
-        cells: BTreeMap::new(),
-    }
-}
-
-fn calendar_database_spec() -> DatabaseSpec {
-    DatabaseSpec {
-        title: "Database".to_string(),
-        columns: vec![DatabaseColumnSpec {
-            id: "col-date".into(),
-            column_type: "date".into(),
-            name: "Date".into(),
-            data: json!({}),
-        }],
-        views: vec![DatabaseViewSpec {
-            id: "view-calendar".into(),
-            name: "Calendar View".into(),
-            mode: "calendar".into(),
-            raw: json!({
-                "columns": [
-                    {"id": "title", "hide": false},
-                    {"id": "col-date", "hide": false}
-                ],
-                "filter": {"type": "group", "op": "and", "conditions": []},
-                "date": {"startColumnId": "col-date"},
-                "header": {"titleColumn": "title", "iconColumn": "type"}
-            }),
-        }],
-        cells: BTreeMap::new(),
-    }
 }
 
 pub(crate) fn block_is_empty_after_strip(node: &BlockNode, strip: Option<(u64, u64)>) -> bool {
@@ -365,53 +302,10 @@ impl PlaygroundView {
                 self.did_edit(commit, Some(block_id), window, cx);
                 Ok(())
             }
-            SlashCommand::DatabaseKanban | SlashCommand::DatabaseCalendar => {
-                if self.database_readonly {
-                    self.show_database_readonly_toast_once(cx);
-                    return Ok(());
-                }
-                let db_id = self.fresh_block_id();
-                let row_id = self.fresh_block_id();
-                let spec = if command == SlashCommand::DatabaseKanban {
-                    BlockSpec::Database(kanban_database_spec())
-                } else {
-                    BlockSpec::Database(calendar_database_spec())
-                };
-                let before = self.selection_snapshot();
-                let now = self.now_ms(cx) as u64;
-                let page = self.page_mut()?;
-                let commit = page.structural_edit(now, |page| {
-                    if let Some((slash, len)) = strip {
-                        page.remove_text(block_id, "prop:text", slash, len, now)?;
-                    }
-                    page.add_block(&db_id, spec, Some(parent_id), Some(slot as u64 + 1), now)?;
-                    page.add_block(
-                        &row_id,
-                        BlockSpec::Paragraph {
-                            paragraph_type: ParagraphType::Text,
-                            text: String::new(),
-                        },
-                        Some(&db_id),
-                        Some(0),
-                        now,
-                    )?;
-                    if remaining_empty {
-                        page.delete_block_subtree(parent_id, block_id, now)?;
-                    }
-                    Ok(())
-                })?;
-                if commit.is_some()
-                    && let Some(before) = before
-                {
-                    page.set_undo_selection_snapshot(before)?;
-                }
-                if remaining_empty {
-                    self.editor.selection = None;
-                }
-                self.editor.last_typing = None;
-                self.did_edit(commit, None, window, cx);
-                Ok(())
-            }
+            SlashCommand::DatabaseKanban | SlashCommand::DatabaseCalendar => self
+                .run_block_insert_slash_command(
+                    block_id, parent_id, slot, node, command, strip, window, cx,
+                ),
             SlashCommand::EdgelessFrame
             | SlashCommand::EdgelessMindMap
             | SlashCommand::SurfaceRef(_) => self.insert_surface_ref_slash(

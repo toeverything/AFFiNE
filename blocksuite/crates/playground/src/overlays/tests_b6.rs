@@ -2,8 +2,9 @@
 //! multi-click drag selection, and desktop Table/Database interactions.
 
 use blocksuite_playground_doc::{
-    read::BlockContent,
+    read::{BlockContent, DatabaseViewMode},
     schema::{BlockSpec, ListType, ParagraphType},
+    session::PageDocSession,
 };
 use ui::{
     AppContext, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, MouseButton,
@@ -170,6 +171,111 @@ pub(super) fn type_chars(
     for ch in text.chars() {
         let mut buf = [0u8; 4];
         view.replace_text_in_range(None, ch.encode_utf8(&mut buf), window, cx);
+    }
+}
+
+#[test]
+fn typed_database_slash_creates_the_three_presets_and_undoes() {
+    for (query, mode) in [
+        ("/database", DatabaseViewMode::Table),
+        ("/kanban", DatabaseViewMode::Kanban),
+        ("/calendar", DatabaseViewMode::Calendar),
+    ] {
+        let state = simple_doc(vec![(
+            "p",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+        )]);
+        let (_platform, app, win, _) = open_doc(state);
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.select_document_range(
+                    DocumentSelection::caret(DocPoint::new("p", 0)),
+                    window,
+                    cx,
+                );
+                type_chars(view, query, window, cx);
+                let page = view.page().unwrap();
+                let mut replica = PageDocSession::new(HOME_PAGE_ID, 88).unwrap();
+                replica
+                    .apply_remote_update_v1(&page.encode_update_v1().unwrap())
+                    .unwrap();
+                let base = page.encode_state_vector_v1().unwrap();
+                view.editor_key_down(&make_key("enter", false), window, cx);
+
+                let snapshot = view.page_snapshot().unwrap();
+                let note = snapshot.block("note").unwrap();
+                assert_eq!(note.children.len(), 1, "{query}");
+                let node = &note.children[0];
+                let BlockContent::Database(database) = &node.content else {
+                    panic!("{query} must insert a database");
+                };
+                assert!(database.title.is_empty());
+                assert_eq!(database.rows.len(), 3);
+                assert!(database.rows.iter().all(|row| row.title.is_empty()));
+                assert!(database.cells.is_empty());
+                assert_eq!(database.views.len(), 1);
+                let preset = &database.views[0];
+                assert_eq!(preset.mode, mode);
+                match mode {
+                    DatabaseViewMode::Table => {
+                        assert!(database.columns.is_empty());
+                        assert_eq!(preset.columns.len(), 1);
+                        assert_eq!(preset.columns[0].id, "title");
+                        assert_eq!(preset.columns[0].width, Some(260.0));
+                        assert_eq!(
+                            preset.header.as_ref().unwrap().title_column.as_deref(),
+                            Some("title")
+                        );
+                    }
+                    DatabaseViewMode::Kanban => {
+                        assert_eq!(database.columns.len(), 1);
+                        let status = &database.columns[0];
+                        assert_eq!(status.name, "Status");
+                        assert_eq!(status.column_type, "select");
+                        let labels: Vec<_> = status
+                            .select_options()
+                            .into_iter()
+                            .map(|option| option.value)
+                            .collect();
+                        assert_eq!(labels, ["Todo", "In Progress", "Done"]);
+                        let group = preset.group_by.as_ref().unwrap();
+                        assert_eq!(group.column_id, status.id);
+                        assert_eq!(group.hide_empty, Some(false));
+                    }
+                    DatabaseViewMode::Calendar => {
+                        assert!(database.columns.is_empty());
+                        assert_eq!(preset.date, Some(Default::default()));
+                        assert_eq!(
+                            preset.card.as_ref().unwrap().title_column_id.as_deref(),
+                            Some("title")
+                        );
+                        assert!(preset.header.is_none());
+                    }
+                    _ => unreachable!(),
+                }
+
+                let page = view.page().unwrap();
+                replica
+                    .apply_remote_update_v1(&page.encode_diff_v1(&base).unwrap())
+                    .unwrap();
+                let mut reopened = PageDocSession::new(HOME_PAGE_ID, 99).unwrap();
+                reopened
+                    .apply_remote_update_v1(&page.encode_update_v1().unwrap())
+                    .unwrap();
+                for copy in [&replica, &reopened] {
+                    assert_eq!(
+                        copy.read_page_snapshot().unwrap().block(&node.id).unwrap(),
+                        node
+                    );
+                }
+                view.history(false, window, cx).unwrap();
+                assert_eq!(view.block_text("p"), Some(query));
+            })
+            .unwrap();
+        });
     }
 }
 

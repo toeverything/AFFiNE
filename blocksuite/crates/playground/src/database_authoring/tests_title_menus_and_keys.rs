@@ -268,6 +268,82 @@ fn database_view_settings_undo_layout_properties_and_calendar_date_columns() {
 }
 
 #[test]
+fn legacy_calendar_layout_switch_keeps_the_first_table_cell_editable() {
+    use blocksuite_editor::database::DatabaseHitKind;
+    use blocksuite_playground_doc::{
+        read::DatabaseViewMode,
+        schema::{BlockSpec, DatabaseSpec, DatabaseViewSpec},
+    };
+
+    let (mut doc, _) = build_e2e_database_doc();
+    let db = "legacy-calendar";
+    let page = doc.workspace.page_mut(HOME_PAGE_ID).unwrap();
+    page.add_block(
+        db,
+        BlockSpec::Database(DatabaseSpec {
+            columns: vec![DatabaseColumnSpec {
+                id: "col-date".into(),
+                column_type: "date".into(),
+                name: "Date".into(),
+                data: json!({}),
+            }],
+            views: vec![DatabaseViewSpec {
+                id: "view-calendar".into(),
+                name: "Calendar View".into(),
+                mode: "calendar".into(),
+                raw: json!({
+                    "columns": [{"id": "title"}, {"id": "col-date"}],
+                    "date": {"startColumnId": "col-date"},
+                    "header": {"titleColumn": "title", "iconColumn": "type"}
+                }),
+            }],
+            ..DatabaseSpec::default()
+        }),
+        Some("p-note"),
+        Some(0),
+        5,
+    )
+    .unwrap();
+    let table = Table::open(doc, db.into(), 900);
+    let switch_layout = |mode: DatabaseViewMode| {
+        table.click(|hit| *hit == Hit::View(DatabaseViewAction::ToggleViewOptions));
+        table.click(|hit| matches!(hit, Hit::SetViewLayout { mode: target } if *target == mode));
+        assert_eq!(table.read().views[0].mode, mode);
+    };
+
+    switch_layout(DatabaseViewMode::Table);
+    assert!(table.read().rows.is_empty());
+    let add = table.update(|view, window, _| {
+        super::tests::screen_pt_for_db_hit(view, window, db, |hit| *hit == DatabaseHitKind::AddRow)
+    });
+    table.input.simulate_click(add);
+    table.frame();
+    let rows = table.read().rows;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0].row_id;
+    table.click(|hit| {
+        matches!(hit, Hit::EditCell { row_id, column_id, col_type }
+        if row_id == row && column_id == "title" && col_type == "title")
+    });
+    table.update(|view, window, cx| view.replace_text_in_range(None, "First event", window, cx));
+    table.key("escape", Modifiers::default());
+    assert_eq!(table.read().rows[0].title.plain, "First event");
+
+    switch_layout(DatabaseViewMode::Calendar);
+    assert_eq!(
+        table.read().views[0]
+            .card
+            .as_ref()
+            .unwrap()
+            .title_column_id
+            .as_deref(),
+        Some("title")
+    );
+    switch_layout(DatabaseViewMode::Table);
+    assert_eq!(table.read().rows[0].title.plain, "First event");
+}
+
+#[test]
 fn database_column_menu_inserts_relative_to_the_display_order_and_undoes() {
     let table = Table::new();
     table.update(|view, _, cx| {

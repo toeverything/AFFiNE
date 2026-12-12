@@ -1,7 +1,7 @@
 //! Block-insertion slash commands (`Table`, `Equation`, `Database`) and word/paragraph
 //! drag-selection extension.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
@@ -21,30 +21,63 @@ use crate::{
 
 use super::*;
 
-fn default_database_spec() -> DatabaseSpec {
-    DatabaseSpec {
-        title: "Database".to_string(),
-        columns: vec![DatabaseColumnSpec {
-            id: "col-tags".into(),
-            column_type: "multi-select".into(),
-            name: "Tags".into(),
-            data: json!({ "options": [] }),
-        }],
-        views: vec![DatabaseViewSpec {
-            id: "view-table".into(),
-            name: "Table View".into(),
-            mode: "table".into(),
-            raw: json!({
-                "columns": [
-                    {"id": "title", "width": 220},
-                    {"id": "col-tags", "width": 160}
-                ],
-                "filter": {"type": "group", "op": "and", "conditions": []},
+fn slash_database_spec(command: SlashCommand) -> Option<DatabaseSpec> {
+    let mut columns = Vec::new();
+    let (mode, name, mut raw) = match command {
+        SlashCommand::Database => (
+            "table",
+            "Table View",
+            json!({
+                "columns": [{"id": "title", "width": 260}],
                 "header": {"titleColumn": "title", "iconColumn": "type"}
             }),
+        ),
+        SlashCommand::DatabaseKanban => {
+            columns.push(DatabaseColumnSpec {
+                id: "col-status".into(),
+                column_type: "select".into(),
+                name: "Status".into(),
+                data: json!({
+                    "options": [
+                        {"id": "opt-todo", "value": "Todo", "color": "var(--affine-tag-gray)"},
+                        {"id": "opt-doing", "value": "In Progress", "color": "var(--affine-tag-blue)"},
+                        {"id": "opt-done", "value": "Done", "color": "var(--affine-tag-green)"}
+                    ]
+                }),
+            });
+            (
+                "kanban",
+                "Kanban View",
+                json!({
+                    "columns": [{"id": "title"}, {"id": "col-status"}],
+                    "groupBy": {"type": "groupBy", "columnId": "col-status", "name": "select", "hideEmpty": false},
+                    "header": {"titleColumn": "title", "iconColumn": "type"}
+                }),
+            )
+        }
+        SlashCommand::DatabaseCalendar => (
+            "calendar",
+            "Calendar View",
+            json!({
+                "date": {},
+                "card": {"titleColumnId": "title", "visiblePropertyIds": []},
+                "sources": {"workspaceCalendar": {"enabled": true}},
+                "ui": {}
+            }),
+        ),
+        _ => return None,
+    };
+    raw["filter"] = json!({"type": "group", "op": "and", "conditions": []});
+    Some(DatabaseSpec {
+        columns,
+        views: vec![DatabaseViewSpec {
+            id: format!("view-{mode}"),
+            name: name.into(),
+            mode: mode.into(),
+            raw,
         }],
-        cells: BTreeMap::new(),
-    }
+        ..DatabaseSpec::default()
+    })
 }
 
 impl PlaygroundView {
@@ -566,8 +599,7 @@ impl PlaygroundView {
         Ok(())
     }
 
-    /// Execute `SlashCommand::Table`, `SlashCommand::Equation`, or `SlashCommand::Database`
-    /// in a single atomic `structural_edit` undo step.
+    /// Insert a simple table, equation, or database in one undo step.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_block_insert_slash_command(
         &mut self,
@@ -580,17 +612,16 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if command == SlashCommand::Database && self.database_readonly {
+        let database = slash_database_spec(command);
+        if database.is_some() && self.database_readonly {
             self.show_database_readonly_toast_once(cx);
             return Ok(());
         }
         let remaining_empty = super::view_slash_extended::block_is_empty_after_strip(node, strip);
         let fresh = self.fresh_block_id();
-        let db_row_id = (command == SlashCommand::Database).then(|| self.fresh_block_id());
-        let spec = match command {
-            SlashCommand::Database => BlockSpec::Database(default_database_spec()),
-            _ => command.block_spec(),
-        };
+        let row_count = if database.is_some() { 3 } else { 0 };
+        let row_ids: Vec<_> = (0..row_count).map(|_| self.fresh_block_id()).collect();
+        let spec = database.map_or_else(|| command.block_spec(), BlockSpec::Database);
         let before = self.selection_snapshot();
         let now = self.now_ms(cx) as u64;
         let page = self.page_mut()?;
@@ -599,7 +630,7 @@ impl PlaygroundView {
                 page.remove_text(block_id, "prop:text", slash, len, now)?;
             }
             page.add_block(&fresh, spec, Some(parent_id), Some(slot as u64 + 1), now)?;
-            if let Some(ref row_id) = db_row_id {
+            for (index, row_id) in row_ids.iter().enumerate() {
                 page.add_block(
                     row_id,
                     BlockSpec::Paragraph {
@@ -607,7 +638,7 @@ impl PlaygroundView {
                         text: String::new(),
                     },
                     Some(&fresh),
-                    Some(0),
+                    Some(index as u64),
                     now,
                 )?;
             }
@@ -653,7 +684,6 @@ impl PlaygroundView {
                     cx,
                 );
             }
-            SlashCommand::Database => {}
             _ => {}
         }
         Ok(())
