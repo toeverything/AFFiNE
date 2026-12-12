@@ -27,7 +27,7 @@ use motion::{chrome_motion_for_view, chrome_tooltip_element, chrome_viewport_pro
 use presets::TooltipOwner;
 pub(crate) use presets::{BRUSH_TOOL_SWATCH_SPECS, ChromeHoverTarget};
 pub use zoom_bar::build_zoom_controls;
-use zoom_bar::{zoom_bar_height, zoom_bar_stacks_above_toolbar};
+use zoom_bar::{zoom_bar_bottom, zoom_bar_height, zoom_bar_stacks_above_toolbar, zoom_bar_width};
 
 /// Shape variant selectable in the Edgeless Shape tool subpanel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -213,6 +213,7 @@ const SHAPE_PICKER_VARIANTS: [(&str, &str, &str, ShapePreset); 5] = [
 
 struct ToolbarLayout {
     left: f32,
+    width: f32,
     height: f32,
     button_gap: f32,
     button_scale: f32,
@@ -246,6 +247,7 @@ impl ToolbarLayout {
             + 2.0 * BAR_INNER_INSET;
         Self {
             left: ((viewport_width - width) * 0.5).round().max(BAR_INSET),
+            width,
             height: rows as f32 * BTN_SIZE + (rows - 1) as f32 * BTN_GAP + 2.0 * BAR_INNER_INSET,
             button_gap,
             button_scale,
@@ -258,6 +260,50 @@ impl ToolbarLayout {
 /// canvas stop there.
 pub(crate) fn edgeless_toolbar_top(viewport_width: f32, viewport_height: f32) -> f32 {
     viewport_height - BAR_MARGIN - ToolbarLayout::for_viewport(viewport_width).height
+}
+
+/// Canvas-local bounds of the creation bar and zoom bar, in bottom-to-top order when stacked.
+pub fn edgeless_bottom_bar_bounds(
+    viewport_width: f32,
+    viewport_height: f32,
+    creation_visible: bool,
+    touch_mode: bool,
+    direction: ui::Direction,
+    safe_area: ui::Edges<ui::Pixels>,
+) -> [Option<FlowRect>; 2] {
+    let layout = ToolbarLayout::for_viewport(viewport_width);
+    let safe_start = f32::from(match direction {
+        ui::Direction::Ltr => safe_area.left,
+        ui::Direction::Rtl => safe_area.right,
+    })
+    .max(0.0);
+    let zoom_width = zoom_bar_width(touch_mode);
+    let zoom_height = zoom_bar_height(touch_mode);
+    let zoom_start = ZOOM_BAR_MARGIN + safe_start;
+    let zoom_left = match direction {
+        ui::Direction::Ltr => zoom_start,
+        ui::Direction::Rtl => viewport_width - zoom_start - zoom_width,
+    };
+    let zoom_bottom = zoom_bar_bottom(
+        &layout,
+        touch_mode,
+        creation_visible,
+        safe_area.bottom.into(),
+    );
+    [
+        creation_visible.then_some(FlowRect::new(
+            layout.left,
+            viewport_height - BAR_MARGIN - layout.height,
+            layout.width,
+            layout.height,
+        )),
+        Some(FlowRect::new(
+            zoom_left,
+            viewport_height - zoom_bottom - zoom_height,
+            zoom_width,
+            zoom_height,
+        )),
+    ]
 }
 
 fn active_pill_opacity(theme: PlaygroundTheme) -> f32 {

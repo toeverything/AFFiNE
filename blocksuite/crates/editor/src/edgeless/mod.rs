@@ -126,7 +126,7 @@ pub use snap_guides::{
 };
 pub use toolbar::{
     EdgelessTool, EdgelessToolbarHost, ShapePickerVisualState, ShapePreset, build_edgeless_toolbar,
-    build_zoom_controls,
+    build_zoom_controls, edgeless_bottom_bar_bounds,
 };
 
 use canvas::{

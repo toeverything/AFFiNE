@@ -651,6 +651,71 @@ mod tests {
     }
 
     #[test]
+    fn android_edgeless_body_taps_request_keyboard_when_writable() {
+        for (world_x, world_y, text) in [
+            (842.0, 65.0, "Spatial Notes"),
+            (839.0, 373.0, "Rotated EdgelessText on GPU"),
+        ] {
+            let mut rt = AndroidEditorRuntime::new(360.0, 640.0, 1.0, FormFactor::Phone, true)
+                .expect("runtime");
+            rt.set_mode(PlaygroundMode::Edgeless);
+            let zoom = 0.53;
+            let target_x = 130.0;
+            let target_y = 245.0;
+            let aim = |rt: &mut AndroidEditorRuntime, writable: bool| {
+                rt.app.update(|cx| {
+                    rt.view()
+                        .update(cx, |v, w, cx| {
+                            v.set_edgeless_readonly(!writable, w, cx);
+                            let (origin, _) = v.canvas_rect(w);
+                            v.set_edgeless_camera(
+                                world_x - (target_x - f32::from(origin.x)) / zoom,
+                                world_y - (target_y - f32::from(origin.y)) / zoom,
+                                zoom,
+                                cx,
+                            );
+                        })
+                        .unwrap();
+                });
+                rt.window.request_frame_now();
+            };
+            let tap = |rt: &mut AndroidEditorRuntime, id| {
+                rt.dispatch_touch(id, 0, target_x, target_y);
+                rt.dispatch_touch(id, 2, target_x, target_y);
+            };
+            aim(&mut rt, false);
+            tap(&mut rt, 1);
+            assert!(!rt.take_software_keyboard_request() && !rt.wants_software_keyboard());
+
+            rt.dispatcher.advance_test_clock(Duration::from_millis(500));
+            aim(&mut rt, true);
+            tap(&mut rt, 2);
+            tap(&mut rt, 3);
+            assert!(
+                rt.take_software_keyboard_request() && rt.wants_software_keyboard(),
+                "{text}"
+            );
+            assert_eq!(String::from_utf16_lossy(&rt.utf16_text()), text);
+
+            rt.app.update(|cx| {
+                rt.view()
+                    .update(cx, |v, _, cx| v.set_software_keyboard_visible(false, cx))
+                    .unwrap();
+            });
+            assert!(!rt.wants_software_keyboard());
+            assert!(rt.dispatch_key_code(KEYCODE_DPAD_RIGHT, false, false, false));
+            assert!(!rt.take_software_keyboard_request());
+
+            rt.dispatcher.advance_test_clock(Duration::from_millis(500));
+            tap(&mut rt, 4);
+            assert!(
+                rt.take_software_keyboard_request() && rt.wants_software_keyboard(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn android_touch_cold_start_showcase_checkbox_and_halo_do_not_request_keyboard() {
         let mut rt =
             AndroidEditorRuntime::new(412.0, 915.0, 2.625, FormFactor::Phone, true).expect("rt");

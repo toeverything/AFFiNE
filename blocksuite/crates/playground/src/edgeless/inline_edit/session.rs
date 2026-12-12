@@ -8,6 +8,7 @@ use ui::{Bounds, Context, Pixels, Window, point, px, size};
 use crate::{
     PlaygroundView,
     block_flow::{FlowLayout, FlowRect},
+    edgeless::edgeless_bottom_bar_bounds,
     editor_session::{DocPoint, DocumentSelection},
     overlays::OverlayScreenTransform,
 };
@@ -166,6 +167,9 @@ impl PlaygroundView {
                     });
                 }
                 self.editor_focus.focus(window, cx);
+                if self.is_touch_host() {
+                    self.restore_software_keyboard(window);
+                }
                 window.notify_text_input_changed(&self.editor_focus);
                 cx.notify();
                 true
@@ -396,6 +400,67 @@ impl PlaygroundView {
         self.restore_software_keyboard(window);
         window.notify_text_input_changed(&self.editor_focus);
         cx.notify();
+    }
+
+    pub(crate) fn reveal_edgeless_spatial_caret(&mut self, window: &Window) {
+        if !std::mem::take(&mut self.editor.reveal)
+            || !self.is_touch_host()
+            || self.ime_insets.last_keyboard <= 0.0
+            || self.is_edgeless_write_readonly()
+            || !self.editor_focus.is_focused(window)
+            || self.edgeless.authoring.editing_spatial_block().is_none()
+        {
+            return;
+        }
+        let Some(focus) = self.visual_focus() else {
+            return;
+        };
+        let Some(target) = self.active_overlay_target_with_bounds() else {
+            return;
+        };
+        let Some((caret, transform)) = target
+            .layout
+            .block(&focus.block_id)
+            .and_then(|block| block.caret_rect(focus.caret).zip(target.transform))
+        else {
+            return;
+        };
+        let (origin, size) = self.canvas_rect_cached();
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        let caret = transform
+            .rect_to_screen(&caret)
+            .translated(-f32::from(origin.x), -f32::from(origin.y));
+        let visible_bottom = (height - self.ime_insets.last_bottom).max(0.0);
+        let dx = (-caret.x).max(0.0) - (caret.right() - width).max(0.0);
+        let mut dy = if caret.y < 0.0 {
+            -caret.y
+        } else {
+            (visible_bottom - caret.bottom()).min(0.0)
+        };
+        let bars = edgeless_bottom_bar_bounds(
+            width,
+            height,
+            !self.edgeless_readonly,
+            self.form_factor.is_touch_form_factor(),
+            window.layout_direction(),
+            window.insets().safe_area,
+        );
+        for bar in bars.into_iter().flatten() {
+            let moved = caret.translated(dx, dy);
+            if moved.x < bar.right()
+                && moved.right() > bar.x
+                && moved.y < bar.bottom()
+                && moved.bottom() > bar.y
+            {
+                dy += bar.y - moved.bottom();
+            }
+        }
+        if dx != 0.0 || dy != 0.0 {
+            self.edgeless_camera_transition = None;
+            self.edgeless_pan_fling = None;
+            self.edgeless.camera.pan_by_screen_delta(dx, dy);
+            window.notify_text_selection_changed(&self.editor_focus);
+        }
     }
 
     /// Map a local caret `FlowRect` inside an actively edited Edgeless Note or EdgelessText

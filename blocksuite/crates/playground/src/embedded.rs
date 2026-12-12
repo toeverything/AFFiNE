@@ -18,20 +18,19 @@ impl PlaygroundView {
     pub fn set_embedded_bounds(&mut self, width: f32, height: f32) {
         let w = width.max(1.0);
         let h = height.max(1.0);
-        let prev = self.embedded_bounds.replace((w, h));
-        let host_changed = match prev {
-            Some((pw, ph)) => (pw - w).abs() > 0.5 || (ph - h).abs() > 0.5,
-            None => self
-                .embedded_probe
-                .get()
-                .is_some_and(|(_, _, pw, ph)| (pw - w).abs() > 0.5 || (ph - h).abs() > 0.5),
-        };
-        if host_changed {
-            self.embedded_probe.set(None);
-            self.embedded_probe_initialized = false;
-            if self.mode == PlaygroundMode::Edgeless {
-                self.edgeless.camera_initialized = false;
+        let prev = self
+            .embedded_bounds
+            .replace((w, h))
+            .or_else(|| self.embedded_probe.get().map(|(_, _, pw, ph)| (pw, ph)));
+        if let Some((pw, ph)) = prev {
+            let width_changed = (pw - w).abs() > 0.5;
+            let height_changed = (ph - h).abs() > 0.5;
+            if !width_changed && !height_changed {
+                return;
             }
+            self.embedded_probe.set(None);
+            let height_only = !width_changed && pw > 0.0 && ph > 0.0 && width > 0.0 && height > 0.0;
+            self.embedded_size_changed(height_only, false);
         }
     }
 
@@ -48,21 +47,30 @@ impl PlaygroundView {
         let h = height.max(0.0);
         let prev_bounds = self.embedded_bounds.replace((w.max(1.0), h.max(1.0)));
         let prev_probe = self.embedded_probe.replace(Some((ox, oy, w, h)));
-        let size_changed = match prev_probe
+        let previous_size = prev_probe
             .filter(|(_, _, pw, ph)| *pw > 0.0 && *ph > 0.0)
             .map(|(_, _, pw, ph)| (pw, ph))
-            .or(prev_bounds)
-        {
-            Some((pw, ph)) => {
-                (pw.floor() - w.floor()).abs() > 0.5 || (ph.floor() - h.floor()).abs() > 0.5
+            .or(prev_bounds);
+        let width_changed = previous_size.map_or(w > 0.0, |(pw, _)| pw.floor() != w.floor());
+        let height_changed = previous_size.map_or(h > 0.0, |(_, ph)| ph.floor() != h.floor());
+        if width_changed || height_changed {
+            let height_only = !width_changed && w > 0.0 && h > 0.0;
+            self.embedded_size_changed(height_only, true);
+        }
+    }
+
+    fn embedded_size_changed(&mut self, height_only: bool, measured: bool) {
+        let edgeless = self.mode == PlaygroundMode::Edgeless;
+        // The camera stores the world position of the canvas origin.
+        let preserve_camera = edgeless && height_only && self.is_touch_host();
+        self.embedded_probe_initialized =
+            measured || (preserve_camera && self.embedded_probe_initialized);
+        if preserve_camera {
+            if self.ime_insets.last_keyboard > 0.0 {
+                self.editor.reveal = true;
             }
-            None => w > 0.0 && h > 0.0,
-        };
-        if size_changed {
-            self.embedded_probe_initialized = true;
-            if self.mode == PlaygroundMode::Edgeless {
-                self.edgeless.camera_initialized = false;
-            }
+        } else if edgeless {
+            self.edgeless.camera_initialized = false;
         }
     }
 
@@ -521,7 +529,10 @@ mod tests {
 
     use crate::{
         FormFactor, PlaygroundMode, PlaygroundOptions, PlaygroundView,
-        edgeless::{EdgelessInlineEdit, EdgelessLabelEditor, LabelTarget},
+        edgeless::{
+            EdgelessInlineEdit, EdgelessLabelEditor, LabelTarget, NOTE_CARD_PADDING,
+            rotate_point_around,
+        },
         editor_session::{DocPoint, DocumentSelection},
     };
 
@@ -2459,6 +2470,341 @@ mod tests {
             assert_eq!(inc.y, full.y);
             assert_eq!(inc.body.width, full.body.width);
             assert_eq!(inc.body.height, full.body.height);
+        }
+    }
+
+    #[test]
+    fn edgeless_inline_touch_keyboard_resize_keeps_the_camera() {
+        use blocksuite_playground_doc::schema::{MindmapNodeSpec, SurfaceElementSpec};
+
+        let mut cameras = Vec::new();
+        for (item_id, measured) in [
+            ("showcase-edgeless-note", true),
+            ("collect", true),
+            ("ime-mindmap-root", true),
+            ("collect", false),
+        ] {
+            let h = EmbeddedTestHarness::new(
+                360,
+                640,
+                0.0,
+                64.0,
+                360.0,
+                560.0,
+                PlaygroundMode::Edgeless,
+            );
+            let update = |f: &mut dyn FnMut(
+                &mut PlaygroundView,
+                &mut Window,
+                &mut Context<PlaygroundView>,
+            )| {
+                h.app.update(|cx| {
+                    h.win
+                        .update(cx, |_, window, cx| {
+                            h.editor.update(cx, |v, cx| f(v, window, cx))
+                        })
+                        .unwrap();
+                });
+                h.hw.request_frame();
+            };
+            update(&mut |v, window, cx| {
+                v.set_form_factor(FormFactor::Phone, window, cx);
+                v.set_edgeless_readonly(false, window, cx);
+                if item_id == "ime-mindmap-root" {
+                    v.edit_page(cx, |page| {
+                        page.add_surface_element(
+                            "showcase-surface",
+                            "ime-mindmap-root",
+                            "aY",
+                            SurfaceElementSpec::Shape {
+                                shape_type: "rect".into(),
+                                xywh: "[888,180,148,58]".into(),
+                                seed: 42,
+                                filled: true,
+                                text: Some("Mindmap note".into()),
+                            },
+                            10,
+                        )?;
+                        page.add_surface_element(
+                            "showcase-surface",
+                            "ime-mindmap",
+                            "aZ",
+                            SurfaceElementSpec::Mindmap {
+                                seed: 43,
+                                style: 1,
+                                layout_type: 0,
+                                children: vec![(
+                                    "ime-mindmap-root".into(),
+                                    MindmapNodeSpec {
+                                        index: "a0".into(),
+                                        parent: None,
+                                        collapsed: false,
+                                    },
+                                )],
+                            },
+                            10,
+                        )?;
+                        Ok(())
+                    })
+                    .expect("seed mindmap");
+                }
+                v.set_edgeless_camera(670.0, -150.0, 0.53, cx);
+            });
+            update(&mut |v, window, cx| {
+                if item_id == "ime-mindmap-root" {
+                    assert!(
+                        v.edgeless
+                            .authoring
+                            .painted_items
+                            .iter()
+                            .any(|item| { item.id == item_id && item.in_mindmap })
+                    );
+                }
+                assert!(
+                    v.edgeless_begin_inline_edit(item_id, window, cx),
+                    "{item_id}"
+                );
+            });
+            let camera = || h.app.update(|cx| h.editor.read(cx).edgeless_camera());
+            let initial = camera();
+            assert_eq!(initial.zoom, 0.53, "{item_id} before keyboard");
+            assert!(
+                h.app
+                    .update(|cx| h.editor.read(cx).wants_software_keyboard())
+            );
+
+            let set_keyboard = |height, pane_height| {
+                h.app.update(|cx| {
+                    h.win
+                        .update(cx, |host, window, cx| {
+                            host.pane_h = pane_height;
+                            h.editor.update(cx, |v, cx| {
+                                v.sync_host_keyboard(height, 360.0, window, cx);
+                                if measured {
+                                    v.set_embedded_rect(0.0, 64.0, 360.0, pane_height);
+                                } else {
+                                    v.set_embedded_bounds(360.0, pane_height);
+                                }
+                                v.refresh_embedded_ime_overlap(window);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        })
+                        .unwrap();
+                });
+                h.hw.request_frame();
+                if !measured {
+                    h.hw.request_frame();
+                }
+            };
+            set_keyboard(280.0, 296.0);
+            let opened = camera();
+
+            update(&mut |v, window, cx| v.edgeless_commit_inline_edit(window, cx));
+            assert!(
+                !h.app
+                    .update(|cx| h.editor.read(cx).wants_software_keyboard())
+            );
+            set_keyboard(0.0, 560.0);
+            let closed = camera();
+            cameras.push((item_id, measured, initial, opened, closed));
+
+            update(&mut |v, _, cx| {
+                if measured {
+                    v.set_embedded_rect(0.0, 64.0, 320.0, 560.0);
+                } else {
+                    v.set_embedded_bounds(320.0, 560.0);
+                }
+                assert!(!v.edgeless.camera_initialized, "width change must fit");
+                cx.notify();
+            });
+        }
+
+        assert!(
+            cameras
+                .iter()
+                .all(|&(_, _, initial, opened, closed)| { initial == opened && initial == closed }),
+            "expected the same camera before, during, and after the keyboard: {cameras:?}"
+        );
+    }
+
+    #[test]
+    fn edgeless_inline_touch_caret_avoids_visible_bars_without_refitting() {
+        for (item_id, body_id, is_note, screen_x, blocked) in [
+            (
+                "showcase-edgeless-note",
+                "showcase-edgeless-note-h",
+                true,
+                100.0,
+                true,
+            ),
+            (
+                "showcase-edgeless-text",
+                "showcase-edgeless-text-p",
+                false,
+                100.0,
+                true,
+            ),
+            (
+                "showcase-edgeless-note",
+                "showcase-edgeless-note-h",
+                true,
+                240.0,
+                false,
+            ),
+        ] {
+            let h = EmbeddedTestHarness::new(
+                360,
+                640,
+                0.0,
+                64.0,
+                360.0,
+                560.0,
+                PlaygroundMode::Edgeless,
+            );
+            let update = |f: &mut dyn FnMut(
+                &mut PlaygroundView,
+                &mut Window,
+                &mut Context<PlaygroundView>,
+            )| {
+                h.app.update(|cx| {
+                    h.win
+                        .update(cx, |_, window, cx| {
+                            h.editor.update(cx, |v, cx| f(v, window, cx))
+                        })
+                        .unwrap();
+                });
+                h.hw.request_frame();
+            };
+            update(&mut |v, window, cx| {
+                v.set_form_factor(FormFactor::Phone, window, cx);
+                v.set_edgeless_readonly(false, window, cx);
+            });
+
+            let zoom = 0.53;
+            let target = point(px(screen_x), px(235.0));
+            update(&mut |v, _, cx| {
+                let item = v
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|item| item.id == item_id)
+                    .unwrap();
+                let layout = v.edgeless.cached_block_layout(item_id, is_note).unwrap();
+                let caret = layout
+                    .block(body_id)
+                    .unwrap()
+                    .caret_rect(DocPoint::new(body_id, 2).caret)
+                    .unwrap();
+                let pad = if is_note { NOTE_CARD_PADDING } else { 0.0 };
+                let (x, y) = item.rect.center();
+                let (world_x, world_y) = rotate_point_around(
+                    item.rect.x + (pad + caret.x) * item.scale,
+                    item.rect.y + (pad + caret.y + caret.h / 2.0) * item.scale,
+                    x,
+                    y,
+                    item.rotate_deg,
+                );
+                v.set_edgeless_camera(world_x - screen_x / zoom, world_y - 171.0 / zoom, zoom, cx);
+            });
+
+            let tap = |target, id| {
+                for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                    h.hw.dispatch_input(PlatformInput::Touch(TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position: target,
+                        predicted_position: None,
+                        force: None,
+                    }));
+                }
+                h.hw.request_frame();
+            };
+            tap(target, 1);
+            tap(target, 2);
+            let initial = h.app.update(|cx| {
+                let v = h.editor.read(cx);
+                assert_eq!(
+                    v.edgeless.authoring.editing_spatial_block(),
+                    Some((item_id, is_note))
+                );
+                assert!(v.wants_software_keyboard());
+                assert_eq!(v.visual_focus().unwrap().block_id, body_id);
+                v.edgeless_camera()
+            });
+
+            let set_keyboard = |height, pane_height| {
+                h.app.update(|cx| {
+                    h.win
+                        .update(cx, |host, window, cx| {
+                            host.pane_h = pane_height;
+                            h.editor.update(cx, |v, cx| {
+                                v.sync_host_keyboard(height, 360.0, window, cx);
+                                v.set_embedded_rect(0.0, 64.0, 360.0, pane_height);
+                                v.refresh_embedded_ime_overlap(window);
+                                cx.notify();
+                            });
+                            cx.notify();
+                        })
+                        .unwrap();
+                });
+                h.hw.request_frame();
+            };
+            set_keyboard(280.0, 296.0);
+            let (camera, caret) = h.app.update(|cx| {
+                h.win
+                    .update(cx, |_, window, cx| {
+                        let v = h.editor.read(cx);
+                        let focus = v.visual_focus().unwrap();
+                        let target = v.active_overlay_target_with_bounds().unwrap();
+                        let local = target
+                            .layout
+                            .block(body_id)
+                            .unwrap()
+                            .caret_rect(focus.caret)
+                            .unwrap();
+                        let caret = target.transform.unwrap().rect_to_screen(&local);
+                        let frame = window.frame_snapshot();
+                        for bar in ["chrome.edgeless_zoom", "chrome.edgeless_toolbar"] {
+                            let bounds = frame.elements[bar].bounds;
+                            assert!(
+                                caret.bottom() <= bounds.y + 0.5
+                                    || caret.y >= bounds.y + bounds.height
+                                    || caret.right() <= bounds.x
+                                    || caret.x >= bounds.x + bounds.width,
+                                "{item_id} caret={caret:?} bar={bounds:?}"
+                            );
+                        }
+                        (v.edgeless_camera(), caret)
+                    })
+                    .unwrap()
+            });
+            assert_eq!(camera.zoom, initial.zoom, "{item_id}");
+            assert_eq!(camera.pan_x, initial.pan_x, "{item_id}");
+            assert_eq!(camera.pan_y > initial.pan_y, blocked, "{item_id}");
+
+            set_keyboard(0.0, 560.0);
+            h.app.update(|cx| {
+                let v = h.editor.read(cx);
+                assert!(!v.wants_software_keyboard());
+                assert_eq!(v.edgeless_camera(), camera);
+            });
+            tap(point(px(caret.x + 1.0), px(caret.y + caret.h / 2.0)), 3);
+            h.app.update(|cx| {
+                let v = h.editor.read(cx);
+                assert!(v.wants_software_keyboard());
+                assert_eq!(v.visual_focus().unwrap().block_id, body_id);
+                assert_eq!(v.edgeless_camera(), camera);
+            });
+
+            set_keyboard(280.0, 296.0);
+            update(&mut |v, window, cx| v.edgeless_commit_inline_edit(window, cx));
+            set_keyboard(0.0, 560.0);
+            assert_eq!(
+                h.app.update(|cx| h.editor.read(cx).edgeless_camera()),
+                camera
+            );
         }
     }
 

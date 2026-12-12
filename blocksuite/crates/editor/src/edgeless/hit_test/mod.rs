@@ -5,9 +5,11 @@ mod authoring;
 use std::{
     cell::{Ref, RefCell},
     collections::{BTreeSet, HashMap},
+    ops::Range,
     rc::{Rc, Weak},
 };
 
+use blocksuite_playground_doc::read::ShapeType;
 use ui::{CursorStyle, Pixels, Point, point, px};
 
 use super::{
@@ -402,14 +404,51 @@ impl EdgelessAuthoringState {
         world_y: f32,
         zoom: f32,
     ) -> Option<&SpatialItemInfo> {
+        self.hit_test_world_in(0..self.painted_items.len(), world_x, world_y, zoom)
+    }
+
+    /// Test the given paint slots from front to back.
+    pub fn hit_test_world_in(
+        &self,
+        slots: Range<usize>,
+        world_x: f32,
+        world_y: f32,
+        zoom: f32,
+    ) -> Option<&SpatialItemInfo> {
         let inv_zoom = 1.0 / zoom.max(0.1);
         let finite_query = world_x.is_finite() && world_y.is_finite();
         let mut aabbs: Option<Ref<'_, [Option<[f32; 4]>]>> = None;
 
-        for (idx, item) in self.painted_items.iter().enumerate().rev() {
+        for (idx, item) in self
+            .painted_items
+            .iter()
+            .enumerate()
+            .take(slots.end)
+            .skip(slots.start)
+            .rev()
+        {
             match item.kind {
-                SpatialItemKind::Shape
-                | SpatialItemKind::SurfaceText
+                SpatialItemKind::Shape => {
+                    let rect = item.rect;
+                    let (cx, cy) = rect.center();
+                    let (x, y) = rotate_point_around(world_x, world_y, cx, cy, -item.rotate_deg);
+                    if !(rect.x..=rect.right()).contains(&x)
+                        || !(rect.y..=rect.bottom()).contains(&y)
+                    {
+                        continue;
+                    }
+                    let dx = (x - cx).abs() * 2.0 / rect.w;
+                    let dy = (y - cy) * 2.0 / rect.h;
+                    if match item.shape_type {
+                        Some(ShapeType::Ellipse) => dx * dx + dy * dy <= 1.0,
+                        Some(ShapeType::Diamond) => dx + dy.abs() <= 1.0,
+                        Some(ShapeType::Triangle) => dx * 2.0 <= dy + 1.0,
+                        Some(ShapeType::Rect) | None => true,
+                    } {
+                        return Some(item);
+                    }
+                }
+                SpatialItemKind::SurfaceText
                 | SpatialItemKind::EdgelessText
                 | SpatialItemKind::SurfaceBlock => {
                     if point_in_rotated_rect(world_x, world_y, item.rect, item.rotate_deg) {
@@ -608,6 +647,42 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn foreground_hit_test_reuses_the_polyline_cache_for_one_paint_slot() {
+        let mut state = EdgelessAuthoringState::default();
+        state.painted_items = vec![
+            polyline_item(
+                "behind",
+                SpatialItemKind::Note,
+                WorldRect::new(0.0, 0.0, 300.0, 300.0),
+                0.0,
+                1.0,
+                Vec::new(),
+            ),
+            polyline_item(
+                "front",
+                SpatialItemKind::Brush,
+                WorldRect::default(),
+                0.0,
+                4.0,
+                (0..4096).map(|x| (x as f32, 150.0)).collect(),
+            ),
+        ]
+        .into();
+
+        assert!(state.polyline_aabbs.borrow().is_none());
+        assert!(state.hit_test_world_in(1..2, 20.0, 170.0, 1.0).is_none());
+        let cache = state.polyline_aabbs.borrow();
+        let (items, aabbs) = cache.as_ref().expect("single-slot lookup builds the cache");
+        assert!(Weak::ptr_eq(items, &Rc::downgrade(&state.painted_items)));
+        assert_eq!(aabbs[1], Some([0.0, 150.0, 4095.0, 150.0]));
+        assert_eq!(
+            state.hit_test_world_in(1..2, 20.0, 150.0, 1.0).unwrap().id,
+            "front"
+        );
+        assert_eq!(state.hit_test_world(20.0, 170.0, 1.0).unwrap().id, "behind");
     }
 
     #[test]

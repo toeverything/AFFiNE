@@ -1257,6 +1257,89 @@ mod cases {
     }
 
     #[test]
+    fn active_note_press_yields_to_front_shape_and_keeps_transparent_corners() {
+        use blocksuite_playground_doc::schema::SurfaceElementSpec;
+
+        for (shape, world, click_count, yields) in [
+            ("rect", (690.0, 130.0), 1, false),
+            ("rect", (780.0, 138.0), 1, true),
+            ("ellipse", (780.0, 138.0), 2, true),
+            ("ellipse", (845.0, 134.0), 2, false),
+        ] {
+            let mut scene = build_scene1_doc();
+            let page = scene.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            page.add_surface_element(
+                "surf",
+                "front-shape",
+                "aZ",
+                SurfaceElementSpec::Shape {
+                    shape_type: shape.into(),
+                    xywh: "[720,98,120,80]".into(),
+                    seed: 42,
+                    filled: true,
+                    text: None,
+                },
+                11,
+            )
+            .unwrap();
+            page.set_surface_element_field(
+                "surf",
+                "front-shape",
+                "rotate",
+                SessionValue::Any(Any::Integer(30)),
+                12,
+            )
+            .unwrap();
+
+            let (_, app, win, hw) = open_edgeless_headless_with_camera(
+                scene,
+                PlaygroundTheme::Dark,
+                Some((0.0, 0.0, 1.0)),
+            );
+            let position = app
+                .update(|cx| {
+                    win.update(cx, |v, w, cx| {
+                        assert!(v.edgeless_begin_inline_edit_at(
+                            "note-active",
+                            Some((690.0, 130.0)),
+                            w,
+                            cx,
+                        ));
+                        let (origin, _) = v.canvas_rect(w);
+                        v.edgeless
+                            .camera
+                            .world_to_screen(point(px(world.0), px(world.1)), origin)
+                    })
+                })
+                .unwrap();
+            hw.request_frame();
+            hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            }));
+            app.update(|cx| {
+                let v = win.read(cx).unwrap();
+                let authoring = &v.edgeless.authoring;
+                assert!(
+                    authoring
+                        .painted_items
+                        .iter()
+                        .any(|item| { item.id == "front-shape" && item.rotate_deg == 30.0 })
+                );
+                assert_eq!(
+                    authoring.editing_spatial_block(),
+                    (!yields).then_some(("note-active", true)),
+                    "{shape} at {world:?}, click count {click_count}",
+                );
+                assert_eq!(authoring.selection.contains("front-shape"), yields);
+            });
+        }
+    }
+
+    #[test]
     fn active_note_twenty_px_halo_and_frame_click_keeps_editing() {
         let (platform, app, win, hw) =
             open_edgeless_headless(build_scene1_doc(), PlaygroundTheme::Dark);

@@ -33,12 +33,27 @@ pub(super) fn zoom_bar_stacks_above_toolbar(
     touch_mode: bool,
     toolbar_visible: bool,
 ) -> bool {
-    if !toolbar_visible {
-        return false;
-    }
-    let toolbar_left = ToolbarLayout::for_viewport(viewport_width).left;
+    toolbar_visible
+        && zoom_bar_overlaps_toolbar(&ToolbarLayout::for_viewport(viewport_width), touch_mode)
+}
+
+fn zoom_bar_overlaps_toolbar(layout: &ToolbarLayout, touch_mode: bool) -> bool {
     let zoom_right = ZOOM_BAR_MARGIN + zoom_bar_width(touch_mode) + 8.0;
-    zoom_right > toolbar_left
+    zoom_right > layout.left
+}
+
+pub(super) fn zoom_bar_bottom(
+    layout: &ToolbarLayout,
+    touch_mode: bool,
+    toolbar_visible: bool,
+    safe_bottom: f32,
+) -> f32 {
+    let margin = if toolbar_visible && zoom_bar_overlaps_toolbar(layout, touch_mode) {
+        BAR_MARGIN + layout.height + 8.0
+    } else {
+        ZOOM_BAR_MARGIN
+    };
+    margin + safe_bottom.max(0.0)
 }
 
 /// Build the logical bottom-left screen-space zoom control bar (`chrome.edgeless_zoom`):
@@ -146,12 +161,12 @@ pub fn build_zoom_controls<V: 'static>(
         );
     let fit_btn = bind_chrome_button(fit_btn, fit_target, &motion, cx, false, palette, theme);
 
-    let zoom_bottom = if zoom_bar_stacks_above_toolbar(viewport_width, touch_mode, toolbar_visible)
-    {
-        BAR_MARGIN + safe_bottom + ToolbarLayout::for_viewport(viewport_width).height + 8.0
-    } else {
-        ZOOM_BAR_MARGIN + safe_bottom
-    };
+    let zoom_bottom = zoom_bar_bottom(
+        &ToolbarLayout::for_viewport(viewport_width),
+        touch_mode,
+        toolbar_visible,
+        safe_bottom,
+    );
     let zoom_start = ZOOM_BAR_MARGIN + safe_start;
     let mut bar = div().absolute().bottom(px(zoom_bottom));
     bar = match direction {

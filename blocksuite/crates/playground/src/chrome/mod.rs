@@ -489,6 +489,7 @@ impl PlaygroundView {
             prepared
         };
         if !presenting {
+            self.reveal_edgeless_spatial_caret(window);
             self.prepare_edgeless_find(vp_size, cx);
         }
         let (canvas_controls, mut toolbar) = if presenting {

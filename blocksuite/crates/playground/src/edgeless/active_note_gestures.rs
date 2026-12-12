@@ -14,17 +14,7 @@ use crate::{
     overlays::InlineTargetEnd,
 };
 
-use super::{NOTE_CARD_PADDING, WorldRect, point_in_rotated_rect, rotate_point_around};
-
-fn dilated_active_note_rect(rect: WorldRect, scale: f32, extra_padding: f32) -> WorldRect {
-    let pad = extra_padding * scale;
-    WorldRect::new(
-        rect.x - pad,
-        rect.y - pad,
-        rect.w + pad * 2.0,
-        rect.h + pad * 2.0,
-    )
-}
+use super::{NOTE_CARD_PADDING, point_in_rotated_rect, rotate_point_around};
 
 impl PlaygroundView {
     /// Dismiss every Active Note overlay state (table cell and table hover drags, database
@@ -67,39 +57,48 @@ impl PlaygroundView {
         if self.try_click_database_popover(sx, sy, window, cx) {
             return true;
         }
-        let Some((editing_id, is_note)) = self
-            .edgeless
-            .authoring
-            .editing_spatial_block()
-            .map(|(id, n)| (id.to_string(), n))
-        else {
+        let authoring = &self.edgeless.authoring;
+        let Some((editing_id, is_note)) = authoring.editing_spatial_block() else {
             return false;
         };
-        let Some(info) = self
-            .edgeless
-            .authoring
+        let Some(slot) = authoring
             .painted_items
             .iter()
-            .find(|i| i.id == editing_id)
-            .cloned()
+            .position(|i| i.id == editing_id)
         else {
             return false;
         };
-        let now_ms = self.now_ms(cx);
-        if !point_in_rotated_rect(wx, wy, info.rect, info.rotate_deg) {
-            if is_note {
-                let expanded = dilated_active_note_rect(
-                    info.rect,
-                    info.scale,
-                    Self::ACTIVE_NOTE_EXTRA_PADDING,
-                );
-                if point_in_rotated_rect(wx, wy, expanded, info.rotate_deg) {
-                    self.overlays.pointer_pressed(now_ms);
-                    cx.notify();
-                    return true;
-                }
-            }
+        let info = &authoring.painted_items[slot];
+        let in_body = point_in_rotated_rect(wx, wy, info.rect, info.rotate_deg);
+        if !in_body
+            && !(is_note
+                && point_in_rotated_rect(
+                    wx,
+                    wy,
+                    info.rect
+                        .dilate(Self::ACTIVE_NOTE_EXTRA_PADDING * info.scale),
+                    info.rotate_deg,
+                ))
+        {
             return false;
+        }
+        if is_note
+            && authoring
+                .hit_test_world_in(
+                    slot + 1..authoring.painted_items.len(),
+                    wx,
+                    wy,
+                    self.edgeless.camera.zoom,
+                )
+                .is_some()
+        {
+            return false;
+        }
+        let now_ms = self.now_ms(cx);
+        if !in_body {
+            self.overlays.pointer_pressed(now_ms);
+            cx.notify();
+            return true;
         }
 
         let (cx_w, cy_w) = info.rect.center();
@@ -108,6 +107,7 @@ impl PlaygroundView {
         let flow_x = (lx - info.rect.x) / info.scale - pad;
         let flow_y = (ly - info.rect.y) / info.scale - pad;
 
+        let editing_id = editing_id.to_owned();
         if is_note {
             self.sync_active_note_flow(&editing_id, window);
         }
@@ -288,6 +288,9 @@ impl PlaygroundView {
                 self.editor.dragging = true;
             }
             self.change_selection(sel, window, cx);
+            if self.is_touch_host() {
+                self.restore_software_keyboard(window);
+            }
             if let Some((target, anchor_utf16)) = clicked_popup {
                 self.overlays
                     .open_link_popup(target, anchor_utf16, false, now_ms);
