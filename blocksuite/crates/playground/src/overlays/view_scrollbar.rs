@@ -318,7 +318,8 @@ impl PlaygroundView {
             }
         } else if self.mode == PlaygroundMode::Edgeless
             && (self.overlays.image_lightbox().is_some()
-                || self.overlays.linked_doc_title_prompt_painted())
+                || self.overlays.linked_doc_title_prompt_painted()
+                || self.overlays.painted_card_alias_id().is_some())
             && let Some(snapshot) = self.snapshot.clone()
         {
             let empty_layout = std::rc::Rc::new(crate::block_flow::FlowLayout {
@@ -336,6 +337,46 @@ impl PlaygroundView {
                 None,
                 &local_collapsed,
             );
+            let alias_anchor = self.overlays.painted_card_alias_id().and_then(|id| {
+                let card = self
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|item| item.id == id)?;
+                let rect = card.rect;
+                let camera = self.edgeless.camera;
+                let origin = camera.world_to_screen(
+                    ui::point(ui::px(rect.x), ui::px(rect.y)),
+                    ui::point(ui::px(0.0), ui::px(self.topbar_height())),
+                );
+                Some(crate::block_flow::FlowRect::new(
+                    origin.x.into(),
+                    origin.y.into(),
+                    rect.w * camera.zoom,
+                    rect.h * camera.zoom,
+                ))
+            });
+            let input = self.link_input_state();
+            let card_alias = if let Some(anchor) = alias_anchor {
+                self.overlays.render_card_alias_prompt(
+                    &scene,
+                    Some(anchor),
+                    palette,
+                    now_ms,
+                    window,
+                    cx,
+                )
+            } else {
+                if self.overlays.painted_card_alias_id().is_some() {
+                    self.overlays.close_bookmark_prompt();
+                }
+                None
+            };
+            if input != self.link_input_state() {
+                window.notify_text_input_changed(&self.editor_focus);
+                window.notify_text_selection_changed(&self.editor_focus);
+            }
             self.overlays
                 .render_lightbox(&scene, &self.images, palette, now_ms, cx)
                 .into_iter()
@@ -343,6 +384,7 @@ impl PlaygroundView {
                     self.overlays
                         .render_linked_doc_title_prompt(&scene, palette, now_ms, window, cx),
                 )
+                .chain(card_alias)
                 .collect()
         } else {
             Vec::new()

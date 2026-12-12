@@ -5,13 +5,16 @@ use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, ExternalEmbedKind, PageSnapshot},
     schema::{BlockSpec, json_to_session_value},
 };
-use ui::{ClipboardItem, Context, Window};
+use ui::{Context, Window};
 use y_octo::{Any, SessionValue};
 
 use crate::{
     BlobFetchState, DocPanelTab, PlaygroundView,
     block_flow::{ImageSlot, embed_card_size},
-    overlays::{OverlayEvent, block_caption_text, embed_view_kind_for_url},
+    overlays::{
+        EmbedToolbarAction, OverlayEvent, ReferenceOpenMode, block_caption_text,
+        embed_view_kind_for_url, open_doc_request_from_json_params,
+    },
     room_client::RoomCommand,
 };
 
@@ -197,32 +200,41 @@ impl PlaygroundView {
                     cx.open_url(url);
                 }
                 BlockContent::EmbedLinkedDoc { page_id, .. }
-                | BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                    let target_page_id = page_id.clone();
+                | BlockContent::EmbedSyncedDoc { page_id, .. }
+                    if !page_id.is_empty() && self.active_doc_id() != Some(page_id.as_str()) =>
+                {
+                    let request = open_doc_request_from_json_params(
+                        page_id.clone(),
+                        ReferenceOpenMode::ActiveView,
+                        node.props.get("prop:params"),
+                    );
+                    self.dismiss_edgeless_element_popovers();
                     if let Some(win) = window {
-                        self.dispatch_overlay(
-                            OverlayEvent::OpenEmbedDoc {
-                                page_id: target_page_id,
-                            },
-                            win,
-                            cx,
-                        );
+                        self.dispatch_open_doc_request(request, win, cx);
                     } else {
-                        self.open_linked_doc(&target_page_id, None, cx);
+                        self.open_doc_in_playground(request, None, cx);
                     }
                 }
                 _ => {}
             },
             EdgelessElementAction::MediaCopyLink => {
-                let link = match &node.content {
-                    BlockContent::Bookmark { url, .. }
-                    | BlockContent::ExternalEmbed { url, .. } => Some(url.clone()),
-                    BlockContent::EmbedLinkedDoc { page_id, .. }
-                    | BlockContent::EmbedSyncedDoc { page_id, .. } => Some(page_id.clone()),
-                    _ => None,
-                };
-                if let Some(text) = link {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.copy_media_card_link(node, cx);
+            }
+            EdgelessElementAction::MediaEditDescription => {
+                if matches!(
+                    node.content,
+                    BlockContent::EmbedLinkedDoc { .. } | BlockContent::Bookmark { .. }
+                ) && let Some(win) = window
+                {
+                    self.dismiss_edgeless_element_popovers();
+                    self.dispatch_overlay(
+                        OverlayEvent::EmbedToolbarAction {
+                            block_id,
+                            action: EmbedToolbarAction::Edit,
+                        },
+                        win,
+                        cx,
+                    );
                 }
             }
             EdgelessElementAction::MediaInfo => {

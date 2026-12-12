@@ -105,13 +105,21 @@ impl PlaygroundView {
     pub(crate) fn apply_edgeless_readonly(
         &mut self,
         readonly: bool,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.edgeless_readonly == readonly {
             return false;
         }
         if readonly {
+            if self.mode == PlaygroundMode::Edgeless && self.overlays.card_alias_prompt().is_some()
+            {
+                let input = self.link_input_state();
+                self.overlays.close_bookmark_prompt();
+                if let Some(window) = window.as_deref_mut() {
+                    self.sync_link_input(input, window, cx);
+                }
+            }
             self.edgeless_commit_inline_edit_inner(window, cx);
             self.edgeless.authoring.selection.clear();
             self.edgeless.authoring.gesture = None;

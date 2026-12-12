@@ -68,7 +68,9 @@ impl EdgelessElementToolbarHost for PlaygroundView {
         }
         if matches!(
             action,
-            EdgelessElementAction::MediaCaption | EdgelessElementAction::MediaOpenLink
+            EdgelessElementAction::MediaCaption
+                | EdgelessElementAction::MediaOpenLink
+                | EdgelessElementAction::MediaEditDescription
         ) {
             if !self.is_edgeless_write_readonly() {
                 self.apply_edgeless_media_action(&action, Some(window), cx);
@@ -100,6 +102,7 @@ impl PlaygroundView {
         if self.edgeless_readonly
             || self.form_factor == FormFactor::Phone
             || self.edgeless.drag_pan_anchor.is_some()
+            || self.overlays.card_alias_prompt().is_some()
         {
             return None;
         }

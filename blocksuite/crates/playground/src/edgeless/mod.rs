@@ -21,6 +21,8 @@ mod creation_style;
 #[cfg(test)]
 mod edgeless_canvas_media_tests;
 #[cfg(test)]
+mod edgeless_document_card_tests;
+#[cfg(test)]
 mod edgeless_element_toolbar_tests;
 #[cfg(test)]
 mod edgeless_guards_tests;

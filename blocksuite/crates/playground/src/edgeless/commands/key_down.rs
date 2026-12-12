@@ -18,8 +18,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // The `Create linked doc` title dialog takes the keys of the canvas while it is open.
-        if self.overlays.linked_doc_title_prompt().is_some() {
+        if self.overlays.linked_doc_title_prompt().is_some()
+            || self.overlays.card_alias_prompt().is_some()
+        {
             return self.overlay_key_down(e, window, cx);
         }
         if self.edgeless.authoring.link_picker.is_some() {

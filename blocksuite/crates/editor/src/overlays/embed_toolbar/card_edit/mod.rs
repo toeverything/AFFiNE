@@ -206,6 +206,12 @@ impl Overlays {
         }
     }
 
+    /// The card that anchors the edit popover, including during its exit fade.
+    pub fn painted_card_alias_id(&self) -> Option<&str> {
+        let prompt = self.bookmark.as_ref()?;
+        matches!(prompt.kind, BookmarkPromptKind::CardAlias(_)).then_some(prompt.block_id.as_str())
+    }
+
     fn card_alias_edit_mut(&mut self) -> Option<&mut CardAliasEdit> {
         match &mut self.bookmark_prompt_mut()?.kind {
             BookmarkPromptKind::CardAlias(edit) => Some(edit),
@@ -404,9 +410,10 @@ impl Overlays {
     }
 
     /// Render the card edit popover above the card (below it when the card is near the top).
-    pub(in crate::overlays) fn render_card_alias_prompt<V: OverlayHost>(
+    pub fn render_card_alias_prompt<V: OverlayHost>(
         &mut self,
         scene: &OverlayScene<'_>,
+        canvas_anchor: Option<FlowRect>,
         palette: &Palette,
         now_ms: f64,
         window: &mut Window,
@@ -416,7 +423,11 @@ impl Overlays {
         prompt.rect = None;
         let progress = prompt.presence.progress(now_ms);
         if prompt.presence.closing && progress <= 0.0 {
+            self.bookmark = None;
             return None;
+        }
+        if prompt.presence.in_flight(now_ms) {
+            window.request_animation_frame();
         }
         let interactive = !prompt.presence.closing;
         let progress = if interactive {
@@ -424,11 +435,23 @@ impl Overlays {
         } else {
             progress
         };
-        let anchor_world = scene.layout.block(&prompt.block_id).map(|b| b.rect())?;
-        if !scene.page_viewport().intersects(&anchor_world) {
-            return None;
-        }
         let viewport = scene.popover_viewport();
+        let anchor = if let Some(anchor) = canvas_anchor {
+            if !viewport
+                .bounds(ui::point(px(0.0), px(0.0)))
+                .intersects(&anchor.bounds(ui::point(px(0.0), px(0.0))))
+            {
+                self.bookmark = None;
+                return None;
+            }
+            anchor
+        } else {
+            let world = scene.layout.block(&prompt.block_id)?.rect();
+            if !scene.anchor_visible(&world) {
+                return None;
+            }
+            scene.world_to_screen(&world)
+        };
         let width = CARD_EDIT_WIDTH
             .min(viewport.w - 2.0 * POPOVER_EDGE_MARGIN)
             .max(200.0)
@@ -459,7 +482,7 @@ impl Overlays {
         let desc_h = (inner_h + 2.0 * (CARD_EDIT_DESC_PAD_Y + 1.0)).round();
         let height = base_chrome_h + desc_h;
         let placed = place_popover(
-            scene.world_to_screen(&anchor_world),
+            anchor,
             (width, height),
             viewport,
             Placement::AboveStart,

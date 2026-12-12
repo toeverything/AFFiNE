@@ -249,6 +249,7 @@ pub enum EdgelessElementAction {
     MediaSetCardStyle(String),
     MediaOpenLink,
     MediaCopyLink,
+    MediaEditDescription,
     MediaReplace,
     MediaDownload,
     MediaRotateCw,

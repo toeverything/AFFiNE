@@ -194,6 +194,25 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 cx,
             ),
         );
+        if matches!(
+            sb.kind,
+            SurfaceBlockKind::EmbedLinkedDoc | SurfaceBlockKind::Bookmark
+        ) {
+            row.push(
+                BTN_SIZE,
+                icon_action_btn(
+                    "el-tb-media-edit-description",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.media_edit_description"),
+                    Key::EditorCommonEditDescription.t(locale),
+                    icons::EDIT.name,
+                    false,
+                    show_tooltips,
+                    palette,
+                    EdgelessElementAction::MediaEditDescription,
+                    cx,
+                ),
+            );
+        }
     }
 
     if sb.can_toggle_view {

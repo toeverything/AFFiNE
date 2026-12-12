@@ -297,17 +297,19 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> blocksuite_playground_doc::DocResult {
-        if !self
-            .page_snapshot()
-            .and_then(|page| page.block(block_id))
-            .is_some_and(|block| {
-                matches!(
-                    block.content,
-                    BlockContent::Bookmark { .. }
-                        | BlockContent::EmbedLinkedDoc { .. }
-                        | BlockContent::ExternalEmbed { .. }
-                )
-            })
+        if self.page_readonly
+            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
+            || !self
+                .page_snapshot()
+                .and_then(|page| page.block(block_id))
+                .is_some_and(|block| {
+                    matches!(
+                        block.content,
+                        BlockContent::Bookmark { .. }
+                            | BlockContent::EmbedLinkedDoc { .. }
+                            | BlockContent::ExternalEmbed { .. }
+                    )
+                })
         {
             return Ok(());
         }
@@ -334,6 +336,37 @@ impl PlaygroundView {
         self.did_edit(commit, None, window, cx);
         self.editor.reveal = false;
         Ok(())
+    }
+
+    pub(crate) fn copy_media_card_link(&mut self, node: &BlockNode, cx: &mut Context<Self>) {
+        let url = match &node.content {
+            BlockContent::EmbedLinkedDoc { page_id, .. }
+            | BlockContent::EmbedSyncedDoc { page_id, .. }
+                if !page_id.is_empty() =>
+            {
+                let params = node.props.get("prop:params");
+                let request = super::open_doc_request_from_json_params(
+                    page_id.clone(),
+                    ReferenceOpenMode::ActiveView,
+                    params,
+                );
+                self.workspace_link_url(
+                    page_id,
+                    params.and_then(|v| v.get("mode")).and_then(|v| v.as_str()),
+                    &request.block_ids,
+                    &request.element_ids,
+                )
+            }
+            BlockContent::Bookmark { url, .. } | BlockContent::ExternalEmbed { url, .. }
+                if !url.is_empty() =>
+            {
+                url.clone()
+            }
+            _ => return,
+        };
+        cx.write_to_clipboard(ui::ClipboardItem::new_string(url));
+        self.show_timed_context_toast(Key::EditorCommonCopiedLinkToClipboard.t(self.locale), cx);
+        cx.notify();
     }
 
     pub(super) fn run_embed_toolbar_action(
@@ -369,36 +402,7 @@ impl PlaygroundView {
             EmbedToolbarAction::Edit => self.open_media_card_alias(block_id, cx),
             EmbedToolbarAction::CopyAsMarkdown => self.copy_media_block_markdown(block_id, cx),
             EmbedToolbarAction::CopyLinkToBlock => self.copy_media_block_link(block_id, cx),
-            EmbedToolbarAction::CopyLink => {
-                let url = match &node.content {
-                    BlockContent::EmbedLinkedDoc { page_id, .. }
-                    | BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                        let params = node.props.get("prop:params");
-                        let request = super::open_doc_request_from_json_params(
-                            page_id.clone(),
-                            ReferenceOpenMode::ActiveView,
-                            params,
-                        );
-                        Some(self.workspace_link_url(
-                            page_id,
-                            params.and_then(|v| v.get("mode")).and_then(|v| v.as_str()),
-                            &request.block_ids,
-                            &request.element_ids,
-                        ))
-                    }
-                    BlockContent::ExternalEmbed { url, .. } => {
-                        (!url.is_empty()).then(|| url.clone())
-                    }
-                    _ => None,
-                };
-                if let Some(url) = url {
-                    cx.write_to_clipboard(ui::ClipboardItem::new_string(url));
-                    self.show_timed_context_toast(
-                        Key::EditorCommonCopiedLinkToClipboard.t(self.locale),
-                        cx,
-                    );
-                }
-            }
+            EmbedToolbarAction::CopyLink => self.copy_media_card_link(&node, cx),
             EmbedToolbarAction::ToggleOpenMenu => {
                 self.overlays.toggle_embed_open_menu(block_id);
                 cx.notify();

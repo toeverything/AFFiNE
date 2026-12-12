@@ -351,7 +351,7 @@ impl Overlays {
             .as_ref()
             .is_some_and(|p| matches!(p.kind, BookmarkPromptKind::CardAlias(_)))
         {
-            return self.render_card_alias_prompt(scene, palette, now_ms, window, cx);
+            return self.render_card_alias_prompt(scene, None, palette, now_ms, window, cx);
         }
         if self
             .bookmark

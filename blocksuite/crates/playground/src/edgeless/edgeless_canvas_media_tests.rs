@@ -82,7 +82,7 @@ pub(super) fn save_evidence(app: &ui::ApplicationHandle, win: Win, name: &str) {
     img.save(std::path::Path::new(&dir).join(name)).unwrap();
 }
 
-fn command() -> Modifiers {
+pub(super) fn command() -> Modifiers {
     Modifiers {
         platform: true,
         control: true,
@@ -146,7 +146,7 @@ pub(super) fn seed_canvas_blocks(app: &ui::ApplicationHandle, win: Win) {
     .unwrap();
 }
 
-fn caption_of(v: &PlaygroundView, id: &str) -> Option<String> {
+pub(super) fn caption_of(v: &PlaygroundView, id: &str) -> Option<String> {
     let snap = v.page_snapshot()?;
     let node = snap.block(id)?;
     blocksuite_editor::overlays::block_caption_text(&node.content).map(str::to_string)

@@ -257,7 +257,42 @@ impl crate::PlaygroundView {
         if let Some(handler) = registered {
             handler(request, window, cx);
         } else {
-            self.open_linked_doc(&request.doc_id, Some(window), cx);
+            self.open_doc_in_playground(request, Some(window), cx);
+        }
+    }
+
+    pub(crate) fn open_doc_in_playground(
+        &mut self,
+        request: OpenDocRequest,
+        window: Option<&mut ui::Window>,
+        cx: &mut ui::Context<Self>,
+    ) {
+        use crate::{PlaygroundMode, directory::EditorDocMode};
+
+        if !self.open_linked_doc(&request.doc_id, window, cx)
+            || self.active_doc_id() != Some(request.doc_id.as_str())
+        {
+            return;
+        }
+        if let Some(mode) = request.mode {
+            self.set_mode_immediate(
+                match mode {
+                    EditorDocMode::Page => PlaygroundMode::Page,
+                    EditorDocMode::Edgeless => PlaygroundMode::Edgeless,
+                },
+                cx,
+            );
+        }
+        match self.mode {
+            PlaygroundMode::Edgeless
+                if !request.block_ids.is_empty() || !request.element_ids.is_empty() =>
+            {
+                self.reveal_linked_edgeless_selection(request.block_ids, request.element_ids, cx);
+            }
+            PlaygroundMode::Page if !request.block_ids.is_empty() => {
+                self.reveal_linked_blocks(request.block_ids, cx);
+            }
+            _ => {}
         }
     }
 

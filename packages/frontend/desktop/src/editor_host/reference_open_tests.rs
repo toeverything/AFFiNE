@@ -251,6 +251,90 @@ fn center_peek_from_open_menu_selects_link_blocks_and_canvas_elements() {
     }
 }
 
+#[cfg(test)]
+mod media_card_tests {
+    use super::*;
+
+    #[test]
+    fn edgeless_media_card_opens_center_peek_and_active_view_at_the_target() {
+        let ui = Shell::new(ThemeMode::Light);
+        ui.edit_arch(|page| {
+            page.add_block(
+                "canvas-card",
+                BlockSpec::EmbedLinkedDoc {
+                    page_id: "doc-board".into(),
+                    style: "horizontal".into(),
+                    caption: String::new(),
+                },
+                Some("surface-arch"),
+                None,
+                9_050,
+            )
+            .unwrap();
+            page.set_block_xywh("canvas-card", [100.0, 310.0, 320.0, 114.0], 9_051)
+                .unwrap();
+            page.set_block_index("canvas-card", "b0", 9_052).unwrap();
+            page.set_block_prop(
+                "canvas-card",
+                "prop:params",
+                params(&[
+                    ("mode", Any::String("edgeless".into())),
+                    ("elementIds", ids(&["shape-sidebar"])),
+                ]),
+                9_053,
+            )
+            .unwrap();
+        });
+        ui.update(|shell, _, cx| {
+            shell
+                .state
+                .split
+                .active_mut()
+                .set_mode(DocViewMode::Edgeless);
+            cx.notify();
+        });
+        ui.frame();
+        let editor = ui.pane_editor();
+        ui.update(|_, _, cx| {
+            editor.update(cx, |view, cx| {
+                view.set_edgeless_camera(-20.0, 0.0, 1.0, cx);
+                view.edgeless_set_selection(["canvas-card".into()], cx);
+            });
+        });
+        ui.frame();
+        ui.click("chrome.edgeless_element_toolbar.more");
+        ui.click("chrome.edgeless_element_toolbar.more.open_center_peek");
+        let expected = BTreeSet::from(["shape-sidebar".to_owned()]);
+        ui.update(|shell, _, cx| {
+            assert_eq!(shell.state.peek_view.doc_id.as_deref(), Some("doc-board"));
+            assert_eq!(shell.state.peek_view.mode, Some(DocViewMode::Edgeless));
+            assert_eq!(
+                shell.state.split.active().active_route().doc_id(),
+                Some("doc-arch")
+            );
+            let peek = shell.editor_host().peek_entity().unwrap();
+            assert_eq!(peek.read(cx).edgeless_selection(), &expected);
+        });
+        ui.evidence("canvas-card-center-peek.png");
+        ui.update(|shell, _, cx| {
+            shell.state.peek_view.close();
+            cx.notify();
+        });
+        ui.frame();
+        ui.click("chrome.edgeless_element_toolbar.media_open");
+        let editor = ui.pane_editor();
+        ui.update(|shell, _, cx| {
+            assert_eq!(
+                shell.state.split.active().active_route().doc_id(),
+                Some("doc-board")
+            );
+            assert_eq!(editor.read(cx).mode(), playground::PlaygroundMode::Edgeless);
+            assert_eq!(editor.read(cx).edgeless_selection(), &expected);
+        });
+        ui.evidence("canvas-card-active-view.png");
+    }
+}
+
 #[test]
 fn middle_button_opens_a_reference_only_when_released_on_the_same_chip() {
     use blocksuite_editor::{
