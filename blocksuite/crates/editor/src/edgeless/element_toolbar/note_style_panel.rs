@@ -24,6 +24,7 @@ use super::{
     EDGELESS_VIEWPORT_ID, EdgelessElementAction, EdgelessElementToolbarHost, ElementColorSlot,
     ElementToolbarSummary, NOTE_BACKGROUND_PALETTES, NOTE_BORDER_SIZES, NOTE_CORNER_RADII,
     NOTE_SCALE_PRESETS, NOTE_SHADOW_PRESETS, color_value_matches_swatch,
+    media_scale_field::build_media_scale_field,
     widgets::{
         ColorDotTokens, attach_tooltip, isolate_floating_chrome, paint_color_dot,
         stroke_style_glyph, toolbar_chrome_tokens,
@@ -579,27 +580,32 @@ pub(super) fn build_note_style_panel<V: EdgelessElementToolbarHost>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_scale_dropdown<V: EdgelessElementToolbarHost>(
     current_scale: f32,
-    is_media: bool,
+    media: Option<(&str, i32)>,
     trigger_rect: FlowRect,
     viewport_width: f32,
     viewport_height: f32,
     palette: &Palette,
     theme: PlaygroundTheme,
+    window: &mut ui::Window,
     cx: &mut Context<V>,
 ) -> (AnyElement, FlowRect) {
     let (panel_bg, border_col, shadows) = toolbar_chrome_tokens(palette, theme);
-    const ROW_H: f32 = 28.0;
-    const GAP: f32 = 2.0;
-    const PAD: f32 = 4.0;
-    const SUB_W: f32 = 92.0;
-    let sub_h = NOTE_SCALE_PRESETS.len() as f32 * ROW_H
-        + NOTE_SCALE_PRESETS.len().saturating_sub(1) as f32 * GAP
-        + 2.0 * PAD
-        + 2.0;
+    let (presets, row_h, gap, pad, sub_w) = if media.is_some() {
+        (&[0.5, 1.0, 2.0][..], 30.0, 4.0, 8.0, 85.0)
+    } else {
+        (&NOTE_SCALE_PRESETS[..], 28.0, 2.0, 4.0, 92.0)
+    };
+    let sub_h = presets.len() as f32 * (row_h + gap) - gap
+        + 2.0 * pad
+        + if media.is_some() {
+            24.0 + gap + 1.0
+        } else {
+            2.0
+        };
     let vp_rect = FlowRect::new(0.0, 0.0, viewport_width, viewport_height);
     let placed = place_popover(
         trigger_rect,
-        (SUB_W, sub_h),
+        (sub_w, sub_h),
         vp_rect,
         Placement::BelowStart,
         8.0,
@@ -613,27 +619,36 @@ pub(super) fn build_scale_dropdown<V: EdgelessElementToolbarHost>(
             .absolute()
             .left(px(placed.rect.x))
             .top(px(placed.rect.y))
-            .w(px(SUB_W))
-            .p(px(PAD))
+            .w(px(sub_w))
+            .p(px(pad))
             .rounded(px(8.0))
             .bg(panel_bg)
             .border(px(0.5))
             .border_color(border_col)
             .flex()
             .flex_col()
-            .gap(px(GAP)),
+            .gap(px(gap)),
     )
     .snapshot(
         "chrome.edgeless_element_toolbar.sub_menu",
         Some(EDGELESS_VIEWPORT_ID),
     );
 
-    for &sc in &NOTE_SCALE_PRESETS {
+    for &sc in presets {
         let pct = (sc * 100.0).round() as i32;
-        let active = (current_scale as f64 - sc).abs() < 0.02;
+        let active = media.map_or_else(
+            || (current_scale as f64 - sc).abs() < 0.02,
+            |(_, current_percent)| pct == current_percent,
+        );
         let label = format!("{pct}%");
-        let text_col = if active { brand } else { palette.text_primary };
-        let action = if is_media {
+        let text_col = if media.is_some() {
+            palette.icon
+        } else if active {
+            brand
+        } else {
+            palette.text_primary
+        };
+        let action = if media.is_some() {
             EdgelessElementAction::MediaSetScale(sc)
         } else {
             EdgelessElementAction::SetNoteScale(sc)
@@ -642,7 +657,7 @@ pub(super) fn build_scale_dropdown<V: EdgelessElementToolbarHost>(
             div()
                 .id(SharedString::from(format!("el-tb-scale-{pct}")))
                 .w_full()
-                .h(px(ROW_H))
+                .h(px(row_h))
                 .px(px(10.0))
                 .rounded(px(4.0))
                 .flex()
@@ -652,6 +667,7 @@ pub(super) fn build_scale_dropdown<V: EdgelessElementToolbarHost>(
                 .text_color(text_col)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
+                .when(media.is_some() && active, |row| row.bg(hover_bg))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -663,10 +679,17 @@ pub(super) fn build_scale_dropdown<V: EdgelessElementToolbarHost>(
                 )
                 .snapshot_text(&label)
                 .child(div().flex_1().child(label))
-                .children(active.then(|| super::widgets::menu_check(text_col))),
+                .children(
+                    (media.is_none() && active).then(|| super::widgets::menu_check(text_col)),
+                ),
         );
     }
 
+    if let Some((block_id, percent)) = media {
+        sub = sub.child(build_media_scale_field(
+            block_id, percent, palette, window, cx,
+        ));
+    }
     if !shadows.is_empty() {
         sub = sub.shadow(shadows.into());
     }

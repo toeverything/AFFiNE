@@ -5,6 +5,7 @@
 mod align_and_pickers;
 mod bar_items;
 mod color_popover;
+mod media_scale_field;
 mod media_toolbar;
 mod more_menu;
 mod note_style_panel;
@@ -17,6 +18,7 @@ mod summary;
 mod typography;
 pub(super) mod widgets;
 
+pub use media_toolbar::CanvasCardScale;
 pub use more_menu::EdgelessMoreDocActions;
 pub use palettes::{
     BRUSH_LINE_WIDTHS, DEFAULT_HIGHLIGHTER_LINE_WIDTH, DEFAULT_PALETTES, FONT_SIZE_LIST,
@@ -161,7 +163,7 @@ pub struct SurfaceBlockToolbarSummary {
     pub is_embed_view: bool,
     pub can_toggle_view: bool,
     pub can_download: bool,
-    pub scale: f32,
+    pub scale_percent: Option<i32>,
     pub rotate_deg: f32,
 }
 

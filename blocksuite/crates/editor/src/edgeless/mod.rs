@@ -66,7 +66,7 @@ pub use canvas_paint::{build_edgeless_layer, build_edgeless_layer_prepared, canv
 pub use connector_label::{ConnectorLabelDrag, ConnectorLabelPlacement, project_connector_label};
 pub use defaults::{EdgelessColor, EdgelessDefaults, EdgelessProps, EdgelessPropsKey};
 pub use element_toolbar::{
-    AlignOp, BRUSH_LINE_WIDTHS, DEFAULT_HIGHLIGHTER_LINE_WIDTH, DEFAULT_PALETTES,
+    AlignOp, BRUSH_LINE_WIDTHS, CanvasCardScale, DEFAULT_HIGHLIGHTER_LINE_WIDTH, DEFAULT_PALETTES,
     EdgelessDocOpenMode, EdgelessElementAction, EdgelessElementToolbarHost, EdgelessMoreDocActions,
     ElementColorSlot, ElementSubMenu, ElementToolbarSummary, FONT_SIZE_LIST,
     HIGHLIGHTER_LINE_WIDTHS, MindmapToolbarSummary, NOTE_BACKGROUND_PALETTES, NOTE_BORDER_SIZES,

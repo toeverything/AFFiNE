@@ -275,25 +275,28 @@ pub(super) fn build_sub_menu_pill<V: EdgelessElementToolbarHost>(
         }
         ElementSubMenu::NoteScale if summary.has_note_shadow => Some(build_scale_dropdown(
             summary.note_scale,
-            false,
+            None,
             trigger_rect,
             viewport_width,
             viewport_height,
             palette,
             theme,
+            window,
             cx,
         )),
-        ElementSubMenu::MediaScale => summary.surface_block.as_ref().map(|sb| {
-            build_scale_dropdown(
-                sb.scale,
-                true,
+        ElementSubMenu::MediaScale => summary.surface_block.as_ref().and_then(|sb| {
+            let percent = sb.scale_percent?;
+            Some(build_scale_dropdown(
+                percent as f32 / 100.0,
+                Some((&sb.block_id, percent)),
                 trigger_rect,
                 viewport_width,
                 viewport_height,
                 palette,
                 theme,
+                window,
                 cx,
-            )
+            ))
         }),
         ElementSubMenu::MediaStyle | ElementSubMenu::MediaView => {
             summary.surface_block.as_ref().map(|sb| {

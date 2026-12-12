@@ -11,8 +11,8 @@ use y_octo::{Any, SessionValue};
 use crate::PlaygroundView;
 
 use super::{
-    AlignOp, DragItemInitial, SpatialItemInfo, SpatialItemKind, WorldRect, find_surface_element,
-    gestures::write_item_delta, parse_xywh, rotated_bounds,
+    AlignOp, CanvasCardScale, DragItemInitial, SpatialItemInfo, SpatialItemKind, WorldRect,
+    find_surface_element, gestures::write_item_delta, parse_xywh, rotated_bounds,
 };
 
 const ALIGN_HEIGHT: f32 = 200.0;
@@ -354,9 +354,12 @@ impl PlaygroundView {
                 for (item, xywh, original) in &updates_clone {
                     if item.kind.is_block() {
                         if op == AlignOp::AutoResize
-                            && snapshot
-                                .as_ref()
-                                .is_some_and(|snap| scales_with_resize(item, snap))
+                            && let Some(snap) = &snapshot
+                            && scales_with_resize(item, snap)
+                            && !matches!(
+                                snap.block(&item.id).and_then(CanvasCardScale::for_block),
+                                Some(CanvasCardScale::Style { .. })
+                            )
                         {
                             let scale = SessionValue::Any(Any::from(f64::from(item.scale)));
                             if item.kind == SpatialItemKind::Note {

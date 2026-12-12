@@ -7,8 +7,8 @@ use y_octo::{Any, SessionValue};
 use crate::{
     PlaygroundView,
     edgeless::{
-        DragItemInitial, EMBED_SYNCED_HEADER_HEIGHT, HandleKind, NOTE_MIN_WIDTH, SpatialItemKind,
-        WorldRect,
+        CanvasCardScale, DragItemInitial, EMBED_SYNCED_HEADER_HEIGHT, HandleKind, NOTE_MIN_WIDTH,
+        SpatialItemKind, WorldRect,
         align_ops::{scale_stroke_points, stroke_element, stroke_points_to_any},
         embed_synced_pre_fold_height, prop_f32, resized_rect_constrained,
     },
@@ -97,7 +97,11 @@ impl PlaygroundView {
                                 snapshot.as_deref().and_then(|snap| snap.block(&item.id))
                             && matches!(node.content, BlockContent::EmbedSyncedDoc { .. })
                         {
-                            let scale = prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0);
+                            let scale = CanvasCardScale::for_block(node)
+                                .and_then(CanvasCardScale::stored_render_scale)
+                                .unwrap_or_else(|| {
+                                    prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0)
+                                });
                             let header_h = f64::from(EMBED_SYNCED_HEADER_HEIGHT * scale);
                             if nh < header_h {
                                 if matches!(handle, HandleKind::N | HandleKind::NE | HandleKind::NW)

@@ -669,29 +669,37 @@ mod toolbar_icon_and_align_tests {
     }
 
     #[test]
-    fn auto_resize_scales_a_bookmark_card_and_undo_restores_its_properties() {
+    fn auto_resize_changes_style_card_frames_and_preserves_scale_properties() {
+        const BOOKMARK: &str = "bookmark";
+        const LINKED: &str = "linked";
+        const PEER: &str = "unselected-card";
         let (_, app, win, hw) = start_edgeless_toolbar_view();
-        let id = "bookmark";
         app.update(|cx| {
             win.update(cx, |view, _, cx| {
                 let commit = view
                     .page_mut()
                     .unwrap()
                     .structural_edit(100, |page| {
-                        page.add_block(
-                            id,
-                            BlockSpec::Bookmark {
-                                url: "https://example.com".into(),
-                                title: Some("Project brief".into()),
-                                description: None,
-                            },
-                            Some("surf"),
-                            None,
-                            100,
-                        )?;
-                        page.set_block_xywh(id, [340.0, 420.0, 320.0, 108.0], 100)?;
+                        let bookmark = BlockSpec::Bookmark {
+                            url: "https://example.com".into(),
+                            title: Some("Project brief".into()),
+                            description: None,
+                        };
+                        let linked = BlockSpec::EmbedLinkedDoc {
+                            page_id: "other-page".into(),
+                            style: "vertical".into(),
+                            caption: String::new(),
+                        };
+                        for (id, spec, frame) in [
+                            (BOOKMARK, bookmark, [340.0, 420.0, 320.0, 108.0]),
+                            (LINKED, linked.clone(), [690.0, 420.0, 364.0, 390.0]),
+                            (PEER, linked, [220.0, 760.0, 364.0, 390.0]),
+                        ] {
+                            page.add_block(id, spec, Some("surf"), None, 100)?;
+                            page.set_block_xywh(id, frame, 100)?;
+                        }
                         page.set_block_prop(
-                            id,
+                            BOOKMARK,
                             "prop:scale",
                             SessionValue::Any(Any::from(1.25)),
                             100,
@@ -701,44 +709,62 @@ mod toolbar_icon_and_align_tests {
                     .unwrap()
                     .unwrap();
                 view.did_edgeless_doc_commit(commit, cx);
-                view.edgeless_set_selection([id, "shape-a"].map(str::to_owned), cx);
+                view.edgeless_set_selection([BOOKMARK, LINKED].map(str::to_owned), cx);
             })
         })
         .unwrap();
-        hw.request_frame();
+
         let values = |view: &crate::PlaygroundView| {
-            let node = view.page_snapshot().unwrap().block(id).unwrap();
-            (
-                node.props["prop:scale"].as_f64().unwrap(),
-                node.props["prop:xywh"].clone(),
-            )
+            let snapshot = view.page_snapshot().unwrap();
+            [BOOKMARK, LINKED, PEER].map(|id| {
+                let node = snapshot.block(id).unwrap();
+                let xywh: [f64; 4] =
+                    serde_json::from_str(node.props["prop:xywh"].as_str().unwrap()).unwrap();
+                (xywh, node.props.get("prop:scale").cloned())
+            })
         };
-        let height = |view: &crate::PlaygroundView| {
-            view.edgeless
-                .authoring
-                .painted_items
-                .iter()
-                .find(|item| item.id == id)
-                .unwrap()
-                .rect
-                .h
-        };
-        let before = app
+        hw.request_frame();
+        let (before, resized) = app
             .update(|cx| {
                 win.update(cx, |view, _, cx| {
                     let before = values(view);
-                    let expected = before.0 * 200.0 / f64::from(height(view));
+                    assert_eq!(before[0].1, Some(serde_json::json!(1.25)));
+                    assert_eq!(before[1].1, None);
                     assert!(view.edgeless_align_selection(AlignOp::AutoResize, cx));
-                    assert!((values(view).0 - expected).abs() < 0.001);
-                    assert_ne!(values(view).1, before.1);
-                    before
+                    let resized = values(view);
+                    assert_eq!(resized[0].0[2..], [592.59, 200.0]);
+                    assert_eq!(resized[1].0[2..], [186.67, 200.0]);
+                    assert_eq!(resized[0].1, before[0].1);
+                    assert_eq!(resized[1].1, None);
+                    assert_eq!(resized[2], before[2]);
+                    (before, resized)
                 })
             })
             .unwrap();
+
         hw.request_frame();
         app.update(|cx| {
             win.update(cx, |view, window, cx| {
-                assert!((height(view) - 200.0).abs() < 1.0);
+                for id in [BOOKMARK, LINKED] {
+                    let painted = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == id)
+                        .unwrap();
+                    assert!((painted.rect.h - 200.0).abs() < 0.01, "{id}");
+                }
+
+                view.edgeless_set_selection([BOOKMARK.to_owned()], cx);
+                view.apply_edgeless_element_action(EdgelessElementAction::MediaSetScale(2.0), cx);
+                let scaled = values(view);
+                assert_eq!(scaled[0].0[2..], [1504.0, 232.0]);
+                assert_eq!(scaled[0].1, before[0].1);
+                assert_eq!(scaled[1..], resized[1..]);
+
+                view.history(false, window, cx).unwrap();
+                assert_eq!(values(view), resized);
                 view.history(false, window, cx).unwrap();
                 assert_eq!(values(view), before);
             })

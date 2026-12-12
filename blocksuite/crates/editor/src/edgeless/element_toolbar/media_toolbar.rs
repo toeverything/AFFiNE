@@ -2,13 +2,14 @@
 //! (`Image`, `Attachment`, `Bookmark`, `EmbedLinkedDoc`, `EmbedSyncedDoc`, `ExternalEmbed`)
 //! selected on the Edgeless canvas.
 
-use blocksuite_playground_doc::read::{BlockContent, BlockNode};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, ExternalEmbedKind};
 use ui::{
     AnyElement, ClickEvent, Context, FontWeight, MouseButton, SharedString, div, prelude::*, px,
 };
 
 use crate::{
-    block_flow::FlowRect,
+    block_flow::{FlowRect, embed_card_size},
+    edgeless::EMBED_SYNCED_HEADER_HEIGHT,
     i18n::{Key, Locale},
     overlays::{
         BookmarkCardStyle, Placement, TOOLBAR_CHROME_BORDER, TOOLBAR_MENU_PADDING,
@@ -26,6 +27,75 @@ use super::{
         toolbar_chrome_tokens,
     },
 };
+
+/// Geometry of cards that offer Scale in the Edgeless toolbar.
+#[derive(Clone, Copy)]
+pub enum CanvasCardScale {
+    Style { width: f32, height: f32 },
+    Stored(f64),
+}
+
+impl CanvasCardScale {
+    pub fn for_block(node: &BlockNode) -> Option<Self> {
+        use ExternalEmbedKind::{Figma, Github, Iframe, Loom, Youtube};
+
+        let default_style = match &node.content {
+            BlockContent::Bookmark { .. } | BlockContent::EmbedLinkedDoc { .. } => "horizontal",
+            BlockContent::ExternalEmbed { kind: Github, .. } => "horizontal",
+            BlockContent::ExternalEmbed { kind: Figma, .. } => "figma",
+            BlockContent::ExternalEmbed {
+                kind: Loom | Youtube,
+                ..
+            } => "video",
+            BlockContent::EmbedSyncedDoc { .. }
+            | BlockContent::ExternalEmbed { kind: Iframe, .. } => {
+                let scale = node
+                    .props
+                    .get("prop:scale")
+                    .map_or(Some(1.0), serde_json::Value::as_f64)?;
+                let render_scale = scale as f32;
+                let size = if matches!(node.content, BlockContent::EmbedSyncedDoc { .. }) {
+                    EMBED_SYNCED_HEADER_HEIGHT * render_scale
+                } else {
+                    render_scale
+                };
+                return (size > 0.0 && size.is_finite()).then_some(Self::Stored(scale));
+            }
+            _ => return None,
+        };
+        let style = node
+            .props
+            .get("prop:style")
+            .and_then(|v| v.as_str())
+            .unwrap_or(default_style);
+        let (width, height) = if style == "citation" {
+            (752.0, 52.0)
+        } else {
+            embed_card_size(style)?
+        };
+        Some(Self::Style { width, height })
+    }
+
+    pub fn stored_render_scale(self) -> Option<f32> {
+        match self {
+            Self::Stored(scale) => Some(scale as f32),
+            Self::Style { .. } => None,
+        }
+    }
+
+    fn percent(self, node: &BlockNode) -> Option<i32> {
+        let scale = match self {
+            Self::Style { height, .. } => {
+                let [_, _, _, h] =
+                    serde_json::from_str::<[f64; 4]>(node.props.get("prop:xywh")?.as_str()?)
+                        .ok()?;
+                h / f64::from(height)
+            }
+            Self::Stored(scale) => scale,
+        };
+        Some((100.0 * scale).round() as i32)
+    }
+}
 
 /// Build a `SurfaceBlockToolbarSummary` from a single selected canvas media/embed `BlockNode`.
 pub(super) fn summarize_surface_block(
@@ -69,7 +139,7 @@ pub(super) fn summarize_surface_block(
         }
         _ => false,
     };
-    let scale = prop_f32(node, "prop:scale", 1.0).clamp(0.25, 4.0);
+    let scale_percent = CanvasCardScale::for_block(node).and_then(|scale| scale.percent(node));
     let rotate_deg = prop_f32(node, "prop:rotate", 0.0);
     let (kind, url, title) = match &node.content {
         BlockContent::Image { .. } => (
@@ -114,7 +184,7 @@ pub(super) fn summarize_surface_block(
         is_embed_view,
         can_toggle_view,
         can_download,
-        scale,
+        scale_percent,
         rotate_deg,
     })
 }
@@ -314,6 +384,25 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
     }
     if attachment {
         row.push(BTN_SIZE, caption(cx));
+    }
+    if let Some(percent) = sb.scale_percent {
+        const SCALE_WIDTH: f32 = 73.0;
+        row.submenu(
+            ElementSubMenu::MediaScale,
+            SCALE_WIDTH,
+            text_action_btn(
+                "el-tb-media-scale",
+                ui::snap_id!("chrome.edgeless_element_toolbar.media_scale"),
+                format!("{percent}%"),
+                SCALE_WIDTH,
+                open_sub == Some(ElementSubMenu::MediaScale),
+                true,
+                show_tooltips,
+                palette,
+                EdgelessElementAction::ToggleSubMenu(ElementSubMenu::MediaScale),
+                cx,
+            ),
+        );
     }
 }
 
@@ -522,4 +611,106 @@ fn build_card_style_menu<V: EdgelessElementToolbarHost>(
         panel = panel.shadow(shadows.into());
     }
     (panel.into_any_element(), placed.rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn external_card_scale_uses_style_or_stored_scale_by_flavour() {
+        use ExternalEmbedKind::*;
+
+        for (kind, style, height, expected) in [
+            (Youtube, None, 544.0, Some(100)),
+            (Loom, None, 816.0, Some(150)),
+            (Figma, None, 272.0, Some(50)),
+            (Github, Some("cube"), 142.5, Some(125)),
+            (Iframe, None, 544.0, Some(75)),
+            (Html, Some("html"), 544.0, None),
+            (Web, None, 544.0, None),
+        ] {
+            let mut node = BlockNode {
+                id: "embed".into(),
+                flavour: kind.flavour().into(),
+                version: None,
+                content: BlockContent::ExternalEmbed {
+                    kind,
+                    url: "https://example.com".into(),
+                    title: None,
+                    description: None,
+                    html: None,
+                    caption: String::new(),
+                },
+                props: [
+                    ("prop:xywh".into(), json!(format!("[0,0,752,{height}]"))),
+                    ("prop:scale".into(), json!(0.75)),
+                ]
+                .into(),
+                children: Vec::new(),
+            };
+            if let Some(style) = style {
+                node.props.insert("prop:style".into(), json!(style));
+            }
+            assert_eq!(
+                summarize_surface_block(&node, &|_| false)
+                    .unwrap()
+                    .scale_percent,
+                expected,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_card_scale_requires_renderable_geometry_for_each_flavour() {
+        let mut node = BlockNode {
+            id: "synced".into(),
+            flavour: "affine:embed-synced-doc".into(),
+            version: None,
+            content: BlockContent::EmbedSyncedDoc {
+                page_id: "linked-page".into(),
+                caption: String::new(),
+            },
+            props: Default::default(),
+            children: Vec::new(),
+        };
+        for (scale, percent) in [
+            (None, Some(100)),
+            (Some(json!(0.75)), Some(75)),
+            (Some(json!(0)), None),
+            (Some(json!(-0.05)), None),
+            (Some(json!(1e38)), None),
+            (Some(json!(1e300)), None),
+            (Some(json!(1e-310)), None),
+            (Some(serde_json::Value::Null), None),
+        ] {
+            node.props.clear();
+            if let Some(value) = scale {
+                node.props.insert("prop:scale".into(), value);
+            }
+            assert_eq!(
+                summarize_surface_block(&node, &|_| false)
+                    .unwrap()
+                    .scale_percent,
+                percent,
+                "{:?}",
+                node.props,
+            );
+        }
+        node.content = BlockContent::ExternalEmbed {
+            kind: ExternalEmbedKind::Iframe,
+            url: "https://example.com".into(),
+            title: None,
+            description: None,
+            html: None,
+            caption: String::new(),
+        };
+        node.props.insert("prop:scale".into(), json!(1e38));
+        assert_eq!(
+            CanvasCardScale::for_block(&node).and_then(CanvasCardScale::stored_render_scale),
+            Some(1e38_f32),
+        );
+    }
 }

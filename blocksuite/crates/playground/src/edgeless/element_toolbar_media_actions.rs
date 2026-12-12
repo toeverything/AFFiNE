@@ -11,6 +11,7 @@ use y_octo::{Any, SessionValue};
 use crate::{
     BlobFetchState, DocPanelTab, PlaygroundView,
     block_flow::{ImageSlot, embed_card_size},
+    edgeless::CanvasCardScale,
     overlays::{
         EmbedToolbarAction, OverlayEvent, ReferenceOpenMode, block_caption_text,
         embed_view_kind_for_url, open_doc_request_from_json_params,
@@ -165,33 +166,7 @@ impl PlaygroundView {
             }
             EdgelessElementAction::MediaSetScale(scale) => {
                 self.edgeless.authoring.open_sub_menu = None;
-                let cur_scale = f64::from(prop_f32(node, "prop:scale", 1.0).max(0.1));
-                if *scale == cur_scale {
-                    cx.notify();
-                    return;
-                }
-                let ratio = (*scale / cur_scale).clamp(0.1, 10.0);
-                let new_w = (single.rect.w as f64 * ratio).max(40.0);
-                let new_h = (single.rect.h as f64 * ratio).max(40.0);
-                let xywh = [single.rect.x as f64, single.rect.y as f64, new_w, new_h];
-                let scale = *scale;
-                let commit = self.page_mut().ok().and_then(|page| {
-                    page.structural_edit(now_ms, move |page| {
-                        page.set_block_prop(
-                            &block_id,
-                            "prop:scale",
-                            SessionValue::Any(Any::Float64(scale.into())),
-                            now_ms,
-                        )?;
-                        page.set_block_xywh(&block_id, xywh, now_ms)?;
-                        Ok(())
-                    })
-                    .ok()
-                    .flatten()
-                });
-                if let Some(c) = commit {
-                    self.did_edgeless_doc_commit(c, cx);
-                }
+                self.apply_canvas_card_scale(node, *scale, now_ms, cx);
             }
             EdgelessElementAction::MediaOpenLink => match &node.content {
                 BlockContent::Bookmark { url, .. } | BlockContent::ExternalEmbed { url, .. }
@@ -255,6 +230,69 @@ impl PlaygroundView {
                 self.download_media_block(&block_id, cx);
             }
             _ => {}
+        }
+    }
+
+    fn apply_canvas_card_scale(
+        &mut self,
+        node: &BlockNode,
+        scale: f64,
+        now_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let Some((rule, [x, y, width, height])) = (|| {
+            let rule = CanvasCardScale::for_block(node)?;
+            let raw = node.props.get("prop:xywh")?.as_str()?;
+            let frame = serde_json::from_str::<[f64; 4]>(raw).ok()?;
+            Some((rule, frame))
+        })() else {
+            return;
+        };
+        if !(scale > 0.0 && scale <= 4.0) {
+            return;
+        }
+        let (w, h, stored_scale) = match rule {
+            CanvasCardScale::Style { width, height } => {
+                (f64::from(width) * scale, f64::from(height) * scale, None)
+            }
+            CanvasCardScale::Stored(previous) if previous != scale => {
+                let ratio = scale / previous;
+                (width * ratio, height * ratio, Some(scale))
+            }
+            CanvasCardScale::Stored(_) => return,
+        };
+        if ![w as f32, h as f32]
+            .into_iter()
+            .all(|dimension| dimension > 0.0 && dimension.is_finite())
+            || ((w, h) == (width, height) && stored_scale.is_none())
+        {
+            return;
+        }
+        let block_id = &node.id;
+        let commit = self.page_mut().ok().and_then(|page| {
+            page.structural_edit(now_ms, |page| {
+                page.set_block_prop(
+                    block_id,
+                    "prop:xywh",
+                    SessionValue::Any(Any::String(format!("[{x},{y},{w},{h}]"))),
+                    now_ms,
+                )?;
+                if let Some(scale) = stored_scale {
+                    page.set_block_prop(
+                        block_id,
+                        "prop:scale",
+                        SessionValue::Any(Any::Float64(scale.into())),
+                        now_ms,
+                    )?;
+                }
+                Ok(())
+            })
+            .ok()
+            .flatten()
+        });
+        if let Some(commit) = commit {
+            self.did_edgeless_doc_commit(commit, cx);
         }
     }
 

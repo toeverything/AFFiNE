@@ -5,6 +5,7 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     block_flow::{CAPTION_GAP, FlowBlock, FlowLayout},
+    edgeless::CanvasCardScale,
     theme::Palette,
 };
 
@@ -76,7 +77,10 @@ pub(in crate::edgeless) fn prepare_surface_block(
 ) -> Option<PaintSurfaceBlock> {
     let xywh = child.props.get("prop:xywh").and_then(JsonValue::as_str)?;
     let mut rect = parse_xywh(xywh)?;
-    let scale = prop_f32(child, "prop:scale", 1.0).clamp(0.1, 10.0);
+    let card_scale = CanvasCardScale::for_block(child);
+    let mut scale = card_scale
+        .and_then(CanvasCardScale::stored_render_scale)
+        .unwrap_or_else(|| prop_f32(child, "prop:scale", 1.0).clamp(0.1, 10.0));
     let mut rotate_deg = prop_f32(child, "prop:rotate", 0.0);
     let mut synced_doc = SyncedDocCard::for_block(child, input.palette);
     if let Some((ov_rect, ov_rot)) = live_override {
@@ -92,6 +96,12 @@ pub(in crate::edgeless) fn prepare_surface_block(
         if let Some(r) = ov_rot {
             rotate_deg = r;
         }
+    }
+    if let Some(CanvasCardScale::Style { height, .. }) = card_scale {
+        scale = rect.h / height;
+    }
+    if scale <= 0.0 || !scale.is_finite() {
+        return None;
     }
     let padding = synced_doc
         .as_ref()
@@ -148,7 +158,8 @@ pub(in crate::edgeless) fn prepare_surface_block(
         }
     };
     // Content taller than the frame grows it; the caption stays outside, below the frame.
-    if synced_doc.is_none()
+    if card_scale.is_none()
+        && synced_doc.is_none()
         && !matches!(child.content, BlockContent::Image { .. })
         && let Some(block) = layout.blocks.first()
     {

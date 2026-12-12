@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use blocksuite_editor::edgeless::{
-    EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, embed_synced_pre_fold_height, prop_f32,
+    CanvasCardScale, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, embed_synced_pre_fold_height,
 };
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, SurfaceElementKind};
 use ui::{Context, Window};
@@ -242,10 +242,16 @@ impl PlaygroundView {
         else {
             return false;
         };
-        let scale = prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0);
         let (height, pre_fold_height) = match embed_synced_pre_fold_height(node) {
             Some(saved) => (saved, 0.0),
-            None => (f64::from(EMBED_SYNCED_HEADER_HEIGHT * scale), h),
+            None => {
+                let Some(scale) =
+                    CanvasCardScale::for_block(node).and_then(CanvasCardScale::stored_render_scale)
+                else {
+                    return false;
+                };
+                (f64::from(EMBED_SYNCED_HEADER_HEIGHT * scale), h)
+            }
         };
         let now_ms = self.now_ms(cx) as u64;
         let Some(commit) = self.page_mut().ok().and_then(|page| {

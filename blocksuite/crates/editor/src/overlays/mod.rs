@@ -84,9 +84,8 @@ use helpers::typed_text;
 pub use host_actions::{HostAction, HostActionRequest, HostActionSurface};
 pub use image_lightbox::ImageLightboxState;
 pub use image_toolbar::{ImageResizeSide, ImageToolbarAction};
-use input_field::{
-    SingleLineInputSpec, paint_single_line_input_inner, paint_single_line_input_inner_sized,
-};
+use input_field::paint_single_line_input_inner;
+pub(crate) use input_field::{SingleLineInputSpec, paint_single_line_input_inner_sized};
 pub use keyboard_toolbar::{
     DEFAULT_KEYBOARD_TOOLBAR_ITEMS, HighlightColor, KEYBOARD_TOOL_PANEL_HEIGHT,
     KEYBOARD_TOOLBAR_BUTTON, KEYBOARD_TOOLBAR_HEIGHT, KeyboardToolbarAction,
