@@ -296,6 +296,10 @@ jobs:
           cargo test --locked -p affine-mobile --features block-search --test block_search_mount
           cargo test --locked -p affine-mobile --features block-search --lib host_sync_bridge::block_search
 
+      - name: Mobile harness tests
+        working-directory: packages/frontend
+        run: cargo test --locked -p affine-mobile --features harness --bin mobile-harness
+
       - name: Mobile harness audit matrix
         working-directory: packages/frontend
         run: cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- audit-matrix

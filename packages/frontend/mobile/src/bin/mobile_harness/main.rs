@@ -71,6 +71,17 @@ pub(crate) fn start_session(
     scale_factor: f32,
     state: MobileAppState,
 ) -> Result<MobileSession> {
+    start_session_with_view(width, height, scale_factor, |cx| {
+        MobileShellView::new(state, cx)
+    })
+}
+
+fn start_session_with_view(
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    build_view: impl FnOnce(&mut ui::Context<MobileShellView>) -> MobileShellView + 'static,
+) -> Result<MobileSession> {
     let text_system = TEXT_SYSTEM.with_borrow(Clone::clone);
     let fonts_loaded = text_system.is_some();
     let platform = match text_system {
@@ -82,17 +93,11 @@ pub(crate) fn start_session(
     let init_cell: Rc<RefCell<Option<Result<WindowHandle<MobileShellView>>>>> =
         Rc::new(RefCell::new(None));
     let init_out = init_cell.clone();
-    let state_cell = RefCell::new(Some(state));
-
     let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
         let res = (|| -> Result<WindowHandle<MobileShellView>> {
             if !fonts_loaded {
                 register_mobile_fonts(cx).context("registering mobile fonts")?;
             }
-            let initial_state = state_cell
-                .borrow_mut()
-                .take()
-                .context("state already moved")?;
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -101,7 +106,7 @@ pub(crate) fn start_session(
                     ))),
                     ..WindowOptions::default()
                 },
-                |_, cx| cx.new(|cx| MobileShellView::new(initial_state, cx)),
+                |_, cx| cx.new(build_view),
             )
             .context("opening headless MobileShellView window")
         })();

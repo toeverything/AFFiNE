@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-harness = ["ui/harness", "ui-kit/harness", "dep:ui-harness"]
+harness = ["ui/harness", "ui-kit/harness", "dep:ui-harness", "dep:tokio"]
 # Block search of the mounted workspace for the native hosts: an index thread for each mount.
 block-search = ["affine-client/block-search", "dep:tokio"]
 
