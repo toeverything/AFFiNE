@@ -35,6 +35,7 @@ jobs:
           electron-install: false
           playwright-install: false
           full-cache: true
+          full-cache-save: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/darksky/np/mobile') }}
 
       - name: L0 Tier A static gates
         run: node scripts/ci/check-l0-tier-a.mjs
@@ -56,6 +57,7 @@ jobs:
             packages/backend -> target
             tools/parity-harness -> target
           key: server-harness
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/darksky/np/mobile') }}
 
       - name: Pull pinned test images
         run: |
@@ -147,6 +149,7 @@ jobs:
           electron-install: false
           playwright-install: true
           full-cache: true
+          full-cache-save: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/darksky/np/mobile') }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
@@ -156,6 +159,7 @@ jobs:
         with:
           workspaces: packages/backend -> target
           key: server-harness
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/darksky/np/mobile') }}
 
       - name: Build affine-server binary
         working-directory: packages/backend
@@ -189,6 +193,7 @@ jobs:
         with:
           electron-install: false
           full-cache: true
+          full-cache-save: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/darksky/np/mobile') }}
 
       - name: Run oxlint
         run: yarn lint:ox
