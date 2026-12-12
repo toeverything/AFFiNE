@@ -1610,11 +1610,20 @@ pub fn icon_layers(name: &str) -> Option<&'static [IconLayer]> {
 }
 
 pub fn matching_panel_icons(query: &str) -> impl Iterator<Item = (usize, &'static IconDef)> {
-    let query = query.to_ascii_lowercase();
-    EMOJI_PANEL
+    use std::borrow::Cow;
+
+    // The pipe separates keywords. A match cannot include it.
+    let (panel, query) = if query.contains('|') {
+        (&EMOJI_PANEL[..0], Cow::Borrowed(""))
+    } else if query.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        (EMOJI_PANEL, Cow::Owned(query.to_ascii_lowercase()))
+    } else {
+        (EMOJI_PANEL, Cow::Borrowed(query))
+    };
+    panel
         .iter()
         .enumerate()
-        .filter(move |(_, (_, keywords))| keywords.split('|').any(|word| word.contains(&query)))
+        .filter(move |(_, (_, keywords))| query.is_empty() || keywords.contains(query.as_ref()))
         .map(|(index, (icon, _))| (index, icon))
 }
 
@@ -1637,13 +1646,24 @@ mod tests {
     #[test]
     fn panel_catalog_keeps_its_order_and_matches_official_keywords() {
         assert_eq!(EMOJI_PANEL.len(), 120);
-        assert_eq!(matching_panel_icons("").count(), 120);
+        assert!(matching_panel_icons("").eq(
+            EMOJI_PANEL.iter().enumerate().map(|(index, (icon, _))| (index, icon))
+        ));
         assert_eq!(EMOJI_PANEL[0].0.name, "BackwardPanelIcon");
         assert_eq!(EMOJI_PANEL[119].0.name, "YoutubePanelIcon");
         assert!(matching_panel_icons("REPLAY").any(|(_, icon)| icon.name == "BackwardPanelIcon"));
-        assert_eq!(matching_panel_icons("play|").count(), 0);
         for (icon, _) in EMOJI_PANEL {
             assert_eq!(icon_by_name(icon.name), Some(icon));
+        }
+    }
+
+    #[test]
+    fn panel_search_matches_substrings_inside_one_keyword() {
+        for query in ["BaCkWaRd-PaNeL", "ackward-pan"] {
+            assert!(matching_panel_icons(query).eq([(0, &EMOJI_PANEL[0].0)]), "{query:?}");
+        }
+        for query in ["playback|previous", " backward-panel", "backward-panel ", "réplay", " "] {
+            assert!(matching_panel_icons(query).next().is_none(), "{query:?}");
         }
     }
 
