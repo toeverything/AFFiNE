@@ -9,7 +9,11 @@
   "expected_smtp_count": 1,
   "collapse_redis_invalidation_echoes": true,
   "compare_headers": ["set-cookie"],
-  "ignore_tables": ["_prisma_migrations", "admin_audit_logs", "native_schema_migrations"],
+  "ignore_tables": [
+    "_prisma_migrations",
+    "admin_audit_logs",
+    "native_schema_migrations"
+  ],
   "dynamic": [
     {
       "path": "/(id|userId|workspaceId|spaceId|docId|clientId|sessionId|requestId|originId|sid|workspace_id|user_id|session_id|principal_id|[a-z_]+_by)$",
