@@ -21,7 +21,7 @@ use super::{
     cache::NavSearchItem,
     doc_tags_row,
     highlight::{render_highlighted_line, snippet_window_utf16},
-    row_dir, workspace_tags,
+    row_dir,
 };
 
 #[derive(Clone, Copy)]
@@ -69,6 +69,7 @@ pub(super) fn render_search_results(
         cursor_y += 26.0;
         let list = render_doc_hit_list(
             state,
+            &cache.doc_tag_positions,
             hits,
             DocHitWindow {
                 rows_h: doc_rows_h,
@@ -250,6 +251,7 @@ fn doc_hit_mount(hits: &[SearchHit], list_start_y: f32, window: DocHitWindow) ->
 #[allow(clippy::too_many_arguments)]
 fn render_doc_hit_list(
     state: &MobileAppState,
+    doc_tag_positions: &[Vec<usize>],
     hits: &[SearchHit],
     window: DocHitWindow,
     cursor_y: &mut f32,
@@ -354,7 +356,11 @@ fn render_doc_hit_list(
                 dir,
             )));
         if !hit.matched_tags.is_empty() {
-            let tags = workspace_tags(state.active_workspace(), &hit.matched_tags);
+            let ws = state.active_workspace();
+            let tags = doc_tag_positions[idx].iter().map(|&index| {
+                let (id, name) = &ws.tags[index];
+                (name.as_str(), ws.tag_colors.get(id).map(String::as_str))
+            });
             row = row.children(doc_tags_row(tags, palette, dir));
         }
         list = list.child(row);

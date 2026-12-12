@@ -2,7 +2,7 @@
 //! accessibility tree so both mount the same visible window of the same sequence.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     sync::{Arc, OnceLock},
 };
 
@@ -13,7 +13,7 @@ use ui_kit::{VirtualList, VirtualWindow};
 
 use crate::{
     Locale,
-    state::{MobileAppState, MobileCollection, WorkspaceData, cached},
+    state::{MobileAppState, MobileCollection, WorkspaceData, WorkspaceTagOrder, cached},
 };
 
 /// Height of the app tab bar below the Explorer scroll viewport.
@@ -60,9 +60,21 @@ pub(crate) struct ExplorerModel {
     pub trash_count: usize,
     pub tabs: bool,
     pub cards: [Vec<CardPlacement>; 2],
+    pub tag_order: WorkspaceTagOrder,
 }
 
 pub(crate) const EXPLORER_CARD_GAP: f32 = 10.0;
+pub(crate) const CARD_PADDING: f32 = 12.0;
+pub(crate) const CARD_BORDER: f32 = 1.0;
+pub(crate) const CARD_CONTENT_GAP: f32 = 6.0;
+pub(crate) const CARD_TITLE_LINES: usize = 2;
+pub(crate) const CARD_TITLE_LINE_H: f32 = 22.0;
+pub(crate) const CARD_PREVIEW_LINE_H: f32 = 20.0;
+const CARD_PREVIEW_MAX_LINES: usize = 4;
+const CARD_PREVIEW_CHARS_PER_LINE: usize = 24;
+pub(crate) const CARD_DATE_LINE_H: f32 = 18.0;
+pub(crate) const CARD_TAG_ROW_H: f32 = 20.0;
+pub(crate) const CARD_TAG_GAP: f32 = 4.0;
 /// Height of the `AllDocsHeader` tab bar, the only header of the tab lists.
 pub(crate) const EXPLORER_TABS_H: f32 = 44.0;
 /// Gap between two tabs of the `AllDocsHeader`.
@@ -74,6 +86,7 @@ pub(crate) struct CardRenderMeta {
     pub card_menu_id: SharedString,
     pub updated_label: Option<SharedString>,
     pub body_preview: SharedString,
+    pub tags: Box<[usize]>,
 }
 
 #[derive(Debug)]
@@ -172,10 +185,17 @@ fn doc_row(ws: &WorkspaceData, doc: &crate::state::MobileDocRecord, locale: Loca
         ws_id.len(),
         doc.id
     ));
-    let label = SharedString::from(doc.display_title(locale));
+    let title = doc
+        .journal_date
+        .as_deref()
+        .filter(|date| !date.is_empty())
+        .map_or_else(
+            || doc.display_title(locale),
+            |date| crate::locale_format::journal_day_title(locale, date),
+        );
     ExplorerRow {
         id,
-        label,
+        label: SharedString::from(title),
         depth: 0,
         count: 0,
         action: RowAction::Doc(SharedString::from(doc.id.as_str())),
@@ -355,18 +375,38 @@ fn build_model(
                     &doc.id,
                 )
             });
-            let valid_tags: HashSet<&str> = ws.tags.iter().map(|(tag, _)| tag.as_str()).collect();
+            let tag_order = WorkspaceTagOrder::new(&ws.tags);
             let mut rows = Vec::with_capacity(sorted.len());
             let mut cards = [Vec::new(), Vec::new()];
             let mut bottoms = [0.0_f32; 2];
             for (index, doc) in sorted.into_iter().enumerate() {
                 rows.push(doc_row(ws, doc, locale));
                 let col = usize::from(bottoms[1] < bottoms[0]);
-                let preview_lines = doc.body_preview.chars().count().div_ceil(24).clamp(1, 4);
-                let has_tags = !valid_tags.is_empty()
-                    && doc.tags.iter().any(|id| valid_tags.contains(id.as_str()));
-                // The tag pills need more room than the timestamp and preview text.
-                let height = 108.0 + preview_lines as f32 * 18.0 + if has_tags { 4.0 } else { 0.0 };
+                // Reserve both title lines without measuring documents outside the viewport.
+                let preview_lines = doc
+                    .body_preview
+                    .chars()
+                    .take(CARD_PREVIEW_MAX_LINES * CARD_PREVIEW_CHARS_PER_LINE)
+                    .count()
+                    .div_ceil(CARD_PREVIEW_CHARS_PER_LINE)
+                    .max(1);
+                let has_date = crate::state::stored_doc_time(doc.updated_at_ms).is_some();
+                let mut positions = tag_order.positions(&doc.tags);
+                let tag_height = positions.next().map_or(0.0, |first| {
+                    let second = positions.find(|&index| index != first);
+                    let wraps = second.is_some_and(|second| {
+                        positions.any(|index| index != first && index != second)
+                    });
+                    CARD_CONTENT_GAP
+                        + CARD_TAG_ROW_H
+                        + u8::from(wraps) as f32 * (CARD_TAG_GAP + CARD_TAG_ROW_H)
+                });
+                let height = 2.0 * (CARD_PADDING + CARD_BORDER)
+                    + CARD_TITLE_LINES as f32 * CARD_TITLE_LINE_H
+                    + CARD_CONTENT_GAP
+                    + preview_lines as f32 * CARD_PREVIEW_LINE_H
+                    + u8::from(has_date) as f32 * (CARD_CONTENT_GAP + CARD_DATE_LINE_H)
+                    + tag_height;
                 cards[col].push(CardPlacement {
                     index,
                     top: bottoms[col],
@@ -382,6 +422,7 @@ fn build_model(
                 rows,
                 trash_count: docs.iter().filter(|d| d.trashed).count(),
                 cards,
+                tag_order,
                 ..ExplorerModel::default()
             }
         }

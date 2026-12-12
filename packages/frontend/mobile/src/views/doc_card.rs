@@ -167,34 +167,22 @@ pub(super) fn doc_card(
     card
 }
 
-pub(super) fn workspace_tags<'a>(
-    ws: &'a WorkspaceData,
-    ids: &'a [String],
-) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
-    ids.iter().filter_map(|id| {
-        let (_, name) = ws.tags.iter().find(|(tag_id, _)| tag_id == id)?;
-        Some((name.as_str(), ws.tag_colors.get(id).map(String::as_str)))
-    })
-}
-
 pub(super) fn doc_tags_row<'a>(
     mut tags: impl Iterator<Item = (&'a str, Option<&'a str>)>,
     palette: MobilePalette,
     dir: Direction,
 ) -> Option<ui::Div> {
-    let (name, color) = tags.next()?;
+    let first = tags.next()?;
+    let pill = |(name, color)| tag_pill(name, palette.tag_dot_color(color), palette, dir);
+    let second = tags.next();
     Some(
         row_dir(dir)
             .w_full()
             .gap(px(4.0))
             .flex_shrink(0.0)
             .overflow_hidden()
-            .child(tag_pill(name, palette.tag_dot_color(color), palette, dir))
-            .children(
-                tags.next().map(|(name, color)| {
-                    tag_pill(name, palette.tag_dot_color(color), palette, dir)
-                }),
-            )
+            .child(pill(first).when(second.is_some(), |el| el.min_w(px(56.0))))
+            .children(second.map(|tag| pill(tag).min_w(px(56.0))))
             .children(tags.next().map(|_| {
                 svg()
                     .data(icons::MORE_HORIZONTAL.svg.as_bytes())
@@ -208,6 +196,15 @@ pub(super) fn doc_tags_row<'a>(
 pub(super) fn tag_pill(
     name: &str,
     color: ui::Hsla,
+    palette: MobilePalette,
+    dir: Direction,
+) -> ui::Div {
+    tag_stack_item(name, Some(color), palette, dir)
+}
+
+pub(super) fn tag_stack_item(
+    name: impl Into<SharedString>,
+    color: Option<ui::Hsla>,
     palette: MobilePalette,
     dir: Direction,
 ) -> ui::Div {
@@ -226,13 +223,13 @@ pub(super) fn tag_pill(
         .border_color(border)
         .overflow_hidden();
     pill.style().max_size.width = Some(ui::relative(1.0).into());
-    pill.child(
+    pill.children(color.map(|color| {
         div()
             .size(px(8.0))
             .flex_shrink(0.0)
             .rounded(px(4.0))
-            .bg(color),
-    )
+            .bg(color)
+    }))
     .child(
         div()
             .min_w(px(0.0))
@@ -240,7 +237,7 @@ pub(super) fn tag_pill(
             .text_size(px(12.0))
             .text_color(palette.text_primary)
             .align_start_for(dir)
-            .child(SharedString::from(name)),
+            .child(name.into()),
     )
 }
 
@@ -273,11 +270,6 @@ mod tests {
                 ws.tags.iter_mut().find(|(id, _)| id == "sync").unwrap().1 =
                     "Offline replication".into();
                 ws.tag_colors.insert("sync".into(), "#3ba46c".into());
-                let doc = ws.doc("doc-sync").unwrap();
-                assert_eq!(
-                    workspace_tags(ws, &doc.tags).next(),
-                    Some(("Offline replication", Some("#3ba46c")))
-                );
                 state.switch_tab(tab, 0.0);
                 state.search_query = "Offline".into();
                 assert!(state.search_hits().iter().any(|hit| {

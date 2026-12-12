@@ -62,7 +62,7 @@ pub use collab::{
     status_label, ttl_key, ttl_label,
 };
 pub use derived::WorkStats;
-pub(crate) use derived::cached;
+pub(crate) use derived::{WorkspaceTagOrder, cached};
 pub use discussion::{
     COMMENT_PAGE_SIZE, CommentComposer, CommentFilter, CommentRef, CommentsPanel, DiscussionState,
     NOTIFICATION_PAGE_SIZE, NotificationEmptyStatus, NotificationInbox, NotificationJump,

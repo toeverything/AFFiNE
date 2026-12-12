@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::state::MobileAppState;
+use crate::state::{MobileAppState, WorkspaceTagOrder};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NavSearchItem {
@@ -20,11 +20,13 @@ pub(in crate::views) struct SearchFilterCache {
     navigation_rev: u64,
     collections: Vec<crate::state::MobileCollection>,
     tags: Vec<(String, String)>,
+    tag_order: WorkspaceTagOrder,
     tag_colors: BTreeMap<String, String>,
     query: String,
     pub(super) trimmed_empty: bool,
     pub(super) matched_collections: Vec<NavSearchItem>,
     pub(super) matched_tags: Vec<NavSearchItem>,
+    pub(super) doc_tag_positions: Vec<Vec<usize>>,
     pub(super) has_exact_title_hit: bool,
     #[cfg(test)]
     builds: u64,
@@ -54,11 +56,21 @@ impl SearchFilterCache {
         self.docs_rev = docs_rev;
         self.navigation_rev = ws.navigation_revision;
         self.collections.clone_from(&ws.collections);
-        self.tags.clone_from(&ws.tags);
+        if self.tags != ws.tags {
+            self.tags.clone_from(&ws.tags);
+            self.tag_order = WorkspaceTagOrder::new(&ws.tags);
+        }
         self.tag_colors.clone_from(&ws.tag_colors);
         self.query.clone_from(&state.search_query);
         let trimmed = state.search_query.trim();
         self.trimmed_empty = trimmed.is_empty();
+        self.doc_tag_positions.clear();
+        if !self.trimmed_empty {
+            self.doc_tag_positions.extend(
+                hits.iter()
+                    .map(|hit| self.tag_order.ordered(&hit.matched_tags)),
+            );
+        }
         let (collections, tags) = search_nav_matches(ws, trimmed);
         self.matched_collections = collections
             .into_iter()

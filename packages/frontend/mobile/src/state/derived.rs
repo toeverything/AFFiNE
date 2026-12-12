@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use affine_client::{SearchHit, WorkspaceBreadcrumbSnapshot, search::SearchDocumentRef};
 
@@ -18,6 +18,32 @@ use crate::{Locale, explorer_model::ExplorerModel, home_model::HomeModel};
 
 /// Most search hits the shell shows.
 pub(crate) const SEARCH_HIT_LIMIT: usize = 20;
+
+/// Index document tag IDs by their order in the workspace's tag options.
+#[derive(Debug, Default)]
+pub(crate) struct WorkspaceTagOrder(HashMap<String, usize>);
+
+impl WorkspaceTagOrder {
+    pub(crate) fn new(tags: &[(String, String)]) -> Self {
+        let mut positions = HashMap::with_capacity(tags.len());
+        for (index, (id, _)) in tags.iter().enumerate() {
+            positions.entry(id.clone()).or_insert(index);
+        }
+        Self(positions)
+    }
+
+    pub(crate) fn positions<'a>(&'a self, ids: &'a [String]) -> impl Iterator<Item = usize> + 'a {
+        ids.iter().filter_map(|id| self.0.get(id).copied())
+    }
+
+    pub(crate) fn ordered(&self, ids: &[String]) -> Vec<usize> {
+        let mut positions: Vec<_> = self.positions(ids).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        positions
+    }
+}
+
 /// Deterministic counts of the derived work done for one workspace slice.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WorkStats {

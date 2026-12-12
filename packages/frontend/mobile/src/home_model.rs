@@ -228,29 +228,31 @@ fn build_model(state: &MobileAppState, forest: &FolderForestState) -> HomeModel 
         by_recent.truncate(5);
     }
     by_recent.sort_unstable_by(|a, b| by_date(a).cmp(&by_date(b)).then_with(|| a.id.cmp(&b.id)));
-    let tag_names: HashMap<_, _> = ws.tags.iter().map(|(id, name)| (id, name)).collect();
+    let tag_order = crate::state::WorkspaceTagOrder::new(&ws.tags);
     let recent = by_recent
         .into_iter()
-        .map(|doc| HomeDocRow {
-            id: doc.id.clone(),
-            title: doc.display_title(locale),
-            body_preview: {
-                let preview = doc.body_preview.trim();
-                if preview.is_empty() {
-                    Key::MobileHomeEmptyDoc.t(locale)
-                } else {
-                    preview
-                }
-                .to_string()
-            },
-            tags: doc
-                .tags
-                .iter()
-                .filter_map(|id| tag_names.get(id).map(|name| (id.clone(), (*name).clone())))
-                .take(2)
-                .collect(),
-            is_favorite: doc.is_favorite,
-            has_more_tags: doc.tags.len() > 2,
+        .map(|doc| {
+            let tags = tag_order.ordered(&doc.tags);
+            HomeDocRow {
+                id: doc.id.clone(),
+                title: doc.display_title(locale),
+                body_preview: {
+                    let preview = doc.body_preview.trim();
+                    if preview.is_empty() {
+                        Key::MobileHomeEmptyDoc.t(locale)
+                    } else {
+                        preview
+                    }
+                    .to_string()
+                },
+                tags: tags
+                    .iter()
+                    .take(2)
+                    .map(|&index| ws.tags[index].clone())
+                    .collect(),
+                is_favorite: doc.is_favorite,
+                has_more_tags: tags.len() > 2,
+            }
         })
         .collect();
     let mut rows = Vec::new();
@@ -554,6 +556,35 @@ mod tests {
         WorkspaceDb, WorkspaceTag,
     };
     use ui_tokens::ThemeMode;
+
+    #[test]
+    fn recent_cards_order_unique_workspace_tags_and_count_only_valid_tags() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        let ws = state.active_workspace_mut();
+        ws.tags = ["a", "b", "c"].map(|id| (id.into(), id.into())).to_vec();
+        ws.docs_mut().retain(|doc| doc.id == "doc-arch");
+        for (ids, expected, more) in [
+            (&["deleted", "c", "c"][..], &["c"][..], false),
+            (&["b", "a", "b"][..], &["a", "b"][..], false),
+            (&["c", "a", "b", "a"][..], &["a", "b"][..], true),
+        ] {
+            state
+                .active_workspace_mut()
+                .doc_mut("doc-arch")
+                .unwrap()
+                .tags = ids.iter().map(|id| (*id).into()).collect();
+            let model = home_model(&mut state);
+            let card = &model.recent[0];
+            assert_eq!(
+                card.tags
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(card.has_more_tags, more);
+        }
+    }
 
     #[test]
     fn organize_keeps_mixed_sibling_order_and_root_document_placements() {
