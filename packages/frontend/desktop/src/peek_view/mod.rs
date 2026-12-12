@@ -16,7 +16,7 @@ use crate::{
     DesktopFlexExt, DesktopPalette,
     split_view::{DocViewMode, PaneId},
     state::DesktopAppState,
-    workbench::{DesktopShellView, backdrop},
+    workbench::{DesktopShellView, backdrop, page_header::journal_title},
 };
 
 pub(crate) use controls::{TOOLTIP_GAP, tooltip_bubble};
@@ -182,12 +182,19 @@ impl PeekFocus {
             &mut state.store,
             cx,
         )?;
-        if editor.read(cx).is_current_page_full_width() != full_width {
-            editor.update(cx, |view, cx| {
-                view.set_page_full_width(doc_id, full_width);
-                cx.notify();
+        let title = state
+            .store
+            .get_doc(doc_id)
+            .filter(|_| mode == DocViewMode::Page)
+            .and_then(|entry| entry.meta.journal_date.as_deref())
+            .and_then(|date| {
+                let column =
+                    playground::block_flow::page_geometry_with_full_width(size.0, full_width);
+                journal_title::slot(None, state, date, column.column_width)
             });
-        }
+        host.sync_page_slots(
+            None, doc_id, None, title, None, None, full_width, window, cx,
+        );
         if changed && !state.peek_view.info_open {
             focus_editor(&editor, window, cx);
             session.target = Some(doc_id.to_owned());
@@ -735,6 +742,111 @@ mod tests {
             .context("get the headless window")?;
         window.request_frame();
         Ok((app, handle, window))
+    }
+
+    #[test]
+    fn journal_title_in_reused_peek_keeps_body_input_and_restores_source_focus() -> Result<()> {
+        const JOURNAL: &str = "doc-journal-today";
+        const TITLE: &str = "desktop.peek.journal_title";
+        let (app, handle, window) = open_shell(1280, 800, ThemeMode::Light, |state| {
+            state.open_doc_in_active_pane("doc-arch");
+        })?;
+        let source_focus = app.update(|cx| {
+            handle.update(cx, |shell, window, cx| {
+                let pane = shell
+                    .editor_host()
+                    .pane_entity(shell.state.split.active().id)
+                    .unwrap();
+                focus_editor(&pane, window, cx);
+                window.focused(cx).unwrap()
+            })
+        })?;
+        let reopen = |id: &str| -> Result<()> {
+            app.update(|cx| {
+                handle.update(cx, |shell, _, cx| {
+                    shell
+                        .state
+                        .open_peek_view_with_mode(id, Some(DocViewMode::Page));
+                    cx.notify();
+                })
+            })?;
+            window.request_frame();
+            Ok(())
+        };
+
+        reopen("doc-sync")?;
+        let first = app.update(|cx| {
+            handle.update(cx, |shell, window, cx| {
+                let peek = shell.editor_host().peek_entity().unwrap();
+                assert!(peek.read(cx).flow_layout().unwrap().blocks[0].is_title_block);
+                assert!(!window.frame_snapshot().elements.contains_key(TITLE));
+                peek
+            })
+        })?;
+
+        reopen(JOURNAL)?;
+        app.update(|cx| {
+            handle.update(cx, |shell, window, cx| {
+                let peek = shell.editor_host().peek_entity().unwrap();
+                assert_eq!(peek, first);
+                assert!(
+                    !peek
+                        .read(cx)
+                        .flow_layout()
+                        .unwrap()
+                        .blocks
+                        .iter()
+                        .any(|b| b.is_title_block)
+                );
+                assert_eq!(
+                    window.frame_snapshot().elements[TITLE].text.as_deref(),
+                    Some("Dec 2, 2026 Today")
+                );
+                assert!(!window.frame_snapshot().elements[TITLE].interactive);
+                assert_eq!(
+                    peek.read(cx).document_selection().unwrap().focus.block_id,
+                    "h2-j"
+                );
+            })
+        })?;
+        {
+            use ui::PlatformWindow;
+            let mut window = window.clone();
+            let mut input = window.take_input_handler().expect("peek body input");
+            input.replace_text_in_range(None, "New ");
+            window.set_input_handler(input);
+        }
+        window.request_frame();
+        app.update(|cx| {
+            handle.update(cx, |shell, _, cx| {
+                let peek = shell.editor_host().peek_entity().unwrap();
+                let page = peek.read(cx).flow_layout().unwrap();
+                assert_eq!(page.block("h2-j").unwrap().body.plain, "New Daily Focus");
+                assert_eq!(
+                    peek.read(cx).shared_page_snapshot().unwrap().title(),
+                    "Journal 2026-12-02"
+                );
+            })
+        })?;
+
+        reopen("doc-sync")?;
+        app.update(|cx| {
+            handle.update(cx, |shell, window, cx| {
+                let peek = shell.editor_host().peek_entity().unwrap();
+                assert_eq!(peek, first);
+                assert!(peek.read(cx).flow_layout().unwrap().blocks[0].is_title_block);
+                assert!(!window.frame_snapshot().elements.contains_key(TITLE));
+                shell.state.apply_peek_action(PeekAction::Close);
+                cx.notify();
+            })
+        })?;
+        window.request_frame();
+        app.update(|cx| {
+            handle.update(cx, |_, window, cx| {
+                assert_eq!(window.focused(cx), Some(source_focus));
+            })
+        })?;
+        Ok(())
     }
 
     type PeekFrame = (image::RgbaImage, Vec<ui::harness::SnapshotRect>);

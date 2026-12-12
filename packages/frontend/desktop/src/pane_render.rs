@@ -41,6 +41,7 @@ pub(crate) fn render_pane_content(
     show_outline_rail: bool,
     page_header: PanePageHeader,
     contributed_view: Option<AnyView>,
+    window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) -> AnyElement {
     let scroll_y = pane.scroll_y;
@@ -58,6 +59,7 @@ pub(crate) fn render_pane_content(
                 readonly,
                 template_banner,
                 above_title,
+                title,
                 below_title,
                 page_footer,
             } = page_header;
@@ -90,13 +92,15 @@ pub(crate) fn render_pane_content(
             };
 
             let effective_full_width = store.effective_page_full_width(&doc_id);
-            editor_host.sync_pane_page_slots(
-                pane.id,
+            editor_host.sync_page_slots(
+                Some(pane.id),
                 doc_id.as_str(),
                 above_title,
+                title,
                 below_title,
                 page_footer,
                 effective_full_width,
+                window,
                 cx,
             );
 

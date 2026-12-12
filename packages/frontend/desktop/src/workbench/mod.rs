@@ -519,6 +519,7 @@ impl Render for DesktopShellView {
                 self.state.inspector_tab.is_none(),
                 page_header,
                 contributed_view,
+                window,
                 cx,
             );
             if idx == self.state.split.active_pane

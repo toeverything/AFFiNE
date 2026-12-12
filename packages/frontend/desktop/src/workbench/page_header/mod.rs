@@ -1,5 +1,5 @@
 //! Document header of a Page-mode pane in the order of the JS `0.27.5` editor: the document icon,
-//! the title (owned by the editor), and the workspace properties table.
+//! the editable document title or its journal date, and the workspace properties table.
 //!
 //! The icon and the table are host slots of the editor page column, so they scroll with the page
 //! and use its content width. The `Use this template` banner stays above the editor.
@@ -7,6 +7,7 @@
 mod create_property_menu;
 pub(crate) mod doc_icon;
 mod icon_picker;
+pub(crate) mod journal_title;
 mod properties_table;
 pub(crate) mod property_cells;
 mod property_rows;
@@ -78,10 +79,11 @@ impl KeyedPageSlot {
     }
 }
 
-/// Fingerprint of the three host slots on a mounted Page editor.
+/// Fingerprint of the host slots on a mounted Page editor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PageSlotsFingerprint {
     pub(crate) above_title: Option<(u32, u64)>,
+    pub(crate) title: Option<(u32, u64)>,
     pub(crate) below_title: Option<(u32, u64)>,
     pub(crate) page_footer: Option<(u32, u64)>,
 }
@@ -92,6 +94,7 @@ pub(crate) struct PanePageHeader {
     pub(crate) readonly: bool,
     pub(crate) template_banner: Option<AnyElement>,
     pub(crate) above_title: Option<KeyedPageSlot>,
+    pub(crate) title: Option<KeyedPageSlot>,
     pub(crate) below_title: Option<KeyedPageSlot>,
     pub(crate) page_footer: Option<KeyedPageSlot>,
 }

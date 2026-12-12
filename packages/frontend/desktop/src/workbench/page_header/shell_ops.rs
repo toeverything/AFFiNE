@@ -11,7 +11,7 @@ use ui_tokens::icons;
 
 use super::{
     HeaderTarget, PageHeaderOverlay, PanePageHeader, PropertiesTableState, doc_icon,
-    icon_picker::PickerSearch, properties_table, render_template_banner,
+    icon_picker::PickerSearch, journal_title, properties_table, render_template_banner,
 };
 use crate::{
     DesktopPalette,
@@ -366,15 +366,22 @@ impl DesktopShellView {
             readonly: target.readonly,
             ..PanePageHeader::default()
         };
-        let Some(trashed) = self
+        let Some(entry) = self
             .state
             .store
             .get_doc(&target.doc_id)
             .filter(|_| mode == DocViewMode::Page)
-            .map(|entry| entry.meta.trashed)
         else {
             return header;
         };
+        let trashed = entry.meta.trashed;
+        if let Some(date) = entry.meta.journal_date.as_deref() {
+            let column = playground::block_flow::page_geometry_with_full_width(
+                pane_width,
+                self.state.store.effective_page_full_width(&target.doc_id),
+            );
+            header.title = journal_title::slot(Some(idx), &self.state, date, column.column_width);
+        }
         if !trashed && self.state.store.doc_is_template(&target.doc_id) {
             let column = playground::block_flow::page_geometry_with_full_width(
                 pane_width,

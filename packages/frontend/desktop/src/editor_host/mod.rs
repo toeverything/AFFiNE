@@ -523,24 +523,31 @@ impl DesktopEditorHost {
             .map(|mounted| mounted.entity.clone())
     }
 
-    /// Sync host page slots and page-width flag onto the mounted pane editor, notifying the
+    /// Sync host page slots and page width onto a mounted editor, notifying the
     /// cached `PlaygroundView` only when a slot fingerprint or page width actually changed.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sync_pane_page_slots(
+    pub(crate) fn sync_page_slots(
         &mut self,
-        pane_id: PaneId,
+        pane_id: Option<PaneId>,
         doc_id: &str,
         above_title: Option<KeyedPageSlot>,
+        title: Option<KeyedPageSlot>,
         below_title: Option<KeyedPageSlot>,
         page_footer: Option<KeyedPageSlot>,
         effective_full_width: bool,
+        window: &mut ui::Window,
         cx: &mut Context<DesktopShellView>,
     ) {
-        let Some(mounted) = self.pane_editors.get_mut(&pane_id) else {
+        let mounted = match pane_id {
+            Some(id) => self.pane_editors.get_mut(&id),
+            None => self.peek_editor.as_mut(),
+        };
+        let Some(mounted) = mounted else {
             return;
         };
         let fingerprint = PageSlotsFingerprint {
             above_title: above_title.as_ref().map(|slot| slot.key),
+            title: title.as_ref().map(|slot| slot.key),
             below_title: below_title.as_ref().map(|slot| slot.key),
             page_footer: page_footer.as_ref().map(|slot| slot.key),
         };
@@ -557,6 +564,7 @@ impl DesktopEditorHost {
                     above_title.map(|slot| slot.slot),
                     below_title.map(|slot| slot.slot),
                 );
+                editor.set_page_title_slot(title.map(|slot| slot.slot), window, cx);
                 editor.set_page_footer_slot(page_footer.map(|slot| slot.slot));
             }
             if width_changed {

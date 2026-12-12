@@ -1,4 +1,4 @@
-//! Host elements in the page column, above and below the document title.
+//! Host elements in the page column, including an optional replacement for the editable title.
 //!
 //! A slot takes space in the page layout. Scrolling, hit testing, the caret and the selection
 //! thus use one set of world coordinates for the slots, the title and the blocks.
@@ -78,6 +78,7 @@ impl SlotState {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PageSlotHeights {
     above_title: f32,
+    pub(crate) title: Option<f32>,
     below_title: f32,
     below_blocks: f32,
 }
@@ -85,7 +86,7 @@ pub(crate) struct PageSlotHeights {
 impl PageSlotHeights {
     /// Move the title and the blocks of a flow without slots down by the slot heights.
     pub(crate) fn make_room(self, layout: &mut FlowLayout) {
-        if self == Self::default() || layout.blocks.is_empty() {
+        if self == Self::default() || layout.height == 0.0 {
             return;
         }
         for block in &mut layout.blocks {
@@ -101,14 +102,20 @@ impl PageSlotHeights {
 #[derive(Default)]
 pub(crate) struct PageSlots {
     above_title: SlotState,
+    title: SlotState,
     below_title: SlotState,
     below_blocks: SlotState,
 }
 
 impl PageSlots {
+    pub(crate) fn replaces_title(&self) -> bool {
+        self.title.slot.is_some()
+    }
+
     pub(crate) fn heights(&self, _width: f32) -> PageSlotHeights {
         PageSlotHeights {
             above_title: self.above_title.height(),
+            title: self.replaces_title().then(|| self.title.height()),
             below_title: self.below_title.height(),
             below_blocks: self.below_blocks.height(),
         }
@@ -123,6 +130,37 @@ impl PlaygroundView {
         self.page_slots.below_title.slot = below_title;
     }
 
+    /// Supply a static title in place of the editable Page title. Passing `None` restores it.
+    pub fn set_page_title_slot(
+        &mut self,
+        title: Option<PageSlot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let starts_replacement = self.mode == crate::PlaygroundMode::Page
+            && title.is_some()
+            && !self.page_slots.replaces_title();
+        if starts_replacement
+            && let Some(root) = self.snapshot.as_ref().and_then(|snap| snap.root.as_ref())
+        {
+            if self.block_selection_return_caret.as_ref() == Some(&root.id) {
+                self.block_selection_return_caret = None;
+            }
+            if self
+                .editor
+                .selection
+                .as_ref()
+                .is_some_and(|sel| sel.anchor.block_id == root.id || sel.focus.block_id == root.id)
+            {
+                self.commit_active_preedit(window, cx);
+            }
+        }
+        self.page_slots.title.slot = title;
+        if starts_replacement {
+            self.prune_dangling_selection(Some(window), cx);
+        }
+    }
+
     /// Set the host element placed below the page body blocks above the bottom padding.
     pub fn set_page_footer_slot(&mut self, below_blocks: Option<PageSlot>) {
         self.page_slots.below_blocks.slot = below_blocks;
@@ -135,21 +173,29 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let Some(title) = layout.blocks.first().filter(|block| block.is_title_block) else {
+        let heights = self.page_slots.heights(layout.width);
+        let (title_y, title_height) = if let Some(height) = heights.title
+            && layout.height > 0.0
+        {
+            (TITLE_PADDING_Y + heights.above_title, height)
+        } else if let Some(title) = layout.blocks.first().filter(|block| block.is_title_block) {
+            (title.y, title.body.height)
+        } else {
             return Vec::new();
         };
-        let heights = self.page_slots.heights(layout.width);
+        let below_title_y = title_y + title_height + TITLE_PADDING_Y;
         let below_blocks_y = (layout.height - BOTTOM_PADDING - heights.below_blocks)
-            .max(title.rect().bottom() + TITLE_PADDING_Y + heights.below_title);
+            .max(below_title_y + heights.below_title);
         [
             (
                 &self.page_slots.above_title,
-                title.y - heights.above_title,
+                title_y - heights.above_title,
                 heights.above_title,
             ),
+            (&self.page_slots.title, title_y, title_height),
             (
                 &self.page_slots.below_title,
-                title.rect().bottom() + TITLE_PADDING_Y,
+                below_title_y,
                 heights.below_title,
             ),
             (

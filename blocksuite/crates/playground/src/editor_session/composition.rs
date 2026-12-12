@@ -506,6 +506,16 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.mode == PlaygroundMode::Page
+            && self.page_slots.replaces_title()
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|snap| snap.root.as_ref())
+                .is_some_and(|root| sel.anchor.block_id == root.id || sel.focus.block_id == root.id)
+        {
+            return Ok(());
+        }
         self.ensure_layout(
             self.current_page_geometry(f32::from(w.viewport_size().width))
                 .column_width,

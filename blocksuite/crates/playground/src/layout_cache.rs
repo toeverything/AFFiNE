@@ -402,7 +402,8 @@ impl PlaygroundView {
 
     /// Authoritative single-entry invariant: returns `true` iff `block_id` exists in `snap`
     /// AND belongs to an editing surface addressable in the current `PlaygroundMode`:
-    /// - `PlaygroundMode::Page`: `root.id` or a descendant of a root-level `is_page_visible_note()`.
+    /// - `PlaygroundMode::Page`: the editable title or a descendant of a root-level
+    ///   `is_page_visible_note()`.
     /// - `PlaygroundMode::Edgeless`: a block inside the currently active spatial inline-edited
     ///   `Note` or `EdgelessText` (or read-only touch selection target). The primary Note also
     ///   addresses the document title while editing.
@@ -416,11 +417,13 @@ impl PlaygroundView {
         };
         match self.mode {
             PlaygroundMode::Page => {
-                root.id == block_id
-                    || root
-                        .children
+                if root.id == block_id {
+                    !self.page_slots.replaces_title()
+                } else {
+                    root.children
                         .iter()
                         .any(|c| c.is_page_visible_note() && c.walk().any(|n| n.id == block_id))
+                }
             }
             PlaygroundMode::Edgeless => self
                 .edgeless
@@ -739,7 +742,10 @@ impl PlaygroundView {
 
         let old = self.layout.as_ref().map(|(old, _)| old);
         let draft_changed = old.is_some_and(|old| old.draft_hash != key.draft_hash);
-        let same_environment = old.is_some_and(|old| old.environment == key.environment);
+        let same_environment = old.is_some_and(|old| {
+            old.environment == key.environment
+                && old.slots.title.is_some() == key.slots.title.is_some()
+        });
         let mut dirty = self
             .dirty_text
             .take()
@@ -768,9 +774,9 @@ impl PlaygroundView {
             set.append(&mut img_dirty);
         }
         self.active_note_flow.invalidate();
-        let mut layout = self
-            .flow
-            .layout_changed(&flow_input, window, dirty.as_ref());
+        let mut layout =
+            self.flow
+                .layout_with_title_slot(&flow_input, window, dirty.as_ref(), key.slots.title);
         key.slots.make_room(&mut layout);
         let layout = Rc::new(layout);
         self.dirty_text = Some(BTreeSet::new());

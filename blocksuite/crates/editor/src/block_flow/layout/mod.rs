@@ -255,6 +255,18 @@ impl BlockFlow {
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
     ) -> FlowLayout {
+        self.layout_with_title_slot(input, window, dirty, None)
+    }
+
+    /// Lay out a page with an optional host title. The title slot takes space but does not
+    /// add an editable block to the flow.
+    pub fn layout_with_title_slot(
+        &mut self,
+        input: &FlowInput<'_>,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+        title_height: Option<f32>,
+    ) -> FlowLayout {
         if dirty.is_none() {
             self.prune_local_expanded(input.snapshot);
         }
@@ -266,7 +278,11 @@ impl BlockFlow {
             let Some(root) = &input.snapshot.root else {
                 return;
             };
-            pass.push_title(root, TITLE_SPEC.margin_top, TITLE_SPEC.margin_bottom);
+            if let Some(height) = title_height {
+                pass.y = TITLE_SPEC.margin_top + height + TITLE_SPEC.margin_bottom;
+            } else {
+                pass.push_title(root, TITLE_SPEC.margin_top, TITLE_SPEC.margin_bottom);
+            }
             for child in &root.children {
                 if child.is_edgeless_only() {
                     continue;
