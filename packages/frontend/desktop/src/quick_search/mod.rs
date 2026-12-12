@@ -13,6 +13,7 @@ use crate::{
     DesktopAppState, ThemePreference,
     doc_store::{DesktopDocStore, PageWidth},
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
+    state::NavigationScope,
     workbench::DesktopShellView,
 };
 
@@ -128,9 +129,9 @@ impl ShellCommand {
     fn label(self, locale: Locale) -> &'static str {
         match self {
             Self::AllDocs => Key::ShellWorkbenchCmdGotoAll,
-            Self::Collections => Key::ShellWorkbenchCollections,
-            Self::Tags => Key::ShellWorkbenchTags,
-            Self::Workspaces => Key::MobileShellSwitchWorkspace,
+            Self::Collections => Key::ShellWorkbenchCmdGotoCollectionList,
+            Self::Tags => Key::ShellWorkbenchCmdGotoTagList,
+            Self::Workspaces => Key::ShellWorkbenchCmdGotoWorkspace,
             Self::Settings => Key::ShellWorkbenchCmdOpenSettings,
             Self::AccountSettings => Key::DesktopMenuAccountSettings,
             Self::Trash => Key::ShellWorkbenchCmdGotoTrash,
@@ -381,7 +382,6 @@ impl QuickSearchState {
         self.sidebar_open.set(open);
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn clear_block_matches(&mut self) {
         self.block_query.reset();
     }
@@ -427,7 +427,7 @@ impl std::fmt::Debug for BlockSearchSource {
 struct BlockQuery {
     generation: u64,
     results_rev: u64,
-    workspace: String,
+    scope: Option<Scope>,
     hits: Vec<BlockSearchHit>,
     selection_moved: bool,
 }
@@ -436,13 +436,14 @@ impl BlockQuery {
     fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.results_rev = self.results_rev.wrapping_add(1);
-        self.workspace.clear();
+        self.scope = None;
         self.hits.clear();
         self.selection_moved = false;
     }
 }
 
 impl QuickSearchState {
+    #[cfg(test)]
     fn apply_block_hits(
         &mut self,
         store: &DesktopDocStore,
@@ -450,19 +451,28 @@ impl QuickSearchState {
         workspace: &str,
         hits: Vec<BlockSearchHit>,
     ) {
+        self.apply_scoped_block_hits(store, split, NavigationScope::local(workspace), hits);
+    }
+
+    fn apply_scoped_block_hits(
+        &mut self,
+        store: &DesktopDocStore,
+        split: &SplitLayout,
+        scope: NavigationScope<'_>,
+        hits: Vec<BlockSearchHit>,
+    ) {
         let selected = if self.block_query.selection_moved {
-            self.items_with_split(store, split)
+            self.scoped_items(store, split, scope)
                 .get(self.selected_index)
                 .cloned()
         } else {
             None
         };
-        self.block_query.workspace.clear();
-        self.block_query.workspace.push_str(workspace);
+        self.block_query.scope = Some(scope.owned());
         self.block_query.hits = hits;
         self.block_query.results_rev = self.block_query.results_rev.wrapping_add(1);
         if self.block_query.selection_moved {
-            let items = self.items_with_split(store, split);
+            let items = self.scoped_items(store, split, scope);
             self.selected_index = selected
                 .and_then(|selected| items.iter().position(|item| item.same_target(&selected)))
                 .unwrap_or_else(|| self.selected_index.min(items.len().saturating_sub(1)));
@@ -532,7 +542,7 @@ impl DesktopShellView {
         let Some(search) = self.block_search_source() else {
             return;
         };
-        let workspace = self.state.store.active_workspace().id.clone();
+        let scope = self.state.current_scope();
         let generation = qs.block_query.generation;
         let clock = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -541,7 +551,7 @@ impl DesktopShellView {
                 let qs = &shell.state.quick_search;
                 qs.open
                     && qs.block_query.generation == generation
-                    && shell.state.store.active_workspace().id == workspace
+                    && shell.state.navigation_scope().matches(&scope)
                     && shell
                         .block_search_source()
                         .is_some_and(|active| std::rc::Rc::ptr_eq(&active, &search))
@@ -552,16 +562,16 @@ impl DesktopShellView {
             {
                 return;
             }
-            let Ok(hits) = search(&workspace, query).await else {
+            let Ok(hits) = search(&scope.workspace_id, query).await else {
                 return;
             };
             let _ = view.update(cx, |shell, cx| {
                 if is_current(shell) {
                     let state = &mut shell.state;
-                    state.quick_search.apply_block_hits(
+                    state.quick_search.apply_scoped_block_hits(
                         &state.store,
                         &state.split,
-                        &workspace,
+                        NavigationScope::from(&scope),
                         hits,
                     );
                     cx.notify();
@@ -572,15 +582,12 @@ impl DesktopShellView {
     }
 }
 
-fn workspace_scope(store: &DesktopDocStore) -> Scope {
-    Scope::new(
-        affine_store::LOCAL_USER_ID,
-        "https://app.affine.pro",
-        &store.active_workspace().id,
-    )
-}
-
 impl DesktopAppState {
+    pub(crate) fn quick_search_items(&self) -> QuickSearchItems {
+        self.quick_search
+            .scoped_items(&self.store, &self.split, self.navigation_scope())
+    }
+
     pub(crate) fn open_search_group(&mut self, item: QuickSearchItem, split: bool) {
         let route = match item {
             QuickSearchItem::Collection { collection_id, .. } => {
@@ -590,8 +597,8 @@ impl DesktopAppState {
             _ => return,
         };
         if split {
-            self.split
-                .open_in_split(workspace_scope(&self.store), route, DocViewMode::Page);
+            let scope = self.current_scope();
+            self.split.open_in_split(scope, route, DocViewMode::Page);
         } else {
             self.navigate_active_pane(route);
         }

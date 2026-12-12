@@ -34,6 +34,7 @@ struct QuickSearchSnapshot {
     sidebar_open: bool,
     selected_index: usize,
     scroll_y: f32,
+    generation: u64,
     items: Rc<[QuickSearchItem]>,
     ends: Rc<[f32]>,
 }
@@ -54,9 +55,7 @@ pub(crate) fn render_quick_search_modal(
     );
     let snap = qs.open.then(|| {
         qs.set_sidebar_open(sidebar_open);
-        let (items, ends) = qs
-            .items_with_split(&shell_view.state.store, &shell_view.state.split)
-            .into_parts();
+        let (items, ends) = shell_view.state.quick_search_items().into_parts();
         QuickSearchSnapshot {
             size,
             query: qs.query.clone(),
@@ -64,6 +63,7 @@ pub(crate) fn render_quick_search_modal(
             sidebar_open,
             selected_index: qs.selected_index,
             scroll_y: qs.scroll_y,
+            generation: qs.block_query.generation,
             items,
             ends,
         }
@@ -347,12 +347,16 @@ impl RenderOnce for QuickSearchModal {
                 let hover_shell = self.shell.clone();
                 let shell = self.shell.clone();
                 let click_items = Rc::clone(&items);
+                let generation = self.snap.generation;
                 row = row
                     .cursor_pointer()
                     .on_mouse_move(move |event, _, app| {
                         hover_shell.update(app, |shell, cx| {
                             let qs = &mut shell.state.quick_search;
-                            if qs.last_pointer_pos != Some(event.position) {
+                            if qs.open
+                                && qs.block_query.generation == generation
+                                && qs.last_pointer_pos != Some(event.position)
+                            {
                                 qs.last_pointer_pos = Some(event.position);
                                 if qs.selected_index != index {
                                     qs.block_query.selection_moved = true;
@@ -365,7 +369,10 @@ impl RenderOnce for QuickSearchModal {
                     .on_click(move |event, window, app| {
                         if let Some(item) = click_items.get(index).cloned() {
                             shell.update(app, |shell, cx| {
-                                shell.submit_search_item(item, event.modifiers(), window, cx);
+                                let qs = &shell.state.quick_search;
+                                if qs.open && qs.block_query.generation == generation {
+                                    shell.submit_search_item(item, event.modifiers(), window, cx);
+                                }
                             });
                         }
                     });

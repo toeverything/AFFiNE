@@ -277,8 +277,8 @@ impl DesktopShellView {
 
         match key {
             "up" | "down" => {
+                let items = self.state.quick_search_items();
                 let qs = &mut self.state.quick_search;
-                let items = qs.items_with_split(&self.state.store, &self.state.split);
                 qs.move_selection(if key == "up" { -1 } else { 1 }, items.len());
                 let vw = window.viewport_size().width.into();
                 let vh = window.viewport_size().height.into();
@@ -286,9 +286,12 @@ impl DesktopShellView {
                 cx.notify();
             }
             "enter" => {
-                let qs = &self.state.quick_search;
-                let items = qs.items_with_split(&self.state.store, &self.state.split);
-                let index = qs.selected_index.min(items.len().saturating_sub(1));
+                let items = self.state.quick_search_items();
+                let index = self
+                    .state
+                    .quick_search
+                    .selected_index
+                    .min(items.len().saturating_sub(1));
                 if let Some(item) = items.into_iter().nth(index) {
                     self.submit_search_item(item, modifiers, window, cx);
                 }
@@ -1112,12 +1115,12 @@ mod tests {
         for (command, query, target) in [
             (
                 ShellCommand::Collections,
-                "Collections",
+                "Go to Collection List",
                 "desktop.explorer.overview.more.col-rust-core",
             ),
             (
                 ShellCommand::Tags,
-                "Tags",
+                "Go to Tag List",
                 "desktop.explorer.overview.more.architecture",
             ),
             (
@@ -1128,7 +1131,7 @@ mod tests {
             (ShellCommand::Trash, "Go to trash", "desktop.trash.view"),
             (
                 ShellCommand::Workspaces,
-                "Workspaces",
+                "Go to workspace",
                 "desktop.sidebar.workspace_menu",
             ),
             (
@@ -1142,13 +1145,15 @@ mod tests {
                 "desktop.settings.account.title",
             ),
         ] {
-            app.click("desktop.sidebar.quick_search");
+            app.key(if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            });
             app.input(|input| input.replace_text_in_range(None, query));
             app.shell(|shell, _, _| {
                 let state = &mut shell.state;
-                let items = state
-                    .quick_search
-                    .items_with_split(&state.store, &state.split);
+                let items = state.quick_search_items();
                 state.quick_search.selected_index = items
                     .iter()
                     .position(|item| *item == QuickSearchItem::ShellCommand(command))

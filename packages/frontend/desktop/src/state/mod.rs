@@ -2,12 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use affine_client::{
-    Scope,
-    nav::{LocationChoice, LocationRef, Origin},
-};
+use affine_client::nav::{LocationChoice, LocationRef, Origin};
 use affine_i18n::Key;
-use affine_store::{directory::DocMode, workspace_db::WorkspaceCollection};
+use affine_store::{AccountScope, directory::DocMode, workspace_db::WorkspaceCollection};
 use ui_tokens::ThemeMode;
 
 use crate::{
@@ -22,6 +19,7 @@ use crate::{
 mod calendar;
 mod doc_width;
 mod editor_settings;
+mod navigation_scope;
 mod peek;
 
 pub(crate) use calendar::{day_noon_utc_ms, parse_day};
@@ -29,6 +27,7 @@ pub use editor_settings::{
     EdgelessDefaultTheme, EditorSettings, NewDocDateTitleFormat, OpenLinkMode,
     resolve_doc_edgeless_theme,
 };
+pub(crate) use navigation_scope::NavigationScope;
 
 /// Active tab of the right inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +132,7 @@ pub struct DesktopAppState {
     pub logical_clock_ms: i64,
     pub(crate) wall_clock: Option<std::rc::Rc<dyn Fn() -> i64>>,
     pub store: DesktopDocStore,
+    cloud_nav_scope: Option<(String, AccountScope)>,
     pub draft_store: ComposerDraftStore<DesktopDraftBackend>,
     /// Populated when an on-disk workspace's isolated draft directory failed to initialize.
     pub draft_store_error: Option<String>,
@@ -281,11 +281,7 @@ impl DesktopAppState {
         theme: ThemeMode,
         today_date: &str,
     ) -> Self {
-        let scope = Scope::new(
-            affine_store::LOCAL_USER_ID,
-            "https://app.affine.pro",
-            &store.active_workspace().id,
-        );
+        let scope = NavigationScope::local(&store.active_workspace().id).owned();
         let split = SplitLayout::single(scope, initial_route(&store), DocViewMode::Page);
         store.use_system_calendar(today_date);
         let theme_preference = match theme {
@@ -313,6 +309,7 @@ impl DesktopAppState {
             logical_clock_ms: calendar::initial_logical_clock_ms(today_date),
             wall_clock: None,
             store,
+            cloud_nav_scope: None,
             draft_store,
             draft_store_error,
             sidebar: SidebarState::default(),
@@ -340,6 +337,7 @@ impl DesktopAppState {
         if new_id == old_id {
             return;
         }
+        self.quick_search.clear_block_matches();
         let next = self.parked_layouts.remove(&new_id).unwrap_or_else(|| {
             SplitLayout::single(
                 self.current_scope(),
@@ -374,14 +372,6 @@ impl DesktopAppState {
             crate::workbench::editor_prefs::load_editor_settings_from(Some(&path));
         self.editor_font = crate::workbench::editor_prefs::load_editor_font_from(Some(&path));
         self.prefs_path = Some(path);
-    }
-
-    pub(crate) fn current_scope(&self) -> Scope {
-        Scope::new(
-            affine_store::LOCAL_USER_ID,
-            "https://app.affine.pro",
-            &self.store.active_workspace().id,
-        )
     }
 
     pub(crate) fn duplicate_header_doc(&mut self, doc_id: &str) -> Option<String> {

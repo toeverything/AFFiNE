@@ -236,6 +236,7 @@ impl DesktopShellView {
         }
         let binding = self.cloud.binding.take();
         let former = binding.map(|_| self.state.store.active_workspace_idx);
+        self.state.bind_cloud_navigation(&shell_id, &scope);
         let store = &mut self.state.store;
         if store.active_workspace_idx != index {
             store.workspace_buckets.insert(index, replica.bucket);
@@ -336,6 +337,7 @@ mod tests {
 
     const LOCAL_ID: &str = "local-move";
     const REMOTE_ID: &str = "ws-moved";
+    const SEARCH_DOC_INTENT: &str = "search-test-doc";
 
     fn origin() -> CanonicalOrigin {
         CanonicalOrigin::parse("https://app.affine.pro").expect("origin")
@@ -346,6 +348,235 @@ mod tests {
             origin: origin(),
             user_id: "lin".into(),
         }
+    }
+
+    fn search_replica(account: &AccountScope, title: &str) -> DesktopCloudWorkspace {
+        let mut db = affine_store::workspace_db::WorkspaceDb::new(REMOTE_ID, &account.user_id, 11);
+        db.initialize_meta().expect("workspace metadata");
+        let root = db.root().encode_update_v1().expect("workspace root frame");
+        let mut replica = crate::cloud::web_replica::web_cloud_workspace(
+            account,
+            REMOTE_ID,
+            crate::StoredDocs::from([(REMOTE_ID.into(), vec![root])]),
+            [],
+            [],
+            10,
+        )
+        .expect("workspace replica");
+        {
+            let mut session = replica.session.lock().unwrap();
+            let (_, initial) = session
+                .create_document(
+                    title,
+                    affine_client::EditorDocMode::Page,
+                    Some(SEARCH_DOC_INTENT),
+                    11,
+                )
+                .expect("shared document ID");
+            session.enqueue_pending_persist_updates(initial);
+            replica.bucket = crate::cloud::web_replica::web_cloud_bucket(&session).unwrap();
+        }
+        replica
+    }
+
+    #[test]
+    fn quick_search_cloud_navigation_uses_registered_account_and_shell_workspace() {
+        let doc_id =
+            affine_store::workspace_db::derive_page_id_for_op(REMOTE_ID, SEARCH_DOC_INTENT);
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+        let (_platform, app, handle, _window) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    let local = view.state.current_scope();
+                    for (origin, user) in [
+                        ("https://first.example.com", "lin"),
+                        ("https://second.example.com", "lin"),
+                        ("https://second.example.com", "sam"),
+                    ] {
+                        let account = AccountScope {
+                            origin: CanonicalOrigin::parse(origin).unwrap(),
+                            user_id: user.into(),
+                        };
+                        let replica = search_replica(&account, "Cloud architecture");
+                        let shell_id = crate::cloud::cloud_shell_workspace_id(&account, REMOTE_ID);
+                        view.mount_cloud_workspace(
+                            account,
+                            REMOTE_ID.into(),
+                            "Cloud".into(),
+                            replica,
+                            true,
+                            cx,
+                        );
+                        let expected = affine_client::Scope::new(user, origin, shell_id);
+                        let state = &mut view.state;
+                        assert_eq!(
+                            state.split.active().history.current().unwrap().scope,
+                            expected
+                        );
+                        state.navigate_active_pane(crate::DesktopRoute::AllDocs);
+                        state.navigate_active_pane(crate::DesktopRoute::Doc(doc_id.clone()));
+                        assert_eq!(
+                            state.split.active().active_route().doc_id(),
+                            Some(doc_id.as_str())
+                        );
+                        assert_eq!(
+                            state.split.active().history.current().unwrap().scope,
+                            expected
+                        );
+                    }
+                    view.select_local_workspace(0, false, cx);
+                    assert_eq!(view.state.current_scope(), local);
+                    assert_eq!(
+                        view.state.split.active().history.current().unwrap().scope,
+                        local
+                    );
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn quick_search_discards_late_hits_across_server_account_and_local_switches() {
+        use crate::quick_search::QuickSearchItem;
+        use affine_client::search::BlockSearchHit;
+        use tokio::sync::oneshot;
+
+        let doc_id =
+            affine_store::workspace_db::derive_page_id_for_op(REMOTE_ID, SEARCH_DOC_INTENT);
+        let primary = AccountScope {
+            origin: CanonicalOrigin::parse("https://first.example.com").unwrap(),
+            user_id: "lin".into(),
+        };
+        let second_origin = CanonicalOrigin::parse("https://second.example.com").unwrap();
+        let second_server = AccountScope {
+            origin: second_origin.clone(),
+            user_id: primary.user_id.clone(),
+        };
+        let second_account = AccountScope {
+            origin: second_origin,
+            user_id: "sam".into(),
+        };
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+        let (platform, app, handle, _window) = open_test_shell(state, 1280, 800);
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let requests_in_search = requests.clone();
+        app.update(|cx| {
+            handle
+                .update(cx, |view, window, cx| {
+                    view.state
+                        .quick_search
+                        .set_block_search_source(Some(Rc::new(move |workspace, query| {
+                            let (send, receive) = oneshot::channel();
+                            requests_in_search.borrow_mut().push((
+                                workspace.to_owned(),
+                                query,
+                                send,
+                            ));
+                            Box::pin(async move { Ok(receive.await.unwrap()) })
+                        })));
+                    view.open_search(window, cx);
+                })
+                .unwrap();
+        });
+        let mount = |account: &AccountScope, title| {
+            let replica = search_replica(account, title);
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, _, cx| {
+                        view.mount_cloud_workspace(
+                            account.clone(),
+                            REMOTE_ID.into(),
+                            "Cloud".into(),
+                            replica,
+                            true,
+                            cx,
+                        );
+                    })
+                    .unwrap();
+            });
+        };
+        let check_recent = |title| {
+            app.update(|cx| {
+                handle.update(cx, |view, _, _| {
+                    view.state.quick_search.set_query("");
+                    let items = view.state.quick_search_items();
+                    assert!(matches!(items.first(), Some(QuickSearchItem::Doc { doc_id: id, title: actual, recent: true, .. }) if id == &doc_id && actual == title));
+                    assert!(Rc::ptr_eq(&items.into_parts().0, &view.state.quick_search_items().into_parts().0));
+                }).unwrap();
+            });
+        };
+        let search = |account| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, _, cx| {
+                        view.state.quick_search.set_query("needle");
+                        view.query_search_blocks(cx);
+                    })
+                    .unwrap();
+            });
+            platform.run_until_parked();
+            platform.advance_clock(Duration::from_millis(100));
+            platform.run_until_parked();
+            let (workspace, query, send) = requests.borrow_mut().pop().expect("block request");
+            assert_eq!(
+                workspace,
+                crate::cloud::cloud_shell_workspace_id(account, REMOTE_ID)
+            );
+            assert_eq!(query, "needle");
+            send
+        };
+        let finish = |send: oneshot::Sender<Vec<BlockSearchHit>>, block: &str| {
+            send.send(vec![BlockSearchHit {
+                doc_id: doc_id.clone(),
+                block_id: block.into(),
+                snippet: Vec::new(),
+            }])
+            .unwrap();
+            platform.run_until_parked();
+        };
+        let check_hit = |expected: Option<&str>| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |view, _, _| {
+                        let items = view.state.quick_search_items();
+                        let actual = items.iter().find_map(|item| match item {
+                            QuickSearchItem::Block { hit, .. } => Some(hit.block_id.as_str()),
+                            _ => None,
+                        });
+                        assert_eq!(actual, expected);
+                    })
+                    .unwrap();
+            });
+        };
+
+        mount(&primary, "Source document");
+        check_recent("Source document");
+        for (source, target, title) in [
+            (&primary, &second_server, "Second server"),
+            (&second_server, &second_account, "Second account"),
+        ] {
+            let stale = search(source);
+            mount(target, title);
+            finish(stale, "late-block");
+            check_hit(None);
+            check_recent(title);
+            let current = search(target);
+            finish(current, "current-block");
+            check_hit(Some("current-block"));
+        }
+
+        let stale = search(&second_account);
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| view.select_local_workspace(0, false, cx))
+                .unwrap()
+        });
+        check_hit(None);
+        mount(&second_account, "Back to cloud");
+        finish(stale, "late-after-return");
+        check_hit(None);
+        check_recent("Back to cloud");
     }
 
     fn session_info() -> SessionInfo {

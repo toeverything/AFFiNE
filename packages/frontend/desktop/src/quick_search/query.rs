@@ -12,6 +12,7 @@ use crate::{
     Locale, ThemePreference,
     doc_store::{DesktopDocStore, DocViews, PageWidth, QUICK_SEARCH_DOC_LIMIT},
     split_view::{DocViewMode, SplitLayout},
+    state::NavigationScope,
 };
 
 use super::{
@@ -62,12 +63,11 @@ struct CacheScalarKey {
 }
 
 struct CachedQuickSearchResults {
-    workspace_id: String,
+    scope: Scope,
     /// Strong handle prevents address reuse ABA across `DocViews` rebuilds.
     views: Arc<DocViews>,
     scalar: CacheScalarKey,
     query: String,
-    block_workspace: String,
     recent: [String; RECENT_COUNT],
     output: QuickSearchItems,
 }
@@ -75,18 +75,16 @@ struct CachedQuickSearchResults {
 impl CachedQuickSearchResults {
     fn matches(
         &self,
-        workspace_id: &str,
+        scope: NavigationScope<'_>,
         views: &Arc<DocViews>,
         scalar: CacheScalarKey,
         query: &str,
-        block_workspace: &str,
         recent: &[&str],
     ) -> bool {
         Arc::ptr_eq(&self.views, views)
             && self.scalar == scalar
-            && self.workspace_id == workspace_id
+            && scope.matches(&self.scope)
             && self.query == query
-            && self.block_workspace == block_workspace
             && self
                 .recent
                 .iter()
@@ -94,12 +92,6 @@ impl CachedQuickSearchResults {
                 .zip(recent.iter())
                 .all(|(cached_id, &current_id)| cached_id == current_id)
     }
-}
-
-fn matches_workspace_scope(scope: &Scope, workspace_id: &str) -> bool {
-    scope.account_id == affine_store::LOCAL_USER_ID
-        && scope.server_endpoint == "https://app.affine.pro"
-        && scope.workspace_id == workspace_id
 }
 
 fn page_width_for_split(store: &DesktopDocStore, split: &SplitLayout) -> Option<PageWidth> {
@@ -121,7 +113,7 @@ fn page_width_for_split(store: &DesktopDocStore, split: &SplitLayout) -> Option<
 fn collect_recent_refs<'a>(
     store: &'a DesktopDocStore,
     split: &'a SplitLayout,
-    workspace_id: &str,
+    scope: NavigationScope<'_>,
 ) -> ([&'a str; RECENT_COUNT], usize) {
     let active = split.active();
     let active_doc = active
@@ -131,7 +123,7 @@ fn collect_recent_refs<'a>(
             active
                 .history
                 .current()
-                .is_none_or(|entry| matches_workspace_scope(&entry.scope, workspace_id))
+                .is_none_or(|entry| scope.matches(&entry.scope))
         })
         .filter(|&id| store.get_doc(id).is_some_and(|entry| !entry.meta.trashed));
 
@@ -146,7 +138,7 @@ fn collect_recent_refs<'a>(
     let mut top_len = 0usize;
 
     for (iter_idx, entry) in split.history_entries().enumerate() {
-        if !matches_workspace_scope(&entry.scope, workspace_id) {
+        if !scope.matches(&entry.scope) {
             continue;
         }
         let Some(id) = entry.target.doc_id().filter(|&id| active_doc != Some(id)) else {
@@ -183,30 +175,50 @@ fn collect_recent_refs<'a>(
 impl QuickSearchState {
     /// Compute ordered document matches + matching quick commands.
     pub fn items(&self, store: &DesktopDocStore) -> Vec<QuickSearchItem> {
-        self.cached_items_with_recent(store, &[], None).to_vec()
+        self.cached_items_with_recent(
+            store,
+            NavigationScope::local(&store.active_workspace().id),
+            &[],
+            None,
+        )
+        .to_vec()
     }
 
+    #[cfg(test)]
     pub(crate) fn items_with_split(
         &self,
         store: &DesktopDocStore,
         split: &SplitLayout,
     ) -> QuickSearchItems {
+        self.scoped_items(
+            store,
+            split,
+            NavigationScope::local(&store.active_workspace().id),
+        )
+    }
+
+    pub(crate) fn scoped_items(
+        &self,
+        store: &DesktopDocStore,
+        split: &SplitLayout,
+        scope: NavigationScope<'_>,
+    ) -> QuickSearchItems {
         let page_width = page_width_for_split(store, split);
         let (recent_ids, recent_len) = if self.tag_filter_mode || self.has_query() {
             ([""; RECENT_COUNT], 0)
         } else {
-            collect_recent_refs(store, split, &store.active_workspace().id)
+            collect_recent_refs(store, split, scope)
         };
-        self.cached_items_with_recent(store, &recent_ids[..recent_len], page_width)
+        self.cached_items_with_recent(store, scope, &recent_ids[..recent_len], page_width)
     }
 
     fn cached_items_with_recent(
         &self,
         store: &DesktopDocStore,
+        scope: NavigationScope<'_>,
         recent: &[&str],
         page_width: Option<PageWidth>,
     ) -> QuickSearchItems {
-        let workspace_id = store.active_workspace().id.as_str();
         let views = store.views();
         let readonly = store.is_readonly_sqlite();
         let sidebar_open = self.sidebar_open.get();
@@ -223,27 +235,12 @@ impl QuickSearchState {
             recent_len: recent.len().min(RECENT_COUNT),
         };
         if let Some(cached) = self.results_cache.0.borrow().as_ref()
-            && cached.matches(
-                workspace_id,
-                &views,
-                scalar,
-                &self.query,
-                &self.block_query.workspace,
-                recent,
-            )
+            && cached.matches(scope, &views, scalar, &self.query, recent)
         {
             return cached.output.clone();
         }
 
-        let built = build_items_with_recent(
-            self,
-            store,
-            &views,
-            recent,
-            page_width,
-            readonly,
-            sidebar_open,
-        );
+        let built = build_items_with_recent(self, store, &views, recent, scalar, scope);
         let ends = row_ends(&built, self.has_query());
         let output = QuickSearchItems::new(built.into(), ends.into());
         let recent_owned = std::array::from_fn(|idx| {
@@ -254,11 +251,10 @@ impl QuickSearchState {
                 .unwrap_or_default()
         });
         *self.results_cache.0.borrow_mut() = Some(CachedQuickSearchResults {
-            workspace_id: workspace_id.to_owned(),
+            scope: scope.owned(),
             views,
             scalar,
             query: self.query.clone(),
-            block_workspace: self.block_query.workspace.clone(),
             recent: recent_owned,
             output: output.clone(),
         });
@@ -271,9 +267,8 @@ fn build_items_with_recent(
     store: &DesktopDocStore,
     views: &DocViews,
     recent: &[&str],
-    page_width: Option<PageWidth>,
-    readonly: bool,
-    sidebar_open: bool,
+    key: CacheScalarKey,
+    scope: NavigationScope<'_>,
 ) -> Vec<QuickSearchItem> {
     let query = qs.query.trim();
     let tag_query = qs
@@ -344,23 +339,30 @@ fn build_items_with_recent(
         return out;
     }
     out.extend(docs);
-    merge_block_hits(&mut out, store, &qs.block_query, &text_hits);
+    if qs
+        .block_query
+        .scope
+        .as_ref()
+        .is_some_and(|result| scope.matches(result))
+    {
+        merge_block_hits(&mut out, store, &qs.block_query, &text_hits);
+    }
     out.extend(collections);
     out.extend(tags);
     let q = query.to_lowercase();
-    for cmd in QuickCommandId::available(qs.color_mode, page_width) {
+    for cmd in QuickCommandId::available(qs.color_mode, key.page_width) {
         if !q.is_empty() && matches!(cmd, QuickCommandId::NewPage | QuickCommandId::NewEdgeless) {
             continue;
         }
         let en_label = if cmd == QuickCommandId::ToggleSidebar {
-            cmd.label_for_sidebar(Locale::En, sidebar_open)
+            cmd.label_for_sidebar(Locale::En, key.sidebar_open)
         } else {
             cmd.label()
         };
         if q.is_empty()
             || en_label.to_lowercase().contains(&q)
             || cmd
-                .label_for_sidebar(qs.locale, sidebar_open)
+                .label_for_sidebar(qs.locale, key.sidebar_open)
                 .to_lowercase()
                 .contains(&q)
         {
@@ -376,7 +378,7 @@ fn build_items_with_recent(
             out.push(QuickSearchItem::ShellCommand(cmd));
         }
     }
-    if !query.is_empty() && !readonly {
+    if !query.is_empty() && !key.readonly {
         out.push(QuickSearchItem::Command(QuickCommandId::NewPage));
         out.push(QuickSearchItem::Command(QuickCommandId::NewEdgeless));
     }
@@ -389,7 +391,7 @@ fn merge_block_hits(
     block_query: &BlockQuery,
     text_hits: &[SearchHit],
 ) {
-    if block_query.hits.is_empty() || block_query.workspace != store.active_workspace().id {
+    if block_query.hits.is_empty() {
         return;
     }
     let body_only: HashSet<&str> = text_hits
@@ -558,6 +560,50 @@ mod tests {
             "https://app.affine.pro",
             &store.active_workspace().id,
         )
+    }
+
+    #[test]
+    fn result_cache_rejects_block_hits_from_another_navigation_scope() {
+        let store = DesktopDocStore::seed_showcase("2026-12-09");
+        let id = &store.active_workspace().id;
+        let first = Scope::new("lin", "https://first.example.com", id);
+        let split = SplitLayout::single(first.clone(), DesktopRoute::AllDocs, DocViewMode::Page);
+        let mut search = QuickSearchState::default();
+        search.open();
+        search.set_query("scope needle");
+        search.apply_scoped_block_hits(
+            &store,
+            &split,
+            NavigationScope::from(&first),
+            vec![BlockSearchHit {
+                doc_id: "doc-arch".into(),
+                block_id: "match".into(),
+                snippet: Vec::new(),
+            }],
+        );
+        let (cached, _) = search
+            .scoped_items(&store, &split, NavigationScope::from(&first))
+            .into_parts();
+        assert!(
+            cached
+                .iter()
+                .any(|item| matches!(item, QuickSearchItem::Block { .. }))
+        );
+        for other in [
+            Scope::new("lin", "https://second.example.com", id),
+            Scope::new("sam", "https://first.example.com", id),
+            NavigationScope::local(id).owned(),
+        ] {
+            let (items, _) = search
+                .scoped_items(&store, &split, NavigationScope::from(&other))
+                .into_parts();
+            assert!(!Rc::ptr_eq(&cached, &items));
+            assert!(
+                !items
+                    .iter()
+                    .any(|item| matches!(item, QuickSearchItem::Block { .. }))
+            );
+        }
     }
 
     #[test]
