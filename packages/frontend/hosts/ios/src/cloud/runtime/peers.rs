@@ -27,8 +27,8 @@ use affine_store::{
 use serde_json::json;
 
 use super::{
-    CloudDispatch, IosCloudMobileHost, PeerKey, Worker, WorkerMsg, WsFrame, active_opaque_events,
-    current_dispatch, events,
+    CloudDispatch, HostCallKind, IosCloudMobileHost, PeerKey, Worker, WorkerMsg, WsFrame,
+    active_opaque_events, current_dispatch, events,
 };
 
 impl Worker {
@@ -224,7 +224,8 @@ impl Worker {
     /// stops its sync, and closes its socket.
     pub(super) fn on_peer_event(&mut self, key: &PeerKey, event: &PeerSyncEvent) -> bool {
         if !matches!(event, PeerSyncEvent::AuthRequired { .. }) {
-            self.emit(events::peer_event(key, event));
+            self.host
+                .post(HostCallKind::Event(events::peer_event_json(key, event)));
         }
         match event {
             PeerSyncEvent::AuthRequired { .. } => {

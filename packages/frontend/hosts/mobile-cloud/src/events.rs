@@ -122,6 +122,20 @@ fn failure(reason: &PeerFailureReason) -> (&'static str, Option<u64>) {
 
 /// Build the shell event for a document peer.
 pub fn peer_event(key: &PeerKey, event: &PeerSyncEvent) -> Value {
+    serde_json::to_value(build_peer_event(key, event)).unwrap_or(Value::Null)
+}
+
+/// Encode the shell event for a document peer as JSON.
+pub fn peer_event_json(key: &PeerKey, event: &PeerSyncEvent) -> String {
+    match event {
+        PeerSyncEvent::Updated { .. } | PeerSyncEvent::Loaded { .. } => {
+            peer_event(key, event).to_string()
+        }
+        _ => serde_json::to_string(&build_peer_event(key, event)).unwrap_or_else(|_| "null".into()),
+    }
+}
+
+fn build_peer_event<'a>(key: &'a PeerKey, event: &'a PeerSyncEvent) -> PeerEvent<'a> {
     let (event, detail) = match event {
         PeerSyncEvent::Ready => ("ready", Detail::Empty {}),
         PeerSyncEvent::Subscribed { addresses } => (
@@ -242,23 +256,22 @@ pub fn peer_event(key: &PeerKey, event: &PeerSyncEvent) -> Value {
         }
         PeerSyncEvent::Disconnected => ("disconnected", Detail::Empty {}),
     };
-    // All values are JSON primitives, and inventory keys are strings.
-    serde_json::to_value(PeerEvent {
+    PeerEvent {
         detail,
         kind: "peerEvent",
         event,
         origin: key.scope.origin.as_str(),
         user_id: &key.scope.user_id,
         workspace_id: &key.workspace_id,
-    })
-    .unwrap_or(Value::Null)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use affine_store::{
         AccountScope, CanonicalOrigin, CommitReceipt, DocDiff, DocRoute, LocalSeq,
-        WorkspaceResource,
+        UserspaceResource, WorkspaceResource, WorkspaceTableKind,
+        workspace_db::WorkspaceDbTableName,
     };
 
     use super::*;
@@ -287,7 +300,12 @@ mod tests {
         let want = format!(
             r#"{{{detail}"type":"peerEvent","event":"{name}","origin":"https://example.com","userId":"user","workspaceId":"ws"}}"#
         );
-        assert_eq!(peer_event(key, &event).to_string(), want, "{event:?}");
+        assert_json(key, &event, &want);
+    }
+
+    fn assert_json(key: &PeerKey, event: &PeerSyncEvent, want: &str) {
+        assert_eq!(peer_event(key, event).to_string(), want);
+        assert_eq!(peer_event_json(key, event), want);
     }
 
     #[test]
@@ -460,8 +478,16 @@ mod tests {
                 PeerFailureReason::RateLimited {
                     retry_after_ms: Some(60_000),
                 },
-                Some(root),
+                Some(root.clone()),
                 r#""operation":"push","docId":"ws","reason":"rateLimited","retryAfterMs":60000,"#,
+            ),
+            (
+                PeerOperation::Push,
+                PeerFailureReason::RateLimited {
+                    retry_after_ms: Some(u64::MAX),
+                },
+                Some(root),
+                r#""operation":"push","docId":"ws","reason":"rateLimited","retryAfterMs":18446744073709551615,"#,
             ),
             (
                 PeerOperation::Delete,
@@ -485,17 +511,98 @@ mod tests {
     }
 
     #[test]
+    fn peer_event_wire_escapes_ids_and_keeps_cross_domain_nulls() {
+        let mut key = peer_key();
+        key.workspace_id = "文書\"\\\n\t\u{0001}".into();
+        key.scope.user_id = "用户\u{0000}".into();
+        let root = address(&key, WorkspaceResource::Root);
+        let userspace = DocAddress {
+            scope: key.scope.clone(),
+            route: DocRoute::Userspace {
+                id: key.scope.user_id.clone(),
+                resource: UserspaceResource::EditorSetting,
+            },
+        };
+        let mut other_key = key.clone();
+        other_key.workspace_id = "other".into();
+        let event = PeerSyncEvent::Subscribed {
+            addresses: vec![
+                root,
+                userspace,
+                address(&other_key, WorkspaceResource::Root),
+            ],
+        };
+        assert_json(
+            &key,
+            &event,
+            r#"{"docIds":["文書\"\\\n\t\u0001",null,null],"type":"peerEvent","event":"subscribed","origin":"https://example.com","userId":"用户\u0000","workspaceId":"文書\"\\\n\t\u0001"}"#,
+        );
+    }
+
+    #[test]
+    fn peer_event_inventory_keeps_first_position_and_last_value_for_one_storage_key() {
+        let mut key = peer_key();
+        key.workspace_id = "db$folders".into();
+        let event = PeerSyncEvent::Inventory {
+            timestamps: [
+                (address(&key, WorkspaceResource::Root), 1),
+                (address(&key, WorkspaceResource::Page("page".into())), 2),
+                (
+                    address(
+                        &key,
+                        WorkspaceResource::Table(WorkspaceTableKind::Database(
+                            WorkspaceDbTableName::Folders,
+                        )),
+                    ),
+                    3,
+                ),
+            ]
+            .into(),
+        };
+        assert_json(
+            &key,
+            &event,
+            r#"{"timestamps":{"db$folders":3,"page":2},"type":"peerEvent","event":"inventory","origin":"https://example.com","userId":"user","workspaceId":"db$folders"}"#,
+        );
+    }
+
+    #[test]
     fn peer_event_base64_matches_the_old_ios_encoder() {
         let key = peer_key();
         let bytes: Vec<_> = (0..=u8::MAX).cycle().take(4 * 1024 * 1024).collect();
-        for len in [0, 1, 2, 3, bytes.len()] {
+        for len in [0, 1, 2, 3, 767, 768, 769, bytes.len()] {
             let input = &bytes[..len];
             let event = PeerSyncEvent::Awareness {
                 address: address(&key, WorkspaceResource::Root),
                 update_v1: input.to_vec(),
             };
-            assert_eq!(peer_event(&key, &event)["update"], legacy_ios_base64(input));
+            let value = peer_event(&key, &event);
+            assert_eq!(value["update"], legacy_ios_base64(input));
+            let wire = value.to_string();
+            assert!(peer_event_json(&key, &event) == wire, "length {len}");
         }
+    }
+
+    #[test]
+    fn peer_event_updated_keeps_multiple_base64_payloads_in_order() {
+        let key = peer_key();
+        let updates: Vec<Vec<u8>> = [767, 768, 769, 1024 * 1024]
+            .into_iter()
+            .map(|len| (0..=u8::MAX).cycle().take(len).collect())
+            .collect();
+        let expected: Vec<_> = updates
+            .iter()
+            .map(|bytes| legacy_ios_base64(bytes))
+            .collect();
+        let event = PeerSyncEvent::Updated {
+            address: address(&key, WorkspaceResource::Root),
+            updates_v1: updates,
+            timestamp_ms: i64::MIN,
+        };
+        let value = peer_event(&key, &event);
+        assert_eq!(value["updates"], serde_json::json!(expected));
+        let wire = value.to_string();
+        assert!(peer_event_json(&key, &event) == wire);
     }
 
     fn legacy_ios_base64(bytes: &[u8]) -> String {
