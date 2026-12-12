@@ -4,6 +4,7 @@ mod template_setting;
 mod tz;
 
 use affine_i18n::Key;
+pub(crate) use panel::duplicate_tag;
 pub(crate) use tz::LocalZone;
 
 use affine_client::nav::{LocationChoice, LocationRef};

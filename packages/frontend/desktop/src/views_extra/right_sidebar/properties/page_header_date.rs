@@ -2,17 +2,94 @@
 
 use affine_i18n::Key;
 use ui::{
-    Anchor, App, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderOnce, Styled,
-    Window, anchored, deferred, div, point, px,
+    Anchor, App, Entity, EntityId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use crate::DesktopFlexExt;
+use crate::{
+    DesktopFlexExt, DesktopPalette,
+    workbench::{DesktopShellView, page_header::PageHeaderOverlay},
+};
 
 use super::{
-    Properties, PropertyTarget,
+    Properties, PropertiesLocation, PropertyFocusStop, PropertyTarget,
     custom_rows::{ControlKey, Controls, Menu, Panel, activate, close_menu, date_month},
     property_input::Commit,
 };
+
+pub(crate) fn render_page_header_journal_calendar(
+    shell: Entity<DesktopShellView>,
+    overlay: &PageHeaderOverlay,
+    focus: FocusHandle,
+    palette: DesktopPalette,
+    value: String,
+    commit: Commit,
+) -> impl IntoElement {
+    let target = PropertyTarget {
+        workspace: overlay.workspace_id.clone(),
+        pane: Some((overlay.pane_id, overlay.tab_id)),
+        doc: overlay.doc_id.clone(),
+    };
+    ui::ViewElement::new(JournalCalendar {
+        properties: Properties::new(
+            shell,
+            target.doc.clone(),
+            target.workspace.clone(),
+            "page-header-journal-calendar".into(),
+            PropertiesLocation::PageHeader,
+            true,
+            palette,
+        ),
+        target,
+        instance: overlay.instance_id(),
+        focus,
+        value,
+        commit,
+    })
+}
+
+struct JournalCalendar {
+    properties: Properties,
+    target: PropertyTarget,
+    instance: EntityId,
+    focus: FocusHandle,
+    value: String,
+    commit: Commit,
+}
+
+impl RenderOnce for JournalCalendar {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let controls = window.use_keyed_state(
+            super::keyed_id("page-header-journal-calendar", (self.instance, &self.value)),
+            app,
+            |_, cx| {
+                let today = &self.properties.shell.read(cx).state.today_date;
+                let month = date_month(&self.value)
+                    .or_else(|| date_month(today))
+                    .unwrap_or_default();
+                let mut anchor = PropertyFocusStop::new(cx);
+                anchor.handle = self.focus;
+                let mut controls = Controls::default();
+                controls.menu = Some((Menu::Journal(month), anchor));
+                controls
+            },
+        );
+        let mut stops = Vec::new();
+        let Some((Menu::Journal(month), _)) = controls.read(app).menu.as_ref() else {
+            return div();
+        };
+        let month = *month;
+        Panel {
+            properties: &self.properties,
+            target: &self.target,
+            controls,
+            stops: &mut stops,
+            window,
+            app,
+        }
+        .date_menu(&self.value, self.commit, month)
+    }
+}
 
 pub(super) struct DateValue {
     pub(super) properties: Properties,

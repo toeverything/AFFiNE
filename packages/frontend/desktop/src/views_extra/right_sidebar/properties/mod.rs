@@ -38,6 +38,7 @@ use crate::{
 use focus::{PropertyFocusStop, mount_properties_focus};
 use links::{LinkSection, backlinks_height};
 pub(crate) use menu_scroll::PageHeaderMenuScroll;
+pub(crate) use page_header_date::render_page_header_journal_calendar;
 pub(crate) use page_header_edit::render_page_header_property_editor;
 pub(crate) use property_input::PropertyValueField;
 use tag_picker::{TagEdit, Tags, apply_tag_edit};

@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    Properties, PropertyFocusStop,
+    Properties, PropertiesLocation, PropertyFocusStop,
     property_input::{Commit, PropertyInput},
     row_order::{MetadataRow, OrderedRow, RenderedRow},
 };
@@ -425,6 +425,9 @@ impl Panel<'_> {
     }
 
     pub(super) fn date_menu(&mut self, value: &str, save: Commit, ordinal: i32) -> Div {
+        let menu = &self.controls.read(self.app).menu;
+        let on_page = matches!(self.properties.location, PropertiesLocation::PageHeader);
+        let keep_open = on_page && matches!(menu, Some((Menu::Journal(_), _)));
         let year = ordinal.div_euclid(12);
         let month = ordinal.rem_euclid(12) as u32 + 1;
         let first = days_from_civil(year, month, 1);
@@ -489,7 +492,9 @@ impl Panel<'_> {
                 let save = save.clone();
                 strip = strip.child(activate(button, stop, move |window, app| {
                     save(format!("{year:04}-{month:02}-{day:02}"), app);
-                    close_menu(&controls, window, app);
+                    if !keep_open {
+                        close_menu(&controls, window, app);
+                    }
                 }));
             }
             calendar = calendar.child(strip);

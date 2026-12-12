@@ -25,7 +25,7 @@ const DAY_MS: i64 = 86_400_000;
 pub(super) enum RowValue {
     Tags,
     DocMode,
-    Journal(Option<SharedString>),
+    Journal(Option<SharedString>, bool),
     Template(bool),
     Text(SharedString),
     PageWidth,
@@ -134,7 +134,12 @@ pub(super) fn build_property_rows(
             let value = match kind {
                 "tags" => RowValue::Tags,
                 "docPrimaryMode" => RowValue::DocMode,
-                "journal" => RowValue::Journal(meta.journal_date.clone().map(SharedString::from)),
+                "journal" => RowValue::Journal(
+                    meta.journal_date.clone().map(SharedString::from),
+                    meta.journal_date
+                        .as_deref()
+                        .is_some_and(|date| super::journal::has_conflict(store, date)),
+                ),
                 "template" => RowValue::Template(store.doc_is_template(doc_id)),
                 "createdAt" => date(created),
                 "updatedAt" => date(normalize_timestamp(meta.updated_at_ms)),
@@ -164,7 +169,7 @@ pub(super) fn build_property_rows(
             let empty = match &value {
                 RowValue::Tags => store.views().defined_doc_tags(&meta.tags).is_empty(),
                 RowValue::Text(text) | RowValue::Custom(_, text) => text.is_empty(),
-                RowValue::Journal(date) => date.is_none(),
+                RowValue::Journal(date, _) => date.is_none(),
                 RowValue::Author(author) => author.is_none(),
                 RowValue::PageWidth => meta.page_width.is_none(),
                 _ => false,
@@ -322,7 +327,7 @@ mod tests {
                 .iter()
                 .find(|row| row.id.as_ref() == "journal")
                 .expect("journal");
-            assert_eq!(row.value, RowValue::Journal(None));
+            assert_eq!(row.value, RowValue::Journal(None, false));
             assert_eq!(row.hidden, hidden);
         }
     }

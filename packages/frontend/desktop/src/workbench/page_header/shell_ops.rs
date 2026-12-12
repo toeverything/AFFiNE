@@ -10,8 +10,8 @@ use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
-    HeaderTarget, PageHeaderOverlay, PanePageHeader, PropertiesTableState, doc_icon,
-    icon_picker::PickerSearch, journal_title, properties_table, render_template_banner,
+    HeaderTarget, PageHeaderOverlay, PageHeaderOverlayKind, PanePageHeader, PropertiesTableState,
+    doc_icon, icon_picker::PickerSearch, journal_title, properties_table, render_template_banner,
 };
 use crate::{
     DesktopPalette,
@@ -328,9 +328,26 @@ impl DesktopShellView {
             .retain(|doc_id, _| live_docs.contains(doc_id.as_str()));
     }
 
-    pub(in crate::workbench) fn drop_stale_page_header_overlay(&mut self, force_close: bool) {
+    pub(in crate::workbench) fn drop_stale_page_header_overlay(
+        &mut self,
+        force_close: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
+        let journal_open = self
+            .page_header_overlay
+            .as_ref()
+            .is_some_and(|overlay| matches!(overlay.kind, PageHeaderOverlayKind::JournalDate(_)));
+        let left_journal = journal_open
+            && !self.page_header_focus.is_focused(window)
+            && !self.page_header_focus.contains_focused(window, cx);
+        if left_journal && window.focused(cx).is_some() {
+            self.modal_return_focus = None;
+        }
         if force_close
             || self.header_overlay.is_some()
+            || left_journal
+            || journal_open && !window.is_window_active()
             || self
                 .page_header_overlay
                 .as_ref()

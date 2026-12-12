@@ -513,7 +513,11 @@ fn template_and_mode_rows_edit_the_document_and_config_opens_the_properties_side
 }
 
 #[test]
-fn journal_checkbox_toggles_journal_date_and_respects_lock() {
+fn journal_checkbox_and_date_have_separate_hit_targets_and_respect_lock() {
+    const CHECKBOX: &str = "desktop.page_header.prop.journal.checkbox";
+    const DATE: &str = "desktop.page_header.prop.journal.date";
+    const VALUE: &str = "desktop.page_header.prop.journal.value";
+    const CALENDAR: &str = "desktop.page_header.custom.menu.date";
     let shell = Shell::open(1280, |_, _| {});
     shell.click(TOGGLE);
     shell.click("desktop.page_header.properties.more");
@@ -527,17 +531,33 @@ fn journal_checkbox_toggles_journal_date_and_respects_lock() {
     };
     assert_eq!(journal_date(&shell), None);
 
-    shell.click("desktop.page_header.prop.journal.value");
+    assert_eq!(shell.bounds(VALUE).height, 30.0);
+    shell.click(VALUE);
+    assert_eq!(journal_date(&shell), None);
+    shell.click(CHECKBOX);
     assert_eq!(journal_date(&shell).as_deref(), Some(TODAY));
-
-    // Locking the page must prevent toggling journal_date off.
-    shell.toggle_lock();
-    shell.click("desktop.page_header.prop.journal.value");
+    assert_eq!(shell.bounds(VALUE).height, 30.0);
+    shell.click(VALUE);
     assert_eq!(journal_date(&shell).as_deref(), Some(TODAY));
+    assert!(shell.find(CALENDAR).is_none());
+    shell.click(DATE);
+    assert_eq!(journal_date(&shell).as_deref(), Some(TODAY));
+    assert!(shell.find(CALENDAR).is_some());
+    shell.input(PlatformInput::KeyDown(ui::KeyDownEvent {
+        keystroke: ui::Keystroke::parse("escape").expect("Escape"),
+        is_held: false,
+        prefer_character_input: false,
+    }));
+    assert!(shell.find(CALENDAR).is_none());
 
-    // Unlocking restores click toggling back to None.
     shell.toggle_lock();
-    shell.click("desktop.page_header.prop.journal.value");
+    shell.click(CHECKBOX);
+    shell.click(DATE);
+    assert_eq!(journal_date(&shell).as_deref(), Some(TODAY));
+    assert!(shell.find(CALENDAR).is_none());
+
+    shell.toggle_lock();
+    shell.click(CHECKBOX);
     assert_eq!(journal_date(&shell), None);
 }
 

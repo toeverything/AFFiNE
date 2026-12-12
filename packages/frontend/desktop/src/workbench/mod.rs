@@ -387,7 +387,7 @@ impl Render for DesktopShellView {
         if hide_header_overlays {
             self.header_overlay = None;
         }
-        self.drop_stale_page_header_overlay(hide_header_overlays);
+        self.drop_stale_page_header_overlay(hide_header_overlays, window, cx);
         self.drop_stale_header_controls(cx);
         let cloud_open = self.cloud.dialog.is_some();
         let modal_focus = if cloud_open {

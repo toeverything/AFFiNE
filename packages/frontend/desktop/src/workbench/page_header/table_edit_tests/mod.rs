@@ -1,6 +1,7 @@
 //! The `Add property` menu, the value fields, and the database backlinks of the page header
 //! table against `WorkspacePropertiesTable` of JS `0.27.5`.
 
+mod journal;
 mod properties;
 
 use std::collections::BTreeMap;

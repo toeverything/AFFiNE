@@ -671,7 +671,7 @@ fn doc_item(
 }
 
 /// The red `Duplicated` tag beside each journal of a date that has more than one.
-fn duplicate_tag(theme: ThemeMode, label: &str) -> AnyElement {
+pub(crate) fn duplicate_tag(theme: ThemeMode, label: &str) -> AnyElement {
     let tokens = theme_tokens_for(theme);
     div()
         .flex_shrink(0.0)

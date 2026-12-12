@@ -7,6 +7,7 @@
 mod create_property_menu;
 pub(crate) mod doc_icon;
 mod icon_picker;
+mod journal;
 pub(crate) mod journal_title;
 mod properties_table;
 pub(crate) mod property_cells;
@@ -141,10 +142,18 @@ impl HeaderTarget {
 
     #[inline]
     fn snapshot_prop_value(&self, id: &str) -> SnapshotId {
+        self.snapshot_prop_part(id, "value")
+    }
+
+    #[inline]
+    fn snapshot_prop_part(&self, id: &str, part: &str) -> SnapshotId {
         if self.pane_idx == 0 {
-            ui::snap_id!("desktop.page_header.prop.{id}.value")
+            ui::snap_id!("desktop.page_header.prop.{id}.{part}")
         } else {
-            ui::snap_id!("desktop.pane.{}.page_header.prop.{id}.value", self.pane_idx)
+            ui::snap_id!(
+                "desktop.pane.{}.page_header.prop.{id}.{part}",
+                self.pane_idx
+            )
         }
     }
 
@@ -260,6 +269,7 @@ enum PageHeaderOverlayKind {
     Tag,
     CreateProperty,
     EditProperty(SharedString),
+    JournalDate(journal::JournalPickerTarget),
 }
 
 impl PageHeaderOverlay {
@@ -290,6 +300,11 @@ impl PageHeaderOverlay {
     }
 
     pub(crate) fn is_current(&self, shell: &DesktopShellView) -> bool {
+        if let PageHeaderOverlayKind::JournalDate(target) = &self.kind
+            && !target.is_current(self, shell)
+        {
+            return false;
+        }
         shell.state.store.active_workspace().id == self.workspace_id
             && shell.state.is_openable_doc(&self.doc_id)
             && !shell.is_pane_readonly(self.pane_id, self.tab_id, &self.doc_id)
@@ -424,6 +439,9 @@ pub(crate) fn render_page_header_overlay(
             Some(create_property_menu::render_editor(
                 shell, overlay, info, viewport, palette, cx,
             ))
+        }
+        PageHeaderOverlayKind::JournalDate(target) => {
+            journal::render_calendar(shell, overlay, target, palette, cx)
         }
     }
 }

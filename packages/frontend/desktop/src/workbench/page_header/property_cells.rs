@@ -203,41 +203,9 @@ impl<'a> Table<'a> {
             RowValue::Custom(_, text) => hoverable(cell)
                 .child(self.text_or_empty(text))
                 .into_any_element(),
-            RowValue::Journal(date) => {
-                let cell = hoverable(cell)
-                    .child(self.checkbox(date.is_some()))
-                    .children(date.clone());
-                if editable {
-                    let set_today = date.is_none();
-                    let target = self.target.clone();
-                    let shell = self.shell.clone();
-                    cell.cursor_pointer()
-                        .on_click(move |_, _, app| {
-                            let _ = shell.update(app, |this, cx| {
-                                if this.is_pane_readonly(
-                                    target.pane_id,
-                                    target.tab_id,
-                                    &target.doc_id,
-                                ) {
-                                    return;
-                                }
-                                this.sync_editors(cx);
-                                let next = set_today.then(|| this.state.today_date.clone());
-                                if set_doc_journal_date(
-                                    &mut this.state.store,
-                                    &target.doc_id,
-                                    next.as_deref(),
-                                ) {
-                                    this.flush_persistence();
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .into_any_element()
-                } else {
-                    cell.into_any_element()
-                }
-            }
+            RowValue::Journal(date, conflict) => self
+                .journal_value(hoverable(cell), row.id.clone(), date.clone(), *conflict)
+                .into_any_element(),
             RowValue::Template(checked) => {
                 let next = !checked;
                 let cell = hoverable(cell).child(self.checkbox(*checked));
