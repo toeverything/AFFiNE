@@ -13,7 +13,9 @@ use ui_kit::VirtualList;
 use ui_tokens::icons;
 
 use super::{
-    FocusStops, MODAL_ID, SettingsModal, SettingsTextInput, button, control_row, focus_stop, picker,
+    FocusStops, MODAL_ID, SettingsModal, SettingsTextInput, button, control_row, focus_stop,
+    font_catalog::{FontCatalog, FontFamily, FontNames, load_full_names},
+    picker,
 };
 use crate::{DesktopFlexExt, DesktopShellView};
 
@@ -24,23 +26,7 @@ const MENU_WIDTH: f32 = 250.0;
 const LIST_HEIGHT: f32 = 330.0;
 const ROW_HEIGHT: f32 = 46.0;
 
-struct FontFamily {
-    name: SharedString,
-    lowercase: String,
-}
-
-impl FontFamily {
-    fn new(name: String) -> Self {
-        let lowercase = name.to_lowercase();
-        Self {
-            name: name.into(),
-            lowercase,
-        }
-    }
-}
-
 struct FontSelector {
-    fonts: Rc<[FontFamily]>,
     family: Option<SharedString>,
     preview: Option<SharedString>,
     locale: Locale,
@@ -49,25 +35,121 @@ struct FontSelector {
 struct FontMenu {
     input: Entity<SettingsTextInput>,
     focus_on_open: bool,
-    fonts: Rc<[FontFamily]>,
-    matches: Vec<usize>,
-    highlighted: Option<usize>,
-    scroll: ScrollAxis,
+    navigation: FontNavigation,
     _blur: ui::Subscription,
 }
 
-impl FontMenu {
+struct FontNavigation {
+    query: String,
+    fonts: Rc<[FontFamily]>,
+    full_names: bool,
+    matches: Vec<usize>,
+    highlighted: Option<SharedString>,
+    scroll: ScrollAxis,
+    pending_viewport: Option<FontViewport>,
+}
+
+struct FontViewport {
+    first_family: Option<SharedString>,
+    offset: f32,
+    highlight_visible: bool,
+}
+
+impl FontNavigation {
+    fn new(fonts: Rc<[FontFamily]>, full_names: bool, height: f32) -> Self {
+        let mut navigation = Self {
+            query: String::new(),
+            fonts,
+            full_names,
+            matches: Vec::new(),
+            highlighted: None,
+            scroll: ScrollAxis::default(),
+            pending_viewport: None,
+        };
+        navigation.refilter();
+        navigation.scroll = navigation.scroll_for_height(0.0, height);
+        navigation
+    }
+
     fn search(&mut self, query: &str, height: f32) {
         let query = query.to_lowercase();
-        self.matches.clear();
-        self.matches.extend(
-            self.fonts
-                .iter()
-                .enumerate()
-                .filter_map(|(index, font)| font.lowercase.contains(&query).then_some(index)),
-        );
+        if self.query == query {
+            return;
+        }
+        self.query = query;
+        self.refilter();
         self.highlighted = None;
+        self.pending_viewport = None;
         self.scroll = self.scroll_for_height(0.0, height);
+    }
+
+    fn refilter(&mut self) {
+        self.matches.clear();
+        if self.query.is_empty() || self.full_names {
+            self.matches.extend(
+                self.fonts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, font)| font.matches(&self.query).then_some(index)),
+            );
+        }
+    }
+
+    fn viewport(&self, height: f32) -> FontViewport {
+        let offset = self.scroll.offset;
+        let first_family = self
+            .matches
+            .get((offset / ROW_HEIGHT) as usize)
+            .map(|index| self.fonts[*index].name.clone());
+        let highlight_visible = self.highlighted_index().is_some_and(|index| {
+            let top = index as f32 * ROW_HEIGHT;
+            top < offset + height && top + ROW_HEIGHT > offset
+        });
+        FontViewport {
+            first_family,
+            offset,
+            highlight_visible,
+        }
+    }
+
+    fn refresh(&mut self, fonts: Rc<[FontFamily]>, full_names: bool, height: f32) {
+        let viewport = self
+            .pending_viewport
+            .take()
+            .unwrap_or_else(|| self.viewport(height));
+        self.fonts = fonts;
+        self.full_names = full_names;
+        self.refilter();
+        if !full_names && !self.query.is_empty() {
+            self.pending_viewport = Some(viewport);
+            self.scroll = self.scroll_for_height(0.0, height);
+            return;
+        }
+        let mut offset = viewport
+            .first_family
+            .as_ref()
+            .and_then(|name| self.match_index(name))
+            .map_or(viewport.offset, |index| {
+                index as f32 * ROW_HEIGHT + viewport.offset % ROW_HEIGHT
+            });
+        if viewport.highlight_visible
+            && let Some(index) = self.highlighted_index()
+        {
+            offset = Self::reveal_offset(offset, index, height);
+        }
+        self.scroll = self.scroll_for_height(offset, height);
+    }
+
+    fn match_index(&self, name: &SharedString) -> Option<usize> {
+        self.matches
+            .iter()
+            .position(|index| &self.fonts[*index].name == name)
+    }
+
+    fn highlighted_index(&self) -> Option<usize> {
+        self.highlighted
+            .as_ref()
+            .and_then(|name| self.match_index(name))
     }
 
     fn move_highlight(&mut self, down: bool, height: f32) {
@@ -75,17 +157,24 @@ impl FontMenu {
             return;
         }
         let last = self.matches.len() - 1;
-        let index = match (self.highlighted, down) {
+        let current = self.highlighted_index();
+        let index = match (current, down) {
             (None, true) => 0,
             (None, false) => last,
             (Some(index), true) => (index + 1).min(last),
             (Some(index), false) => index.saturating_sub(1),
         };
-        self.highlighted = Some(index);
+        self.highlighted = Some(self.fonts[self.matches[index]].name.clone());
+        self.scroll = self.scroll_for_height(
+            Self::reveal_offset(self.scroll.offset, index, height),
+            height,
+        );
+    }
+
+    fn reveal_offset(offset: f32, index: usize, height: f32) -> f32 {
         let top = index as f32 * ROW_HEIGHT;
         let bottom = top + ROW_HEIGHT;
-        self.scroll =
-            self.scroll_for_height(self.scroll.offset.min(top).max(bottom - height), height);
+        offset.min(top).max(bottom - height)
     }
 
     fn scroll_for_height(&self, offset: f32, height: f32) -> ScrollAxis {
@@ -93,8 +182,12 @@ impl FontMenu {
     }
 
     fn active_font(&self) -> Option<SharedString> {
+        let index = match &self.highlighted {
+            Some(name) => self.match_index(name)?,
+            None => 0,
+        };
         self.matches
-            .get(self.highlighted.unwrap_or(0))
+            .get(index)
             .map(|index| self.fonts[*index].name.clone())
     }
 }
@@ -124,25 +217,18 @@ impl SettingsModal {
         locale: Locale,
         stacked: bool,
         stops: &mut FocusStops,
+        catalog: &Entity<Option<FontCatalog>>,
         window: &mut Window,
         app: &mut App,
     ) -> Vec<Div> {
-        let fonts = if cfg!(target_arch = "wasm32") {
-            Rc::<[FontFamily]>::from([])
-        } else {
-            window
-                .use_keyed_state("settings-editor-system-fonts", app, |_, cx| {
-                    Rc::<[FontFamily]>::from(
-                        cx.text_system()
-                            .all_font_names()
-                            .into_iter()
-                            .map(FontFamily::new)
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .read(app)
-                .clone()
-        };
+        #[cfg(target_arch = "wasm32")]
+        let fonts: &[FontFamily] = &[];
+        #[cfg(not(target_arch = "wasm32"))]
+        let fonts = catalog
+            .read(app)
+            .as_ref()
+            .map_or(&[][..], |catalog| catalog.families.as_ref());
+        let has_fonts = !fonts.is_empty();
         let pref = &self.shell.read(app).state().editor_font;
         let selected = pref.style;
         let family = pref.custom_family.clone();
@@ -173,7 +259,7 @@ impl SettingsModal {
                 Some(Mono.family().into()),
             ),
         ];
-        if !fonts.is_empty() {
+        if has_fonts {
             options.push((
                 "settings-font-custom",
                 ui::snap_id!("desktop.settings.font.custom"),
@@ -190,7 +276,7 @@ impl SettingsModal {
                 &self.shell,
                 self.palette,
                 options,
-                if selected == Custom && fonts.is_empty() {
+                if selected == Custom && !has_fonts {
                     Sans
                 } else {
                     selected
@@ -203,14 +289,14 @@ impl SettingsModal {
             stacked,
             self.palette,
         )];
-        if selected == Custom && !fonts.is_empty() {
+        if selected == Custom && has_fonts {
             let trigger = self.font_selector(
                 FontSelector {
-                    fonts,
                     family,
                     preview,
                     locale,
                 },
+                catalog,
                 stops,
                 window,
                 app,
@@ -229,18 +315,24 @@ impl SettingsModal {
     fn font_selector(
         &self,
         selector: FontSelector,
+        catalog: &Entity<Option<FontCatalog>>,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
     ) -> Div {
         let FontSelector {
-            fonts,
             family,
             preview,
             locale,
         } = selector;
         let palette = self.palette;
         let menu = window.use_keyed_state("settings-editor-font-menu", app, |_, _| None);
+        let Some(current) = catalog.read(app) else {
+            return div();
+        };
+        let fonts = current.families.clone();
+        let full_names = current.names == FontNames::Full;
+        let needs_full_names = current.names == FontNames::Families;
         let stop = focus_stop(TRIGGER_ID, stops, window, app);
         let anchor = stop.bounds.clone();
         let return_focus = stop.handle.clone();
@@ -252,6 +344,7 @@ impl SettingsModal {
             .unwrap_or_else(|| Key::SettingsGeneralFontSelect.t(locale).into());
         let press_menu = menu.clone();
         let trigger_focus = return_focus.clone();
+        let fonts_on_open = fonts.clone();
         let activate = move |window: &mut Window, app: &mut App| {
             if activate_menu.read(app).is_some() {
                 dismiss(&activate_menu, app);
@@ -278,17 +371,12 @@ impl SettingsModal {
                 }
             });
             activate_menu.update(app, |slot, cx| {
-                let mut open = FontMenu {
+                *slot = Some(FontMenu {
                     input,
                     focus_on_open: true,
-                    fonts: fonts.clone(),
-                    matches: Vec::new(),
-                    highlighted: None,
-                    scroll: ScrollAxis::default(),
+                    navigation: FontNavigation::new(fonts_on_open.clone(), full_names, height),
                     _blur: blur,
-                };
-                open.search("", height);
-                *slot = Some(open);
+                });
                 cx.notify();
             });
         };
@@ -355,12 +443,22 @@ impl SettingsModal {
             dismiss(&menu, app);
             return row;
         }
-        let scroll = open.scroll_for_height(open.scroll.offset, height);
-        if focus_on_open || scroll != open.scroll {
+        let navigation = &open.navigation;
+        let scroll = navigation.scroll_for_height(navigation.scroll.offset, height);
+        let refresh = !Rc::ptr_eq(&fonts, &navigation.fonts);
+        let sync_menu = focus_on_open || scroll != navigation.scroll || refresh;
+        if needs_full_names {
+            load_full_names(catalog, app);
+        }
+        if sync_menu {
             menu.update(app, |slot, _| {
                 if let Some(open) = slot {
                     open.focus_on_open = false;
-                    open.scroll = scroll;
+                    if refresh {
+                        open.navigation.refresh(fonts, full_names, height);
+                    } else {
+                        open.navigation.scroll = scroll;
+                    }
                 }
             });
         }
@@ -372,7 +470,14 @@ impl SettingsModal {
         let Some(open) = menu.read(app).as_ref() else {
             return row;
         };
-        let list = self.font_results(&menu, open, family.as_ref(), locale, height, &return_focus);
+        let list = self.font_results(
+            &menu,
+            &open.navigation,
+            family.as_ref(),
+            locale,
+            height,
+            &return_focus,
+        );
         let shell = self.shell.downgrade();
         let change = menu.downgrade();
         let submit = menu.downgrade();
@@ -387,14 +492,17 @@ impl SettingsModal {
                 Some(Rc::new(move |query, _, app| {
                     let _ = change.update(app, |slot, cx| {
                         if let Some(open) = slot {
-                            open.search(&query, height);
+                            open.navigation.search(&query, height);
                             cx.notify();
                         }
                     });
                 })),
                 Some(Rc::new(move |_, window, app| {
                     if let Some(menu) = submit.upgrade()
-                        && let Some(font) = menu.read(app).as_ref().and_then(FontMenu::active_font)
+                        && let Some(font) = menu
+                            .read(app)
+                            .as_ref()
+                            .and_then(|open| open.navigation.active_font())
                     {
                         select_font(&shell, font, app);
                         dismiss(&menu, app);
@@ -443,7 +551,7 @@ impl SettingsModal {
                 if !event.keystroke.modifiers.modified() && matches!(key, "up" | "down") {
                     keyboard_menu.update(app, |slot, cx| {
                         if let Some(open) = slot {
-                            open.move_highlight(key == "down", height);
+                            open.navigation.move_highlight(key == "down", height);
                             cx.notify();
                         }
                     });
@@ -490,7 +598,7 @@ impl SettingsModal {
     fn font_results(
         &self,
         menu: &Entity<MenuState>,
-        open: &FontMenu,
+        open: &FontNavigation,
         selected: Option<&SharedString>,
         locale: Locale,
         height: f32,
@@ -513,7 +621,9 @@ impl SettingsModal {
             let click_menu = menu.clone();
             let trigger = trigger.clone();
             let mut option = div()
-                .id(("settings-editor-font-option", index))
+                .id(SharedString::from(format!(
+                    "settings-editor-font-option:{name}"
+                )))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -524,11 +634,18 @@ impl SettingsModal {
                 .flex_shrink(0.0)
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .when(open.highlighted == Some(index), |el| {
+                .when(open.highlighted.as_ref() == Some(name), |el| {
                     el.bg(palette.hover_overlay)
                 })
                 .hover(move |el| el.bg(palette.hover_overlay))
                 .on_click(move |_, window, app| {
+                    let still_matches = click_menu
+                        .read(app)
+                        .as_ref()
+                        .is_some_and(|open| open.navigation.match_index(&clicked).is_some());
+                    if !still_matches {
+                        return;
+                    }
                     select_font(&shell, clicked.clone(), app);
                     dismiss(&click_menu, app);
                     window.focus(&trigger, app);
@@ -572,7 +689,7 @@ impl SettingsModal {
                         Some(MENU_ID),
                     )
                     .snapshot_text(name.clone())
-                    .snapshot_focused(open.highlighted == Some(index));
+                    .snapshot_focused(open.highlighted.as_ref() == Some(name));
             }
             rows = rows.child(option);
         }
@@ -582,7 +699,11 @@ impl SettingsModal {
                     .p(px(4.0))
                     .text_size(px(12.0))
                     .text_color(palette.text_secondary)
-                    .child(Key::SettingsGeneralFontSearchEmpty.t(locale)),
+                    .child(if open.full_names {
+                        Key::SettingsGeneralFontSearchEmpty.t(locale)
+                    } else {
+                        Key::SettingsCloudLoading.t(locale)
+                    }),
             );
         }
         let scroll_menu = menu.clone();
@@ -598,7 +719,7 @@ impl SettingsModal {
                 let (_, dy) = wheel_delta(event, height);
                 scroll_menu.update(app, |slot, cx| {
                     if let Some(open) = slot
-                        && open.scroll.apply(dy)
+                        && open.navigation.scroll.apply(dy)
                     {
                         cx.notify();
                     }
@@ -629,6 +750,160 @@ mod tests {
         input.replace_text_in_range(None, value);
         window.set_input_handler(input);
         session.run_until_parked();
+    }
+
+    fn register_kalam(session: &Session) {
+        session.app.update(|cx| {
+            let font = include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../component/src/fonts/kalam/Kalam-Bold.ttf"
+            ));
+            cx.text_system()
+                .add_fonts(vec![std::borrow::Cow::Borrowed(font)])
+                .expect("register Kalam");
+        });
+    }
+
+    #[test]
+    fn custom_font_search_waits_for_the_current_catalog_before_selecting() {
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        session.click(Page::Editor.id());
+        session.click("desktop.settings.font.custom");
+        session.click(TRIGGER_ID);
+
+        let mut window = session.window.clone();
+        let mut input = window.take_input_handler().expect("focused font search");
+        let query = "Source Serif";
+        input.replace_text_in_range(None, query);
+        window.set_input_handler(input);
+        session.press_key("enter");
+        session.shell(|view, window, _| {
+            assert!(view.state.editor_font.custom_family.is_none());
+            assert!(window.frame_snapshot().elements.contains_key(MENU_ID));
+        });
+
+        register_kalam(&session);
+        session.run_until_parked();
+        session.shell(|view, window, _| {
+            assert!(view.state.editor_font.custom_family.is_none());
+            assert!(
+                !window
+                    .frame_snapshot()
+                    .elements
+                    .contains_key("desktop.settings.font.family.option.0")
+            );
+        });
+        let mut input = window.take_input_handler().expect("focused font search");
+        input.replace_text_in_range(Some(0..query.encode_utf16().count()), "Kalam");
+        window.set_input_handler(input);
+        session.window.request_frame();
+        session.run_until_parked();
+        assert!(session.press_key("enter"));
+        session.shell(|view, window, _| {
+            assert_eq!(
+                view.state.editor_font.custom_family.as_deref(),
+                Some("Kalam")
+            );
+            assert!(!window.frame_snapshot().elements.contains_key(MENU_ID));
+        });
+    }
+
+    #[test]
+    fn custom_font_catalog_publication_preserves_keyboard_highlight_and_scroll() {
+        for (key, presses) in [("up", 1), ("down", 2)] {
+            let session = Session::new(1280, 800, ThemeMode::Light);
+            session.click(Page::Editor.id());
+            session.click("desktop.settings.font.custom");
+            session.click(TRIGGER_ID);
+            let families = session.app.update(|cx| cx.text_system().all_font_names());
+            let index = if key == "up" { families.len() - 1 } else { 1 };
+            let row = format!("desktop.settings.font.family.option.{index}");
+            for _ in 0..presses {
+                assert!(session.press_key(key));
+            }
+            let bounds = session.bounds(&row);
+            session.run_until_parked();
+            assert_eq!(session.bounds(&row), bounds);
+            session.shell(|_, window, _| {
+                assert!(window.frame_snapshot().elements[row.as_str()].focused);
+            });
+            assert!(session.press_key("enter"));
+            session.shell(|view, _, _| {
+                assert_eq!(
+                    view.state.editor_font.custom_family.as_deref(),
+                    Some(families[index].as_str())
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn custom_font_catalog_refresh_does_not_replace_the_pressed_family() {
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        session.click(Page::Editor.id());
+        session.click("desktop.settings.font.custom");
+        session.click(TRIGGER_ID);
+        let families = session.app.update(|cx| cx.text_system().all_font_names());
+        let last = families.last().expect("available fonts");
+        let option = |index| format!("desktop.settings.font.family.option.{index}");
+        session
+            .window
+            .dispatch_input(PlatformInput::Scroll(ScrollEvent {
+                position: session
+                    .bounds("desktop.settings.font.family.results")
+                    .center(),
+                delta: ScrollDelta::Lines(point(0.0, -10_000.0)),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            }));
+        session.window.request_frame();
+        let position = session.bounds(&option(families.len() - 1)).center();
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+
+        register_kalam(&session);
+        session.window.request_frame();
+        session.run_until_parked();
+        let updated_families = session.app.update(|cx| cx.text_system().all_font_names());
+        let index = updated_families
+            .iter()
+            .position(|family| family == last)
+            .unwrap();
+        let row = option(index);
+        let row_visible = session
+            .shell(|_, window, _| window.frame_snapshot().elements.contains_key(row.as_str()));
+        let still_under_pointer = row_visible && session.bounds(&row).contains(&position);
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        session.window.request_frame();
+        session.shell(|view, window, _| {
+            let expected = still_under_pointer.then_some(last.as_str());
+            assert_eq!(view.state.editor_font.custom_family.as_deref(), expected);
+            if still_under_pointer {
+                assert!(!window.frame_snapshot().elements.contains_key(MENU_ID));
+            }
+        });
     }
 
     #[test]
@@ -748,7 +1023,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_font_search_applies_the_family_and_restores_it_from_native_preferences() {
+    fn custom_font_search_applies_and_restores_the_family_before_settings_open() {
         let nonce = blocksuite_playground_doc::try_random_client_id().unwrap();
         let path = std::env::temp_dir().join(format!("affine-font-picker-{nonce:x}.json"));
         let session = Session::new(1280, 800, ThemeMode::Light);
@@ -812,15 +1087,241 @@ mod tests {
             );
         });
 
+        drop(session);
         let restored = Session::new(1280, 800, ThemeMode::Light);
-        restored.shell(|view, _, _| {
+        restored.shell(|view, _, cx| {
             view.state.bind_prefs_path(path.clone());
             assert_eq!(view.state.editor_font.style, Custom);
             assert_eq!(
                 view.state.editor_font.custom_family.as_deref(),
                 Some(Serif.family())
             );
+            view.state.close_modal();
+            view.state
+                .navigate_active_pane(DesktopRoute::Doc("doc-arch".into()));
+            cx.notify();
+        });
+        let paragraph_widths = || {
+            [crate::DocViewMode::Page, crate::DocViewMode::Edgeless].map(|mode| {
+                restored.shell(|view, _, cx| {
+                    view.state.split.active_mut().set_mode(mode);
+                    cx.notify();
+                });
+                restored.run_until_parked();
+                restored.shell(|view, _, cx| {
+                    let editor = view
+                        .editor_host()
+                        .pane_entity(view.state.split.active().id)
+                        .unwrap()
+                        .read(cx);
+                    let layout = match mode {
+                        crate::DocViewMode::Page => editor.flow_layout(),
+                        crate::DocViewMode::Edgeless => editor.edgeless_note_layout("note-arch"),
+                    };
+                    (
+                        editor.editor_font_family(),
+                        layout
+                            .unwrap()
+                            .block("p-1")
+                            .unwrap()
+                            .body
+                            .text
+                            .as_ref()
+                            .unwrap()
+                            .layout
+                            .content_width(),
+                    )
+                })
+            })
+        };
+        let serif = paragraph_widths();
+        restored.shell(|view, _, cx| {
+            view.state.editor_font.style = Sans;
+            cx.notify();
+        });
+        for ((family, custom_width), (sans_family, sans_width)) in
+            serif.into_iter().zip(paragraph_widths())
+        {
+            assert_eq!(family, Serif.family());
+            assert_eq!(sans_family, Sans.family());
+            assert_ne!(custom_width, sans_width);
+        }
+        restored.shell(|view, window, cx| {
+            view.state.bind_prefs_path(path.clone());
+            view.open_settings(window, cx);
+        });
+        restored.run_until_parked();
+        restored.click(Page::Editor.id());
+        restored.shell(|_, window, _| {
+            assert_eq!(
+                window.frame_snapshot().elements[TRIGGER_ID].text.as_deref(),
+                Some(Serif.family())
+            );
         });
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use std::rc::Rc;
+
+    use super::{FontCatalog, FontFamily, FontNavigation, ROW_HEIGHT};
+
+    const HEIGHT: f32 = 330.0;
+
+    fn sans_families(indices: impl IntoIterator<Item = u32>) -> Rc<[FontFamily]> {
+        FontCatalog::fold(
+            indices
+                .into_iter()
+                .map(|index| (format!("Sans {index:02}"), None)),
+        )
+        .into()
+    }
+
+    #[test]
+    fn font_picker_matches_family_and_full_names_in_family_order() {
+        let families = FontCatalog::fold(
+            [
+                ("Zeta", Some("Wide Type Bold")),
+                ("Alpha", Some("Wide Type Bold")),
+                ("Alpha", Some("Wide Type Italic")),
+                ("Alpha", Some("wide type bold")),
+                ("Beta", None),
+            ]
+            .into_iter()
+            .map(|(family, full_name)| (family.into(), full_name.map(str::to_owned))),
+        );
+
+        for (query, expected) in [
+            ("", &["Alpha", "Beta", "Zeta"][..]),
+            ("bEt", &["Beta"]),
+            ("wIdE tYpE bOlD", &["Alpha", "Zeta"]),
+            ("type italic", &["Alpha"]),
+            ("Alpha Bold", &[]),
+            ("WideType-Bold", &[]),
+        ] {
+            let query = query.to_lowercase();
+            let actual: Vec<&str> = families
+                .iter()
+                .filter(|family| family.matches(&query))
+                .map(|family| family.name.as_ref())
+                .collect();
+            assert_eq!(actual, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn font_picker_preserves_same_query_navigation_through_pending_catalogs() {
+        for select_last in [true, false] {
+            let mut navigation = FontNavigation::new(sans_families(1..=15), true, HEIGHT);
+            navigation.search("sans", HEIGHT);
+            if select_last {
+                navigation.move_highlight(false, HEIGHT);
+            } else {
+                navigation.scroll = navigation.scroll_for_height(f32::MAX, HEIGHT);
+            }
+            assert_eq!(navigation.scroll.offset, 360.0);
+            let anchor = navigation.viewport(HEIGHT).first_family.unwrap();
+            let highlighted = navigation.highlighted.clone();
+
+            for count in [15, 16] {
+                navigation.refresh(sans_families(0..count), false, HEIGHT);
+                assert!(navigation.matches.is_empty());
+                assert!(navigation.active_font().is_none());
+                let viewport = navigation.pending_viewport.as_ref().unwrap();
+                assert_eq!(viewport.first_family.as_ref(), Some(&anchor));
+                assert_eq!(viewport.offset, 360.0);
+                assert_eq!(navigation.highlighted, highlighted);
+            }
+
+            navigation.refresh(sans_families(0..=15), true, HEIGHT);
+            assert_eq!(navigation.matches.len(), 16);
+            assert_eq!(navigation.viewport(HEIGHT).first_family, Some(anchor));
+            assert_eq!(navigation.scroll.offset, 360.0 + ROW_HEIGHT);
+            assert_eq!(navigation.highlighted, highlighted);
+            assert_eq!(
+                navigation.active_font().as_deref(),
+                Some(if select_last { "Sans 15" } else { "Sans 00" })
+            );
+            if !select_last {
+                navigation.move_highlight(true, HEIGHT);
+                assert_eq!(navigation.highlighted.as_deref(), Some("Sans 00"));
+                assert_eq!(navigation.scroll.offset, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn font_picker_reveals_a_surviving_highlight_when_the_scroll_anchor_is_gone() {
+        let mut navigation = FontNavigation::new(sans_families(1..=15), true, HEIGHT);
+        navigation.search("sans", HEIGHT);
+        navigation.move_highlight(false, HEIGHT);
+        let anchor = navigation.viewport(HEIGHT).first_family.unwrap();
+        let refreshed =
+            sans_families((0..=15).filter(|index| format!("Sans {index:02}") != anchor));
+        navigation.refresh(refreshed.clone(), false, HEIGHT);
+        navigation.refresh(refreshed, true, HEIGHT);
+        assert!(navigation.match_index(&anchor).is_none());
+        assert_eq!(navigation.active_font().as_deref(), Some("Sans 15"));
+        assert_eq!(navigation.scroll.offset, navigation.scroll.max);
+    }
+
+    #[test]
+    fn font_picker_reveals_a_visible_highlight_after_an_insert_below_the_anchor() {
+        for (scroll_away, expected_offset) in [(false, 406.0), (true, 0.0)] {
+            let initial = sans_families((1..=16).filter(|index| *index != 12));
+            let mut navigation = FontNavigation::new(initial, true, HEIGHT);
+            navigation.search("sans", HEIGHT);
+            navigation.move_highlight(false, HEIGHT);
+            assert_eq!(navigation.scroll.offset, 360.0);
+            assert_eq!(
+                navigation.viewport(HEIGHT).first_family.as_deref(),
+                Some("Sans 08")
+            );
+            if scroll_away {
+                navigation.scroll = navigation.scroll_for_height(0.0, HEIGHT);
+            }
+            let refreshed = sans_families(1..=16);
+            navigation.refresh(refreshed.clone(), false, HEIGHT);
+            navigation.refresh(refreshed, true, HEIGHT);
+            assert_eq!(navigation.scroll.offset, expected_offset);
+            assert_eq!(navigation.highlighted.as_deref(), Some("Sans 16"));
+        }
+    }
+
+    #[test]
+    fn font_picker_does_not_submit_a_removed_highlight_until_the_query_changes() {
+        let mut navigation = FontNavigation::new(sans_families(1..=15), true, HEIGHT);
+        navigation.search("sans", HEIGHT);
+        navigation.move_highlight(false, HEIGHT);
+        let refreshed = sans_families(1..=14);
+        navigation.refresh(refreshed.clone(), false, HEIGHT);
+        navigation.refresh(refreshed, true, HEIGHT);
+        assert_eq!(navigation.highlighted.as_deref(), Some("Sans 15"));
+        assert!(navigation.active_font().is_none());
+
+        navigation.search("sans 01", HEIGHT);
+        assert!(navigation.highlighted.is_none());
+        assert_eq!(navigation.scroll.offset, 0.0);
+        assert_eq!(navigation.active_font().as_deref(), Some("Sans 01"));
+    }
+
+    #[test]
+    fn font_picker_discards_pending_navigation_when_the_query_changes() {
+        let mut navigation = FontNavigation::new(sans_families(1..=15), true, HEIGHT);
+        navigation.search("sans", HEIGHT);
+        navigation.move_highlight(false, HEIGHT);
+        let refreshed = sans_families(0..=15);
+        navigation.refresh(refreshed.clone(), false, HEIGHT);
+        assert!(navigation.pending_viewport.is_some());
+
+        navigation.search("sans 0", HEIGHT);
+        assert!(navigation.pending_viewport.is_none());
+        assert!(navigation.highlighted.is_none());
+        assert!(navigation.active_font().is_none());
+        navigation.refresh(refreshed, true, HEIGHT);
+        assert_eq!(navigation.scroll.offset, 0.0);
+        assert_eq!(navigation.active_font().as_deref(), Some("Sans 00"));
     }
 }

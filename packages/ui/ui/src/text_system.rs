@@ -297,6 +297,13 @@ impl TextSystem {
         names
     }
 
+    /// Get font families and their full font names for search.
+    ///
+    /// A family can occur more than once when it has multiple font faces.
+    pub fn font_families_with_full_names(&self) -> Vec<(String, Option<String>)> {
+        self.platform_text_system.font_families_with_full_names()
+    }
+
     /// Add a font's data to the text system.
     ///
     /// Cached font resolution and line layouts are invalidated after installation.

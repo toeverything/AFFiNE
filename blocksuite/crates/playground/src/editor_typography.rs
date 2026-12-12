@@ -67,6 +67,12 @@ impl PlaygroundView {
     /// Load Source Serif 4 for the editor and its font picker.
     #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
     pub fn register_editor_serif(cx: &ui::App) {
+        Self::register_editor_serif_with_families(cx, &cx.text_system().all_font_names());
+    }
+
+    /// Make Source Serif 4 available. Reuse a list of font families if the caller has one.
+    #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+    pub fn register_editor_serif_with_families(cx: &ui::App, families: &[String]) -> bool {
         use std::borrow::Cow;
 
         const UPRIGHT: &[u8] = include_bytes!(
@@ -76,13 +82,18 @@ impl PlaygroundView {
             "../../../../packages/frontend/component/src/fonts/source-serif-4/SourceSerif4-Italic-VariableFont_opsz,wght.ttf"
         );
 
-        let text = cx.text_system();
         let family = EditorFontStyle::Serif.family();
-        if !text.all_font_names().iter().any(|name| name == family)
-            && let Err(error) = text.add_fonts(vec![Cow::Borrowed(UPRIGHT), Cow::Borrowed(ITALIC)])
+        if families.iter().any(|name| name == family) {
+            return true;
+        }
+        if let Err(error) = cx
+            .text_system()
+            .add_fonts(vec![Cow::Borrowed(UPRIGHT), Cow::Borrowed(ITALIC)])
         {
             eprintln!("Could not register {family}: {error:#}");
+            return false;
         }
+        true
     }
 }
 

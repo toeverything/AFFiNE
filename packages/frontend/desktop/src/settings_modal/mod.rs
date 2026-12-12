@@ -186,6 +186,7 @@ impl RenderOnce for SettingsModal {
         };
         let mode = state.theme;
         let workspace_id = state.store.active_workspace().id.clone();
+        let font_catalog = editor_page::font_catalog(window, app, page == Page::Editor);
         billing_page::BillingVisit::show(&visit, page, app);
         #[cfg(not(target_arch = "wasm32"))]
         if page != Page::Preference {
@@ -250,7 +251,7 @@ impl RenderOnce for SettingsModal {
             .pb(px(20.0))
             .pl(px(side))
             .pr(px(right))
-            .child(self.render_page(page, width < 800.0, &mut stops, window, app));
+            .child(self.render_page(page, width < 800.0, &mut stops, &font_catalog, window, app));
         let pane = scroll_area("desktop.settings.scroll", &page_scroll, body)
             .flex_1()
             .min_w_0();

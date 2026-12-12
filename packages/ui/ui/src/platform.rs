@@ -1208,6 +1208,13 @@ pub trait PlatformTextSystem: Send + Sync {
     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
     /// Get all available font names.
     fn all_font_names(&self) -> Vec<String>;
+    /// Get each available font family with its full font name, if available.
+    fn font_families_with_full_names(&self) -> Vec<(String, Option<String>)> {
+        self.all_font_names()
+            .into_iter()
+            .map(|family| (family, None))
+            .collect()
+    }
     /// Get the font ID for a font descriptor.
     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
     /// Prewarm any system font caches needed to shape text.

@@ -37,13 +37,18 @@ impl HostEditorSettings {
 }
 
 fn editor_typography(font: &EditorFontPreferences, app: &ui::App) -> EditorTypography {
+    use playground::EditorFontStyle::Custom;
+
     let family = font.custom_family.as_ref().filter(|family| {
-        font.style == playground::EditorFontStyle::Custom
-            && app
-                .text_system()
-                .all_font_names()
-                .iter()
-                .any(|name| name == family.as_ref())
+        if font.style != Custom {
+            return false;
+        }
+        let names = app.text_system().all_font_names();
+        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+        if family.as_ref() == playground::EditorFontStyle::Serif.family() {
+            return PlaygroundView::register_editor_serif_with_families(app, &names);
+        }
+        names.iter().any(|name| name == family.as_ref())
     });
     EditorTypography::new(font.style, f32::from(font.size())).with_custom_family(family.cloned())
 }
@@ -135,6 +140,9 @@ impl DesktopEditorHost {
             return;
         }
         self.host_settings.editor_font = font.clone();
+        if self.pane_editors.is_empty() && self.peek_editor.is_none() {
+            return;
+        }
         let typography = editor_typography(font, cx);
         for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
             mounted.entity.update(cx, |view, cx| {

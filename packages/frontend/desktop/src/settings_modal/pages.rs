@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use affine_i18n::Key;
 use ui::{
-    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, px,
+    App, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, Window, div, px,
 };
 use ui_i18n::Locale;
 use ui_tokens::icons;
@@ -144,6 +144,7 @@ impl SettingsModal {
         page: Page,
         stacked: bool,
         stops: &mut FocusStops,
+        font_catalog: &Entity<Option<super::editor_page::FontCatalog>>,
         window: &mut Window,
         app: &mut App,
     ) -> impl IntoElement + use<> {
@@ -163,7 +164,7 @@ impl SettingsModal {
             Page::Editor => (
                 Key::SettingsGeneralEditorTitle.t(locale),
                 Key::SettingsGeneralEditorDesc.t(locale),
-                self.editor_sections(locale, stacked, stops, window, app),
+                self.editor_sections(locale, stacked, stops, font_catalog, window, app),
             ),
             Page::Shortcuts => (
                 Key::SettingsGeneralShortcutsTitle.t(locale),

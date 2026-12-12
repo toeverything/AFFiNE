@@ -9,7 +9,9 @@ mod edgeless_preview;
 mod edgeless_shapes;
 #[cfg(test)]
 mod edgeless_tests;
+mod font_catalog;
 mod font_picker;
+pub(super) use font_catalog::{FontCatalog, font_catalog};
 
 use std::rc::Rc;
 
@@ -380,15 +382,11 @@ impl SettingsModal {
         locale: Locale,
         stacked: bool,
         stops: &mut FocusStops,
+        font_catalog: &Entity<Option<FontCatalog>>,
         window: &mut Window,
         app: &mut App,
     ) -> Vec<Div> {
         use DocMode::{Edgeless, Page as PageMode};
-
-        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-        window.use_keyed_state("settings-editor-serif-font", app, |_, cx| {
-            playground::PlaygroundView::register_editor_serif(cx);
-        });
 
         let palette = self.palette;
         let state = self.shell.read(app).state();
@@ -410,7 +408,8 @@ impl SettingsModal {
 
         let menu = date_format_menu_state(window, app);
         let auto_title_menu = menu.clone();
-        let mut general_rows = self.font_style_rows(locale, stacked, stops, window, app);
+        let mut general_rows =
+            self.font_style_rows(locale, stacked, stops, font_catalog, window, app);
         general_rows.extend([
             control_row(
                 Key::SettingsGeneralFontSize.t(locale),
