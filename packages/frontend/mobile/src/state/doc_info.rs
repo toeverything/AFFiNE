@@ -4,13 +4,21 @@
 use std::collections::BTreeSet;
 
 use affine_client::{
-    BacklinksResult, BreadcrumbDerivation, Origin,
+    BacklinksResult, BreadcrumbDerivation, Origin, Scope,
     doc_backlinks::{DatabaseBacklinkRow, DatabaseBacklinkScan, DocCandidates},
     domain::PropertyKind,
 };
 
+use crate::views::{
+    doc_info_editors::{
+        DOC_INFO_DEFINITION_CONTROL_PREFIX, DOC_INFO_DEFINITION_PREFIX, DOC_INFO_PROPERTY_DONE,
+        DOC_INFO_PROPERTY_FIELD,
+    },
+    doc_info_properties::{DOC_INFO_PROPERTY_PREFIX, property_name},
+};
+
 use super::{
-    CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileDocProperty, TextFieldMut,
+    CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileDocProperty, MobileSheet, TextFieldMut,
     doc_info_cells::{CellEditor, CellRef},
     workspace::next_revision,
 };
@@ -49,12 +57,19 @@ pub(crate) fn unique_property_name(name: &str, taken: &[&str]) -> String {
     candidate
 }
 
-/// What the field of `Doc Info` edits: the value of a workspace property, or a cell of a
-/// database row.
+/// What the field of `Doc Info` edits: a property value, a property name, or a database cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum FieldOwner {
     Property(String),
+    PropertyName { scope: Scope, id: String },
     Cell(CellRef),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PropertyDefinitionChange<'a> {
+    Name(&'a str),
+    Visibility(&'static str),
+    Delete,
 }
 
 /// The value in the field of `Doc Info`: where it belongs and the text that the field started
@@ -93,13 +108,20 @@ pub(crate) struct DocInfoContext {
     /// Whether the type list of `+ Add property` shows.
     pub(crate) add_property_open: bool,
     pub(crate) editing: Option<PropertyEdit>,
+    pub(crate) reveal_definition: bool,
+    pub(crate) definition_span: std::cell::Cell<Option<(f32, f32)>>,
+    pub(crate) definition_label_height: std::cell::Cell<f32>,
 }
 
-/// The property value that `Doc Info` edits.
+/// The property or cell that `Doc Info` edits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PropertyEdit {
     /// A `text` or `number` value in the field of its row.
     Field(String),
+    Definition {
+        property_id: String,
+        confirm_delete: bool,
+    },
     /// A `date` value in the calendar below its row, which shows the month of `month`.
     Date { property_id: String, month: String },
     /// A cell of a database row, in the editor of its column type.
@@ -113,6 +135,9 @@ impl PropertyEdit {
             Self::Field(id)
             | Self::Date {
                 property_id: id, ..
+            }
+            | Self::Definition {
+                property_id: id, ..
             } => Some(id),
             Self::Cell { .. } => None,
         }
@@ -124,6 +149,10 @@ impl FieldOwner {
     pub(crate) fn edit(&self) -> PropertyEdit {
         match self {
             Self::Property(id) => PropertyEdit::Field(id.clone()),
+            Self::PropertyName { id, .. } => PropertyEdit::Definition {
+                property_id: id.clone(),
+                confirm_delete: false,
+            },
             Self::Cell(cell) => PropertyEdit::Cell {
                 cell: cell.clone(),
                 editor: CellEditor::Field,
@@ -151,6 +180,9 @@ impl MobileAppState {
             opened: next_revision(),
             add_property_open: false,
             editing: None,
+            reveal_definition: false,
+            definition_span: std::cell::Cell::new(None),
+            definition_label_height: std::cell::Cell::new(Self::BACKLINK_ROW_HEIGHT),
         }
     }
 
@@ -283,6 +315,7 @@ impl MobileAppState {
             return false;
         };
         info.add_property_open = !info.add_property_open;
+        info.editing = None;
         true
     }
 
@@ -298,9 +331,6 @@ impl MobileAppState {
         if self.active_workspace_id() != ws_id || !self.can_create_workspace_property() {
             return false;
         }
-        if let Some(info) = self.page_session.doc_info.as_mut() {
-            info.add_property_open = false;
-        }
         let ws = self.active_workspace_mut();
         if ws.doc_properties.iter().any(|property| property.id == id) {
             return false;
@@ -314,7 +344,235 @@ impl MobileAppState {
         };
         ws.doc_properties.insert(0, property);
         ws.navigation_revision = next_revision();
+        if let Some(info) = self.page_session.doc_info.as_mut() {
+            info.add_property_open = false;
+            info.editing = Some(PropertyEdit::Definition {
+                property_id: id.to_owned(),
+                confirm_delete: false,
+            });
+            info.reveal_definition = true;
+        }
         true
+    }
+
+    pub(crate) fn doc_property_definition_open(&self) -> Option<(&str, bool)> {
+        match self.page_session.doc_info.as_ref()?.editing.as_ref()? {
+            PropertyEdit::Definition {
+                property_id,
+                confirm_delete,
+            } => Some((property_id, *confirm_delete)),
+            _ => None,
+        }
+    }
+
+    /// Keep the open definition and its draft aligned with the projected workspace properties.
+    pub(crate) fn reconcile_projected_property_definition(&mut self) {
+        let open_id = self.doc_property_definition_open().map(|(id, _)| id);
+        let name_target = self
+            .page_session
+            .property_field_target
+            .as_ref()
+            .and_then(|target| {
+                let FieldOwner::PropertyName { scope, id } = &target.owner else {
+                    return None;
+                };
+                (self.active_workspace().scope == *scope).then_some((id.as_str(), &target.initial))
+            });
+        let Some(id) = open_id.or(name_target.map(|(id, _)| id)) else {
+            return;
+        };
+        let property = self
+            .active_workspace()
+            .doc_properties
+            .iter()
+            .find(|property| property.id == id && ADDABLE_PROPERTY_KINDS.contains(&property.kind));
+        if let Some(property) = property {
+            if let Some((_, initial)) = name_target.filter(|(name_id, _)| *name_id == id) {
+                let name = property_name(property, self.locale());
+                if *initial != name
+                    && let Some(target) = self.page_session.property_field_target.as_mut()
+                {
+                    target.initial.clone_from(&name);
+                    self.page_session.property_field.set(name);
+                }
+            }
+            return;
+        }
+
+        let closes_definition = open_id == Some(id);
+        let clears_field = name_target.is_some_and(|(name_id, _)| name_id == id);
+        let restores_focus = self.active_sheet == MobileSheet::DocInfo
+            && self.focused_a11y_id.as_deref().is_some_and(|focus| {
+                (closes_definition && focus.starts_with(DOC_INFO_DEFINITION_CONTROL_PREFIX))
+                    || ((closes_definition || clears_field)
+                        && matches!(focus, DOC_INFO_PROPERTY_FIELD | DOC_INFO_PROPERTY_DONE))
+                    || focus.strip_prefix(DOC_INFO_DEFINITION_PREFIX) == Some(id)
+                    || focus.strip_prefix(DOC_INFO_PROPERTY_PREFIX) == Some(id)
+            });
+        if clears_field {
+            self.cancel_doc_property_field();
+            self.page_session.property_field_span.set(None);
+        }
+        if closes_definition && let Some(info) = self.page_session.doc_info.as_mut() {
+            info.editing = None;
+            info.reveal_definition = false;
+            info.definition_span.set(None);
+        }
+        if restores_focus {
+            self.focused_a11y_id = Some("app.sheet.dialog".to_owned());
+        }
+    }
+
+    pub(crate) fn toggle_doc_property_definition(&mut self, id: &str) -> bool {
+        if !self.doc_property_definition_exists(id) {
+            return false;
+        }
+        let Some(info) = self.page_session.doc_info.as_mut() else {
+            return false;
+        };
+        info.add_property_open = false;
+        if matches!(&info.editing, Some(PropertyEdit::Definition { property_id, .. }) if property_id == id)
+        {
+            info.editing = None;
+            info.reveal_definition = false;
+        } else {
+            info.editing = Some(PropertyEdit::Definition {
+                property_id: id.to_owned(),
+                confirm_delete: false,
+            });
+            info.reveal_definition = true;
+        }
+        true
+    }
+
+    pub(crate) fn set_doc_property_delete_confirm(&mut self, confirm: bool) -> bool {
+        if !self.can_create_workspace_property() {
+            return false;
+        }
+        let Some(info) = self.page_session.doc_info.as_mut() else {
+            return false;
+        };
+        let Some(PropertyEdit::Definition { confirm_delete, .. }) = &mut info.editing else {
+            return false;
+        };
+        *confirm_delete = confirm;
+        info.reveal_definition = true;
+        true
+    }
+
+    pub(crate) fn dismiss_doc_property_definition(&mut self) -> bool {
+        let Some((_, confirm_delete)) = self.doc_property_definition_open() else {
+            return false;
+        };
+        if confirm_delete && self.set_doc_property_delete_confirm(false) {
+            return true;
+        }
+        if let Some(info) = self.page_session.doc_info.as_mut() {
+            info.reveal_definition = false;
+            info.editing = None;
+        }
+        true
+    }
+
+    pub(crate) fn doc_property_definition_exists(&self, id: &str) -> bool {
+        self.active_workspace()
+            .doc_properties
+            .iter()
+            .any(|property| property.id == id && ADDABLE_PROPERTY_KINDS.contains(&property.kind))
+    }
+
+    pub(crate) fn edit_doc_property_definition_scoped(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        change: PropertyDefinitionChange<'_>,
+    ) -> bool {
+        if self.active_workspace().scope != *scope
+            || !self.can_create_workspace_property()
+            || !self.doc_property_definition_exists(id)
+        {
+            return false;
+        }
+        let ws = self.active_workspace_mut();
+        let Some(index) = ws
+            .doc_properties
+            .iter()
+            .position(|property| property.id == id)
+        else {
+            return false;
+        };
+        let property = &mut ws.doc_properties[index];
+        match change {
+            PropertyDefinitionChange::Name(name) if property.name != name => {
+                name.clone_into(&mut property.name)
+            }
+            PropertyDefinitionChange::Visibility(show) if property.show != show => {
+                show.clone_into(&mut property.show)
+            }
+            PropertyDefinitionChange::Delete => {
+                ws.doc_properties.remove(index);
+            }
+            _ => return false,
+        }
+        ws.navigation_revision = next_revision();
+        if matches!(change, PropertyDefinitionChange::Delete)
+            && self
+                .doc_property_definition_open()
+                .is_some_and(|(open, _)| open == id)
+            && let Some(info) = self.page_session.doc_info.as_mut()
+        {
+            info.editing = None;
+            info.reveal_definition = false;
+        }
+        true
+    }
+
+    pub(crate) fn start_doc_property_name(&mut self, id: &str, name: String) -> bool {
+        if self.doc_property_definition_open() != Some((id, false))
+            || !self.can_create_workspace_property()
+            || !self.doc_property_definition_exists(id)
+        {
+            return false;
+        }
+        let Some(doc_id) = self.page_doc_id().map(str::to_owned) else {
+            return false;
+        };
+        let scope = self.active_workspace().scope.clone();
+        self.page_session.property_field.set(name.clone());
+        self.page_session.property_field_target = Some(PropertyFieldTarget {
+            ws_id: scope.workspace_id.clone(),
+            doc_id,
+            owner: FieldOwner::PropertyName {
+                scope,
+                id: id.to_owned(),
+            },
+            initial: name,
+            cell_row: None,
+        });
+        true
+    }
+
+    pub(crate) fn take_doc_property_name(&mut self) -> Option<(Scope, String, String)> {
+        let (target, text) =
+            self.take_field_if(|owner| matches!(owner, FieldOwner::PropertyName { .. }))?;
+        let FieldOwner::PropertyName { scope, id } = target.owner else {
+            return None;
+        };
+        (text != target.initial).then_some((scope, id, text))
+    }
+
+    pub(crate) fn doc_property_name_field_shown(&self) -> bool {
+        let Some(PropertyFieldTarget {
+            owner: FieldOwner::PropertyName { scope, id },
+            ..
+        }) = &self.page_session.property_field_target
+        else {
+            return false;
+        };
+        self.doc_property_definition_open() == Some((id, false))
+            && self.active_workspace().scope == *scope
+            && self.can_create_workspace_property()
+            && self.doc_property_definition_exists(id)
     }
 
     /// Start to edit the value of property `property_id` of the open document, or stop when
@@ -352,7 +610,13 @@ impl MobileAppState {
         let Some(info) = self.page_session.doc_info.as_mut() else {
             return false;
         };
-        if info.editing.as_ref().and_then(PropertyEdit::property_id) == Some(property_id) {
+        if info
+            .editing
+            .as_ref()
+            .filter(|edit| matches!(edit, PropertyEdit::Field(_) | PropertyEdit::Date { .. }))
+            .and_then(PropertyEdit::property_id)
+            == Some(property_id)
+        {
             info.editing = None;
         } else {
             if matches!(edit, PropertyEdit::Field(_)) {
@@ -437,7 +701,9 @@ impl MobileAppState {
             .page_session
             .property_field_target
             .take_if(|target| owns(&target.owner))?;
-        if let Some(info) = self.page_session.doc_info.as_mut() {
+        if !matches!(target.owner, FieldOwner::PropertyName { .. })
+            && let Some(info) = self.page_session.doc_info.as_mut()
+        {
             let field = target.owner.edit();
             info.editing.take_if(|edit| *edit == field);
         }
@@ -448,15 +714,7 @@ impl MobileAppState {
 
     /// End the edit of a `text` or `number` value and write nothing.
     pub(crate) fn cancel_doc_property_field(&mut self) -> bool {
-        let Some(target) = self.page_session.property_field_target.take() else {
-            return false;
-        };
-        if let Some(info) = self.page_session.doc_info.as_mut() {
-            let field = target.owner.edit();
-            info.editing.take_if(|edit| *edit == field);
-        }
-        self.page_session.property_field.clear();
-        true
+        self.take_field_if(|_| true).is_some()
     }
 
     /// End the edit of a `date` value of the open `Doc Info` and return the document and the
@@ -488,6 +746,7 @@ impl MobileAppState {
         let field = owner.edit();
         let property_id = match owner {
             FieldOwner::Property(id) => id,
+            FieldOwner::PropertyName { .. } => return self.doc_property_name_field_shown(),
             FieldOwner::Cell(cell) => {
                 return self.page_session.doc_info.as_ref().is_some_and(|info| {
                     info.editing.as_ref() == Some(&field) && info.database_open.contains(&cell.row)

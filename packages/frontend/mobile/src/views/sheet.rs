@@ -537,9 +537,13 @@ pub(super) fn render_active_sheet(
             ));
         }
         MobileSheet::DocInfo => {
+            let horizontal = overlay_safe.inline_start
+                + overlay_safe.inline_end
+                + px(2.0 * super::sheet_motion::sheet_content_padding(viewport_h));
+            let content_width = f32::from(window.viewport_size().width - horizontal);
             content = content.child(super::doc_info_sheet::render_doc_info_content(
                 state,
-                viewport_h,
+                (viewport_h, content_width),
                 accepts_input,
                 text_focus,
                 palette,

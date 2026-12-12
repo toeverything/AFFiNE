@@ -14,11 +14,14 @@ use ui_tokens::{IconDef, icons};
 
 use crate::a11y::a11y_bounds_probe_clipped;
 use crate::locale_format;
-use crate::state::{ADDABLE_PROPERTY_KINDS, CLOUD_FIELD_TEXT_SIZE, MobileAppState, PropertyEdit};
+use crate::state::{
+    ADDABLE_PROPERTY_KINDS, CLOUD_FIELD_TEXT_SIZE, MobileAppState, MobileDocProperty,
+    PropertyDefinitionChange, PropertyEdit,
+};
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
-    doc_info_properties::{BORDER, property_icon},
+    doc_info_properties::{BORDER, property_icon, property_name},
     doc_info_sheet::{info_row, info_row_frame},
     field_text::{FieldText, LineText, field_text},
     row_dir,
@@ -34,6 +37,32 @@ pub(crate) const DOC_INFO_ADD_PROPERTY: &str = "mobile.sheet.doc_info.add_proper
 pub(crate) const DOC_INFO_PROPERTY_FIELD: &str = "mobile.sheet.doc_info.property_field";
 /// Accessibility ID of the button that writes the edited value.
 pub(crate) const DOC_INFO_PROPERTY_DONE: &str = "mobile.sheet.doc_info.property_done_btn";
+pub(crate) const DOC_INFO_DEFINITION_PREFIX: &str = "mobile.sheet.doc_info.definition.";
+pub(crate) const DOC_INFO_DEFINITION_CONTROL_PREFIX: &str = "mobile.sheet.doc_info.edit.";
+pub(crate) const DOC_INFO_DEFINITION_NAME: &str = "mobile.sheet.doc_info.edit.name";
+pub(crate) const DOC_INFO_DEFINITION_DELETE: &str = "mobile.sheet.doc_info.edit.delete";
+pub(crate) const DOC_INFO_DEFINITION_CANCEL: &str = "mobile.sheet.doc_info.edit.cancel";
+pub(crate) const DOC_INFO_DEFINITION_CONFIRM: &str = "mobile.sheet.doc_info.edit.confirm";
+pub(crate) const DOC_INFO_DEFINITION_TYPE: &str = "mobile.sheet.doc_info.edit.type";
+pub(crate) const DOC_INFO_DEFINITION_DELETE_MESSAGE: &str =
+    "mobile.sheet.doc_info.edit.delete_message";
+pub(crate) const DOC_INFO_VISIBILITY: [(&str, &str, Key); 3] = [
+    (
+        "mobile.sheet.doc_info.edit.show",
+        "always-show",
+        Key::SettingsWorkspaceVisibilityAlwaysShow,
+    ),
+    (
+        "mobile.sheet.doc_info.edit.hide_empty",
+        "hide-when-empty",
+        Key::SettingsWorkspaceVisibilityHideWhenEmpty,
+    ),
+    (
+        "mobile.sheet.doc_info.edit.hide",
+        "always-hide",
+        Key::SettingsWorkspaceVisibilityAlwaysHide,
+    ),
+];
 /// Accessibility IDs of the buttons that show the previous and the next month.
 pub(crate) const DOC_INFO_DATE_PREV: &str = "mobile.sheet.doc_info.date.prev_btn";
 pub(crate) const DOC_INFO_DATE_NEXT: &str = "mobile.sheet.doc_info.date.next_btn";
@@ -167,11 +196,16 @@ pub(super) fn render_property_field_row(
     cx: &mut Context<MobileShellView>,
 ) -> ui::Stateful<ui::Div> {
     let field = &state.page_session.property_field;
+    let definition = state.doc_property_name_field_shown();
     let inner = field_text(
         FieldText {
             id: DOC_INFO_PROPERTY_FIELD,
             line: LineText::from_field_state(field, CLOUD_FIELD_TEXT_SIZE, focused, false),
-            placeholder: Key::MobileShellPropertyEmpty.t(locale),
+            placeholder: if definition {
+                Key::SettingsWorkspaceUnnamed.t(locale)
+            } else {
+                Key::MobileShellPropertyEmpty.t(locale)
+            },
             scroll: field.scroll,
             scroll_slot: |s| &mut s.page_session.property_field.scroll,
         },
@@ -248,18 +282,237 @@ pub(super) fn render_property_field_row(
     info_row_frame(row_id, dir, false, None)
         .pe(px(0.0), dir)
         .child(icon(icon_def, 18.0, palette.text_secondary))
-        .child(
-            div()
-                .w(px(96.0))
-                .flex_shrink(0.0)
-                .truncate()
-                .text_size(px(14.0))
-                .text_color(palette.text_primary)
-                .align_start_for(dir)
-                .child(name.to_string()),
-        )
+        .when(!definition, |row| {
+            row.child(
+                div()
+                    .w(px(96.0))
+                    .flex_shrink(0.0)
+                    .truncate()
+                    .text_size(px(14.0))
+                    .text_color(palette.text_primary)
+                    .align_start_for(dir)
+                    .child(name.to_string()),
+            )
+        })
         .child(input)
         .child(done)
+}
+
+pub(crate) struct DefinitionItem {
+    pub(crate) id: &'static str,
+    pub(crate) label: String,
+    pub(crate) detail: String,
+    pub(crate) icon: IconDef,
+    pub(crate) control: Option<bool>,
+    pub(crate) selected: bool,
+}
+
+impl DefinitionItem {
+    pub(crate) fn wraps_label(&self) -> bool {
+        matches!(
+            self.id,
+            DOC_INFO_DEFINITION_DELETE_MESSAGE | DOC_INFO_DEFINITION_NAME
+        )
+    }
+}
+
+pub(crate) fn property_definition_items(
+    state: &MobileAppState,
+    property: &MobileDocProperty,
+    confirming: bool,
+) -> Vec<DefinitionItem> {
+    let locale = state.locale();
+    let writable = state.can_create_workspace_property();
+    let name = property_name(property, locale);
+    let kind_icon = property_icon(property.kind);
+    let action = |id, icon, label: String| DefinitionItem {
+        id,
+        label,
+        detail: String::new(),
+        icon,
+        control: Some(writable),
+        selected: false,
+    };
+    let delete = Key::SettingsWorkspaceDeleteProperty.t(locale);
+    if confirming && writable {
+        return vec![
+            DefinitionItem {
+                control: None,
+                ..action(
+                    DOC_INFO_DEFINITION_DELETE_MESSAGE,
+                    icons::DELETE,
+                    affine_i18n::settings_workspace_delete_property_desc(locale, &name),
+                )
+            },
+            action(DOC_INFO_DEFINITION_CONFIRM, icons::DELETE, delete.into()),
+            action(
+                DOC_INFO_DEFINITION_CANCEL,
+                icons::CLOSE,
+                Key::MobileShellCancelLabel.t(locale).into(),
+            ),
+        ];
+    }
+    let mut items = vec![
+        DefinitionItem {
+            control: writable.then_some(true),
+            ..action(DOC_INFO_DEFINITION_NAME, icons::EDIT, name)
+        },
+        DefinitionItem {
+            detail: property_kind_name(property.kind, locale).into(),
+            control: None,
+            ..action(
+                DOC_INFO_DEFINITION_TYPE,
+                kind_icon,
+                Key::SettingsWorkspacePropertyType.t(locale).into(),
+            )
+        },
+    ];
+    let current = match property.show.as_str() {
+        "hide-when-empty" | "always-hide" => property.show.as_str(),
+        _ => "always-show",
+    };
+    for (id, show, key) in DOC_INFO_VISIBILITY {
+        let icon = if show == "always-show" {
+            icons::VIEW
+        } else {
+            icons::INVISIBLE
+        };
+        items.push(DefinitionItem {
+            selected: current == show,
+            ..action(id, icon, key.t(locale).into())
+        });
+    }
+    items.push(action(
+        DOC_INFO_DEFINITION_DELETE,
+        icons::DELETE,
+        delete.into(),
+    ));
+    items
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_property_definition(
+    state: &MobileAppState,
+    property: &MobileDocProperty,
+    confirm_delete: bool,
+    accepts_input: bool,
+    visible: &dyn Fn(f32) -> bool,
+    top: &mut f32,
+    text_focus: (&FocusHandle, bool),
+    palette: MobilePalette,
+    dir: Direction,
+    content_width: f32,
+    a11y_bounds: &A11yBoundsMap,
+    window: &Window,
+    cx: &mut Context<MobileShellView>,
+) -> Vec<ui::AnyElement> {
+    property_definition_items(state, property, confirm_delete)
+        .into_iter()
+        .map(|item| {
+            let id = item.id;
+            let mut height = ROW_H;
+            let published = visible(*top);
+            let name_field =
+                id == DOC_INFO_DEFINITION_NAME && state.doc_property_name_field_shown();
+            let mut row = if item.wraps_label() && !name_field {
+                let line_height = px(20.0);
+                let font_size = px(14.0);
+                let mut run = window.text_style().to_run(item.label.len());
+                run.font = ui::font(ui_tokens::FONT_SANS);
+                let direction = if dir.is_rtl() {
+                    ui::BaseDirection::Rtl
+                } else {
+                    ui::BaseDirection::Ltr
+                };
+                let text: ui::SharedString = item.label.into();
+                let shows_icon = item.control == Some(true);
+                let icon_width = if shows_icon { 28.0 } else { 0.0 };
+                let wrap_width = px((content_width - 34.0 - icon_width).max(1.0));
+                if let Ok(lines) = window.text_system().shape_text_with_direction(
+                    text.clone(),
+                    font_size,
+                    &[run],
+                    Some(wrap_width),
+                    None,
+                    direction,
+                ) {
+                    let text_height: f32 = lines
+                        .iter()
+                        .map(|line| f32::from(line.size(line_height).height))
+                        .sum();
+                    height = height.max(text_height + 16.0 + BORDER);
+                }
+                if let Some(info) = &state.page_session.doc_info {
+                    info.definition_label_height.set(height);
+                }
+                info_row_frame(
+                    id.into(),
+                    dir,
+                    published && visible(*top + height - ROW_H),
+                    Some(a11y_bounds),
+                )
+                .h(px(height))
+                .ps(px(20.0), dir)
+                .when(shows_icon, |row| {
+                    row.child(icon(item.icon, 18.0, palette.text_secondary))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .font_family(ui_tokens::FONT_SANS)
+                        .text_size(font_size)
+                        .line_height(line_height)
+                        .text_color(palette.text_primary)
+                        .align_start_for(dir)
+                        .child(text),
+                )
+            } else if name_field {
+                state
+                    .page_session
+                    .property_field_span
+                    .set(Some((*top, *top + ROW_H)));
+                render_property_field_row(
+                    state,
+                    (id.into(), property_icon(property.kind), &item.label),
+                    published,
+                    text_focus,
+                    palette,
+                    dir,
+                    state.locale(),
+                    a11y_bounds,
+                    window,
+                    cx,
+                )
+            } else {
+                info_row(
+                    id.into(),
+                    (item.icon, &item.label, item.detail),
+                    item.selected,
+                    palette,
+                    dir,
+                    published,
+                    Some(a11y_bounds),
+                )
+                .ps(px(20.0), dir)
+                .when(item.control == Some(false), |row| row.opacity(0.55))
+                .when(item.selected, |row| {
+                    row.child(icon(icons::DONE, 16.0, palette.accent))
+                })
+            };
+            if accepts_input && item.control == Some(true) && !name_field {
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    let now_ms = this.now_ms(cx);
+                    this.activate_doc_property_definition_control(id, now_ms);
+                    cx.notify();
+                }));
+            }
+            *top += height;
+            row.border_t(px(BORDER))
+                .border_color(palette.border)
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// The calendar of the edited `date` value below its row: the month with the buttons to the
@@ -383,6 +636,62 @@ pub(super) fn render_date_picker(
 }
 
 impl MobileShellView {
+    fn activate_doc_property_definition_control(&mut self, node_id: &str, now_ms: f64) -> bool {
+        if !self.state.can_create_workspace_property() {
+            return false;
+        }
+        let Some((id, confirming)) = self.state.doc_property_definition_open() else {
+            return false;
+        };
+        let id = id.to_owned();
+        if confirming {
+            return match node_id {
+                DOC_INFO_DEFINITION_CANCEL => self.state.set_doc_property_delete_confirm(false),
+                DOC_INFO_DEFINITION_CONFIRM => {
+                    let scope = self.state.active_workspace().scope.clone();
+                    self.edit_doc_property_definition_action(
+                        &scope,
+                        &id,
+                        PropertyDefinitionChange::Delete,
+                        now_ms,
+                    )
+                }
+                _ => false,
+            };
+        }
+        if node_id == DOC_INFO_DEFINITION_NAME {
+            let Some(property) = self
+                .state
+                .active_workspace()
+                .doc_properties
+                .iter()
+                .find(|property| property.id == id)
+            else {
+                return false;
+            };
+            let name = property_name(property, self.state.locale());
+            return self.state.start_doc_property_name(&id, name);
+        }
+        if node_id == DOC_INFO_DEFINITION_DELETE {
+            self.commit_doc_property_field(now_ms);
+            return self.state.set_doc_property_delete_confirm(true);
+        }
+        let Some((_, visibility, _)) = DOC_INFO_VISIBILITY
+            .into_iter()
+            .find(|(action, ..)| *action == node_id)
+        else {
+            return false;
+        };
+        self.commit_doc_property_field(now_ms);
+        let scope = self.state.active_workspace().scope.clone();
+        self.edit_doc_property_definition_action(
+            &scope,
+            &id,
+            PropertyDefinitionChange::Visibility(visibility),
+            now_ms,
+        )
+    }
+
     /// Run the accessibility action of a control of the property editors or the database rows
     /// of `Doc Info`. The checkbox, tag, and link rows take their action elsewhere.
     pub(crate) fn perform_doc_info_a11y_action(
@@ -394,6 +703,16 @@ impl MobileShellView {
             return false;
         }
         let now_ms = self.now_ms(cx);
+        if let Some(id) = node_id.strip_prefix(DOC_INFO_DEFINITION_PREFIX) {
+            if !self.state.doc_property_definition_exists(id) {
+                return false;
+            }
+            self.commit_doc_property_field(now_ms);
+            return self.state.toggle_doc_property_definition(id);
+        }
+        if node_id.starts_with(DOC_INFO_DEFINITION_CONTROL_PREFIX) {
+            return self.activate_doc_property_definition_control(node_id, now_ms);
+        }
         match node_id {
             DOC_INFO_ADD_PROPERTY => {
                 self.commit_doc_property_field(now_ms);

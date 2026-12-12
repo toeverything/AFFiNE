@@ -2,11 +2,12 @@
 //! [`MobileWorkspaceBridge`].
 
 use affine_client::{
-    ClientError, ClientResult, EditorDocSummary, Origin, WorkspaceSession, domain::PropertyKind,
+    ClientError, ClientResult, EditorDocSummary, Origin, Scope, WorkspaceSession,
+    domain::PropertyKind,
 };
 use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef};
 
-use crate::state::{DocMode, MobileAppState, property_kind_wire};
+use crate::state::{DocMode, MobileAppState, PropertyDefinitionChange, property_kind_wire};
 
 use super::MobileWorkspaceBridge;
 
@@ -335,6 +336,36 @@ impl MobileWorkspaceBridge {
         Ok(state.insert_doc_property_scoped(ws_id, &id, kind, &stored))
     }
 
+    /// Write a workspace property definition and mirror the committed change into the shell.
+    pub(crate) fn edit_doc_property_definition(
+        &mut self,
+        state: &mut MobileAppState,
+        scope: &Scope,
+        id: &str,
+        change: PropertyDefinitionChange<'_>,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        if scope.workspace_id != self.session.space_id()
+            || state.active_workspace().scope != *scope
+            || !state.can_create_workspace_property()
+            || !state.doc_property_definition_exists(id)
+        {
+            return Ok(false);
+        }
+        let (name, show, delete) = match change {
+            PropertyDefinitionChange::Name(name) => (Some(name), None, false),
+            PropertyDefinitionChange::Visibility(show) => (None, Some(show), false),
+            PropertyDefinitionChange::Delete => (None, None, true),
+        };
+        if !self
+            .session
+            .edit_custom_property(id, name, show, delete, now_ms)?
+        {
+            return Ok(false);
+        }
+        Ok(state.edit_doc_property_definition_scoped(scope, id, change))
+    }
+
     /// Persist a primary mode in `db$docProperties` and mirror into `MobileAppState`.
     pub fn set_doc_primary_mode(
         &mut self,
@@ -525,5 +556,101 @@ impl MobileWorkspaceBridge {
         } else {
             self.trash_document(state, ws_id, doc_id, now_ms)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use affine_client::{HostKind, SqliteWorkspaceStore};
+    use ui_tokens::ThemeMode;
+
+    #[tokio::test]
+    async fn doc_info_definition_edits_and_delete_survive_sqlite_reopen() {
+        let workspace_id = "ws-mobile-rust";
+        let path = std::env::temp_dir().join(format!("doc-info-definition-{}", std::process::id()));
+        let open = || SqliteWorkspaceStore::open(&path, "workspace", "local", workspace_id);
+        async fn load(store: &SqliteWorkspaceStore, actor: u64) -> WorkspaceSession {
+            store
+                .load_workspace_session(
+                    affine_store::LOCAL_USER_ID,
+                    actor,
+                    HostKind::Native,
+                    "local",
+                    "https://app.affine.pro",
+                    0,
+                )
+                .await
+                .unwrap()
+        }
+        let store = open().await.unwrap();
+        let mut bridge = MobileWorkspaceBridge::new(load(&store, 9823).await);
+        let mut state =
+            crate::seed_showcase_state(crate::Locale::En, ThemeMode::Light, "2026-12-06");
+        bridge.sync_into_state(&mut state, 1);
+        let scope = state.active_workspace().scope.clone();
+        for (kind, name) in [
+            (PropertyKind::Text, "Text"),
+            (PropertyKind::Checkbox, "Checkbox"),
+        ] {
+            assert!(
+                bridge
+                    .create_doc_property(&mut state, workspace_id, kind, name, 2)
+                    .unwrap()
+            );
+        }
+        let removed = state.active_workspace().doc_properties[0].id.clone();
+        let kept = state.active_workspace().doc_properties[1].id.clone();
+        for (id, change) in [
+            (&kept, PropertyDefinitionChange::Name("Release")),
+            (
+                &kept,
+                PropertyDefinitionChange::Visibility("hide-when-empty"),
+            ),
+            (&removed, PropertyDefinitionChange::Delete),
+        ] {
+            assert!(
+                bridge
+                    .edit_doc_property_definition(&mut state, &scope, id, change, 3)
+                    .unwrap()
+            );
+        }
+        state.active_workspace_mut().catalog_read_only = true;
+        assert!(
+            !bridge
+                .edit_doc_property_definition(
+                    &mut state,
+                    &scope,
+                    &kept,
+                    PropertyDefinitionChange::Name("Forbidden"),
+                    4
+                )
+                .unwrap()
+        );
+        bridge
+            .flush_session_mutations(&state, &store, 5)
+            .await
+            .unwrap();
+        store.checkpoint().await.unwrap();
+        store.close().await;
+
+        let reopened = open().await.unwrap();
+        let mut bridge = MobileWorkspaceBridge::new(load(&reopened, 9824).await);
+        bridge.sync_into_state(&mut state, 6);
+        let properties = &state.active_workspace().doc_properties;
+        assert_eq!(properties.len(), 1);
+        assert_eq!(properties[0].id, kept);
+        assert_eq!(properties[0].name, "Release");
+        assert_eq!(properties[0].show, "hide-when-empty");
+        {
+            let directory = bridge.session().directory().lock_directory();
+            assert!(
+                WorkspaceSession::custom_property_definitions(directory.db())
+                    .iter()
+                    .any(|row| { row.id == removed && row.is_deleted == Some(true) })
+            );
+        }
+        reopened.close().await;
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

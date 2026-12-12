@@ -473,6 +473,14 @@ impl MobileShellView {
     /// Write the value that the field of the edited property or cell of `Doc Info` holds, and
     /// end the edit.
     pub fn commit_doc_property_field(&mut self, now_ms: f64) -> bool {
+        if let Some((scope, id, name)) = self.state.take_doc_property_name() {
+            return self.edit_doc_property_definition_action(
+                &scope,
+                &id,
+                crate::state::PropertyDefinitionChange::Name(&name),
+                now_ms,
+            );
+        }
         if let Some((row, column, edit)) = self.state.take_doc_cell_field() {
             return self.write_database_cell(&row, &column, edit, now_ms);
         }
@@ -502,7 +510,11 @@ impl MobileShellView {
         kind: affine_client::domain::PropertyKind,
         now_ms: f64,
     ) -> bool {
-        if !self.state.can_create_workspace_property() {
+        if self.state.active_sheet != crate::state::MobileSheet::DocInfo
+            || !self.state.can_create_workspace_property()
+            || crate::state::property_kind_wire(kind).is_none()
+            || !self.doc_info_bridge_matches_workspace()
+        {
             return false;
         }
         let ws_id = self.state.active_workspace_id().to_string();
@@ -528,6 +540,35 @@ impl MobileShellView {
         let name = crate::state::unique_property_name(name, &names);
         self.state
             .insert_doc_property_scoped(&ws_id, &format!("{seed:x}"), kind, &name)
+    }
+
+    pub(crate) fn edit_doc_property_definition_action(
+        &mut self,
+        scope: &affine_client::Scope,
+        id: &str,
+        change: crate::state::PropertyDefinitionChange<'_>,
+        now_ms: f64,
+    ) -> bool {
+        if !self.doc_info_bridge_matches_workspace() {
+            return false;
+        }
+        let time = self.doc_edit_time_ms(now_ms);
+        if let Some(shared) = &self.workspace_bridge {
+            let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
+            return bridge
+                .edit_doc_property_definition(&mut self.state, scope, id, change, time)
+                .unwrap_or_default();
+        }
+        self.state
+            .edit_doc_property_definition_scoped(scope, id, change)
+    }
+
+    fn doc_info_bridge_matches_workspace(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(connection) = &self.connection {
+            return connection.is_workspace(self.state.active_workspace());
+        }
+        true
     }
 
     /// Single authoritative UI entry point for removing a document's journal date.

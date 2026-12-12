@@ -624,6 +624,212 @@ fn immersive_edgeless_chrome_follows_canvas_taps_and_hides_after_three_seconds()
 }
 
 #[test]
+fn doc_info_opens_the_head_inserted_definition_after_scrolling_and_edits_it() {
+    use ui::{Edges, EntityInputHandler, WindowInsets};
+
+    let mut state = doc_info_with_links_and_properties();
+    let workspace = state.active_workspace_mut();
+    workspace
+        .doc_properties
+        .extend((0..14).map(|index| MobileDocProperty {
+            id: format!("fixture-{index}"),
+            name: format!("Property {index}"),
+            kind: PropertyKind::Text,
+            show: "always-show".into(),
+            values: Default::default(),
+        }));
+    let shell = Shell::launch(390, 844, state);
+    let update = |callback: &mut dyn FnMut(
+        &mut MobileShellView,
+        &mut ui::Window,
+        &mut ui::Context<MobileShellView>,
+    )| {
+        shell
+            .app
+            .update(|cx| {
+                shell.window.update(cx, |view, window, cx| {
+                    callback(view, window, cx);
+                    cx.notify();
+                })
+            })
+            .expect("update");
+        shell.headless.request_frame();
+    };
+    let key = |key: &'static str| {
+        shell
+            .headless
+            .dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
+                keystroke: ui::Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        shell.platform.run_until_parked();
+        shell.headless.request_frame();
+    };
+    for (kind, expected) in [
+        ("text", PropertyKind::Text),
+        ("number", PropertyKind::Number),
+        ("checkbox", PropertyKind::Checkbox),
+        ("date", PropertyKind::Date),
+    ] {
+        assert!(shell.activate("mobile.sheet.doc_info.add_property"));
+        update(&mut |view, _, _| {
+            view.state.sheet_scroll_y = view.state.sheet_extent.max_scroll();
+            assert!(view.state.sheet_scroll_y > 400.0);
+        });
+        let choice = format!("mobile.sheet.doc_info.add_property.{kind}");
+        shell.click(&choice);
+        let id = shell.read(|view| {
+            let property = &view.state.active_workspace().doc_properties[0];
+            assert_eq!(property.kind, expected);
+            assert!(view.state.sheet_scroll_y < 400.0);
+            property.id.clone()
+        });
+        let trigger = format!("mobile.sheet.doc_info.definition.{id}");
+        let tree = shell.tree();
+        assert!(tree.nodes[&trigger].state.selected, "{kind}");
+        assert!(
+            tree.nodes["mobile.sheet.doc_info.edit.show"].state.selected,
+            "{kind}"
+        );
+    }
+    let id = shell.read(|view| view.state.active_workspace().doc_properties[0].id.clone());
+    let trigger = format!("mobile.sheet.doc_info.definition.{id}");
+    shell.click("mobile.sheet.doc_info.edit.name");
+    update(&mut |view, _, _| {
+        view.set_insets_override(Some(WindowInsets {
+            ime: Edges {
+                bottom: px(334.0),
+                ..Edges::default()
+            },
+            ..WindowInsets::default()
+        }));
+    });
+    let field = &shell.tree().nodes["mobile.sheet.doc_info.property_field"];
+    assert!(field.bounds.y + field.bounds.height <= 510.0);
+    update(&mut |view, window, cx| {
+        let len = view.text_length_utf16(window, cx).unwrap();
+        view.replace_text_in_range(Some(0..len), "Deadline", window, cx);
+    });
+    key("enter");
+    update(&mut |view, _, _| view.set_insets_override(None));
+    assert!(
+        !shell
+            .tree()
+            .nodes
+            .contains_key("mobile.sheet.doc_info.property_field")
+    );
+    assert_eq!(shell.tree().nodes[&trigger].name, "Deadline");
+    assert!(shell.activate("mobile.sheet.doc_info.edit.hide_empty"));
+    assert!(
+        shell.tree().nodes["mobile.sheet.doc_info.edit.hide_empty"]
+            .state
+            .selected
+    );
+    assert!(shell.activate("mobile.sheet.doc_info.edit.hide"));
+    assert!(
+        shell.tree().nodes["mobile.sheet.doc_info.edit.hide"]
+            .state
+            .selected
+    );
+    key("escape");
+    assert!(!shell.tree().nodes.contains_key(&trigger));
+    assert!(shell.activate("mobile.sheet.doc_info.properties_toggle"));
+    assert!(shell.activate(&trigger));
+    assert!(shell.activate("mobile.sheet.doc_info.edit.delete"));
+    key("escape");
+    assert!(
+        shell
+            .tree()
+            .nodes
+            .contains_key("mobile.sheet.doc_info.edit.delete")
+    );
+    assert!(shell.activate("mobile.sheet.doc_info.edit.delete"));
+    assert!(shell.activate("mobile.sheet.doc_info.edit.confirm"));
+    assert!(!shell.read(|view| {
+        view.state
+            .active_workspace()
+            .doc_properties
+            .iter()
+            .any(|property| property.id == id)
+    }));
+}
+
+#[test]
+fn doc_info_keeps_long_definition_copy_visible_and_rejects_delete_when_read_only() {
+    let mut state = doc_info_with_links_and_properties();
+    let name = "Quarterly partner review and international documentation delivery";
+    let workspace = state.active_workspace_mut();
+    for (id, name, kind) in [
+        ("long-name", name, PropertyKind::Text),
+        ("unknown", "Unsupported", PropertyKind::Other),
+    ] {
+        workspace.doc_properties.insert(
+            0,
+            MobileDocProperty {
+                id: id.into(),
+                name: name.into(),
+                kind,
+                show: "always-show".into(),
+                values: Default::default(),
+            },
+        );
+    }
+    let shell = Shell::launch(320, 844, state);
+    let unknown = "mobile.sheet.doc_info.definition.unknown";
+    assert_eq!(shell.tree().nodes[unknown].role, AccessibilityRole::Region);
+    assert!(!shell.activate(unknown));
+    assert!(shell.activate("mobile.sheet.doc_info.definition.long-name"));
+    let delete = "mobile.sheet.doc_info.edit.delete";
+    let confirm = "mobile.sheet.doc_info.edit.confirm";
+    let cancel = "mobile.sheet.doc_info.edit.cancel";
+    let message = "mobile.sheet.doc_info.edit.delete_message";
+    assert!(shell.activate(delete));
+    let tree = shell.tree();
+    assert_eq!(
+        tree.nodes[message].name,
+        affine_i18n::settings_workspace_delete_property_desc(Locale::En, &name),
+    );
+    assert_eq!(tree.nodes[message].role, AccessibilityRole::Region);
+    assert!(tree.nodes[message].bounds.height > 44.0);
+    assert!(
+        tree.nodes[message].bounds.y + tree.nodes[message].bounds.height
+            <= tree.nodes[confirm].bounds.y + 0.5
+    );
+    assert!(tree.nodes[cancel].bounds.y + tree.nodes[cancel].bounds.height <= 844.0);
+    assert!(shell.activate(cancel));
+    let field_name = "mobile.sheet.doc_info.edit.name";
+    let tree = shell.tree();
+    assert_eq!(tree.nodes[field_name].role, AccessibilityRole::Button);
+    assert_eq!(tree.nodes[field_name].name, name);
+    assert!(tree.nodes[field_name].bounds.height > 44.0);
+    assert!(shell.activate(delete));
+    shell
+        .app
+        .update(|cx| {
+            shell.window.update(cx, |view, _, cx| {
+                view.state.cloud.local_write_fenced_ws_id =
+                    Some(view.state.active_workspace_id().to_owned());
+                cx.notify();
+            })
+        })
+        .expect("set the workspace read-only");
+    assert!(shell.read(|view| view.state.is_active_workspace_write_fenced()));
+    let tree = shell.tree();
+    assert_eq!(tree.nodes[field_name].role, AccessibilityRole::Region);
+    assert_eq!(tree.nodes[field_name].name, name);
+    assert!(tree.nodes[field_name].bounds.height > 44.0);
+    assert!(tree.nodes[delete].state.disabled);
+    assert!(!shell.activate(field_name));
+    assert!(!shell.activate(delete));
+    assert!(!shell.activate(confirm));
+    assert_eq!(
+        shell.tree().nodes["mobile.sheet.doc_info.definition.long-name"].name,
+        name
+    );
+}
+
+#[test]
 fn doc_info_adds_properties_edits_values_and_opens_database_rows() {
     use affine_mobile::seed_showcase_database_backlink;
     use ui::EntityInputHandler;
@@ -694,6 +900,7 @@ fn doc_info_adds_properties_edits_values_and_opens_database_rows() {
             .nodes
             .contains_key("mobile.sheet.doc_info.add_property.date")
     );
+    assert!(shell.activate(&format!("mobile.sheet.doc_info.definition.{}", first.2)));
 
     // A `text` value edits in its row, and `Done` writes the trimmed text.
     shell.click("mobile.sheet.doc_info.property.status");

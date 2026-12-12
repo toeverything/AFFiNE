@@ -249,7 +249,7 @@ pub(super) fn info_row(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_doc_info_content(
     state: &MobileAppState,
-    viewport_h: f32,
+    (viewport_h, content_width): (f32, f32),
     accepts_input: bool,
     text_focus: (&FocusHandle, bool),
     palette: MobilePalette,
@@ -374,6 +374,7 @@ pub(super) fn render_doc_info_content(
         palette,
         dir,
         locale,
+        content_width - 2.0 * BORDER,
         a11y_bounds,
         window,
         cx,

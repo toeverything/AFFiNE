@@ -351,6 +351,9 @@ impl MobileShellView {
                 "escape" if self.state.doc_property_field_shown() => {
                     self.state.cancel_doc_property_field()
                 }
+                "escape" if self.state.active_sheet == MobileSheet::DocInfo => {
+                    self.state.dismiss_doc_property_definition()
+                }
                 _ => false,
             };
             if handled {
@@ -624,7 +627,6 @@ impl Render for MobileShellView {
             }
         };
 
-        self.sync_a11y_tree(viewport_w, viewport_h, safe_metrics);
         // Schedule the next animation frame automatically while any transition is mid-flight.
         if self.state.has_active_animation(now_ms) {
             window.request_animation_frame();
@@ -746,6 +748,7 @@ impl Render for MobileShellView {
             }
         }
 
+        self.sync_a11y_tree(viewport_w, viewport_h, safe_metrics);
         root.child(self.a11y_publish_canvas(a11y_bounds, cx))
             .into_any_element()
     }

@@ -13,7 +13,7 @@ use affine_i18n::Key;
 
 use crate::locale_format;
 use crate::{
-    state::{ADDABLE_PROPERTY_KINDS, CellEditor, MobileAppState, PropertyEdit},
+    state::{ADDABLE_PROPERTY_KINDS, CellEditor, MobileAppState, MobileDocProperty, PropertyEdit},
     views::{
         DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label,
         doc_info_databases::{
@@ -22,8 +22,9 @@ use crate::{
         },
         doc_info_editors::{
             DOC_INFO_ADD_PROPERTY, DOC_INFO_DATE_MONTH, DOC_INFO_DATE_NEXT, DOC_INFO_DATE_PREV,
-            DOC_INFO_PROPERTY_DONE, DOC_INFO_PROPERTY_FIELD, WEEKDAY_H, doc_info_add_kind_id,
-            doc_info_day_id, property_kind_name,
+            DOC_INFO_DEFINITION_NAME, DOC_INFO_DEFINITION_PREFIX, DOC_INFO_PROPERTY_DONE,
+            DOC_INFO_PROPERTY_FIELD, WEEKDAY_H, doc_info_add_kind_id, doc_info_day_id,
+            property_definition_items, property_kind_name,
         },
         doc_info_outgoing_id,
         doc_info_properties::{
@@ -236,6 +237,45 @@ fn field_rows(rows: &mut ScrollRows, state: &MobileAppState, name: &str) {
     rows.skip(ROW_H);
 }
 
+fn property_definition_rows(
+    rows: &mut ScrollRows,
+    state: &MobileAppState,
+    property: &MobileDocProperty,
+    confirming: bool,
+) {
+    for item in property_definition_items(state, property, confirming) {
+        if item.id == DOC_INFO_DEFINITION_NAME && state.doc_property_name_field_shown() {
+            field_rows(rows, state, &item.label);
+        } else if item.wraps_label() {
+            let height = state
+                .page_session
+                .doc_info
+                .as_ref()
+                .map_or(ROW_H, |info| info.definition_label_height.get());
+            rows.push_sized(
+                item.id.into(),
+                if item.control == Some(true) {
+                    AccessibilityRole::Button
+                } else {
+                    AccessibilityRole::Region
+                },
+                item.label,
+                AccessibilityState::default(),
+                height,
+            );
+        } else if let Some(enabled) = item.control {
+            rows.button(item.id.into(), item.label, item.selected, !enabled);
+        } else {
+            let name = if item.detail.is_empty() {
+                item.label
+            } else {
+                format!("{}: {}", item.label, item.detail)
+            };
+            rows.region(item.id.into(), name);
+        }
+    }
+}
+
 /// The cells of the expanded database row `index`, with the editor of the edited one: a cell
 /// that takes an edit is a button (a checkbox a switch), and a `progress` cell, which takes its
 /// value from the point of a tap, is a region.
@@ -410,17 +450,77 @@ pub(super) fn doc_info_rows(state: &MobileAppState, viewport_h: f32) -> ScrollRo
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
         let name = property_name(property, locale);
         let edit = editing.filter(|edit| edit.property_id() == Some(property.id.as_str()));
-        match (property.kind, edit) {
-            (_, Some(PropertyEdit::Field(_))) => field_rows(&mut rows, state, &name),
-            (PropertyKind::Checkbox, _) => rows.switch(id, name, *value == "true", !writable),
-            (_, _) => {
-                let label = format!("{name}: {}", property_value(value, locale));
-                if writable && property.kind != PropertyKind::Other {
-                    rows.button(id, label, edit.is_some(), false);
-                } else {
-                    rows.region(id, label);
-                }
-            }
+        if matches!(edit, Some(PropertyEdit::Field(_))) {
+            field_rows(&mut rows, state, &name);
+            continue;
+        }
+        let definition = state
+            .doc_property_definition_open()
+            .filter(|(open, _)| *open == property.id);
+        let name_role = if property.kind == PropertyKind::Other {
+            AccessibilityRole::Region
+        } else {
+            AccessibilityRole::Button
+        };
+        rows.push_inline(
+            format!("{DOC_INFO_DEFINITION_PREFIX}{}", property.id),
+            name_role,
+            name.clone(),
+            AccessibilityState {
+                selected: definition.is_some(),
+                ..AccessibilityState::default()
+            },
+            (
+                ROW_H,
+                Inline::Columns {
+                    start: 0,
+                    span: 1,
+                    of: 2,
+                },
+            ),
+        );
+        let (role, label, access) = if property.kind == PropertyKind::Checkbox {
+            (
+                AccessibilityRole::Button,
+                name,
+                AccessibilityState {
+                    checked: Some(*value == "true"),
+                    disabled: !writable,
+                    ..Default::default()
+                },
+            )
+        } else {
+            let role = if writable && property.kind != PropertyKind::Other {
+                AccessibilityRole::Button
+            } else {
+                AccessibilityRole::Region
+            };
+            (
+                role,
+                format!("{name}: {}", property_value(value, locale)),
+                AccessibilityState {
+                    selected: matches!(edit, Some(PropertyEdit::Date { .. })),
+                    ..AccessibilityState::default()
+                },
+            )
+        };
+        rows.push_inline(
+            id,
+            role,
+            label,
+            access,
+            (
+                ROW_H,
+                Inline::Columns {
+                    start: 1,
+                    span: 1,
+                    of: 2,
+                },
+            ),
+        );
+        rows.skip(ROW_H);
+        if let Some((_, confirming)) = definition {
+            property_definition_rows(&mut rows, state, property, confirming);
         }
         if let Some(PropertyEdit::Date { month, .. }) = edit {
             date_picker_rows(&mut rows, state, month, value);

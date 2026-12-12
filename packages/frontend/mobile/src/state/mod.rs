@@ -68,7 +68,8 @@ pub use discussion::{
     NOTIFICATION_PAGE_SIZE, NotificationEmptyStatus, NotificationInbox, NotificationJump,
 };
 pub(crate) use doc_info::{
-    ADDABLE_PROPERTY_KINDS, PropertyEdit, property_kind_wire, unique_property_name,
+    ADDABLE_PROPERTY_KINDS, PropertyDefinitionChange, PropertyEdit, property_kind_wire,
+    unique_property_name,
 };
 pub(crate) use doc_info_cells::CellEditor;
 use home::HomeState;

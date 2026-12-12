@@ -6,20 +6,22 @@ use affine_client::domain::PropertyKind;
 use affine_i18n::Key;
 use ui::prelude::FluentBuilder;
 use ui::{
-    Context, Direction, FocusHandle, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, px, svg,
+    Context, Direction, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, px, relative, svg,
 };
 use ui_i18n::Locale;
 use ui_tokens::{IconDef, icons};
 
+use crate::a11y::a11y_bounds_probe_clipped;
 use crate::locale_format;
 use crate::state::{MobileAppState, MobileDocProperty, PropertyEdit};
 
 use super::{
-    A11yBoundsMap, MobilePalette, MobileShellView,
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
     doc_card::tag_pill,
     doc_info_editors::{
-        property_kind_name, render_add_property, render_date_picker, render_property_field_row,
+        DOC_INFO_DEFINITION_PREFIX, property_kind_name, render_add_property, render_date_picker,
+        render_property_definition, render_property_field_row,
     },
     doc_info_sheet::{doc_info_tag_id, group_box, heading, info_row, info_row_frame},
     row_dir,
@@ -49,7 +51,7 @@ pub(crate) fn property_icon(kind: PropertyKind) -> IconDef {
 
 /// Name of `property`, or the name of its type when it has none.
 pub(crate) fn property_name(property: &MobileDocProperty, locale: Locale) -> String {
-    if property.name.trim().is_empty() {
+    if property.name.is_empty() {
         property_kind_name(property.kind, locale).to_string()
     } else {
         property.name.clone()
@@ -80,6 +82,7 @@ pub(super) fn render_doc_properties(
     palette: MobilePalette,
     dir: Direction,
     locale: Locale,
+    content_width: f32,
     a11y_bounds: &A11yBoundsMap,
     window: &Window,
     cx: &mut Context<MobileShellView>,
@@ -146,7 +149,9 @@ pub(super) fn render_doc_properties(
         .and_then(|info| info.editing.as_ref())
         .filter(|_| writable);
     for (property, value) in rows {
+        let row_top = *top;
         let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
+        let definition_id = format!("{DOC_INFO_DEFINITION_PREFIX}{}", property.id);
         let name = property_name(property, locale);
         let edit = editing.filter(|edit| edit.property_id() == Some(property.id.as_str()));
         if let Some(PropertyEdit::Field(_)) = edit {
@@ -180,41 +185,90 @@ pub(super) fn render_doc_properties(
         } else {
             property_value(value, locale)
         };
-        let mut row = info_row(
-            id,
-            (property_icon(property.kind), &name, shown_value),
-            false,
-            palette,
-            dir,
-            visible(*top),
-            Some(a11y_bounds),
-        )
-        .when(checkbox, |row| {
-            let icon = if value == "true" {
-                icons::CHECKBOX_CHECKED_SOLID
-            } else {
-                icons::CHECKBOX_UNCHECKED
-            };
-            row.child(
+        let mut name_button = row_dir(dir)
+            .id(definition_id.clone())
+            .relative()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(relative(1.0))
+            .gap(px(10.0))
+            .when(visible(*top), |row| {
+                row.snapshot(ui::snap_id!("{definition_id}"), Some("mobile.sheet.panel"))
+            })
+            .child(a11y_bounds_probe_clipped(
+                definition_id,
+                a11y_bounds.clone(),
+            ))
+            .child(
                 svg()
-                    .data(icon.svg.as_bytes())
-                    .w(px(20.0))
-                    .h(px(20.0))
+                    .data(property_icon(property.kind).svg.as_bytes())
+                    .w(px(18.0))
+                    .h(px(18.0))
                     .flex_shrink(0.0)
-                    .text_color(if value == "true" {
-                        palette.accent
-                    } else {
-                        palette.text_secondary
-                    }),
+                    .text_color(palette.text_secondary),
             )
-        });
-        if has_any_row {
-            row = row.border_t(px(BORDER)).border_color(palette.border);
+            .child(
+                ui::div()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(14.0))
+                    .text_color(palette.text_primary)
+                    .align_start_for(dir)
+                    .child(name),
+            );
+        if accepts_input && property.kind != PropertyKind::Other {
+            let property_id = property.id.clone();
+            name_button = name_button.on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                this.commit_doc_property_field(t);
+                this.state.toggle_doc_property_definition(&property_id);
+                cx.notify();
+            }));
         }
+        let mut value_button = row_dir(dir)
+            .id(id.clone())
+            .relative()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(relative(1.0))
+            .justify_end()
+            .when(visible(*top), |row| {
+                row.snapshot(ui::snap_id!("{id}"), Some("mobile.sheet.panel"))
+            })
+            .child(a11y_bounds_probe_clipped(id, a11y_bounds.clone()))
+            .when(!checkbox, |row| {
+                row.child(
+                    ui::div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(palette.text_secondary)
+                        .child(shown_value),
+                )
+            })
+            .when(checkbox, |row| {
+                let icon = if value == "true" {
+                    icons::CHECKBOX_CHECKED_SOLID
+                } else {
+                    icons::CHECKBOX_UNCHECKED
+                };
+                row.child(
+                    svg()
+                        .data(icon.svg.as_bytes())
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .flex_shrink(0.0)
+                        .text_color(if value == "true" {
+                            palette.accent
+                        } else {
+                            palette.text_secondary
+                        }),
+                )
+            });
         if writable && accepts_input && property.kind != PropertyKind::Other {
             let property_id = property.id.clone();
             let doc_id = doc_id.to_string();
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
+            value_button = value_button.on_click(cx.listener(move |this, _, _, cx| {
                 let t = this.now_ms(cx);
                 this.commit_doc_property_field(t);
                 let ws_id = this.state.active_workspace_id().to_string();
@@ -226,9 +280,42 @@ pub(super) fn render_doc_properties(
                 cx.notify();
             }));
         }
+        let row = info_row_frame(
+            format!("mobile.sheet.doc_info.property_row.{}", property.id),
+            dir,
+            false,
+            None,
+        )
+        .when(has_any_row, |row| {
+            row.border_t(px(BORDER)).border_color(palette.border)
+        })
+        .child(name_button)
+        .child(value_button);
         group = group.child(row);
         has_any_row = true;
         *top += ROW_H;
+        if let Some((open, confirm)) = state.doc_property_definition_open()
+            && open == property.id
+        {
+            group = group.children(render_property_definition(
+                state,
+                property,
+                confirm,
+                accepts_input,
+                visible,
+                top,
+                text_focus,
+                palette,
+                dir,
+                content_width,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+            if let Some(info) = &state.page_session.doc_info {
+                info.definition_span.set(Some((row_top, *top)));
+            }
+        }
         if let Some(PropertyEdit::Date { month, .. }) = edit {
             group = group.children(render_date_picker(
                 state,

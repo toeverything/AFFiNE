@@ -253,6 +253,7 @@ impl MobileAppState {
             .is_some_and(|info| info.properties_expanded);
         let mut rows = Vec::new();
         let mut hidden = 0;
+        let definition = self.doc_property_definition_open().map(|(id, _)| id);
         for property in &self.active_workspace().doc_properties {
             let value = property.values.get(doc_id).map_or("", String::as_str);
             let hides = match property.show.as_str() {
@@ -261,7 +262,7 @@ impl MobileAppState {
                 _ => false,
             };
             hidden += usize::from(hides);
-            if shown || !hides {
+            if shown || !hides || definition == Some(property.id.as_str()) {
                 rows.push((property, value));
             }
         }

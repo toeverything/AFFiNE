@@ -210,6 +210,10 @@ pub(super) fn render_sheet_frame(
         (keyboard_shown && sheet_kind == MobileSheet::DocInfo && state.doc_property_field_shown())
             .then(|| state.page_session.property_field_span.get())
             .flatten();
+    let reveal_definition = state.page_session.doc_info.as_ref().filter(|info| {
+        accepts_input && sheet_kind == MobileSheet::DocInfo && info.reveal_definition
+    });
+    let definition_span = reveal_definition.and_then(|info| info.definition_span.get());
     // Keep the last close frame so the editor can release the outline after the fade.
     let finishing_toc = sheet_kind == MobileSheet::Toc && !accepts_input && progress <= 1e-4;
     let shell = cx.entity().downgrade();
@@ -232,9 +236,9 @@ pub(super) fn render_sheet_frame(
                 .update(cx, |this, _| {
                     let state = &mut this.state;
                     let new_layout = state.sheet_extent != extent;
-                    let offset = match keep_field {
+                    let offset = match definition_span.or(keep_field.filter(|_| new_layout)) {
                         _ if keep_end && new_layout => extent.max_scroll(),
-                        Some((top, bottom)) if new_layout => state
+                        Some((top, bottom)) => state
                             .sheet_scroll_y
                             .max(bottom - extent.viewport)
                             .min(top)
@@ -248,6 +252,11 @@ pub(super) fn render_sheet_frame(
                     let changed = offset != state.sheet_scroll_y || viewport_changed;
                     state.sheet_extent = extent;
                     state.sheet_scroll_y = offset;
+                    if definition_span.is_some()
+                        && let Some(info) = state.page_session.doc_info.as_mut()
+                    {
+                        info.reveal_definition = false;
+                    }
                     changed
                 })
                 .unwrap_or(false);
@@ -332,7 +341,7 @@ pub(super) fn render_sheet_frame(
         )))
         .pt(px(6.0))
         .pb(px(padding_bottom))
-        .px(px(if compact { 12.0 } else { 16.0 }))
+        .px(px(sheet_content_padding(viewport_h)))
         .bg(panel_bg)
         .border_t(px(1.0))
         .border_color(palette.border)
@@ -391,6 +400,10 @@ pub(super) fn render_sheet_frame(
         }));
     }
     backdrop.into_any_element()
+}
+
+pub(super) fn sheet_content_padding(viewport_h: f32) -> f32 {
+    if viewport_h < 460.0 { 12.0 } else { 16.0 }
 }
 
 /// Height of the banner above the shell body that pushes the page header down: the banner that

@@ -157,8 +157,9 @@ impl MobileWorkspaceBridge {
                 self.forget_bridged_docs(&removed);
             }
         }
+        state.active_workspace_mut().set_navigation_targets(targets);
+        state.reconcile_projected_property_definition();
         let ws = state.active_workspace_mut();
-        ws.set_navigation_targets(targets);
         let favorites: HashSet<_> = favorite_records
             .iter()
             .filter(|record| record.target.kind == FavoriteKind::Doc)
@@ -360,6 +361,149 @@ impl VisibleStamp {
             folder_revision: ws.folder_revision,
             route: state.route.clone(),
             sheet: state.active_sheet,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::HostKind;
+    use affine_store::{
+        directory::{CreateDocId, CreateDocRequest, DocId, WorkspaceDirectory},
+        workspace_db::WorkspaceDb,
+    };
+    use serde_json::json;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        Locale, MobileSheet, seed_showcase_state,
+        views::doc_info_editors::{DOC_INFO_DEFINITION_CONFIRM, DOC_INFO_PROPERTY_FIELD},
+    };
+
+    const PROPERTY_ID: &str = "projected-property";
+    const PROPERTY_TABLE: WorkspaceDbTableName = WorkspaceDbTableName::DocCustomPropertyInfo;
+
+    fn put_property(db: &mut WorkspaceDb) {
+        db.upsert_db_row(
+            PROPERTY_TABLE,
+            &json!({
+                "id": PROPERTY_ID,
+                "type": "text",
+                "name": "Original",
+                "index": "a0",
+                "isDeleted": false,
+            }),
+        )
+        .unwrap();
+    }
+
+    fn doc_info_projection() -> (MobileWorkspaceBridge, MobileAppState) {
+        let mut db = WorkspaceDb::new("ws-mobile-rust", "local", 1);
+        db.initialize_meta().unwrap();
+        put_property(&mut db);
+        let mut directory = WorkspaceDirectory::new(db);
+        directory
+            .create_doc(CreateDocRequest {
+                id: CreateDocId::explicit(DocId::new("projection-doc").unwrap()),
+                title: "Projection".into(),
+                mode: DocMode::Page,
+                now_ms: 1,
+            })
+            .unwrap();
+        let session =
+            WorkspaceSession::from_local_workspace_db(directory.into_db(), 1, HostKind::Native, 1)
+                .unwrap();
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-12");
+        assert!(bridge.sync_into_state(&mut state, 1));
+        state.open_document("projection-doc", 1.0);
+        state.open_sheet(MobileSheet::DocInfo, 1.0);
+        assert!(state.toggle_doc_property_definition(PROPERTY_ID));
+        (bridge, state)
+    }
+
+    #[test]
+    fn doc_info_projection_resets_name_draft_only_when_the_displayed_name_changes() {
+        let (mut bridge, mut state) = doc_info_projection();
+        assert!(state.start_doc_property_name(PROPERTY_ID, "Original".into()));
+        let mut field = state.active_text_field().unwrap();
+        field.replace(Some(0..8), "Local draft");
+        field.replace_and_mark(Some(6..11), "draft", None);
+        let draft = state.page_session.property_field.clone();
+
+        assert!(
+            bridge
+                .session_mut()
+                .edit_custom_property(PROPERTY_ID, None, Some("hide-when-empty"), false, 2)
+                .unwrap()
+        );
+        assert!(bridge.sync_into_state(&mut state, 2));
+        assert_eq!(
+            state.active_workspace().doc_properties[0].show,
+            "hide-when-empty"
+        );
+        assert_eq!(state.page_session.property_field, draft);
+
+        assert!(
+            bridge
+                .session_mut()
+                .edit_custom_property(PROPERTY_ID, Some("Remote"), None, false, 3)
+                .unwrap()
+        );
+        assert!(bridge.sync_into_state(&mut state, 3));
+        assert_eq!(state.active_workspace().doc_properties[0].name, "Remote");
+        let field = state.active_text_field().unwrap();
+        assert_eq!(field.text.as_str(), "Remote");
+        assert_eq!(field.selected_range(), 6..6);
+        assert_eq!(*field.preedit, None);
+        assert_eq!(state.take_doc_property_name(), None);
+        assert_eq!(
+            state.doc_property_definition_open(),
+            Some((PROPERTY_ID, false))
+        );
+    }
+
+    #[test]
+    fn doc_info_projection_delete_clears_editor_and_focus_even_if_the_property_returns() {
+        for confirming in [false, true] {
+            let (mut bridge, mut state) = doc_info_projection();
+            if confirming {
+                assert!(state.set_doc_property_delete_confirm(true));
+                state.focused_a11y_id = Some(DOC_INFO_DEFINITION_CONFIRM.into());
+            } else {
+                assert!(state.start_doc_property_name(PROPERTY_ID, "Original".into()));
+                state
+                    .active_text_field()
+                    .unwrap()
+                    .replace(Some(0..8), "Stale draft");
+                state.focused_a11y_id = Some(DOC_INFO_PROPERTY_FIELD.into());
+            }
+            assert_eq!(
+                state.doc_property_definition_open(),
+                Some((PROPERTY_ID, confirming))
+            );
+
+            assert!(
+                bridge
+                    .session_mut()
+                    .edit_custom_property(PROPERTY_ID, None, None, true, 2)
+                    .unwrap()
+            );
+            assert!(bridge.sync_into_state(&mut state, 2));
+            assert!(state.active_workspace().doc_properties.is_empty());
+            assert_eq!(state.doc_property_definition_open(), None);
+            assert!(state.active_text_field().is_none());
+            assert!(state.page_session.property_field_target.is_none());
+            assert!(state.page_session.property_field.text.is_empty());
+            assert_eq!(state.focused_a11y_id.as_deref(), Some("app.sheet.dialog"));
+
+            put_property(bridge.session().directory().lock_directory().db_mut());
+            assert!(bridge.sync_into_state(&mut state, 3));
+            assert_eq!(state.active_workspace().doc_properties[0].name, "Original");
+            assert_eq!(state.doc_property_definition_open(), None);
+            assert!(state.toggle_doc_property_definition(PROPERTY_ID));
+            assert_eq!(state.take_doc_property_name(), None);
         }
     }
 }
