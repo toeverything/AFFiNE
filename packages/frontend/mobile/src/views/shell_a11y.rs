@@ -466,15 +466,10 @@ impl MobileShellView {
             self.cancel_native_auth();
         }
         let (vp_w, vp_h) = self.last_viewport;
-        let handled = perform_a11y_action_with_layout(
-            &mut self.state,
-            node_id,
-            action,
-            now_ms,
-            vp_w,
-            vp_h,
-            self.last_safe_area,
-        );
+        let safe_area = self.last_safe_area;
+        let handled = self.update_device_preferences(|state| {
+            perform_a11y_action_with_layout(state, node_id, action, now_ms, vp_w, vp_h, safe_area)
+        });
         #[cfg(not(target_family = "wasm"))]
         let handled = self.detach_inactive_workspace(now_ms) && handled;
         if handled {

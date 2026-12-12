@@ -267,7 +267,7 @@ impl MobileShellView {
         cx: &mut Context<Self>,
     ) -> bool {
         let now_ms = self.now_ms(cx);
-        if !self.state.activate_setting(group, now_ms) {
+        if !self.update_device_preferences(|state| state.activate_setting(group, now_ms)) {
             return false;
         }
         if group == SettingsGroupId::Account

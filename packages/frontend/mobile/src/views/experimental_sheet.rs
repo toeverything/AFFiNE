@@ -100,7 +100,7 @@ pub(super) fn render_experimental_content(
         }
         if accepts_input {
             row = row.on_click(cx.listener(move |this, _, _, cx| {
-                this.state.toggle_experimental_flag(flag);
+                this.update_device_preferences(|state| state.toggle_experimental_flag(flag));
                 cx.notify();
             }));
         }

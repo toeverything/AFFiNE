@@ -25,6 +25,8 @@
 - Keep `Settings` aligned with the 10-section mobile contract and never expose `enable_editor_rtl` in Experimental settings.
   The Settings accessibility tree publishes only the bounds of rows that its scroll viewport shows.
   A row without a backing service shows a read-only value (the workspace sync status, where the workspace is stored) instead of a switch that changes nothing.
+  Load the device theme, language, editor font style, and Edgeless editing flag when the host binds `mobile-preferences.json`.
+  Save changes from Settings actions in the shared preferences cache.
 - The `Search` query takes text through the `EntityInputHandler` of `MobileShellView` and the shared `state::TextFieldMut` edit rules.
   A line longer than its field scrolls (`state::FieldScroll`) only as far as it must to keep the caret, or the end of the IME composition, in view.
   One `ShapedLine` for the whole field preserves bidirectional clusters and joining glyphs.

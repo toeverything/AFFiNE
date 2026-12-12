@@ -10,6 +10,8 @@ mod editor_actions;
 mod editor_handle;
 mod navigation;
 mod preferences_store;
+#[cfg(test)]
+mod preferences_tests;
 mod sheet_slot;
 #[cfg(test)]
 mod tests;
@@ -52,7 +54,7 @@ pub use sheet_slot::{
 };
 
 use crate::{
-    Locale, MobileShellView,
+    Locale, MobileAppState, MobileShellView,
     state::{DocAction, MobileSheet, workspace_account_scope},
 };
 
@@ -452,10 +454,25 @@ impl MobileShellView {
         self.contributions.opaque_events = Some(hub);
     }
 
-    /// Bind the native host's preference file path for [`WindowContributions::preferences_kv`].
+    /// Load the device settings and bind the native host's shared preference file.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_prefs_path(&mut self, path: PathBuf) {
-        self.contributions.preferences.bind_path(path);
+        let prefs = &self.contributions.preferences;
+        prefs.bind_path(path);
+        self.state.settings.restore_device_preferences(prefs);
+    }
+
+    pub(crate) fn update_device_preferences<R>(
+        &mut self,
+        update: impl FnOnce(&mut MobileAppState) -> R,
+    ) -> R {
+        let before = self.state.settings.device_preferences();
+        let result = update(&mut self.state);
+        self.state
+            .settings
+            .device_preferences()
+            .save_changes(before, &self.contributions.preferences);
+        result
     }
 
     /// The scope of `doc_id` in the active workspace.

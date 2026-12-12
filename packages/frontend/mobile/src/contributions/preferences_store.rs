@@ -1,18 +1,16 @@
-//! Host-neutral namespaced key-value preference store for mobile contributions.
+//! Shared cache for the mobile shell and contribution preferences.
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use serde_json::{Map, Value};
+use std::{cell::RefCell, rc::Rc};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
-#[derive(Clone)]
-enum PrefsBacking {
+#[derive(Default)]
+struct PrefsBacking {
     #[cfg(not(target_arch = "wasm32"))]
-    File {
-        path: PathBuf,
-        cache: serde_json::Map<String, serde_json::Value>,
-    },
-    Memory(BTreeMap<String, String>),
+    path: Option<PathBuf>,
+    cache: Map<String, Value>,
 }
 
 /// Host-neutral string key-value preference store scoped by caller namespace.
@@ -30,39 +28,52 @@ impl ShellPreferencesStore {
     /// Create an isolated in-memory preference store that never reads or writes disk.
     pub fn in_memory() -> Self {
         Self {
-            backing: Rc::new(RefCell::new(PrefsBacking::Memory(BTreeMap::new()))),
+            backing: Rc::default(),
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn bind_path(&self, path: PathBuf) {
         let mut backing = self.backing.borrow_mut();
-        let mut cache = read_json_map(&path);
-        let mut dirty = false;
-        if let PrefsBacking::Memory(pending) = &*backing {
-            for (k, v) in pending {
-                cache.insert(k.clone(), serde_json::Value::from(v.as_str()));
-                dirty = true;
-            }
+        if backing.path.as_ref() == Some(&path) {
+            return;
         }
-        if dirty {
+        let mut cache = read_json_map(&path);
+        if backing.path.is_none() && !backing.cache.is_empty() {
+            cache.append(&mut backing.cache);
             let _ = write_json_map(&path, &cache);
         }
-        *backing = PrefsBacking::File { path, cache };
+        *backing = PrefsBacking {
+            path: Some(path),
+            cache,
+        };
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn value(&self, key: &str) -> Option<Value> {
+        self.backing.borrow().cache.get(key).cloned()
+    }
+
+    pub(crate) fn set_values(&self, values: impl IntoIterator<Item = (String, Value)>) -> bool {
+        let mut values = values.into_iter().peekable();
+        if values.peek().is_none() {
+            return true;
+        }
+        let mut backing = self.backing.borrow_mut();
+        backing.cache.extend(values);
+        backing.flush()
     }
 
     /// Read a string preference for `(namespace, key)`, or `None` when unset or invalid.
     /// Always reads from memory with zero disk I/O.
     pub fn get_extension_pref(&self, namespace: &str, key: &str) -> Option<String> {
         let storage_key = format_storage_key(namespace, key)?;
-        match &*self.backing.borrow() {
-            #[cfg(not(target_arch = "wasm32"))]
-            PrefsBacking::File { cache, .. } => cache
-                .get(&storage_key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-            PrefsBacking::Memory(map) => map.get(&storage_key).cloned(),
-        }
+        self.backing
+            .borrow()
+            .cache
+            .get(&storage_key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 
     /// Persist a string preference for `(namespace, key)`. Returns `false` if `namespace` or
@@ -71,17 +82,7 @@ impl ShellPreferencesStore {
         let Some(storage_key) = format_storage_key(namespace, key) else {
             return false;
         };
-        match &mut *self.backing.borrow_mut() {
-            #[cfg(not(target_arch = "wasm32"))]
-            PrefsBacking::File { path, cache } => {
-                cache.insert(storage_key, serde_json::Value::from(value));
-                write_json_map(path, cache)
-            }
-            PrefsBacking::Memory(map) => {
-                map.insert(storage_key, value.to_owned());
-                true
-            }
-        }
+        self.set_values([(storage_key, Value::from(value))])
     }
 
     /// Remove a stored preference for `(namespace, key)`. Returns `false` if `namespace` or
@@ -90,17 +91,19 @@ impl ShellPreferencesStore {
         let Some(storage_key) = format_storage_key(namespace, key) else {
             return false;
         };
-        match &mut *self.backing.borrow_mut() {
-            #[cfg(not(target_arch = "wasm32"))]
-            PrefsBacking::File { path, cache } => {
-                cache.remove(&storage_key);
-                write_json_map(path, cache)
-            }
-            PrefsBacking::Memory(map) => {
-                map.remove(&storage_key);
-                true
-            }
+        let mut backing = self.backing.borrow_mut();
+        backing.cache.remove(&storage_key);
+        backing.flush()
+    }
+}
+
+impl PrefsBacking {
+    fn flush(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = &self.path {
+            return write_json_map(path, &self.cache);
         }
+        true
     }
 }
 
@@ -126,23 +129,22 @@ fn format_storage_key(namespace: &str, key: &str) -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_json_map(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+fn read_json_map(path: &Path) -> Map<String, Value> {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|val| val.as_object().cloned())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_json_map(path: &Path, map: &serde_json::Map<String, serde_json::Value>) -> bool {
+fn write_json_map(path: &Path, map: &Map<String, Value>) -> bool {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
         && std::fs::create_dir_all(parent).is_err()
     {
         return false;
     }
-    let Ok(json) = serde_json::to_string_pretty(&serde_json::Value::Object(map.clone())) else {
+    let Ok(json) = serde_json::to_vec_pretty(map) else {
         return false;
     };
     let tmp = path.with_extension("json.tmp");

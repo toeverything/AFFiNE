@@ -2,7 +2,10 @@
 
 use affine_i18n::Key;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use ui_tokens::ThemeMode;
+
+use crate::ShellPreferencesStore;
 
 use super::MobileSheet;
 
@@ -226,7 +229,77 @@ pub struct SettingsState {
     pub editor_version: &'static str,
 }
 
+const THEME_KEY: &str = "settings.theme";
+const LOCALE_KEY: &str = "settings.locale";
+const FONT_STYLE_KEY: &str = "settings.editor_font_style";
+const EDGELESS_EDITING_KEY: &str = "settings.enable_mobile_edgeless_editing";
+
+#[derive(Clone, Copy)]
+pub(crate) struct DevicePreferences {
+    theme: ThemePreference,
+    locale: Locale,
+    font_style: EditorFontStyle,
+    edgeless_editing: bool,
+}
+
+impl DevicePreferences {
+    pub(crate) fn save_changes(self, before: Self, store: &ShellPreferencesStore) {
+        store.set_values(
+            [
+                (self.theme != before.theme).then(|| (THEME_KEY, json!(self.theme))),
+                (self.locale != before.locale).then(|| (LOCALE_KEY, json!(self.locale.code()))),
+                (self.font_style != before.font_style)
+                    .then(|| (FONT_STYLE_KEY, json!(self.font_style.as_key()))),
+                (self.edgeless_editing != before.edgeless_editing)
+                    .then(|| (EDGELESS_EDITING_KEY, json!(self.edgeless_editing))),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.to_owned(), value)),
+        );
+    }
+}
+
 impl SettingsState {
+    pub(crate) fn device_preferences(&self) -> DevicePreferences {
+        DevicePreferences {
+            theme: self.theme_preference,
+            locale: self.locale,
+            font_style: self.editor_font_style,
+            edgeless_editing: self.enable_mobile_edgeless_editing,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn restore_device_preferences(&mut self, store: &ShellPreferencesStore) {
+        if let Some(theme) = store
+            .value(THEME_KEY)
+            .and_then(|value| serde_json::from_value(value).ok())
+        {
+            self.theme_preference = theme;
+        }
+        if let Some(locale) = store
+            .value(LOCALE_KEY)
+            .and_then(|value| Locale::parse_exact(value.as_str()?))
+        {
+            self.locale = locale;
+        }
+        if let Some(value) = store.value(FONT_STYLE_KEY)
+            && let Some(key) = value.as_str()
+        {
+            let style = EditorFontStyle::from_key(key);
+            if style != EditorFontStyle::Custom && style.as_key() == key {
+                self.editor_font_style = style;
+            }
+        }
+        if let Some(editing) = store
+            .value(EDGELESS_EDITING_KEY)
+            .and_then(|value| value.as_bool())
+        {
+            self.enable_mobile_edgeless_editing = editing;
+        }
+    }
+
     pub const fn flag(&self, flag: ExperimentalFlag) -> bool {
         match flag {
             ExperimentalFlag::MobileEdgelessEditing => self.enable_mobile_edgeless_editing,
