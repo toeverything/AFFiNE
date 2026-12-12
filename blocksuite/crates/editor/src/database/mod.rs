@@ -218,6 +218,18 @@ pub struct DatabaseUiState {
     pub authoring: DatabaseAuthoringState,
 }
 
+impl DatabaseUiState {
+    /// Whether a Calendar date can take a new row while its controls are idle.
+    pub fn calendar_can_create_row(&self) -> bool {
+        self.authoring.calendar_drag.is_none()
+            && !self.authoring.active_cell.as_ref().is_some_and(|cell| {
+                cell.col_type == "title"
+                    && cell.error.is_none()
+                    && cell.calendar_day_index.is_some()
+            })
+    }
+}
+
 /// Host-injected view-layer state for all `affine:database` blocks inside a [`crate::block_flow::BlockFlow`].
 #[derive(Debug, Default)]
 pub struct DatabaseFlowState {
@@ -396,10 +408,9 @@ impl DatabaseFlowState {
     }
 
     pub fn set_calendar_month(&mut self, block_id: &str, month: Option<(i32, u32)>) {
-        self.ui_states
-            .entry(block_id.to_string())
-            .or_default()
-            .calendar_month = month;
+        let state = self.ui_states.entry(block_id.to_string()).or_default();
+        state.calendar_month = month;
+        state.calendar_selected_day = None;
         self.mark_dirty(block_id);
     }
 
@@ -495,6 +506,10 @@ pub enum DatabaseHitKind {
     CalendarToday,
     CalendarNextMonth,
     CalendarSelectDay {
+        day_index: i64,
+    },
+    CalendarNewRow {
+        view_id: String,
         day_index: i64,
     },
     OpenRecord {

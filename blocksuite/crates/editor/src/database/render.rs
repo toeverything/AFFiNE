@@ -47,6 +47,7 @@ pub fn layout_database_block(
         locale,
         form_factor,
         mobile_readonly,
+        false,
         now_ms,
         offset_at_ms,
         page_titles,
@@ -65,6 +66,7 @@ pub(crate) fn layout_database_block_cached(
     locale: crate::i18n::Locale,
     form_factor: crate::block_flow::FormFactor,
     mobile_readonly: bool,
+    phone_calendar_can_add: bool,
     now_ms: i64,
     offset_at_ms: &dyn Fn(i64) -> i32,
     page_titles: &BTreeMap<String, String>,
@@ -404,7 +406,8 @@ pub(crate) fn layout_database_block_cached(
         ),
         DatabaseViewMode::Kanban => render_kanban::render_kanban_view(&ctx, content_top),
         DatabaseViewMode::Calendar => {
-            let (h, mx, vp, vh, vah, pa) = render_calendar::render_calendar_view(&ctx, content_top);
+            let (h, mx, vp, vh, vah, pa) =
+                render_calendar::render_calendar_view(&ctx, content_top, phone_calendar_can_add);
             let cal_active = ui_state
                 .authoring
                 .active_cell
@@ -448,6 +451,15 @@ pub(crate) fn layout_database_block_cached(
 
     if let Some(accessibility) = &mut accessibility {
         accessibility.table.primitive_offset = prims.len() + 1;
+        accessibility.new_record = view_hits
+            .iter()
+            .find(|hit| {
+                matches!(
+                    hit.kind,
+                    DatabaseHitKind::AddRow | DatabaseHitKind::CalendarNewRow { .. }
+                )
+            })
+            .cloned();
     }
     prims.extend(view_prims);
     hits.extend(view_hits);

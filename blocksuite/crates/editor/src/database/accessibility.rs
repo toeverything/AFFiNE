@@ -2,12 +2,14 @@ use std::ops::Range;
 
 use crate::block_flow::FlowRect;
 
+use super::{DatabaseHitKind, DatabaseHitTarget};
+
 /// Accessibility geometry of the database chrome and Table view.
 pub struct DatabaseAccessibility {
     pub title: String,
     pub title_rect: FlowRect,
     pub tabs: Vec<DatabaseViewTab>,
-    pub new_record: Option<FlowRect>,
+    pub new_record: Option<DatabaseHitTarget>,
     pub(crate) table: TableAccessibility,
 }
 
@@ -90,8 +92,13 @@ impl TableAccessibility {
 
 impl DatabaseAccessibility {
     /// Name of the add-record button in the accessibility tree.
-    pub fn new_record_name(locale: ui_i18n::Locale) -> &'static str {
-        let label = crate::i18n::Key::EditorDatabaseTableNewRecord.t(locale);
+    pub fn new_record_name(kind: &DatabaseHitKind, locale: ui_i18n::Locale) -> &'static str {
+        use crate::i18n::Key;
+        let label = match kind {
+            DatabaseHitKind::CalendarNewRow { .. } => Key::EditorDatabaseCalendarNewRow,
+            _ => Key::EditorDatabaseTableNewRecord,
+        }
+        .t(locale);
         label.strip_prefix("+ ").unwrap_or(label)
     }
 

@@ -11,7 +11,7 @@ use crate::{
 
 use super::{
     DatabaseAuthoringHit, DatabaseHitKind, DatabaseHitTarget, InlineAxis,
-    create_calendar_month_layout, isolate_ltr, local_day_index,
+    create_calendar_month_layout, days_from_civil, isolate_ltr, local_day_index,
     render::{DatabasePrim, DbRenderCtx},
     resolve_tag_accent,
 };
@@ -41,6 +41,7 @@ pub use super::calendar_edit::resolve_calendar_display_month;
 pub(super) fn render_calendar_view(
     ctx: &DbRenderCtx<'_>,
     top_y: f32,
+    phone_calendar_can_add: bool,
 ) -> (
     f32,
     f32,
@@ -269,24 +270,11 @@ pub(super) fn render_calendar_view(
     if is_phone {
         let day_buckets =
             super::calendar::PhoneDayBuckets::build(&entries, layout.range, ctx.offset_at_ms);
-        let in_month_today = layout
-            .weeks
-            .iter()
-            .flatten()
-            .any(|d| d.in_month && d.day_index == today_day);
         let selected_day = ctx.ui_state.calendar_selected_day.unwrap_or_else(|| {
-            if in_month_today {
+            if in_today_month {
                 today_day
             } else {
-                layout
-                    .weeks
-                    .iter()
-                    .flatten()
-                    .find(|d| {
-                        d.in_month && day_buckets.get(d.day_index).is_some_and(|b| !b.is_empty())
-                    })
-                    .or_else(|| layout.weeks.iter().flatten().find(|d| d.in_month))
-                    .map_or(today_day, |d| d.day_index)
+                days_from_civil(year, month, 1)
             }
         });
 
@@ -396,6 +384,48 @@ pub(super) fn render_calendar_view(
         let (sy, sm, sd) = civil_from_days(selected_day);
         let agenda_indices = day_buckets.agenda_for_day(selected_day, &entries, ctx.offset_at_ms);
         let agenda_header = format!("{sy:04}-{sm:02}-{sd:02} ({})", agenda_indices.len());
+        let agenda_w = actual_grid_w.min((ctx.width - 2.0 * PAD_X).max(1.0));
+        let agenda_axis = InlineAxis::new(ctx.direction, agenda_w);
+        let (mut header_w, mut header_h) = (agenda_w, 22.0);
+        if phone_calendar_can_add
+            && !ctx.mobile_readonly
+            && ctx.ui_state.calendar_can_create_row()
+            && (sy, sm) == (i64::from(year), month)
+        {
+            let button_w = 94.0_f32.min(agenda_w);
+            let rect = FlowRect::new(
+                PAD_X + agenda_axis.map_x(agenda_w - button_w, button_w),
+                y,
+                button_w,
+                44.0,
+            );
+            prims.push(DatabasePrim::Quad {
+                rect: FlowRect::new(rect.x, y + 6.0, button_w, 32.0),
+                fill: Some(ctx.palette.brand.opacity(0.10)),
+                border: None,
+                radius: 6.0,
+                dashed: false,
+            });
+            prims.push(ctx.single_line_clipped(
+                Key::EditorDatabaseCalendarNewRow.t(ctx.locale),
+                InlineStyle::new(FONT_SANS, 12.0, 500.0, ctx.palette.brand),
+                rect.x,
+                y,
+                rect.w,
+                rect.h,
+                InlineAlign::Center,
+            ));
+            hits.push(DatabaseHitTarget {
+                rect,
+                kind: DatabaseHitKind::CalendarNewRow {
+                    view_id: ctx.view.id.clone(),
+                    day_index: selected_day,
+                },
+                scrolls_x: false,
+            });
+            header_w = (agenda_w - button_w - 8.0).max(1.0);
+            header_h = rect.h;
+        }
         prims.push(ctx.single_line_clipped(
             &agenda_header,
             InlineStyle::new(
@@ -404,17 +434,17 @@ pub(super) fn render_calendar_view(
                 600.0,
                 ctx.palette.text_secondary,
             ),
-            PAD_X,
+            PAD_X + agenda_axis.map_x(0.0, header_w),
             y,
-            actual_grid_w,
-            22.0,
+            header_w,
+            header_h,
             if ctx.direction.is_rtl() {
                 InlineAlign::Right
             } else {
                 InlineAlign::Left
             },
         ));
-        y += 26.0;
+        y += header_h + 4.0;
 
         if agenda_indices.is_empty() {
             let empty_rect = FlowRect::new(PAD_X, y, actual_grid_w, 44.0);

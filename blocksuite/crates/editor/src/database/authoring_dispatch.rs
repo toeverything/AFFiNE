@@ -586,11 +586,12 @@ pub fn handle_authoring_hit(
                 &view,
                 data,
                 &row_id,
-                "",
+                None,
                 *day_index,
                 offset_at_ms,
                 now_ms,
-            )?;
+            )?
+            .is_some();
             if mutated {
                 let title_col_id = data
                     .columns

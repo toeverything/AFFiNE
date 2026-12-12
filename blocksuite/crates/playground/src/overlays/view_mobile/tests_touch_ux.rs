@@ -19,7 +19,7 @@ use crate::{
 
 use super::tests::MobileSession;
 
-fn encode_page_bytes(s: &MobileSession) -> Vec<u8> {
+pub(super) fn encode_page_bytes(s: &MobileSession) -> Vec<u8> {
     s.app.update(|cx| {
         s.window
             .update(cx, |v, _, _| {

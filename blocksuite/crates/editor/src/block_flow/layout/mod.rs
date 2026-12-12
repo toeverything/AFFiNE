@@ -16,6 +16,7 @@ use ui::{Hsla, Window};
 
 use crate::theme::Palette;
 
+use super::rich_blocks::FlowEnvironment;
 use super::*;
 
 /// Optional container-level text style inherited by child blocks (used by `affine:edgeless-text`).
@@ -269,7 +270,7 @@ impl BlockFlow {
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
     ) -> FlowLayout {
-        self.layout_with_title_slot(input, window, dirty, None)
+        self.layout_with_title_slot(input, window, dirty, None, true)
     }
 
     /// Lay out a page with an optional host title. The title slot takes space but does not
@@ -280,6 +281,7 @@ impl BlockFlow {
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
         title_height: Option<f32>,
+        calendar_can_add: bool,
     ) -> FlowLayout {
         if dirty.is_none() {
             self.prune_local_expanded(input.snapshot);
@@ -288,7 +290,9 @@ impl BlockFlow {
             .container_text_style
             .default_align
             .unwrap_or_else(|| input.start_align());
+        let phone_calendar_can_add = calendar_can_add && input.form_factor == FormFactor::Phone;
         self.run_pass(input, window, dirty, 0, BTreeSet::new(), |pass, env_fp| {
+            let env = FlowEnvironment::new(env_fp, phone_calendar_can_add);
             let Some(root) = &input.snapshot.root else {
                 return;
             };
@@ -306,7 +310,7 @@ impl BlockFlow {
                 match &child.content {
                     BlockContent::Note { hidden: true, .. } => continue,
                     BlockContent::Note { .. } => {
-                        pass.flow(&child.children, 0.0, input.width, 0, default_align, env_fp)
+                        pass.flow(&child.children, 0.0, input.width, 0, default_align, env)
                     }
                     _ => pass.flow(
                         std::slice::from_ref(child),
@@ -314,7 +318,7 @@ impl BlockFlow {
                         input.width,
                         0,
                         default_align,
-                        env_fp,
+                        env,
                     ),
                 }
                 pass.y += pass.pending_margin.take().unwrap_or(0.0);
@@ -380,7 +384,8 @@ impl BlockFlow {
                     const TITLE_PADDING: f32 = 26.0;
                     pass.push_title(root, TITLE_PADDING, TITLE_PADDING);
                 }
-                pass.flow(nodes, 0.0, input.width, 0, default_align, env_fp);
+                let env = FlowEnvironment::new(env_fp, false);
+                pass.flow(nodes, 0.0, input.width, 0, default_align, env);
                 pass.y += pass.pending_margin.take().unwrap_or(0.0);
             },
         )
@@ -454,7 +459,7 @@ impl<'a> FlowPass<'a> {
         max_right: f32,
         list_depth: usize,
         inherited_align: BlockAlign,
-        env_fp: u64,
+        env: FlowEnvironment,
     ) {
         let mut collapsed_heading: Option<u8> = None;
         for (idx, node) in nodes.iter().enumerate() {
@@ -481,10 +486,11 @@ impl<'a> FlowPass<'a> {
             let body = if let Some(cached) = self.reuse_clean_body(&node.id) {
                 cached
             } else {
+                let env_fp = env.fingerprint_for(&node.content);
                 let fp =
                     self.node_fingerprint_hash_with_env(node, width, list_depth, align, env_fp);
                 self.body_with_hash(&node.id, fp, |pass| {
-                    pass.block_body(node, width, list_depth, align)
+                    pass.block_body(node, width, list_depth, align, env.phone_calendar_can_add)
                 })
             };
             let (margin_top, height, margin_bottom, kind) =
@@ -544,7 +550,7 @@ impl<'a> FlowPass<'a> {
                         child_max_right,
                         child_depth,
                         align,
-                        env_fp,
+                        env,
                     );
                     // Suppress top margin of the first child so it aligns directly with the emoji.
                     if !callout_has_own_text
@@ -582,7 +588,7 @@ impl<'a> FlowPass<'a> {
                         max_right,
                         child_depth,
                         align,
-                        env_fp,
+                        env,
                     );
                     self.pending_margin =
                         Some(self.pending_margin.unwrap_or(0.0).max(margin_bottom));

@@ -395,6 +395,7 @@ impl FlowPass<'_> {
         block_id: &str,
         data: &blocksuite_playground_doc::read::DatabaseData,
         width: f32,
+        phone_calendar_can_add: bool,
     ) -> BlockBody {
         let ui_state = self.database_state.state_for(block_id);
         let offset_at = |ms: i64| self.input.utc_offset_for(ms);
@@ -408,6 +409,7 @@ impl FlowPass<'_> {
             self.input.locale,
             self.input.form_factor,
             self.database_state.mobile_readonly,
+            phone_calendar_can_add,
             self.database_state.clock_ms,
             &offset_at,
             &self.input.page_titles,

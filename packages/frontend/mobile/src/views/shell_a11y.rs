@@ -376,7 +376,11 @@ impl MobileShellView {
         )?;
         let (block_id, action) =
             database_action(node_id, painted.editor_id, painted.editor.page_generation())?;
-        if matches!(action, DatabaseHitKind::AddRow) && self.state.page_readonly(doc_id) {
+        if matches!(
+            action,
+            DatabaseHitKind::AddRow | DatabaseHitKind::CalendarNewRow { .. }
+        ) && self.state.page_readonly(doc_id)
+        {
             return Some(false);
         }
         let (layout, origin) = painted.layout_and_origin()?;

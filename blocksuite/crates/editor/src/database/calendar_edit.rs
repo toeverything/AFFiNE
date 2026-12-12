@@ -6,10 +6,15 @@ use std::collections::HashMap;
 
 use blocksuite_playground_doc::{
     DocResult,
-    read::{DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseSelectOption, DatabaseView},
+    read::{
+        DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseSelectOption, DatabaseView,
+        DatabaseViewMode,
+    },
     schema::DatabaseCellSpec,
-    session::PageDocSession,
+    session::{PageDocSession, SelectionSnapshot},
 };
+use serde_json::Value;
+use y_octo::SessionCommit;
 
 use crate::{
     block_flow::{FlowRect, FormFactor, civil_from_days},
@@ -517,7 +522,7 @@ pub fn resolve_calendar_date_columns<'a>(
 }
 
 /// Create a new database row on Calendar `day_index` with its mapped `start_column_id`
-/// pre-populated to that day's local midnight timestamp in one tracked undo step.
+/// set to local midnight after applying the supplied filter defaults.
 #[allow(clippy::too_many_arguments)]
 pub fn create_calendar_row_on_day(
     page: &mut PageDocSession,
@@ -525,23 +530,128 @@ pub fn create_calendar_row_on_day(
     view: &DatabaseView,
     data: &DatabaseData,
     row_id: &str,
-    title: &str,
+    filter: Option<&Value>,
     day_index: i64,
     offset_at_ms: &dyn Fn(i64) -> i32,
     now_ms: u64,
-) -> DocResult<bool> {
+) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
     let (Some(start_col), _) = resolve_calendar_date_columns(view, data) else {
-        return Ok(false);
+        return Ok(None);
     };
+    if view.mode != DatabaseViewMode::Calendar {
+        return Ok(None);
+    }
+    let mut title = None;
+    let mut cells = Vec::new();
+    if let Some(conditions) = filter
+        .and_then(|group| group.get("conditions"))
+        .and_then(Value::as_array)
+    {
+        // Match BlockSuite's generateDefaultValues: only unique top-level rules set a default.
+        let mut unique_rules = HashMap::new();
+        for rule in conditions {
+            if rule.get("type").and_then(Value::as_str) == Some("filter")
+                && let Some(id) = rule
+                    .get("left")
+                    .and_then(|left| left.get("name"))
+                    .and_then(Value::as_str)
+            {
+                unique_rules
+                    .entry(id)
+                    .and_modify(|rule| *rule = None)
+                    .or_insert(Some(rule));
+            }
+        }
+        let default_for = |id: &str, column_type: &str| {
+            let rule = unique_rules.get(id).copied().flatten()?;
+            calendar_filter_default(column_type, rule, offset_at_ms)
+        };
+        for column in &data.columns {
+            let Some(value) = default_for(&column.id, &column.column_type) else {
+                continue;
+            };
+            if column.column_type == "title" {
+                if let DatabaseCellSpec::RichText(text) = value {
+                    title = Some(text);
+                }
+            } else if column.id != start_col {
+                cells.push((column.id.clone(), value));
+            }
+        }
+        if title.is_none()
+            && !data.columns.iter().any(|column| column.id == "title")
+            && let Some(DatabaseCellSpec::RichText(text)) = default_for("title", "title")
+        {
+            title = Some(text);
+        }
+    }
     let ts_ms = day_index_to_local_midnight_ms(day_index, offset_at_ms);
-    let commit = page.add_database_row_capturing_with_cells(
+    cells.push((start_col.to_string(), DatabaseCellSpec::Integer(ts_ms)));
+    page.add_database_row_capturing_with_cells(
         block_id,
         row_id,
-        title,
-        vec![(start_col.to_string(), DatabaseCellSpec::Integer(ts_ms))],
+        title.as_deref().unwrap_or_default(),
+        cells,
         now_ms,
-    )?;
-    Ok(commit.is_some())
+    )
+}
+
+fn calendar_filter_default(
+    column_type: &str,
+    rule: &Value,
+    offset_at_ms: &dyn Fn(i64) -> i32,
+) -> Option<DatabaseCellSpec> {
+    let function = rule.get("function")?.as_str()?;
+    let arg = rule
+        .get("args")
+        .and_then(|args| args.get(0))
+        .and_then(|arg| arg.get("value"));
+    match (column_type, function) {
+        ("checkbox", "isChecked" | "isUnchecked") => {
+            Some(DatabaseCellSpec::Bool(function == "isChecked"))
+        }
+        ("title" | "rich-text", "contains" | "startsWith" | "endsWith" | "is") => {
+            Some(DatabaseCellSpec::RichText(arg?.as_str()?.to_owned()))
+        }
+        ("text" | "link", "contains" | "startsWith" | "endsWith" | "is") => {
+            Some(DatabaseCellSpec::Text(arg?.as_str()?.to_owned()))
+        }
+        (
+            "number" | "progress",
+            "equal" | "greatThan" | "lessThan" | "greatThanOrEqual" | "lessThanOrEqual",
+        ) => {
+            let value = arg?.as_f64()?
+                + match function {
+                    "greatThan" => 1.0,
+                    "lessThan" => -1.0,
+                    _ => 0.0,
+                };
+            Some(DatabaseCellSpec::Number(value))
+        }
+        ("select", "isOneOf") => Some(DatabaseCellSpec::Text(arg?.get(0)?.as_str()?.to_owned())),
+        ("multi-select", "containsOneOf") => Some(DatabaseCellSpec::MultiSelect(vec![
+            arg?.get(0)?.as_str()?.to_owned(),
+        ])),
+        ("multi-select", "containsAll") => {
+            let values = arg?
+                .as_array()?
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?;
+            Some(DatabaseCellSpec::MultiSelect(values))
+        }
+        ("date", "before" | "after") => {
+            let ms = arg?.as_i64()?;
+            let step = if function == "before" { -1 } else { 1 };
+            let day = local_day_index(ms, offset_at_ms) + step;
+            Some(DatabaseCellSpec::Integer(timestamp_on_day(
+                ms,
+                day,
+                offset_at_ms,
+            )))
+        }
+        _ => None,
+    }
 }
 
 /// Reschedule a Calendar row to `target_day_index`, preserving any multi-day `end_column_id`

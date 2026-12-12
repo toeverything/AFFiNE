@@ -16,6 +16,8 @@ mod tests_batch3_extra;
 #[cfg(test)]
 mod tests_batch3_unified;
 #[cfg(test)]
+mod tests_calendar_agenda;
+#[cfg(test)]
 mod tests_database;
 #[cfg(test)]
 mod tests_database_interactions;

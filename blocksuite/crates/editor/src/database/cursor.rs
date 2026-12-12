@@ -15,7 +15,9 @@ pub fn database_hit_cursor(kind: &DatabaseHitKind, readonly: bool) -> CursorStyl
         | DatabaseHitKind::CalendarNextMonth
         | DatabaseHitKind::OpenRecord { .. }
         | DatabaseHitKind::ToggleGroup { .. } => CursorStyle::PointingHand,
-        DatabaseHitKind::ToggleCheckbox { .. } | DatabaseHitKind::AddRow => {
+        DatabaseHitKind::ToggleCheckbox { .. }
+        | DatabaseHitKind::CalendarNewRow { .. }
+        | DatabaseHitKind::AddRow => {
             if readonly {
                 CursorStyle::Arrow
             } else {

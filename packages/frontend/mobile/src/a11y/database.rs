@@ -33,6 +33,12 @@ pub(crate) fn database_action(
     let (block, suffix) = id.split_at_checked(len.parse().ok()?)?;
     let action = if suffix == ".add" {
         DatabaseHitKind::AddRow
+    } else if let Some(add) = suffix.strip_prefix(".calendar-add.") {
+        let (day_index, view_id) = add.split_once('.')?;
+        DatabaseHitKind::CalendarNewRow {
+            view_id: view_id.into(),
+            day_index: day_index.parse().ok()?,
+        }
     } else {
         DatabaseHitKind::SwitchView {
             view_id: suffix.strip_prefix(".tab.")?.into(),
@@ -107,9 +113,11 @@ impl DatabaseViewport {
         action: &DatabaseHitKind,
     ) -> bool {
         match action {
-            DatabaseHitKind::AddRow => data
+            DatabaseHitKind::AddRow | DatabaseHitKind::CalendarNewRow { .. } => data
                 .new_record
-                .and_then(|rect| self.bounds(rect, true))
+                .as_ref()
+                .filter(|hit| &hit.kind == action)
+                .and_then(|hit| self.bounds(hit.rect, hit.scrolls_x))
                 .is_some(),
             DatabaseHitKind::SwitchView { view_id } => data
                 .tabs
@@ -206,11 +214,19 @@ impl DatabaseViewport {
                 );
             });
         }
-        if let Some(bounds) = data.new_record.and_then(|rect| self.bounds(rect, true)) {
+        if let Some(hit) = data.new_record.as_ref()
+            && let Some(bounds) = self.bounds(hit.rect, hit.scrolls_x)
+        {
+            let id = match &hit.kind {
+                DatabaseHitKind::CalendarNewRow { view_id, day_index } => {
+                    format!("{root_id}.calendar-add.{day_index}.{view_id}")
+                }
+                _ => format!("{root_id}.add"),
+            };
             insert(
-                format!("{root_id}.add"),
+                id,
                 AccessibilityRole::Button,
-                DatabaseAccessibility::new_record_name(locale).into(),
+                DatabaseAccessibility::new_record_name(&hit.kind, locale).into(),
                 bounds,
                 AccessibilityState::default(),
             );

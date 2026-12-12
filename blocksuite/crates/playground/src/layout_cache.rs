@@ -65,6 +65,7 @@ struct LayoutEnvironment {
     preview_rev: u64,
     is_rtl: bool,
     form_factor: FormFactor,
+    phone_calendar_can_add: bool,
     default_code_line_numbers: Option<bool>,
     utc_offset_minutes: i32,
     local_day: i64,
@@ -657,6 +658,8 @@ impl PlaygroundView {
                 preview_rev,
                 is_rtl,
                 form_factor: self.form_factor,
+                phone_calendar_can_add: self.form_factor == FormFactor::Phone
+                    && !self.is_database_write_readonly(),
                 default_code_line_numbers: self.default_code_line_numbers,
                 utc_offset_minutes,
                 local_day,
@@ -774,9 +777,13 @@ impl PlaygroundView {
             set.append(&mut img_dirty);
         }
         self.active_note_flow.invalidate();
-        let mut layout =
-            self.flow
-                .layout_with_title_slot(&flow_input, window, dirty.as_ref(), key.slots.title);
+        let mut layout = self.flow.layout_with_title_slot(
+            &flow_input,
+            window,
+            dirty.as_ref(),
+            key.slots.title,
+            key.environment.phone_calendar_can_add,
+        );
         key.slots.make_room(&mut layout);
         let layout = Rc::new(layout);
         self.dirty_text = Some(BTreeSet::new());
@@ -1306,6 +1313,7 @@ mod tests {
             preview_rev: 0,
             is_rtl: false,
             form_factor: FormFactor::Desktop,
+            phone_calendar_can_add: false,
             default_code_line_numbers: None,
             utc_offset_minutes: 0,
             local_day: 0,

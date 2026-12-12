@@ -1,10 +1,41 @@
 //! Layout and paint builders for `affine:callout` and Page-mode `block_body` dispatch.
 
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{BuildHasher, BuildHasherDefault},
+};
+
+use blocksuite_playground_doc::read::BlockContent;
+
 use crate::theme::{IconPaint, TYPOGRAPHY};
 
 use super::{
     BlockBody, FlowKind, FlowPass, FlowRect, InlineAlign, InlineStyle, Prim, mirror_x_in_width,
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct FlowEnvironment {
+    fingerprint: u64,
+    pub(super) phone_calendar_can_add: bool,
+}
+
+impl FlowEnvironment {
+    pub(super) fn new(fingerprint: u64, phone_calendar_can_add: bool) -> Self {
+        Self {
+            fingerprint,
+            phone_calendar_can_add,
+        }
+    }
+
+    pub(super) fn fingerprint_for(self, content: &BlockContent) -> u64 {
+        if self.phone_calendar_can_add && matches!(content, BlockContent::Database(_)) {
+            BuildHasherDefault::<DefaultHasher>::default()
+                .hash_one((self.fingerprint, self.phone_calendar_can_add))
+        } else {
+            self.fingerprint
+        }
+    }
+}
 
 pub(super) const CALLOUT_MARGIN_Y: f32 = 8.0;
 pub(super) const CALLOUT_PAD_X: f32 = 10.0;
@@ -228,9 +259,9 @@ impl FlowPass<'_> {
         width: f32,
         list_depth: usize,
         align: blocksuite_playground_doc::read::TextAlign,
+        phone_calendar_can_add: bool,
     ) -> BlockBody {
         use super::{CodePreviewKind, EquationDraft, body};
-        use blocksuite_playground_doc::read::BlockContent;
         let has_canvas_frame = || {
             self.input.typography.is_none()
                 && node
@@ -455,7 +486,9 @@ impl FlowPass<'_> {
                     width,
                 )
             }
-            BlockContent::Database(db) => self.database_body(&node.id, db, width),
+            BlockContent::Database(db) => {
+                self.database_body(&node.id, db, width, phone_calendar_can_add)
+            }
             _ => self.unknown_body(&node.flavour, &node.id, width),
         }
     }

@@ -376,9 +376,6 @@ pub(super) fn render_table_view<'a>(
             kind: DatabaseHitKind::AddRow,
             scrolls_x: true,
         });
-        if let Some(accessibility) = &mut accessibility {
-            accessibility.new_record = Some(add_rect);
-        }
         y += 30.0;
     }
     if show_calc && ctx.view.group_by.is_none() {
