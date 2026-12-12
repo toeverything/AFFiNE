@@ -12,9 +12,9 @@ use ui::{Context, IntoElement, Styled, Window, WindowInsets, canvas, px};
 
 use crate::{
     a11y::{
-        InMemoryPlatformAccessibility, MobileA11yAction, SafeAreaMetrics,
-        build_accessibility_tree_with_layout, build_frame_accessibility_tree,
-        parse_explorer_star_id, perform_a11y_action_with_layout,
+        DATABASE_PREFIX, DatabaseViewport, InMemoryPlatformAccessibility, MobileA11yAction,
+        SafeAreaMetrics, build_accessibility_tree_with_layout, build_frame_accessibility_tree,
+        database_action, parse_explorer_star_id, perform_a11y_action_with_layout,
     },
     state::{DocMode, MobileAppState, MobileRoute, MobileSheet, SettingsOthersLink},
 };
@@ -128,6 +128,23 @@ impl MobileShellView {
         action: MobileA11yAction,
         cx: &mut Context<Self>,
     ) -> bool {
+        if action == MobileA11yAction::Focus && node_id.starts_with(DATABASE_PREFIX) {
+            let Some(doc_id) = self.state.page_doc_id() else {
+                return false;
+            };
+            if self.state.active_sheet != MobileSheet::None
+                || self.state.page_view_mode(doc_id) != DocMode::Page
+                || self
+                    .page_editor()
+                    .is_none_or(|editor| editor.read(cx).active_page_id() != Some(doc_id))
+                || !self.published_a11y_tree.nodes.contains_key(node_id)
+            {
+                return false;
+            }
+            self.state.focused_a11y_id = Some(node_id.to_owned());
+            cx.notify();
+            return true;
+        }
         let now_ms = self.now_ms(cx);
         if action == MobileA11yAction::Activate
             && (self.perform_export_a11y_action(node_id, cx)
@@ -197,6 +214,67 @@ impl MobileShellView {
             return changed;
         }
         self.perform_other_a11y_action(node_id, action, now_ms, cx)
+    }
+
+    /// Activate a painted editor control, or return `None` for a control owned by the host.
+    pub fn activate_editor_a11y_control(
+        &mut self,
+        node_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        node_id.starts_with(DATABASE_PREFIX).then(|| {
+            self.activate_database_a11y_control(node_id, window, cx)
+                .unwrap_or(false)
+        })
+    }
+
+    fn activate_database_a11y_control(
+        &mut self,
+        node_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        use playground::database::DatabaseHitKind;
+
+        let doc_id = self.state.page_doc_id()?;
+        let node = self.published_a11y_tree.node(node_id)?;
+        if self.state.active_sheet != MobileSheet::None
+            || self.state.page_view_mode(doc_id) != DocMode::Page
+            || node.state.disabled
+            || node.state.hidden
+        {
+            return Some(false);
+        }
+        let editor = self.page_editor()?.clone();
+        let painted = super::page_immersive::painted_page(
+            Some(&editor),
+            doc_id,
+            &self.a11y_bounds,
+            window,
+            cx,
+        )?;
+        let (block_id, action) =
+            database_action(node_id, painted.editor_id, painted.editor.page_generation())?;
+        if matches!(action, DatabaseHitKind::AddRow) && self.state.page_readonly(doc_id) {
+            return Some(false);
+        }
+        let (layout, origin) = painted.layout_and_origin()?;
+        let block = layout.block(block_id)?;
+        let data = painted.editor.database_accessibility(block_id)?;
+        let viewport = DatabaseViewport::new(
+            painted.editor,
+            block,
+            origin,
+            painted.clip_rect(),
+            window.scale_factor(),
+        );
+        if !viewport.action_visible(data, &action) {
+            return Some(false);
+        }
+        Some(editor.update(cx, |view, cx| {
+            view.activate_database_accessibility(block_id, &action, window, cx)
+        }))
     }
 
     fn perform_other_a11y_action(

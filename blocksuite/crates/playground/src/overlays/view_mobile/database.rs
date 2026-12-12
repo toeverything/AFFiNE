@@ -334,6 +334,24 @@ impl PlaygroundView {
         self.flow.database_hits(block_id)
     }
 
+    /// Accessibility geometry of the database body that was laid out for this view.
+    pub fn database_accessibility(
+        &self,
+        block_id: &str,
+    ) -> Option<&database::DatabaseAccessibility> {
+        self.flow.database_accessibility(block_id)
+    }
+
+    /// Whether a foreground editor surface owns input above the Page database controls.
+    pub fn database_accessibility_blocked(&self, window: &ui::Window) -> bool {
+        self.database_record_sheet.is_some()
+            || self.has_non_text_modal_open()
+            || self
+                .layout
+                .as_ref()
+                .is_some_and(|(_, layout)| self.database_popover_overlay(layout, window).is_some())
+    }
+
     /// Writable authoring hit targets of a laid-out `affine:database` block from the latest pass.
     pub fn database_authoring_hits(&self, block_id: &str) -> &[database::DatabaseAuthoringHit] {
         self.flow.database_authoring_hits(block_id)
@@ -459,10 +477,61 @@ impl PlaygroundView {
             }
             return false;
         };
-        if !matches!(target.kind, database::DatabaseHitKind::ToggleMoreViews) {
+        self.dispatch_database_hit(block_id, &target.kind, window, cx)
+    }
+
+    /// Run a visible database control from an accessibility request.
+    pub fn activate_database_accessibility(
+        &mut self,
+        block_id: &str,
+        action: &database::DatabaseHitKind,
+        window: &mut ui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mode != crate::PlaygroundMode::Page
+            || self.has_active_ime_composition(cx)
+            || !self.layout.as_ref().is_some_and(|(key, _)| {
+                key.doc_rev == self.doc_rev
+                    && key.db_revision == self.flow.database_state.revision()
+            })
+            || self.database_accessibility_blocked(window)
+        {
+            return false;
+        }
+        let Some(accessibility) = self.database_accessibility(block_id) else {
+            return false;
+        };
+        let available = match action {
+            database::DatabaseHitKind::AddRow => {
+                accessibility.new_record.is_some() && !self.is_database_write_readonly()
+            }
+            database::DatabaseHitKind::SwitchView { view_id } => {
+                accessibility.tabs.iter().any(|tab| &tab.id == view_id)
+            }
+            _ => false,
+        };
+        if !available {
+            return false;
+        }
+        self.finish_inline_targets(
+            super::InlineTargetEnd::CommitPreedit,
+            Some(window),
+            Some(cx),
+        );
+        self.dispatch_database_hit(block_id, action, Some(window), cx)
+    }
+
+    fn dispatch_database_hit(
+        &mut self,
+        block_id: &str,
+        kind: &database::DatabaseHitKind,
+        window: Option<&mut ui::Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(kind, database::DatabaseHitKind::ToggleMoreViews) {
             let _ = self.flow.database_state.close_more_views(block_id);
         }
-        match &target.kind {
+        match kind {
             database::DatabaseHitKind::SwitchView { view_id } => {
                 self.set_database_active_view(block_id, view_id, cx);
                 true

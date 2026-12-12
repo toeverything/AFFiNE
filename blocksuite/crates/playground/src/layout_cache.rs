@@ -48,7 +48,7 @@ use crate::{
 pub(crate) struct LayoutKey {
     pub(crate) doc_rev: u64,
     draft_hash: u64,
-    db_revision: u64,
+    pub(crate) db_revision: u64,
     table_focus_hash: u64,
     images_rev: u64,
     slots: crate::page_slots::PageSlotHeights,

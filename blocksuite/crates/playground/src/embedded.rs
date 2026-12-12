@@ -68,11 +68,11 @@ impl PlaygroundView {
 
     /// Synchronize Page, Edgeless, and Database read-only gates without requiring a `Window`.
     pub fn set_readonly_immediate(&mut self, readonly: bool, cx: &mut Context<Self>) {
-        let mut changed = false;
-        if readonly && !self.is_database_write_readonly() {
-            // A database drag or popover of the writable view must not commit after this.
-            self.dismiss_all_database_authoring(None, cx);
+        let database_changed = self.flow.database_state.mobile_readonly != readonly;
+        if database_changed || self.database_readonly != readonly {
+            self.set_database_mobile_readonly(readonly, cx);
         }
+        let mut changed = false;
         if readonly {
             if self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, None, Some(cx)) {
                 changed = true;
@@ -92,12 +92,7 @@ impl PlaygroundView {
             changed = true;
         }
         changed |= self.apply_edgeless_readonly(readonly, None, cx);
-        if self.database_readonly != readonly {
-            self.database_readonly = readonly;
-            self.flow.database_state.mobile_readonly = readonly;
-            changed = true;
-        }
-        if changed {
+        if changed && !database_changed {
             cx.notify();
         }
     }

@@ -101,6 +101,13 @@ pub(crate) fn layout_database_block_cached(
         data.views.iter().collect()
     };
     let is_touch = form_factor.is_touch_form_factor();
+    let mut accessibility = is_touch.then(|| super::DatabaseAccessibility {
+        title: title_text.into(),
+        title_rect,
+        tabs: Vec::new(),
+        new_record: None,
+        table: Default::default(),
+    });
     let tab_h = if is_touch { 34.0_f32 } else { 28.0_f32 };
     let tab_gap = 4.0_f32;
     let strip_left = 8.0_f32;
@@ -193,6 +200,7 @@ pub(crate) fn layout_database_block_cached(
                 active_bounds = Some((cursor, tab_right));
             }
             if tab_right > strip_left + 1.0 && cursor < strip_right - 1.0 {
+                let before = hits.len();
                 render_chrome::emit_view_tab(
                     &base_ctx,
                     axis,
@@ -205,6 +213,16 @@ pub(crate) fn layout_database_block_cached(
                     &mut prims,
                     &mut hits,
                 );
+                if let Some(hit) = hits.get(before)
+                    && let Some(accessibility) = &mut accessibility
+                {
+                    accessibility.tabs.push(super::DatabaseViewTab {
+                        id: tab.view.id.clone(),
+                        label: super::view_tabs::tab_label_for(tab.view, locale).into(),
+                        rect: hit.rect,
+                        selected: tab.is_active,
+                    });
+                }
             }
             cursor += tab.w + tab_gap;
         }
@@ -377,9 +395,13 @@ pub(crate) fn layout_database_block_cached(
         view_popover_anchor,
         active_cell,
     ) = match active_view.mode {
-        DatabaseViewMode::Table | DatabaseViewMode::Unknown(_) => {
-            render_table::render_table_view(&ctx, table_groups, content_top, &mut frozen)
-        }
+        DatabaseViewMode::Table | DatabaseViewMode::Unknown(_) => render_table::render_table_view(
+            &ctx,
+            table_groups,
+            content_top,
+            &mut frozen,
+            accessibility.as_mut(),
+        ),
         DatabaseViewMode::Kanban => render_kanban::render_kanban_view(&ctx, content_top),
         DatabaseViewMode::Calendar => {
             let (h, mx, vp, vh, vah, pa) = render_calendar::render_calendar_view(&ctx, content_top);
@@ -424,6 +446,9 @@ pub(crate) fn layout_database_block_cached(
         cache.borrow_mut().finish_pass(data.rows.len());
     }
 
+    if let Some(accessibility) = &mut accessibility {
+        accessibility.table.primitive_offset = prims.len() + 1;
+    }
     prims.extend(view_prims);
     hits.extend(view_hits);
     authoring_hits.extend(view_auth_hits);
@@ -610,5 +635,6 @@ pub(crate) fn layout_database_block_cached(
         overflow_tabs,
         view_tabs_scroll_px,
         view_tabs_max_scroll_px,
+        accessibility,
     }
 }

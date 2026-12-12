@@ -61,7 +61,7 @@ impl FlowLayout {
     /// The contiguous slice of blocks that can intersect the closed vertical range
     /// `[y_min, y_max]`. Returns all blocks when the layout is short, non-monotonic, or
     /// non-finite, or when either bound is non-finite.
-    pub(crate) fn blocks_intersecting_y(layout: &Rc<Self>, y_min: f32, y_max: f32) -> &[FlowBlock] {
+    pub fn blocks_intersecting_y(layout: &Rc<Self>, y_min: f32, y_max: f32) -> &[FlowBlock] {
         blocks_intersecting_y(layout, y_min, y_max)
     }
 

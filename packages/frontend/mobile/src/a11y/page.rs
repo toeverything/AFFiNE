@@ -1,6 +1,6 @@
 //! Document header and editor accessibility nodes.
 
-use std::{collections::BTreeMap, ops::Bound};
+use std::{collections::BTreeMap, ops::Bound, rc::Rc};
 
 use crate::state::{MobileAppState, MobileDocBlock, MobileSheet};
 use affine_client::{
@@ -8,9 +8,16 @@ use affine_client::{
     AccessibilityTree,
 };
 use affine_i18n::Key;
+use playground::{
+    PlaygroundView,
+    block_flow::{FlowKind, FlowLayout, FlowRect},
+};
 use ui_i18n::Locale;
 
-use super::SafeAreaMetrics;
+use super::{
+    SafeAreaMetrics,
+    database::{DATABASE_PREFIX, DatabaseViewport, database_id},
+};
 
 /// ID prefix of the nodes of the document blocks.
 const BLOCK_PREFIX: &str = "mobile.page.block.";
@@ -552,41 +559,14 @@ fn find_block(blocks: &[MobileDocBlock], cursor: &mut usize, id: &str) -> Option
     Some(hit)
 }
 
-/// The blocks that reach into the band `[top, bottom)`, where `span` gives the top and the
-/// height of a block. A tall block above `top` can still reach into the band, so only the end of
-/// the range is a binary search: block tops are in order, block bottoms are not. Tops out of
-/// order or not finite scan every block.
-fn band_blocks<T>(
-    blocks: &[T],
-    span: impl Fn(&T) -> (f32, f32) + Copy,
-    top: f32,
-    bottom: f32,
-) -> impl Iterator<Item = &T> {
-    let ordered = blocks
-        .iter()
-        .try_fold(f32::NEG_INFINITY, |prev, b| {
-            let y = span(b).0;
-            (y.is_finite() && y >= prev).then_some(y)
-        })
-        .is_some();
-    let end = if ordered {
-        blocks.partition_point(|b| span(b).0 < bottom)
-    } else {
-        blocks.len()
-    };
-    blocks[..end].iter().filter(move |b| {
-        let (y, h) = span(b);
-        y < bottom && y + h > top
-    })
-}
-
 /// Put `ids` into the children of `app.main` right after the page title, in place of the block
 /// nodes that the frame had.
 fn place_block_ids(tree: &mut AccessibilityTree, ids: Vec<String>, focus_in_tree: bool) {
     let Some(main) = tree.nodes.get_mut("app.main") else {
         return;
     };
-    main.children.retain(|id| !id.starts_with(BLOCK_PREFIX));
+    main.children
+        .retain(|id| !id.starts_with(BLOCK_PREFIX) && !id.starts_with(DATABASE_PREFIX));
     let at = main
         .children
         .iter()
@@ -606,6 +586,40 @@ fn block_node_ids(tree: &AccessibilityTree) -> impl Iterator<Item = &String> {
         .take_while(|id| id.starts_with(BLOCK_PREFIX))
 }
 
+/// The embedded Page canvas and its visible bounds in window coordinates.
+pub(crate) struct PaintedPage<'a> {
+    pub editor: &'a PlaygroundView,
+    pub editor_id: u64,
+    pub window: &'a ui::Window,
+    pub clip: ui::Bounds<ui::Pixels>,
+}
+
+impl PaintedPage<'_> {
+    pub(crate) fn layout_and_origin(&self) -> Option<(Rc<FlowLayout>, (f32, f32))> {
+        use playground::{PlaygroundMode, SelectionEndpointAnchor, editor_session::DocPoint};
+        if self.editor.mode() != PlaygroundMode::Page {
+            return None;
+        }
+        let layout = self.editor.flow_layout()?;
+        let title = layout.blocks.first().filter(|block| block.is_title_block)?;
+        let position = DocPoint::new(&title.block_id, 0);
+        let world = title.caret_rect(position.caret)?;
+        let screen = self
+            .editor
+            .caret_rect_for_anchor(&SelectionEndpointAnchor::Doc(position), self.window)?;
+        Some((layout, (screen.x - world.x, screen.y - world.y)))
+    }
+
+    pub(crate) fn clip_rect(&self) -> FlowRect {
+        FlowRect::new(
+            self.clip.origin.x.into(),
+            self.clip.origin.y.into(),
+            self.clip.size.width.into(),
+            self.clip.size.height.into(),
+        )
+    }
+}
+
 /// Put the document blocks of the page `doc_id` into `tree` with the geometry of the editor
 /// that painted this frame: only the blocks inside `clip`, and the focused block also when it is
 /// outside. Without a measurable editor, a tree whose frame left the blocks to the editor gets
@@ -614,13 +628,8 @@ pub(crate) fn measure_page_content(
     tree: &mut AccessibilityTree,
     state: &MobileAppState,
     doc_id: &str,
-    editor: Option<(
-        &playground::PlaygroundView,
-        &ui::Window,
-        ui::Bounds<ui::Pixels>,
-    )>,
+    painted: Option<PaintedPage<'_>>,
 ) {
-    use playground::{PlaygroundMode, SelectionEndpointAnchor, editor_session::DocPoint};
     use ui::{Bounds, point, px, size};
 
     let Some(doc) = state.doc_by_id(doc_id) else {
@@ -631,20 +640,11 @@ pub(crate) fn measure_page_content(
     };
     let locale = state.locale();
     let focused = state.focused_a11y_id.as_deref();
-    let measured = editor.and_then(|(editor, window, clip)| {
-        if editor.mode() != PlaygroundMode::Page {
-            return None;
-        }
-        let layout = editor.flow_layout()?;
-        let anchor = layout.blocks.iter().find(|block| block.is_title_block)?;
-        let position = DocPoint::new(&anchor.block_id, 0);
-        let world = anchor.caret_rect(position.caret)?;
-        let screen =
-            editor.caret_rect_for_anchor(&SelectionEndpointAnchor::Doc(position), window)?;
-        let (dx, dy, title) = (screen.x - world.x, screen.y - world.y, anchor.rect());
-        Some((layout, dx, dy, clip, title))
+    let measured = painted.as_ref().and_then(|page| {
+        let (layout, origin) = page.layout_and_origin()?;
+        Some((page, layout, origin))
     });
-    let Some((layout, dx, dy, clip, title_rect)) = measured else {
+    let Some((page, layout, (dx, dy))) = measured else {
         if !doc.blocks.is_empty() && block_node_ids(tree).next().is_none() {
             let rows = EstimatedRows {
                 x: title.x,
@@ -669,6 +669,7 @@ pub(crate) fn measure_page_content(
         }
         return;
     };
+    let clip = page.clip;
     let measure = |rect: playground::block_flow::FlowRect| {
         let visible = Bounds::new(
             point(px(dx + rect.x), px(dy + rect.y)),
@@ -683,23 +684,30 @@ pub(crate) fn measure_page_content(
         }
     };
     if let Some(node) = tree.nodes.get_mut("mobile.page.title") {
-        node.bounds = measure(title_rect);
+        node.bounds = measure(layout.blocks[0].rect());
     }
-    if doc.blocks.is_empty() {
+    let keep_body_placeholder =
+        doc.blocks.is_empty() && layout.blocks.get(1).is_none_or(|block| block.editable());
+    if keep_body_placeholder {
         if let Some(body) = tree.nodes.get_mut("mobile.page.block.body")
-            && let Some(first) = layout
-                .blocks
-                .iter()
-                .find(|b| !b.is_title_block && b.editable())
+            && let Some(first) = layout.blocks.get(1)
         {
             body.bounds = measure(first.rect());
         }
-        return;
     }
     if !tree.nodes.contains_key("app.main") {
         return;
     }
-    let stale: Vec<String> = block_node_ids(tree).cloned().collect();
+    let stale: Vec<String> = block_node_ids(tree)
+        .filter(|id| !keep_body_placeholder || id.as_str() != "mobile.page.block.body")
+        .chain(
+            tree.nodes
+                .range::<str, _>((Bound::Included(DATABASE_PREFIX), Bound::Unbounded))
+                .map(|(id, _)| id)
+                .take_while(|id| id.starts_with(DATABASE_PREFIX)),
+        )
+        .cloned()
+        .collect();
     for id in &stale {
         tree.nodes.remove(id);
     }
@@ -707,36 +715,79 @@ pub(crate) fn measure_page_content(
     let bottom = f32::from(clip.bottom()) - dy;
     let focused_block = focused.and_then(|id| id.strip_prefix(BLOCK_PREFIX));
     let mut cursor = 0;
-    let mut shown: Vec<(usize, AccessibilityBounds)> = Vec::new();
-    let span = |b: &playground::block_flow::FlowBlock| (b.y, b.body.height);
-    for block in band_blocks(&layout.blocks, span, top, bottom) {
+    let mut shown = Vec::new();
+    let mut focus_in_tree = false;
+    let mut database_blocked = None;
+    if keep_body_placeholder {
+        shown.push((f32::NEG_INFINITY, "mobile.page.block.body".into()));
+    }
+    for block in FlowLayout::blocks_intersecting_y(&layout, top, bottom) {
         if block.is_title_block {
             continue;
         }
         let bounds = measure(block.rect());
-        if bounds.height > 0.0
-            && let Some(idx) = find_block(&doc.blocks, &mut cursor, &block.block_id)
+        if bounds.height <= 0.0 || bounds.width <= 0.0 {
+            continue;
+        }
+        if block.body.kind == FlowKind::Database {
+            if *database_blocked
+                .get_or_insert_with(|| page.editor.database_accessibility_blocked(page.window))
+            {
+                continue;
+            }
+            let Some(data) = page.editor.database_accessibility(&block.block_id) else {
+                continue;
+            };
+            let viewport = DatabaseViewport::new(
+                page.editor,
+                block,
+                (dx, dy),
+                page.clip_rect(),
+                page.window.scale_factor(),
+            );
+            let id = database_id(
+                page.editor_id,
+                page.editor.page_generation(),
+                &block.block_id,
+            );
+            if let Some(id) =
+                viewport.insert_nodes(&mut tree.nodes, block, data, id, locale, focused)
+            {
+                focus_in_tree |= focused.is_some_and(|focused| {
+                    focused.starts_with(&id)
+                        && tree.nodes.get(focused).is_some_and(|node| node.focused)
+                });
+                shown.push((block.y, id));
+            }
+        } else if matches!(
+            block.body.kind,
+            FlowKind::Paragraph(_) | FlowKind::List(_) | FlowKind::Image | FlowKind::Attachment
+        ) && let Some(idx) = find_block(&doc.blocks, &mut cursor, &block.block_id)
         {
-            shown.push((idx, bounds));
+            let block_model = &doc.blocks[idx];
+            let focus = focused_block == Some(block_model.id());
+            focus_in_tree |= focus;
+            let id = insert_block_node(block_model, locale, bounds, focus, &mut tree.nodes);
+            shown.push((block.y, id));
         }
     }
     if let Some(id) = focused_block
-        && !shown.iter().any(|&(idx, _)| doc.blocks[idx].id() == id)
+        && !focus_in_tree
         && let Some(idx) = find_block(&doc.blocks, &mut cursor, id)
     {
-        shown.push((idx, AccessibilityBounds::default()));
+        let y = layout.block(id).map_or(f32::INFINITY, |block| block.y);
+        let at = shown.partition_point(|(top, _)| *top < y);
+        let id = insert_block_node(
+            &doc.blocks[idx],
+            locale,
+            AccessibilityBounds::default(),
+            true,
+            &mut tree.nodes,
+        );
+        shown.insert(at, (y, id));
+        focus_in_tree = true;
     }
-    shown.sort_unstable_by_key(|&(idx, _)| idx);
-    let mut focus_in_tree = false;
-    let ids = shown
-        .into_iter()
-        .map(|(idx, bounds)| {
-            let block = &doc.blocks[idx];
-            let focus = focused_block == Some(block.id());
-            focus_in_tree |= focus;
-            insert_block_node(block, locale, bounds, focus, &mut tree.nodes)
-        })
-        .collect();
+    let ids = shown.into_iter().map(|(_, id)| id).collect();
     place_block_ids(tree, ids, focus_in_tree);
 }
 
@@ -744,7 +795,7 @@ pub(crate) fn measure_page_content(
 mod tests {
     use ui_tokens::ThemeMode;
 
-    use super::{BLOCK_PREFIX, band_blocks, find_block};
+    use super::{BLOCK_PREFIX, find_block};
     use crate::{
         Locale, MobileDocBlock, MobileDocRecord, MobileRoute, SafeAreaMetrics,
         a11y::build_accessibility_tree_with_layout, seed_showcase_state, state::DocMode,
@@ -861,46 +912,6 @@ mod tests {
         );
         assert!(validate_accessibility_tree(&tree).is_empty());
         assert_eq!(block_ids(&tree), ["mobile.page.block.body"]);
-    }
-
-    #[test]
-    fn band_blocks_keep_tall_blocks_across_the_top_and_scan_unordered_tops() {
-        // (top, height) of each block, band, expected block indices
-        let cases: [(&[(f32, f32)], (f32, f32), &[usize]); 5] = [
-            // A tall callout starts above the band and reaches into it.
-            (
-                &[(0.0, 900.0), (20.0, 30.0), (60.0, 30.0), (1_000.0, 30.0)],
-                (500.0, 1_100.0),
-                &[0, 3],
-            ),
-            (
-                &[(0.0, 30.0), (40.0, 30.0), (80.0, 30.0)],
-                (35.0, 75.0),
-                &[1],
-            ),
-            // A block that ends on the top edge or starts on the bottom edge stays out.
-            (
-                &[(0.0, 40.0), (40.0, 40.0), (80.0, 40.0)],
-                (40.0, 80.0),
-                &[1],
-            ),
-            (
-                &[(80.0, 30.0), (0.0, 30.0), (40.0, 30.0)],
-                (35.0, 75.0),
-                &[2],
-            ),
-            (
-                &[(0.0, 30.0), (f32::NAN, 30.0), (40.0, 30.0)],
-                (35.0, 75.0),
-                &[2],
-            ),
-        ];
-        for (blocks, (top, bottom), expected) in cases {
-            let hits: Vec<usize> = band_blocks(blocks, |b| *b, top, bottom)
-                .filter_map(|hit| blocks.iter().position(|b| std::ptr::eq(b, hit)))
-                .collect();
-            assert_eq!(hits, expected, "{blocks:?} in {top}..{bottom}");
-        }
     }
 
     #[test]

@@ -3841,6 +3841,16 @@ fun main() {
       checkEq(a11yNodes.any { it.id == "mobile.tab.new_page" && it.role == "button" && it.clickable },
         true, "seq33 accessibility publishes the New Page button")
       checkEq(tabs.all { it.clickable && it.className == "android.widget.Button" }, true, "seq33 tabs are clickable buttons")
+      checkEq(tabs.filter { it.selected }.map { it.id }, listOf("mobile.tab.home"),
+        "seq33 preserves the active tab state from Rust")
+      for ((rawChecked, checked) in listOf("true" to true, "false" to false, "null" to null)) {
+        val node = ShellAccessibilityNode.parse(
+          """{"id":"cell","role":"document","name":"Done","state":{"disabled":false,"selected":false,"checked":$rawChecked},"bounds":{"x":1,"y":2,"width":3,"height":4}}""",
+        ).single()
+        checkEq(node.checked, checked, "seq33 preserves checkbox state $rawChecked")
+        checkEq(node.selected, false, "seq33 leaves the cell unselected")
+        checkEq(node.width, 3f, "seq33 reads cell geometry after its state")
+      }
       checkEq(a11yNodes.any { it.id.startsWith("mobile.home.doc.") && it.clickable }, true, "seq33 document rows are clickable")
       val views = ShellAccessibilityViews()
       views.update(a11yNodes)

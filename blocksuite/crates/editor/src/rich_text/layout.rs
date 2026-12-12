@@ -627,6 +627,13 @@ impl LaidOutRichParagraph {
     pub fn lines(&self) -> &[LaidOutRichLine] {
         &self.lines
     }
+
+    /// Append the shaped text, including the displayed labels of inline references.
+    pub(crate) fn append_accessibility_text(&self, text: &mut String) {
+        for fragment in self.lines.iter().flat_map(|line| &line.fragments) {
+            text.push_str(fragment.shaped.text.as_ref());
+        }
+    }
     pub fn inline_decorations(&self) -> &[InlineDecoration] {
         &self.decorations
     }

@@ -106,6 +106,41 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellAccess
     }
 }
 
+/// Activate a shell editor control by its accessibility ID. Returns 1 on success, 0 if the
+/// action was refused, or -1 if the host owns the control.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*` and `node_id` must be null or a valid `jstring`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellActivateAccessibility(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    node_id: JString,
+) -> JInt {
+    let Some(node_id) = (unsafe { read_jstring_utf8(env, node_id) }) else {
+        return 0;
+    };
+    with_editor_mut(handle, |editor| {
+        let Some(shell) = editor.root.shell() else {
+            return 0;
+        };
+        match editor.app.update(|cx| {
+            shell.update(cx, |shell, window, cx| {
+                shell.activate_editor_a11y_control(&node_id, window, cx)
+            })
+        }) {
+            Ok(Some(true)) => {
+                editor.window.request_frame_now();
+                1
+            }
+            Ok(Some(false)) | Err(_) => 0,
+            Ok(None) => -1,
+        }
+    })
+    .unwrap_or(0)
+}
+
 /// Replaces the showcase with the allowlisted local workspaces `space_ids_json` (a JSON array of
 /// workspace IDs) under `<filesDir>/workspaces/workspace/local/`, and mounts the one that the
 /// shell showed last, else the first. A database is created when absent.

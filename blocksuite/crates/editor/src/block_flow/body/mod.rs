@@ -264,6 +264,47 @@ pub struct BlockBody {
     pub(super) prims: Vec<Prim>,
 }
 
+impl BlockBody {
+    /// Read the text and checkbox state of a database cell from its paint primitives.
+    pub fn database_cell_accessibility(
+        &self,
+        cell: &crate::database::DatabaseTableCell<'_>,
+    ) -> (String, Option<bool>) {
+        let mut text = String::new();
+        let mut checked = None;
+        for prim in self
+            .prims
+            .get(cell.primitives.clone())
+            .into_iter()
+            .flatten()
+        {
+            match prim {
+                Prim::Text { layout, .. } => {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    for piece in &layout.pieces {
+                        text.push_str(piece.shaped.text.as_ref());
+                    }
+                }
+                Prim::Rich { layout, .. } => layout.append_accessibility_text(&mut text),
+                Prim::Icon { icon, .. }
+                    if icon.svg_str() == ui_tokens::icons::CHECKBOX_CHECKED_SOLID.svg =>
+                {
+                    checked = Some(true)
+                }
+                Prim::Icon { icon, .. }
+                    if icon.svg_str() == ui_tokens::icons::CHECKBOX_UNCHECKED.svg =>
+                {
+                    checked = Some(false)
+                }
+                _ => {}
+            }
+        }
+        (text, checked)
+    }
+}
+
 /// The snapshot ID of a laid-out block.
 #[derive(Clone, Copy, Debug)]
 pub struct BlockSnapshotId<'a> {

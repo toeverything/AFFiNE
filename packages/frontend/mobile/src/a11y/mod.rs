@@ -4,6 +4,7 @@
 mod actions;
 mod cloud_sheet;
 mod collab_sheet;
+mod database;
 mod discussion_sheet;
 mod explorer;
 mod page;
@@ -21,7 +22,8 @@ pub(crate) use actions::{parse_explorer_star_id, perform_a11y_action_with_layout
 pub use probe::{A11yBoundsMap, a11y_bounds_probe, a11y_bounds_probe_border};
 pub(crate) use probe::{a11y_bounds_probe_clipped, a11y_bounds_probe_clipped_border};
 
-pub(crate) use page::measure_page_content;
+pub(crate) use database::{DATABASE_PREFIX, DatabaseViewport, database_action};
+pub(crate) use page::{PaintedPage, measure_page_content};
 pub(crate) use routes::{
     SEARCH_A11Y_OVERSCAN_BOTTOM, SEARCH_A11Y_OVERSCAN_TOP, search_avail_height,
     search_content_height, search_doc_hit_row_height, search_has_exact_title_hit,

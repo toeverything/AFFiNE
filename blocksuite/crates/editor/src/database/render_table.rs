@@ -48,6 +48,7 @@ pub(super) fn render_table_view<'a>(
     groups: Option<Vec<DatabaseGroupBucket>>,
     top_y: f32,
     frozen_width: &mut f32,
+    mut accessibility: Option<&mut super::DatabaseAccessibility>,
 ) -> (
     f32,
     f32,
@@ -148,8 +149,9 @@ pub(super) fn render_table_view<'a>(
             ctx.palette.text_secondary
         };
         let title = Key::EditorDatabaseColumnTitle.t(ctx.locale);
+        let label = col.name.as_deref().unwrap_or(title);
         prims.push(ctx.single_line_clipped(
-            col.name.as_deref().unwrap_or(title),
+            label,
             InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_xs_px + 1.0, 500.0, ink),
             text_x,
             cell_rect.y,
@@ -157,6 +159,9 @@ pub(super) fn render_table_view<'a>(
             HEADER_HEIGHT,
             align,
         ));
+        if let Some(accessibility) = &mut accessibility {
+            accessibility.table.add_column(&col.id, label, cell_rect);
+        }
         if !ctx.mobile_readonly {
             if menu_open {
                 popover_anchor = Some(DatabasePopoverAnchor {
@@ -255,6 +260,9 @@ pub(super) fn render_table_view<'a>(
                 &mut hits,
             );
             if !collapsed {
+                let group = accessibility
+                    .as_mut()
+                    .map(|a| a.table.add_group(&bucket.key));
                 for row in &bucket.rows {
                     y += render_table_row(
                         ctx,
@@ -272,6 +280,8 @@ pub(super) fn render_table_view<'a>(
                         &mut authoring_hits,
                         &mut popover_anchor,
                         &mut active_cell_rect,
+                        accessibility.as_mut().map(|a| &mut a.table),
+                        group,
                     );
                 }
                 if show_calc {
@@ -329,6 +339,8 @@ pub(super) fn render_table_view<'a>(
                 &mut authoring_hits,
                 &mut popover_anchor,
                 &mut active_cell_rect,
+                accessibility.as_mut().map(|a| &mut a.table),
+                None,
             );
         }
     }
@@ -364,6 +376,9 @@ pub(super) fn render_table_view<'a>(
             kind: DatabaseHitKind::AddRow,
             scrolls_x: true,
         });
+        if let Some(accessibility) = &mut accessibility {
+            accessibility.new_record = Some(add_rect);
+        }
         y += 30.0;
     }
     if show_calc && ctx.view.group_by.is_none() {
@@ -425,6 +440,8 @@ fn render_table_row<'a>(
     authoring_hits: &mut Vec<DatabaseAuthoringHit>,
     popover_anchor: &mut Option<DatabasePopoverAnchor>,
     active_cell_rect: &mut Option<DatabaseActiveCellLayout>,
+    mut accessibility: Option<&mut super::accessibility::TableAccessibility>,
+    accessible_group: Option<usize>,
 ) -> f32 {
     let row_h = prelayout_table_row_rich_cells(
         ctx,
@@ -447,6 +464,9 @@ fn render_table_row<'a>(
         prims,
         authoring_hits,
     );
+    if let Some(table) = &mut accessibility {
+        table.add_row(&row.row_id, accessible_group, y, row_h, prims.len());
+    }
     let mut cell_x = start_x;
     for (slot_idx, &c_idx) in ordered_col_indices.iter().enumerate() {
         let col = &cols[c_idx];
@@ -542,6 +562,9 @@ fn render_table_row<'a>(
                     scrolls_x: true,
                     rich_hit,
                 });
+                if let Some(table) = &mut accessibility {
+                    table.end_cell(prims.len());
+                }
                 cell_x += col.width;
                 continue;
             }
@@ -591,6 +614,9 @@ fn render_table_row<'a>(
             cell_rect,
             prims,
         );
+        if let Some(table) = &mut accessibility {
+            table.end_cell(prims.len());
+        }
         cell_x += col.width;
     }
     if ctx.mobile_readonly {
@@ -1036,7 +1062,7 @@ mod tests {
                             pointer_in_view: None,
                             window,
                         };
-                        let (_, _, prims, ..) = render_table_view(&ctx, None, 0.0, &mut 0.0);
+                        let (_, _, prims, ..) = render_table_view(&ctx, None, 0.0, &mut 0.0, None);
                         let got: Vec<String> = prims
                             .iter()
                             .filter_map(|prim| match prim {

@@ -33,6 +33,7 @@ pub struct BlockFlow {
     pub(super) bodies: HashMap<String, (u64, Rc<BlockBody>)>,
     bodies_scratch: HashMap<String, (u64, Rc<BlockBody>)>,
     database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
+    database_accessibility: HashMap<String, crate::database::DatabaseAccessibility>,
     database_authoring_hits: HashMap<String, Vec<crate::database::DatabaseAuthoringHit>>,
     database_popover_anchors: HashMap<String, crate::database::DatabasePopoverAnchor>,
     database_active_cells: HashMap<String, crate::database::DatabaseActiveCellLayout>,
@@ -76,6 +77,7 @@ pub(super) struct FlowPass<'a> {
     pub(super) next: HashMap<String, (u64, Rc<BlockBody>)>,
     pub(super) database_state: &'a crate::database::DatabaseFlowState,
     pub(super) database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
+    pub(super) database_accessibility: HashMap<String, crate::database::DatabaseAccessibility>,
     pub(super) database_authoring_hits: HashMap<String, Vec<crate::database::DatabaseAuthoringHit>>,
     pub(super) database_popover_anchors: HashMap<String, crate::database::DatabasePopoverAnchor>,
     pub(super) database_active_cells: HashMap<String, crate::database::DatabaseActiveCellLayout>,
@@ -103,6 +105,14 @@ pub(super) struct FlowPass<'a> {
 impl BlockFlow {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The accessibility geometry of the cached database body.
+    pub fn database_accessibility(
+        &self,
+        block_id: &str,
+    ) -> Option<&crate::database::DatabaseAccessibility> {
+        self.database_accessibility.get(block_id)
     }
 
     /// Clickable regions recorded for `block_id` during the latest layout pass.
@@ -196,6 +206,7 @@ impl BlockFlow {
             },
             database_state: &self.database_state,
             database_hits: std::mem::take(&mut self.database_hits),
+            database_accessibility: std::mem::take(&mut self.database_accessibility),
             database_authoring_hits: std::mem::take(&mut self.database_authoring_hits),
             database_popover_anchors: std::mem::take(&mut self.database_popover_anchors),
             database_active_cells: std::mem::take(&mut self.database_active_cells),
@@ -233,6 +244,9 @@ impl BlockFlow {
             self.bodies_scratch = pass.previous;
         }
         self.database_hits = pass.database_hits;
+        self.database_accessibility = pass.database_accessibility;
+        self.database_accessibility
+            .retain(|id, _| self.bodies.contains_key(id));
         self.database_authoring_hits = pass.database_authoring_hits;
         self.database_popover_anchors = pass.database_popover_anchors;
         self.database_active_cells = pass.database_active_cells;

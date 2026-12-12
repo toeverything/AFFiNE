@@ -430,6 +430,7 @@ object NativeBridge {
   ): Long
   external fun nativeShellRoute(handle: Long): Int
   external fun nativeShellAccessibilityJson(handle: Long): String?
+  external fun nativeShellActivateAccessibility(handle: Long, nodeId: String): Int
   external fun nativeShellMountWorkspaces(
     handle: Long,
     filesDir: String,
@@ -2728,7 +2729,12 @@ internal class AffineSurfaceView(
       info.className = node.className
       info.text = node.name
       info.contentDescription = node.name
-      info.isEnabled = true
+      info.isEnabled = !node.disabled
+      info.isSelected = node.selected
+      node.checked?.let { checked ->
+        info.isCheckable = true
+        info.isChecked = checked
+      }
       info.isVisibleToUser = true
       val focused = accessibilityViews.focusedVirtualId == virtualViewId
       info.isAccessibilityFocused = focused
@@ -2769,10 +2775,15 @@ internal class AffineSurfaceView(
       if (handle == 0L || action != AccessibilityNodeInfo.ACTION_CLICK || !node.clickable) {
         return false
       }
-      val x = node.x + node.width / 2f
-      val y = node.y + node.height / 2f
-      NativeBridge.nativeOnTouchEvent(handle, ACCESSIBILITY_POINTER_ID, 0, x, y)
-      NativeBridge.nativeOnTouchEvent(handle, ACCESSIBILITY_POINTER_ID, 2, x, y)
+      when (NativeBridge.nativeShellActivateAccessibility(handle, node.id)) {
+        0 -> return false
+        -1 -> {
+          val x = node.x + node.width / 2f
+          val y = node.y + node.height / 2f
+          NativeBridge.nativeOnTouchEvent(handle, ACCESSIBILITY_POINTER_ID, 0, x, y)
+          NativeBridge.nativeOnTouchEvent(handle, ACCESSIBILITY_POINTER_ID, 2, x, y)
+        }
+      }
       onTouchDispatched()
       accessibilityViews.announce(virtualViewId, AccessibilityEvent.TYPE_VIEW_CLICKED)
       sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
@@ -4453,9 +4464,12 @@ internal data class ShellAccessibilityNode(
   val y: Float,
   val width: Float,
   val height: Float,
+  val disabled: Boolean = false,
+  val selected: Boolean = false,
+  val checked: Boolean? = null,
 ) {
   val clickable: Boolean
-    get() = role in CLICKABLE_ROLES
+    get() = !disabled && role in CLICKABLE_ROLES
 
   val className: String
     get() = when (role) {
@@ -4471,6 +4485,7 @@ internal data class ShellAccessibilityNode(
     private const val NUMBER = "(-?[0-9.eE+-]+)"
     private val NODE = Regex(
       "\"id\":$STRING,\"role\":\"(\\w+)\",\"name\":$STRING.*?" +
+        "\"state\":\\{\"disabled\":(true|false),\"selected\":(true|false),\"checked\":(true|false|null).*?" +
         "\"bounds\":\\{\"x\":$NUMBER,\"y\":$NUMBER,\"width\":$NUMBER,\"height\":$NUMBER\\}",
     )
 
@@ -4483,10 +4498,13 @@ internal data class ShellAccessibilityNode(
             unescape(v[1]),
             v[2],
             unescape(v[3]),
-            v[4].toFloat(),
-            v[5].toFloat(),
-            v[6].toFloat(),
             v[7].toFloat(),
+            v[8].toFloat(),
+            v[9].toFloat(),
+            v[10].toFloat(),
+            disabled = v[4] == "true",
+            selected = v[5] == "true",
+            checked = v[6].toBooleanStrictOrNull(),
           )
         }
         .filter { it.width > 0f && it.height > 0f && it.name.isNotEmpty() }

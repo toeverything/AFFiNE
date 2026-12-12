@@ -415,6 +415,12 @@ impl FlowPass<'_> {
             Some((&cache, self.input.env_rev)),
         );
         self.database_hits.insert(block_id.to_string(), output.hits);
+        if let Some(accessibility) = output.accessibility {
+            self.database_accessibility
+                .insert(block_id.to_string(), accessibility);
+        } else {
+            self.database_accessibility.remove(block_id);
+        }
         self.database_authoring_hits
             .insert(block_id.to_string(), output.authoring_hits);
         if let Some(anchor) = output.popover_anchor {

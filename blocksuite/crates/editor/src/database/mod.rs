@@ -2,6 +2,7 @@
 //! `BidiIsolation::LtrIsolate`, query/filter/sort/group evaluation, DST-aware
 //! calendar month layout, and Page-mode Table / Kanban / Calendar renderers.
 
+mod accessibility;
 mod add_group;
 mod authoring;
 mod authoring_dispatch;
@@ -39,6 +40,7 @@ mod select_popover;
 mod sort_key;
 mod table_selection;
 mod title;
+pub use accessibility::{DatabaseAccessibility, DatabaseTableCell, DatabaseViewTab};
 pub use title::DATABASE_TITLE_FONT;
 mod table_clipboard;
 pub use table_clipboard::{

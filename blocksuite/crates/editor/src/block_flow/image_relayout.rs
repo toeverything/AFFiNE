@@ -103,6 +103,7 @@ impl BlockFlow {
             next: HashMap::new(),
             database_state: &self.database_state,
             database_hits: HashMap::new(),
+            database_accessibility: HashMap::new(),
             database_authoring_hits: HashMap::new(),
             database_popover_anchors: HashMap::new(),
             database_active_cells: HashMap::new(),
