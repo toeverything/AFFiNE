@@ -176,10 +176,11 @@ class LegacyLocalStorageProbe(private val context: Context) {
 
   fun capture(
     timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    onResult: (String?) -> Unit,
+    onResult: (String?, Boolean) -> Unit,
   ) {
     runIsolatedScript(buildCaptureScript(), timeoutMs) { raw ->
-      onResult(filterSnapshotEntries(raw))
+      // A rejected snapshot is different from a WebView that returned no result.
+      onResult(filterSnapshotEntries(raw), raw == null || raw.trim() == "null")
     }
   }
 

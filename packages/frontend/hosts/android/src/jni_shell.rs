@@ -31,7 +31,7 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCreateHost(
     create_host(env, class, runtime)
 }
 
-/// Creates a host whose root view is the mobile shell. It shows the showcase workspaces until
+/// Creates a host whose root view is the mobile shell. It keeps Home read-only until
 /// `nativeShellMountWorkspaces` mounts the local workspaces.
 ///
 /// # Safety
@@ -77,6 +77,51 @@ pub unsafe fn create_shell_host(
     launch.configure = configure;
     let runtime = AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch);
     create_host(env, class, runtime)
+}
+
+/// Capture the installation and last local mount before the receiver copies attachments.
+///
+/// # Safety
+/// The environment and the directory string must be valid JNI arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeIncomingShareScope(
+    env: JniEnvPtr,
+    _class: JClass,
+    files_dir: JString,
+) -> JString {
+    let scope = unsafe { read_jstring_utf8(env, files_dir) }
+        .and_then(|dir| crate::first_workspace::incoming_share_scope(Path::new(&dir)));
+    scope.map_or(core::ptr::null_mut(), |scope| unsafe {
+        new_jstring(env, &scope)
+    })
+}
+
+/// Start one disk batch. Never carry a failed in-memory enqueue to another mount.
+/// The disk manifest and the database receipts remain authoritative.
+///
+/// # Safety
+/// The environment and both strings must be valid JNI arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeBeginShellShareBatch(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    files_dir: JString,
+    scope: JString,
+) -> JString {
+    let (Some(dir), Some(scope)) = (unsafe { read_jstring_utf8(env, files_dir) }, unsafe {
+        read_jstring_utf8(env, scope)
+    }) else {
+        return core::ptr::null_mut();
+    };
+    let key = with_editor_mut(handle, |ed| ed.share_destination(Path::new(&dir), &scope)).flatten();
+    let Some(key) = key else {
+        return core::ptr::null_mut();
+    };
+    with_host_mut(handle, |host| {
+        host.islands.share_queue = Default::default();
+    });
+    unsafe { new_jstring(env, &key) }
 }
 
 /// Returns the shell route: `0` bare editor root, `1` Home, `2` Explorer, `3` Journals,
@@ -148,9 +193,9 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellPerfor
     .unwrap_or(0)
 }
 
-/// Replaces the showcase with the allowlisted local workspaces `space_ids_json` (a JSON array of
+/// Replaces the temporary view with the allowlisted local workspaces `space_ids_json` (a JSON array of
 /// workspace IDs) under `<filesDir>/workspaces/workspace/local/`, and mounts the one that the
-/// shell showed last, else the first. A database is created when absent.
+/// shell showed last, else the first. A missing database stays absent.
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*`; the strings must be null or valid `jstring`s.
@@ -174,6 +219,20 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellMountW
     let Ok(space_ids) = serde_json::from_str::<Vec<String>>(&ids) else {
         return 0;
     };
+    if !space_ids.is_empty()
+        && !with_host_mut(handle, |host| {
+            host.is_local_workspace_import_ready()
+                && host
+                    .workspace_catalog
+                    .permits_mount(Path::new(&dir), &space_ids)
+                && space_ids
+                    .iter()
+                    .all(|id| !host.failed_local_workspace_mounts.contains(id))
+        })
+        .unwrap_or(false)
+    {
+        return 0;
+    }
     let mounted = with_editor_mut(handle, |ed| {
         ed.mount_shell_workspaces(Path::new(&dir), &space_ids, now_ms)
     })

@@ -14,6 +14,7 @@
 #[cfg(feature = "block-search")]
 mod block_search;
 mod deep_link;
+mod first_workspace;
 mod lifecycle;
 mod links;
 mod restore;
@@ -34,6 +35,7 @@ use affine_store::AccountScope;
 use ui::Context;
 
 pub use deep_link::{DeepLink, parse_deep_link};
+pub use first_workspace::{FIRST_WORKSPACE_NAME, seed_first_workspace};
 pub use links::open_reader_link;
 use links::{evict_pages, linked_workspace, select_key};
 
@@ -110,6 +112,11 @@ pub struct WorkspaceKey {
 }
 
 impl WorkspaceKey {
+    /// Read the last successful mount. The result alone never authorizes a write.
+    pub fn last_mount(base_dir: &Path) -> Option<Self> {
+        restore::read(base_dir)
+    }
+
     pub fn of(ws: &WorkspaceData) -> Self {
         Self {
             account: workspace_account_scope(ws),
@@ -303,7 +310,8 @@ impl HostSyncBridge {
             Some(target) if shown.as_ref() == Some(&selected) => target.clone(),
             _ => selected,
         };
-        if self.local_catalog_pending && desired.account.is_none() {
+        if desired.account.is_none() && (self.local_catalog_pending || desired.space_id.is_empty())
+        {
             if let Some(shown) = &shown {
                 if self.detach(shell, now_ms, true).is_err() {
                     select_key(shell, shown);
@@ -459,6 +467,9 @@ impl HostSyncBridge {
 
     /// Resolve the store path of a listed local workspace.
     pub fn local_db_path(&self, shell: &MobileShellView, space_id: &str) -> Option<PathBuf> {
+        if self.local_catalog_pending || space_id.is_empty() {
+            return None;
+        }
         if !shell.state.workspace_store.iter().any(|workspace| {
             !workspace.summary.is_cloud && workspace.scope.workspace_id == space_id
         }) {

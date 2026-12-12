@@ -174,6 +174,27 @@ impl WorkspaceRootDoc {
     /// Matches `0.27.5` `WorkspaceMeta.initialize()`. Returns `Ok(None)` with zero writeback
     /// when `meta.pages` is already an array.
     pub fn initialize_meta(&mut self) -> StoreResult<Option<Vec<u8>>> {
+        self.initialize_meta_with_name(None)
+    }
+
+    /// Set the name in the same transaction as the first page list.
+    /// An initialized workspace keeps its name and pages.
+    pub fn initialize_named_meta(&mut self, name: &str) -> StoreResult<Option<Vec<u8>>> {
+        self.initialize_meta_with_name(Some(name))
+    }
+
+    /// Read the workspace name from the root document.
+    pub fn name(&self) -> Option<String> {
+        match self
+            .root
+            .get_map_value(&TypeTarget::Path(TypePath::root("meta")), "name")
+        {
+            Ok(Some(SessionReadValue::Any(Any::String(name)))) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn initialize_meta_with_name(&mut self, name: Option<&str>) -> StoreResult<Option<Vec<u8>>> {
         if self.is_meta_initialized() {
             return Ok(None);
         }
@@ -189,6 +210,14 @@ impl WorkspaceRootDoc {
         let navigation_lists = self.prepare_navigation_lists()?;
 
         self.with_tx(|root| {
+            if let Some(name) = name {
+                root.map_set(
+                    &meta_target,
+                    "name".into(),
+                    SessionValue::Any(Any::String(name.into())),
+                )
+                .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            }
             for init in navigation_lists {
                 init.apply(root)?;
             }
@@ -678,6 +707,17 @@ impl WorkspaceRootDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_meta_round_trips_without_replacing_existing_metadata() {
+        let mut root = WorkspaceRootDoc::new("ws", 1);
+        let update = root.initialize_named_meta("First").unwrap().unwrap();
+        let mut reopened = WorkspaceRootDoc::from_update_v1("ws", 2, &update).unwrap();
+        assert!(reopened.is_meta_initialized());
+        assert_eq!(reopened.initialize_named_meta("Other").unwrap(), None);
+        assert_eq!(reopened.name().as_deref(), Some("First"));
+        assert!(!reopened.has_local_writeback().unwrap());
+    }
 
     #[test]
     fn initialize_meta_persists_empty_shared_navigation_lists() {

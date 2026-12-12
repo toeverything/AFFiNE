@@ -38,6 +38,7 @@ dependencies = [
  "blocksuite-playground-doc",
  "chrono",
  "futures",
+ "libc",
  "playground",
  "raw-window-handle",
  "serde",

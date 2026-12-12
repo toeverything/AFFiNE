@@ -40,7 +40,7 @@ pub(crate) fn route_code(route: &MobileRoute) -> u8 {
 }
 
 impl AndroidEditorRuntime {
-    /// Mount the mobile shell with the showcase workspaces until a local workspace is mounted.
+    /// Start with a read-only Home until a workspace mounts.
     pub(crate) fn new_shell(
         width_dp: f32,
         height_dp: f32,
@@ -48,7 +48,7 @@ impl AndroidEditorRuntime {
         form_factor: FormFactor,
         launch: &ShellLaunch,
     ) -> Option<Self> {
-        let state = launch.showcase_state();
+        let state = launch.initial_state();
         let host = ShellHost {
             a11y: affine_mobile::InMemoryPlatformAccessibility::new(),
             sync: None,
@@ -359,7 +359,7 @@ impl AndroidEditorRuntime {
         out.ok()
     }
 
-    /// Replace the showcase with the allowlisted local workspaces `space_ids` of
+    /// Replace the temporary view with the allowlisted local workspaces `space_ids` of
     /// `<base_dir>/workspaces/workspace/local/` and mount the one that the shell showed last,
     /// else the first. Only its root document and `db$*` tables load now; pages load when the
     /// shell opens them.
@@ -474,6 +474,34 @@ impl AndroidEditorRuntime {
     pub(crate) fn shell_local_workspace_id(&self) -> Option<String> {
         let key = self.shell.as_ref()?.sync.as_ref()?.mounted()?;
         key.account.is_none().then(|| key.space_id.clone())
+    }
+
+    /// The displayed local store must still be the writable mount of this installation.
+    pub(crate) fn share_destination(&mut self, files: &Path, scope: &str) -> Option<String> {
+        let id = self.shell_local_workspace_id()?;
+        let identity = crate::first_workspace::share_identity(files, scope, &id).ok()?;
+        self.with_shell_sync(|sync, shell, _, _| {
+            let state = &shell.state;
+            let workspace = state.active_workspace();
+            // Restored shell events carry no vault epoch. Compare account membership and
+            // access here, leaving session/retirement checks to the disk fingerprint.
+            let cloud = &state.cloud;
+            (!cloud.auth_in_flight
+                && cloud.accounts.keys().eq(identity.accounts.iter())
+                && identity.accounts.iter().all(|account| {
+                    matches!(
+                        cloud.effective_access(account),
+                        affine_client::AccountAccess::Active
+                            | affine_client::AccountAccess::ReauthRequired
+                    )
+                })
+                && !workspace.summary.is_cloud
+                && workspace.summary.id == id
+                && !state.is_active_workspace_write_fenced()
+                && sync.local_db_path(shell, &id).is_some())
+            .then(|| format!("workspace:local:{id}"))
+        })
+        .flatten()
     }
 
     pub(crate) fn shell_share_workspace(&mut self, explicit_key: Option<&str>) -> Option<String> {
@@ -674,6 +702,31 @@ mod tests {
             .ok()
     }
 
+    use crate::first_workspace::tests::{FRESH, PrivateFiles, bootstrap};
+
+    fn create_empty_stores(base: &Path, ids: &[&str]) {
+        TokioStoreRuntime::new().unwrap().block_on(async {
+            for &id in ids {
+                let store =
+                    affine_client::SqliteWorkspaceStore::open(base, "workspace", "local", id)
+                        .await
+                        .unwrap();
+                let mut root = affine_store::workspace_db::WorkspaceRootDoc::new(id, 1);
+                let update = root.initialize_meta().unwrap().unwrap();
+                store.storage().push_update(id, update, 1).await.unwrap();
+                store.close().await;
+            }
+        });
+    }
+
+    fn mount_first(rt: &mut AndroidEditorRuntime, files: &Path) -> String {
+        assert!(!mount(rt, files, &[], 10));
+        let id = bootstrap(files, FRESH, true).unwrap();
+        assert!(mount(rt, files, &[&id], 100));
+        let _ = rt.render_frame();
+        id
+    }
+
     fn mount(
         rt: &mut AndroidEditorRuntime,
         base: &std::path::Path,
@@ -765,6 +818,8 @@ mod tests {
         let mut rt =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
+        let files = PrivateFiles::new();
+        mount_first(&mut rt, &files.0);
         let _ = rt.render_frame();
         assert_eq!(rt.shell_route(), 1, "launch shows Home");
         assert!(!rt.wants_software_keyboard() && rt.utf16_len() == 0);
@@ -872,10 +927,126 @@ mod tests {
     }
 
     #[test]
+    fn first_workspace_stays_read_only_until_mount_and_keeps_two_edits_across_cold_starts() {
+        let files = PrivateFiles::new();
+        let open = || {
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .unwrap()
+        };
+        let mut rt = open();
+        let _ = rt.render_frame();
+        assert!(node_center(&rt, "mobile.home.doc.").is_none());
+        assert!(with_shell(&mut rt, |s| s.create_doc_action(None, 0.0)).is_empty());
+        assert!(rt.shell_share_workspace(None).is_none());
+        let id = mount_first(&mut rt, &files.0);
+        assert_eq!(
+            with_shell(&mut rt, |s| {
+                let ws = s.state.active_workspace();
+                assert_eq!(ws.docs().len(), 1);
+                assert_eq!(ws.docs()[0].title, "Getting Started");
+                ws.summary.name.clone()
+            }),
+            "Demo Workspace"
+        );
+        assert!(read_first_page(&mut rt, 1).contains("Welcome to AFFiNE!"));
+        let mut docs = Vec::new();
+        for (tap_id, text) in [(2, "Friday"), (3, "Second 本地")] {
+            tap(&mut rt, tap_id, "mobile.tab.new_page");
+            focus_page_text(&mut rt);
+            rt.commit_text_utf16(&units(text), 1);
+            docs.push((
+                with_shell(&mut rt, |s| s.state.page_doc_id().unwrap().to_owned()),
+                text.to_owned(),
+            ));
+            back_to_home(&mut rt);
+        }
+        assert!(rt.flush_shell_workspace() > 0);
+        drop(rt);
+        for pass in 0..2 {
+            let mut rt = open();
+            assert_eq!(mount_first(&mut rt, &files.0), id);
+            assert_eq!(
+                with_shell(&mut rt, |s| s.state.active_workspace().docs().len()),
+                3
+            );
+            for (doc, text) in &mut docs {
+                assert!(rt.open_shell_url(&format!("affine://workspace/{id}/{doc}")));
+                let _ = rt.render_frame();
+                focus_page_text(&mut rt);
+                assert_eq!(&String::from_utf16_lossy(&rt.utf16_text()), text);
+                if pass == 0 {
+                    rt.commit_text_utf16(&units("!"), 1);
+                    *text = String::from_utf16_lossy(&rt.utf16_text());
+                    assert!(text.contains('!'));
+                }
+                back_to_home(&mut rt);
+            }
+            if pass == 0 {
+                assert!(rt.flush_shell_workspace() > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn first_workspace_failed_mount_refuses_edits_and_retries_the_same_id() {
+        let files = PrivateFiles::new();
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .unwrap();
+        assert!(!mount(&mut rt, &files.0, &["missing"], 1));
+        assert!(with_shell(&mut rt, |s| s.create_doc_action(None, 0.0)).is_empty());
+        assert!(
+            !files
+                .0
+                .join("workspaces/workspace/local/missing.db")
+                .exists()
+        );
+        create_empty_stores(&files.0, &["missing"]);
+        assert!(mount(&mut rt, &files.0, &["missing"], 2));
+        write_page(&mut rt, 1, "Recovered");
+        assert!(rt.flush_shell_workspace() > 0);
+    }
+
+    #[test]
+    fn first_workspace_share_stays_bound_to_the_last_explicit_mount_across_restarts() {
+        let files = PrivateFiles::new();
+        let base = &files.0;
+        crate::datastore::update_file_string(
+            &crate::datastore::auth_datastore_path(base),
+            crate::datastore::AUTH_INSTALLATION_ID_KEY,
+            "installation",
+        )
+        .unwrap();
+        let fresh = crate::first_workspace::incoming_share_scope(base).unwrap();
+        create_empty_stores(base, &["ws-a", "ws-b"]);
+        assert!(crate::first_workspace::incoming_share_scope(base).is_none());
+        let open = || {
+            let mut rt =
+                AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                    .unwrap();
+            assert!(mount(&mut rt, base, &["ws-a", "ws-b"], 10));
+            rt
+        };
+        let mut writer = open();
+        assert!(writer.share_destination(base, &fresh).is_none());
+        let a = crate::first_workspace::incoming_share_scope(base).unwrap();
+        with_shell(&mut writer, |s| s.state.select_workspace(1, 2.0));
+        let b = crate::first_workspace::incoming_share_scope(base).unwrap();
+        drop(writer);
+        let mut reader = open();
+        assert!(reader.share_destination(base, &a).is_none());
+        assert_eq!(
+            reader.share_destination(base, &b).as_deref(),
+            Some("workspace:local:ws-b")
+        );
+    }
+
+    #[test]
     fn shell_workspaces_switch_tick_and_restore_through_one_store_owner() {
         let base =
             std::env::temp_dir().join(format!("affine-android-shell-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        create_empty_stores(&base, &["ws-a", "ws-b"]);
         let mut writer =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
@@ -948,6 +1119,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("affine-android-shell-share-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        create_empty_stores(&base, &["ws-share"]);
         let mut rt =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
@@ -1034,6 +1206,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("affine-android-shell-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        create_empty_stores(&base, &["ws-link"]);
         let mut writer =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("writer shell");
@@ -1156,12 +1329,42 @@ mod tests {
     }
 
     #[test]
+    fn first_workspace_empty_probe_keeps_the_cloud_restore_before_and_after_its_catalog_arrives() {
+        let _guard = crate::cloud::active_cloud_test_guard();
+        let files = PrivateFiles::new();
+        let workspaces = files.0.join("workspaces");
+        std::fs::create_dir(&workspaces).unwrap();
+        let active = workspaces.join("shell-active-workspace.json");
+        std::fs::write(
+            &active,
+            r#"{"space_id":"cloud-notebook","account":["https://app.affine.pro","alice"]}"#,
+        )
+        .unwrap();
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .unwrap();
+        assert!(!mount(&mut rt, &files.0, &[], 10));
+        assert!(bootstrap(&files.0, FRESH, true).is_err());
+        assert!(with_shell(&mut rt, |s| s.create_doc_action(None, 0.0)).is_empty());
+        sign_in_and_list_cloud_notebook(&mut rt);
+        rt.sync_shell_workspace();
+        assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
+        let restored = std::fs::read(&active).unwrap();
+        assert!(bootstrap(&files.0, FRESH, false).is_err());
+        assert!(!mount(&mut rt, &files.0, &[], 20));
+        assert_eq!(mounted_id(&rt).as_deref(), Some("cloud-notebook"));
+        assert_eq!(std::fs::read(active).unwrap(), restored);
+        assert!(!workspaces.join("workspace/local").exists());
+    }
+
+    #[test]
     fn shell_mounts_a_cloud_workspace_offline_and_restores_it_once_the_catalog_lists_it() {
         // No cloud runtime runs while this test does.
         let _guard = crate::cloud::active_cloud_test_guard();
         let base =
             std::env::temp_dir().join(format!("affine-android-shell-cloud-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        create_empty_stores(&base, &["ws-local"]);
         // A cloud workspace that the catalog lists mounts through the production binder without
         // a running cloud runtime and keeps its edits.
         let mut rt =
@@ -1207,6 +1410,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("affine-android-shell-mode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        create_empty_stores(&base, &["ws-link"]);
         let mut rt =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
@@ -1351,6 +1555,8 @@ mod tests {
         let mut rt =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
                 .expect("shell runtime");
+        let files = PrivateFiles::new();
+        mount_first(&mut rt, &files.0);
         let _ = rt.render_frame();
         tap(&mut rt, 1, "mobile.home.doc.");
         assert_eq!(rt.shell_route(), 5);
@@ -1630,6 +1836,8 @@ mod tests {
         let mut rt =
             AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch)
                 .expect("shell runtime");
+        let files = PrivateFiles::new();
+        mount_first(&mut rt, &files.0);
         let _ = rt.render_frame();
         tap(&mut rt, 1, "mobile.home.doc.");
         assert_eq!(rt.shell_route(), 5);

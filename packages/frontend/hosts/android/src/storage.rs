@@ -98,7 +98,8 @@ pub fn filter_legacy_local_storage_probe_json(payload_json: &str) -> Option<Stri
         }
     }
     let mut filtered_entries = serde_json::Map::new();
-    if let Some(serde_json::Value::Object(raw_entries)) = obj.get("entries") {
+    {
+        let raw_entries = obj.get("entries")?.as_object()?;
         for (k, v) in raw_entries {
             if affine_legacy_import::is_permitted_sentinel_entry_key(k) {
                 filtered_entries.insert(k.clone(), v.clone());
@@ -172,6 +173,7 @@ pub fn resolve_userspace_db_path(
 pub struct AndroidWorkspaceCatalog {
     ordered_ids: Vec<String>,
     id_set: BTreeSet<String>,
+    pub(crate) shell_base: Option<PathBuf>,
 }
 
 impl AndroidWorkspaceCatalog {
@@ -187,7 +189,23 @@ impl AndroidWorkspaceCatalog {
         Self {
             ordered_ids,
             id_set,
+            shell_base: None,
         }
+    }
+
+    #[cfg(any(target_os = "android", test, feature = "host-jni"))]
+    pub(crate) fn is_shell_catalog(&self) -> bool {
+        self.shell_base.is_some()
+    }
+
+    #[cfg(any(target_os = "android", test, feature = "host-jni"))]
+    pub(crate) fn require_existing(&mut self, files: &Path) {
+        self.shell_base = Some(files.to_owned());
+    }
+
+    #[cfg(any(target_os = "android", test, feature = "host-jni"))]
+    pub(crate) fn permits_mount(&self, files: &Path, ids: &[String]) -> bool {
+        self.shell_base.as_deref() == Some(files) && ids.iter().all(|id| self.contains(id))
     }
 
     /// Builds a catalog directly from the `affine-local-workspace` JSON value.
@@ -219,6 +237,41 @@ impl AndroidWorkspaceCatalog {
         }
         Ok(out)
     }
+}
+
+/// Check identity and root before the writable open can create or rename either one.
+pub(crate) async fn check_local_database(
+    files: &Path,
+    id: &str,
+    allow_missing_id: bool,
+) -> anyhow::Result<()> {
+    let path = resolve_android_db_path(files, SpaceType::Workspace, "local", id)?;
+    for dir in path.ancestors().skip(1).take(3) {
+        let meta = dir.symlink_metadata()?;
+        anyhow::ensure!(meta.is_dir() && !meta.permissions().readonly());
+    }
+    let meta = path.symlink_metadata()?;
+    anyhow::ensure!(meta.is_file() && !meta.permissions().readonly());
+    std::fs::OpenOptions::new().write(true).open(&path)?;
+    // Android 0.27.5 stored the root under the listed ID without calling setSpaceId.
+    // Only the first allowlisted open can supply that missing row after this check.
+    let store = SqliteDocStorage::open_read_only(path.to_string_lossy());
+    let root = async {
+        match store.get_space_id().await? {
+            Some(stored) => anyhow::ensure!(stored == id),
+            None => anyhow::ensure!(allow_missing_id),
+        }
+        store
+            .get_doc_readonly(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Missing workspace root."))
+    }
+    .await;
+    store.close().await;
+    let root = affine_store::workspace_db::WorkspaceRootDoc::from_update_v1(id, 1, &root?.bin)?;
+    anyhow::ensure!(root.is_meta_initialized());
+    root.list_pages_shared()?;
+    Ok(())
 }
 
 /// Synchronous bridge over `affine_store::sqlite::SqliteDocStorage` for JNI callers.
@@ -295,6 +348,18 @@ impl AndroidSqliteBridge {
             return Err(AndroidStorageError::WorkspaceNotAllowlisted(
                 space_id.to_string(),
             ));
+        }
+        if peer == "local"
+            && let Some(base) = &catalog.shell_base
+        {
+            if base != files_dir {
+                return Err(AndroidStorageError::InvalidPath(
+                    "Unexpected workspace directory.".into(),
+                ));
+            }
+            Self::runtime_ref(&mut self.runtime)?
+                .block_on(check_local_database(files_dir, space_id, true))
+                .map_err(|e| AndroidStorageError::Store(e.to_string()))?;
         }
         self.connect_internal(files_dir, SpaceType::Workspace, peer, space_id)
     }

@@ -27,6 +27,7 @@ base64.workspace = true
 blocksuite-playground-doc = { path = "../../../../blocksuite/crates/doc", default-features = false }
 chrono.workspace = true
 futures.workspace = true
+libc.workspace = true
 playground = { path = "../../../../blocksuite/crates/playground", default-features = false }
 raw-window-handle.workspace = true
 serde.workspace = true

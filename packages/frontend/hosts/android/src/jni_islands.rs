@@ -387,7 +387,12 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShareIsDura
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     if let Some(committed) = crate::editor_runtime::with_editor_mut(handle, |editor| {
-        editor.shell_share_committed(explicit_ws_key.as_deref(), &share_id_str)
+        editor.shell.as_ref()?;
+        Some(
+            editor
+                .shell_share_committed(explicit_ws_key.as_deref(), &share_id_str)
+                .unwrap_or(false),
+        )
     })
     .flatten()
     {
@@ -463,6 +468,7 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeIngestShare
     target_workspace_key: JString,
     target_doc_id: JString,
     now_ms: JLong,
+    share_scope: JString,
 ) -> JInt {
     let explicit_ws_key = unsafe { read_jstring_utf8(env, target_workspace_key) }
         .map(|s| s.trim().to_string())
@@ -470,63 +476,72 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeIngestShare
     let explicit_doc_id = unsafe { read_jstring_utf8(env, target_doc_id) }
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let shell =
+        crate::editor_runtime::with_editor_mut(handle, |ed| ed.shell.is_some()).unwrap_or(false);
+    if shell || !share_scope.is_null() {
+        // Only the manifest owns a shell batch. Drop every staged item on any rejection,
+        // including a lost mount, without falling through to standalone ingestion.
+        let Some((Some(files), mut queue)) = with_host_mut(handle, |host| {
+            (
+                host.workspace_catalog.shell_base.clone(),
+                std::mem::take(&mut host.islands.share_queue),
+            )
+        }) else {
+            return 0;
+        };
+        let Some(scope) = (unsafe { read_jstring_utf8(env, share_scope) }) else {
+            return 0;
+        };
+        let Some(key) = explicit_ws_key else { return 0 };
+        if now_ms <= 0 || explicit_doc_id.is_some() || queue.pending_count() == 0 {
+            return 0;
+        }
+        return crate::editor_runtime::with_editor_mut(handle, |ed| {
+            if ed.is_page_readonly() || ed.share_destination(&files, &scope)? != key {
+                return None;
+            }
+            let space_id = key.strip_prefix("workspace:local:")?;
+            let auth = crate::datastore::auth_datastore_path(&files);
+            ed.write_shell_workspace(space_id, |db_path, runtime| {
+                let mut committed = 0;
+                for item in queue.drain_all() {
+                    let doc_id = format!("share-doc-{}", sanitize_doc_id_component(&item.id));
+                    let req = build_share_ingest_request(&item, &doc_id, now_ms);
+                    // Serialize each SQLite write with vault CAS/removal. The store is
+                    // already detached. No UI, host call or remount runs under this lock.
+                    let written = crate::datastore::with_datastore_file_lock(&auth, || {
+                        crate::first_workspace::share_identity(&files, &scope, space_id).ok()?;
+                        Some(
+                            runtime
+                                .block_on(ingest_share_item_into_sqlite(
+                                    db_path,
+                                    space_id,
+                                    &req,
+                                    &item.attachment_bytes,
+                                ))
+                                .is_ok(),
+                        )
+                    });
+                    let Some(written) = written else { break };
+                    committed += JInt::from(written);
+                }
+                committed
+            })
+        })
+        .flatten()
+        .unwrap_or(0);
+    }
+
     if now_ms <= 0 {
         return 0;
     }
     let effective_now_ms = now_ms;
-
     let editor_state = crate::editor_runtime::with_editor_mut(handle, |ed| {
         (!ed.is_page_readonly(), ed.active_doc_id())
     });
     let editor_writable = editor_state.as_ref().map(|(w, _)| *w);
     let active_doc_id = editor_state.and_then(|(_, d)| d);
     let targets_active_editor_doc = explicit_doc_id.is_some() && explicit_doc_id == active_doc_id;
-
-    // The shell's mounted local workspace takes shares through its own store owner and then
-    // shows them; no second store writes its database.
-    let shell_workspace = crate::editor_runtime::with_editor_mut(handle, |editor| {
-        editor.shell_share_workspace(explicit_ws_key.as_deref())
-    })
-    .flatten();
-    if let Some(space_id) = shell_workspace {
-        if targets_active_editor_doc && editor_writable == Some(false) {
-            return 0;
-        }
-        let pending = with_host_mut(handle, |host| host.islands.share_queue.peek_pending())
-            .unwrap_or_default();
-        if pending.is_empty() {
-            return 0;
-        }
-        let committed: Vec<String> = crate::editor_runtime::with_editor_mut(handle, |ed| {
-            ed.write_shell_workspace(&space_id, |db_path, runtime| {
-                pending
-                    .iter()
-                    .filter(|item| {
-                        let doc_id = explicit_doc_id.clone().unwrap_or_else(|| {
-                            format!("share-doc-{}", sanitize_doc_id_component(&item.id))
-                        });
-                        let req = build_share_ingest_request(item, &doc_id, effective_now_ms);
-                        runtime
-                            .block_on(ingest_share_item_into_sqlite(
-                                db_path,
-                                &space_id,
-                                &req,
-                                &item.attachment_bytes,
-                            ))
-                            .is_ok()
-                    })
-                    .map(|item| item.id.clone())
-                    .collect()
-            })
-        })
-        .flatten()
-        .unwrap_or_default();
-        let count = committed.len().min(i32::MAX as usize) as JInt;
-        let _ = with_host_mut(handle, |host| {
-            host.islands.share_queue.mark_consumed(&committed)
-        });
-        return count;
-    }
 
     let Some((sqlite_committed_items, fallback_live_candidates)) = with_host_mut(handle, |host| {
         let pending = host.islands.share_queue.peek_pending();

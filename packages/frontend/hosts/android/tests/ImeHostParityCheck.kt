@@ -3880,8 +3880,72 @@ fun main() {
       NativeBridge.nativeDestroyHost(settingsShell)
     }
 
+    val emptyProbe = """{"origin":"https://localhost","length":0,"keys":[],"entries":{},"idbBlocked":true,"idbTouchCount":0}"""
+    class ShellShares(val h: Long, val base: File) {
+      val state = ShellBootstrapState(maxAutoRetries = 3)
+      val inbox = ShareDiskInbox(File(base, ShareDiskInbox.DEFAULT_DIR_NAME))
+      val bridge = ShareIntentBridge(handleProvider = { h })
+      fun drain(): Int = bridge.drainDiskInbox(
+        inbox = inbox,
+        drainTargetProvider = { state.shareTarget(h, base.absolutePath, it.scope) },
+        isReady = { state.shareOutcome != null },
+        ingestNative = { target ->
+          check(target is ShareIntentBridge.ShareDrainTarget.DurableWorkspace)
+          NativeBridge.nativeIngestSharedItems(h, target.storageKey, "", 1_764_000_000_010L, target.scope)
+        },
+      )
+      fun stage(batchId: String, text: String) {
+        AuthSessionStore(base.absolutePath).getOrCreateInstallationId()
+        val batch = inbox.writeBatchWithStats(
+          scope = checkNotNull(NativeBridge.nativeIncomingShareScope(base.absolutePath)),
+          action = "android.intent.action.SEND", mimeType = "text/plain", subject = "Cold share",
+          text = text, streamUris = emptyList(), streamBytes = emptyMap(), batchId = batchId,
+        )
+        checkEq(batch.batch?.items?.size, 1, "seq33 stage one share")
+      }
+      fun deliver(batchId: String) {
+        val manifest = File(File(base, ShareDiskInbox.DEFAULT_DIR_NAME), "$batchId.manifest")
+        val original = manifest.readBytes()
+        val target = state.shareTarget(h, base.absolutePath, inbox.listPendingBatches().single().scope)
+          as ShareIntentBridge.ShareDrainTarget.DurableWorkspace
+        checkEq(drain(), 1, "seq33 ingest $batchId into SQLite")
+        checkEq(NativeBridge.nativeShareIsDurablyCommitted(h, target.storageKey, "$batchId-0"), true, "seq33 receipt for $batchId")
+        checkEq(inbox.hasPendingManifests(), false, "seq33 remove $batchId after the receipt")
+        checkEq(NativeBridge.nativeSharePendingCount(h), 0, "seq33 no pending items after $batchId")
+        manifest.writeBytes(original)
+        checkEq(drain(), 0, "seq33 replay after commit does not write another page")
+        checkEq(manifest.exists(), false, "seq33 replay confirms the receipt before removal")
+      }
+    }
+    fun bootstrapShell(h: Long, base: File, shares: ShellShares? = null): String {
+      base.mkdirs()
+      NativeBridge.nativeShellMountWorkspaces(h, base.absolutePath, "[]", 1L)
+      checkEq(NativeBridge.nativeShellMountWorkspaces(h, base.absolutePath, """["not-listed"]""", 2L), false,
+        "seq33 unlisted mount rejected")
+      val state = shares?.state ?: ShellBootstrapState(maxAutoRetries = 3)
+      val run = state.begin(manual = true)!!
+      if (shares != null) {
+        checkEq(shares.drain(), 0, "seq33 no delivery before the probe")
+        checkEq(shares.inbox.hasPendingManifests(), true, "seq33 keep the share on disk before mount")
+        checkEq(NativeBridge.nativeSharePendingCount(h), 0, "seq33 do not queue a share for a future editor")
+      }
+      val coordinator = AndroidBootstrapCoordinator({ h }, { base.absolutePath })
+      val outcome = coordinator.completeWithProbePayload(emptyProbe)
+      checkEq(outcome.canCreateDefaultWorkspace, false, "seq33 no temporary share destination")
+      val id = coordinator.releaseForShell(outcome).single()
+      state.finish(run, outcome) {
+        checkEq(state.shareTarget(h, base.absolutePath, shares?.inbox?.listPendingBatches()?.firstOrNull()?.scope),
+          ShareIntentBridge.ShareDrainTarget.PendingBootstrap, "seq33 queue before mount")
+        NativeBridge.nativeShellMountWorkspaces(h, base.absolutePath,
+          AndroidBootstrapCoordinator.toJsonStringArray(listOf(id)), 1_764_000_000_000L)
+      }
+      checkEq(state.workspaceMounted, true, "seq33 shell mounts the registered database")
+      return id
+    }
+
     val shell = openShell()
     try {
+      bootstrapShell(shell, File(shellBase, "ime"))
       val ic = AffineSurfaceView.createInputConnection({ shell })
       val ime = AffineImeController { shell }
       NativeBridge.nativeOnFrameTick(shell, 1L)
@@ -4000,13 +4064,14 @@ fun main() {
 
     val first = openShell()
     var saved = ""
+    val firstId: String
+    val freshDir = File(shellBase, "local")
+    val previousRows: Set<String>
     try {
-      checkEq(
-        NativeBridge.nativeShellMountWorkspaces(first, shellBase.absolutePath, """["ws-local"]""", 10L),
-        true,
-        "seq33 shell mounts the local SQLite workspace",
-      )
+      firstId = bootstrapShell(first, freshDir)
       NativeBridge.nativeOnFrameTick(first, 1L)
+      previousRows = ShellAccessibilityNode.parse(NativeBridge.nativeShellAccessibilityJson(first) ?: "")
+        .map { it.id }.toSet()
       shellTap(first, 10, "mobile.tab.new_page")
       checkEq(NativeBridge.nativeShellRoute(first), 5, "seq33 new document opens the Page route")
       shellTap(first, 11, "mobile.page.block.")
@@ -4020,18 +4085,329 @@ fun main() {
     }
     val reopened = openShell()
     try {
-      checkEq(
-        NativeBridge.nativeShellMountWorkspaces(reopened, shellBase.absolutePath, """["ws-local"]""", 2_000L),
-        true,
-        "seq33 reopened shell mounts the workspace",
-      )
+      checkEq(bootstrapShell(reopened, freshDir), firstId, "seq33 empty WebView reopens the same workspace")
       NativeBridge.nativeOnFrameTick(reopened, 1L)
-      shellTap(reopened, 12, "mobile.home.doc.")
+      val newRow = ShellAccessibilityNode.parse(NativeBridge.nativeShellAccessibilityJson(reopened) ?: "")
+        .first { it.id.startsWith("mobile.home.doc.") && it.id !in previousRows }
+      shellTap(reopened, 12, newRow.id)
       checkEq(NativeBridge.nativeShellRoute(reopened), 5, "seq33 reopened row opens the page")
       shellTap(reopened, 13, "mobile.page.block.")
       checkEq(NativeBridge.nativeGetUtf16Text(reopened), saved, "seq33 cold reopen shows the flushed text")
     } finally {
       NativeBridge.nativeDestroyHost(reopened)
+    }
+
+    // A share on first launch and another with an open draft each have their own page.
+    val shareDir = File(shellBase, "shares")
+    val writer = openShell()
+    val workspace: String
+    val draft: String
+    val clips = mapOf("first-share" to "CedarLarkClip", "second-share" to "PapayaOrioleClip")
+    fun verifyDraft(h: Long) {
+      val snapshot = checkNotNull(NativeBridge.nativeGetActivePageSnapshotJson(h))
+      checkEq(snapshot.contains("OrchardDraft"), true, "seq33 keep the draft title")
+      checkEq(clips.values.none { snapshot.contains(it) }, true, "seq33 no share block in the draft")
+      checkEq(NativeBridge.nativeGetUtf16Text(h), "Green", "seq33 keep only the draft body")
+    }
+    try {
+      val shares = ShellShares(writer, shareDir)
+      shares.stage("first-share", clips.getValue("first-share"))
+      workspace = bootstrapShell(writer, shareDir, shares)
+      shares.deliver("first-share")
+      NativeBridge.nativeOnFrameTick(writer, 1L)
+      shellTap(writer, 20, "mobile.tab.new_page")
+      val ic = AffineSurfaceView.createInputConnection({ writer })
+      shellTap(writer, 21, "mobile.page.title")
+      checkEq(ic.commitText("OrchardDraft", 1), true, "seq33 name the draft")
+      NativeBridge.nativeOnFrameTick(writer, 350_000_000L)
+      shellTap(writer, 22, "mobile.page.block.")
+      checkEq(ic.commitText("Green", 1), true, "seq33 write the draft")
+      val snapshot = checkNotNull(NativeBridge.nativeGetActivePageSnapshotJson(writer))
+      draft = checkNotNull(NativeBridge.nativeExtractJsonStringField(snapshot, "docId"))
+      shares.stage("second-share", clips.getValue("second-share"))
+      shares.deliver("second-share")
+      NativeBridge.nativeOnFrameTick(writer, 360_000_000L)
+      checkEq(NativeBridge.nativeShellRoute(writer), 5, "seq33 stay on the open draft")
+      shellTap(writer, 23, "mobile.page.block.")
+      verifyDraft(writer)
+    } finally {
+      NativeBridge.nativeDestroyHost(writer)
+    }
+    val reader = openShell()
+    try {
+      checkEq(bootstrapShell(reader, shareDir), workspace, "seq33 reopen the share workspace")
+      fun openPage(id: String, frame: Long) {
+        checkEq(NativeBridge.nativeShellOpenUrl(reader, "affine://workspace/$workspace/$id"), true, "seq33 open $id")
+        NativeBridge.nativeOnFrameTick(reader, frame * 16_000_000L)
+        shellTap(reader, frame + 1, "mobile.page.block.")
+        val snapshot = checkNotNull(NativeBridge.nativeGetActivePageSnapshotJson(reader))
+        checkEq(NativeBridge.nativeExtractJsonStringField(snapshot, "docId"), id, "seq33 restore the requested page")
+      }
+      openPage(draft, 30)
+      verifyDraft(reader)
+      for ((index, entry) in clips.entries.withIndex()) {
+        val item = "${entry.key}-0"
+        checkEq(NativeBridge.nativeShareIsDurablyCommitted(reader, "workspace:local:$workspace", item),
+          true, "seq33 $item receipt survives restart")
+        openPage("share-doc-$item", 32L + index * 2)
+        checkEq(NativeBridge.nativeGetUtf16Text(reader), entry.value, "seq33 restore $item in its own page")
+      }
+    } finally {
+      NativeBridge.nativeDestroyHost(reader)
+    }
+
+    val pendingDir = File(shellBase, "pending")
+    val sender = openShell()
+    try {
+      bootstrapShell(sender, pendingDir)
+      val shares = ShellShares(sender, pendingDir)
+      shares.stage("old-share", "KeepOnDisk")
+      val unbound = checkNotNull(shares.inbox.writeBatch(
+        action = "android.intent.action.SEND", mimeType = "text/plain", subject = "Unknown",
+        text = "NeverAssign", streamUris = emptyList(), streamBytes = emptyMap(), batchId = "unbound",
+      ))
+      checkEq(shares.inbox.listPendingBatches().contains(unbound), true, "seq33 preserve unbound manifest")
+      checkEq(NativeBridge.nativeDataStoreSetString(pendingDir.absolutePath, "auth-vault:v1:https://example.com|u2", "new"),
+        true, "seq33 change the account before restart")
+    } finally {
+      NativeBridge.nativeDestroyHost(sender)
+    }
+    val changed = openShell()
+    try {
+      val shares = ShellShares(changed, pendingDir)
+      bootstrapShell(changed, pendingDir, shares)
+      val original = shares.inbox.listPendingBatches()
+      checkEq(NativeBridge.nativeIncomingShareScope(pendingDir.absolutePath), null, "seq33 no implicit account target")
+      checkEq(ShareReceiverActivity.enqueueShare(pendingDir, java.util.concurrent.Executor { error("queued") }) {
+        error("unscoped share persisted")
+      }, false, "seq33 reject before scheduling attachment work")
+      repeat(ShareDiskInbox.MAX_INGEST_ATTEMPTS + 1) {
+        checkEq(shares.drain(), 0, "seq33 no import after an account change")
+      }
+      checkEq(shares.inbox.listPendingBatches(), original, "seq33 keep unresolved originals")
+      checkEq(NativeBridge.nativeSharePendingCount(changed), 0, "seq33 no unbound items in the editor")
+    } finally {
+      NativeBridge.nativeDestroyHost(changed)
+    }
+
+    // The vault epoch is not the shell's account counter. Exercise both restore orders
+    // and change the persisted session between native staging and the SQLite write.
+    fun checkAccountShares() {
+      val dir = File(shellBase, "account")
+      val path = dir.absolutePath
+      val origin = "https://app.affine.pro"
+      val key = "auth-vault:v1:$origin|sample"
+      fun save(meta: String) = check(NativeBridge.nativeDataStoreSetString(path, key, meta))
+      val cipher = AuthTokenCipher(keyProvider = InMemoryAesKeyProvider(), explicitIvForJvm = true)
+      fun session(epoch: Int, retired: String, generation: Int = 1) =
+        """{"generation":$generation,"sessionEpoch":$epoch,"retiredEpochs":[$retired],"sealed":"${cipher.encrypt(origin, generation.toString())}"}"""
+      fun event(h: Long, access: String) {
+        val json = """{"type":"account","origin":"$origin","userId":"sample","access":"$access","restored":true}"""
+        check(NativeBridge.nativeApplyCloudEvent(h, json))
+      }
+      val start = openShell()
+      val workspaceKey: String
+      try {
+        workspaceKey = "workspace:local:" + bootstrapShell(start, dir)
+        val installation = AuthSessionStore(path).getOrCreateInstallationId()
+        event(start, "active")
+        val anonymous = checkNotNull(NativeBridge.nativeIncomingShareScope(path))
+        checkEq(NativeBridge.nativeBeginShellShareBatch(start, path, anonymous), null, "seq33 memory only")
+        save(session(57, ""))
+        val shares = ShellShares(start, dir)
+        shares.stage("late", "LateRestore")
+        val scope = checkNotNull(shares.inbox.listPendingBatches().single().scope)
+        check(listOf(origin, "sample", installation).none { scope.contains(it) })
+        save(session(57, "", 2))
+        checkEq(NativeBridge.nativeIncomingShareScope(path), scope, "seq33 refresh keeps identity")
+      } finally {
+        NativeBridge.nativeDestroyHost(start)
+      }
+      val late = openShell()
+      try {
+        val shares = ShellShares(late, dir)
+        bootstrapShell(late, dir, shares)
+        checkEq(shares.drain(), 0, "seq33 disk only")
+        event(late, "vault_locked")
+        checkEq(shares.drain(), 0, "seq33 locked vault")
+        event(late, "active")
+        shares.deliver("late")
+        event(late, "active")
+        checkEq(shares.drain(), 0, "seq33 repeated restore")
+        event(late, "reauth_required")
+        shares.stage("expired", "LocalAccess")
+        shares.deliver("expired")
+        shares.stage("early", "EarlyRestore")
+        val scope = checkNotNull(shares.inbox.listPendingBatches().single().scope)
+        File(dir, "android-cloud-preferences.json").writeText(
+          """{"ext.cloud.account":"[\"$origin\",\"previous\"]"}""",
+        )
+        checkEq(NativeBridge.nativeIncomingShareScope(path), scope, "seq33 cloud selection keeps local ownership")
+      } finally {
+        NativeBridge.nativeDestroyHost(late)
+      }
+      val early = openShell()
+      try {
+        val shares = ShellShares(early, dir)
+        event(early, "active")
+        bootstrapShell(early, dir, shares)
+        shares.deliver("early")
+        shares.stage("race", "KeepOriginal")
+        val batch = shares.inbox.listPendingBatches().single()
+        val item = batch.items.single()
+        val target = shares.state.shareTarget(early, path, batch.scope) as ShareIntentBridge.ShareDrainTarget.DurableWorkspace
+        checkEq(target.storageKey, workspaceKey, "seq33 begin on the displayed workspace")
+        check(NativeBridge.nativeShareEnqueue(early, item.id, item.kind, item.title, item.content, item.mimeType))
+        save("""{"retiredEpochs":[57]}""")
+        checkEq(NativeBridge.nativeIngestSharedItems(early, workspaceKey, "", 1_764_000_000_020L, target.scope),
+          0, "seq33 logout during staging")
+        checkEq(NativeBridge.nativeSharePendingCount(early), 0, "seq33 drop stale staged items")
+        checkEq(NativeBridge.nativeShareIsConsumed(early, item.id), false, "seq33 no standalone delivery")
+        event(early, "signed_out")
+        checkEq(shares.drain(), 0, "seq33 signed out")
+        save(session(83, "57"))
+        event(early, "active")
+        checkEq(shares.drain(), 0, "seq33 same person in a new session")
+        shares.stage("after-login", "NewSession")
+        checkEq(shares.drain(), 1, "seq33 new session accepts only its own share")
+        checkEq(NativeBridge.nativeShareIsDurablyCommitted(early, workspaceKey, "after-login-0"), true, "seq33 new receipt")
+        checkEq(NativeBridge.nativeShareIsDurablyCommitted(early, workspaceKey, item.id), false, "seq33 no old receipt")
+        checkEq(shares.inbox.listPendingBatches(), listOf(batch), "seq33 keep the old manifest unchanged")
+      } finally {
+        NativeBridge.nativeDestroyHost(early)
+      }
+    }
+    checkAccountShares()
+
+    // A remains editable while the first entry B is unavailable. A retry must only open B.
+    val otherDir = File(shellBase, "other")
+    val other = openShell()
+    val otherId: String
+    val otherDoc: String
+    try {
+      otherId = bootstrapShell(other, otherDir)
+      NativeBridge.nativeOnFrameTick(other, 1L)
+      shellTap(other, 10, "mobile.tab.new_page")
+      shellTap(other, 11, "mobile.page.block.")
+      val ic = AffineSurfaceView.createInputConnection({ other })
+      checkEq(ic.commitText("OtherBody", 1), true, "seq33 create B page")
+      otherDoc = checkNotNull(NativeBridge.nativeExtractJsonStringField(
+        checkNotNull(NativeBridge.nativeGetActivePageSnapshotJson(other)), "docId",
+      ))
+      checkEq(NativeBridge.nativeShellFlushWorkspace(other) >= 0L, true, "seq33 flush B")
+    } finally {
+      NativeBridge.nativeDestroyHost(other)
+    }
+    val partial = openShell()
+    try {
+      val shares = ShellShares(partial, freshDir)
+      val state = shares.state
+      val coordinator = AndroidBootstrapCoordinator({ partial }, { freshDir.absolutePath })
+      val probe = """{"origin":"https://localhost","length":1,"keys":["affine-local-workspace"],"entries":{"affine-local-workspace":"[\"$otherId\",\"$firstId\"]"},"idbBlocked":true,"idbTouchCount":0}"""
+      fun apply(run: Long, outcome: BootstrapOutcome) {
+        checkEq(state.finish(run, outcome) {
+          val ids = coordinator.releaseForShell(it)
+          NativeBridge.nativeShellMountWorkspaces(partial, freshDir.absolutePath,
+            AndroidBootstrapCoordinator.toJsonStringArray(ids), 1_764_000_000_000L)
+        }, true, "seq33 record partial bootstrap")
+        checkEq(NativeBridge.nativeStorageCheckpointAllPassive(partial), 0, "seq33 release bootstrap stores")
+        for (id in listOf(firstId, otherId)) {
+          checkEq(NativeBridge.nativeStorageClose(partial, "workspace:local:$id"), false,
+            "seq33 no bootstrap handle remains for $id")
+        }
+        checkEq(state.workspaceMounted, true, "seq33 retain a mounted shell")
+      }
+      val firstRun = checkNotNull(state.begin(manual = true))
+      val initial = coordinator.completeWithProbePayload(probe)
+      checkEq(initial.failedWorkspaceIds, listOf(otherId), "seq33 B is missing")
+      apply(firstRun, initial)
+      checkEq(state.retryPlan, AndroidBootstrapCoordinator.Retry.FAILED_WORKSPACES, "seq33 retry B only")
+      NativeBridge.nativeOnFrameTick(partial, 1L)
+      shellTap(partial, 20, "mobile.tab.new_page")
+      shellTap(partial, 21, "mobile.page.block.")
+      val ic = AffineSurfaceView.createInputConnection({ partial })
+      checkEq(ic.commitText("ActiveDraft", 1), true, "seq33 write in A before B recovers")
+      val stillMissing = checkNotNull(state.begin(manual = false))
+      val failedAgain = coordinator.retryFailedWorkspaces(initial)
+      checkEq(failedAgain.failedWorkspaceIds, listOf(otherId), "seq33 B is still missing")
+      apply(stillMissing, failedAgain)
+
+      val pending = ArrayDeque<Runnable>()
+      val worker = java.util.concurrent.Executor { pending.addLast(it) }
+      fun receive(id: String) {
+        ShareReceiverActivity.enqueueShare(freshDir, worker) { scope ->
+          checkNotNull(shares.inbox.writeBatchWithStats(
+            action = "android.intent.action.SEND", mimeType = "text/plain", subject = id, text = id,
+            streamUris = emptyList(), streamBytes = emptyMap(), batchId = id, scope = scope,
+          ).batch)
+        }
+      }
+      receive("partial-mounted")
+      pending.removeFirst().run()
+      val partialScope = checkNotNull(shares.inbox.listPendingBatches().single().scope)
+      val pendingTarget = ShareIntentBridge.ShareDrainTarget.PendingBootstrap
+      val mountedKey = "workspace:local:$firstId"
+      checkEq(NativeBridge.nativeBeginShellShareBatch(partial, freshDir.absolutePath, partialScope),
+        mountedKey, "seq33 native accepts mounted A")
+      for ((result, mounted, ready) in listOf(
+        Triple(failedAgain, false, false),
+        Triple(failedAgain.copy(imported = false), true, false),
+        Triple(failedAgain.copy(connectedWorkspaceKeys = emptyList()), true, false),
+        Triple(failedAgain.copy(connectedWorkspaceKeys = listOf("workspace:local:$otherId")), true, true),
+      )) {
+        val rejected = ShellBootstrapState(maxAutoRetries = 3)
+        rejected.finish(checkNotNull(rejected.begin(manual = true)), result) { mounted }
+        checkEq(rejected.shareOutcome != null, ready, "seq33 check readiness before the batch scope")
+        checkEq(rejected.shareTarget(partial, freshDir.absolutePath, partialScope), pendingTarget,
+          "seq33 do not deliver to A without a successful import, mount and matching connection")
+      }
+      for (scope in listOf(null, "invalid")) {
+        checkEq(state.shareTarget(partial, freshDir.absolutePath, scope), pendingTarget,
+          "seq33 missing or invalid scope stays pending while B is missing")
+      }
+      checkEq(shares.drain(), 1, "seq33 A accepts a new share while B is missing")
+      checkEq(NativeBridge.nativeShareIsDurablyCommitted(partial, mountedKey, "partial-mounted-0"),
+        true, "seq33 durable receipt in A while B is missing")
+      checkEq(shares.inbox.hasPendingManifests(), false, "seq33 remove the original after receipt")
+      checkEq(NativeBridge.nativeGetUtf16Text(partial), "ActiveDraft", "seq33 keep A draft after sharing")
+      checkEq(state.retryPlan, AndroidBootstrapCoordinator.Retry.FAILED_WORKSPACES, "seq33 still retry B")
+
+      val db = "workspaces/workspace/local/$otherId.db"
+      File(otherDir, db).copyTo(File(freshDir, db))
+      val retryRun = checkNotNull(state.begin(manual = false))
+      val recovered = coordinator.retryFailedWorkspaces(failedAgain)
+      checkEq(coordinator.shellWorkspaceIds(recovered), listOf(otherId, firstId), "seq33 restore allowlist order")
+      checkEq(NativeBridge.nativeStorageCheckpointAllPassive(partial), 1, "seq33 only B needs a bootstrap store")
+      checkEq(recovered.isComplete, true, "seq33 B recovered")
+      apply(retryRun, recovered)
+      NativeBridge.nativeOnFrameTick(partial, 360_000_000L)
+      checkEq(NativeBridge.nativeGetUtf16Text(partial), "ActiveDraft", "seq33 inserting B preserves the A editor")
+      checkEq(state.retryPlan, AndroidBootstrapCoordinator.Retry.NONE, "seq33 no more retries")
+
+      // Stop the attachment worker before the second batch arrives. Switch to B before it runs.
+      receive("blocked")
+      val scopeA = checkNotNull(NativeBridge.nativeIncomingShareScope(freshDir.absolutePath))
+      receive("queued")
+      checkEq(pending.size, 2, "seq33 two independent receives wait for the worker")
+      checkEq(shares.inbox.hasPendingManifests(), false, "seq33 no payload writes before the worker runs")
+      checkEq(NativeBridge.nativeShellOpenUrl(partial, "affine://workspace/$otherId/$otherDoc"), true,
+        "seq33 B appears in the same running shell")
+      NativeBridge.nativeOnFrameTick(partial, 400_000_000L)
+      shellTap(partial, 26, "mobile.page.block.")
+      checkEq(NativeBridge.nativeGetUtf16Text(partial), "OtherBody", "seq33 B opens the recovered page")
+      val scopeB = checkNotNull(NativeBridge.nativeIncomingShareScope(freshDir.absolutePath))
+      checkEq(scopeA != scopeB, true, "seq33 mounts have distinct destinations")
+      receive("current")
+      pending.forEach { it.run() }
+      checkEq(shares.inbox.listPendingBatches().associate { it.batchId to it.scope },
+        mapOf("blocked" to scopeA, "queued" to scopeA, "current" to scopeB), "seq33 capture before scheduling")
+      checkEq(shares.drain(), 1, "seq33 only the B batch can import")
+      checkEq(shares.inbox.listPendingBatches().map { it.batchId }.toSet(), setOf("blocked", "queued"),
+        "seq33 A originals remain on disk")
+      checkEq(NativeBridge.nativeShareIsDurablyCommitted(partial, "workspace:local:$otherId", "current-0"),
+        true, "seq33 B receipt")
+    } finally {
+      NativeBridge.nativeDestroyHost(partial)
     }
 
     // Retry plan: an outcome without a mounted shell workspace reads the allowlist again.
@@ -4050,7 +4426,7 @@ fun main() {
       Triple(
         completeOutcome.copy(failedWorkspaceIds = listOf("ws-missing")),
         false,
-        AndroidBootstrapCoordinator.Retry.FAILED_WORKSPACES,
+        AndroidBootstrapCoordinator.Retry.RESTART,
       ),
     ).forEach { (outcome, mounted, expected) ->
       checkEq(
@@ -4109,25 +4485,131 @@ fun main() {
       checkEq(state.wantsAutoRetry, false, "seq33 nothing is left to retry")
     }
 
-    // A first bootstrap without an allowlist keeps the showcase; a retried bootstrap that
-    // mounts the allowlisted workspace shows it in the same host.
+    // Run posted tasks explicitly. The production Handler uses the same queue and budget.
+    val probeFailed = completeOutcome.copy(imported = false, probeFailure = BootstrapOutcome.ProbeFailure.NO_RESULT)
+    for (order in listOf("result-first", "resume-first", "paused", "cancel", "manual", "destroy", "exhaust")) {
+      val tasks = ArrayDeque<Runnable>()
+      val delays = mutableListOf<Long>()
+      val gate = ShellBootstrapState(3) { check(tasks.remove(it)) }
+      val firstRun = checkNotNull(gate.begin(true))
+      var run = firstRun
+      fun schedule() = gate.scheduleProbeRetry(
+        post = { task, delay -> tasks.addLast(task); delays.add(delay) },
+        retry = { run = checkNotNull(gate.begin(false)) },
+      )
+      fun resume() {
+        gate.onResume()
+        gate.onLifecycleEntry(retry = ::schedule, drainShares = {})
+      }
+      fun fail() {
+        check(gate.finish(run, probeFailed) { null })
+        check(!gate.finish(run, completeOutcome) { error("duplicate mount") })
+        schedule()
+      }
+      if (order != "result-first") resume()
+      if (order == "paused") gate.onPause()
+      fail()
+      check(gate.probeRetryPending)
+      if (order == "paused" || order == "result-first") {
+        checkEq(tasks.size, 0, "seq33 $order no background task")
+        resume()
+      }
+      resume()
+      checkEq(tasks.size, 1, "seq33 $order one delayed retry")
+      val stale = tasks.first()
+      when (order) {
+        "cancel", "destroy" -> {
+          if (order == "cancel") gate.onPause() else gate.onDestroy()
+          check(tasks.isEmpty())
+          stale.run()
+          checkEq(run, firstRun, "seq33 $order ignore a cancelled task")
+          if (order == "destroy") continue
+          resume()
+        }
+        "manual" -> {
+          run = checkNotNull(gate.begin(true))
+          check(tasks.isEmpty())
+          stale.run()
+        }
+      }
+      if (order != "manual") tasks.removeFirst().run()
+      checkEq(run, firstRun + 1, "seq33 $order retry once")
+      resume()
+      check(tasks.isEmpty() && gate.begin(false) == null)
+      check(!gate.finish(firstRun, completeOutcome) { error("stale mount") })
+      if (order == "exhaust") {
+        repeat(2) { fail(); tasks.removeFirst().run() }
+        fail()
+        resume()
+        check(!gate.probeRetryPending)
+        checkEq(delays, listOf(250L, 500L, 1000L), "seq33 shared retry budget")
+        check(tasks.isEmpty() && gate.begin(false) == null)
+        run = checkNotNull(gate.begin(true))
+      }
+      check(gate.finish(run, completeOutcome) { true })
+      schedule()
+      check(gate.workspaceMounted && tasks.isEmpty() && !gate.probeRetryPending)
+    }
+    run {
+      val state = ShellBootstrapState(3)
+      val active = checkNotNull(state.begin(true))
+      state.onDestroy()
+      check(!state.finish(active, probeFailed) { error("mount after destroy") })
+    }
+
+    // A failed probe cannot create a workspace. A retry reads the catalog again.
     val bootShell = openShell()
     try {
-      val coordinator = AndroidBootstrapCoordinator({ bootShell }, { shellBase.absolutePath })
-      val fresh = coordinator.completeWithProbePayload(
-        """{"origin":"https://localhost","length":0,"keys":[],"entries":{},"idbTouchCount":0}""",
-      )
-      checkEq(coordinator.shellWorkspaceIds(fresh), emptyList<String>(), "seq33 fresh install keeps the showcase")
-      val listed = coordinator.completeWithProbePayload(
-        """{"origin":"https://localhost","length":1,"keys":["affine-local-workspace"],"entries":{"affine-local-workspace":"[\"ws-local\"]"},"idbTouchCount":0}""",
-      )
-      val workspaceIds = coordinator.shellWorkspaceIds(listed)
-      checkEq(workspaceIds, listOf("ws-local"), "seq33 retried bootstrap finds the mounted allowlisted workspace")
+      check(!NativeBridge.nativeShellHasMountedWorkspace(bootShell))
+      var live = bootShell
+      val start = AndroidBootstrapCoordinator({ live }, { freshDir.absolutePath })
+      for (case in listOf("throw", "destroy", "absent", "filtered", "invalid")) {
+        var late: ((String?, Boolean) -> Unit)? = null
+        val results = mutableListOf<BootstrapOutcome>()
+        start.start(capture = { done ->
+          late = done
+          when (case) {
+            "throw" -> error("WebView failed to start")
+            "destroy" -> live = 0L
+            "absent" -> done(null, true)
+            "filtered" -> done(null, false)
+            "invalid" -> done("{}", false)
+          }
+        }, onComplete = { results.add(it) })
+        checkNotNull(late)(emptyProbe, false)
+        live = bootShell
+        if (case == "destroy") {
+          check(results.isEmpty())
+          continue
+        }
+        val result = results.single()
+        val expected = when (case) {
+          "throw" -> BootstrapOutcome.ProbeFailure.START_FAILED
+          "absent" -> BootstrapOutcome.ProbeFailure.NO_RESULT
+          else -> null
+        }
+        checkEq(result.probeFailure, expected, "seq33 $case probe failure")
+        val gate = ShellBootstrapState(3)
+        gate.onResume()
+        check(gate.finish(checkNotNull(gate.begin(true)), result) { null })
+        var scheduled = false
+        gate.scheduleProbeRetry(post = { _, _ -> scheduled = true }, retry = {})
+        checkEq(gate.probeRetryPending, expected != null, "seq33 $case pending probe")
+        checkEq(scheduled, expected != null, "seq33 $case delayed retry")
+        check(!result.imported && result.connectedWorkspaceKeys.isEmpty())
+      }
+      val coordinator = AndroidBootstrapCoordinator({ bootShell }, { freshDir.absolutePath })
+      val failed = coordinator.completeWithProbePayload(null)
+      checkEq(coordinator.shellWorkspaceIds(failed), emptyList<String>(), "seq33 failed probe mounts nothing")
+      val listed = coordinator.completeWithProbePayload(emptyProbe)
+      val workspaceIds = coordinator.releaseForShell(listed)
+      checkEq(workspaceIds, listOf(firstId), "seq33 retried bootstrap finds the registered workspace")
       checkEq(
-        NativeBridge.nativeShellMountWorkspaces(bootShell, shellBase.absolutePath, AndroidBootstrapCoordinator.toJsonStringArray(workspaceIds), 3_000L),
+        NativeBridge.nativeShellMountWorkspaces(bootShell, freshDir.absolutePath, AndroidBootstrapCoordinator.toJsonStringArray(workspaceIds), 3_000L),
         true,
         "seq33 retried bootstrap mounts the workspace in the running host",
       )
+      check(NativeBridge.nativeShellHasMountedWorkspace(bootShell))
       NativeBridge.nativeOnFrameTick(bootShell, 1L)
       checkEq(
         ShellAccessibilityNode.parse(NativeBridge.nativeShellAccessibilityJson(bootShell) ?: "")

@@ -206,6 +206,22 @@ pub struct WorkspaceData {
 }
 
 impl WorkspaceData {
+    /// Keep Home available without an editable document while the host checks its stores.
+    pub fn pending_local(locale: Locale) -> Self {
+        let mut workspace = Self::empty(
+            Scope::new(affine_store::LOCAL_USER_ID, "", ""),
+            WorkspaceSummary {
+                id: String::new(),
+                name: Key::CollabSurfacesLoading.t(locale).to_string(),
+                doc_count: 0,
+                is_cloud: false,
+            },
+            locale,
+        );
+        workspace.catalog_read_only = true;
+        workspace
+    }
+
     /// Empty local/cloud workspace container ready for navigation and document population.
     pub fn empty(scope: Scope, summary: WorkspaceSummary, locale: Locale) -> Self {
         let mut history = NavHistory::new();

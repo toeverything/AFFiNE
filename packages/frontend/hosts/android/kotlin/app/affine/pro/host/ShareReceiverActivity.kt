@@ -27,13 +27,27 @@ class ShareReceiverActivity : Activity() {
         Thread(runnable, "affine-share-receiver").apply { isDaemon = true }
       }
 
+    /** Capture each destination before an earlier attachment can delay this batch. */
+    internal fun enqueueShare(
+      filesDir: File,
+      executor: java.util.concurrent.Executor,
+      persist: (String) -> Unit,
+    ): Boolean {
+      val scope = runCatching {
+        AuthSessionStore(filesDir.absolutePath).getOrCreateInstallationId()
+        NativeBridge.nativeIncomingShareScope(filesDir.absolutePath)
+      }.getOrNull() ?: return false
+      executor.execute { persist(scope) }
+      return true
+    }
+
     fun toastMessageForFailure(
       reason: ShareDiskInbox.ShareRejectReason,
       hasPendingManifests: Boolean = true,
     ): String = when (reason) {
       ShareDiskInbox.ShareRejectReason.QUOTA_EXCEEDED ->
         if (hasPendingManifests) {
-          "AFFiNE share inbox is full (open AFFiNE to finish importing pending shares)"
+          "AFFiNE share inbox is full. This share was not saved."
         } else {
           "AFFiNE share inbox is temporarily full; please try again"
         }
@@ -99,7 +113,7 @@ class ShareReceiverActivity : Activity() {
     val appCtx = applicationContext
     val inboxDir = File(filesDir, ShareDiskInbox.DEFAULT_DIR_NAME)
     val resolver = appCtx.contentResolver
-    sharedWorkerExecutor.execute {
+    val queued = enqueueShare(filesDir, sharedWorkerExecutor) { scope ->
       val resolvedStreams = ShareIntentBridge.resolveStreamsWithStatsStatic(resolver, uris)
       val streamBytes = resolvedStreams.bytesByUri
       val streamMimes = LinkedHashMap<String, String>()
@@ -111,6 +125,7 @@ class ShareReceiverActivity : Activity() {
       }
       val inbox = ShareDiskInbox(inboxDir)
       val writeResult = inbox.writeBatchWithStats(
+        scope = scope,
         action = action,
         mimeType = mimeType,
         subject = subject,
@@ -157,6 +172,11 @@ class ShareReceiverActivity : Activity() {
           finishSilently()
         }
       }
+    }
+    if (!queued) {
+      inFlightTasks -= 1
+      Toast.makeText(appCtx, "Select a local workspace in AFFiNE, then share again.", Toast.LENGTH_LONG).show()
+      if (inFlightTasks == 0) finishSilently()
     }
   }
 

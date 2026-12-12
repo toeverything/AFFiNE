@@ -21,6 +21,8 @@ pub(crate) mod editor_platform;
 pub(crate) mod editor_runtime;
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]
 pub(crate) mod editor_selection;
+#[cfg(any(target_os = "android", test, feature = "host-jni"))]
+mod first_workspace;
 mod ime;
 pub mod native_islands;
 pub mod pdf;

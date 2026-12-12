@@ -48,15 +48,17 @@ impl ShellLaunch {
         }
     }
 
-    /// Deterministic showcase workspaces, shown until the host mounts the local workspaces.
+    /// The shell cannot accept edits until the host mounts a workspace.
     /// The official server is the Android server of the release channel.
-    pub(crate) fn showcase_state(&self) -> MobileAppState {
+    pub(crate) fn initial_state(&self) -> MobileAppState {
         let mut state = seed_showcase_state(self.locale, self.theme(), &self.today);
+        state.workspace_store = vec![affine_mobile::WorkspaceData::pending_local(self.locale)];
         state.utc_offset_minutes = self.utc_offset_minutes;
         state.cloud.set_platform(PlatformKind::Android);
         state.settings.theme_preference = ThemePreference::System;
         state.system_dark = self.dark;
         state.search_query.clear();
+        state.search_selection = 0..0;
         state
     }
 
@@ -98,6 +100,12 @@ impl StoreRuntime for TokioStoreRuntime {
         peer: &str,
         space_id: &str,
     ) -> ClientResult<SqliteWorkspaceStore> {
+        if peer == "local" {
+            self.block_on(crate::storage::check_local_database(
+                base_dir, space_id, false,
+            ))
+            .map_err(|err| ClientError::Store(err.to_string()))?;
+        }
         self.0.block_on(SqliteWorkspaceStore::open(
             base_dir,
             "workspace",

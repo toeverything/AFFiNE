@@ -89,6 +89,64 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeImportLegac
     1
 }
 
+/// A cloud workspace can mount while a local probe retry waits on the UI thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellHasMountedWorkspace(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> JBoolean {
+    with_editor_mut(handle, |editor| {
+        u8::from(
+            editor
+                .shell
+                .as_ref()
+                .and_then(|host| host.sync.as_ref())
+                .is_some_and(|sync| sync.mounted().is_some()),
+        )
+    })
+    .unwrap_or(0)
+}
+
+/// Finish the full localStorage probe on the shell thread. A bare editor has no shell catalog.
+///
+/// # Safety
+/// `env` and both strings must be valid JNI arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativePrepareShellCatalog(
+    env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+    files_dir: JString,
+    payload_json: JString,
+    now_ms: JLong,
+) -> JBoolean {
+    let Some(shell) = with_editor_mut(handle, |editor| {
+        editor.shell.as_ref().map(|host| {
+            host.sync
+                .as_ref()
+                .is_none_or(|sync| sync.mounted().is_none())
+        })
+    }) else {
+        return 0;
+    };
+    let Some(can_initialize) = shell else {
+        return 1;
+    };
+    let (Some(dir), Some(payload)) = (unsafe { read_jstring_utf8(env, files_dir) }, unsafe {
+        read_jstring_utf8(env, payload_json)
+    }) else {
+        return 0;
+    };
+    with_host_mut(handle, |host| {
+        u8::from(
+            host.prepare_shell_catalog(Path::new(&dir), &payload, can_initialize, now_ms)
+                .is_ok(),
+        )
+    })
+    .unwrap_or(0)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCanCreateDefaultWorkspace(
     _env: JniEnvPtr,
@@ -96,7 +154,10 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCanCreateDefaultWo
     handle: JLong,
 ) -> JBoolean {
     with_host_ref(handle, |host| {
-        u8::from(host.upgrade_import.can_create_default_workspace())
+        u8::from(
+            !host.workspace_catalog.is_shell_catalog()
+                && host.upgrade_import.can_create_default_workspace(),
+        )
     })
     .unwrap_or(0)
 }

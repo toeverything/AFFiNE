@@ -34,7 +34,7 @@ import org.json.JSONObject
  * Durable `<filesDir>/share-inbox/` queue written by [ShareReceiverActivity] and drained by
  * [MainActivity] after `AndroidBootstrapCoordinator` mounts local SQLite workspaces.
  *
- * Uses pure `java.io` length-prefixed binary manifests (`AFSH` v1) so both Android ART and
+ * Uses pure `java.io` length-prefixed binary manifests (`AFSH` v3, reads v1 and v2) so both Android ART and
  * standalone JVM parity tests (`kotlin -cp ...:android.jar`) execute identical persistence,
  * quarantine, and SQLite-receipt-gated deletion logic without stubbed `android.*` / `org.json.*` classes.
  */
@@ -53,7 +53,7 @@ class ShareDiskInbox(
     private const val MAX_MANIFEST_STRING_BYTES: Int = 16 * 1024 * 1024
     private const val MANIFEST_MAGIC: Int = 0x41465348 // "AFSH"
     private const val MANIFEST_VERSION_LEGACY: Int = 1
-    private const val MANIFEST_VERSION: Int = 2
+    private const val MANIFEST_VERSION: Int = 3
     private val inboxLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
     private fun lockFor(dir: File): Any {
@@ -75,6 +75,7 @@ class ShareDiskInbox(
     val batchId: String,
     val createdAtMs: Long,
     val items: List<PersistedShareItem>,
+    val scope: String?,
   )
 
   enum class ShareRejectReason {
@@ -242,16 +243,17 @@ class ShareDiskInbox(
       DataInputStream(FileInputStream(manifestFile)).use { input ->
         val magic = input.readInt()
         val version = input.readInt()
-        if (magic != MANIFEST_MAGIC || (version != MANIFEST_VERSION && version != MANIFEST_VERSION_LEGACY)) {
+        if (magic != MANIFEST_MAGIC || version !in MANIFEST_VERSION_LEGACY..MANIFEST_VERSION) {
           return@use emptySet()
         }
-        val readStr: () -> String = if (version == MANIFEST_VERSION) {
+        val readStr: () -> String = if (version >= 2) {
           { readLengthPrefixedUtf8(input) }
         } else {
           { input.readUTF() }
         }
         readStr() // batchId
         input.readLong() // createdAtMs
+        if (version >= 3) readStr() // scope
         val count = input.readInt()
         if (count <= 0 || count > MAX_BATCH_ITEMS) return@use emptySet()
         val names = HashSet<String>(count)
@@ -332,6 +334,7 @@ class ShareDiskInbox(
     preOversizeCount: Int = 0,
     preUnavailableCount: Int = 0,
     preCappedCount: Int = 0,
+    scope: String? = null,
     batchId: String = UUID.randomUUID().toString(),
     createdAtMs: Long = System.currentTimeMillis(),
   ): WriteBatchResult {
@@ -383,6 +386,7 @@ class ShareDiskInbox(
         out.writeInt(MANIFEST_VERSION)
         writeLengthPrefixedUtf8(out, safeBatchId)
         out.writeLong(createdAtMs)
+        writeLengthPrefixedUtf8(out, scope.orEmpty())
         out.writeInt(persistedItems.size)
         for (item in persistedItems) {
           writeLengthPrefixedUtf8(out, item.id)
@@ -489,6 +493,7 @@ class ShareDiskInbox(
             batchId = safeBatchId,
             createdAtMs = createdAtMs,
             items = persistedItems,
+            scope = scope,
           ),
           skippedCount = totalSkippedBeforeWrite,
           rejectReason = ShareRejectReason.NONE,
@@ -544,16 +549,17 @@ class ShareDiskInbox(
         DataInputStream(FileInputStream(file)).use { input ->
           val magic = input.readInt()
           val version = input.readInt()
-          if (magic != MANIFEST_MAGIC || (version != MANIFEST_VERSION && version != MANIFEST_VERSION_LEGACY)) {
+          if (magic != MANIFEST_MAGIC || version !in MANIFEST_VERSION_LEGACY..MANIFEST_VERSION) {
             return@use null
           }
-          val readStr: () -> String = if (version == MANIFEST_VERSION) {
+          val readStr: () -> String = if (version >= 2) {
             { readLengthPrefixedUtf8(input) }
           } else {
             { input.readUTF() }
           }
           val batchId = readStr()
           val createdAtMs = input.readLong()
+          val scope = if (version >= 3) readStr().ifEmpty { null } else null
           val count = input.readInt()
           if (count <= 0 || count > MAX_BATCH_ITEMS) {
             return@use null
@@ -578,7 +584,7 @@ class ShareDiskInbox(
               ),
             )
           }
-          PersistedShareBatch(batchId = batchId, createdAtMs = createdAtMs, items = items)
+          PersistedShareBatch(batchId = batchId, createdAtMs = createdAtMs, items = items, scope = scope)
         }
       }.getOrNull()
       if (decoded == null) {
@@ -997,10 +1003,10 @@ class ShareIntentBridge(
       if (!bootstrapCompleted || outcome == null || !outcome.isComplete) {
         return ShareDrainTarget.PendingBootstrap
       }
-      val wsKey = outcome.connectedWorkspaceKeys.firstOrNull()?.trim().orEmpty()
+      val wsKey = outcome.connectedWorkspaceKeys.singleOrNull()?.trim().orEmpty()
       return when {
         wsKey.isNotEmpty() -> ShareDrainTarget.DurableWorkspace(wsKey)
-        outcome.canCreateDefaultWorkspace -> ShareDrainTarget.EphemeralStandalone
+        outcome.connectedWorkspaceKeys.isEmpty() && outcome.canCreateDefaultWorkspace -> ShareDrainTarget.EphemeralStandalone
         else -> ShareDrainTarget.PendingBootstrap
       }
     }
@@ -1022,7 +1028,7 @@ class ShareIntentBridge(
 
     /** Bootstrap settled with a mounted SQLite workspace (`storageKey`);
      *  delete each disk batch ONLY after `nativeShareIsDurablyCommitted` confirms SQLite receipt. */
-    data class DurableWorkspace(val storageKey: String) : ShareDrainTarget
+    data class DurableWorkspace(val storageKey: String, val scope: String? = null) : ShareDrainTarget
   }
 
   /** Immutable snapshot of one incoming system share intent staged in the FIFO queue. */
@@ -1070,9 +1076,9 @@ class ShareIntentBridge(
    */
   private fun drainDiskInboxPass(
     inbox: ShareDiskInbox,
-    drainTargetProvider: () -> ShareDrainTarget,
+    drainTargetProvider: (ShareDiskInbox.PersistedShareBatch) -> ShareDrainTarget,
     isReady: () -> Boolean,
-    ingestNative: () -> Int,
+    ingestNative: (ShareDrainTarget) -> Int,
     onBatchQuarantined: (String) -> Unit,
     runNative: (() -> Unit) -> Unit,
   ): Int {
@@ -1091,12 +1097,7 @@ class ShareIntentBridge(
           bytesByItemId[item.id] = bytes
         }
       }
-      if (missingAttachment) {
-        inbox.quarantineBatch(batch)
-        onBatchQuarantined(batch.batchId)
-        continue
-      }
-
+      var unresolved = false
       var shouldRemoveBatch = false
       var mountedWorkspaceAttempted = false
       var batchCommittedCount = 0
@@ -1108,8 +1109,13 @@ class ShareIntentBridge(
         if (handle == 0L || !isReady() || NativeBridge.nativeIsPageReadonly(handle)) {
           return@runNative
         }
-        val target = drainTargetProvider()
+        val target = drainTargetProvider(batch)
         if (target is ShareDrainTarget.PendingBootstrap) {
+          unresolved = true
+          return@runNative
+        }
+        if (missingAttachment) {
+          readyForBatch = true
           return@runNative
         }
         val durableWsKey = (target as? ShareDrainTarget.DurableWorkspace)?.storageKey?.trim().orEmpty()
@@ -1155,7 +1161,7 @@ class ShareIntentBridge(
         }
 
         if (needsIngest || NativeBridge.nativeSharePendingCount(handle) > 0) {
-          batchCommittedCount = ingestNative()
+          batchCommittedCount = ingestNative(target)
         }
 
         shouldRemoveBatch = if (isDurableWorkspace) {
@@ -1170,13 +1176,19 @@ class ShareIntentBridge(
         nativeBlockCompleted = true
       }
 
+      if (unresolved) continue
+      if (missingAttachment && readyForBatch) {
+        inbox.quarantineBatch(batch)
+        onBatchQuarantined(batch.batchId)
+        continue
+      }
       totalCommitted += batchCommittedCount
       if (!readyForBatch || !nativeBlockCompleted) {
         break
       }
       if (shouldRemoveBatch) {
         inbox.removeCommittedBatch(batch)
-      } else if (mountedWorkspaceAttempted) {
+      } else if (mountedWorkspaceAttempted && batch.scope == null) {
         val attempts = inbox.incrementAttempts(batch.batchId)
         if (attempts >= ShareDiskInbox.MAX_INGEST_ATTEMPTS) {
           inbox.quarantineBatch(batch)
@@ -1192,9 +1204,9 @@ class ShareIntentBridge(
    */
   fun drainDiskInbox(
     inbox: ShareDiskInbox,
-    drainTargetProvider: () -> ShareDrainTarget = { ShareDrainTarget.EphemeralStandalone },
+    drainTargetProvider: (ShareDiskInbox.PersistedShareBatch) -> ShareDrainTarget = { ShareDrainTarget.EphemeralStandalone },
     isReady: () -> Boolean,
-    ingestNative: () -> Int,
+    ingestNative: (ShareDrainTarget) -> Int,
     onBatchQuarantined: (String) -> Unit = {},
     runNative: (() -> Unit) -> Unit = { it() },
   ): Int {
@@ -1249,9 +1261,9 @@ class ShareIntentBridge(
    */
   fun triggerDiskInboxDrainAsync(
     inbox: ShareDiskInbox,
-    drainTargetProvider: () -> ShareDrainTarget,
+    drainTargetProvider: (ShareDiskInbox.PersistedShareBatch) -> ShareDrainTarget,
     isReady: () -> Boolean,
-    ingestNative: () -> Int,
+    ingestNative: (ShareDrainTarget) -> Int,
     runNative: (() -> Unit) -> Unit,
     onBatchQuarantined: (String) -> Unit = {},
   ) {

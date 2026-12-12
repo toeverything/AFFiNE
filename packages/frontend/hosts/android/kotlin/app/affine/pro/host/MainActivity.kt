@@ -157,6 +157,14 @@ object NativeBridge {
     payloadJson: String,
     allowedKeysCsv: String,
   ): Boolean
+  external fun nativeIncomingShareScope(filesDir: String): String?
+  external fun nativeBeginShellShareBatch(handle: Long, filesDir: String, scope: String): String?
+  external fun nativePrepareShellCatalog(
+    handle: Long,
+    filesDir: String,
+    payloadJson: String,
+    nowMs: Long,
+  ): Boolean
   external fun nativeCanCreateDefaultWorkspace(handle: Long): Boolean
   external fun nativeGetAllowlistedWorkspaceIdsJson(handle: Long): String
   external fun nativeGetPreservedLocalWorkspaceRaw(handle: Long): String?
@@ -438,6 +446,7 @@ object NativeBridge {
     nowMs: Long,
   ): Boolean
   external fun nativeShellOpenUrl(handle: Long, url: String): Boolean
+  external fun nativeShellHasMountedWorkspace(handle: Long): Boolean
   external fun nativeShellFlushWorkspace(handle: Long): Long
   external fun nativeShellReleaseMemory(handle: Long): Boolean
   external fun nativeShellSetSystemDark(handle: Long, dark: Boolean): Boolean
@@ -508,6 +517,7 @@ object NativeBridge {
     targetWorkspaceKey: String = "",
     targetDocId: String = "",
     nowMs: Long = 0L,
+    shareScope: String? = null,
   ): Int
 }
 
@@ -3233,7 +3243,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   private var lastMenuRightPx: Int = 0
   private var lastMenuBottomPx: Int = 0
   private var actionModeHiddenForMotion: Boolean = false
-  private val bootstrap = ShellBootstrapState(maxAutoRetries = 3)
+  private val bootstrap = ShellBootstrapState(maxAutoRetries = 3) { mainHandler.removeCallbacks(it) }
   val lastBootstrapOutcome: BootstrapOutcome?
     get() = bootstrap.outcome
   @Volatile
@@ -3536,6 +3546,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
             pendingBrowserAuth.onEvent(type, step, attempt)
             if (nativeHandle != 0L && NativeBridge.nativeApplyCloudEvent(nativeHandle, json)) {
               requestFrameAndSchedule()
+              if (type == "account" || type == "accessChanged" || type == "signedIn" || type == "signOut") {
+                drainPendingShareIntentIfReady()
+              }
             }
           }
         }
@@ -3616,7 +3629,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     forwardAuthCallback(intent)
     forwardShellLink(intent)
     bootstrap.onLifecycleEntry(
-      retry = { retryBootstrapIfNeeded(manual = false) },
+      retry = ::retryOnEntry,
       drainShares = ::drainPendingShareIntentIfReady,
     )
   }
@@ -3632,6 +3645,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
 
   override fun onResume() {
     super.onResume()
+    bootstrap.onResume()
     syncSystemDark(resources.configuration)
     if (cloudNeedsRestore.getAndSet(false)) cloudBridge?.restore()
     cloudBridge?.tick()
@@ -3654,28 +3668,45 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       }
     }
     bootstrap.onLifecycleEntry(
-      retry = { retryBootstrapIfNeeded(manual = false) },
+      retry = ::retryOnEntry,
       drainShares = ::drainPendingShareIntentIfReady,
     )
   }
 
+  override fun onPause() {
+    bootstrap.onPause()
+    super.onPause()
+  }
+
+  private fun retryOnEntry() {
+    if (bootstrap.outcome?.probeFailure != null) scheduleProbeRetry()
+    else retryBootstrapIfNeeded(manual = false)
+  }
+
+  private fun scheduleProbeRetry() {
+    bootstrap.scheduleProbeRetry(
+      post = { task, delay -> mainHandler.postDelayed(task, delay) },
+      retry = {
+        if (nativeHandle != 0L && !isFinishing && !isDestroyed &&
+          !NativeBridge.nativeShellHasMountedWorkspace(nativeHandle)) {
+          retryBootstrapIfNeeded(manual = false)
+        }
+      },
+    )
+  }
+
   private fun drainPendingShareIntentIfReady() {
-    if (nativeHandle == 0L || !::shareIntentBridge.isInitialized || !bootstrap.completed) {
+    if (nativeHandle == 0L || !::shareIntentBridge.isInitialized || bootstrap.shareOutcome == null) {
       return
     }
-    val drainTargetProvider: () -> ShareIntentBridge.ShareDrainTarget = {
-      ShareIntentBridge.resolveDrainTarget(bootstrap.completed, bootstrap.outcome)
-    }
-    val ingestNow: () -> Int = {
-      val targetWsKey = when (val target = drainTargetProvider()) {
-        is ShareIntentBridge.ShareDrainTarget.DurableWorkspace -> target.storageKey
-        else -> ""
-      }
+    val ingestNow: (ShareIntentBridge.ShareDrainTarget) -> Int = { target ->
+      require(target is ShareIntentBridge.ShareDrainTarget.DurableWorkspace)
       val ingested = NativeBridge.nativeIngestSharedItems(
         nativeHandle,
-        targetWsKey,
+        target.storageKey,
         "",
         System.currentTimeMillis(),
+        target.scope,
       )
       if (ingested > 0) {
         requestFrameAndSchedule()
@@ -3685,8 +3716,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     val inbox = ShareDiskInbox(java.io.File(filesDir, ShareDiskInbox.DEFAULT_DIR_NAME))
     shareIntentBridge.triggerDiskInboxDrainAsync(
       inbox = inbox,
-      drainTargetProvider = drainTargetProvider,
-      isReady = { nativeHandle != 0L && bootstrap.completed },
+      drainTargetProvider = { bootstrap.shareTarget(nativeHandle, filesDir.absolutePath, it.scope) },
+      isReady = { nativeHandle != 0L && bootstrap.shareOutcome != null },
       ingestNative = ingestNow,
       runNative = { block ->
         val latch = java.util.concurrent.CountDownLatch(1)
@@ -3724,22 +3755,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     }
     val run = bootstrap.begin(manual) ?: return
     if (current == null || plan == AndroidBootstrapCoordinator.Retry.RESTART) {
-      try {
-        bootstrapCoordinator.start(LegacyLocalStorageProbe(this)) { outcome ->
-          applyBootstrapOutcome(run, outcome)
-          onComplete(outcome)
-        }
-      } catch (_: Throwable) {
-        bootstrap.abandon(run)
-        val fallback = current ?: BootstrapOutcome(
-          imported = false,
-          canCreateDefaultWorkspace = false,
-          connectedWorkspaceKeys = emptyList(),
-          failedWorkspaceIds = emptyList(),
-          preservedLocalWorkspaceRaw = null,
-        )
-        onComplete(fallback)
-      }
+      bootstrapCoordinator.start(
+        capture = { done -> LegacyLocalStorageProbe(this).capture(onResult = done) },
+        onComplete = { applyBootstrapOutcome(run, it, onComplete) },
+      )
       return
     }
     bootstrapRetryExecutor.execute {
@@ -3749,10 +3768,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       } catch (_: Throwable) {
         updated = current
       } finally {
-        mainHandler.post {
-          applyBootstrapOutcome(run, updated)
-          onComplete(updated)
-        }
+        mainHandler.post { applyBootstrapOutcome(run, updated, onComplete) }
       }
     }
   }
@@ -3802,15 +3818,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     super.onStop()
   }
 
-  /**
-   * Records the outcome of bootstrap run [run] (first start, retried start, or
-   * `retryFailedWorkspaces`), shows its mounted local workspace in the shell in place of the
-   * showcase, and resumes pending share intents. An outcome of a replaced run is dropped.
-   */
-  private fun applyBootstrapOutcome(run: Long, outcome: BootstrapOutcome) {
-    if (!bootstrap.finish(run, outcome, ::mountShellWorkspace)) return
+  private fun applyBootstrapOutcome(
+    run: Long,
+    outcome: BootstrapOutcome,
+    onComplete: (BootstrapOutcome) -> Unit,
+  ) {
+    if (nativeHandle == 0L || !bootstrap.finish(run, outcome, ::mountShellWorkspace)) return
     drainPendingShareIntentIfReady()
     requestFrameAndSchedule()
+    onComplete(outcome)
+    scheduleProbeRetry()
   }
 
   /**
@@ -3847,6 +3864,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
   override fun onDestroy() {
+    bootstrap.onDestroy()
     if (::documentHandleView.isInitialized) documentHandleView.clear()
     cloudBridge?.close()
     cloudBridge = null

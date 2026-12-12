@@ -19,7 +19,8 @@ fn close_store(store: &Arc<SqliteWorkspaceStore>, sync: &SqliteSyncHost, checkpo
 impl HostSyncBridge {
     /// List the local workspaces `entries` in the shell in place of its showcase workspaces and
     /// mount the one of the last session, else the first. The shell keeps its accounts, its
-    /// settings, and an open sheet.
+    /// settings, and an open sheet. A retry adds recovered local stores in allowlist order
+    /// without replacing the open workspace or its editor.
     pub fn mount(
         &mut self,
         shell: &mut MobileShellView,
@@ -27,34 +28,56 @@ impl HostSyncBridge {
         now_ms: i64,
         cx: &mut Context<MobileShellView>,
     ) -> ClientResult<()> {
-        if entries.is_empty() || (self.mounted.is_some() && !self.local_catalog_pending) {
+        if entries.is_empty() {
             return Err(ClientError::Store("no local workspace to mount".into()));
         }
-        self.local_catalog_pending = false;
         let locale = shell.state.locale();
         let state = shell.state_mut();
+        let local = |entry: &LocalWorkspace| {
+            WorkspaceData::empty(
+                Scope::new(LOCAL_PEER_DIR, "", entry.space_id.as_str()),
+                WorkspaceSummary {
+                    id: entry.space_id.clone(),
+                    name: entry.name.clone(),
+                    doc_count: 0,
+                    is_cloud: false,
+                },
+                locale,
+            )
+        };
+        if self.mounted.is_some() && !self.local_catalog_pending {
+            let mut added = false;
+            for (index, entry) in entries.iter().enumerate() {
+                if state
+                    .workspace_store
+                    .iter()
+                    .any(|ws| !ws.summary.is_cloud && ws.scope.workspace_id == entry.space_id)
+                {
+                    continue;
+                }
+                let at = index.min(state.workspace_store.len());
+                state.workspace_store.insert(at, local(entry));
+                if at <= state.active_workspace_idx {
+                    state.active_workspace_idx += 1;
+                }
+                added = true;
+            }
+            return if added {
+                Ok(())
+            } else {
+                Err(ClientError::Store("no local workspace to mount".into()))
+            };
+        }
+        self.local_catalog_pending = false;
+        // A new bootstrap can retry the store that failed on the previous attempt.
+        self.unavailable = None;
         // The showcase workspaces leave; the cloud workspaces that the catalog listed stay.
         let cloud: Vec<WorkspaceData> = state
             .workspace_store
             .drain(..)
             .filter(|ws| workspace_account_scope(ws).is_some())
             .collect();
-        state.workspace_store = entries
-            .iter()
-            .map(|entry| {
-                WorkspaceData::empty(
-                    Scope::new(LOCAL_PEER_DIR, "", entry.space_id.as_str()),
-                    WorkspaceSummary {
-                        id: entry.space_id.clone(),
-                        name: entry.name.clone(),
-                        doc_count: 0,
-                        is_cloud: false,
-                    },
-                    locale,
-                )
-            })
-            .chain(cloud)
-            .collect();
+        state.workspace_store = entries.iter().map(local).chain(cloud).collect();
         state.active_workspace_idx = self
             .mounted
             .as_ref()
@@ -189,6 +212,9 @@ impl HostSyncBridge {
         now_ms: i64,
         cx: &mut Context<MobileShellView>,
     ) -> ClientResult<()> {
+        if key.account.is_none() {
+            shell.state.active_workspace_mut().catalog_read_only = true;
+        }
         let server_id = key.account.as_ref().map(|scope| {
             shell
                 .state
@@ -265,6 +291,10 @@ impl HostSyncBridge {
         if let Some(peer) = peer {
             session.bind_document_peer(peer)?;
         }
+        let local_name = key
+            .account
+            .is_none()
+            .then(|| session.directory().lock_directory().db().root().name());
         let ticks = self.ticks.clone();
         shell.connect_host_workspace(
             MobileWorkspaceBridge::new(session),
@@ -278,6 +308,13 @@ impl HostSyncBridge {
             },
             cx,
         )?;
+        if let Some(name) = local_name {
+            let workspace = shell.state.active_workspace_mut();
+            if let Some(name) = name.filter(|name| !name.is_empty()) {
+                workspace.summary.name = name;
+            }
+            workspace.catalog_read_only = false;
+        }
         // While the workspace of the last session waits for the catalog, a fallback mount keeps
         // the stored choice.
         if self.restore.is_none() {

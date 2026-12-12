@@ -30,7 +30,7 @@ use crate::datastore::{
 };
 
 pub const VAULT_KEY_PREFIX: &str = "auth-vault:v1:";
-const LEGACY_MARKER_PREFIX: &str = "auth-vault:legacy-imported:";
+pub(crate) const LEGACY_MARKER_PREFIX: &str = "auth-vault:legacy-imported:";
 const RETIRED_EPOCH_LIMIT: usize = 32;
 
 /// Keystore statuses of the Kotlin host.
