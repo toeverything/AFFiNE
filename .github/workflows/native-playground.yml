@@ -254,8 +254,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/frontend -> target
-          key: lint-wasm
-          save-if: ${{ github.ref == 'refs/heads/darksky/np/mobile' || github.ref == 'refs/heads/darksky/native-playground' || github.ref == 'refs/heads/canary' }}
+          shared-key: np-cargo-registry
+          cache-targets: false
+          save-if: false
 
       - name: Setup sccache (R2)
         uses: ./.github/actions/setup-sccache-r2
