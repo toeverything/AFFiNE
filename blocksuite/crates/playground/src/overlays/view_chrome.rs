@@ -147,10 +147,7 @@ impl PlaygroundView {
             .overlays
             .page_layer(&scene, palette, now_ms, window, cx);
         // The toolbar, and its link field with it, goes when the selection does.
-        if input != self.link_input_state() {
-            window.notify_text_input_changed(&self.editor_focus);
-            window.notify_text_selection_changed(&self.editor_focus);
-        }
+        self.notify_link_input_change(input.as_ref(), self.link_input_state().as_ref(), window);
         if self.overlays.slash_menu().is_none() {
             self.editor.slash_trigger = None;
             self.slash_preview_timer = None;

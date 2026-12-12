@@ -688,9 +688,10 @@ impl PlaygroundView {
             cx.notify();
             return true;
         }
+        let input = self.link_input_state();
         if let Some(sync_input) = self.overlays.dismiss_transient_for_back(now_ms) {
             if sync_input {
-                window.notify_text_input_changed(&self.editor_focus);
+                self.sync_link_input(input, window, cx);
             }
             cx.notify();
             return true;

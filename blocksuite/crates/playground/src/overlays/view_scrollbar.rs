@@ -280,10 +280,11 @@ impl PlaygroundView {
                 );
                 let input = self.link_input_state();
                 self.overlays.reconcile_edgeless(&scene, now_ms, window);
-                if input != self.link_input_state() {
-                    window.notify_text_input_changed(&self.editor_focus);
-                    window.notify_text_selection_changed(&self.editor_focus);
-                }
+                self.notify_link_input_change(
+                    input.as_ref(),
+                    self.link_input_state().as_ref(),
+                    window,
+                );
                 if self.overlays.slash_menu().is_none() {
                     self.editor.slash_trigger = None;
                 }

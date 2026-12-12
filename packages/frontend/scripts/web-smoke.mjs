@@ -393,20 +393,19 @@ async function checkComposition(cdp) {
 // The formatting toolbar's link field is the text input while it is open: composition
 // and paste go into the field, and the paragraph under the selection stays as it was.
 async function checkLinkField(cdp) {
-  const { evaluate, mirror, mouse, waitValue, composition, key } =
+  const { evaluate, mirror, mouse, click, waitValue, composition, key } =
     inputProbe(cdp);
   // A few words on the first line of the second showcase block.
   const from = [331, 254],
     to = [400, 254];
-  await evaluate(
+  const settleLayout = () => evaluate(
     'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'
   );
+  await settleLayout();
   await mouse('mousePressed', from, 1);
   await mouse('mouseMoved', to, 1);
   await mouse('mouseReleased', to, 0);
-  await evaluate(
-    'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'
-  );
+  await settleLayout();
   await sleep(100);
   const paragraph = await mirror();
   if (!(paragraph.end > paragraph.offset + 3)) {
@@ -480,11 +479,93 @@ async function checkLinkField(cdp) {
   await mouse('mouseReleased', urlFieldPt, 0);
   await waitValue('你好.affine.pro');
 
+  const fields = [
+    { point: textFieldPt, value: selectedSlice },
+    { point: urlFieldPt, value: '你好.affine.pro' },
+  ];
+  for (const [from, to] of [fields, [...fields].reverse()]) {
+    await click(from.point);
+    await waitValue(from.value);
+    await cdp.send('Input.imeSetComposition', {
+      text: 'ni', selectionStart: 2, selectionEnd: 2,
+    });
+    await waitValue(from.value + 'ni');
+    await click(to.point);
+    await waitValue(to.value);
+    const { offset, end } = await mirror();
+    await cdp.send('Input.insertText', { text: 'Q' });
+    to.value = to.value.slice(0, offset) + 'Q' + to.value.slice(end);
+    await waitValue(to.value);
+    await key('Tab', 'Tab', 9);
+    await waitValue(from.value + 'ni');
+    await key('Tab', 'Tab', 9, 8);
+    await waitValue(to.value);
+    await click(from.point);
+    await cdp.send('Input.insertText', { text: 'K' });
+    from.value += 'niK';
+    await waitValue(from.value);
+  }
+
+  // The first click position inside Text is before its first glyph.
+  await click([midX - 462 / 2 + 10, textFieldPt[1]]);
+  await waitValue(fields[0].value);
+  await cdp.send('Input.insertText', { text: '!' });
+  await waitValue('!' + fields[0].value);
+
   // Closing the field hands the text input back to the paragraph, untouched.
   await key('Escape', 'Escape', 27);
   await waitValue(paragraph.value);
+
+  async function openWithPreedit() {
+    const selected = await mirror();
+    if (selected.offset !== paragraph.offset || selected.end !== paragraph.end) {
+      await mouse('mousePressed', from, 1);
+      await mouse('mouseMoved', to, 1);
+      await mouse('mouseReleased', to, 0);
+    }
+    await settleLayout();
+    assert.deepEqual(await mirror(), paragraph);
+    await click(link);
+    await waitValue('');
+    await cdp.send('Input.insertText', { text: 'https://example.org/' });
+    await waitValue('https://example.org/');
+    await key('Tab', 'Tab', 9);
+    await waitValue(selectedSlice);
+    await cdp.send('Input.imeSetComposition', {
+      text: 'ni', selectionStart: 2, selectionEnd: 2,
+    });
+    await waitValue(selectedSlice + 'ni');
+  }
+
+  // Clicking outside discards the link edit and places the first new input in the body.
+  await openWithPreedit();
+  const bodyPoint = [698, 254];
+  const caret = paragraph.value.indexOf('BlockFlow') + 'BlockFl'.length;
+  await evaluate(`window.__linkBodyInput = null;
+    document.querySelector('textarea').addEventListener('input', event => {
+      if (event.data === 'K') window.__linkBodyInput = [event.inputType, event.isComposing];
+    })`);
+  await mouse('mousePressed', bodyPoint, 1);
+  await mouse('mouseReleased', bodyPoint, 0);
+  await cdp.send('Input.insertText', { text: 'K' });
+  await waitValue(
+    paragraph.value.slice(0, caret) + 'K' + paragraph.value.slice(caret)
+  );
+  assert.deepEqual(await evaluate('window.__linkBodyInput'), ['insertText', false]);
+  await key('z', 'KeyZ', 90, 2);
+  await waitValue(paragraph.value);
+
+  // Apply keeps the marked link text, then returns input to the paragraph.
+  await openWithPreedit();
+  await settleLayout();
+  await click([midX + 197.5, urlFieldPt[1]]);
+  await waitValue(
+    paragraph.value.slice(0, paragraph.end) + 'ni' + paragraph.value.slice(paragraph.end)
+  );
+  await key('z', 'KeyZ', 90, 2);
+  await waitValue(paragraph.value);
   console.log(
-    'Link field composition, paste and dismissal left the paragraph untouched'
+    'Link field composition, paste, apply, and dismissal passed'
   );
 }
 

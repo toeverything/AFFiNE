@@ -11,6 +11,15 @@ use crate::{
 
 use super::*;
 
+#[derive(PartialEq)]
+pub(crate) struct LinkInputState {
+    link_field: Option<LinkEditField>,
+    text: String,
+    selection: Range<usize>,
+    reversed: bool,
+    marked: Option<Range<usize>>,
+}
+
 /// Glue between the overlays and the view: input in, edits out through the editor's
 /// document session.
 impl PlaygroundView {
@@ -34,13 +43,33 @@ impl PlaygroundView {
         self.sync_link_input(input, window, cx);
     }
 
-    /// What the platform's text input sees of the link field: nothing while it is closed.
-    pub(crate) fn link_input_state(
-        &self,
-    ) -> Option<(String, Range<usize>, bool, Option<Range<usize>>)> {
-        let field = self.overlays.active_text_field()?;
+    /// The overlay input the platform sees while an editor field is open.
+    pub(crate) fn link_input_state(&self) -> Option<LinkInputState> {
+        let (field, link_field) = self.overlays.active_text_field_with_link_kind()?;
         let (selection, reversed) = field.shown_selection();
-        Some((field.text(), selection, reversed, field.marked_range()))
+        Some(LinkInputState {
+            link_field,
+            text: field.text(),
+            selection,
+            reversed,
+            marked: field.marked_range(),
+        })
+    }
+
+    pub(super) fn notify_link_input_change(
+        &self,
+        before: Option<&LinkInputState>,
+        after: Option<&LinkInputState>,
+        window: &Window,
+    ) {
+        if before != after {
+            let previous_link = before.and_then(|input| input.link_field);
+            if previous_link != after.and_then(|input| input.link_field) {
+                window.notify_text_input_target_changed(&self.editor_focus);
+            }
+            window.notify_text_input_changed(&self.editor_focus);
+            window.notify_text_selection_changed(&self.editor_focus);
+        }
     }
 
     /// Tell the platform's text input (AppKit, the browser's mirror element) that the
@@ -48,7 +77,7 @@ impl PlaygroundView {
     /// `before`: the field and the document take turns being the view's text input.
     pub(crate) fn sync_link_input(
         &mut self,
-        before: Option<(String, Range<usize>, bool, Option<Range<usize>>)>,
+        before: Option<LinkInputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -64,8 +93,7 @@ impl PlaygroundView {
             if before.is_some() && after.is_none() {
                 self.reset_caret_blink(cx);
             }
-            window.notify_text_input_changed(&self.editor_focus);
-            window.notify_text_selection_changed(&self.editor_focus);
+            self.notify_link_input_change(before.as_ref(), after.as_ref(), window);
             cx.notify();
         }
     }

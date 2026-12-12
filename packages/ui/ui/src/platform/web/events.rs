@@ -475,7 +475,7 @@ impl WebWindowInner {
 
     /// See [`ImeMirror::schedule_sync`].
     pub(crate) fn schedule_ime_mirror_sync(self: &Rc<Self>) {
-        ImeMirror::schedule_sync(self);
+        ImeMirror::schedule_sync(self, false);
     }
 
     /// Aligns the software keyboard with the text input targeted by a touch tap.
@@ -836,6 +836,9 @@ impl WebWindowInner {
     fn register_input(self: &Rc<Self>) -> EventListenerHandle {
         let this = Rc::clone(self);
         self.listen_input("input", move |event: JsValue| {
+            if this.ime_mirror.reconnecting.get() {
+                return;
+            }
             let event: web_sys::InputEvent = event.unchecked_into();
 
             // Composition text is delivered through compositionupdate, but Chromium updates
@@ -966,7 +969,10 @@ impl WebWindowInner {
             document.as_ref(),
             "selectionchange",
             move |_event: JsValue| {
-                if this.is_composing.get() || !this.ime_mirror.is_focused() {
+                if this.ime_mirror.reconnecting.get()
+                    || this.is_composing.get()
+                    || !this.ime_mirror.is_focused()
+                {
                     return;
                 }
                 // An in-flight edit owns the selection; its import adopts it.
@@ -1027,7 +1033,8 @@ impl WebWindowInner {
         let this = Rc::clone(self);
         self.listen_input("beforeinput", move |event: JsValue| {
             let event: web_sys::InputEvent = event.unchecked_into();
-            if this.is_composing.get() || event.is_composing() {
+            if this.ime_mirror.reconnecting.get() || this.is_composing.get() || event.is_composing()
+            {
                 return;
             }
             match event.input_type().as_str() {
@@ -1139,6 +1146,9 @@ impl WebWindowInner {
     fn register_composition_start(self: &Rc<Self>) -> EventListenerHandle {
         let this = Rc::clone(self);
         self.listen_input("compositionstart", move |event: JsValue| {
+            if this.ime_mirror.reconnecting.get() {
+                return;
+            }
             let event: web_sys::CompositionEvent = event.unchecked_into();
             let m = &this.ime_mirror;
             let s0 = m.selection_start().unwrap_or(m.stored_selection().0);
@@ -1160,6 +1170,9 @@ impl WebWindowInner {
         use crate::platform::web::fast::ime_edit;
         let this = Rc::clone(self);
         self.listen_input("compositionupdate", move |event: JsValue| {
+            if this.ime_mirror.reconnecting.get() {
+                return;
+            }
             let ev: web_sys::CompositionEvent = event.unchecked_into();
             let data = ev.data().unwrap_or_default();
             this.is_composing.set(true);
@@ -1190,19 +1203,21 @@ impl WebWindowInner {
         self.listen_input("compositionend", move |event: JsValue| {
             let ev: web_sys::CompositionEvent = event.unchecked_into();
             let data = ev.data().unwrap_or_default();
-            this.is_composing.set(false);
+            let was_composing = this.is_composing.replace(false);
             *this.composition_start_data.borrow_mut() = (String::new(), 0);
-            this.with_input_handler(|handler| {
-                // Only commit the final text when a marked range still
-                // exists. When a caret move ended the composition, the
-                // editor has already unmarked (keeping the composed text as
-                // committed content); inserting `data` at the selection
-                // would duplicate the word at the new caret position.
-                if handler.marked_text_range().is_some() {
-                    handler.replace_text_in_range(None, &data);
-                }
-                handler.unmark_text();
-            });
+            if this.ime_mirror.reconnecting.get() {
+                return;
+            }
+            if was_composing {
+                this.with_input_handler(|handler| {
+                    // A caret move can commit the marked text before the browser
+                    // ends composition. Commit only while a marked range exists.
+                    if handler.marked_text_range().is_some() {
+                        handler.replace_text_in_range(None, &data);
+                    }
+                    handler.unmark_text();
+                });
+            }
             // Adopt the element's post-composition state as the mirror
             // baseline without writing anything: the browser applied the
             // commit to the element itself, and a write here would restart

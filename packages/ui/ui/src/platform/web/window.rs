@@ -819,6 +819,10 @@ impl PlatformWindow for WebWindow {
         }
     }
 
+    fn text_input_target_changed(&self) {
+        ImeMirror::schedule_sync(&self.inner, true);
+    }
+
     fn prompt(
         &self,
         _level: PromptLevel,

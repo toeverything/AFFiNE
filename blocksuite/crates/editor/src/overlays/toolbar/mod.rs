@@ -99,11 +99,40 @@ impl Overlays {
             LinkEditField::Url
         };
         if toolbar.active_link_field != target {
+            let previous = match toolbar.active_link_field {
+                LinkEditField::Text => toolbar.link_text.as_mut(),
+                LinkEditField::Url => toolbar.link.as_mut(),
+            };
+            if let Some(previous) = previous {
+                previous.unmark();
+            }
             toolbar.active_link_field = target;
             true
         } else {
             false
         }
+    }
+
+    pub(super) fn place_link_caret(
+        &mut self,
+        field: LinkEditField,
+        offset: usize,
+        extend: bool,
+    ) -> bool {
+        let Some(toolbar) = self.open_toolbar_mut() else {
+            return false;
+        };
+        let input = match field {
+            LinkEditField::Text => toolbar.link_text.as_mut(),
+            LinkEditField::Url => toolbar.link.as_mut(),
+        };
+        if let Some(input) = input.filter(|input| !input.composing()) {
+            let text = input.url();
+            let offset = text[..utf16_to_byte(text, offset)].encode_utf16().count();
+            input.input.move_caret(offset, extend);
+            return true;
+        }
+        false
     }
 
     /// Block ID of a standalone `LinkBar` opened on a non-toolbar block (such as `prop:title`).

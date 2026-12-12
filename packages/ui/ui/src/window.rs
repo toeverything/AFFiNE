@@ -5360,6 +5360,13 @@ impl Window {
         }
     }
 
+    /// Notifies text services when the focused input handler switches text targets.
+    pub fn notify_text_input_target_changed(&self, focus_handle: &FocusHandle) {
+        if self.focused_text_input == Some(focus_handle.id) && focus_handle.is_focused(self) {
+            self.platform_window.text_input_target_changed();
+        }
+    }
+
     /// Forwards the focused input handler's [`TextInputConfiguration`] to the
     /// platform window when it differs from the last forwarded value. With no
     /// input handler the default configuration applies, so a field's

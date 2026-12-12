@@ -2786,6 +2786,181 @@ mod tests {
     }
 
     #[test]
+    fn link_field_switch_commits_preedit_to_the_field_that_loses_focus() {
+        const TEXT: &str = "overlay.format_toolbar.link_text_input";
+        const URL: &str = "overlay.format_toolbar.link_input";
+        let block = "showcase-quote";
+        let url = "https://example.org/";
+        for (source, target) in [(TEXT, URL), (URL, TEXT)] {
+            for other_preedit in [None, Some(false), Some(true)] {
+                let session = open(1280, 800, PlaygroundTheme::Light);
+                let (start, _) = session.select(block, "Every block");
+                let original = session.text(block).plain;
+                session.click(&session.settle(), "overlay.format_toolbar.link");
+                session.insert(url);
+                session.click(&session.settle(), TEXT);
+                session.command("a");
+                session.insert("文😀字");
+                let written = session.written();
+
+                session.click(&session.frame(), source);
+                let (before, _, _) = session.input();
+                let (kept, suffix) = if source == TEXT {
+                    session.update(|view, window, cx| {
+                        view.set_selected_text_range(1..3, window, cx);
+                    });
+                    ("文", "字")
+                } else {
+                    (before.as_str(), "")
+                };
+                session.compose("ni");
+                let composing = session.input();
+                assert_eq!(composing.0, format!("{kept}ni{suffix}"));
+                assert!(composing.2.is_some());
+                session.click(&session.frame(), source);
+                assert_eq!(session.input(), composing);
+
+                session.click(&session.frame(), target);
+                let other = session.input();
+                assert_eq!(other.0, if target == TEXT { "文😀字" } else { url });
+                assert_eq!(other.2, None);
+                session.update(|view, window, cx| view.unmark_text(window, cx));
+                assert_eq!(session.input(), other);
+                if let Some(commit) = other_preedit {
+                    session.compose("q");
+                    if commit {
+                        session.insert("Q");
+                    } else {
+                        session.compose("");
+                    }
+                }
+                let target_text = if other_preedit == Some(true) {
+                    other.0 + "Q"
+                } else {
+                    other.0
+                };
+                assert_eq!(session.input().0, target_text);
+
+                session.key("tab");
+                session.insert("K");
+                let source_text = format!("{kept}niK{suffix}");
+                assert_eq!(
+                    session.input().0,
+                    source_text,
+                    "{source}, {other_preedit:?}"
+                );
+                assert_eq!(session.input().2, None);
+                session.key("tab");
+                assert_eq!(session.input().0, target_text);
+                session.shift("tab");
+                assert_eq!(session.input().0, source_text);
+                assert_eq!(session.written(), written);
+
+                if other_preedit == Some(false) {
+                    session.key("escape");
+                    assert!(session.view(|view, _| view.overlays().link_field().is_none()));
+                    assert_eq!(session.written(), written);
+                } else {
+                    let (text, url) = if source == TEXT {
+                        (source_text, target_text)
+                    } else {
+                        (target_text, source_text)
+                    };
+                    session.key("enter");
+                    let rich = session.text(block);
+                    assert_eq!(rich.plain, original.replacen("Every block", &text, 1));
+                    assert_eq!(
+                        marks_in_range(&rich, start, start + text.encode_utf16().count()).link,
+                        Some(url)
+                    );
+                    assert_ne!(session.written(), written);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_link_fields_places_the_caret_at_the_clicked_glyph() {
+        let session = open(1280, 800, PlaygroundTheme::Light);
+        session.select("showcase-quote", "Every block");
+        session.click(&session.settle(), "overlay.format_toolbar.link");
+        let text = "overlay.format_toolbar.link_text_input";
+        let url = "overlay.format_toolbar.link_input";
+        session.insert("https://example.org/");
+        session.click(&session.frame(), text);
+        session.command("a");
+        session.insert("links");
+        let click = |field: &str, x: f32| {
+            let bounds = element(&session.frame(), field).bounds;
+            let x = if x < 0.0 {
+                bounds.x + bounds.width + x
+            } else {
+                bounds.x + x
+            };
+            session
+                .headless
+                .simulate_click(point(px(x), px(bounds.y + bounds.height / 2.0)));
+            session.platform.run_until_parked();
+        };
+        let click_after = |field: &str, prefix: &str, value: &str| {
+            let x = session.update(|_, window, _| {
+                let mut font = ui::font(crate::theme::FONT_SANS);
+                font.fallbacks = Some(blocksuite_editor::default_font_fallbacks());
+                let line = window.text_system().shape_line(
+                    value.to_string().into(),
+                    px(crate::theme::TYPOGRAPHY.font_xs_px),
+                    &[ui::TextRun {
+                        len: value.len(),
+                        font,
+                        color: ui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                f32::from(line.x_for_index(prefix.len()))
+            });
+            click(field, 9.0 + x);
+            let offset = prefix.encode_utf16().count();
+            assert_eq!(session.input().1, offset..offset);
+        };
+        for (field, value, prefix) in [
+            (text, "links", "lin"),
+            (url, "https://example.org/", "https://"),
+        ] {
+            click(field, 2.0);
+            assert_eq!(session.input().1, 0..0);
+            click_after(field, prefix, value);
+            click(field, -2.0);
+            let end = value.len();
+            assert_eq!(session.input().1, end..end);
+        }
+
+        click(text, 2.0);
+        session.insert("!");
+        assert_eq!(session.input().0, "!links");
+        session.command("a");
+        session.insert("文😀字");
+        click_after(text, "文😀", "文😀字");
+        session.insert("!");
+        assert_eq!(session.input().0, "文😀!字");
+
+        click(url, 2.0);
+        session.command("a");
+        let long_url = format!("https://example.org/{}", "wide".repeat(100));
+        session.insert(&long_url);
+        click(url, 10.0);
+        let position = session.input().1.start;
+        assert!((1..long_url.len()).contains(&position));
+        session.insert("!");
+        assert_eq!(
+            session.input().0,
+            format!("{}!{}", &long_url[..position], &long_url[position..])
+        );
+    }
+
+    #[test]
     fn a_typed_slash_follows_its_character_through_remote_edits() {
         let session = open(1280, 800, PlaygroundTheme::Light);
         let caret_in = |block: &str| {

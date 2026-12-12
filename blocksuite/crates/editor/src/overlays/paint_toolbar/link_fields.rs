@@ -2,6 +2,8 @@
 //!
 //! New-link mode hides `Remove`; invalid or empty URLs disable `Apply`.
 
+use std::{cell::Cell, rc::Rc};
+
 use ui::{ClickEvent, Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px};
 
 use crate::{
@@ -12,43 +14,15 @@ use crate::{
 use super::{
     LINK_APPLY_WIDTH, LINK_GAP, LINK_REMOVE_WIDTH, LinkBar, LinkEditField, OverlayEvent,
     OverlayHost, POPOVER_BORDER, SingleLineInputSpec, TOOLBAR_BUTTON, emit, normalize_url,
-    paint_single_line_input_inner,
+    paint_single_line_input_inner_sized,
 };
 
-fn paint_input_inner(
-    bar: &LinkBar,
-    shown: &SharedString,
-    field_width: f32,
-    placeholder: &'static str,
-    focused: bool,
-    palette: &Palette,
-    window: &mut Window,
-) -> ui::Div {
-    let text_room = (field_width - 2.0 * (8.0 + POPOVER_BORDER)).max(16.0);
-    let inner_height = TOOLBAR_BUTTON - 2.0 * POPOVER_BORDER;
-    let caret_height = 16.0;
-    let caret_top = (inner_height - caret_height) / 2.0;
-    paint_single_line_input_inner(
-        bar,
-        shown,
-        SingleLineInputSpec {
-            text_room,
-            inner_height,
-            caret_height,
-            caret_top,
-            placeholder,
-            focused,
-        },
-        palette,
-        window,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_toolbar_text_row<V: OverlayHost>(
-    link_text: &LinkBar,
-    inner_width: f32,
-    btn_gap: f32,
+fn render_link_field<V: OverlayHost>(
+    bar: &LinkBar,
+    shown: SharedString,
+    kind: LinkEditField,
+    field_width: f32,
     radius: f32,
     interactive: bool,
     focused: bool,
@@ -56,20 +30,41 @@ pub(super) fn render_toolbar_text_row<V: OverlayHost>(
     palette: &Palette,
     window: &mut Window,
     cx: &mut Context<V>,
-) -> ui::Div {
-    let field_width = (inner_width - btn_gap).max(100.0);
-    let shown: SharedString = link_text.text().into();
-    let inner = paint_input_inner(
-        link_text,
+) -> ui::Stateful<ui::Div> {
+    let (id, snapshot, placeholder) = match kind {
+        LinkEditField::Text => (
+            "link_text_input",
+            "overlay.format_toolbar.link_text_input",
+            Key::EditorFormatToolbarDisplayText,
+        ),
+        LinkEditField::Url => (
+            "link_url_input",
+            "overlay.format_toolbar.link_input",
+            Key::EditorFormatToolbarLinkPlaceholder,
+        ),
+    };
+    let text_room = (field_width - 2.0 * (8.0 + POPOVER_BORDER)).max(16.0);
+    let inner_height = TOOLBAR_BUTTON - 2.0 * POPOVER_BORDER;
+    let caret_height = 16.0;
+    let caret_top = (inner_height - caret_height) / 2.0;
+    let input = paint_single_line_input_inner_sized(
+        bar,
         &shown,
-        field_width,
-        Key::EditorFormatToolbarDisplayText.t(locale),
-        focused,
+        SingleLineInputSpec {
+            text_room,
+            inner_height,
+            caret_height,
+            caret_top,
+            placeholder: placeholder.t(locale),
+            focused,
+        },
+        TYPOGRAPHY.font_xs_px,
         palette,
         window,
     );
+    let mut inner = input.inner;
     let mut field = div()
-        .id("link_text_input")
+        .id(id)
         .flex_none()
         .w(px(field_width))
         .h(px(TOOLBAR_BUTTON))
@@ -86,21 +81,67 @@ pub(super) fn render_toolbar_text_row<V: OverlayHost>(
         .items_center()
         .overflow_hidden()
         .text_size(px(TYPOGRAPHY.font_xs_px))
-        .snapshot(
-            "overlay.format_toolbar.link_text_input",
-            Some("overlay.format_toolbar"),
-        )
+        .snapshot(snapshot, Some("overlay.format_toolbar"))
         .snapshot_focused(focused)
-        .snapshot_text(shown)
-        .child(inner);
+        .snapshot_text(shown);
     if interactive {
+        let text_origin = Rc::new(Cell::new(px(0.0)));
+        let origin = text_origin.clone();
+        inner = inner.child(
+            ui::canvas(
+                move |bounds, _, _| origin.set(bounds.origin.x),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+        let line = input.line;
+        let scroll_x = px(input.scroll_x);
         field = field
             .cursor(ui::CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, |_: &ClickEvent| {
-                OverlayEvent::FocusLinkField(LinkEditField::Text)
+            .on_click(emit(cx, move |event: &ClickEvent| {
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    return OverlayEvent::FocusLinkField(kind);
+                }
+                let x = event.position().x - text_origin.get() + scroll_x;
+                let byte = line.closest_index_for_x(x);
+                OverlayEvent::LinkFieldClick {
+                    field: kind,
+                    offset: line.text[..byte].encode_utf16().count(),
+                    extend: event.modifiers().shift,
+                }
             }));
     }
+    field.child(inner)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_toolbar_text_row<V: OverlayHost>(
+    link_text: &LinkBar,
+    inner_width: f32,
+    btn_gap: f32,
+    radius: f32,
+    interactive: bool,
+    focused: bool,
+    locale: Locale,
+    palette: &Palette,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> ui::Div {
+    let field = render_link_field(
+        link_text,
+        link_text.text().into(),
+        LinkEditField::Text,
+        (inner_width - btn_gap).max(100.0),
+        radius,
+        interactive,
+        focused,
+        locale,
+        palette,
+        window,
+        cx,
+    );
     div()
         .flex_none()
         .w(px(inner_width))
@@ -129,48 +170,19 @@ pub(super) fn render_toolbar_link_row<V: OverlayHost>(
     let hover = palette.hover;
     let shown: SharedString = link.text().into();
     let url_valid = !normalize_url(&shown).is_empty();
-    let inner = paint_input_inner(
+    let field = render_link_field(
         link,
-        &shown,
+        shown,
+        LinkEditField::Url,
         field_width,
-        Key::EditorFormatToolbarLinkPlaceholder.t(locale),
+        radius,
+        interactive,
         focused,
+        locale,
         palette,
         window,
+        cx,
     );
-    let mut field = div()
-        .id("link_url_input")
-        .flex_none()
-        .w(px(field_width))
-        .h(px(TOOLBAR_BUTTON))
-        .px(px(8.0))
-        .rounded(px(radius))
-        .bg(palette.background)
-        .border_1()
-        .border_color(if focused {
-            palette.brand
-        } else {
-            palette.border
-        })
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .text_size(px(TYPOGRAPHY.font_xs_px))
-        .snapshot(
-            "overlay.format_toolbar.link_input",
-            Some("overlay.format_toolbar"),
-        )
-        .snapshot_focused(focused)
-        .snapshot_text(shown)
-        .child(inner);
-    if interactive {
-        field = field
-            .cursor(ui::CursorStyle::IBeam)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(emit(cx, |_: &ClickEvent| {
-                OverlayEvent::FocusLinkField(LinkEditField::Url)
-            }));
-    }
     let label = |width: f32| {
         div()
             .flex_none()

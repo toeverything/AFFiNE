@@ -106,18 +106,27 @@ impl Overlays {
 
     /// Whichever overlay text field currently owns text input (equation, bookmark, code lang search, or link).
     pub fn active_text_field(&self) -> Option<&LinkBar> {
-        self.equation_editor()
+        self.active_text_field_with_link_kind()
+            .map(|(input, _)| input)
+    }
+
+    /// The current overlay text input and its field kind if it is a link input.
+    pub fn active_text_field_with_link_kind(&self) -> Option<(&LinkBar, Option<LinkEditField>)> {
+        let other = self
+            .equation_editor()
             .map(|editor| &editor.input)
             .or_else(|| self.bookmark_prompt().map(BookmarkPrompt::active_input))
-            .or_else(|| self.code_lang_picker().map(|picker| &picker.input))
-            .or_else(|| {
-                let tb = self.open_toolbar()?;
-                if tb.active_link_field == LinkEditField::Text {
-                    tb.link_text.as_ref().or(tb.link.as_ref())
-                } else {
-                    tb.link.as_ref()
-                }
-            })
+            .or_else(|| self.code_lang_picker().map(|picker| &picker.input));
+        if let Some(input) = other {
+            return Some((input, None));
+        }
+        let toolbar = self.open_toolbar()?;
+        if toolbar.active_link_field == LinkEditField::Text
+            && let Some(input) = toolbar.link_text.as_ref()
+        {
+            return Some((input, Some(LinkEditField::Text)));
+        }
+        Some((toolbar.link.as_ref()?, Some(LinkEditField::Url)))
     }
 
     pub fn active_text_field_mut(&mut self) -> Option<&mut LinkBar> {

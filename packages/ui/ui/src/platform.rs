@@ -1111,6 +1111,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Inform the operating system that the text input state has changed
     fn text_input_state_changed(&self, _change: TextInputStateChange) {}
 
+    /// Report a new text target served by the same focused input handler.
+    fn text_input_target_changed(&self) {
+        self.text_input_state_changed(TextInputStateChange::SelectionChanged);
+    }
+
     fn play_system_bell(&self) {}
 
     /// Inform the adapter of updated window bounds.

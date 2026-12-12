@@ -75,6 +75,8 @@ pub(crate) struct ImeMirror {
     /// between writes, and a mid-gesture barrage desynchronizes their word
     /// model.
     sync_scheduled: Cell<bool>,
+    /// A different text target owns the input while the browser ends the old composition.
+    pub(crate) reconnecting: Cell<bool>,
     /// Whether the `selectionchange` import saw an element selection move
     /// it could not apply (the app selection changed underneath). Sync
     /// normally defers to a pending import when the element's live
@@ -128,6 +130,7 @@ impl ImeMirror {
             selection: Cell::new((0, 0)),
             window_hint: Cell::new(0),
             sync_scheduled: Cell::new(false),
+            reconnecting: Cell::new(false),
             selection_import_rejected: Cell::new(false),
         };
         // Until an input handler asks otherwise, the element is an IME
@@ -288,7 +291,31 @@ impl ImeMirror {
     /// `sync` is deliberately nested here so that scheduling is the only
     /// way to reach it: a direct synchronous call would reintroduce the
     /// mid-gesture writes this indirection exists to prevent.
-    pub(crate) fn schedule_sync(window: &Rc<WebWindowInner>) {
+    pub(crate) fn schedule_sync(window: &Rc<WebWindowInner>, target_changed: bool) {
+        if target_changed && window.is_composing.get() && window.ime_mirror.is_focused() {
+            if !window.ime_mirror.reconnecting.replace(true) {
+                let window = Rc::downgrade(window);
+                // Blur can send compositionend on the same stack. Wait for input dispatch
+                // to return, then sync the new target before the next browser input event.
+                wasm_bindgen_futures::spawn_local(async move {
+                    let Some(window) = window.upgrade() else {
+                        return;
+                    };
+                    if window.is_composing.get() && window.ime_mirror.is_focused() {
+                        window.focus_ime_mirror();
+                    }
+                    window.is_composing.set(false);
+                    *window.composition_start_data.borrow_mut() = (String::new(), 0);
+                    let mirror = &window.ime_mirror;
+                    mirror.adopt_element_state();
+                    if !window.pointer_or_touch_active() {
+                        sync(&window);
+                    }
+                    mirror.reconnecting.set(false);
+                });
+            }
+            return;
+        }
         if window.ime_mirror.sync_scheduled.replace(true) {
             return;
         }

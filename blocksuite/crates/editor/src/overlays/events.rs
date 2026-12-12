@@ -177,6 +177,12 @@ pub enum OverlayEvent {
     FormatMore(FormatMoreAction),
     /// Focus either the `Text` or `Url` input inside the dual-field `LinkBar`.
     FocusLinkField(LinkEditField),
+    /// Focus a link field and place its caret at a UTF-16 offset.
+    LinkFieldClick {
+        field: LinkEditField,
+        offset: usize,
+        extend: bool,
+    },
     LinkApply,
     LinkRemove,
     /// Text pasted into the link field.

@@ -345,6 +345,15 @@ impl Overlays {
             OverlayEvent::FocusLinkField(field) => {
                 effects.redraw = self.focus_link_field(field);
             }
+            OverlayEvent::LinkFieldClick {
+                field,
+                offset,
+                extend,
+            } => {
+                let changed = self.focus_link_field(field);
+                effects.redraw =
+                    self.place_link_caret(field, offset, extend && !changed) || changed;
+            }
             OverlayEvent::LinkApply => self.apply_link(false, &mut effects),
             OverlayEvent::LinkRemove => self.apply_link(true, &mut effects),
             OverlayEvent::Paste(text) => effects.redraw = self.link_insert(&text),

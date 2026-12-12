@@ -34,6 +34,7 @@ pub(super) fn single_line_scroll_x(text_width: f32, caret_x: f32, text_room: f32
 pub(super) struct SingleLineInput {
     pub(super) inner: ui::Div,
     pub(super) line: ShapedLine,
+    pub(super) scroll_x: f32,
 }
 
 impl IntoElement for SingleLineInput {
@@ -162,7 +163,11 @@ pub(super) fn paint_single_line_input_inner_sized(
                 .bg(palette.text_primary),
         );
     }
-    SingleLineInput { inner, line }
+    SingleLineInput {
+        inner,
+        line,
+        scroll_x: scroll,
+    }
 }
 
 #[cfg(test)]
