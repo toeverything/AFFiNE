@@ -1650,6 +1650,335 @@ mod cases {
     }
 
     #[test]
+    fn note_header_hover_and_click_follow_shape_contours_and_rotation() {
+        use blocksuite_playground_doc::schema::SurfaceElementSpec;
+        // The long rectangle starts 100 px beyond the right edge. It covers Open at 90 degrees.
+        for (kind, bounds, angle, covered) in [
+            ("ellipse", "[414,104,200,200]", 0., false),
+            ("ellipse", "[324,14,200,200]", 0., true),
+            ("triangle", "[414,104,200,200]", 0., false),
+            ("diamond", "[414,104,200,200]", 0., false),
+            ("rect", "[1360,-986,60,2200]", 0., false),
+            ("rect", "[1360,-986,60,2200]", 90., true),
+        ] {
+            let mut state = build_scene1_doc();
+            let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            page.add_surface_element(
+                "surf",
+                "front",
+                "a2",
+                SurfaceElementSpec::Shape {
+                    shape_type: kind.into(),
+                    xywh: bounds.into(),
+                    seed: 1,
+                    filled: true,
+                    text: None,
+                },
+                20,
+            )
+            .unwrap();
+            page.set_surface_element_field(
+                "surf",
+                "front",
+                "rotate",
+                SessionValue::Any(Any::Float64(angle.into())),
+                21,
+            )
+            .unwrap();
+            let (platform, app, win, hw) = open_edgeless_headless(state, PlaygroundTheme::Light);
+            let button = app
+                .update(|cx| {
+                    win.update(cx, |view, window, _| {
+                        let authoring = &view.edgeless.authoring;
+                        assert_eq!(
+                            authoring.hit_test_world(424., 114., 1.).unwrap().id,
+                            if covered { "front" } else { "note-page" }
+                        );
+                        snap_center(
+                            window.frame_snapshot(),
+                            "edgeless.note.note-page.header.view_in_page",
+                        )
+                    })
+                })
+                .unwrap();
+            assert_eq!(hover_hand(&hw, &platform, &app, button), !covered);
+            click_screen_pt(&hw, &platform, button);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    if covered {
+                        assert_eq!(view.mode, PlaygroundMode::Edgeless);
+                        assert!(view.edgeless.authoring.selection.contains("front"));
+                    } else {
+                        assert_eq!(view.mode, PlaygroundMode::Page, "{kind}");
+                    }
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn note_header_active_padding_blocks_only_the_covered_half_of_open() {
+        let mut state = build_scene2_doc();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        // The card button spans y=98..130. The active note expands upward to y=114.
+        page.add_block(
+            "page",
+            BlockSpec::Note {
+                xywh: Some("[740,134,460,300]".into()),
+            },
+            Some("root"),
+            None,
+            22,
+        )
+        .unwrap();
+        page.set_block_index("page", "a2", 23).unwrap();
+        let (platform, app, win, hw) = open_edgeless_headless(state, PlaygroundTheme::Light);
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                assert!(view.edgeless_begin_inline_edit_at("page", None, window, cx));
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let center = app
+            .update(|cx| {
+                win.update(cx, |_, w, _| {
+                    snap_center(
+                        w.frame_snapshot(),
+                        "edgeless.block.embed-synced-1.header.open",
+                    )
+                })
+            })
+            .unwrap();
+        for (dy, open) in [(8., false), (-8., true)] {
+            let pt = point(center.x, center.y + px(dy));
+            assert_eq!(hover_hand(&hw, &platform, &app, pt), open);
+            click_screen_pt(&hw, &platform, pt);
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    if open {
+                        assert_eq!(
+                            view.last_opened_embed_doc.as_deref(),
+                            Some("doc:design-system")
+                        );
+                    } else {
+                        assert!(view.last_opened_embed_doc.is_none());
+                        assert_eq!(
+                            view.edgeless.authoring.editing_spatial_block(),
+                            Some(("page", true))
+                        );
+                    }
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    fn hover_hand(
+        hw: &HeadlessWindow,
+        platform: &HeadlessPlatform,
+        app: &ui::ApplicationHandle,
+        position: Point<Pixels>,
+    ) -> bool {
+        hw.dispatch_input(PlatformInput::MouseMove(ui::MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        platform.run_until_parked();
+        hw.request_frame();
+        app.update(|cx| cx.debug_state()["windows"][0]["cursor_style"] == "PointingHand")
+    }
+
+    #[test]
+    fn note_header_padding_and_body_yield_to_a_front_card_during_editing() {
+        let mut state = build_scene1_doc();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "front",
+            BlockSpec::EmbedSyncedDoc {
+                page_id: "other".into(),
+                caption: String::new(),
+            },
+            Some("surf"),
+            None,
+            20,
+        )
+        .unwrap();
+        page.set_block_xywh("front", [100., 76., 360., 250.], 21)
+            .unwrap();
+        page.set_block_index("front", "a2", 22).unwrap();
+        let (platform, app, win, hw) = open_edgeless_headless(state, PlaygroundTheme::Light);
+        let points = app
+            .update(|cx| {
+                win.update(cx, |view, window, _| {
+                    let layout = view.edgeless_note_layout("note-page").unwrap();
+                    let body = layout.block("np-1").unwrap().rect();
+                    let (x, y) = (body.x + 60., body.y + body.h * 0.5);
+                    assert_eq!(
+                        view.hit_edgeless_text(&layout, x, y).unwrap().block_id,
+                        "np-1"
+                    );
+                    let pad = blocksuite_editor::edgeless::NOTE_CARD_PADDING;
+                    let (origin, _) = view.canvas_rect(window);
+                    let screen = |x, y| {
+                        view.edgeless
+                            .camera
+                            .world_to_screen(point(px(x), px(y)), origin)
+                    };
+                    [
+                        snap_center(window.frame_snapshot(), "edgeless.block.front.header"),
+                        screen(280., 80.),
+                        screen(60. + pad + x, 90. + pad + y),
+                    ]
+                })
+            })
+            .unwrap();
+        for pt in points {
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    assert!(view.edgeless_begin_inline_edit_at(
+                        "note-page",
+                        Some((80., 320.)),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        view.edgeless.authoring.editing_spatial_block(),
+                        Some(("note-page", true))
+                    );
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            click_screen_pt(&hw, &platform, pt);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    assert!(
+                        view.edgeless.authoring.selection.contains("front"),
+                        "{pt:?}"
+                    );
+                    assert!(view.edgeless.authoring.editing_spatial_block().is_none());
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn note_header_paints_and_accepts_clicks_only_where_the_card_leaves_it_visible() {
+        const CARD: &str = "embed-synced-1";
+        const OPEN: &str = "edgeless.note.page.header.view_in_page";
+        for (zoom, readonly, partial) in
+            [(1.0, false, false), (1.5, false, true), (0.75, true, true)]
+        {
+            let mut state = build_scene2_doc();
+            let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            page.set_block_xywh("note-collapsed", [60., 600., 460., 180.], 22)
+                .unwrap();
+            // The partial cover starts at the center of the Open in Page button.
+            let left = if partial { 424. } else { 20. };
+            page.set_block_xywh(CARD, [left, 20., 540., 260.], 23)
+                .unwrap();
+            page.set_block_index(CARD, "a2", 24).unwrap();
+            let (platform, app, win, hw) = open_edgeless_headless_with_camera(
+                state,
+                PlaygroundTheme::Light,
+                Some((-20., 0., zoom)),
+            );
+            let before = app
+                .update(|cx| win.update(cx, |_, w, _| w.render_to_image().unwrap()))
+                .unwrap();
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    let commit = view
+                        .page_mut()
+                        .unwrap()
+                        .structural_edit(25, |page| {
+                            page.add_block(
+                                "page",
+                                BlockSpec::Note {
+                                    xywh: Some("[60,90,460,300]".into()),
+                                },
+                                Some("root"),
+                                None,
+                                25,
+                            )?;
+                            page.set_block_index("page", "a1", 26)?;
+                            Ok(())
+                        })
+                        .unwrap()
+                        .unwrap();
+                    view.did_edgeless_doc_commit(commit, cx);
+                    if readonly {
+                        view.set_edgeless_readonly(true, window, cx);
+                    }
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            let center = app
+                .update(|cx| {
+                    win.update(cx, |_, window, _| {
+                        let button = snap_center(window.frame_snapshot(), OPEN);
+                        let image = window.render_to_image().unwrap();
+                        let x = f32::from(button.x) as u32;
+                        let y = f32::from(button.y) as u32;
+                        let radius = (zoom * 12.) as u32;
+                        let changed = |col| {
+                            (y - radius..y + radius)
+                                .any(|row| before.get_pixel(col, row) != image.get_pixel(col, row))
+                        };
+                        if partial {
+                            assert!((x - radius..x - 2).any(changed));
+                            assert!(!(x + 3..x + radius).any(changed));
+                        } else {
+                            assert!(!(x - radius..x + radius).any(changed));
+                        }
+                        button
+                    })
+                })
+                .unwrap();
+            // Move between halves without leaving the button hitbox.
+            for (offset, hand) in [(8., false), (-8., partial), (8., false)] {
+                let pt = point(center.x + px(offset * zoom), center.y);
+                assert_eq!(
+                    hover_hand(&hw, &platform, &app, pt),
+                    hand,
+                    "zoom={zoom}, offset={offset}"
+                );
+            }
+            click_screen_pt(&hw, &platform, point(center.x + px(8. * zoom), center.y));
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    assert_eq!(view.mode, PlaygroundMode::Edgeless);
+                    if !readonly {
+                        assert!(view.edgeless.authoring.selection.contains(CARD));
+                    }
+                    if !partial {
+                        let commit = view
+                            .page_mut()
+                            .unwrap()
+                            .set_block_index("page", "a3", 27)
+                            .unwrap()
+                            .expect("the note moves above the card");
+                        view.did_edgeless_doc_commit(commit, cx);
+                    }
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            click_screen_pt(&hw, &platform, point(center.x - px(8. * zoom), center.y));
+            app.update(|cx| {
+                win.update(cx, |view, _, _| assert_eq!(view.mode, PlaygroundMode::Page))
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
     fn canvas_embed_synced_doc_header_click_opens_target_doc() {
         let (platform, app, win, hw) =
             open_edgeless_headless(build_scene2_doc(), PlaygroundTheme::Light);

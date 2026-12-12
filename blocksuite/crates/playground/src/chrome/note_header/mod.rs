@@ -103,7 +103,10 @@ impl PlaygroundView {
         let hover_bg = palette.hover;
         let note_id_owned = note_id.to_string();
         let shadows = palette.theme.shadows("--affine-toolbar-shadow");
-        let listener = cx.listener(move |this, _, window, cx| {
+        let listener = cx.listener(move |this, event: &ui::MouseDownEvent, window, cx| {
+            if !geom.accepts_press(this, event.position) {
+                return;
+            }
             cx.stop_propagation();
             this.toggle_note_more_collapse(&note_id_owned, Some(window), cx);
         });
@@ -122,9 +125,11 @@ impl PlaygroundView {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer();
+            .when(geom.hover_enabled, |pill| {
+                pill.cursor_pointer().hover(move |s| s.bg(hover_bg))
+            });
         pill = pill
-            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))
             .child(chevron_canvas(collapsed, 16.0, palette.icon))
             .on_mouse_down(MouseButton::Left, listener);
         if !shadows.is_empty() {
@@ -189,6 +194,7 @@ impl PlaygroundView {
                 let target = note_id.to_owned();
                 let mut element = header_icon_button(
                     header_element_id(name, id_hash),
+                    geom,
                     (icon, color),
                     palette,
                     unit,
@@ -196,10 +202,12 @@ impl PlaygroundView {
                     cx,
                 )
                 .w(px(control_width));
-                let palette = *palette;
-                element
-                    .interactivity()
-                    .tooltip(move |_, cx| cx.new(|_| HeaderTooltip(label, palette)).into());
+                if geom.hover_enabled {
+                    let palette = *palette;
+                    element
+                        .interactivity()
+                        .tooltip(move |_, cx| cx.new(|_| HeaderTooltip(label, palette)).into());
+                }
                 if visible {
                     element = element.snapshot(
                         format_args!("edgeless.note.{note_id}.header.{name}"),
@@ -277,7 +285,7 @@ impl PlaygroundView {
             unit,
         )
         .when(active, |bar| {
-            bar.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            bar.on_mouse_down(MouseButton::Left, geom.block_press(cx))
         })
         .children(toggle)
         .child(label)
@@ -334,6 +342,7 @@ impl PlaygroundView {
                 let target = target.to_owned();
                 let mut element = header_icon_button(
                     header_element_id(name, id_hash),
+                    geom,
                     (icon, color),
                     palette,
                     unit,
@@ -454,8 +463,9 @@ impl PlaygroundView {
         palette: &Palette,
         viewport_width: f32,
         viewport_height: f32,
+        pointer: ui::Point<ui::Pixels>,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(String, AnyElement)> {
         let Some(snap) = self.snapshot.as_ref() else {
             return Vec::new();
         };
@@ -490,11 +500,27 @@ impl PlaygroundView {
         let readonly = this.is_edgeless_write_readonly();
         let dark = this.theme == PlaygroundTheme::Dark;
 
-        let mut elements = Vec::new();
-        for item in this.edgeless.authoring.painted_items.iter() {
+        let mut headers = Vec::new();
+        // Visit the front first so all controls share at most one pointer test per item.
+        let authoring = &this.edgeless.authoring;
+        let world = this
+            .edgeless
+            .camera
+            .screen_to_world(pointer, this.canvas_origin());
+        let mut covered = false;
+        for (slot, item) in authoring.painted_items.iter().enumerate().rev() {
+            let hover_enabled = !covered;
+            if !covered {
+                covered = this
+                    .edgeless
+                    .hit_test_layers(slot..slot + 1, world.x.into(), world.y.into())
+                    .is_some();
+            }
+            // A shape can rotate into view while its original bounds stay outside it.
             if !item.rect.intersects(cull) {
                 continue;
             }
+            let mut elements = Vec::new();
             match item.kind {
                 SpatialItemKind::Note => {
                     let Some(entry) = index.note(&item.id) else {
@@ -503,7 +529,12 @@ impl PlaygroundView {
                     let Some(node) = root.children.get(entry.child_index) else {
                         continue;
                     };
-                    let geom = this.note_screen_geometry(item, edgeless::note_border_radius(node));
+                    let geom = this.note_screen_geometry(
+                        slot,
+                        hover_enabled,
+                        item,
+                        edgeless::note_border_radius(node),
+                    );
                     let note_bg = note_resolved_fill(node, this.theme, palette);
                     let is_active = active_edit_id == Some(item.id.as_str());
                     let collapse = edgeless::note_collapse(node);
@@ -558,10 +589,8 @@ impl PlaygroundView {
                             cx,
                         ));
                     }
-                    if !has_header {
-                        continue;
-                    }
-                    if !folded_only
+                    if has_header
+                        && !folded_only
                         && let Some(layout) = this.edgeless.cached_note_layout(&item.id)
                         && let Some(title) =
                             layout.blocks.first().filter(|block| block.is_title_block)
@@ -594,18 +623,20 @@ impl PlaygroundView {
                             );
                         }
                     }
-                    if let Some(hdr) = this.build_page_note_header(
-                        &item.id,
-                        entry.id_hash,
-                        geom,
-                        folded_only,
-                        can_fold,
-                        is_active,
-                        doc_title,
-                        palette,
-                        (viewport_width, viewport_height),
-                        cx,
-                    ) {
+                    if has_header
+                        && let Some(hdr) = this.build_page_note_header(
+                            &item.id,
+                            entry.id_hash,
+                            geom,
+                            folded_only,
+                            can_fold,
+                            is_active,
+                            doc_title,
+                            palette,
+                            (viewport_width, viewport_height),
+                            cx,
+                        )
+                    {
                         elements.push(hdr);
                     }
                 }
@@ -613,7 +644,7 @@ impl PlaygroundView {
                     let Some(embed) = index.surface_embed(&item.id) else {
                         continue;
                     };
-                    let geom = this.note_screen_geometry(item, 8.0);
+                    let geom = this.note_screen_geometry(slot, hover_enabled, item, 8.0);
                     if let Some(hdr) = this.build_embed_synced_header(
                         &item.id,
                         embed.id_hash,
@@ -638,8 +669,13 @@ impl PlaygroundView {
                 }
                 _ => {}
             }
+            if !elements.is_empty() {
+                let layer = div().relative().size_full().children(elements);
+                headers.push((item.id.clone(), layer.into_any_element()));
+            }
         }
-        elements
+        headers.reverse();
+        headers
     }
 }
 

@@ -3,7 +3,7 @@
 mod authoring;
 
 use std::{
-    cell::{Ref, RefCell},
+    cell::{OnceCell, Ref, RefCell},
     collections::{BTreeSet, HashMap},
     ops::Range,
     rc::{Rc, Weak},
@@ -13,8 +13,8 @@ use blocksuite_playground_doc::read::ShapeType;
 use ui::{CursorStyle, Pixels, Point, point, px};
 
 use super::{
-    EdgelessCamera, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor, EdgelessProps,
-    EdgelessTool, ElementSubMenu, LinkPicker, LiveGeomOverride, NOTE_MIN_WIDTH,
+    EdgelessCamera, EdgelessCanvasState, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor,
+    EdgelessProps, EdgelessTool, ElementSubMenu, LinkPicker, LiveGeomOverride, NOTE_MIN_WIDTH,
     QuickConnectHoverState, ResizeMode, ShapePreset, WorldRect, constrain_shift_drag,
     distance_to_polyline, edgeless_handle_cursor, hit_test_auto_complete_arrow,
     point_in_rotated_rect, resized_rect_constrained, rotate_point_around, rotated_bounds,
@@ -23,7 +23,8 @@ use super::{
 
 use super::mindmap_controls::MindmapNodeControls;
 
-type PolylineAabbCache = (Weak<[SpatialItemInfo]>, Box<[Option<[f32; 4]>]>);
+type PolylineAabbSlots = Box<[OnceCell<Option<[f32; 4]>>]>;
+type PolylineAabbCache = (Weak<[SpatialItemInfo]>, PolylineAabbSlots);
 
 /// Interactive handle on the current Edgeless selection box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +173,7 @@ pub struct EdgelessAuthoringState {
     pub painted_items: Rc<[SpatialItemInfo]>,
     pub(super) painted_index_by_id: Rc<HashMap<String, usize>>,
     pub(super) painted_index_owner: Option<Weak<[SpatialItemInfo]>>,
-    /// Parallel world-vertex AABB cache keyed by `painted_items` pointer identity.
+    /// Cache of world vertex bounds. A hit test fills each slot on first use.
     pub(super) polyline_aabbs: RefCell<Option<PolylineAabbCache>>,
 }
 
@@ -195,16 +196,17 @@ fn polyline_aabb(pts: &[(f32, f32)]) -> Option<[f32; 4]> {
     Some([min_x, min_y, max_x, max_y])
 }
 
-fn build_polyline_aabbs(items: &[SpatialItemInfo]) -> Box<[Option<[f32; 4]>]> {
-    items
-        .iter()
-        .map(|item| match item.kind {
-            SpatialItemKind::Connector | SpatialItemKind::Brush | SpatialItemKind::Highlighter => {
-                polyline_aabb(&item.polyline)
-            }
-            _ => None,
-        })
-        .collect()
+impl EdgelessCanvasState {
+    /// Include the extra background around the Page note during editing.
+    pub fn hit_test_layers(&self, slots: Range<usize>, x: f32, y: f32) -> Option<&SpatialItemInfo> {
+        self.authoring.hit_test_world_with_headers(
+            slots,
+            x,
+            y,
+            self.camera.zoom,
+            Some(&self.note_headers),
+        )
+    }
 }
 
 impl EdgelessAuthoringState {
@@ -229,7 +231,7 @@ impl EdgelessAuthoringState {
     pub(super) fn take_polyline_aabbs_if_owner(
         &mut self,
         items: &Rc<[SpatialItemInfo]>,
-    ) -> Option<Box<[Option<[f32; 4]>]>> {
+    ) -> Option<PolylineAabbSlots> {
         let (owner, aabbs) = self.polyline_aabbs.get_mut().take()?;
         std::ptr::eq(owner.as_ptr(), Rc::as_ptr(items)).then_some(aabbs)
     }
@@ -237,7 +239,7 @@ impl EdgelessAuthoringState {
     pub(super) fn restore_polyline_aabbs(
         &mut self,
         items: &Rc<[SpatialItemInfo]>,
-        aabbs: Box<[Option<[f32; 4]>]>,
+        aabbs: PolylineAabbSlots,
     ) {
         if aabbs.len() == items.len() {
             *self.polyline_aabbs.get_mut() = Some((Rc::downgrade(items), aabbs));
@@ -258,22 +260,24 @@ impl EdgelessAuthoringState {
         self.painted_items.iter().find(|i| i.id == id)
     }
 
-    fn borrow_polyline_aabbs(&self) -> Option<Ref<'_, [Option<[f32; 4]>]>> {
+    fn borrow_polyline_aabbs(&self) -> Option<Ref<'_, PolylineAabbSlots>> {
         let items_ptr = Rc::as_ptr(&self.painted_items);
         let guard = self.polyline_aabbs.try_borrow().ok()?;
         if let Ok(aabbs) = Ref::filter_map(guard, |slot| {
             slot.as_ref().and_then(|(owner, aabbs)| {
                 (std::ptr::eq(owner.as_ptr(), items_ptr) && aabbs.len() == self.painted_items.len())
-                    .then_some(aabbs.as_ref())
+                    .then_some(aabbs)
             })
         }) {
             return Some(aabbs);
         }
-        let built = build_polyline_aabbs(&self.painted_items);
+        let slots = std::iter::repeat_with(OnceCell::new)
+            .take(self.painted_items.len())
+            .collect();
         *self.polyline_aabbs.try_borrow_mut().ok()? =
-            Some((Rc::downgrade(&self.painted_items), built));
+            Some((Rc::downgrade(&self.painted_items), slots));
         Ref::filter_map(self.polyline_aabbs.try_borrow().ok()?, |slot| {
-            slot.as_ref().map(|(_, aabbs)| aabbs.as_ref())
+            slot.as_ref().map(|(_, aabbs)| aabbs)
         })
         .ok()
     }
@@ -415,9 +419,20 @@ impl EdgelessAuthoringState {
         world_y: f32,
         zoom: f32,
     ) -> Option<&SpatialItemInfo> {
+        self.hit_test_world_with_headers(slots, world_x, world_y, zoom, None)
+    }
+
+    fn hit_test_world_with_headers(
+        &self,
+        slots: Range<usize>,
+        world_x: f32,
+        world_y: f32,
+        zoom: f32,
+        headers: Option<&super::canvas::NoteHeaderIndexCache>,
+    ) -> Option<&SpatialItemInfo> {
         let inv_zoom = 1.0 / zoom.max(0.1);
         let finite_query = world_x.is_finite() && world_y.is_finite();
-        let mut aabbs: Option<Ref<'_, [Option<[f32; 4]>]>> = None;
+        let mut aabbs = None;
 
         for (idx, item) in self
             .painted_items
@@ -437,6 +452,7 @@ impl EdgelessAuthoringState {
                     {
                         continue;
                     }
+                    // Match the local contours in surface/shapes.rs after undoing rotation.
                     let dx = (x - cx).abs() * 2.0 / rect.w;
                     let dy = (y - cy) * 2.0 / rect.h;
                     if match item.shape_type {
@@ -456,10 +472,19 @@ impl EdgelessAuthoringState {
                     }
                 }
                 SpatialItemKind::Note => {
-                    if world_x >= item.rect.x
-                        && world_x <= item.rect.right()
-                        && world_y >= item.rect.y
-                        && world_y <= item.rect.bottom()
+                    let mut rect = item.rect;
+                    if let Some(headers) = headers
+                        && self.editing_spatial_block() == Some((item.id.as_str(), true))
+                        && let Some(entry) = headers.note(&item.id)
+                        && headers.first_page_note() == Some(entry.child_index)
+                    {
+                        rect = rect
+                            .dilate(EdgelessCanvasState::ACTIVE_NOTE_EXTRA_PADDING * item.scale);
+                    }
+                    if world_x >= rect.x
+                        && world_x <= rect.right()
+                        && world_y >= rect.y
+                        && world_y <= rect.bottom()
                     {
                         return Some(item);
                     }
@@ -473,8 +498,9 @@ impl EdgelessAuthoringState {
                             if aabbs.is_none() {
                                 aabbs = self.borrow_polyline_aabbs();
                             }
-                            if let Some(cache) = aabbs.as_deref()
-                                && let Some(Some([min_x, min_y, max_x, max_y])) = cache.get(idx)
+                            if let Some(cache) = &aabbs
+                                && let Some([min_x, min_y, max_x, max_y]) =
+                                    cache[idx].get_or_init(|| polyline_aabb(&item.polyline))
                                 && (world_x < *min_x - threshold
                                     || world_x > *max_x + threshold
                                     || world_y < *min_y - threshold
@@ -650,6 +676,57 @@ mod tests {
     }
 
     #[test]
+    fn polyline_aabb_slots_follow_the_hit_range_and_owner() {
+        let brush = |id, polyline| {
+            polyline_item(
+                id,
+                SpatialItemKind::Brush,
+                WorldRect::default(),
+                0.,
+                4.,
+                polyline,
+            )
+        };
+        let mut state = EdgelessCanvasState::new();
+        let a = &mut state.authoring;
+        a.painted_items = vec![
+            brush("back", (0..=2048).map(|x| (x as f32, 0.)).collect()),
+            brush("front", vec![(0., 100.), (30., 100.)]),
+        ]
+        .into();
+
+        for _ in 0..3 {
+            assert_eq!(state.hit_test_layers(0..2, 20., 100.).unwrap().id, "front");
+            let cache = state.authoring.polyline_aabbs.borrow();
+            let (_, slots) = cache.as_ref().unwrap();
+            assert!(slots[0].get().is_none());
+            assert_eq!(slots[1].get(), Some(&Some([0., 100., 30., 100.])));
+        }
+
+        let a = &mut state.authoring;
+        a.painted_items = vec![brush("front", vec![(100., 100.), (130., 100.)])].into();
+        assert!(state.hit_test_layers(0..1, 20., 100.).is_none());
+        assert_eq!(state.hit_test_layers(0..1, 120., 100.).unwrap().id, "front");
+        let a = &mut state.authoring;
+        a.painted_items = vec![brush("diagonal", vec![(100., 100.), (200., 200.)])].into();
+        assert!(state.hit_test_layers(0..1, 100., 200.).is_none());
+        let a = &mut state.authoring;
+        a.painted_items = vec![brush(
+            "invalid",
+            vec![(f32::NAN, 0.), (100., 100.), (130., 100.)],
+        )]
+        .into();
+        for _ in 0..2 {
+            assert_eq!(
+                state.hit_test_layers(0..1, 120., 100.).unwrap().id,
+                "invalid"
+            );
+            let cache = state.authoring.polyline_aabbs.borrow();
+            assert_eq!(cache.as_ref().unwrap().1[0].get(), Some(&None));
+        }
+    }
+
+    #[test]
     fn foreground_hit_test_reuses_the_polyline_cache_for_one_paint_slot() {
         let mut state = EdgelessAuthoringState::default();
         state.painted_items = vec![
@@ -677,12 +754,46 @@ mod tests {
         let cache = state.polyline_aabbs.borrow();
         let (items, aabbs) = cache.as_ref().expect("single-slot lookup builds the cache");
         assert!(Weak::ptr_eq(items, &Rc::downgrade(&state.painted_items)));
-        assert_eq!(aabbs[1], Some([0.0, 150.0, 4095.0, 150.0]));
+        assert_eq!(aabbs[1].get(), Some(&Some([0.0, 150.0, 4095.0, 150.0])));
+        assert!(aabbs[0].get().is_none());
         assert_eq!(
             state.hit_test_world_in(1..2, 20.0, 150.0, 1.0).unwrap().id,
             "front"
         );
         assert_eq!(state.hit_test_world(20.0, 170.0, 1.0).unwrap().id, "behind");
+    }
+
+    #[test]
+    fn note_header_hit_test_world_follows_rotated_shape_contours() {
+        for (kind, near_base, near_tip) in [
+            (ShapeType::Rect, true, true),
+            (ShapeType::Triangle, true, false),
+            (ShapeType::Diamond, false, false),
+            (ShapeType::Ellipse, false, false),
+        ] {
+            let mut shape = polyline_item(
+                "front",
+                SpatialItemKind::Shape,
+                WorldRect::new(0., 0., 200., 100.),
+                90.,
+                1.,
+                vec![],
+            );
+            shape.shape_type = Some(kind);
+            let mut state = EdgelessAuthoringState::default();
+            state.painted_items = vec![shape].into();
+            for (x, y, expected) in [
+                (100., 50., true),
+                (60., 120., near_base),
+                (140., 120., near_tip),
+            ] {
+                assert_eq!(
+                    state.hit_test_world(x, y, 1.).is_some(),
+                    expected,
+                    "{kind:?} at {x},{y}"
+                );
+            }
+        }
     }
 
     #[test]
