@@ -104,6 +104,8 @@ pub use server::{
     validate_server_endpoint,
 };
 pub use session::{WorkspaceSession, WorkspaceSyncStatus};
+#[cfg(feature = "cloud-sync")]
+pub use space_sync::WorkspaceSyncProgress;
 #[cfg(not(target_family = "wasm"))]
 pub use sqlite_session::SqliteWorkspaceStore;
 

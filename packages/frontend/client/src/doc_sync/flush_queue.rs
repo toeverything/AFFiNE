@@ -15,13 +15,15 @@ fn sync_candidate(set: &mut BTreeSet<String>, doc_id: &str, active: bool) {
 impl DocSyncCoordinator {
     pub(super) fn sync_pending_push_candidate(&mut self, doc_id: &str) {
         let active = self.entries.get(doc_id).is_some_and(|e| {
-            e.needs_push && !matches!(e.phase, DocSyncPhase::PendingRemoteDelete { .. })
+            e.has_pending_remote_push()
+                && !matches!(e.phase, DocSyncPhase::PendingRemoteDelete { .. })
         });
         sync_candidate(&mut self.pending_push_candidates, doc_id, active);
     }
 
     pub(super) fn sync_phase_candidates(&mut self, doc_id: &str) {
-        let phase = self.entries.get(doc_id).map(|entry| &entry.phase);
+        let entry = self.entries.get(doc_id);
+        let phase = entry.map(|entry| &entry.phase);
         sync_candidate(
             &mut self.pending_delete_candidates,
             doc_id,
@@ -33,8 +35,50 @@ impl DocSyncCoordinator {
         sync_candidate(
             &mut self.loading_candidates,
             doc_id,
-            matches!(phase, Some(DocSyncPhase::LoadingRemote { .. })),
+            entry.is_some_and(|entry| {
+                entry.load_in_flight
+                    || entry.stale_reload_needed
+                    || matches!(entry.phase, DocSyncPhase::LoadingRemote { .. })
+            }),
         );
+    }
+
+    /// Documents with requests or receipts still outstanding, including evicted pages.
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn outstanding_doc_ids(&self) -> impl Iterator<Item = &str> {
+        self.pending_push_candidates
+            .iter()
+            .chain(&self.pending_delete_candidates)
+            .chain(&self.acked_delete_candidates)
+            .chain(&self.loading_candidates)
+            .map(String::as_str)
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn is_progress_settled(&self, doc_id: &str, allow_missing: bool) -> bool {
+        self.is_entry_settled_on_server(doc_id) == Some(true)
+            || (allow_missing
+                && self.entry(doc_id).is_some_and(|entry| {
+                    entry.phase == DocSyncPhase::MissingOnServer && entry.has_no_remote_work()
+                }))
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn progress_load_failed(&self, doc_id: &str) -> bool {
+        self.entry(doc_id)
+            .is_some_and(|entry| entry.load_failed && !entry.load_in_flight)
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn progress_write_failed(&self, doc_id: &str) -> bool {
+        self.entry(doc_id).is_some_and(|entry| entry.write_failed)
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    pub(super) fn on_write_request_failed(&mut self, doc_id: &str) {
+        if let Some(entry) = self.entries.get_mut(doc_id) {
+            entry.write_failed = true;
+        }
     }
 
     pub fn pending_push_doc_ids(&self) -> Vec<String> {
@@ -116,6 +160,7 @@ impl DocSyncCoordinator {
         }
         if entry.abandoned_push_seq.is_none() && entry.in_flight_pushes.is_empty() {
             entry.needs_push = false;
+            entry.write_failed = false;
             entry.server_has_state = true;
             self.pending_push_candidates.remove(doc_id);
             sync_candidate(&mut self.server_held_candidates, doc_id, true);
@@ -135,6 +180,7 @@ impl DocSyncCoordinator {
         if let Some(entry) = self.entries.get_mut(doc_id) {
             entry.needs_reconcile_push = false;
             entry.reconcile_barrier_seq = None;
+            self.sync_pending_push_candidate(doc_id);
         }
     }
 
@@ -149,10 +195,7 @@ impl DocSyncCoordinator {
     /// Record whole-document proof after a remote update to a clean document.
     pub fn mark_synced_with_remote_if_clean(&mut self, doc_id: &str) {
         let entry = self.entry_mut(doc_id);
-        if !entry.needs_push
-            && !entry.needs_reconcile()
-            && entry.reconcile_barrier_seq.is_none()
-            && entry.in_flight_pushes.is_empty()
+        if !entry.has_pending_remote_push()
             && !matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. })
         {
             entry.server_has_state = true;
@@ -175,13 +218,9 @@ impl DocSyncCoordinator {
     /// True when `doc_id` has no local change that the server or the next flush still has to
     /// record.
     pub fn is_settled(&self, doc_id: &str) -> bool {
-        self.entries.get(doc_id).is_none_or(|entry| {
-            !entry.needs_push
-                && !entry.needs_reconcile()
-                && entry.reconcile_barrier_seq.is_none()
-                && entry.in_flight_pushes.is_empty()
-                && !entry.server_has_state
-        })
+        self.entries
+            .get(doc_id)
+            .is_none_or(|entry| !entry.has_pending_remote_push() && !entry.server_has_state)
     }
 
     pub fn mark_permanently_deleted(&mut self, doc_id: &str) {
@@ -192,6 +231,8 @@ impl DocSyncCoordinator {
             tombstone_cleared: false,
         };
         entry.load_in_flight = false;
+        entry.load_failed = false;
+        entry.write_failed = false;
         entry.needs_push = false;
         entry.needs_reconcile_push = false;
         entry.reconcile_barrier_seq = None;
@@ -210,6 +251,8 @@ impl DocSyncCoordinator {
     pub fn on_doc_permission_revoked(&mut self, doc_id: &str) {
         if let Some(entry) = self.entries.get_mut(doc_id) {
             entry.load_in_flight = false;
+            entry.load_failed = true;
+            entry.write_failed = false;
             entry.stale_reload_needed = false;
             entry.abandon_in_flight_pushes();
             entry.server_has_state = false;
@@ -246,6 +289,7 @@ impl DocSyncCoordinator {
         {
             *in_flight = false;
             *acked = true;
+            entry.write_failed = false;
             self.pending_delete_candidates.remove(doc_id);
             if !*tombstone_cleared {
                 sync_candidate(&mut self.acked_delete_candidates, doc_id, true);
@@ -382,6 +426,8 @@ impl DocSyncCoordinator {
         self.invalidation.scheduled_at_ms = None;
         for entry in self.entries.values_mut() {
             entry.load_in_flight = false;
+            entry.load_failed = false;
+            entry.write_failed = false;
             entry.stale_reload_needed = false;
             match &mut entry.phase {
                 DocSyncPhase::Synced => {
@@ -396,6 +442,8 @@ impl DocSyncCoordinator {
                 _ => {}
             }
         }
+        self.loading_candidates
+            .retain(|id| matches!(self.entries[id].phase, DocSyncPhase::LoadingRemote { .. }));
     }
 }
 
@@ -422,6 +470,12 @@ mod tests {
         #[cfg(feature = "cloud-sync")]
         let mut unqueued = 0;
         for (id, entry) in &coord.entries {
+            if entry.load_in_flight
+                || entry.stale_reload_needed
+                || matches!(entry.phase, DocSyncPhase::LoadingRemote { .. })
+            {
+                loading.insert(id.clone());
+            }
             match entry.phase {
                 DocSyncPhase::PendingRemoteDelete {
                     acked: false,
@@ -434,7 +488,6 @@ mod tests {
                     }
                 }
                 DocSyncPhase::LoadingRemote { .. } => {
-                    loading.insert(id.clone());
                     if !entry.load_in_flight {
                         load_dispatch.push(id.clone());
                     }

@@ -19,12 +19,18 @@ type Wanted = Arc<Mutex<BTreeSet<DocAddress>>>;
 pub(crate) struct PeerControl {
     wanted: Wanted,
     can_write: Arc<AtomicBool>,
+    started_loads: Arc<Mutex<Vec<DocAddress>>>,
 }
 
 impl PeerControl {
     pub(crate) fn update(&self, wanted: BTreeSet<DocAddress>, can_write: bool) {
         *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) = wanted;
         self.can_write.store(can_write, Ordering::Relaxed);
+    }
+
+    pub(crate) fn take_started_loads(&self) -> Vec<DocAddress> {
+        let mut loads = self.started_loads.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *loads)
     }
 }
 
@@ -85,6 +91,11 @@ impl WebPeer {
         self.following = follow;
         for address in wanted.difference(&self.loaded).cloned().collect::<Vec<_>>() {
             self.inner.load(address.clone(), now)?;
+            self.control
+                .started_loads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(address.clone());
             self.loaded.insert(address);
         }
         self.loaded.retain(|address| wanted.contains(address));

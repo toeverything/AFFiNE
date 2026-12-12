@@ -14,7 +14,7 @@ use std::{
 };
 
 use affine_client::{
-    ClientError, ClientResult,
+    ClientError, ClientResult, WorkspaceSyncProgress,
     auth::{AuthEffect, CredentialVault, NativeCredential, NativeRefresh, TokenStamp, VaultError},
     doc_sync::SyncWake,
     enable_cloud::SourceFuture,
@@ -461,6 +461,15 @@ impl DesktopCloudHost for NativeCloudHost {
             }
         }
         errors
+    }
+
+    fn visit_workspace_sync_progress(
+        &self,
+        visit: &mut dyn FnMut(&AccountScope, &str, WorkspaceSyncProgress),
+    ) {
+        for ((scope, id), replica) in self.0.replicas.borrow().iter() {
+            visit(scope, id, replica.sync_progress());
+        }
     }
 
     fn close_web_workspace(&mut self, scope: &AccountScope, id: &str) {

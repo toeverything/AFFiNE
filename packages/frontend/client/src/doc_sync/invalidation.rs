@@ -6,6 +6,11 @@ use std::collections::BTreeMap;
 use super::{DocSyncCoordinator, DocSyncPhase, INVALIDATION_COALESCE_WINDOW_MS};
 
 impl DocSyncCoordinator {
+    #[cfg(feature = "cloud-sync")]
+    pub(crate) fn is_repair_pending(&self) -> bool {
+        self.invalidation.in_flight || self.invalidation.scheduled_at_ms.is_some()
+    }
+
     /// Record a `space:broadcast-doc-invalidation` signal and schedule a coalesced 50 ms repair
     /// window if no repair is currently scheduled or in flight.
     pub fn on_doc_invalidated(&mut self, now_ms: i64) {
@@ -100,9 +105,7 @@ impl DocSyncCoordinator {
                     | DocSyncPhase::MissingOnServer
                     | DocSyncPhase::LoadingRemote { .. }
             ) {
-                if matches!(entry.phase, DocSyncPhase::LoadingRemote { .. }) {
-                    self.loading_candidates.remove(id);
-                }
+                self.loading_candidates.remove(id);
                 entry.phase = DocSyncPhase::Idle;
             }
             if entry.needs_push || !entry.in_flight_pushes.is_empty() {

@@ -67,6 +67,12 @@ pub struct DocSyncEntry {
     pub phase: DocSyncPhase,
     /// True while a document load request (or its preceding subscription) is in flight.
     pub load_in_flight: bool,
+    /// The last load failed before it could establish a server baseline.
+    #[cfg_attr(not(feature = "cloud-sync"), allow(dead_code))]
+    pub(super) load_failed: bool,
+    /// The peer rejected a write that still awaits its receipt.
+    #[cfg_attr(not(feature = "cloud-sync"), allow(dead_code))]
+    pub(super) write_failed: bool,
     /// Highest server timestamp observed for this document (`serverDocTimestamps` in Web).
     pub remote_ts: Option<i64>,
     /// True when local writes exist that have not yet been acknowledged by the server.
@@ -136,6 +142,18 @@ impl DocSyncEntry {
     fn needs_reconcile(&self) -> bool {
         self.needs_reconcile_push
             || (self.abandoned_push_seq.is_some() && self.reconcile_barrier_seq.is_none())
+    }
+
+    fn has_pending_remote_push(&self) -> bool {
+        self.needs_push
+            || self.needs_reconcile()
+            || self.reconcile_barrier_seq.is_some()
+            || !self.in_flight_pushes.is_empty()
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    fn has_no_remote_work(&self) -> bool {
+        !self.load_in_flight && !self.stale_reload_needed && !self.has_pending_remote_push()
     }
 
     fn advance_remote_ts(&mut self, timestamp: i64) {
@@ -211,15 +229,9 @@ impl DocSyncCoordinator {
 
     #[cfg(feature = "cloud-sync")]
     pub(crate) fn is_entry_settled_on_server(&self, doc_id: &str) -> Option<bool> {
-        self.entries.get(doc_id).map(|entry| {
-            entry.phase == DocSyncPhase::Synced
-                && !entry.load_in_flight
-                && !entry.needs_push
-                && !entry.needs_reconcile()
-                && entry.reconcile_barrier_seq.is_none()
-                && entry.in_flight_pushes.is_empty()
-                && !entry.stale_reload_needed
-        })
+        self.entries
+            .get(doc_id)
+            .map(|entry| entry.phase == DocSyncPhase::Synced && entry.has_no_remote_work())
     }
 
     pub fn has_pending_push(&self, doc_id: &str) -> bool {
@@ -282,6 +294,7 @@ impl DocSyncCoordinator {
         if last_seq > entry.acked_push_seq.unwrap_or(0) {
             entry.abandoned_push_seq = entry.abandoned_push_seq.max(Some(last_seq));
         }
+        self.sync_pending_push_candidate(doc_id);
     }
 
     /// Restore the prefix, pending pushes, and out-of-order receipts from SQLite.
@@ -319,9 +332,9 @@ impl DocSyncCoordinator {
         if entry.in_flight_pushes.len() > entry.out_of_order_acks.len() {
             entry.needs_push = true;
             entry.server_has_state = false;
-            self.sync_pending_push_candidate(doc_id);
             self.server_held_candidates.remove(doc_id);
         }
+        self.sync_pending_push_candidate(doc_id);
     }
 
     pub(super) fn queue_push(&mut self, doc_id: &str) -> u64 {
@@ -332,6 +345,7 @@ impl DocSyncCoordinator {
         entry.last_push_seq = Some(seq);
         entry.server_has_state = false;
         self.server_held_candidates.remove(doc_id);
+        self.sync_pending_push_candidate(doc_id);
         seq
     }
 
@@ -342,7 +356,6 @@ impl DocSyncCoordinator {
             entry.phase = DocSyncPhase::Idle;
         }
         entry.needs_push = true;
-        self.sync_pending_push_candidate(doc_id);
         self.queue_push(doc_id)
     }
 
@@ -366,27 +379,41 @@ impl DocSyncCoordinator {
 
     pub fn mark_load_in_flight(&mut self, doc_id: &str) {
         self.entry_mut(doc_id).load_in_flight = true;
+        self.sync_phase_candidates(doc_id);
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    pub(super) fn mark_load_failed(&mut self, doc_id: &str) {
+        self.entry_mut(doc_id).load_failed = true;
     }
 
     pub fn mark_stale_reload_needed(&mut self, doc_id: &str) {
         if let Some(entry) = self.entries.get_mut(doc_id) {
             entry.stale_reload_needed = true;
+            self.sync_phase_candidates(doc_id);
         }
     }
 
     pub fn take_stale_reload_needed(&mut self, doc_id: &str) -> bool {
-        self.entries
+        let needed = self
+            .entries
             .get_mut(doc_id)
-            .is_some_and(|e| std::mem::replace(&mut e.stale_reload_needed, false))
+            .is_some_and(|e| std::mem::replace(&mut e.stale_reload_needed, false));
+        if needed {
+            self.sync_phase_candidates(doc_id);
+        }
+        needed
     }
 
     pub fn on_load_request_failed(&mut self, doc_id: &str) {
         if let Some(entry) = self.entries.get_mut(doc_id) {
             entry.load_in_flight = false;
+            entry.load_failed = true;
             entry.stale_reload_needed = false;
             if let DocSyncPhase::LoadingRemote { staged_deltas } = &mut entry.phase {
                 staged_deltas.clear();
             }
+            self.sync_phase_candidates(doc_id);
         }
     }
 
@@ -424,6 +451,7 @@ impl DocSyncCoordinator {
     /// Invalidate the server proof after a failed broadcast apply.
     pub fn on_remote_apply_failed(&mut self, doc_id: &str) {
         let entry = self.entry_mut(doc_id);
+        entry.load_failed = true;
         entry.server_has_state = false;
         if entry.phase == DocSyncPhase::Synced {
             entry.phase = DocSyncPhase::Idle;
@@ -437,6 +465,7 @@ impl DocSyncCoordinator {
         let entry = self.entry_mut(doc_id);
         entry.load_in_flight = false;
         entry.remote_baseline_known = true;
+        entry.load_failed = false;
         entry.advance_remote_ts(timestamp);
         entry.needs_push |= entry.abandoned_push_seq.is_some();
         let prev_phase = std::mem::replace(&mut entry.phase, DocSyncPhase::Synced);
@@ -468,6 +497,7 @@ impl DocSyncCoordinator {
         let entry = self.entry_mut(doc_id);
         entry.load_in_flight = false;
         entry.stale_reload_needed = false;
+        entry.load_failed = false;
         if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. }) {
             return false;
         }
@@ -475,6 +505,7 @@ impl DocSyncCoordinator {
             entry.phase = DocSyncPhase::MissingOnServer;
             entry.needs_reconcile_push = false;
             self.sync_phase_candidates(doc_id);
+            self.sync_pending_push_candidate(doc_id);
             return false;
         }
         let has_local_unpushed =
@@ -551,6 +582,7 @@ impl DocSyncCoordinator {
             entry.in_flight_pushes.insert(index, seq);
         }
         entry.last_assigned_seq = entry.last_assigned_seq.max(seq);
+        self.sync_pending_push_candidate(doc_id);
     }
 }
 

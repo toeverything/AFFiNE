@@ -70,6 +70,8 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
   Pure functions derive the uploads and downloads. Editors show `displayable_blob`.
   The SQLite flush stores fetched blobs as uploaded and records receipts.
   A new SQLite session restores unconfirmed uploads.
+  Workspace sync progress counts the root, managed tables, loaded pages, and documents with work still pending.
+  It uses the coordinator's request and receipt indexes. A blob upload keeps the status busy and adds no document.
 
 - `enable_cloud/` moves a local workspace into a new cloud workspace and never writes to the local workspace.
   The create request carries a seed, which is the local root and one transient edit by a fresh random client.

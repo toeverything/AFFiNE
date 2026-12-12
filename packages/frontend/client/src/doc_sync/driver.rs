@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "cloud-sync")]
 use affine_store::{
-    PeerOperation, PeerSyncEvent, PeerSyncState, PushIntent,
+    PeerFailureReason, PeerOperation, PeerSyncEvent, PeerSyncState, PushIntent,
     workspace_db::{PendingDocUpdate, TableDocId},
 };
 #[cfg(feature = "cloud-sync")]
@@ -188,12 +188,14 @@ impl WorkspaceSession {
                     Ok(())
                 }
                 PeerSyncEvent::RequestFailed {
-                    operation, address, ..
+                    operation,
+                    address,
+                    reason,
                 } => {
                     let id = address
                         .as_ref()
                         .and_then(|address| self.local_peer_id(address));
-                    self.handle_request_failed(*operation, id.as_deref(), now_ms);
+                    self.handle_request_failed(*operation, id.as_deref(), reason, now_ms);
                     Ok(())
                 }
                 PeerSyncEvent::PermissionRevoked { address } => {
@@ -281,13 +283,16 @@ impl WorkspaceSession {
         let state_vector = self.local_state_vector_for_doc(doc_id);
         if let Some(address) = self.doc_address(doc_id)
             && let Some(peer) = &mut self.sync
-            && match state_vector {
+        {
+            let request = match state_vector {
                 Some(vector) => peer.diff(address, vector, now_ms),
                 None => peer.load(address, now_ms),
+            };
+            if request.is_ok() {
+                self.doc_sync.mark_load_in_flight(doc_id);
+            } else if doc_id == self.space_id {
+                self.doc_sync.mark_load_failed(doc_id);
             }
-            .is_ok()
-        {
-            self.doc_sync.mark_load_in_flight(doc_id);
         }
     }
 
@@ -445,6 +450,9 @@ impl WorkspaceSession {
         now_ms: i64,
     ) -> ClientResult<()> {
         let res = self.apply_doc_loaded(doc_id, missing, state, timestamp, now_ms);
+        if res.is_err() && doc_id == self.space_id {
+            self.doc_sync.mark_load_failed(doc_id);
+        }
         if self.doc_sync.take_stale_reload_needed(doc_id)
             && self.is_sync_ready()
             && !self.doc_sync.is_permanently_deleted(doc_id)
@@ -672,7 +680,24 @@ impl WorkspaceSession {
         }
     }
 
-    fn handle_request_failed(&mut self, op: PeerOperation, doc_id: Option<&str>, now_ms: i64) {
+    fn handle_request_failed(
+        &mut self,
+        op: PeerOperation,
+        doc_id: Option<&str>,
+        reason: &PeerFailureReason,
+        now_ms: i64,
+    ) {
+        if matches!(op, PeerOperation::Push | PeerOperation::Delete)
+            && let Some(id) = doc_id
+            && matches!(
+                reason,
+                PeerFailureReason::QuotaExceeded
+                    | PeerFailureReason::ReadOnly
+                    | PeerFailureReason::Protocol
+            )
+        {
+            self.doc_sync.on_write_request_failed(id);
+        }
         match op {
             PeerOperation::Load | PeerOperation::Subscribe => {
                 if let Some(id) = doc_id {

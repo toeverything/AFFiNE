@@ -42,6 +42,16 @@ impl WorkspaceSession {
             .is_some_and(|peer| peer.state() == PeerSyncState::Ready)
     }
 
+    /// Record a load that the host peer started for this workspace.
+    pub fn record_peer_load_started(&mut self, address: &DocAddress) {
+        if self.is_sync_ready()
+            && let Some(id) = self.local_peer_id(address)
+            && !self.doc_sync.is_permanently_deleted(&id)
+        {
+            self.doc_sync.mark_load_in_flight(&id);
+        }
+    }
+
     /// Return `true` when `doc_id` is settled on the remote server for this session.
     ///
     /// Requires a `Ready` peer and completed initial sync for both the workspace root (`space_id`)

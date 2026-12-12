@@ -27,6 +27,9 @@ The workbench drives the connected session every second on the UI scheduler cloc
 
 ## Cloud accounts
 
+The workspace switcher reads the progress samples from the replica clock.
+A sample belongs to one workspace and account sign-in. Drawing the status takes no session lock.
+
 The scheduler releases the page link after 30 seconds of startup wait, with no timeout while the target account is in `ReauthRequired`.
 If the user chooses the same cloud workspace while it opens, the shell uses the request in flight, drops the linked document, and shows any error.
 

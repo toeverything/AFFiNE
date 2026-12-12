@@ -13,6 +13,7 @@ mod blob_fetch;
 mod blob_queue;
 #[cfg(test)]
 mod blob_queue_tests;
+mod progress;
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -29,6 +30,7 @@ pub use blob_fetch::{
     FetchedBlobs, blobs_to_download, blobs_to_upload, snapshot_blob_keys, sniff_blob_mime,
 };
 pub use blob_queue::{BlobPassReport, BlobSyncAccess, BlobSyncQueue, LocalBlobReader, tick_waker};
+pub use progress::WorkspaceSyncProgress;
 
 use crate::{ClientError, ClientResult, remote::DocumentPeer, session::WorkspaceSession};
 

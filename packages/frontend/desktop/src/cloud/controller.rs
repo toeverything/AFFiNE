@@ -3,7 +3,7 @@
 use std::{cell::RefCell, future::Future, rc::Rc};
 
 use affine_client::{
-    ClientError, ClientResult,
+    ClientError, ClientResult, WorkspaceSyncProgress,
     auth::{AccountAccess, AuthCoordinator, AuthEffect, CredentialVault, SignInFlow},
     host::PlatformKind,
     remote::{
@@ -36,6 +36,13 @@ pub trait DesktopCloudHost {
         _now_ms: i64,
     ) -> Vec<(AccountScope, Option<String>, RemoteError)> {
         Vec::new()
+    }
+
+    /// Visit the latest progress from each mounted replica, without reading its session.
+    fn visit_workspace_sync_progress(
+        &self,
+        _visit: &mut dyn FnMut(&AccountScope, &str, WorkspaceSyncProgress),
+    ) {
     }
 
     #[cfg(target_arch = "wasm32")]

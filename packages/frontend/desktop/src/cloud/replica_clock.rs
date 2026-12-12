@@ -1,7 +1,7 @@
 //! Drive the host replicas of cloud workspaces on the UI scheduler clock and project the bound
 //! replica into the shell.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use affine_client::{auth::AccountAccess, doc_sync::SyncWake};
 use affine_store::{
@@ -29,7 +29,7 @@ const WAKE_SPACING: Duration = Duration::from_millis(16);
 pub(crate) struct ProjectedRevisions {
     shell_id: String,
     root: Option<(u64, Vec<Option<u64>>)>,
-    docs: BTreeMap<String, u64>,
+    docs: std::collections::BTreeMap<String, u64>,
 }
 
 impl DesktopShellView {
@@ -184,6 +184,20 @@ impl DesktopShellView {
             &sends,
             now,
         );
+        let mut progress = super::sync_progress::WorkspaceProgress::new();
+        host.visit_workspace_sync_progress(&mut |scope, id, state| {
+            if sends(scope, id) {
+                let epoch = self.cloud.session_epochs.get(scope).copied();
+                progress
+                    .entry(scope.clone())
+                    .or_default()
+                    .insert(id.to_owned(), (epoch, state));
+            }
+        });
+        if self.cloud.sync_progress != progress {
+            self.cloud.sync_progress = progress;
+            cx.notify();
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let storage_failed = host.web_workspace_storage_failed();
@@ -353,6 +367,7 @@ impl DesktopShellView {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeMap,
         rc::Rc,
         sync::{Arc, Mutex},
     };

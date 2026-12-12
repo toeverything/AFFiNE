@@ -12,6 +12,7 @@ use ui_i18n::Locale;
 use super::{
     Popup, SidebarState, close_drawer,
     controls::{PopupTriggerBounds, dropdown, popup_panel, trigger_hit_area, workspace_card},
+    workspace_sync::WorkspaceCardSync,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, SETTINGS_ICON_SVG,
@@ -487,7 +488,7 @@ pub(super) fn workspace_list(
     store: &DesktopDocStore,
     cloud: &DesktopCloudState,
     prefs_path: Option<&std::path::Path>,
-    locale: Locale,
+    (locale, theme): (Locale, ui_tokens::ThemeMode),
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &mut Context<DesktopShellView>,
@@ -583,6 +584,7 @@ pub(super) fn workspace_list(
                     ui::ElementId::NamedInteger("cloud-workspace".into(), key),
                     &name,
                     avatar,
+                    WorkspaceCardSync::for_replica(cloud, &scope, &id, None, (locale, theme)),
                     palette,
                 )
                 .snapshot(
@@ -660,6 +662,7 @@ pub(super) fn workspace_list(
                 (ui::SharedString::from(workspace.id.clone()), 0usize).into(),
                 &workspace.name,
                 avatar,
+                None,
                 palette,
             )
             .snapshot(

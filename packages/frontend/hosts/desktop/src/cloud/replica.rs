@@ -23,7 +23,7 @@ use std::{
 
 use affine_client::{
     ClientError, ClientResult, HostBridge, HostKind, SqliteSyncHost, SqliteWorkspaceStore,
-    WorkspaceSession, WorkspaceSyncStatus,
+    WorkspaceSession, WorkspaceSyncProgress, WorkspaceSyncStatus,
     auth::TokenStamp,
     doc_sync::{SyncWake, WsEvent},
     remote::{BlobPort, OpaqueEventLink, OpaqueLinkGuard, RemoteError},
@@ -107,6 +107,8 @@ pub(crate) struct Replica {
     auth_signal: Arc<AtomicBool>,
     /// The sync epoch. `resume` and `stop` start a new one.
     epoch: Arc<AtomicU64>,
+    /// The last sample from the store worker, stamped with its connection epoch.
+    progress: Arc<Mutex<Option<(u64, WorkspaceSyncProgress)>>>,
     /// The tick that runs on the runtime.
     tick: Option<Tick>,
     /// The custom event link of the peer: on while the replica syncs, closed with the replica,
@@ -226,6 +228,7 @@ impl Replica {
             wants_sync: false,
             auth_signal,
             epoch: Arc::default(),
+            progress: Arc::default(),
             tick: None,
             events: guard,
             blobs: BlobSyncQueue::new(),
@@ -352,6 +355,16 @@ impl Replica {
         self.active
     }
 
+    pub(crate) fn sync_progress(&self) -> WorkspaceSyncProgress {
+        if !self.active {
+            return WorkspaceSyncProgress::Offline;
+        }
+        let epoch = self.epoch.load(Ordering::Acquire);
+        lock(&self.progress)
+            .filter(|(sample_epoch, _)| *sample_epoch == epoch)
+            .map_or(WorkspaceSyncProgress::Connecting, |(_, progress)| progress)
+    }
+
     pub(crate) fn needs_connection(&self, now_ms: i64) -> bool {
         self.wants_sync
             && (!self.active
@@ -422,6 +435,7 @@ impl Replica {
         let visible = visible.to_vec();
         let needs_projection = Arc::new(AtomicBool::new(false));
         let project = needs_projection.clone();
+        let progress = self.progress.clone();
         self.tick = Some(self.runtime.spawn(async move {
             let ticked = sync
                 .run_tick(session, move |session, runtime, store, transport, url| {
@@ -430,32 +444,60 @@ impl Replica {
                     if current.load(Ordering::Acquire) != epoch {
                         return Ok(Vec::new());
                     }
-                    merge_pending_updates(&editor, session, now_ms)?;
-                    // A frame that fails keeps the frames after it and the sync tick: the
-                    // tick reports the first failure after both.
-                    let (mut synced, delivered) = deliver(session, transport, url, events, now_ms);
-                    for doc_id in &visible {
-                        if !session.is_doc_loaded(doc_id)
-                            && !session.is_permanently_deleted(doc_id)
-                            && runtime
-                                .block_on(store.open_or_hydrate_document(session, doc_id, now_ms))
-                                .is_ok()
+                    let result = (|| {
+                        merge_pending_updates(&editor, session, now_ms)?;
+                        // A frame that fails keeps the frames after it and the sync tick: the
+                        // tick reports the first failure after both.
+                        let (mut synced, delivered) =
+                            deliver(session, transport, url, events, now_ms);
+                        for doc_id in &visible {
+                            if !session.is_doc_loaded(doc_id)
+                                && !session.is_permanently_deleted(doc_id)
+                                && runtime
+                                    .block_on(
+                                        store.open_or_hydrate_document(session, doc_id, now_ms),
+                                    )
+                                    .is_ok()
+                            {
+                                project.store(true, Ordering::Release);
+                            }
+                        }
+                        if active {
+                            synced.extend(
+                                runtime.block_on(
+                                    store.on_sync_tick(session, transport, url, now_ms),
+                                )?,
+                            );
+                        } else {
+                            runtime
+                                .block_on(store.flush_session_mutations(session, None, now_ms))?;
+                        }
+                        if delivered.is_err() && !synced.is_empty() {
+                            project.store(true, Ordering::Release);
+                        }
+                        delivered.map(|()| synced)
+                    })();
+                    if active {
+                        let mut next = session.workspace_sync_progress(&visible);
+                        if result.is_err()
+                            && matches!(
+                                next,
+                                Some(
+                                    WorkspaceSyncProgress::Synced
+                                        | WorkspaceSyncProgress::Syncing { .. }
+                                )
+                            )
                         {
+                            next = Some(WorkspaceSyncProgress::Failed);
+                        }
+                        let next = next.map(|state| (epoch, state));
+                        let mut last = lock(&progress);
+                        if *last != next {
+                            *last = next;
                             project.store(true, Ordering::Release);
                         }
                     }
-                    if active {
-                        synced.extend(
-                            runtime
-                                .block_on(store.on_sync_tick(session, transport, url, now_ms))?,
-                        );
-                    } else {
-                        runtime.block_on(store.flush_session_mutations(session, None, now_ms))?;
-                    }
-                    if delivered.is_err() && !synced.is_empty() {
-                        project.store(true, Ordering::Release);
-                    }
-                    delivered.map(|()| synced)
+                    result
                 })
                 .await;
             let woken_during = wake

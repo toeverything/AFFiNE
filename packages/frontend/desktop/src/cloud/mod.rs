@@ -36,6 +36,7 @@ mod shell;
 mod sign_in_flow;
 mod sign_in_style;
 mod sign_in_view;
+mod sync_progress;
 #[cfg(not(target_family = "wasm"))]
 mod vault;
 pub(crate) mod view;
@@ -217,6 +218,7 @@ pub struct DesktopCloudState {
     /// Scopes whose sign-out dialog closed while `cloud_runtime` was checked out.
     pub(crate) pending_cancel_sign_out: std::collections::BTreeSet<AccountScope>,
     pub(crate) workspace_access: BTreeMap<(AccountScope, String), AccountAccess>,
+    sync_progress: sync_progress::WorkspaceProgress,
     pub(crate) write_fenced_workspaces: std::collections::BTreeSet<(AccountScope, String)>,
     pub(crate) active_scope: Option<AccountScope>,
     pub(crate) mounted_keys: BTreeMap<(AccountScope, String), String>,
@@ -352,21 +354,23 @@ impl DesktopCloudState {
             .unwrap_or(AccountAccess::SignedOut)
     }
 
+    fn workspace_access(&self, scope: &AccountScope, id: &str) -> AccountAccess {
+        if !self.workspace_access.is_empty()
+            && self.workspace_access.get(&(scope.clone(), id.to_owned()))
+                == Some(&AccountAccess::Sealed)
+        {
+            AccountAccess::Sealed
+        } else {
+            self.access(scope)
+        }
+    }
+
     pub(crate) fn active_access(&self, shell_id: &str) -> Option<AccountAccess> {
         let binding = self
             .binding
             .as_ref()
             .filter(|binding| binding.shell_id == shell_id)?;
-        let account = self.access(&binding.scope);
-        let sealed = self
-            .workspace_access
-            .get(&(binding.scope.clone(), binding.remote_id.clone()))
-            == Some(&AccountAccess::Sealed);
-        Some(if sealed {
-            AccountAccess::Sealed
-        } else {
-            account
-        })
+        Some(self.workspace_access(&binding.scope, &binding.remote_id))
     }
 
     pub fn workspace_status(&self, shell_id: &str) -> Option<WorkspaceSyncStatus> {

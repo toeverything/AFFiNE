@@ -3,13 +3,16 @@
 use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
+    Context, InteractiveElement, IntoElement, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
 
-use super::{SidebarState, TreeMenu, close_drawer, user_info};
+use super::{
+    SidebarState, TreeMenu, close_drawer, user_info,
+    workspace_sync::{WorkspaceCardSync, WorkspaceCardTitle},
+};
 use crate::{
     DOC_ICON_SVG, DesktopFlexExt, DesktopPalette, EDGELESS_ICON_SVG, SEARCH_ICON_SVG,
     SIDEBAR_TOGGLE_SVG,
@@ -39,7 +42,7 @@ pub(super) fn workspace_header(
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
     prefs_path: Option<&std::path::Path>,
-    locale: Locale,
+    (locale, theme): (Locale, ThemeMode),
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
@@ -48,10 +51,27 @@ pub(super) fn workspace_header(
         .then(PopupTriggerBounds::default);
     let workspace = store.active_workspace();
     let avatar = workspace_avatar_for_id(&workspace.id, &workspace.name, prefs_path, cx);
+    let sync = cloud
+        .binding
+        .as_ref()
+        .filter(|binding| binding.shell_id == workspace.id)
+        .and_then(|binding| {
+            WorkspaceCardSync::for_replica(
+                cloud,
+                &binding.scope,
+                &binding.remote_id,
+                Some(ui::hash(&(
+                    &workspace.id,
+                    cloud.session_epochs.get(&binding.scope),
+                ))),
+                (locale, theme),
+            )
+        });
     let trigger = workspace_card(
         "desktop.sidebar.workspace_switcher".into(),
         &workspace.name,
         avatar,
+        sync,
         palette,
     )
     .flex_1()
@@ -67,7 +87,7 @@ pub(super) fn workspace_header(
                     store,
                     cloud,
                     prefs_path,
-                    locale,
+                    (locale, theme),
                     palette,
                     trigger_bounds,
                     cx,
@@ -100,6 +120,7 @@ pub(super) fn workspace_card(
     id: ui::ElementId,
     name: &str,
     avatar: WorkspaceAvatar,
+    sync: Option<WorkspaceCardSync>,
     palette: DesktopPalette,
 ) -> Stateful<ui::Div> {
     div()
@@ -113,16 +134,11 @@ pub(super) fn workspace_card(
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover_color))
         .child(avatar.render(22.0, 3.0, palette))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(14.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.text_primary)
-                .child(name.to_owned()),
-        )
+        .child(ui::ViewElement::new(WorkspaceCardTitle {
+            name: name.to_owned(),
+            sync,
+            palette,
+        }))
 }
 
 pub(super) fn quick_actions(

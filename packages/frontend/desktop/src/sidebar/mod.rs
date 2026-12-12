@@ -31,6 +31,7 @@ pub(crate) mod popover;
 pub(crate) mod template_menu;
 mod tree_menu;
 mod user_info;
+mod workspace_sync;
 use controls::{quick_actions, workspace_header};
 use link_picker::link_picker;
 use tree_menu::tree_popup;
@@ -417,7 +418,14 @@ pub(crate) fn render_sidebar(
         .pt(px(8.0))
         .pb(px(HEADER_BOTTOM_PAD))
         .child(workspace_header(
-            sidebar, switch, store, cloud, prefs_path, locale, palette, cx,
+            sidebar,
+            switch,
+            store,
+            cloud,
+            prefs_path,
+            (locale, theme),
+            palette,
+            cx,
         ))
         .child(quick_actions(
             sidebar,
