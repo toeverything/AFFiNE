@@ -543,7 +543,7 @@ impl PlaygroundView {
         {
             self.state
                 .workspace
-                .list_pages()
+                .list_pages_shared()
                 .map(|pages| pages.iter().any(|p| p.id == doc_id))
                 .unwrap_or(false)
         } else {
@@ -663,5 +663,104 @@ impl PlaygroundView {
             .insert(doc_id.to_string(), summary.title.clone());
         self.env_rev += 1;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use blocksuite_playground_doc::{
+        session::WorkspaceSession,
+        wire::{DocMessage, RoomBinaryFrame, decode_binary_frame},
+    };
+
+    use crate::{
+        PlaygroundOptions,
+        directory::{EditorDocId, EditorDocMode, EditorDocSummary},
+        room_client::{RoomCommand, RoomConfig, RoomFrame, RoomLink, RoomProtocol},
+        tests::open,
+        view_room::RoomRuntime,
+    };
+
+    #[test]
+    fn linked_doc_creates_missing_blocks_and_broadcasts_only_new_updates() {
+        let session = open(320, 480, PlaygroundOptions::default());
+        session.view(|view, _| {
+            let room = view.state.workspace.room().to_owned();
+            let mut peer = WorkspaceSession::new(&room, 2).unwrap();
+            view.state
+                .workspace
+                .create_page("existing", "Existing", 1)
+                .unwrap();
+            peer.apply_root_update_v1(&view.state.workspace.root().encode_update_v1().unwrap())
+                .unwrap();
+
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            let sink = sent.clone();
+            let (_tx, rx) = async_channel::unbounded();
+            view.room = Some(RoomRuntime {
+                config: RoomConfig::new(&room, None),
+                protocol: RoomProtocol::new(&room),
+                error: None,
+                link: RoomLink::from_parts(rx, move |cmd| {
+                    if let RoomCommand::Send(RoomFrame::Binary(bytes)) = cmd {
+                        sink.borrow_mut().push(decode_binary_frame(&bytes).unwrap());
+                    }
+                }),
+            });
+
+            for (id, title, expected) in [
+                ("existing", "Existing", vec!["existing"]),
+                ("new", "New", vec![room.as_str(), "new"]),
+            ] {
+                let summary = EditorDocSummary {
+                    id: EditorDocId::new(id),
+                    title: title.into(),
+                    mode: EditorDocMode::Page,
+                    updated_at_ms: 2,
+                };
+                view.ensure_workspace_page_and_broadcast(&summary, 2)
+                    .unwrap();
+                let updates = sent.take();
+                assert_eq!(updates.len(), expected.len());
+                for (frame, expected_id) in updates.into_iter().zip(expected) {
+                    let RoomBinaryFrame::Doc {
+                        doc_id,
+                        message: DocMessage::Update(update),
+                    } = frame
+                    else {
+                        panic!("expected a document update");
+                    };
+                    assert_eq!(doc_id, expected_id);
+                    if doc_id == room {
+                        peer.apply_root_update_v1(&update).unwrap();
+                    } else {
+                        peer.ensure_page(&doc_id)
+                            .unwrap()
+                            .apply_remote_update_v1(&update)
+                            .unwrap();
+                    }
+                }
+
+                view.ensure_workspace_page_and_broadcast(&summary, 3)
+                    .unwrap();
+                assert!(sent.borrow().is_empty());
+                for workspace in [&view.state.workspace, &peer] {
+                    let pages = workspace.list_pages_shared().unwrap();
+                    let mut entries = pages.iter().filter(|page| page.id == id);
+                    assert_eq!(entries.next().unwrap().title, title);
+                    assert!(entries.next().is_none());
+                    let page = workspace.page(id).unwrap().read_page_snapshot().unwrap();
+                    assert_eq!(page.title(), title);
+                    assert_eq!(page.block_count(), 4);
+                    let root = page.root.as_ref().unwrap();
+                    assert_eq!(root.id, format!("page-{id}"));
+                    assert_eq!(root.children[0].id, format!("surface-{id}"));
+                    assert_eq!(root.children[1].id, format!("note-{id}"));
+                    assert_eq!(root.children[1].children[0].id, format!("para-{id}"));
+                }
+            }
+        });
     }
 }

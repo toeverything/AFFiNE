@@ -375,19 +375,18 @@ impl RoomProtocol {
 
     /// Start the handshake of every page listed in the root document that has none yet.
     fn pull_known_pages(&mut self, state: &mut DocState, effects: &mut RoomEffects) -> DocResult {
-        let page_ids: Vec<String> = state
-            .workspace
-            .list_pages()?
-            .into_iter()
-            .map(|page| page.id)
+        let pages = state.workspace.list_pages_shared()?;
+        let page_ids: Vec<&str> = pages
+            .iter()
+            .map(|page| page.id.as_str())
             .filter(|id| {
                 self.sync
-                    .get(id)
+                    .get(*id)
                     .is_none_or(|sync| sync.phase() == DocSyncPhase::Idle)
             })
             .collect();
         for page_id in page_ids {
-            self.begin_pull(state, &page_id, effects)?;
+            self.begin_pull(state, page_id, effects)?;
         }
         Ok(())
     }
@@ -675,5 +674,129 @@ mod tests {
             protocol.status(),
             RoomStatus::Offline("relay stopped".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod page_handshake_tests {
+    use super::*;
+    use blocksuite_playground_doc::schema::BlockSpec;
+    use y_octo::{Any, SessionValue, TypePath, TypeTarget};
+
+    fn assert_step1_frames(state: &DocState, frames: &[RoomFrame], expected: &[&str]) {
+        assert_eq!(frames.len(), expected.len());
+        for (frame, id) in frames.iter().zip(expected) {
+            let RoomFrame::Binary(bytes) = frame else {
+                panic!("expected a binary frame");
+            };
+            let RoomBinaryFrame::Doc {
+                doc_id,
+                message: DocMessage::Step1(sv),
+            } = decode_binary_frame(bytes).unwrap()
+            else {
+                panic!("expected Step1");
+            };
+            assert_eq!(doc_id, *id);
+            assert_eq!(sv, state.workspace.encode_state_vector_v1(id).unwrap());
+        }
+    }
+
+    #[test]
+    fn root_update_and_reconnect_pull_active_ids_in_order_with_duplicates() {
+        let room = "room";
+        let mut state = DocState::new(room, 1).unwrap();
+        let mut peer = DocState::new(room, 2).unwrap();
+        peer.workspace.initialize_meta().unwrap();
+        state
+            .workspace
+            .apply_root_update_v1(&peer.workspace.root().encode_update_v1().unwrap())
+            .unwrap();
+        state
+            .workspace
+            .ensure_page("a")
+            .unwrap()
+            .add_block("page", BlockSpec::Page { title: "A".into() }, None, None, 0)
+            .unwrap();
+        assert_ne!(state.workspace.encode_state_vector_v1("a").unwrap(), [0]);
+
+        let mut protocol = RoomProtocol::new(room);
+        protocol.on_open(&mut state, 0).unwrap();
+        let mut prior = RoomEffects::default();
+        protocol.begin_pull(&mut state, "b", &mut prior).unwrap();
+        protocol.sync.insert("c".into(), DocSyncState::new("c"));
+        for id in [room, "b", "c"] {
+            let ready =
+                RoomFrame::Text(serde_json::json!({ "type": "ready", "docId": id }).to_string());
+            protocol.on_frame(&mut state, &ready, 1).unwrap();
+        }
+
+        let items = [
+            ("a", false),
+            ("b", false),
+            ("a", false),
+            ("c", false),
+            ("trash", true),
+        ]
+        .into_iter()
+        .map(|(id, trash)| {
+            SessionValue::Map(vec![
+                ("id".into(), SessionValue::Any(Any::String(id.into()))),
+                (
+                    "trash".into(),
+                    SessionValue::Any(if trash { Any::True } else { Any::False }),
+                ),
+            ])
+        })
+        .collect();
+        let update = peer
+            .workspace
+            .root_mut()
+            .array_push(
+                &TypeTarget::Path(TypePath::root("meta").key("pages")),
+                items,
+            )
+            .unwrap()
+            .unwrap()
+            .update;
+        let frame = binary(&RoomBinaryFrame::Doc {
+            doc_id: room.into(),
+            message: DocMessage::Update(update),
+        })
+        .unwrap();
+        let effects = protocol.on_frame(&mut state, &frame, 2).unwrap();
+        assert!(effects.doc_changed);
+        let pages = state.workspace.list_pages_shared().unwrap();
+        assert_eq!(
+            pages
+                .iter()
+                .map(|page| page.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "a", "c"]
+        );
+        assert_eq!(state.workspace.list_all_pages().unwrap()[4].id, "trash");
+        assert_step1_frames(&state, &effects.outbound, &["a", "a", "c"]);
+        for (id, ready) in [("a", false), ("b", true), ("c", false)] {
+            assert_eq!(protocol.sync[id].phase(), DocSyncPhase::Pulling);
+            assert_eq!(protocol.ready.get(id), Some(&ready));
+        }
+        assert_eq!(protocol.status(), RoomStatus::Syncing { pending: 2 });
+        assert!(!protocol.sync.contains_key("trash"));
+        assert!(!protocol.ready.contains_key("trash"));
+
+        protocol.on_close("closed");
+        let effects = protocol.on_open(&mut state, 3).unwrap();
+        let RoomFrame::Binary(awareness) = &effects.outbound[0] else {
+            panic!("expected a binary frame");
+        };
+        assert!(matches!(
+            decode_binary_frame(awareness).unwrap(),
+            RoomBinaryFrame::Awareness(_)
+        ));
+        assert_step1_frames(&state, &effects.outbound[1..], &[room, "a", "b", "a", "c"]);
+        assert_eq!(protocol.status(), RoomStatus::Syncing { pending: 4 });
+        for id in [room, "a", "b", "c"] {
+            assert_eq!(protocol.sync[id].phase(), DocSyncPhase::Pulling);
+            assert_eq!(protocol.ready.get(id), Some(&false));
+        }
     }
 }
