@@ -283,7 +283,7 @@ fn build_model(
         }
         NavTarget::Tag(tag_id) if tag_id.is_empty() => {
             let mut tag_counts: HashMap<&str, usize> = HashMap::with_capacity(ws.tags.len());
-            for d in docs.iter().filter(|d| !d.trashed) {
+            for d in docs.iter().filter(|d| d.appears_in_doc_lists()) {
                 for (i, tag) in d.tags.iter().enumerate() {
                     if !d.tags[..i].contains(tag) {
                         *tag_counts.entry(tag.as_str()).or_insert(0) += 1;
@@ -314,7 +314,7 @@ fn build_model(
                 .iter()
                 .find(|(id, _)| id == tag_id)
                 .map_or_else(|| tag_id.clone(), |(_, name)| name.clone());
-            let rows = doc_rows(&|d| !d.trashed && d.tags.contains(tag_id));
+            let rows = doc_rows(&|d| d.appears_in_doc_lists() && d.tags.contains(tag_id));
             drilldown(
                 title,
                 NavTarget::Tag(String::new()),
@@ -347,9 +347,7 @@ fn build_model(
             }
             let mut sorted: Vec<_> = docs
                 .iter()
-                .filter(|doc| {
-                    !doc.trashed && (doc.journal_date.is_none() || !doc.body_preview.is_empty())
-                })
+                .filter(|doc| doc.appears_in_doc_lists())
                 .collect();
             sorted.sort_by_key(|doc| {
                 (

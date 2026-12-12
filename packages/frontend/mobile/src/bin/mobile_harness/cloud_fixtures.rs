@@ -256,6 +256,7 @@ pub(super) fn seed_signed_in_alice(state: &mut MobileAppState) -> AccountScope {
             title: title.to_string(),
             body_preview: body.to_string(),
             tags: Vec::new(),
+            updated_date_ms: Some(ts),
             updated_at_ms: ts,
             is_favorite: fav,
             trashed: false,

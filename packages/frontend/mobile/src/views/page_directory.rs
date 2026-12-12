@@ -346,6 +346,7 @@ pub(super) fn drain_editor_events(
                         title,
                         body_preview: String::new(),
                         tags: Vec::new(),
+                        updated_date_ms: Some(updated_at_ms),
                         updated_at_ms,
                         is_favorite: false,
                         trashed: false,

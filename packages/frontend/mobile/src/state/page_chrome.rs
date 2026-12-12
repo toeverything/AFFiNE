@@ -358,7 +358,7 @@ impl MobileAppState {
             if let Some(ms) = on_day(created_ms.and_then(stored_doc_time)) {
                 created.push((ms, doc.id.clone()));
             }
-            if let Some(ms) = on_day(stored_doc_time(doc.updated_at_ms)) {
+            if let Some(ms) = on_day(doc.updated_date_ms.and_then(stored_doc_time)) {
                 updated.push((ms, doc.id.clone()));
             }
         }
@@ -657,6 +657,20 @@ mod tests {
                 "offset {offset}, created {created}"
             );
         }
+    }
+
+    #[test]
+    fn journal_activity_keeps_creation_out_of_updated_when_the_update_time_is_absent() {
+        let mut state = state_on("2025-11-24");
+        let ws = state.active_workspace_mut();
+        let doc = ws.doc_mut("doc-sync").expect("doc");
+        let created = doc.updated_at_ms;
+        doc.updated_date_ms = None;
+        ws.doc_created_ms.insert("doc-sync".into(), created);
+
+        let activity = state.journal_activity("doc-journal").expect("journal");
+        assert!(activity.created.iter().any(|id| id == "doc-sync"));
+        assert!(!activity.updated.iter().any(|id| id == "doc-sync"));
     }
 
     #[test]

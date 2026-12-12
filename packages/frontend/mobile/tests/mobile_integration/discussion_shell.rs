@@ -449,6 +449,7 @@ fn doc(id: &str, title: &str) -> MobileDocRecord {
         title: title.into(),
         body_preview: String::new(),
         tags: Vec::new(),
+        updated_date_ms: Some(1_764_310_000_000),
         updated_at_ms: 1_764_310_000_000,
         is_favorite: false,
         trashed: false,

@@ -1217,6 +1217,7 @@ mod tests {
                 title: (*doc_id).into(),
                 body_preview: String::new(),
                 tags: Vec::new(),
+                updated_date_ms: Some(1_000),
                 updated_at_ms: 1_000,
                 is_favorite: false,
                 trashed: false,

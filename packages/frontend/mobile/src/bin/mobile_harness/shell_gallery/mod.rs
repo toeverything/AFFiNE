@@ -326,6 +326,7 @@ fn gallery_shots() -> Vec<ShotSpec> {
                         title: format!("Spec Document #{i:02}"),
                         body_preview: format!("Body preview for document #{i:02}."),
                         tags: Vec::new(),
+                        updated_date_ms: Some(1_764_000_000 + i as i64),
                         updated_at_ms: 1_764_000_000 + i as i64,
                         is_favorite: false,
                         trashed: false,

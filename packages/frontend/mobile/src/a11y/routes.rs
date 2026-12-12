@@ -554,6 +554,7 @@ mod tests {
                 } else {
                     Vec::new()
                 },
+                updated_date_ms: Some(10_000 + i as i64),
                 updated_at_ms: 10_000 + i as i64,
                 is_favorite: false,
                 trashed: false,

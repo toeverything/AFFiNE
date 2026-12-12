@@ -142,6 +142,7 @@ fn cloud_page() -> MobileAppState {
         title: "Team plan".into(),
         body_preview: String::new(),
         tags: Vec::new(),
+        updated_date_ms: Some(1_764_310_000_000),
         updated_at_ms: 1_764_310_000_000,
         is_favorite: false,
         trashed: false,

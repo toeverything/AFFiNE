@@ -10,7 +10,7 @@ use std::{
 
 use affine_client::{
     BlobUploadState, FolderForestCache, LinkGraph, NavHistory, Scope, WorkspaceSyncStatus,
-    domain::{CollectionRule, CompiledCollection, DocFacts, PropertyKind},
+    domain::{CollectionRule, CompiledCollection, DocFacts, PropertyKind, is_empty_journal},
 };
 use affine_i18n::Key;
 use affine_store::{
@@ -86,14 +86,14 @@ fn collection_facts<'a>(d: &'a MobileDocRecord, ws: &'a WorkspaceData) -> DocFac
         },
         page_width: ws.doc_page_widths.get(&d.id).map(String::as_str),
         favorite: d.is_favorite,
-        journal: d.journal_date.is_some(),
+        journal: d.has_journal_date(),
         trashed: d.trashed,
         created: ws
             .doc_created_ms
             .get(&d.id)
             .copied()
             .and_then(stored_doc_time),
-        updated: stored_doc_time(d.updated_at_ms),
+        updated: d.updated_date_ms.and_then(stored_doc_time),
     }
 }
 
@@ -333,7 +333,7 @@ impl WorkspaceData {
         let compiled = (!rules.is_empty()).then(|| CompiledCollection::new(rules));
         let mut scratch = String::new();
         docs.iter().filter(move |doc| {
-            !doc.trashed
+            doc.appears_in_doc_lists()
                 && (explicit_ids.contains(doc.id.as_str())
                     || compiled.as_ref().is_some_and(|rules| {
                         rules.matches(&collection_facts(doc, self), &mut scratch)
@@ -352,9 +352,12 @@ impl WorkspaceData {
         self.doc_roles.insert(doc_id.to_string(), role);
     }
 
-    /// Count of non-trashed documents in this workspace.
+    /// Count of documents in this workspace's Docs list.
     pub fn active_doc_count(&self) -> usize {
-        self.docs.iter().filter(|d| !d.trashed).count()
+        self.docs
+            .iter()
+            .filter(|d| d.appears_in_doc_lists())
+            .count()
     }
 
     /// Documents in display order.
@@ -588,6 +591,9 @@ pub struct MobileDocRecord {
     pub title: String,
     pub body_preview: String,
     pub tags: Vec<String>,
+    /// Time from the document metadata. `None` means the update time is absent.
+    pub updated_date_ms: Option<i64>,
+    /// Time for display and sorting, with the creation time as a fallback.
     pub updated_at_ms: i64,
     pub is_favorite: bool,
     pub trashed: bool,
@@ -599,6 +605,16 @@ pub struct MobileDocRecord {
 }
 
 impl MobileDocRecord {
+    fn has_journal_date(&self) -> bool {
+        self.journal_date
+            .as_ref()
+            .is_some_and(|date| !date.is_empty())
+    }
+
+    pub(crate) fn appears_in_doc_lists(&self) -> bool {
+        !self.trashed && !is_empty_journal(self.has_journal_date(), self.updated_date_ms)
+    }
+
     /// Localized display title, falling back to the locale's untitled placeholder when empty.
     pub fn display_title(&self, locale: Locale) -> String {
         if self.title.trim().is_empty() {

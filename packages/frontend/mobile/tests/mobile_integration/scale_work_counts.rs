@@ -114,6 +114,7 @@ fn scale_state(n: usize) -> MobileAppState {
             "Long multi-line English preview for document #{i:05}: deterministic virtualization keeps fixed row height, prevents spacer drift across deep scrolling, and clamps overflowing prose cleanly inside mobile Home cards without changing viewport layout."
         ),
         tags: Vec::new(),
+        updated_date_ms: Some(1_764_000_000 + i as i64),
         updated_at_ms: 1_764_000_000 + i as i64,
         is_favorite: i % 50 == 0,
         trashed: false,

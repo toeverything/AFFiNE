@@ -73,6 +73,7 @@ fn scale_state(n: usize) -> MobileAppState {
         title: format!("Spec Document #{i:05}"),
         body_preview: format!("Body preview for scale document #{i:05}."),
         tags: vec!["rust".into()],
+        updated_date_ms: Some(1_764_000_000 + i as i64),
         updated_at_ms: 1_764_000_000 + i as i64,
         is_favorite: i % 50 == 0,
         trashed: false,

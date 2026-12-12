@@ -770,6 +770,7 @@ mod tests {
                 title: "Long".into(),
                 body_preview: String::new(),
                 tags: Vec::new(),
+                updated_date_ms: Some(1),
                 updated_at_ms: 1,
                 is_favorite: false,
                 trashed: false,

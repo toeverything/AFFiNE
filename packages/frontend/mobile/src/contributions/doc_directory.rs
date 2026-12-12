@@ -13,7 +13,11 @@ use ui::{App, WeakEntity};
 use super::{DocScope, LiveEditorState};
 #[cfg(all(test, not(target_family = "wasm")))]
 use super::{WindowContributions, tests::MobileTestHost};
-use crate::{MobileShellView, state::MobileCollection, workspace_bridge::MobileWorkspaceBridge};
+use crate::{
+    MobileShellView,
+    state::{MobileCollection, MobileDocRecord},
+    workspace_bridge::MobileWorkspaceBridge,
+};
 
 /// Read-only document summary exposed to contributed views.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +27,17 @@ pub struct DocDirectoryEntry {
     pub primary_mode: DocMode,
 }
 
-/// A workspace tag and the IDs of its non-trashed documents.
+impl From<&MobileDocRecord> for DocDirectoryEntry {
+    fn from(doc: &MobileDocRecord) -> Self {
+        Self {
+            doc_id: doc.id.clone(),
+            title: doc.title.clone(),
+            primary_mode: doc.primary_mode,
+        }
+    }
+}
+
+/// A workspace tag and the IDs of its visible documents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagDirectoryEntry {
     pub id: String,
@@ -32,7 +46,7 @@ pub struct TagDirectoryEntry {
     pub doc_ids: Vec<String>,
 }
 
-/// A workspace collection and the IDs of its non-trashed documents.
+/// A workspace collection and the IDs of its visible documents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectionDirectoryEntry {
     pub id: String,
@@ -64,10 +78,21 @@ pub(super) struct LiveDirectory {
     tag_colors: BTreeMap<String, String>,
     collection_definitions: Vec<MobileCollection>,
     accessible: bool,
-    docs: Vec<DocDirectoryEntry>,
+    docs: Vec<DirectoryDoc>,
     tags: Vec<TagDirectoryEntry>,
     collections: Vec<CollectionDirectoryEntry>,
     workspace_bridge: Option<Arc<Mutex<MobileWorkspaceBridge>>>,
+}
+
+struct DirectoryDoc {
+    entry: DocDirectoryEntry,
+    listed: bool,
+}
+
+impl LiveDirectory {
+    fn matches_scope(&self, scope: &DocScope) -> bool {
+        self.accessible && self.account == scope.account && self.workspace_id == scope.workspace_id
+    }
 }
 
 /// Read-only handle to the active workspace's non-trashed documents.
@@ -95,7 +120,7 @@ impl ShellDocDirectory {
         }
     }
 
-    /// Return all non-trashed documents of `scope`'s workspace in recency order.
+    /// Return the documents visible in the workspace's Docs list in recency order.
     pub fn list_docs(&self, scope: &DocScope, cx: &App) -> Vec<DocDirectoryEntry> {
         if !self.live.borrow().rendering.get()
             && let Some(shell) = self.shell.upgrade()
@@ -103,11 +128,13 @@ impl ShellDocDirectory {
             return shell.read(cx).read_workspace_docs(scope);
         }
         let cached = self.directory.borrow();
-        if cached.accessible
-            && cached.account == scope.account
-            && cached.workspace_id == scope.workspace_id
-        {
-            cached.docs.clone()
+        if cached.matches_scope(scope) {
+            cached
+                .docs
+                .iter()
+                .filter(|doc| doc.listed)
+                .map(|doc| doc.entry.clone())
+                .collect()
         } else {
             Vec::new()
         }
@@ -118,17 +145,34 @@ impl ShellDocDirectory {
         if doc_id.is_empty() {
             return None;
         }
-        self.list_docs(scope, cx)
-            .into_iter()
-            .find(|entry| entry.doc_id == doc_id)
+        if !self.live.borrow().rendering.get()
+            && let Some(shell) = self.shell.upgrade()
+        {
+            let shell = shell.read(cx);
+            if !shell.directory_scope_is_accessible(scope) {
+                return None;
+            }
+            return shell
+                .state
+                .active_workspace()
+                .doc(doc_id)
+                .filter(|doc| !doc.trashed)
+                .map(DocDirectoryEntry::from);
+        }
+        let cached = self.directory.borrow();
+        cached
+            .matches_scope(scope)
+            .then(|| cached.docs.iter().find(|doc| doc.entry.doc_id == doc_id))
+            .flatten()
+            .map(|doc| doc.entry.clone())
     }
 
-    /// Return the tags and their non-trashed members in the active workspace.
+    /// Return the tags and their visible members in the active workspace.
     pub fn list_tags(&self, scope: &DocScope, cx: &App) -> Vec<TagDirectoryEntry> {
         self.read_groups(scope, cx, collect_tags, |cached| &cached.tags)
     }
 
-    /// Return the collections and their non-trashed members in the active workspace.
+    /// Return the collections and their visible members in the active workspace.
     pub fn list_collections(&self, scope: &DocScope, cx: &App) -> Vec<CollectionDirectoryEntry> {
         self.read_groups(scope, cx, collect_collections, |cached| &cached.collections)
     }
@@ -152,17 +196,14 @@ impl ShellDocDirectory {
             };
         }
         let cached = self.directory.borrow();
-        if cached.accessible
-            && cached.account == scope.account
-            && cached.workspace_id == scope.workspace_id
-        {
+        if cached.matches_scope(scope) {
             cached_entries(&cached).to_vec()
         } else {
             Vec::new()
         }
     }
 
-    /// Query non-trashed documents of `scope`'s workspace matching `query` (case-insensitive
+    /// Query visible documents of `scope`'s workspace matching `query` (case-insensitive
     /// substring match on title), returning at most `limit` matches in recency order.
     pub fn query_docs(
         &self,
@@ -257,7 +298,10 @@ impl MobileShellView {
         if !self.directory_scope_is_accessible(scope) {
             return Vec::new();
         }
-        collect_active_workspace_docs(self)
+        sorted_workspace_docs(self, MobileDocRecord::appears_in_doc_lists)
+            .into_iter()
+            .map(DocDirectoryEntry::from)
+            .collect()
     }
 
     pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
@@ -305,7 +349,13 @@ impl MobileShellView {
             live.docs_rev = Some(docs_rev);
             live.accessible = accessible;
             live.docs = if accessible {
-                collect_active_workspace_docs(self)
+                sorted_workspace_docs(self, |doc| !doc.trashed)
+                    .into_iter()
+                    .map(|doc| DirectoryDoc {
+                        entry: doc.into(),
+                        listed: doc.appears_in_doc_lists(),
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -333,29 +383,33 @@ impl MobileShellView {
     }
 }
 
-fn collect_active_workspace_docs(shell: &MobileShellView) -> Vec<DocDirectoryEntry> {
-    let mut docs: Vec<(&crate::MobileDocRecord, i64)> = shell
+fn sorted_workspace_docs(
+    shell: &MobileShellView,
+    keep: impl Fn(&MobileDocRecord) -> bool,
+) -> Vec<&MobileDocRecord> {
+    let mut docs: Vec<_> = shell
         .state
         .active_workspace()
-        .docs
+        .docs()
         .iter()
-        .filter(|doc| !doc.trashed)
-        .map(|doc| (doc, doc.updated_at_ms))
+        .filter(|doc| keep(doc))
         .collect();
-    docs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
-    docs.into_iter()
-        .map(|(doc, _)| DocDirectoryEntry {
-            doc_id: doc.id.clone(),
-            title: doc.title.clone(),
-            primary_mode: doc.primary_mode,
-        })
-        .collect()
+    docs.sort_by(|a, b| {
+        b.updated_at_ms
+            .cmp(&a.updated_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    docs
 }
 
 fn collect_tags(shell: &MobileShellView) -> Vec<TagDirectoryEntry> {
     let workspace = shell.state.active_workspace();
     let mut members: HashMap<&str, Vec<&String>> = HashMap::new();
-    for doc in workspace.docs().iter().filter(|doc| !doc.trashed) {
+    for doc in workspace
+        .docs()
+        .iter()
+        .filter(|doc| doc.appears_in_doc_lists())
+    {
         for tag in &doc.tags {
             let docs = members.entry(tag).or_default();
             if docs.last() != Some(&&doc.id) {
@@ -416,6 +470,145 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn journal_visibility_updates_docs_groups_and_directory_at_the_same_display_time() {
+        use affine_client::{DirectKind, NavTarget, Origin, domain::CollectionRule};
+
+        use crate::{
+            MobileRoute,
+            explorer_model::{RowAction, explorer_model},
+        };
+
+        let host = MobileTestHost::open(None, None);
+        let origin = Origin::Direct(DirectKind::AllDocs);
+        let (directory, scope) = host.update(|shell, _, cx| {
+            let ws = shell.state.active_workspace_mut();
+            ws.tags = vec![("sample".into(), "Sample".into())];
+            ws.collections = vec![
+                MobileCollection {
+                    id: "manual".into(),
+                    name: "Manual".into(),
+                    doc_ids: ws.docs().iter().map(|doc| doc.id.clone()).collect(),
+                },
+                MobileCollection {
+                    id: "rule".into(),
+                    name: "Rule".into(),
+                    doc_ids: Vec::new(),
+                },
+            ];
+            ws.set_collection_rules("rule", vec![CollectionRule::HasTag("sample".into())]);
+            for doc in ws.docs_mut() {
+                doc.tags = vec!["sample".into()];
+            }
+            let plain = ws.doc_mut("doc-arch").unwrap();
+            plain.updated_date_ms = None;
+            plain.journal_date = Some(String::new());
+            let edited = ws.doc_mut("doc-sync").unwrap();
+            edited.journal_date = Some("2026-12-08".into());
+            edited.body_preview.clear();
+            let legacy = ws.doc_mut("doc-journal").unwrap();
+            legacy.updated_date_ms = None;
+            assert!(!legacy.body_preview.is_empty());
+            let created = legacy.updated_at_ms;
+            ws.doc_created_ms.insert("doc-journal".into(), created);
+
+            assert!(shell.state.open_journal_date("2026-12-09", 0.0));
+            assert_eq!(shell.state.route, MobileRoute::Page("doc-journal".into()));
+            shell
+                .state
+                .navigate_target(NavTarget::AllDocs, origin.clone());
+            let scope = shell.doc_scope("");
+            let directory = WindowContributions { shell }.doc_directory();
+            cx.notify();
+            (directory, scope)
+        });
+        host.pump();
+
+        let docs = |model: &crate::explorer_model::ExplorerModel| {
+            let mut ids: Vec<_> = model
+                .rows
+                .iter()
+                .filter_map(|row| match &row.action {
+                    RowAction::Doc(id) => Some(id.to_string()),
+                    _ => None,
+                })
+                .collect();
+            ids.sort();
+            ids
+        };
+        for updated in [false, true] {
+            let expected = if updated {
+                vec!["doc-arch", "doc-journal", "doc-sync"]
+            } else {
+                vec!["doc-arch", "doc-sync"]
+            };
+            host.update(|shell, _, cx| {
+                let state = &mut shell.state;
+                if updated {
+                    let legacy = state.active_workspace_mut().doc_mut("doc-journal").unwrap();
+                    legacy.updated_date_ms = Some(legacy.updated_at_ms);
+                }
+                assert_eq!(docs(&explorer_model(state)), expected);
+                assert_eq!(state.active_workspace().active_doc_count(), expected.len());
+                for target in [
+                    NavTarget::Tag("sample".into()),
+                    NavTarget::Collection("manual".into()),
+                    NavTarget::Collection("rule".into()),
+                ] {
+                    state.navigate_target(target, origin.clone());
+                    assert_eq!(docs(&explorer_model(state)), expected);
+                }
+                for (target, len) in [
+                    (NavTarget::Tag(String::new()), 1),
+                    (NavTarget::Collection(String::new()), 2),
+                ] {
+                    state.navigate_target(target, origin.clone());
+                    let model = explorer_model(state);
+                    assert_eq!(model.rows.len(), len);
+                    assert!(model.rows.iter().all(|row| row.count == expected.len()));
+                }
+                state.navigate_target(NavTarget::Trash, origin.clone());
+                assert_eq!(docs(&explorer_model(state)), ["doc-trash"]);
+                state.navigate_target(NavTarget::AllDocs, origin.clone());
+                let _ = explorer_model(state);
+                cx.notify();
+            });
+            host.pump();
+
+            for rendering in [false, true] {
+                directory.live.borrow().rendering.set(rendering);
+                host.app.update(|cx| {
+                    let mut ids: Vec<_> = directory
+                        .list_docs(&scope, cx)
+                        .into_iter()
+                        .map(|doc| doc.doc_id)
+                        .collect();
+                    ids.sort();
+                    assert_eq!(ids, expected);
+                    let tags = directory.list_tags(&scope, cx);
+                    let collections = directory.list_collections(&scope, cx);
+                    assert_eq!(tags.len(), 1);
+                    assert_eq!(collections.len(), 2);
+                    for mut ids in tags
+                        .into_iter()
+                        .map(|tag| tag.doc_ids)
+                        .chain(collections.into_iter().map(|collection| collection.doc_ids))
+                    {
+                        ids.sort();
+                        assert_eq!(ids, expected);
+                    }
+                    assert_eq!(
+                        directory.query_docs(&scope, "Journal", 10, cx).len(),
+                        usize::from(updated)
+                    );
+                    assert!(directory.get_doc(&scope, "doc-journal", cx).is_some());
+                    assert!(directory.get_doc(&scope, "doc-trash", cx).is_none());
+                });
+            }
+            directory.live.borrow().rendering.set(false);
+        }
+    }
 
     #[test]
     fn doc_directory_lists_scoped_tag_and_collection_members() {

@@ -1225,6 +1225,7 @@ async fn linked_pages_sync_once_to_an_empty_peer_and_keep_receipts_and_trash_aft
             title: title.into(),
             body_preview: String::new(),
             tags: Vec::new(),
+            updated_date_ms: Some(now + 20),
             updated_at_ms: now + 20,
             is_favorite: false,
             trashed: false,

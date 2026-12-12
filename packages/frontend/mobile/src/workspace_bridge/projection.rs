@@ -187,6 +187,7 @@ impl MobileWorkspaceBridge {
                 let unchanged = existing.title == title
                     && existing.tags == page.tags
                     && previous_created_ms == Some(page.create_date_ms)
+                    && existing.updated_date_ms == page.updated_date_ms
                     && existing.updated_at_ms == updated_at_ms
                     && existing.is_favorite == is_favorite
                     && existing.trashed == page.trashed
@@ -195,6 +196,7 @@ impl MobileWorkspaceBridge {
                 if !unchanged && let Some(doc) = ws.doc_mut(&page.id) {
                     doc.title = title.clone();
                     doc.tags = page.tags;
+                    doc.updated_date_ms = page.updated_date_ms;
                     doc.updated_at_ms = updated_at_ms;
                     doc.is_favorite = is_favorite;
                     doc.trashed = page.trashed;
@@ -211,6 +213,7 @@ impl MobileWorkspaceBridge {
                     title: page.title,
                     body_preview: String::new(),
                     tags: page.tags,
+                    updated_date_ms: page.updated_date_ms,
                     updated_at_ms,
                     is_favorite,
                     trashed: page.trashed,

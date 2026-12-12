@@ -59,6 +59,11 @@ pub struct DocFacts<'a> {
     pub updated: Option<i64>,
 }
 
+/// A journal is empty until its workspace metadata has an update time.
+pub fn is_empty_journal(journal: bool, updated: Option<i64>) -> bool {
+    journal && updated.is_none()
+}
+
 impl FilterRule {
     pub fn new(params: FilterParams, scope: Arc<FilterScope>) -> Self {
         let prepared = PreparedFilter::new(

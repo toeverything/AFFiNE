@@ -516,6 +516,7 @@ impl MobileShellView {
                     let update = copy.encode_update_v1().ok()?;
                     doc.id.clone_from(&id);
                     doc.title = title;
+                    doc.updated_date_ms = Some(updated_ms);
                     doc.updated_at_ms = updated_ms;
                     doc.outgoing_edges = edges;
                     doc.is_favorite = false;

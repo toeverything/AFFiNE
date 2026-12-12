@@ -770,6 +770,7 @@ mod tests {
             title: id.into(),
             body_preview: String::new(),
             tags: Vec::new(),
+            updated_date_ms: None,
             updated_at_ms: 0,
             is_favorite: false,
             trashed,

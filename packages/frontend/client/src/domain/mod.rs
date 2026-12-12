@@ -725,7 +725,7 @@ fn entry_facts(entry: &DocDirectoryEntry, favorite: bool, journal: bool) -> DocF
         journal,
         trashed: entry.trashed,
         created: Some(entry.create_date_ms),
-        updated: Some(entry.updated_date_ms.unwrap_or(entry.create_date_ms)),
+        updated: entry.updated_date_ms,
     }
 }
 
@@ -775,6 +775,39 @@ mod tests {
 
     use super::*;
     use crate::doc_directory::StoreBackedDocDirectory;
+
+    #[test]
+    fn updated_at_filter_keeps_a_missing_update_time() {
+        let filter = |method: &str| {
+            FilterRule::new(
+                FilterParams {
+                    kind: "system".into(),
+                    key: "updatedAt".into(),
+                    method: method.into(),
+                    value: None,
+                },
+                Arc::new(FilterScope::default()),
+            )
+        };
+        let mut entry = DocDirectoryEntry {
+            id: DocId::new("page").unwrap(),
+            title: String::new(),
+            mode: DocMode::Page,
+            create_date_ms: 1_794_376_800_000,
+            updated_date_ms: None,
+            trashed: false,
+            tags: Vec::new(),
+        };
+        for (updated, empty) in [(None, true), (Some(entry.create_date_ms), false)] {
+            entry.updated_date_ms = updated;
+            let doc = entry_facts(&entry, false, true);
+            assert_eq!(doc.updated, updated);
+            assert_eq!(is_empty_journal(doc.journal, doc.updated), empty);
+            assert_eq!(filter("is-empty").matches(&doc), Some(empty));
+            assert_eq!(filter("is-not-empty").matches(&doc), Some(!empty));
+            assert!(!is_empty_journal(false, doc.updated));
+        }
+    }
 
     #[test]
     fn domain_service_projects_docs_folders_collections_favorites_journals_and_trash() {

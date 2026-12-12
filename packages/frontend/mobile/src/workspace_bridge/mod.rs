@@ -365,6 +365,7 @@ impl MobileWorkspaceBridge {
                     title: summary.title.clone(),
                     body_preview: String::new(),
                     tags: Vec::new(),
+                    updated_date_ms: None,
                     updated_at_ms: summary.updated_at_ms,
                     is_favorite: false,
                     trashed: false,
