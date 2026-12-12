@@ -1,5 +1,5 @@
 //! End-to-end pointer (`MouseDownEvent`), `set_document` readonly persistence,
-//! empty-calendar clock tracking, and RTL initial horizontal scroll tests for `affine:database`.
+//! touch select editing, empty-calendar clock tracking, and RTL initial scroll for `affine:database`.
 
 use blocksuite_playground_doc::{
     read::BlockContent,
@@ -56,6 +56,255 @@ fn encode_page_bytes(s: &MobileSession) -> Vec<u8> {
             })
             .unwrap()
     })
+}
+
+#[cfg(test)]
+mod select_touch {
+    use super::{
+        BlockContent, BlockSpec, DatabaseSpec, MobileSession, encode_page_bytes, seed_single_db_doc,
+    };
+    use ui::{point, px};
+
+    #[test]
+    fn database_select_cells_on_touch_open_filter_and_commit() {
+        use std::{collections::BTreeMap, time::Duration};
+
+        use blocksuite_editor::database::DatabaseAuthoringHitKind as Hit;
+        use blocksuite_playground_doc::{
+            schema::{DatabaseCellSpec, DatabaseColumnSpec, DatabaseViewSpec, ParagraphType},
+            session::PageDocSession,
+        };
+        use serde_json::json;
+        use ui::{PlatformInput, TouchEvent, TouchId, TouchPhase};
+
+        use crate::{FormFactor, HOME_PAGE_ID, PlaygroundOptions};
+
+        let db_id = "options";
+        for (title_width, column_type) in [
+            (210, "multi-select"),
+            (210, "select"),
+            (130, "multi-select"),
+            (130, "select"),
+        ] {
+            let initial_value = if column_type == "multi-select" {
+                DatabaseCellSpec::MultiSelect(vec!["red".into()])
+            } else {
+                DatabaseCellSpec::Text("red".into())
+            };
+            let spec = DatabaseSpec {
+                title: "Tasks".into(),
+                columns: vec![
+                    DatabaseColumnSpec {
+                        id: "title".into(),
+                        column_type: "title".into(),
+                        name: "Title".into(),
+                        data: json!({}),
+                    },
+                    DatabaseColumnSpec {
+                        id: "tags".into(),
+                        column_type: column_type.into(),
+                        name: "Tags".into(),
+                        data: json!({"options": [
+                            {"id": "red", "value": "Red", "color": "var(--affine-tag-red)"},
+                            {"id": "blue", "value": "Blue", "color": "var(--affine-tag-blue)"}
+                        ]}),
+                    },
+                ],
+                views: vec![DatabaseViewSpec {
+                    id: "table".into(),
+                    name: "Table".into(),
+                    mode: "table".into(),
+                    raw: json!({"columns": [
+                        {"id": "title", "width": title_width}, {"id": "tags", "width": 130}
+                    ]}),
+                }],
+                cells: BTreeMap::from([(
+                    "filled".into(),
+                    BTreeMap::from([("tags".into(), initial_value)]),
+                )]),
+            };
+            let mut doc = seed_single_db_doc("tags", HOME_PAGE_ID, "Project", db_id, spec, 55);
+            let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            for (id, text) in [("empty", "Draft"), ("filled", "Review")] {
+                page.add_block(
+                    id,
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: text.into(),
+                    },
+                    Some(db_id),
+                    None,
+                    4,
+                )
+                .unwrap();
+            }
+            let s = MobileSession::open_with_options(
+                390,
+                844,
+                PlaygroundOptions::for_form_factor(FormFactor::Phone),
+            );
+            s.app.update(|cx| {
+                s.window
+                    .update(cx, |v, _, cx| {
+                        v.set_readonly_immediate(false, cx);
+                        v.set_document(doc, cx);
+                    })
+                    .unwrap()
+            });
+            s.frame();
+            assert!(!s.view(|v| v.is_database_write_readonly()));
+            let cell = |row: &str| {
+                s.app.update(|cx| {
+                    s.window
+                        .update(cx, |v, w, _| {
+                            let hit = v
+                                .database_authoring_hits(db_id)
+                                .iter()
+                                .find(|h| {
+                                    matches!(
+                                        &h.kind,
+                                        Hit::EditCell { row_id, column_id, .. }
+                                            if row_id == row && column_id == "tags"
+                                    )
+                                })
+                                .unwrap_or_else(|| {
+                                    panic!("missing editable {column_type} cell for {row}")
+                                });
+                            let rect = v
+                                .database_local_rect_to_screen(db_id, hit.rect, hit.scrolls_x, w)
+                                .unwrap();
+                            point(px(rect.x + rect.w / 2.0), px(rect.y + rect.h / 2.0))
+                        })
+                        .unwrap()
+                })
+            };
+            let touch = |phase, position| {
+                s.headless.dispatch_input(PlatformInput::Touch(TouchEvent {
+                    id: TouchId(1),
+                    phase,
+                    position,
+                    predicted_position: None,
+                    force: None,
+                }));
+                s.platform.run_until_parked();
+                s.frame()
+            };
+            let tap = |position| {
+                touch(TouchPhase::Started, position);
+                touch(TouchPhase::Ended, position)
+            };
+            let focused = |row: &str, action: &str| {
+                assert!(
+                    s.frame().elements.contains_key("overlay.database_popover")
+                        && s.view(|v| v.has_open_select_popover()),
+                    "picker closed after {action} on {column_type} row {row}, Title {title_width}"
+                );
+                assert!(
+                    s.view(|v| v.database_focused_cell(db_id) == Some((row, "tags"))),
+                    "wrong focus after {action} on {column_type} row {row}, Title {title_width}"
+                );
+            };
+            let before = encode_page_bytes(&s);
+            let commits_before = s.view(|v| v.local_commits());
+            let filled = cell("filled");
+            let empty = cell("empty");
+            touch(TouchPhase::Started, filled);
+            let moved = point(filled.x, filled.y - px(40.0));
+            touch(TouchPhase::Moved, moved);
+            touch(TouchPhase::Ended, moved);
+            assert!(!s.view(|v| v.has_open_select_popover()));
+
+            let first_tap = tap(filled);
+            assert!(
+                first_tap.elements.contains_key("overlay.database_popover"),
+                "picker absent after first tap on {column_type}, Title {title_width}"
+            );
+            focused("filled", "first tap");
+            s.platform.advance_clock(Duration::from_millis(80));
+            tap(filled);
+            focused("filled", "double tap");
+            tap(empty);
+            focused("empty", "switching cells");
+            for id in ["chrome.theme_toggle", "page.title_block"] {
+                let bounds = s.frame().elements[id].bounds;
+                tap(point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ));
+                assert!(!s.view(|v| v.has_open_select_popover()), "tap on {id}");
+                tap(empty);
+                focused("empty", id);
+            }
+            s.key("escape");
+            assert!(!s.view(|v| v.has_open_select_popover()));
+            s.key("enter");
+            focused("empty", "pressing Enter");
+            assert_eq!(encode_page_bytes(&s), before);
+
+            s.type_into_field("Blu");
+            s.frame();
+            let option = s.app.update(|cx| {
+                s.window
+                    .update(cx, |v, w, _| {
+                        let (_, picker) = v
+                            .database_popover_overlay(&v.flow_layout().unwrap(), w)
+                            .unwrap();
+                        let options: Vec<_> = picker
+                            .hits
+                            .iter()
+                            .filter_map(|hit| match &hit.kind {
+                                Hit::SelectToggleOption { option_id, .. } => {
+                                    Some((option_id.as_str(), hit.rect))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let [("blue", rect)] = options.as_slice() else {
+                            panic!("one matching option: {options:?}");
+                        };
+                        point(px(rect.x + rect.w / 2.0), px(rect.y + rect.h / 2.0))
+                    })
+                    .unwrap()
+            });
+            tap(option);
+            assert_eq!(
+                s.view(|v| v.has_open_select_popover()),
+                column_type == "multi-select"
+            );
+            assert_eq!(s.view(|v| v.local_commits()), commits_before + 1);
+            let after = encode_page_bytes(&s);
+            let mut cold = PageDocSession::new(HOME_PAGE_ID, 77).unwrap();
+            cold.apply_remote_update_v1(&after).unwrap();
+            let snapshot = cold.read_page_snapshot().unwrap();
+            let BlockContent::Database(db) = &snapshot.block(db_id).unwrap().content else {
+                panic!("expected a database");
+            };
+            assert_eq!(
+                db.cells[&("empty".into(), "tags".into())].as_string_list(),
+                ["blue"]
+            );
+            assert_eq!(
+                db.cells[&("filled".into(), "tags".into())].as_string_list(),
+                ["red"]
+            );
+
+            s.app.update(|cx| {
+                s.window
+                    .update(cx, |v, _, cx| {
+                        v.set_readonly_immediate(true, cx);
+                    })
+                    .unwrap()
+            });
+            s.frame();
+            assert!(s.view(|v| v.is_database_write_readonly()));
+            for position in [filled, empty] {
+                let frame = tap(position);
+                assert!(!frame.elements.contains_key("overlay.database_popover"));
+                assert!(!s.view(|v| v.has_open_select_popover()));
+            }
+            assert_eq!(encode_page_bytes(&s), after);
+        }
+    }
 }
 
 fn simulate_click_database_hit(

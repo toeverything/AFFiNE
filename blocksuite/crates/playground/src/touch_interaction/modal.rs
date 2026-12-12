@@ -7,7 +7,7 @@ use ui::{Context, InertialDecay, TouchGesture, Window};
 use crate::{
     PlaygroundView,
     overlays::{
-        GRABBER_DISMISS_THRESHOLD_PT, InlineTargetEnd, OverlayEvent, PDF_THUMBNAIL_PANEL_WIDTH,
+        GRABBER_DISMISS_THRESHOLD_PT, OverlayEvent, PDF_THUMBNAIL_PANEL_WIDTH,
         PDF_VIEWER_DESKTOP_HEADER_H, PDF_VIEWER_PHONE_GRABBER_H, PDF_VIEWER_PHONE_HEADER_H,
         PdfViewerEvent, compute_pdf_thumbnail_layout,
     },
@@ -113,17 +113,6 @@ impl PlaygroundView {
                             self.overlays.close_code_lang_picker(now_ms);
                             cx.notify();
                         }
-                    } else if self.has_open_select_popover()
-                        && self
-                            .flow_layout()
-                            .and_then(|layout| self.database_popover_overlay(&layout, window))
-                            .is_some_and(|(_, ov)| !ov.bounds.contains(x, y))
-                    {
-                        self.finish_inline_targets(
-                            InlineTargetEnd::CommitPreedit,
-                            Some(window),
-                            Some(cx),
-                        );
                     }
                 }
                 TouchGesture::PanUpdate { position, .. } => {

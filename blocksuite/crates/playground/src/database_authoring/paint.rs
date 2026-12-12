@@ -574,6 +574,25 @@ impl PlaygroundView {
                 }));
             if idx == 0 {
                 shield = shield.snapshot("overlay.database_popover", None);
+                if self.is_touch_host()
+                    && self.database_record_sheet.is_none()
+                    && self.has_open_select_popover()
+                {
+                    // Touch taps send a mouse press. Only the picker on screen can dismiss on that press.
+                    shield = shield.on_mouse_down_out(cx.listener(
+                        |this, event: &ui::MouseDownEvent, window, cx| {
+                            if event.button == ui::MouseButton::Left
+                                && this.has_open_select_popover()
+                            {
+                                this.finish_inline_targets(
+                                    crate::overlays::InlineTargetEnd::CommitPreedit,
+                                    Some(window),
+                                    Some(cx),
+                                );
+                            }
+                        },
+                    ));
+                }
             }
             out.push(shield.into_any_element());
         }
