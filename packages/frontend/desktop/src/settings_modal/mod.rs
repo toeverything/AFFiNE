@@ -67,7 +67,7 @@ pub(crate) use controls::{FocusStops, ScrollRegion, focus_stop, scroll_area};
 use pages::Page;
 pub(crate) use text_input::SettingsTabInputs;
 pub(crate) use text_input::keyed_input;
-pub(crate) use workspace_profile::{WorkspaceAvatar, workspace_avatar_for_id};
+pub(crate) use workspace_profile::WorkspaceAvatar;
 
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -195,14 +195,6 @@ impl RenderOnce for SettingsModal {
                 .state()
                 .store
                 .clear_last_archive_error();
-        }
-        let avatar_picker = workspace_profile::avatar_picker(window, app);
-        if avatar_picker
-            .read(app)
-            .as_ref()
-            .is_some_and(|open| page != Page::Preference || open.workspace_id != workspace_id)
-        {
-            avatar_picker.update(app, |open, _| *open = None);
         }
         let prop_page = properties_page::PropertiesPageState::keyed(window, app);
         let props_in_scope = (page == Page::Properties).then_some(workspace_id.as_str());
@@ -408,7 +400,6 @@ impl RenderOnce for SettingsModal {
                             && !template_picker::close_if_open(&key_tpl_menu, app)
                             && !language::close_if_open(&key_lang_menu, app)
                             && !editor_page::close_date_format_if_open(&key_date_menu, app)
-                            && !workspace_profile::close_avatar_picker(&avatar_picker, window, app)
                         {
                             let _ =
                                 esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));

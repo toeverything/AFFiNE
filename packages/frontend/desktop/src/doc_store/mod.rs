@@ -46,7 +46,9 @@ pub(crate) use properties::SYSTEM_PROPERTIES;
 pub use properties::TemplateDocSettings;
 pub(crate) use properties::{CustomPropertyRowsCache, CustomRows};
 pub(crate) use skeleton::{build_basic_doc_session, populate_note_and_surface_ids};
+#[cfg(test)]
 pub(crate) use template::read_root_workspace_name;
+pub(crate) use template::read_root_workspace_profile;
 pub use views::DerivedWork;
 pub(crate) use views::{
     DerivedCache, DocViews, FolderChild, QUICK_SEARCH_DOC_LIMIT, SidebarFolderTree,
@@ -291,6 +293,8 @@ impl DesktopDocStore {
         std::mem::swap(&mut self.link_graph, &mut incoming.link_graph);
         self.workspace_buckets.insert(old_idx, incoming);
         self.active_workspace_idx = index;
+        self.derived.workspace_avatar_generation =
+            self.derived.workspace_avatar_generation.wrapping_add(1);
         self.derived.member_labels.clear();
         self.derived.shared_docs = None;
         self.clear_last_archive_error();
@@ -478,6 +482,7 @@ impl DesktopDocStore {
             self.tag_colors = bucket.tag_colors;
             self.link_graph = bucket.link_graph;
             self.reindex_all();
+            self.sync_active_workspace_name_from_root();
             self.touch_meta();
         }
         Some(deleted_id)

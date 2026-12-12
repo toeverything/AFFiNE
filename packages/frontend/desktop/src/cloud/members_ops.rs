@@ -38,6 +38,8 @@ impl DesktopShellView {
         self.collab_runtime.blob_management = ports.blob_management;
         self.collab_runtime.catalog_ports = ports.catalog_ports;
         self.collab_runtime.workspace_name_store = ports.workspace_name_store;
+        self.collab_runtime.workspace_profile_store = ports.workspace_profile_store;
+        self.collab_runtime.workspace_blob_ports = ports.workspace_blob_ports;
         self.collab_runtime.stream_ports = ports.stream_ports;
         self.collab_runtime.opaque_events = ports.opaque_events;
         self.public_reader_runtime.set_reader(ports.public_reader);

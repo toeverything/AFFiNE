@@ -224,7 +224,6 @@ impl DesktopShellView {
         let language = self.state.display_language.as_str();
         let switch = !self.tab_strip_has_sidebar_switch();
         let readonly = self.is_workspace_readonly();
-        let prefs_path = self.state.prefs_path.as_deref();
         let scope = self.doc_scope("");
         let locale = self.state.locale();
         let contrib_nav: Vec<(&'static str, &'static [u8], &'static str)> = self
@@ -246,7 +245,6 @@ impl DesktopShellView {
             ),
             store,
             &self.cloud,
-            prefs_path,
             (rows, &self.dnd),
             active_route,
             &contrib_nav,
@@ -271,7 +269,6 @@ impl DesktopShellView {
                 ),
                 store,
                 &self.cloud,
-                prefs_path,
                 (rows, &self.dnd),
                 active_route,
                 &contrib_nav,
@@ -292,7 +289,6 @@ pub(crate) fn render_sidebar(
     (switch, readonly, ask, invite): (bool, bool, bool, bool),
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
-    prefs_path: Option<&std::path::Path>,
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
     contributed_nav: &[(&'static str, &'static [u8], &'static str)],
@@ -422,7 +418,6 @@ pub(crate) fn render_sidebar(
             switch,
             store,
             cloud,
-            prefs_path,
             (locale, theme),
             palette,
             cx,

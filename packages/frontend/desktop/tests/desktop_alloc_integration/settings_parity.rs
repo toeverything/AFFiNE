@@ -16,7 +16,7 @@ const NAME: &str = "desktop.settings.preference.workspace_name";
 const SAVE: &str = "desktop.settings.preference.save_name";
 const FEEDBACK: &str = "desktop.settings.preference.name_feedback";
 const AVATAR: &str = "desktop.settings.preference.avatar";
-const BLUE: &str = "desktop.settings.preference.avatar.blue";
+const REMOVE_AVATAR: &str = "desktop.settings.preference.avatar.remove";
 const STORAGE: &str = "desktop.settings.storage";
 const ENABLE_CLOUD: &str = "desktop.settings.storage.enable_cloud";
 const SIGN_IN: &str = "desktop.shell.cloud_email";
@@ -178,8 +178,46 @@ fn signed_out_account_card_and_storage_open_sign_in() {
 }
 
 #[test]
-fn workspace_name_save_enter_escape_and_avatar_preset() {
-    let settings = Settings::new(WorkspaceKind::Local);
+fn workspace_name_save_enter_escape_and_avatar_picker() {
+    use affine_desktop::LOCAL_REGISTRY_WORKSPACE_ID;
+    use affine_store::workspace_db::{LOCAL_USER_ID, WorkspaceDb};
+    use y_octo::{
+        Any, DocOptions, DocSession, SessionConfig, SessionTxOrigin, SessionValue, TypeTarget,
+        YTypeKind,
+    };
+
+    let workspace = "local-settings-profile";
+    let mut db = WorkspaceDb::new(workspace, LOCAL_USER_ID, 1);
+    db.initialize_meta().unwrap();
+    let mut root = DocSession::<()>::with_config(
+        DocOptions::from_identity(2, workspace.to_owned()),
+        SessionConfig::default(),
+    );
+    root.apply_update_v1(&db.root().encode_update_v1().unwrap())
+        .unwrap();
+    let meta = TypeTarget::from(root.ensure_root("meta", YTypeKind::Map).unwrap());
+    root.begin_tx(SessionTxOrigin::Untracked).unwrap();
+    let key = affine_store::blob::compute_blob_key(b"synthetic photo");
+    root.map_set(&meta, "avatar".into(), SessionValue::Any(Any::String(key)))
+        .unwrap();
+    root.commit_tx().unwrap();
+    let registry = serde_json::to_vec(&serde_json::json!([
+        { "id": workspace, "name": "Studio fixture", "cloud": false }
+    ]))
+    .unwrap();
+    let stored = BTreeMap::from([
+        (
+            workspace.into(),
+            BTreeMap::from([(workspace.into(), vec![root.encode_update_v1().unwrap()])]),
+        ),
+        (
+            LOCAL_REGISTRY_WORKSPACE_ID.into(),
+            BTreeMap::from([("workspaces".into(), vec![registry])]),
+        ),
+    ]);
+    let (state, _) =
+        DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-02", 0).unwrap();
+    let settings = Settings::open(state);
     settings.click(PREFERENCE);
     settings.rename_draft("Research");
     assert!(settings.has(SAVE));
@@ -208,16 +246,18 @@ fn workspace_name_save_enter_escape_and_avatar_preset() {
         "Workspace"
     );
 
+    assert!(settings.has(REMOVE_AVATAR));
     settings.click(AVATAR);
-    settings.click(BLUE);
-    assert!(!settings.has(BLUE));
+    assert!(
+        settings.has(REMOVE_AVATAR),
+        "canceling the file picker keeps the photo"
+    );
+    assert!(settings.focused(AVATAR));
+    settings.key("tab");
+    assert!(settings.focused(REMOVE_AVATAR));
+    settings.key("enter");
+    assert!(!settings.has(REMOVE_AVATAR));
     settings.click(AVATAR);
-    settings.key("tab");
-    settings.key("tab");
-    settings.key("tab");
-    assert!(settings.focused("desktop.settings.preference.avatar.green"));
-    settings.key("escape");
-    assert!(!settings.has(BLUE));
     assert!(settings.focused(AVATAR));
     settings.key("tab");
     assert!(settings.focused(NAME));

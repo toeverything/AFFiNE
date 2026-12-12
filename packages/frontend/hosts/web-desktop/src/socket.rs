@@ -73,6 +73,21 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = clearWorkspaceNames)]
     pub(crate) fn clear_workspace_names(this: &BrowserCloud, account: &str) -> Result<(), JsValue>;
 
+    #[wasm_bindgen(method, catch, js_name = readProfileRoot)]
+    pub(crate) fn read_profile_root(
+        this: &BrowserCloud,
+        account: &str,
+        id: &str,
+    ) -> Result<js_sys::Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = readProfileBlob)]
+    pub(crate) fn read_profile_blob(
+        this: &BrowserCloud,
+        account: Option<String>,
+        id: &str,
+        key: &str,
+    ) -> Result<js_sys::Promise, JsValue>;
+
     #[wasm_bindgen(method, js_name = loadLastWorkspace)]
     pub(crate) fn load_last_workspace(this: &BrowserCloud) -> Option<String>;
 
@@ -95,6 +110,15 @@ extern "C" {
 
     #[wasm_bindgen(method, js_name = canWrite)]
     pub(crate) fn can_write(this: &WorkspaceIo) -> bool;
+
+    #[wasm_bindgen(method, catch, js_name = writeProfileBlob)]
+    pub(crate) fn write_profile_blob(
+        this: &WorkspaceIo,
+        key: &str,
+        mime: &str,
+        data: &[u8],
+        downloaded: bool,
+    ) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(method)]
     pub(crate) fn frames(this: &WorkspaceIo) -> Array;
 

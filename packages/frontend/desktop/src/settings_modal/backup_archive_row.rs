@@ -18,7 +18,7 @@ use super::{
     controls::{FocusStop, focus_stop_named},
     navigation::bind_action,
     property_row::menu_panel,
-    workspace_profile::workspace_avatar_for_id,
+    workspace_profile::WorkspaceAvatar,
 };
 use crate::{
     DesktopFlexExt as _,
@@ -50,12 +50,7 @@ impl ArchiveRows<'_> {
     ) -> Stateful<Div> {
         let palette = ui.palette;
         let title = display_name(&item, self.locale);
-        let avatar_id = item
-            .original_workspace_id
-            .as_deref()
-            .unwrap_or(&item.archive_id);
-        let avatar =
-            workspace_avatar_for_id(avatar_id, &title, None, ui.app).render(32.0, 4.0, palette);
+        let avatar = WorkspaceAvatar::new(&title, None).render(32.0, 4.0, palette);
         let date = message_row(
             ui::snap_id!("{PREFIX}.item.{index}.deleted"),
             affine_i18n::settings_backup_deleted_on(self.locale, &formatted_date),

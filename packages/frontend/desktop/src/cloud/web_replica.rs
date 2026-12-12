@@ -284,6 +284,7 @@ mod tests {
     #[derive(Default)]
     struct Network {
         ready: bool,
+        refuse_push: bool,
         events: Vec<PeerSyncEvent>,
         queued: Vec<CommitReceipt>,
         sent: Vec<CommitReceipt>,
@@ -345,6 +346,9 @@ mod tests {
                 seq: update.seq,
             };
             let mut network = self.network.lock().unwrap();
+            if network.refuse_push {
+                return Err(affine_client::remote::RemoteError::TransientNetwork);
+            }
             if network.ready {
                 network.sent.push(receipt);
             } else {
@@ -421,6 +425,94 @@ mod tests {
                 .merge_local_doc_update(id, &frame.update, now)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn web_workspace_profile_root_clears_with_one_receipt_and_keeps_a_refused_push() {
+        use crate::doc_store::{PendingUpdates, SessionWriter, read_root_workspace_profile};
+
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: "user".into(),
+        };
+        let avatar = affine_store::blob::compute_blob_key(b"photo");
+        for (name, refuse_push) in [(true, false), (false, false), (false, true)] {
+            let mut store = crate::DesktopDocStore::seed_showcase("2026-12-12");
+            let space = store.active_workspace().id.clone();
+            let mut db = WorkspaceDb::new(&space, &scope.user_id, 1);
+            db.initialize_meta().unwrap();
+            let baseline = db.root().encode_state_vector_v1().unwrap();
+            let mut frames =
+                StoredDocs::from([(space.clone(), vec![db.root().encode_update_v1().unwrap()])]);
+            let shared = web_cloud_workspace(&scope, &space, frames.clone(), [], [], 1)
+                .unwrap()
+                .session;
+            let network = Arc::new(Mutex::new(Network {
+                ready: true,
+                refuse_push,
+                ..Network::default()
+            }));
+            shared
+                .lock()
+                .unwrap()
+                .bind_document_peer(Box::new(TestPeer {
+                    network: network.clone(),
+                }))
+                .unwrap();
+            store.bind_writer(SessionWriter::new(
+                &space,
+                shared.clone(),
+                PendingUpdates::default(),
+                1,
+            ));
+            if name {
+                assert!(store.rename_workspace("Design Lab"));
+            } else {
+                store.set_workspace_avatar_key(&avatar).unwrap();
+            }
+
+            let mut session = shared.lock().unwrap();
+            let mut pending = BTreeMap::new();
+            save_frames(&mut session, &mut frames, &mut pending);
+            assert_eq!(frames[&space].len(), 2);
+            db.apply_remote_root_update(&frames[&space][1]).unwrap();
+            let profile = read_root_workspace_profile(db.root()).unwrap();
+            if name {
+                assert_eq!(profile.name.as_deref(), Some("Design Lab"));
+            } else {
+                assert_eq!(profile.avatar.as_deref(), Some(avatar.as_str()));
+            }
+            let mut host = MemoryHostBridge::new(HostKind::Web, "web-test");
+            if refuse_push {
+                assert!(session.doc_sync().needs_reconcile_push(&space));
+                let mut peer = network.lock().unwrap();
+                assert!(peer.sent.is_empty());
+                peer.refuse_push = false;
+                peer.events.push(PeerSyncEvent::Loaded {
+                    address: session.doc_address(&space).unwrap(),
+                    diff: DocDiff {
+                        state_vector_v1: baseline,
+                        update_v1: vec![0, 0],
+                    },
+                    timestamp_ms: 2,
+                });
+                drop(peer);
+                session.on_tick(&mut host, ORIGIN, 3).unwrap();
+            }
+            {
+                let mut peer = network.lock().unwrap();
+                assert_eq!(peer.sent.len(), 1);
+                let receipt = peer.sent.pop().unwrap();
+                assert_eq!(pending[&space], receipt.seq.0);
+                peer.events.push(PeerSyncEvent::Committed {
+                    receipt,
+                    timestamp_ms: 4,
+                });
+            }
+            session.on_tick(&mut host, ORIGIN, 5).unwrap();
+            save_frames(&mut session, &mut frames, &mut pending);
+            assert!(pending.is_empty());
+        }
     }
 
     #[test]

@@ -126,6 +126,8 @@ pub struct DesktopShellView {
 
 impl DesktopShellView {
     pub fn new(state: DesktopAppState, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|shell, cx| shell.cloud.workspace_avatars.release(cx))
+            .detach();
         let mut state = state;
         #[cfg(target_arch = "wasm32")]
         if let Some(width) = interaction::sidebar_width_preference::load() {
@@ -322,6 +324,8 @@ impl Render for DesktopShellView {
 
             self.editor_host.sync_editor_settings(&self.state, cx);
             self.sync_contributions(cx);
+            self.sync_mounted_local_avatar(cx);
+            self.cloud.defer_workspace_avatars(&self.state.store, cx);
         }
         let palette = palette_for(self.state.theme);
         let mut root = div()

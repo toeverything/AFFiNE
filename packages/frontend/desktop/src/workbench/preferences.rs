@@ -418,6 +418,9 @@ impl DesktopShellView {
         let Some(deleted_id) = self.state.store.commit_delete_workspace_by_id(workspace_id) else {
             return false;
         };
+        self.cloud
+            .workspace_avatars
+            .remove_local_workspace(&deleted_id, cx);
         self.state.parked_layouts.remove(&deleted_id);
         self.editor_host.clear_workspace_blobs(&deleted_id);
         if is_active {

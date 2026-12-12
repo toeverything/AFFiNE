@@ -18,7 +18,7 @@ use crate::{
     SIDEBAR_TOGGLE_SVG,
     doc_store::DesktopDocStore,
     motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement, TriggerBounds},
-    settings_modal::{WorkspaceAvatar, workspace_avatar_for_id},
+    settings_modal::WorkspaceAvatar,
     sidebar_tree::nav_row,
     workbench::DesktopShellView,
 };
@@ -35,13 +35,11 @@ pub(crate) enum Popup {
 }
 
 /// The workspace switcher, `<UserInfo />` account avatar, and optional sidebar collapse button.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn workspace_header(
     sidebar: &SidebarState,
     switch: bool,
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
-    prefs_path: Option<&std::path::Path>,
     (locale, theme): (Locale, ThemeMode),
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -50,23 +48,26 @@ pub(super) fn workspace_header(
         .workspace_menu_open
         .then(PopupTriggerBounds::default);
     let workspace = store.active_workspace();
-    let avatar = workspace_avatar_for_id(&workspace.id, &workspace.name, prefs_path, cx);
-    let sync = cloud
-        .binding
-        .as_ref()
-        .filter(|binding| binding.shell_id == workspace.id)
-        .and_then(|binding| {
-            WorkspaceCardSync::for_replica(
-                cloud,
-                &binding.scope,
-                &binding.remote_id,
-                Some(ui::hash(&(
-                    &workspace.id,
-                    cloud.session_epochs.get(&binding.scope),
-                ))),
-                (locale, theme),
-            )
-        });
+    let binding = cloud.active_cloud_binding(&workspace.id);
+    let image = match workspace.kind {
+        crate::WorkspaceKind::Local => cloud.workspace_avatar_image(store, None, &workspace.id),
+        crate::WorkspaceKind::Cloud => binding.and_then(|binding| {
+            cloud.workspace_avatar_image(store, Some(&binding.scope), &binding.remote_id)
+        }),
+    };
+    let avatar = WorkspaceAvatar::new(&workspace.name, image);
+    let sync = binding.and_then(|binding| {
+        WorkspaceCardSync::for_replica(
+            cloud,
+            &binding.scope,
+            &binding.remote_id,
+            Some(ui::hash(&(
+                &workspace.id,
+                cloud.session_epochs.get(&binding.scope),
+            ))),
+            (locale, theme),
+        )
+    });
     let trigger = workspace_card(
         "desktop.sidebar.workspace_switcher".into(),
         &workspace.name,
@@ -86,7 +87,6 @@ pub(super) fn workspace_header(
                 user_info::workspace_list(
                     store,
                     cloud,
-                    prefs_path,
                     (locale, theme),
                     palette,
                     trigger_bounds,
@@ -552,9 +552,7 @@ fn surface(id: &'static str, palette: DesktopPalette) -> Stateful<ui::Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        DesktopAppState, WorkspaceKind, register_desktop_fonts, workbench::DesktopShellView,
-    };
+    use crate::{DesktopAppState, register_desktop_fonts, workbench::DesktopShellView};
     use ui::{
         AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
         size,
@@ -592,453 +590,113 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_workspace_card_renders_colorful_avatar_and_syncs_preset_overrides() {
+    fn sidebar_workspace_avatar_replaces_the_gradient_and_keeps_legacy_preferences() {
         let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
-        let prefs_dir = std::env::temp_dir().join(format!("affine-sidebar-avatar-{nonce:x}"));
-        std::fs::create_dir_all(&prefs_dir).expect("temp dir");
-        let prefs_path = prefs_dir.join("prefs.json");
-        let avatar_file = prefs_path.with_extension("workspace-avatars.json");
+        let dir = std::env::temp_dir().join(format!("affine-sidebar-avatar-{nonce:x}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs = dir.join("prefs.json");
+        let legacy = prefs.with_extension("workspace-avatars.json");
+        let original = br#"{"ws-affine-desktop":1}"#;
+        std::fs::write(&legacy, original).unwrap();
 
         let platform = HeadlessPlatform::new(1280, 800, 1.0);
         let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
-            register_desktop_fonts(cx).expect("fonts");
+            register_desktop_fonts(cx).unwrap();
         });
         let window = app.update(|cx| {
-            let prefs_for_state = prefs_path.clone();
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.0), px(0.0)),
-                        size(px(1280.0), px(800.0)),
-                    ))),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    cx.new(|cx| {
-                        let mut state =
-                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-07");
-                        state.prefs_path = Some(prefs_for_state);
-                        DesktopShellView::new(state, cx)
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-07");
+                state.prefs_path = Some(prefs);
+                cx.new(|cx| DesktopShellView::new(state, cx))
+            })
+            .unwrap()
+        });
+        let headless = platform.windows().into_iter().next().unwrap();
+        let observe = || {
+            headless.request_frame();
+            app.update(|cx| {
+                window
+                    .update(cx, |_, window, _| {
+                        let bounds =
+                            window.frame_snapshot().elements["desktop.sidebar.workspace_switcher"]
+                                .bounds;
+                        let image = window.render_to_image().unwrap();
+                        sample_quadrants(&image, bounds.x + 6.0, bounds.y + 5.0, 22.0)
                     })
-                },
-            )
-            .expect("window")
-        });
-        let headless = platform.windows().into_iter().next().expect("headless");
-        headless.request_frame();
-
-        let (ws_id, ws_name, initial_preset) = app.update(|cx| {
-            let ws = window
-                .read(cx)
-                .expect("desktop view")
-                .state()
-                .store
-                .active_workspace()
-                .clone();
-            let avatar = workspace_avatar_for_id(&ws.id, &ws.name, Some(&prefs_path), cx);
-            (ws.id, ws.name, avatar.preset_color())
-        });
-        assert!(
-            initial_preset.is_none(),
-            "default workspace avatar must use colorful gradient rather than solid preset"
-        );
-
-        let sidebar_snap = app.update(|cx| {
+                    .unwrap()
+            })
+        };
+        let before = observe();
+        assert_non_solid_gradient(before, "workspace without a root avatar");
+        app.update(|cx| {
             window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
+                .update(cx, |shell, _, cx| {
+                    shell.state.modal = Some(crate::DesktopModal::Settings);
+                    let target = shell.avatar_edit_target().unwrap();
+                    let rgba =
+                        image::RgbaImage::from_pixel(16, 16, image::Rgba([17, 112, 217, 255]));
+                    let bgra =
+                        image::RgbaImage::from_pixel(16, 16, image::Rgba([217, 112, 17, 255]));
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    image::DynamicImage::ImageRgba8(rgba)
+                        .write_to(&mut png, image::ImageFormat::Png)
+                        .unwrap();
+                    let bytes = png.into_inner();
+                    let key = affine_store::blob::compute_blob_key(&bytes);
+                    shell
+                        .store_local_workspace_avatar(&target.workspace, &key, bytes)
+                        .unwrap();
+                    let thumbnail =
+                        std::sync::Arc::new(ui::RenderImage::new([image::Frame::new(bgra)]));
+                    shell
+                        .apply_workspace_avatar(&target, &key, Some(thumbnail), cx)
+                        .unwrap();
+                    shell.state.modal = None;
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        assert_eq!(observe(), [[17, 112, 217]; 4]);
+        app.update(|cx| {
+            window
+                .update(cx, |shell, w, cx| shell.open_settings(w, cx))
                 .unwrap()
         });
-        let switcher = sidebar_snap.elements["desktop.sidebar.workspace_switcher"].bounds;
-        let sidebar_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render sidebar");
-        // Sidebar avatar is 22x22 at px(6) horizontally and centered inside h(32).
-        let sidebar_quads =
-            sample_quadrants(&sidebar_img, switcher.x + 6.0, switcher.y + 5.0, 22.0);
-        assert_non_solid_gradient(sidebar_quads, "sidebar switcher default avatar");
-
-        // Open Settings -> Preference and sample the 56x56 Settings modal avatar.
-        app.update(|cx| {
-            window
-                .update(cx, |view, window, cx| {
-                    view.open_settings(window, cx);
-                })
-                .unwrap();
-        });
-        headless.request_frame();
-        let pref_pos = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            let b = snap.elements["desktop.settings.preference"].bounds;
-            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
-        });
-        headless.simulate_click(pref_pos);
-        headless.request_frame();
-
-        let (avatar_btn_pos, settings_avatar_bounds) = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            let b = snap.elements["desktop.settings.preference.avatar"].bounds;
-            (point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5)), b)
-        });
-        let settings_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render settings");
-        let settings_quads = sample_quadrants(
-            &settings_img,
-            settings_avatar_bounds.x + 1.0,
-            settings_avatar_bounds.y + 1.0,
-            56.0,
-        );
-        assert_non_solid_gradient(settings_quads, "settings preference 56x56 default avatar");
-        for (idx, (sb, st)) in sidebar_quads.iter().zip(settings_quads.iter()).enumerate() {
-            for ch in 0..3 {
-                assert!(
-                    sb[ch].abs_diff(st[ch]) <= 20,
-                    "quadrant {idx} channel {ch} diverged between 22px sidebar ({sb:?}) and 56px settings ({st:?})"
-                );
-            }
-        }
-        let sidebar_under_backdrop_before =
-            pixel_rgb(&settings_img, switcher.x + 8.0, switcher.y + 7.0);
-
-        // Selecting a custom preset in Settings overrides the default gradient and updates
-        // both Settings and the sidebar live while the Settings modal is still open.
-        let target_btn = "desktop.settings.preference.avatar.green";
-        headless.simulate_click(avatar_btn_pos);
-        headless.request_frame();
-        let target_pos = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            let b = snap.elements[target_btn].bounds;
-            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
-        });
-        headless.simulate_click(target_pos);
-        headless.request_frame();
-
-        let expected_after = app.update(|cx| {
-            workspace_avatar_for_id(&ws_id, &ws_name, Some(&prefs_path), cx)
-                .preset_color()
-                .expect("preset override must be active after selection")
-        });
-        let saved_json: std::collections::BTreeMap<String, usize> =
-            serde_json::from_slice(&std::fs::read(&avatar_file).expect("saved avatar prefs"))
-                .expect("parse avatar prefs");
-        assert!(
-            saved_json.contains_key(&ws_id),
-            "selecting a color preset must persist the workspace override on disk"
-        );
-        let settings_after_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render settings after change");
-        let settings_after_rgb = pixel_rgb(
-            &settings_after_img,
-            settings_avatar_bounds.x + 12.0,
-            settings_avatar_bounds.y + 6.0,
-        );
-        let sidebar_under_backdrop_after =
-            pixel_rgb(&settings_after_img, switcher.x + 8.0, switcher.y + 7.0);
-        assert_ne!(
-            sidebar_under_backdrop_after, sidebar_under_backdrop_before,
-            "sidebar avatar behind the open Settings modal must repaint immediately on preset override"
-        );
-        let scrim = crate::rgba_to_hsla(crate::theme_tokens_for(ThemeMode::Light).background_modal);
-        let scrim_rgba = ui::Rgba::from(scrim);
-        let target_rgba = ui::Rgba::from(expected_after);
-        let blend = |bg: f32, fg: f32| {
-            ((bg * (1.0 - scrim_rgba.a) + fg * scrim_rgba.a) * 255.0).round() as u8
+        let click = |id: &str| {
+            headless.request_frame();
+            let center = app.update(|cx| {
+                window
+                    .update(cx, |_, window, _| {
+                        let bounds = window.frame_snapshot().elements[id].bounds;
+                        point(
+                            px(bounds.x + bounds.width / 2.0),
+                            px(bounds.y + bounds.height / 2.0),
+                        )
+                    })
+                    .unwrap()
+            });
+            headless.simulate_click(center);
         };
-        let expected_under_backdrop = [
-            blend(target_rgba.r, scrim_rgba.r),
-            blend(target_rgba.g, scrim_rgba.g),
-            blend(target_rgba.b, scrim_rgba.b),
-        ];
-        for (idx, (&got, &want)) in sidebar_under_backdrop_after
-            .iter()
-            .zip(expected_under_backdrop.iter())
-            .enumerate()
-        {
-            assert!(
-                got.abs_diff(want) <= 3,
-                "channel {idx} behind modal backdrop: got {got}, expected ~{want} (before={sidebar_under_backdrop_before:?}, after={sidebar_under_backdrop_after:?})"
-            );
-        }
-        assert_eq!(
-            settings_after_rgb,
-            [
-                (target_rgba.r * 255.0).round() as u8,
-                (target_rgba.g * 255.0).round() as u8,
-                (target_rgba.b * 255.0).round() as u8,
-            ]
-        );
-
+        click("desktop.settings.preference");
+        click("desktop.settings.preference.avatar.remove");
         app.update(|cx| {
             window
-                .update(cx, |view, window, cx| {
-                    view.dismiss_modal(window, cx);
+                .update(cx, |shell, window, cx| {
+                    assert!(
+                        shell
+                            .state
+                            .store
+                            .derived
+                            .active_workspace_avatar_key
+                            .is_none()
+                    );
+                    shell.dismiss_modal(window, cx);
                 })
                 .unwrap();
         });
-        headless.request_frame();
-        let sidebar_after_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render sidebar after change");
-        let sidebar_after_rgb = pixel_rgb(&sidebar_after_img, switcher.x + 8.0, switcher.y + 7.0);
-        assert_eq!(sidebar_after_rgb, settings_after_rgb);
-
-        // Select "Default" in Settings -> Preference to restore the colorful gradient live,
-        // clear the persisted override key, and keep the gradient on a fresh session.
-        app.update(|cx| {
-            window
-                .update(cx, |view, window, cx| {
-                    view.open_settings(window, cx);
-                })
-                .unwrap();
-        });
-        headless.request_frame();
-        headless.simulate_click(pref_pos);
-        headless.request_frame();
-        headless.simulate_click(avatar_btn_pos);
-        headless.request_frame();
-        let default_btn_pos = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            let b = snap.elements["desktop.settings.preference.avatar.default"].bounds;
-            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
-        });
-        headless.simulate_click(default_btn_pos);
-        headless.request_frame();
-        assert!(
-            app.update(|cx| {
-                workspace_avatar_for_id(&ws_id, &ws_name, Some(&prefs_path), cx)
-                    .preset_color()
-                    .is_none()
-            }),
-            "choosing Default must clear in-memory preset override"
-        );
-        assert!(
-            !avatar_file.exists(),
-            "choosing Default must remove the persisted workspace override from disk"
-        );
-        let settings_restored_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render settings after Default");
-        let settings_restored_quads = sample_quadrants(
-            &settings_restored_img,
-            settings_avatar_bounds.x + 1.0,
-            settings_avatar_bounds.y + 1.0,
-            56.0,
-        );
-        assert_non_solid_gradient(
-            settings_restored_quads,
-            "settings avatar restored to colorful gradient via Default",
-        );
-        app.update(|cx| {
-            window
-                .update(cx, |view, window, cx| {
-                    view.dismiss_modal(window, cx);
-                })
-                .unwrap();
-        });
-        headless.request_frame();
-        let sidebar_restored_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render sidebar after Default");
-        let sidebar_restored_quads = sample_quadrants(
-            &sidebar_restored_img,
-            switcher.x + 6.0,
-            switcher.y + 5.0,
-            22.0,
-        );
-        assert_non_solid_gradient(
-            sidebar_restored_quads,
-            "sidebar avatar restored to colorful gradient via Default",
-        );
-        let restarted_app =
-            Application::with_platform(HeadlessPlatform::new(320, 200, 1.0)).run_embedded(|_| {});
-        restarted_app.update(|cx| {
-            assert!(
-                workspace_avatar_for_id(&ws_id, &ws_name, Some(&prefs_path), cx)
-                    .preset_color()
-                    .is_none(),
-                "fresh session after Default must stay on colorful gradient"
-            );
-        });
-
-        // Verify cloud workspace dropdown row uses `cloud_shell_workspace_id(&scope, &remote_id)`
-        // so it renders the matching colorful gradient before edit and updates live on override.
-        let scope = affine_store::AccountScope {
-            origin: "https://example.com".parse().expect("origin"),
-            user_id: "lin".to_owned(),
-        };
-        let remote_id = "remote-ws";
-        let cloud_shell_id = crate::cloud::cloud_shell_workspace_id(&scope, remote_id);
-        let cloud_snap_id = format!(
-            "desktop.sidebar.cloud_workspace.{}",
-            ui::hash(&(&scope, &remote_id.to_owned()))
-        );
-        let (_, mut sessions) = DesktopAppState::open_local(
-            &crate::workbench::StoredWorkspaces::new(),
-            ThemeMode::Light,
-            "2026-12-07",
-            1_796_648_000_000,
-        )
-        .expect("open workspace");
-        let (_, session) = sessions.swap_remove(0);
-        let cloud_session = std::sync::Arc::new(std::sync::Mutex::new(session));
-        app.update(|cx| {
-            window
-                .update(cx, |view, _, cx| {
-                    view.state.store.workspaces[0].id = cloud_shell_id.clone();
-                    view.state.store.workspaces[0].name = "Team Cloud".to_owned();
-                    view.state.store.workspaces[0].kind = WorkspaceKind::Cloud;
-                    view.cloud.active_scope = Some(scope.clone());
-                    view.cloud
-                        .access
-                        .insert(scope.clone(), affine_client::auth::AccountAccess::Active);
-                    view.cloud
-                        .accounts
-                        .entry(scope.clone())
-                        .or_default()
-                        .workspaces
-                        .push(affine_client::remote::RemoteWorkspace {
-                            id: remote_id.to_owned(),
-                            name: "Team Cloud".to_owned(),
-                            read_only: false,
-                        });
-                    view.cloud.binding = Some(crate::cloud::CloudBinding {
-                        scope: scope.clone(),
-                        remote_id: remote_id.to_owned(),
-                        shell_id: cloud_shell_id.clone(),
-                        session: cloud_session,
-                        editor_updates: Default::default(),
-                        doc_id: None,
-                        collaborators: Vec::new(),
-                    });
-                    view.collab.members.workspace = Some((scope.clone(), remote_id.to_owned()));
-                    view.collab.members.capabilities =
-                        Some(affine_client::remote::WorkspaceCapabilities {
-                            users_read: true,
-                            users_manage: true,
-                            administrators_manage: true,
-                            transfer_owner: true,
-                            is_owner: true,
-                            is_admin: true,
-                            seat_limit: None,
-                            member_count: 1,
-                            is_team: false,
-                            is_selfhosted: false,
-                        });
-                    view.state.sidebar.workspace_menu_open = true;
-                    cx.notify();
-                })
-                .unwrap();
-        });
-        headless.request_frame();
-        let cloud_row_bounds = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            snap.elements[&cloud_snap_id].bounds
-        });
-        let cloud_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render cloud dropdown");
-        let cloud_top_quads =
-            sample_quadrants(&cloud_img, switcher.x + 6.0, switcher.y + 5.0, 22.0);
-        let cloud_row_quads = sample_quadrants(
-            &cloud_img,
-            cloud_row_bounds.x + 6.0,
-            cloud_row_bounds.y + 5.0,
-            22.0,
-        );
-        assert_non_solid_gradient(cloud_top_quads, "cloud top switcher default avatar");
-        for (idx, (row_px, top_px)) in cloud_row_quads
-            .iter()
-            .zip(cloud_top_quads.iter())
-            .enumerate()
-        {
-            for ch in 0..3 {
-                assert!(
-                    row_px[ch].abs_diff(top_px[ch]) <= 8,
-                    "cloud dropdown avatar quadrant {idx} channel {ch} diverged from top switcher ({row_px:?} vs {top_px:?})"
-                );
-            }
-        }
-        let cloud_top_rgb = pixel_rgb(&cloud_img, switcher.x + 8.0, switcher.y + 7.0);
-
-        // Change the cloud workspace avatar preset in Settings -> Preference, then verify
-        // Settings, top switcher, and the cloud dropdown row all reflect the new color.
-        let cloud_target_btn = "desktop.settings.preference.avatar.pink";
-        app.update(|cx| {
-            window
-                .update(cx, |view, window, cx| {
-                    view.state.sidebar.workspace_menu_open = false;
-                    view.open_settings(window, cx);
-                })
-                .unwrap();
-        });
-        headless.request_frame();
-        let cloud_pref_pos = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            let b = snap.elements["desktop.settings.preference"].bounds;
-            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
-        });
-        headless.simulate_click(cloud_pref_pos);
-        headless.request_frame();
-        let cloud_avatar_btn_pos = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            let b = snap.elements["desktop.settings.preference.avatar"].bounds;
-            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
-        });
-        headless.simulate_click(cloud_avatar_btn_pos);
-        headless.request_frame();
-        let cloud_target_pos = app.update(|cx| {
-            let snap = window
-                .update(cx, |_, w, _| w.frame_snapshot().clone())
-                .unwrap();
-            let b = snap.elements[cloud_target_btn].bounds;
-            point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
-        });
-        headless.simulate_click(cloud_target_pos);
-        headless.request_frame();
-        let cloud_settings_rgb = pixel_rgb(
-            &app.update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-                .expect("render cloud settings after change"),
-            settings_avatar_bounds.x + 12.0,
-            settings_avatar_bounds.y + 6.0,
-        );
-        assert_ne!(cloud_settings_rgb, cloud_top_rgb);
-        app.update(|cx| {
-            window
-                .update(cx, |view, window, cx| {
-                    view.dismiss_modal(window, cx);
-                    view.state.sidebar.workspace_menu_open = true;
-                    cx.notify();
-                })
-                .unwrap();
-        });
-        headless.request_frame();
-        let cloud_after_img = app
-            .update(|cx| window.update(cx, |_, w, _| w.render_to_image()).unwrap())
-            .expect("render cloud dropdown after change");
-        let cloud_after_top_rgb = pixel_rgb(&cloud_after_img, switcher.x + 8.0, switcher.y + 7.0);
-        let cloud_after_row_rgb = pixel_rgb(
-            &cloud_after_img,
-            cloud_row_bounds.x + 8.0,
-            cloud_row_bounds.y + 7.0,
-        );
-        assert_eq!(cloud_after_top_rgb, cloud_settings_rgb);
-        assert_eq!(cloud_after_row_rgb, cloud_settings_rgb);
-        let _ = std::fs::remove_dir_all(&prefs_dir);
+        assert_eq!(observe(), before);
+        assert_eq!(std::fs::read(&legacy).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

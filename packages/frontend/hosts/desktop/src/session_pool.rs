@@ -54,6 +54,7 @@ pub struct WorkspaceSessionPool {
     outbox: RefCell<VecDeque<Shared>>,
     delivery_pending: Cell<bool>,
     registry_dirty: Cell<bool>,
+    profile_roots: RefCell<BTreeSet<String>>,
     blobs: RefCell<CachedBlobs>,
     deleted_docs: RefCell<BTreeMap<String, BTreeSet<String>>>,
     next_window: Cell<u64>,
@@ -116,6 +117,7 @@ impl WorkspaceSessionPool {
                 outbox: RefCell::default(),
                 delivery_pending: Cell::default(),
                 registry_dirty: Cell::default(),
+                profile_roots: RefCell::default(),
                 blobs: RefCell::default(),
                 deleted_docs: RefCell::default(),
                 next_window: Cell::new(1),
@@ -359,7 +361,8 @@ impl WorkspaceSessionPool {
     }
 
     /// Give every window that mounts from now on the cloud accounts of `cloud`.
-    pub fn set_cloud(&self, cloud: NativeCloud) {
+    pub fn set_cloud(&self, mut cloud: NativeCloud) {
+        cloud.bind_local_store(&self.store);
         self.cloud.replace(Some(Rc::new(cloud)));
     }
 
@@ -426,6 +429,7 @@ impl WorkspaceSessionPool {
             }
             if matches!(&change, Change::Doc(id) if id == &workspace) {
                 self.registry_dirty.set(true);
+                self.profile_roots.borrow_mut().insert(workspace.clone());
             }
             for window in windows.iter().filter(|window| from != Some(window.id)) {
                 let mut dirty = window.store.dirty.borrow_mut();
@@ -463,6 +467,10 @@ impl WorkspaceSessionPool {
             .then(|| self.store.registry(false).ok())
             .flatten();
         let mut new_workspaces = BTreeMap::new();
+        let profiles = crate::cloud::read_committed_local_profile_roots(
+            &self.store,
+            self.profile_roots.take(),
+        );
         for window in &*windows {
             let _ = window.shell.update(cx, |shell, cx| {
                 if let Some(entries) = &registry {
@@ -476,6 +484,7 @@ impl WorkspaceSessionPool {
                     cx.notify();
                 }
                 shell.refresh_stored_workspace(cx);
+                shell.refresh_inactive_workspace_avatar_roots(&profiles, cx);
             });
         }
     }
@@ -583,33 +592,8 @@ impl LocalDocStore for WindowStore {
             if workspace_id == LOCAL_REGISTRY_WORKSPACE_ID {
                 if let Ok(incoming) = serde_json::from_slice::<Vec<Value>>(&update) {
                     let previous = self.registry.replace(incoming.clone());
-                    if let Ok(mut current) = pool.store.registry(true) {
-                        let mut changed = false;
-                        for entry in incoming {
-                            let Some(id) = entry["id"].as_str() else {
-                                continue;
-                            };
-                            if pool.store.is_deleted(id)
-                                || pool.store.is_quarantined(id)
-                                || previous.contains(&entry)
-                            {
-                                continue;
-                            }
-                            if let Some(existing) = current.iter_mut().find(|item| item["id"] == id)
-                            {
-                                if *existing != entry {
-                                    *existing = entry;
-                                    changed = true;
-                                }
-                            } else {
-                                current.push(entry);
-                                changed = true;
-                            }
-                        }
-                        if changed && let Ok(update) = serde_json::to_vec(&current) {
-                            pool.store.push_update(workspace_id, doc_id, update);
-                        }
-                    }
+                    pool.store
+                        .merge_window_registry(doc_id, incoming, &previous);
                 }
                 return;
             }

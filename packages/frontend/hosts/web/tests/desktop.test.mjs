@@ -3305,6 +3305,77 @@ void test('createDesktopCloud caches workspace names per account and returns a v
   replica.close();
 });
 
+void test('workspace profile reads one scoped blob and keeps a durable upload for the writer tab', async () => {
+  const origin = 'https://app.example.test';
+  const id = 'ws-profile';
+  const memory = createMemoryIdbFactory();
+  const document = { cookie: 'affine_user_id=lin' };
+  let lockHeld = false;
+  const locks = {
+    request(name, options, callback) {
+      if (lockHeld) {
+        return new Promise(resolve => {
+          options.signal.addEventListener('abort', () => resolve(), {
+            once: true,
+          });
+        });
+      }
+      lockHeld = true;
+      return Promise.resolve(callback({ name })).finally(() => {
+        lockHeld = false;
+      });
+    },
+  };
+  const cloud = createDesktopCloud(
+    {
+      indexedDB: memory,
+      BroadcastChannel: createBroadcastBus(),
+      document,
+      crypto: globalThis.crypto,
+      WebSocket: class {},
+      setTimeout,
+    },
+    origin,
+    locks,
+    async () => {}
+  );
+  const writer = await cloud.openWorkspace(origin, 'lin', id, 'shell-lin');
+  const otherTab = await cloud.openWorkspace(origin, 'lin', id, 'shell-lin');
+  assert.equal(writer.canWrite(), true);
+  assert.equal(otherTab.canWrite(), false);
+  const photo = Uint8Array.of(1, 2, 3);
+  const source = photo.slice();
+  const commit = otherTab.writeProfileBlob('photo', 'image/png', source, false);
+  source.fill(0);
+  await commit;
+
+  assert.deepEqual(await writer.pendingBlobUploads(), [
+    ['photo', 'image/png', photo],
+  ]);
+  assert.deepEqual(await cloud.readProfileBlob('lin', id, 'photo'), photo);
+  const stores = await memory.databases();
+  assert.equal(await cloud.readProfileBlob('alex', id, 'photo'), null);
+  assert.equal(await cloud.readProfileBlob(undefined, id, 'photo'), null);
+  assert.deepEqual(await cloud.readProfileRoot('alex', id), []);
+  assert.deepEqual(await memory.databases(), stores);
+  await writer.writeProfileBlob('photo', 'image/png', photo, true);
+  assert.deepEqual(await otherTab.pendingBlobUploads(), []);
+
+  writer.persist([{ docId: id, bin: Uint8Array.of(7), local: true }], []);
+  await turn();
+  assert.deepEqual(await cloud.readProfileRoot('lin', id), [Uint8Array.of(7)]);
+
+  document.cookie = 'affine_user_id=alex';
+  await assert.rejects(
+    otherTab.writeProfileBlob('other', 'image/png', photo, false),
+    /Session changed/
+  );
+  otherTab.close();
+  writer.close();
+  assert.deepEqual(await cloud.readProfileBlob('lin', id, 'photo'), photo);
+  assert.equal(await cloud.readProfileBlob('lin', id, 'other'), null);
+});
+
 void test('the desktop asks for a session check when the network or an idle page comes back', () => {
   /** @type {Map<string, () => void>} */
   const windowListeners = new Map();

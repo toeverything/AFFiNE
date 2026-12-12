@@ -646,7 +646,6 @@ impl Replica {
         self.epoch.clone()
     }
 
-    #[cfg(test)]
     pub(crate) fn store(&self) -> Arc<SqliteWorkspaceStore> {
         self.store.clone()
     }

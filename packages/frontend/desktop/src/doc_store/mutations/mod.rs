@@ -9,7 +9,7 @@ mod links_outline;
 use affine_client::{ClientError, EditorDocMode};
 use affine_store::{
     directory::{CreateDocId, CreateDocRequest, DocId, DocMode},
-    workspace_db::{PendingDocUpdate, derive_page_id_for_op},
+    workspace_db::derive_page_id_for_op,
 };
 use blocksuite_playground_doc::{
     read::BlockContent,
@@ -462,7 +462,9 @@ impl DesktopDocStore {
     }
 
     pub(crate) fn sync_active_workspace_name_from_root(&mut self) {
-        if let Some(name) = read_root_workspace_name(self.directory.db().root()) {
+        let profile = super::read_root_workspace_profile(self.directory.db().root());
+        self.project_workspace_avatar(profile.as_ref().and_then(|profile| profile.avatar.clone()));
+        if let Some(name) = profile.and_then(|profile| profile.name) {
             let trimmed = name.trim();
             if !trimmed.is_empty() {
                 self.workspaces[self.active_workspace_idx].name = trimmed.to_owned();
@@ -472,6 +474,41 @@ impl DesktopDocStore {
         if self.workspaces[self.active_workspace_idx].kind == WorkspaceKind::Cloud {
             self.workspaces[self.active_workspace_idx].name = "Untitled".to_owned();
         }
+    }
+
+    fn project_workspace_avatar(&mut self, key: Option<String>) {
+        if self.derived.active_workspace_avatar_key != key {
+            self.derived.active_workspace_avatar_key = key;
+            self.derived.workspace_avatar_generation =
+                self.derived.workspace_avatar_generation.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn set_workspace_avatar_key(&mut self, key: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.is_readonly_sqlite(), "The workspace is read-only.");
+        self.write_workspace_root_field("avatar", key)?;
+        self.project_workspace_avatar((!key.is_empty()).then(|| key.to_owned()));
+        Ok(())
+    }
+
+    fn write_workspace_root_field(&mut self, field: &str, value: &str) -> anyhow::Result<()> {
+        use super::template::write_root_workspace_field;
+
+        let now = self.writer_now();
+        let diff = self.with_session(now, |session| {
+            session.edit_workspace_root(now, |root| {
+                write_root_workspace_field(root, field, value)
+                    .map_err(|err| ClientError::Store(err.to_string()))
+            })
+        });
+        let diff = match diff {
+            Some(result) => result?,
+            None => write_root_workspace_field(self.directory.db().root(), field, value)?,
+        };
+        if let Some(bytes) = diff {
+            self.directory.db_mut().apply_remote_root_update(&bytes)?;
+        }
+        Ok(())
     }
 
     /// Rename the active workspace and write `meta.name` into `WorkspaceRootDoc`.
@@ -489,45 +526,8 @@ impl DesktopDocStore {
         {
             return false;
         }
-        let now = self.writer_now();
-        let session_diff = self.with_session(now, |session| {
-            let diff = {
-                let mut dir = session.directory().lock_directory();
-                let diff = write_root_workspace_name(dir.db().root(), trimmed);
-                if let Some(bytes) = &diff {
-                    dir.db_mut()
-                        .apply_remote_root_update(bytes)
-                        .map_err(|err| ClientError::Store(err.to_string()))?;
-                }
-                diff
-            };
-            if let Some(bytes) = &diff {
-                let root_doc_id = session.space_id().to_owned();
-                session.queue_doc_update(&root_doc_id, bytes.clone(), now)?;
-                session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
-                    doc_id: root_doc_id,
-                    update: bytes.clone(),
-                }]);
-            }
-            Ok(diff)
-        });
-        match session_diff {
-            Some(Ok(Some(bytes))) => {
-                let _ = self.directory.db_mut().apply_remote_root_update(&bytes);
-            }
-            Some(Ok(None)) => {}
-            Some(Err(_)) => return false,
-            None => {
-                if let Some(bytes) = write_root_workspace_name(self.directory.db().root(), trimmed)
-                    && self
-                        .directory
-                        .db_mut()
-                        .apply_remote_root_update(&bytes)
-                        .is_err()
-                {
-                    return false;
-                }
-            }
+        if self.write_workspace_root_field("name", trimmed).is_err() {
+            return false;
         }
         self.workspaces[self.active_workspace_idx].name = trimmed.to_owned();
         self.touch_meta();

@@ -317,6 +317,24 @@ pub(super) struct LocalBinding {
     _timer: ui::Task<()>,
 }
 
+impl DesktopShellView {
+    pub(crate) fn store_local_workspace_avatar(
+        &mut self,
+        workspace: &str,
+        key: &str,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        if let Some(local) = self.local.as_ref() {
+            local.workspaces.store.put_blob(workspace, key, &bytes)?;
+        }
+        self.editor_host.seed_workspace_blobs(
+            workspace,
+            &StoredBlobs::from([(key.to_owned(), Arc::new(bytes))]),
+        );
+        Ok(())
+    }
+}
+
 /// Merge the stored frames of one document into one update.
 fn merge_frames<T: AsRef<[u8]>>(frames: &[T]) -> Result<Vec<u8>> {
     #[cfg(test)]

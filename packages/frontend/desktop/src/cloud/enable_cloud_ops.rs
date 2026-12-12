@@ -279,6 +279,7 @@ impl DesktopShellView {
             web_doc_revisions: Default::default(),
         });
         self.sync_active_cloud_workspace_name();
+        self.cloud.workspace_avatars.release_retired(cx);
         self.state.sidebar.dismiss_popups();
         self.sync_history_recovery_context();
         if let Some(binding) = &self.cloud.binding {

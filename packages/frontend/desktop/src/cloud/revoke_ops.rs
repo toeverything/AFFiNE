@@ -437,7 +437,7 @@ impl DesktopShellView {
                         this.cloud.dialog = None;
                         this.cloud.workspace_error = None;
                         this.cloud.account_security.remove(&cb_scope);
-                        this.clear_cloud_workspace_names_for_scope(&cb_scope);
+                        this.clear_cloud_workspace_names_for_scope(&cb_scope, cx);
                         this.collab.history_recovery.clear();
                         this.stop_enable_cloud(&cb_scope, AccountAccess::SignedOut);
                     }

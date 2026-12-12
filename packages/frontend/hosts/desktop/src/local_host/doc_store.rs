@@ -6,6 +6,39 @@ use affine_desktop::DesktopDocStore;
 
 use super::*;
 
+impl SqliteLocalStore {
+    pub(crate) fn merge_window_registry(
+        &self,
+        doc_id: &str,
+        incoming: Vec<Value>,
+        previous: &[Value],
+    ) {
+        if let Ok(mut current) = self.registry(true) {
+            let mut changed = false;
+            for entry in incoming {
+                let Some(id) = entry["id"].as_str() else {
+                    continue;
+                };
+                if self.is_deleted(id) || self.is_quarantined(id) || previous.contains(&entry) {
+                    continue;
+                }
+                if let Some(existing) = current.iter_mut().find(|item| item["id"] == id) {
+                    if *existing != entry {
+                        *existing = entry;
+                        changed = true;
+                    }
+                } else {
+                    current.push(entry);
+                    changed = true;
+                }
+            }
+            if changed && let Ok(update) = serde_json::to_vec(&current) {
+                self.push_update(LOCAL_REGISTRY_WORKSPACE_ID, doc_id, update);
+            }
+        }
+    }
+}
+
 impl LocalDocStore for SqliteLocalStore {
     fn push_update(&self, workspace_id: &str, doc_id: &str, update: Vec<u8>) {
         if workspace_id == LOCAL_REGISTRY_WORKSPACE_ID {

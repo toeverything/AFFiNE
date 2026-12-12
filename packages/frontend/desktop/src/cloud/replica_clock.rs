@@ -209,6 +209,7 @@ impl DesktopShellView {
         }
         // A route of the start link opens once the replica holds its target.
         let projected = self.project_web_cloud(&visible);
+        self.cloud.workspace_avatars.release_retired(cx);
         if self.retry_cloud_link_route(cx) || projected {
             self.sync_editors(cx);
             cx.notify();

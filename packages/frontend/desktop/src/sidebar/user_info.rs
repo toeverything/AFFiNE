@@ -16,9 +16,12 @@ use super::{
 };
 use crate::{
     DesktopFlexExt, DesktopPalette, PLUS_ICON_SVG, SETTINGS_ICON_SVG,
-    cloud::{DesktopCloudAccount, DesktopCloudState},
+    cloud::{
+        DesktopCloudAccount, DesktopCloudState,
+        workspace_avatar::{VisibleWorkspaceAvatars, WorkspaceAvatarRow},
+    },
     doc_store::{DesktopDocStore, WorkspaceKind},
-    settings_modal::workspace_avatar_for_id,
+    settings_modal::WorkspaceAvatar,
     workbench::DesktopShellView,
 };
 
@@ -483,11 +486,9 @@ fn workspace_row_controls(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn workspace_list(
     store: &DesktopDocStore,
     cloud: &DesktopCloudState,
-    prefs_path: Option<&std::path::Path>,
     (locale, theme): (Locale, ui_tokens::ThemeMode),
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
@@ -504,6 +505,7 @@ pub(super) fn workspace_list(
     .gap(px(2.0));
     list.style().max_size.height = Some(px(420.0).into());
     list.style().overflow.y = Some(ui::Overflow::Scroll);
+    let visible_avatars = VisibleWorkspaceAvatars::default();
 
     let mut has_cloud_section = false;
     let mut previous_server = None;
@@ -569,6 +571,7 @@ pub(super) fn workspace_list(
             );
         }
         for workspace in workspaces {
+            let image = cloud.catalog_workspace_avatar_image(store, scope, workspace);
             let scope = scope.clone();
             let id = workspace.id.clone();
             let name = workspace.name.clone();
@@ -576,14 +579,13 @@ pub(super) fn workspace_list(
                 .binding
                 .as_ref()
                 .is_some_and(|binding| binding.scope == scope && binding.remote_id == id);
-            let shell_id = crate::cloud::cloud_shell_workspace_id(&scope, &id);
-            let avatar = workspace_avatar_for_id(&shell_id, &name, prefs_path, cx);
+            let needs_avatar = image.is_none();
             let key = ui::hash(&(&scope, &id));
             list = list.child(
                 workspace_card(
                     ui::ElementId::NamedInteger("cloud-workspace".into(), key),
                     &name,
-                    avatar,
+                    WorkspaceAvatar::new(&name, image),
                     WorkspaceCardSync::for_replica(cloud, &scope, &id, None, (locale, theme)),
                     palette,
                 )
@@ -592,6 +594,12 @@ pub(super) fn workspace_list(
                     Some("desktop.sidebar.workspace_menu"),
                 )
                 .flex_shrink(0.0)
+                .when(needs_avatar, |row| {
+                    row.relative().child(visible_avatars.probe(
+                        WorkspaceAvatarRow::Cloud(scope.clone(), id.clone()),
+                        cx.weak_entity(),
+                    ))
+                })
                 .child(workspace_row_controls(
                     ("ws-cloud-settings", key).into(),
                     selected,
@@ -655,13 +663,13 @@ pub(super) fn workspace_list(
         .filter(|(_, workspace)| workspace.kind == WorkspaceKind::Local)
     {
         let selected = store.active_workspace_idx == index;
-        let avatar = workspace_avatar_for_id(&workspace.id, &workspace.name, prefs_path, cx);
+        let image = cloud.workspace_avatar_image(store, None, &workspace.id);
         let key = ui::hash(&workspace.id);
         list = list.child(
             workspace_card(
                 (ui::SharedString::from(workspace.id.clone()), 0usize).into(),
                 &workspace.name,
-                avatar,
+                WorkspaceAvatar::new(&workspace.name, image),
                 None,
                 palette,
             )
@@ -670,6 +678,12 @@ pub(super) fn workspace_list(
                 Some("desktop.sidebar.workspace_menu"),
             )
             .flex_shrink(0.0)
+            .when(!selected, |row| {
+                row.relative().child(visible_avatars.probe(
+                    WorkspaceAvatarRow::Local(index, workspace.id.clone()),
+                    cx.weak_entity(),
+                ))
+            })
             .child(workspace_row_controls(
                 ("ws-local-settings", key).into(),
                 selected,

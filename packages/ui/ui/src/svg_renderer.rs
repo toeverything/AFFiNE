@@ -33,6 +33,14 @@ pub struct SvgRenderer {
 #[cfg(not(target_family = "wasm"))]
 pub struct ParsedSvg(usvg::Tree);
 
+#[cfg(not(target_family = "wasm"))]
+impl ParsedSvg {
+    /// The intrinsic width and height of the SVG in CSS pixels.
+    pub fn intrinsic_size(&self) -> Size<f32> {
+        size(self.0.size().width(), self.0.size().height())
+    }
+}
+
 /// A parsed SVG document that the browser draws at any scale: its whitespace-normalized
 /// source from the `<svg>` tag on and its `viewBox`.
 #[cfg(target_family = "wasm")]
@@ -115,7 +123,10 @@ fn rasterize(svg: &ParsedSvg, target: SvgSize) -> Result<Raster, SvgError> {
     const MAX_SIZE: f32 = 8192.0;
 
     #[cfg(not(target_family = "wasm"))]
-    let (svg_width, svg_height) = (svg.0.size().width(), svg.0.size().height());
+    let Size {
+        width: svg_width,
+        height: svg_height,
+    } = svg.intrinsic_size();
     #[cfg(target_family = "wasm")]
     let (svg_width, svg_height) = (svg.1[2] as f32, svg.1[3] as f32);
     let (mut width, mut height) = match target {

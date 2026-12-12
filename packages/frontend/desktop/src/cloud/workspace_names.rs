@@ -10,7 +10,7 @@ use affine_store::{AccountScope, workspace_db::WorkspaceRootDoc};
 use ui::Context;
 
 use super::cloud_shell_workspace_id;
-use crate::{DesktopShellView, doc_store::read_root_workspace_name};
+use crate::{DesktopShellView, doc_store::read_root_workspace_profile};
 
 pub(crate) const UNTITLED_WORKSPACE_NAME: &str = "Untitled";
 const MAX_CONCURRENT_NAME_FETCHES: usize = 8;
@@ -101,14 +101,19 @@ pub(crate) fn normalize_workspace_name(name: &str, workspace_id: &str) -> String
 }
 
 impl DesktopShellView {
-    pub(crate) fn clear_cloud_workspace_names_for_scope(&mut self, scope: &AccountScope) {
+    pub(crate) fn clear_cloud_workspace_names_for_scope(
+        &mut self,
+        scope: &AccountScope,
+        cx: &mut Context<Self>,
+    ) {
         self.cloud.workspace_names.clear_scope(scope);
+        self.cloud.workspace_avatars.clear_scope(scope, cx);
         if let Some(store) = self.collab_runtime.workspace_name_store.as_mut() {
             store.clear_scope(scope);
         }
     }
 
-    pub(crate) fn prune_cloud_workspace_names(&mut self) {
+    pub(crate) fn prune_cloud_workspace_names(&mut self, cx: &mut Context<Self>) {
         let removed: Vec<AccountScope> = self
             .cloud
             .workspace_names
@@ -124,8 +129,9 @@ impl DesktopShellView {
             .cloned()
             .collect();
         for scope in removed {
-            self.clear_cloud_workspace_names_for_scope(&scope);
+            self.clear_cloud_workspace_names_for_scope(&scope, cx);
         }
+        self.cloud.prune_cloud_avatar_images(&self.state.store, cx);
     }
 
     fn ensure_workspace_name_store_loaded(&mut self, scope: &AccountScope) {
@@ -321,11 +327,19 @@ impl DesktopShellView {
         let Some((scope, remote_id, _, active_name)) = self.active_cloud_workspace() else {
             return false;
         };
-        if is_placeholder_workspace_name(&active_name, &remote_id) {
+        let avatar_changed = self.state.store.directory.db().root().revision() != 0
+            && self.cloud.workspace_avatars.record_root(
+                &scope,
+                &remote_id,
+                self.cloud.auth_generations.get(&scope).copied(),
+                self.state.store.derived.active_workspace_avatar_key.clone(),
+            );
+        let name_changed = if is_placeholder_workspace_name(&active_name, &remote_id) {
             self.clear_cloud_workspace_name(&scope, &remote_id)
         } else {
             self.record_cloud_workspace_name(&scope, &remote_id, &active_name)
-        }
+        };
+        name_changed || avatar_changed
     }
 
     fn workspace_names_sync_signature(&self) -> u64 {
@@ -401,6 +415,7 @@ impl DesktopShellView {
         }
         self.apply_cached_workspace_names();
         self.sync_active_cloud_workspace_name();
+        self.cloud.workspace_avatars.release_retired(cx);
         for scope in self.cloud.accounts.keys() {
             let current_epoch = self.cloud.auth_generations.get(scope).copied();
             if self.cloud.workspace_names.scope_epochs.get(scope).copied() != Some(current_epoch) {
@@ -464,6 +479,10 @@ impl DesktopShellView {
             let key = (scope.clone(), workspace_id.clone());
             let request_id = self.cloud.workspace_names.allocate_request_id();
             let auth_epoch = self.cloud.auth_generations.get(&scope).copied();
+            let root_generation = self
+                .cloud
+                .workspace_avatars
+                .root_generation(&scope, &workspace_id);
             let names = &mut self.cloud.workspace_names;
             if let Some(index) = names.in_flight_index(&key) {
                 names.in_flight[index].1 = request_id;
@@ -471,15 +490,44 @@ impl DesktopShellView {
                 names.in_flight.push((key.clone(), request_id));
             }
             let mut port = factory();
+            let store = self.collab_runtime.workspace_profile_store.clone();
             cx.spawn(async move |shell, cx| {
+                let local = match store {
+                    Some(store) => store
+                        .read_root(&scope, &workspace_id)
+                        .await
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
                 let snapshot = port.workspace_root_snapshot(&scope, &workspace_id).await;
+                let profile = if snapshot.is_ok() || !local.is_empty() {
+                    let mut root = WorkspaceRootDoc::new(workspace_id.clone(), 1);
+                    let frames = local
+                        .iter()
+                        .chain(snapshot.as_ref().ok().and_then(Option::as_ref))
+                        .filter(|bytes| !bytes.is_empty() && bytes.as_slice() != [0, 0]);
+                    let mut frames = frames.peekable();
+                    if frames.peek().is_some()
+                        && frames
+                            .try_for_each(|bytes| root.apply_remote_update(bytes).map(|_| ()))
+                            .is_ok()
+                    {
+                        read_root_workspace_profile(&root)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let _ = shell.update(cx, |this, cx| {
                     let names = &mut this.cloud.workspace_names;
-                    if let Some(index) = names.in_flight_index(&key)
-                        && names.in_flight[index].1 == request_id
-                    {
-                        names.in_flight.swap_remove(index);
+                    let Some(index) = names.in_flight_index(&key) else {
+                        return;
+                    };
+                    if names.in_flight[index].1 != request_id {
+                        return;
                     }
+                    names.in_flight.swap_remove(index);
                     this.cloud.workspace_names.bump_state_epoch();
                     let still_current = this.cloud.access(&scope) == AccountAccess::Active
                         && this.cloud.auth_generations.get(&scope).copied() == auth_epoch
@@ -494,41 +542,38 @@ impl DesktopShellView {
                             active_scope == scope && active_id == workspace_id
                         },
                     );
+                    let root_is_current = this
+                        .cloud
+                        .workspace_avatars
+                        .root_generation(&scope, &workspace_id)
+                        == root_generation;
                     let mut changed = false;
                     if still_current {
-                        match snapshot {
-                            Ok(maybe_bytes) => {
-                                this.cloud.workspace_names.failed.remove(&key);
-                                this.cloud.workspace_names.fetched.insert(key);
-                                if !is_active_mounted
-                                    && let Some(bytes) = maybe_bytes
-                                    && !bytes.is_empty()
-                                    && bytes != [0, 0]
-                                    && let Ok(root) =
-                                        WorkspaceRootDoc::from_update_v1(&workspace_id, 1, &bytes)
-                                {
-                                    match read_root_workspace_name(&root) {
-                                        Some(name)
-                                            if !is_placeholder_workspace_name(
-                                                &name,
-                                                &workspace_id,
-                                            ) =>
-                                        {
-                                            changed = this.record_cloud_workspace_name(
-                                                &scope,
-                                                &workspace_id,
-                                                &name,
-                                            );
-                                        }
-                                        _ => {
-                                            changed = this
-                                                .clear_cloud_workspace_name(&scope, &workspace_id);
-                                        }
-                                    }
-                                }
-                            }
-                            Err(_) => {
-                                this.cloud.workspace_names.failed.insert(key);
+                        if snapshot.is_ok() {
+                            this.cloud.workspace_names.failed.remove(&key);
+                            this.cloud.workspace_names.fetched.insert(key);
+                        } else {
+                            this.cloud.workspace_names.failed.insert(key);
+                        }
+                        if !is_active_mounted
+                            && root_is_current
+                            && let Some(profile) = profile
+                        {
+                            changed |= this.cloud.workspace_avatars.record_root(
+                                &scope,
+                                &workspace_id,
+                                auth_epoch,
+                                profile.avatar,
+                            );
+                            this.cloud.workspace_avatars.release_retired(cx);
+                            if let Some(name) = profile
+                                .name
+                                .filter(|name| !is_placeholder_workspace_name(name, &workspace_id))
+                            {
+                                changed |=
+                                    this.record_cloud_workspace_name(&scope, &workspace_id, &name);
+                            } else if snapshot.as_ref().is_ok_and(Option::is_some) {
+                                changed |= this.clear_cloud_workspace_name(&scope, &workspace_id);
                             }
                         }
                     }
@@ -564,15 +609,17 @@ mod tests {
         enable_cloud::SourceFuture,
         host::PlatformKind,
         remote::{
-            AccountMail, AccountPort, AccountProfile, AccountSecurity, CaptchaProof, CatalogPort,
-            LoginExchange, LoginMethod, LoginPreflight, OAuthStart, Quota, RefreshAttempt,
-            RemoteError, RemoteFuture, RemoteWorkspace, ServerProbe, ServerProbePort,
-            SessionCredentials, SessionGrant, SessionInfo, SessionPort, UserSettings,
-            UserSettingsPatch, UserSettingsPort, WorkspaceQuota, WorkspaceSettingsPort,
-            WorkspaceSharing, WorkspaceSharingPatch,
+            AccountMail, AccountPort, AccountProfile, AccountSecurity, AuthorizedBlobSource,
+            BlobPort, BlobReceipt, CaptchaProof, CatalogPort, LoginExchange, LoginMethod,
+            LoginPreflight, OAuthStart, Quota, RefreshAttempt, RemoteError, RemoteFuture,
+            RemoteWorkspace, ServerProbe, ServerProbePort, SessionCredentials, SessionGrant,
+            SessionInfo, SessionPort, UserSettings, UserSettingsPatch, UserSettingsPort,
+            WorkspaceQuota, WorkspaceSettingsPort, WorkspaceSharing, WorkspaceSharingPatch,
         },
     };
-    use affine_store::{CanonicalOrigin, workspace_db::WorkspaceDb};
+    use affine_store::{
+        CanonicalOrigin, DocAddress, blob::compute_blob_key, workspace_db::WorkspaceDb,
+    };
     use ui_tokens::ThemeMode;
     use y_octo::{
         Any, DocOptions, DocSession, SessionConfig, SessionTxOrigin, SessionUndoConfig,
@@ -586,6 +633,7 @@ mod tests {
             DesktopCloud, DesktopCloudHost, DesktopCloudWorkspace, DesktopCollabPorts,
             DesktopMigration, web_replica::web_cloud_workspace,
         },
+        doc_store::read_root_workspace_name,
         editor_host::tests::open_test_shell,
     };
 
@@ -601,20 +649,32 @@ mod tests {
     }
 
     fn root_update_with_name(workspace_id: &str, name: &str) -> Vec<u8> {
+        root_update_with_profile(workspace_id, name, None)
+    }
+
+    fn root_update_with_profile(workspace_id: &str, name: &str, avatar: Option<&str>) -> Vec<u8> {
         let mut doc = DocSession::<()>::with_config(
             DocOptions::from_identity(7, workspace_id.to_owned()),
             SessionConfig {
                 undo: SessionUndoConfig::Disabled,
             },
         );
-        let meta = doc.ensure_root("meta", YTypeKind::Map).expect("meta");
+        let meta = TypeTarget::from(doc.ensure_root("meta", YTypeKind::Map).expect("meta"));
         doc.begin_tx(SessionTxOrigin::Untracked).expect("tx");
         doc.map_set(
-            &TypeTarget::from(meta),
+            &meta,
             "name".into(),
             SessionValue::Any(Any::String(name.to_owned())),
         )
         .expect("name");
+        if let Some(avatar) = avatar {
+            doc.map_set(
+                &meta,
+                "avatar".into(),
+                SessionValue::Any(Any::String(avatar.to_owned())),
+            )
+            .expect("avatar");
+        }
         doc.commit_tx().expect("commit");
         doc.encode_update_v1().expect("encode")
     }
@@ -1106,6 +1166,155 @@ mod tests {
     }
 
     #[test]
+    fn workspace_avatar_uses_the_same_catalog_snapshot_for_named_workspaces_and_reads_local_first()
+    {
+        use std::io::Cursor;
+
+        use crate::cloud::WorkspaceProfileStore;
+
+        struct PhotoSource {
+            png: Vec<u8>,
+            requests: RefCell<Vec<AuthorizedBlobSource>>,
+        }
+
+        struct CloudPhotos(Rc<PhotoSource>);
+
+        impl WorkspaceProfileStore for PhotoSource {
+            fn read_root<'a>(
+                &'a self,
+                _: &'a AccountScope,
+                _: &'a str,
+            ) -> SourceFuture<'a, Vec<Vec<u8>>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn read_blob<'a>(
+                &'a self,
+                _: Option<&'a AccountScope>,
+                workspace: &'a str,
+                _: &'a str,
+            ) -> SourceFuture<'a, Option<Vec<u8>>> {
+                Box::pin(async move { Ok((workspace == "local-photo").then(|| self.png.clone())) })
+            }
+
+            fn write_blob<'a>(
+                &'a self,
+                _: &'a AccountScope,
+                _: &'a str,
+                _: &'a str,
+                _: &'a str,
+                _: &'a [u8],
+                _: bool,
+            ) -> SourceFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        impl BlobPort for CloudPhotos {
+            fn upload<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+                _: &'a str,
+                _: &'a str,
+                _: Vec<u8>,
+            ) -> RemoteFuture<'a, BlobReceipt> {
+                unsupported()
+            }
+
+            fn download<'a>(
+                &'a mut self,
+                source: &'a AuthorizedBlobSource,
+                _: &'a str,
+            ) -> RemoteFuture<'a, Vec<u8>> {
+                self.0.requests.borrow_mut().push(source.clone());
+                Box::pin(async { Ok(self.0.png.clone()) })
+            }
+
+            fn delete<'a>(
+                &'a mut self,
+                _: &'a AccountScope,
+                _: &'a str,
+                _: &'a str,
+            ) -> RemoteFuture<'a, BlobReceipt> {
+                unsupported()
+            }
+        }
+
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            5,
+            10,
+            image::Rgba([180, 36, 57, 255]),
+        ))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+        let photos = Rc::new(PhotoSource {
+            png: png.into_inner(),
+            requests: RefCell::default(),
+        });
+        let key = compute_blob_key(&photos.png);
+        let backend = Rc::new(FakeBackend::default());
+        for id in ["local-photo", "remote-photo"] {
+            backend.workspaces.borrow_mut().push(RemoteWorkspace {
+                id: id.into(),
+                name: "Design Lab".into(),
+                read_only: true,
+            });
+            backend.root_snapshots.borrow_mut().insert(
+                id.into(),
+                Ok(Some(root_update_with_profile(id, "Design Lab", Some(&key)))),
+            );
+        }
+        let (platform, app, handle, _) = open_signed_in_shell(backend.clone());
+        app.update(|app| {
+            handle
+                .update(app, |view, _, cx| {
+                    view.collab_runtime.workspace_profile_store = Some(photos.clone());
+                    let photos = photos.clone();
+                    view.collab_runtime.workspace_blob_ports =
+                        Some(Rc::new(move || Box::new(CloudPhotos(photos.clone()))));
+                    view.sync_cloud_workspace_names(cx);
+                })
+                .unwrap();
+        });
+        platform.run_until_parked();
+        app.update(|app| {
+            handle
+                .update(app, |view, _, cx| {
+                    use crate::cloud::workspace_avatar::WorkspaceAvatarRow;
+
+                    let rows = ["local-photo", "remote-photo"]
+                        .map(|id| WorkspaceAvatarRow::Cloud(scope(), id.into()));
+                    view.load_workspace_avatars(&rows, cx);
+                })
+                .unwrap();
+        });
+        platform.run_until_parked();
+        assert_eq!(
+            *photos.requests.borrow(),
+            vec![AuthorizedBlobSource::Current(
+                DocAddress::from_workspace_storage_key(scope(), "remote-photo", "remote-photo")
+                    .unwrap(),
+            )],
+        );
+        app.update(|app| {
+            handle
+                .update(app, |view, _, _| {
+                    for id in ["local-photo", "remote-photo"] {
+                        assert_eq!(backend.snapshot_counts.borrow().get(id), Some(&1));
+                        let image = view
+                            .cloud
+                            .workspace_avatar_image(&view.state.store, Some(&scope()), id)
+                            .unwrap();
+                        assert_eq!(image.size(0), ui::size(64.into(), 128.into()));
+                    }
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
     fn cloud_workspace_names_hydrate_concurrently_with_cache_and_untitled_fallback() {
         let gate = Rc::new(Gate::default());
         let backend = Rc::new(FakeBackend {
@@ -1375,7 +1584,7 @@ mod tests {
         let second_req_id = app.update(|cx| {
             handle
                 .update(cx, |view, _, cx| {
-                    view.clear_cloud_workspace_names_for_scope(&scope());
+                    view.clear_cloud_workspace_names_for_scope(&scope(), cx);
                     view.cloud.auth_generations.insert(scope(), 2);
                     view.sync_cloud_workspace_names(cx);
                     *view
@@ -2012,6 +2221,71 @@ mod tests {
             backend.snapshot_counts.borrow().get("ws-a").copied(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn workspace_avatar_drops_catalog_snapshot_that_predates_a_mounted_edit_and_switch() {
+        let gate = Rc::new(Gate::default());
+        let backend = Rc::new(FakeBackend::default());
+        let id = "ws-a";
+        let old_key = compute_blob_key(b"old avatar");
+        let new_key = compute_blob_key(b"new avatar");
+        let original = root_update_with_profile(id, "Design Lab", Some(&old_key));
+        backend.workspaces.borrow_mut().push(RemoteWorkspace {
+            id: id.into(),
+            name: "Design Lab".into(),
+            read_only: false,
+        });
+        backend
+            .root_snapshots
+            .borrow_mut()
+            .insert(id.into(), Ok(Some(original.clone())));
+        backend.snapshot_gates.borrow_mut().push(gate.clone());
+        *backend.open_result.borrow_mut() = Some(Ok(original));
+
+        let (platform, app, handle, _) = open_signed_in_shell(backend.clone());
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.sync_cloud_workspace_names(cx);
+                    assert_eq!(view.cloud.workspace_names.in_flight.len(), 1);
+                    view.select_cloud_workspace(scope(), id.into(), "Design Lab".into(), cx);
+                })
+                .unwrap();
+        });
+        platform.run_until_parked();
+
+        let edited_generation = app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.state.store.set_workspace_avatar_key(&new_key).unwrap();
+                    assert!(view.sync_active_cloud_workspace_name());
+                    let generation = view.cloud.workspace_avatars.root_generation(&scope(), id);
+                    assert!(generation.is_some());
+                    view.select_local_workspace(0, false, cx);
+                    assert_eq!(
+                        view.state.store.active_workspace().kind,
+                        crate::WorkspaceKind::Local
+                    );
+                    generation
+                })
+                .unwrap()
+        });
+
+        gate.release();
+        platform.run_until_parked();
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, _| {
+                    assert_eq!(
+                        view.cloud.workspace_avatars.root_generation(&scope(), id),
+                        edited_generation
+                    );
+                    assert!(view.cloud.workspace_names.in_flight.is_empty());
+                })
+                .unwrap();
+        });
+        assert_eq!(backend.snapshot_counts.borrow().get(id).copied(), Some(1));
     }
 
     #[test]

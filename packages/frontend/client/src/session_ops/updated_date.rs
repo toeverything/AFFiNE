@@ -1,7 +1,5 @@
 //! Per-page edit times. The existing sync and storage ticks deliver the trailing write.
 
-use affine_store::PushIntent;
-
 use crate::{ClientResult, WorkspaceSession};
 
 pub(crate) struct EditWindow {
@@ -65,13 +63,7 @@ impl WorkspaceSession {
             if leading && let Some(ids) = &mut self.edited_pages {
                 ids.insert(doc_id.to_owned());
             }
-            let push = self.push_local_doc_update(
-                self.space_id.clone(),
-                bytes,
-                PushIntent::Update,
-                now_ms,
-            )?;
-            self.drain_directory_updates_stamped(push);
+            self.publish_root_update(&bytes, now_ms)?;
         }
         Ok(())
     }

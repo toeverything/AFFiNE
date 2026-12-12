@@ -6,7 +6,7 @@ use affine_client::{
     enable_cloud::SourceFuture,
     history::{HistoryPreviewSession, HistoryRevertSession},
     remote::{
-        BlobManagementPort, ByteStreamPort, CatalogPort, CommentsPort, DocHistoryEntry,
+        BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, CommentsPort, DocHistoryEntry,
         DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
         InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberQuery,
         NotificationsPort, OpaqueEventHub, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities,
@@ -61,6 +61,9 @@ pub type BlobManagementPorts = Rc<dyn Fn() -> Box<dyn BlobManagementPort>>;
 /// Makes a new catalog port for concurrent background workspace metadata hydration.
 pub type CatalogPorts = Rc<dyn Fn() -> Box<dyn CatalogPort>>;
 
+/// Makes a workspace blob port for each avatar download.
+pub type WorkspaceBlobPorts = Rc<dyn Fn() -> Box<dyn BlobPort>>;
+
 /// Host hook for persisting a local copy before leaving a cloud workspace with unsynced edits.
 pub trait DesktopLocalCopyHost {
     /// Load data that the session has not downloaded before the shell takes the snapshot.
@@ -101,6 +104,8 @@ pub struct DesktopCollabPorts {
     pub catalog_ports: Option<CatalogPorts>,
     /// Optional persistent cache for resolved cloud workspace names.
     pub workspace_name_store: Option<Box<dyn WorkspaceNameStore>>,
+    pub workspace_profile_store: Option<Rc<dyn super::WorkspaceProfileStore>>,
+    pub workspace_blob_ports: Option<WorkspaceBlobPorts>,
     /// The streamed responses that an app root reads through `WindowContributions`.
     pub stream_ports: Option<StreamPorts>,
     /// The custom events of the workspace connections, which an app root reads through
@@ -130,6 +135,8 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) blob_management: Option<BlobManagementPorts>,
     pub(crate) catalog_ports: Option<CatalogPorts>,
     pub(crate) workspace_name_store: Option<Box<dyn WorkspaceNameStore>>,
+    pub(crate) workspace_profile_store: Option<Rc<dyn super::WorkspaceProfileStore>>,
+    pub(crate) workspace_blob_ports: Option<WorkspaceBlobPorts>,
     pub(crate) stream_ports: Option<StreamPorts>,
     pub(crate) opaque_events: Option<OpaqueEventHub>,
     pub(crate) catalog_changes: BTreeMap<(AccountScope, String), Option<RemoteWorkspace>>,

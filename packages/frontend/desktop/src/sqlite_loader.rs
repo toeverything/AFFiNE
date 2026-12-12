@@ -725,6 +725,9 @@ fn open_sqlite_workspace_with_timeout(
         )),
     };
     store.reindex_all();
+    store.derived.active_workspace_avatar_key =
+        crate::doc_store::read_root_workspace_profile(store.directory.db().root())
+            .and_then(|profile| profile.avatar);
 
     let stats = SqliteLoadStats {
         total_docs: store.docs.len(),

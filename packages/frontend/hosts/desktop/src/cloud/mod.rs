@@ -28,6 +28,8 @@ mod sockets;
 pub mod transport;
 pub mod vault;
 mod workspace_names;
+mod workspace_profile;
+pub(crate) use workspace_profile::read_committed_local_profile_roots;
 
 #[cfg(test)]
 mod blob_sync_tests;
@@ -44,7 +46,7 @@ mod tests;
 
 use std::{
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -68,7 +70,7 @@ use anyhow::{Context as _, Result};
 use tokio::runtime::Handle;
 use ui::{App, Context, Task, WindowHandle};
 
-use crate::{deep_link::AuthLink, platform::unix_ms};
+use crate::{deep_link::AuthLink, local_host::SqliteLocalStore, platform::unix_ms};
 use host::{CloudShared, NativeCloudHost};
 use ports::BearerPorts;
 use transport::{ByteHttp, ByteSocket, NativeHttp};
@@ -128,6 +130,7 @@ pub struct NativeCloud {
     http: Arc<dyn ByteHttp>,
     cipher: Arc<dyn DesktopCredentialCipher>,
     shared: Rc<CloudShared>,
+    local_store: Weak<SqliteLocalStore>,
 }
 
 fn bearer_ports(http: &Arc<dyn ByteHttp>, shared: &Rc<CloudShared>) -> BearerPorts {
@@ -163,7 +166,12 @@ impl NativeCloud {
                 config.open_url,
                 auth,
             )),
+            local_store: Weak::new(),
         })
+    }
+
+    pub(crate) fn bind_local_store(&mut self, store: &Rc<SqliteLocalStore>) {
+        self.local_store = Rc::downgrade(store);
     }
 
     fn ports(&self) -> BearerPorts {
@@ -214,6 +222,9 @@ impl NativeCloud {
         .with_license(Box::new(self.ports()))
         .with_admin(Box::new(self.ports()), Box::new(self.ports()));
         shell.attach_cloud(cloud, cx);
+        let (http, ports_shared) = (self.http.clone(), shared.clone());
+        let blob_ports: host::BlobPorts =
+            Rc::new(move || Box::new(bearer_ports(&http, &ports_shared)) as Box<dyn BlobPort>);
         shell.attach_collab_ports(
             DesktopCollabPorts {
                 comments: Some(Box::new(self.ports())),
@@ -234,6 +245,11 @@ impl NativeCloud {
                         shared.data_dir.join("workspace-names"),
                     ),
                 )),
+                workspace_profile_store: Some(Rc::new(workspace_profile::NativeProfileStore {
+                    cloud: shared.clone(),
+                    local: self.local_store.clone(),
+                })),
+                workspace_blob_ports: Some(blob_ports.clone()),
                 stream_ports: Some(self.stream_ports()),
                 opaque_events: Some(shared.opaque_events.clone()),
             },
@@ -248,9 +264,6 @@ impl NativeCloud {
         );
         // The clock ticks the shared replicas through a host of its own, so an account
         // operation of the shell stops no sync, and received frames wake it.
-        let (http, ports_shared) = (self.http.clone(), shared.clone());
-        let blob_ports: host::BlobPorts =
-            Rc::new(move || Box::new(bearer_ports(&http, &ports_shared)) as Box<dyn BlobPort>);
         shell.start_cloud_replica_clock(
             Box::new(NativeCloudHost::new(shared.clone()).with_blob_ports(blob_ports)),
             shared.wake.clone(),

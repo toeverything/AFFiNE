@@ -41,6 +41,15 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
     WebSocketImpl: env.WebSocket,
   });
   const cookieAccount = () => readCookieValue('affine_user_id', env.document);
+  const profileStore = (userId, id) =>
+    createIdbWorkspaceStorage({
+      flavour: userId ? 'affine-cloud' : 'local',
+      type: 'workspace',
+      id,
+      account: userId ? { origin, userId } : undefined,
+      indexedDB: env.indexedDB,
+      BroadcastChannelImpl: env.BroadcastChannel,
+    });
   const auth = env.__AFFINE_WEB_AUTH__;
   const workspaceNamesKey = userId =>
     `affine:desktop:workspace-names:${origin}:${userId}`;
@@ -85,6 +94,22 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
   return {
     vault: { ...vault, revision: getVaultRevision },
     cookieAccount,
+    async readProfileRoot(userId, id) {
+      const storage = profileStore(userId, id);
+      try {
+        return (await storage.getDocsByIdsRaw([id])).get(id) ?? [];
+      } finally {
+        storage.close();
+      }
+    },
+    async readProfileBlob(userId, id, key) {
+      const storage = profileStore(userId, id);
+      try {
+        return (await storage.getBlob(key))?.data ?? null;
+      } finally {
+        storage.close();
+      }
+    },
     /** @param {() => void} callback */
     setWake(callback) {
       wake = callback;
@@ -445,6 +470,21 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
         },
         async readBlob(key) {
           return (await storage.getBlob(key))?.data ?? null;
+        },
+        async writeProfileBlob(key, mime, data, downloaded) {
+          if (closed || cookieAccount() !== userId) {
+            throw new Error('Session changed');
+          }
+          await storage.writeDocOpsNow([
+            {
+              blobKey: key,
+              mime,
+              data: new Uint8Array(data),
+              blobPeer: origin,
+              blobSync: downloaded ? 'uploaded' : 'pending',
+            },
+          ]);
+          wakeBlobUploads();
         },
         async pendingBlobUploads() {
           const blobs = await storage.listPendingBlobUploads(origin);

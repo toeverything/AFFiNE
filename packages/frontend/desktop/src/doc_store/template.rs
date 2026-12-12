@@ -603,37 +603,65 @@ fn open_root_y_doc(root: &WorkspaceRootDoc, client_id: u64) -> Option<DocSession
 }
 
 pub(crate) fn read_root_workspace_name(root: &WorkspaceRootDoc) -> Option<String> {
+    read_root_workspace_profile(root)?.name
+}
+
+pub(crate) struct RootWorkspaceProfile {
+    pub name: Option<String>,
+    pub avatar: Option<String>,
+}
+
+pub(crate) fn read_root_workspace_profile(root: &WorkspaceRootDoc) -> Option<RootWorkspaceProfile> {
     let doc = open_root_y_doc(root, 1)?;
     let meta = TypeTarget::Path(TypePath::root("meta"));
-    match doc.get_map_value(&meta, "name").ok().flatten() {
-        Some(SessionReadValue::Any(Any::String(name))) => Some(name),
+    let read = |key| match doc.get_map_value(&meta, key).ok().flatten() {
+        Some(SessionReadValue::Any(Any::String(value))) => Some(value),
         _ => None,
-    }
+    };
+    Some(RootWorkspaceProfile {
+        name: read("name"),
+        avatar: read("avatar").filter(|key| {
+            let digest = key.strip_suffix('=').unwrap_or(key);
+            digest.len() == 43
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }),
+    })
 }
 
 pub(super) fn write_root_workspace_name(root: &WorkspaceRootDoc, name: &str) -> Option<Vec<u8>> {
-    let client_id = try_random_client_id().ok()?;
-    let mut doc = open_root_y_doc(root, client_id)?;
-    let before_sv = doc.encode_state_vector_v1().ok()?;
-    let meta_id = doc.ensure_root("meta", YTypeKind::Map).ok()?;
+    write_root_workspace_field(root, "name", name)
+        .ok()
+        .flatten()
+}
+
+pub(super) fn write_root_workspace_field(
+    root: &WorkspaceRootDoc,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let client_id = try_random_client_id().map_err(|err| anyhow::anyhow!("{err}"))?;
+    let mut doc = open_root_y_doc(root, client_id)
+        .ok_or_else(|| anyhow::anyhow!("Cannot read the workspace root."))?;
+    let before_sv = doc.encode_state_vector_v1()?;
+    let meta_id = doc.ensure_root("meta", YTypeKind::Map)?;
     let meta_target = TypeTarget::from(meta_id);
     if matches!(
-        doc.get_map_value(&meta_target, "name").ok().flatten(),
-        Some(SessionReadValue::Any(Any::String(ref current))) if current == name
+        doc.get_map_value(&meta_target, key)?,
+        Some(SessionReadValue::Any(Any::String(ref current))) if current == value
     ) {
-        return None;
+        return Ok(None);
     }
-    doc.begin_tx(SessionTxOrigin::Untracked).ok()?;
-    let set_res = doc.map_set(
+    doc.begin_tx(SessionTxOrigin::Untracked)?;
+    doc.map_set(
         &meta_target,
-        "name".to_owned(),
-        SessionValue::Any(Any::String(name.to_owned())),
-    );
-    let commit_res = doc.commit_tx();
-    set_res.ok()?;
-    commit_res.ok()?;
-    let diff = doc.encode_diff_v1(&before_sv).ok()?;
-    (!diff.is_empty() && diff != [0, 0]).then_some(diff)
+        key.to_owned(),
+        SessionValue::Any(Any::String(value.to_owned())),
+    )?;
+    doc.commit_tx()?;
+    let diff = doc.encode_diff_v1(&before_sv)?;
+    Ok((!diff.is_empty() && diff != [0, 0]).then_some(diff))
 }
 
 #[cfg(test)]
@@ -645,6 +673,32 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn workspace_avatar_changes_only_the_root_avatar_and_removal_writes_an_empty_string() {
+        let mut root = WorkspaceRootDoc::new("workspace-1", 7);
+        root.initialize_meta().unwrap();
+        let name = write_root_workspace_name(&root, "Design Lab").unwrap();
+        root.apply_remote_update(&name).unwrap();
+        let key = affine_store::blob::compute_blob_key(b"synthetic photo");
+        for value in [key.as_str(), ""] {
+            let delta = write_root_workspace_field(&root, "avatar", value)
+                .unwrap()
+                .unwrap();
+            root.apply_remote_update(&delta).unwrap();
+            assert!(root.is_meta_initialized());
+            assert_eq!(
+                read_root_workspace_name(&root).as_deref(),
+                Some("Design Lab")
+            );
+            let doc = open_root_y_doc(&root, 1).unwrap();
+            let meta = TypeTarget::Path(TypePath::root("meta"));
+            assert_eq!(
+                doc.get_map_value(&meta, "avatar").unwrap(),
+                Some(SessionReadValue::Any(Any::String(value.to_owned()))),
+            );
+        }
+    }
 
     #[test]
     fn applying_template_requires_an_authoritative_empty_target() {

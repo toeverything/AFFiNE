@@ -6,7 +6,10 @@ use std::borrow::Cow;
 #[cfg(feature = "cloud-sync")]
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use affine_store::{PushIntent, workspace_db::PendingDocUpdate};
+use affine_store::{
+    PushIntent,
+    workspace_db::{PendingDocUpdate, root_doc::WorkspaceRootDoc},
+};
 
 use crate::{ClientResult, session::WorkspaceSession};
 
@@ -88,6 +91,40 @@ impl LocalPush {
 }
 
 impl WorkspaceSession {
+    /// Apply a local workspace-root change and return its delta for the shell to project.
+    pub fn edit_workspace_root(
+        &mut self,
+        now_ms: i64,
+        edit: impl FnOnce(&WorkspaceRootDoc) -> ClientResult<Option<Vec<u8>>>,
+    ) -> ClientResult<Option<Vec<u8>>> {
+        let delta = {
+            let mut dir = self.directory.lock_directory();
+            let Some(delta) = edit(dir.db().root())? else {
+                return Ok(None);
+            };
+            let db = dir.db_mut();
+            db.apply_remote_root_update(&delta)?;
+            db.enqueue_pending_update(PendingDocUpdate {
+                doc_id: self.space_id.clone(),
+                update: delta.clone(),
+            });
+            delta
+        };
+        // The local edit is accepted. If the peer refuses it, leave the row in the
+        // directory queue and let reconciliation send the local root.
+        if self.publish_root_update(&delta, now_ms).is_err() {
+            self.doc_sync.seed_unpushed_docs([self.space_id.clone()]);
+        }
+        Ok(Some(delta))
+    }
+
+    pub(crate) fn publish_root_update(&mut self, update: &[u8], now_ms: i64) -> ClientResult<()> {
+        let push =
+            self.push_local_doc_update(self.space_id.clone(), update, PushIntent::Update, now_ms)?;
+        self.drain_directory_updates_stamped(push);
+        Ok(())
+    }
+
     pub(crate) fn push_local_doc_update<'a>(
         &mut self,
         doc_id: impl Into<String>,

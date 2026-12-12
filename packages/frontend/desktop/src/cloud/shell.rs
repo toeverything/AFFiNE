@@ -145,7 +145,7 @@ impl DesktopShellView {
                 this.finish_web_sign_out();
                 this.evacuate_cloud_workspace(cx);
                 this.prune_cloud_workspaces();
-                this.prune_cloud_workspace_names();
+                this.prune_cloud_workspace_names(cx);
                 if let Some((scope, workspace, error)) = this.cloud.pending_errors.pop_front() {
                     this.cloud_remote_error(scope, workspace, error, cx);
                 }
@@ -447,7 +447,7 @@ impl DesktopShellView {
                         this.cloud.web_sign_out_committed = true;
                         this.cloud.dialog = None;
                         this.cloud.workspace_error = None;
-                        this.clear_cloud_workspace_names_for_scope(&scope);
+                        this.clear_cloud_workspace_names_for_scope(&scope, cx);
                         this.collab.history_recovery.clear();
                         this.stop_enable_cloud(&scope, AccountAccess::SignedOut);
                     }
@@ -504,12 +504,12 @@ impl DesktopShellView {
                     .workspace_access
                     .insert((scope.clone(), id.clone()), access);
                 if error == RemoteError::AccountDeleted {
-                    self.clear_cloud_workspace_names_for_scope(&scope);
+                    self.clear_cloud_workspace_names_for_scope(&scope, cx);
                 }
             } else {
                 self.cloud.access.insert(scope.clone(), access);
                 if error == RemoteError::AccountDeleted || access == AccountAccess::Sealed {
-                    self.clear_cloud_workspace_names_for_scope(&scope);
+                    self.clear_cloud_workspace_names_for_scope(&scope, cx);
                 }
             }
             // The server ended the account or the workspace: the record opens neither again.
@@ -521,7 +521,7 @@ impl DesktopShellView {
             }
             self.evacuate_cloud_workspace(cx);
             self.prune_cloud_workspaces();
-            self.prune_cloud_workspace_names();
+            self.prune_cloud_workspace_names(cx);
             cx.notify();
         }
         if self.cloud.busy {
