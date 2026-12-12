@@ -209,6 +209,14 @@ impl DesktopDocStore {
         } else {
             Vec::new()
         };
+        let updated_date_ms = self
+            .directory
+            .db()
+            .root()
+            .get_page(&id)
+            .ok()
+            .flatten()
+            .and_then(|page| page.updated_date_ms);
         let mut entry = LiveDocEntry {
             meta: DesktopDocMeta {
                 id: id.clone(),
@@ -220,6 +228,7 @@ impl DesktopDocStore {
                 is_favorite: false,
                 trashed: false,
                 journal_date,
+                updated_date_ms,
                 updated_at_ms: now_ms,
                 outgoing_refs: Vec::new(),
             },
@@ -342,6 +351,9 @@ impl DesktopDocStore {
         };
         entry.meta.title = new_title.to_string();
         entry.meta.updated_at_ms = now_ms;
+        if let Ok(Some(page)) = self.directory.db().root().get_page(doc_id) {
+            entry.meta.updated_date_ms = page.updated_date_ms;
+        }
         let delta = if let Some(bytes) = renamed_page {
             let _ = merge_into_replica(&mut entry.session, &bytes);
             None

@@ -62,7 +62,10 @@ impl Deref for DocViews {
 
 #[derive(Debug, Default)]
 pub(crate) struct DocViewData {
+    /// All documents outside Trash, including journals without an update time.
     pub(crate) visible: Arc<[String]>,
+    /// Documents that the explorer and document pickers show.
+    pub(crate) explorer: Arc<[String]>,
     pub(crate) trashed: Arc<[String]>,
     pub(crate) journals: Arc<[String]>,
     pub(crate) tags: Vec<VisibleTag>,
@@ -80,16 +83,40 @@ pub(crate) struct DocViewData {
 #[derive(Debug)]
 pub(crate) struct VisibleTag {
     pub(crate) definition: WorkspaceTag,
+    /// The members available to the sidebar tree.
     pub(crate) docs: Vec<String>,
+    /// Positions in `docs` that the explorer hides.
+    hidden: Vec<usize>,
     explorer_ids: OnceLock<Arc<[String]>>,
 }
 
 impl VisibleTag {
+    fn add_doc(&mut self, doc: &DesktopDocMeta, empty_journal: bool) {
+        if self.docs.last() != Some(&doc.id) {
+            if empty_journal {
+                self.hidden.push(self.docs.len());
+            }
+            self.docs.push(doc.id.clone());
+        }
+    }
+
     pub(crate) fn explorer_ids(&self) -> Arc<[String]> {
         Arc::clone(
             self.explorer_ids
-                .get_or_init(|| self.docs.as_slice().into()),
+                .get_or_init(|| self.explorer_docs().cloned().collect()),
         )
+    }
+
+    pub(crate) fn explorer_docs(&self) -> impl Iterator<Item = &String> {
+        let mut hidden = self.hidden.iter().copied().peekable();
+        self.docs
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, id)| hidden.next_if_eq(&index).is_none().then_some(id))
+    }
+
+    pub(crate) fn explorer_count(&self) -> usize {
+        self.docs.len() - self.hidden.len()
     }
 
     pub(crate) fn color(&self, theme: &ThemeTokens) -> u32 {
@@ -111,18 +138,17 @@ fn visible_tags(
             tags.push(VisibleTag {
                 definition: tag.clone(),
                 docs: Vec::new(),
+                hidden: Vec::new(),
                 explorer_ids: OnceLock::new(),
             });
         }
         for doc in visible {
+            let empty_journal = doc.is_empty_journal();
             for id in &doc.tags {
                 let Some(&index) = indices.get(id.as_str()) else {
                     continue;
                 };
-                let tag = &mut tags[index];
-                if tag.docs.last() != Some(&doc.id) {
-                    tag.docs.push(doc.id.clone());
-                }
+                tags[index].add_doc(doc, empty_journal);
             }
         }
         return (tags, indices);
@@ -151,12 +177,14 @@ fn visible_tags(
                         color: local_color(id).unwrap_or_else(|| format!("#{rgb:06x}")),
                     },
                     docs: Vec::new(),
+                    hidden: Vec::new(),
                     explorer_ids: OnceLock::new(),
                 },
             )
         })
         .collect();
     for doc in visible {
+        let empty_journal = doc.is_empty_journal();
         for id in &doc.tags {
             let tag = tags.entry(id.as_str()).or_insert_with(|| VisibleTag {
                 definition: WorkspaceTag {
@@ -165,11 +193,10 @@ fn visible_tags(
                     color: local_color(id).unwrap_or_default(),
                 },
                 docs: Vec::new(),
+                hidden: Vec::new(),
                 explorer_ids: OnceLock::new(),
             });
-            if tag.docs.last() != Some(&doc.id) {
-                tag.docs.push(doc.id.clone());
-            }
+            tag.add_doc(doc, empty_journal);
         }
     }
     let tags: Vec<VisibleTag> = tags.into_values().collect();
@@ -202,21 +229,33 @@ impl DocViews {
             .map(|e| &e.meta)
             .collect();
         trashed.sort_by_key(|a| std::cmp::Reverse(sort_ms(a)));
-        let mut journals: Vec<&DesktopDocMeta> = visible
-            .iter()
-            .copied()
-            .filter(|d| d.journal_date.is_some())
-            .collect();
-        journals.sort_by(|a, b| b.journal_date.cmp(&a.journal_date).then(a.id.cmp(&b.id)));
-
         let (tags, tag_indices) = visible_tags(store, &visible);
         let folders = SidebarFolderTree::build(store.folder_forest().as_deref(), store, &tags);
         let favorites = Self::visible_favorites(store, &folders, &tags);
+        let mut journals = Vec::new();
+        let mut visible_ids = Vec::with_capacity(visible.len());
+        let mut explorer = None;
+        for doc in visible {
+            if doc.journal_date.is_some() {
+                journals.push(doc);
+            }
+            if doc.is_empty_journal() {
+                explorer.get_or_insert_with(|| visible_ids.clone());
+            } else if let Some(explorer) = &mut explorer {
+                explorer.push(doc.id.clone());
+            }
+            visible_ids.push(doc.id.clone());
+        }
+        journals.sort_by(|a, b| b.journal_date.cmp(&a.journal_date).then(a.id.cmp(&b.id)));
+
+        let visible = Arc::from(visible_ids);
+        let explorer = explorer.map_or_else(|| Arc::clone(&visible), Arc::from);
         Self {
             favorites,
             data: Arc::new(DocViewData {
                 folders,
-                visible: ids(visible),
+                visible,
+                explorer,
                 trashed: ids(trashed),
                 journals: ids(journals),
                 tags,
@@ -237,7 +276,7 @@ impl DocViews {
     ) -> impl Iterator<Item = &'a String> {
         let compiled = CompiledCollection::new(&collection.rules);
         let mut scratch = String::new();
-        self.visible.iter().filter(move |id| {
+        self.explorer.iter().filter(move |id| {
             store
                 .get_doc(id)
                 .is_some_and(|doc| compiled.matches(&doc.meta.collection_facts(), &mut scratch))

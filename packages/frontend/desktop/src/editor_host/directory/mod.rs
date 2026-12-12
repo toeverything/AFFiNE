@@ -2466,6 +2466,7 @@ mod tests {
                     is_favorite: false,
                     trashed: false,
                     journal_date: None,
+                    updated_date_ms: None,
                     updated_at_ms: 0,
                     outgoing_refs: Vec::new(),
                 },

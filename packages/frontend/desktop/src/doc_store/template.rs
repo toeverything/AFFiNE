@@ -390,6 +390,14 @@ impl DesktopDocStore {
             None => {}
         }
         let revision = session.revision();
+        let updated_date_ms = self
+            .directory
+            .db()
+            .root()
+            .get_page(&id)
+            .ok()
+            .flatten()
+            .and_then(|page| page.updated_date_ms);
         let mut entry = LiveDocEntry {
             meta: DesktopDocMeta {
                 id: id.clone(),
@@ -401,6 +409,7 @@ impl DesktopDocStore {
                 is_favorite: false,
                 trashed: false,
                 journal_date: None,
+                updated_date_ms,
                 updated_at_ms: now_ms,
                 outgoing_refs: Vec::new(),
             },

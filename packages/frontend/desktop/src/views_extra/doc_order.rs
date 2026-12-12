@@ -95,6 +95,7 @@ mod tests {
             is_favorite: false,
             trashed,
             journal_date: None,
+            updated_date_ms: None,
             updated_at_ms,
             outgoing_refs: Vec::new(),
         }

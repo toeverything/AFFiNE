@@ -321,6 +321,7 @@ pub(crate) fn read_workspace_metadata(db: &WorkspaceDb) -> Result<WorkspaceMetad
             is_favorite: favorites.contains(page.id.as_str()),
             trashed: page.trashed,
             journal_date,
+            updated_date_ms: page.updated_date_ms,
             updated_at_ms: page.updated_date_ms.unwrap_or(page.create_date_ms),
             outgoing_refs: Vec::new(),
         };
@@ -708,13 +709,18 @@ mod tests {
     }
 
     #[test]
-    fn read_workspace_metadata_shared_pages_matches_list_pages_for_untitled_tags_and_trash() {
+    fn journal_visibility_projection_keeps_page_facts_and_normalizes_empty_journal() {
         let mut db = WorkspaceDb::new("ws-shared-meta", "u-shared", 1);
         db.initialize_meta().unwrap();
         db.create_page(
             PageIdSource::Explicit("doc-blank"),
             "   \t ",
             1_700_000_001_000,
+        )
+        .unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &serde_json::json!({"id": "doc-blank", "journal": ""}),
         )
         .unwrap();
         db.create_page(
@@ -747,12 +753,15 @@ mod tests {
             assert_eq!(meta.title, expected_title);
             assert_eq!(meta.tags, page.tags);
             assert_eq!(meta.trashed, page.trashed);
+            assert_eq!(meta.updated_date_ms, page.updated_date_ms);
             assert_eq!(
                 meta.updated_at_ms,
                 page.updated_date_ms.unwrap_or(page.create_date_ms)
             );
         }
         assert_eq!(actual.docs["doc-blank"].title, "Untitled");
+        assert_eq!(actual.docs["doc-blank"].journal_date, None);
+        assert!(!actual.docs["doc-blank"].is_empty_journal());
         assert_eq!(actual.docs["doc-tagged"].tags, vec!["t1", "t2"]);
         assert_eq!(actual.docs["doc-tagged"].updated_at_ms, 1_700_000_002_000);
         assert!(actual.docs["doc-trash"].trashed);

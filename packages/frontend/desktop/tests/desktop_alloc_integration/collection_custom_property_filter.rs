@@ -35,6 +35,7 @@ fn saved_collection_scans_allocate_nothing_per_document_with_and_without_custom_
             is_favorite: index % 2 == 0,
             trashed: false,
             journal_date: None,
+            updated_date_ms: Some(BASE_TIME),
             updated_at_ms: BASE_TIME,
             outgoing_refs: Vec::new(),
         })

@@ -14,13 +14,14 @@ use super::{
 };
 use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore, state::CollectionEditor};
 
-/// The documents that are not in Trash and whose titles contain the search text, most
-/// recently changed first.
+/// The documents that the picker can show with the given search text.
 pub(super) fn page_doc_ids(store: &DesktopDocStore, search: &str) -> Vec<String> {
     let search = search.trim().to_lowercase();
     store
-        .visible_docs()
-        .into_iter()
+        .views()
+        .explorer
+        .iter()
+        .filter_map(|id| store.get_doc(id).map(|entry| &entry.meta))
         .filter(|doc| search.is_empty() || doc.title.to_lowercase().contains(&search))
         .map(|doc| doc.id.clone())
         .collect()

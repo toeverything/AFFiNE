@@ -466,7 +466,9 @@ impl DesktopShellView {
     /// Take the media and the document edits of the mounted editors, then save.
     pub(crate) fn save_mounted_local_media(&mut self, cx: &mut Context<Self>, flush: bool) {
         self.sync_editors(cx);
-        self.save_local_workspaces_with(flush);
+        if self.save_local_workspaces_with(flush) {
+            cx.notify();
+        }
     }
 
     pub(crate) fn seed_new_local_workspace(&mut self) -> Result<()> {

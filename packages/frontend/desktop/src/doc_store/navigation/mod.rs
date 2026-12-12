@@ -351,13 +351,12 @@ impl DesktopDocStore {
             .collect();
         let mut scratch = String::new();
         views
-            .visible
+            .explorer
             .iter()
             .filter_map(|id| self.get_doc(id))
             .filter(|entry| {
                 let doc = entry.meta.collection_facts();
-                !doc.trashed
-                    && filters_match(filters.iter().map(|rule| rule.matches(&doc, &mut scratch)))
+                filters_match(filters.iter().map(|rule| rule.matches(&doc, &mut scratch)))
             })
             .map(|entry| entry.meta.id.clone())
             .collect()

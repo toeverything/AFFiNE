@@ -179,12 +179,12 @@ impl DesktopShellView {
         self.save_local_workspaces_with(false);
     }
 
-    pub(super) fn save_local_workspaces_with(&mut self, flush: bool) {
+    pub(super) fn save_local_workspaces_with(&mut self, flush: bool) -> bool {
         self.apply_active_stored_changes();
         // While the start waits to open a cloud workspace, the page keeps its link.
         let restoring = self.poll_workspace_restore_waiting();
         let Some(local) = &mut self.local else {
-            return;
+            return false;
         };
         let store = &mut self.state.store;
         let active = store.active_workspace().id.clone();
@@ -200,10 +200,7 @@ impl DesktopShellView {
             .is_some_and(|binding| binding.shell_id == active)
         {
             local.bound = None;
-            if flush {
-                local.workspaces.save();
-            }
-            return;
+            return flush && project_updated_dates(store, local.workspaces.save_queued(true));
         }
         if local.bound.as_deref() != Some(active.as_str()) {
             match local.workspaces.writer(&active) {
@@ -212,11 +209,7 @@ impl DesktopShellView {
             }
             local.bound = Some(active.clone());
         }
-        if flush {
-            local.workspaces.save();
-        } else {
-            local.workspaces.save_queued(false);
-        }
+        let dates_changed = project_updated_dates(store, local.workspaces.save_queued(flush));
         let route = self.state.split.active().active_route();
         let view = (active.clone(), store.derived.meta_rev, route.clone());
         if restoring {
@@ -237,6 +230,7 @@ impl DesktopShellView {
             local.workspaces.store.set_tabs(&active, &tabs);
             local.saved_tabs = Some((active, tabs));
         }
+        dates_changed
     }
 
     /// Save at once when the active workspace, its document list, or the active route
@@ -335,6 +329,45 @@ impl DesktopShellView {
     }
 }
 
+fn project_updated_dates(
+    store: &mut crate::DesktopDocStore,
+    changes: BTreeMap<String, Vec<(String, i64)>>,
+) -> bool {
+    let mut active_changed = false;
+    for (workspace, dates) in changes {
+        let Some(index) = store
+            .workspaces
+            .iter()
+            .position(|ws| ws.id == workspace && ws.kind == WorkspaceKind::Local)
+        else {
+            continue;
+        };
+        let is_active = index == store.active_workspace_idx;
+        let docs = if is_active {
+            &mut store.docs
+        } else if let Some(bucket) = store.workspace_buckets.get_mut(&index) {
+            &mut bucket.docs
+        } else {
+            continue;
+        };
+        for (id, updated) in dates {
+            if docs
+                .get(&id)
+                .is_some_and(|doc| doc.meta.updated_date_ms != Some(updated))
+                && let Some(doc) = docs.get_mut(&id)
+            {
+                doc.meta.updated_date_ms = Some(updated);
+                doc.meta.updated_at_ms = updated;
+                active_changed |= is_active;
+            }
+        }
+    }
+    if active_changed {
+        store.touch_meta();
+    }
+    active_changed
+}
+
 #[cfg(test)]
 mod tests {
     #![cfg(not(target_family = "wasm"))]
@@ -364,6 +397,7 @@ mod tests {
         reads: Cell<usize>,
         docs: RefCell<BTreeMap<String, Option<Vec<u8>>>>,
         blobs: RefCell<BTreeMap<String, Option<Arc<Vec<u8>>>>>,
+        saved: RefCell<StoredWorkspaces>,
     }
 
     impl LocalDocStore for FrameStore {
@@ -375,6 +409,14 @@ mod tests {
                     .entry(workspace_id.to_owned())
                     .or_default()
                     .insert(doc_id.to_owned(), vec![update]);
+            } else {
+                self.saved
+                    .borrow_mut()
+                    .entry(workspace_id.to_owned())
+                    .or_default()
+                    .entry(doc_id.to_owned())
+                    .or_default()
+                    .push(update);
             }
         }
 
@@ -392,6 +434,126 @@ mod tests {
             docs.append(&mut self.docs.borrow_mut());
             blobs.append(&mut self.blobs.borrow_mut());
         }
+    }
+
+    #[test]
+    fn journal_visibility_after_direct_open_and_edit_at_creation_time() {
+        use affine_store::workspace_db::{PageIdSource, WorkspaceDbTableName};
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+        use crate::route_spec::RouteSpec;
+
+        const SPACE: &str = "journal-workspace";
+        const DOC: &str = "legacy-journal";
+        let mut db = WorkspaceDb::new(SPACE, LOCAL_USER_ID, 1);
+        db.initialize_meta().unwrap();
+        db.create_page(PageIdSource::Explicit(DOC), "Legacy journal", NOW)
+            .unwrap();
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &serde_json::json!({"id": DOC, "journal": "2026-12-08"}),
+        )
+        .unwrap();
+        let (page, note, _) =
+            crate::doc_store::build_basic_doc_session(DOC, "Legacy journal", NOW as u64, 2)
+                .unwrap();
+        let mut data = BTreeMap::new();
+        for update in db.drain_pending_updates() {
+            data.entry(update.doc_id)
+                .or_insert_with(Vec::new)
+                .push(update.update);
+        }
+        data.insert(DOC.into(), vec![page.encode_update_v1().unwrap()]);
+        let registry = serde_json::to_vec(&serde_json::json!([
+            {"id": SPACE, "name": "Journal workspace", "cloud": false}
+        ]))
+        .unwrap();
+        let mut stored = StoredWorkspaces::from([
+            (SPACE.into(), data),
+            (
+                LOCAL_REGISTRY_WORKSPACE_ID.into(),
+                BTreeMap::from([(
+                    super::registry::LOCAL_REGISTRY_DOC_ID.into(),
+                    vec![registry],
+                )]),
+            ),
+        ]);
+        let (mut state, sessions) =
+            DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-08", NOW).unwrap();
+        let before = state.store.views();
+        assert!(before.explorer.is_empty());
+        assert_eq!(&*before.journals, [DOC]);
+        assert_eq!(&*before.visible, [DOC]);
+        assert_eq!(state.store.get_doc(DOC).unwrap().meta.updated_at_ms, NOW);
+        RouteSpec::parse(&format!("page:{DOC}"))
+            .unwrap()
+            .apply(&mut state)
+            .unwrap();
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let backend = Rc::new(FrameStore::default());
+        let workspaces = app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.bind_local_workspaces(sessions, backend.clone(), NOW, cx)
+                })
+                .unwrap()
+        });
+        window.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    let pane = view.state.split.active();
+                    assert_eq!(pane.active_route().doc_id(), Some(DOC));
+                    let editor = view.editor_host.pane_entity(pane.id).unwrap();
+                    assert_eq!(editor.read(cx).active_doc_id(), Some(DOC));
+                    editor.update(cx, |editor, cx| {
+                        editor
+                            .edit_page(cx, |page| {
+                                page.add_block(
+                                    "edited",
+                                    BlockSpec::Paragraph {
+                                        paragraph_type: ParagraphType::Text,
+                                        text: "Resumed editing".into(),
+                                    },
+                                    Some(&note),
+                                    None,
+                                    NOW as u64,
+                                )?;
+                                Ok(())
+                            })
+                            .unwrap();
+                    });
+                    view.sync_editors(cx);
+                    workspaces.save();
+                    assert!(view.state.store.views().explorer.is_empty());
+                    view.save_mounted_local_media(cx, true);
+
+                    let store = &view.state.store;
+                    assert_eq!(store.get_doc(DOC).unwrap().meta.updated_date_ms, Some(NOW));
+                    assert_eq!(&*store.views().explorer, [DOC]);
+                    assert_eq!(&*store.views().journals, [DOC]);
+                    assert_eq!(&*before.explorer, &[] as &[String]);
+                    let sessions = workspaces.sessions.borrow();
+                    let session = sessions[SPACE].session.lock().unwrap();
+                    let directory = session.directory().lock_directory();
+                    let root_page = directory.db().root().get_page(DOC).unwrap().unwrap();
+                    assert_eq!(root_page.updated_date_ms, Some(root_page.create_date_ms));
+                })
+                .unwrap();
+        });
+        let written = backend.saved.borrow();
+        let workspace = stored.get_mut(SPACE).unwrap();
+        for (id, updates) in &written[SPACE] {
+            workspace
+                .entry(id.clone())
+                .or_default()
+                .extend_from_slice(updates);
+        }
+        let reopened = DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-08", NOW)
+            .unwrap()
+            .0;
+        assert_eq!(&*reopened.store.views().explorer, [DOC]);
     }
 
     #[test]

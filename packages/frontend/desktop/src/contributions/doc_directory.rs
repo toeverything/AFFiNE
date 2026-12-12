@@ -30,7 +30,7 @@ pub struct DocDirectoryEntry {
     pub primary_mode: DocViewMode,
 }
 
-/// A workspace tag and the IDs of its non-trashed documents.
+/// A workspace tag and the IDs shown in its document list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagDirectoryEntry {
     pub id: String,
@@ -39,7 +39,7 @@ pub struct TagDirectoryEntry {
     pub doc_ids: Vec<String>,
 }
 
-/// A workspace collection and the IDs of its non-trashed documents.
+/// A workspace collection and the IDs shown in its document list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectionDirectoryEntry {
     pub id: String,
@@ -74,7 +74,7 @@ pub(super) struct LiveDirectory {
     cloud_session: Option<Arc<Mutex<WorkspaceSession>>>,
 }
 
-/// Read-only handle to the active workspace's non-trashed documents.
+/// Read-only handle to the documents shown in the active workspace's document picker.
 ///
 /// Queries are scoped to [`DocScope`] and return an empty list when the scope names another
 /// workspace or account, or when the account or workspace is sealed or signed out. No write
@@ -99,7 +99,7 @@ impl ShellDocDirectory {
         }
     }
 
-    /// Return all non-trashed documents of `scope`'s workspace in most-recently-updated order.
+    /// Return the selectable documents of `scope`'s workspace, most recently updated first.
     pub fn list_docs(&self, scope: &DocScope, cx: &App) -> Vec<DocDirectoryEntry> {
         if !self.live.borrow().rendering.get()
             && let Some(shell) = self.shell.upgrade()
@@ -117,7 +117,7 @@ impl ShellDocDirectory {
         }
     }
 
-    /// Return the tags and their non-trashed members in the active workspace.
+    /// Return the tags and their listed members in the active workspace.
     pub fn list_tags(&self, scope: &DocScope, cx: &App) -> Vec<TagDirectoryEntry> {
         self.read_groups(
             scope,
@@ -127,7 +127,7 @@ impl ShellDocDirectory {
         )
     }
 
-    /// Return the collections and their non-trashed members in the active workspace.
+    /// Return the collections and their listed members in the active workspace.
     pub fn list_collections(&self, scope: &DocScope, cx: &App) -> Vec<CollectionDirectoryEntry> {
         self.read_groups(
             scope,
@@ -169,7 +169,7 @@ impl ShellDocDirectory {
         }
     }
 
-    /// Query non-trashed documents of `scope`'s workspace matching `query` via
+    /// Query selectable documents of `scope`'s workspace matching `query` via
     /// [`WorkspaceDocDirectory::query_linked_docs`], returning at most `limit` matches.
     pub fn query_docs(
         &self,
@@ -196,7 +196,7 @@ impl ShellDocDirectory {
                 id: EditorDocId::new(doc.doc_id),
                 title: doc.title,
                 mode,
-                // Preserve `visible_docs()` recency order as deterministic tie-breaker.
+                // Keep the document picker's order for matches of equal rank.
                 updated_at_ms: total - idx as i64,
             });
         }
@@ -290,16 +290,8 @@ impl DesktopShellView {
         if !self.directory_scope_is_accessible(scope) {
             return Vec::new();
         }
-        self.state
-            .store
-            .visible_docs()
-            .into_iter()
-            .map(|meta| DocDirectoryEntry {
-                doc_id: meta.id.clone(),
-                title: meta.title.clone(),
-                primary_mode: doc_mode_to_view_mode(meta.default_mode),
-            })
-            .collect()
+        let views = self.state.store.views();
+        selectable_docs(&self.state.store, &views).collect()
     }
 
     pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
@@ -381,16 +373,25 @@ impl DesktopShellView {
         live.accessible = accessible;
         live.docs.clear();
         if accessible {
-            live.docs
-                .extend(self.state.store.visible_docs().into_iter().map(|meta| {
-                    DocDirectoryEntry {
-                        doc_id: meta.id.clone(),
-                        title: meta.title.clone(),
-                        primary_mode: doc_mode_to_view_mode(meta.default_mode),
-                    }
-                }));
+            let store = &self.state.store;
+            live.docs.extend(selectable_docs(store, &store.views()));
         }
     }
+}
+
+fn selectable_docs<'a>(
+    store: &'a DesktopDocStore,
+    views: &'a DocViews,
+) -> impl Iterator<Item = DocDirectoryEntry> + 'a {
+    views
+        .explorer
+        .iter()
+        .filter_map(|id| store.get_doc(id))
+        .map(|doc| DocDirectoryEntry {
+            doc_id: doc.meta.id.clone(),
+            title: doc.meta.title.clone(),
+            primary_mode: doc_mode_to_view_mode(doc.meta.default_mode),
+        })
 }
 
 fn collect_tags(views: &DocViews) -> Vec<TagDirectoryEntry> {
@@ -401,7 +402,7 @@ fn collect_tags(views: &DocViews) -> Vec<TagDirectoryEntry> {
             id: tag.definition.id.clone(),
             name: tag.definition.name.clone(),
             color: (!tag.definition.color.is_empty()).then(|| tag.definition.color.clone()),
-            doc_ids: tag.docs.clone(),
+            doc_ids: tag.explorer_docs().cloned().collect(),
         })
         .collect()
 }
@@ -446,13 +447,13 @@ mod tests {
     };
 
     #[test]
-    fn doc_directory_lists_scoped_tag_and_collection_members() {
+    fn journal_visibility_in_scoped_document_tag_and_collection_pickers() {
         use affine_client::organize::{DropSource, FolderDrop};
         use affine_store::workspace_db::CollectionFilter;
 
         let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
         let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
-        let (directory, scope, tag_id, collection_id, manual_id, matched_id) = app.update(|cx| {
+        let (directory, scope, tag_id, collection_id, docs) = app.update(|cx| {
             handle
                 .update(cx, |shell, _, cx| {
                     let store = &mut shell.state.store;
@@ -466,13 +467,19 @@ mod tests {
                     let matched_id = store.create_doc("Directory match", DocMode::Page, None, 11);
                     let trashed_id =
                         store.create_doc("Directory match in trash", DocMode::Page, None, 12);
-                    for id in [&manual_id, &trashed_id] {
+                    let journal_id =
+                        store.create_doc("Directory match in journal", DocMode::Page, None, 14);
+                    let journal = &mut store.docs.get_mut(&journal_id).unwrap().meta;
+                    journal.journal_date = Some("2026-12-01".into());
+                    journal.updated_date_ms = None;
+                    for id in [&manual_id, &trashed_id, &journal_id] {
                         assert!(
                             store.drop_folder_row(DropSource::Doc(id), FolderDrop::Tag(&tag_id))
                         );
                     }
                     let mut collection = store.collection_record(&collection_id).unwrap();
-                    collection.allow_list = vec![manual_id.clone(), trashed_id.clone()];
+                    collection.allow_list =
+                        vec![manual_id.clone(), trashed_id.clone(), journal_id.clone()];
                     collection.filters.push(CollectionFilter {
                         kind: "system".into(),
                         key: "title".into(),
@@ -490,12 +497,12 @@ mod tests {
                         scope,
                         tag_id,
                         collection_id,
-                        manual_id,
-                        matched_id,
+                        [manual_id, matched_id, journal_id],
                     )
                 })
                 .unwrap()
         });
+        let [manual_id, matched_id, journal_id] = docs;
         window.request_frame();
         platform.run_until_parked();
 
@@ -512,6 +519,17 @@ mod tests {
         for rendering in [false, true] {
             directory.live.borrow().rendering.set(rendering);
             let (tags, collections) = read(&scope);
+            app.update(|cx| {
+                let docs = directory.list_docs(&scope, cx);
+                assert!(docs.iter().any(|doc| doc.doc_id == manual_id));
+                assert!(!docs.iter().any(|doc| doc.doc_id == journal_id));
+                assert!(
+                    directory
+                        .query_docs(&scope, "Directory match in journal", 10, cx)
+                        .iter()
+                        .all(|doc| doc.doc_id != journal_id)
+                );
+            });
             assert!(tags.contains(&TagDirectoryEntry {
                 id: tag_id.clone(),
                 name: "Custom Tag".into(),

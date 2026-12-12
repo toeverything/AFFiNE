@@ -157,8 +157,17 @@ pub struct DesktopDocMeta {
     pub is_favorite: bool,
     pub trashed: bool,
     pub journal_date: Option<String>,
+    /// The update time stored in the workspace root.
+    pub updated_date_ms: Option<i64>,
+    /// The time used to order documents, with the creation time as a fallback.
     pub updated_at_ms: i64,
     pub outgoing_refs: Vec<String>,
+}
+
+impl DesktopDocMeta {
+    pub(crate) fn is_empty_journal(&self) -> bool {
+        affine_client::domain::is_empty_journal(self.journal_date.is_some(), self.updated_date_ms)
+    }
 }
 
 /// Heading item extracted for the DocInfo/Outline panel.
@@ -520,19 +529,13 @@ impl DesktopDocStore {
     }
 
     pub fn docs_for_collection(&self, col_id: &str) -> Vec<&DesktopDocMeta> {
-        let Some(col) = self.collections.iter().find(|c| c.id == col_id) else {
-            return Vec::new();
-        };
-        self.visible_docs()
-            .into_iter()
-            .filter(|d| col.matches(d))
-            .collect()
+        self.metas(&self.collection_doc_ids(col_id))
     }
 
     pub fn docs_for_tag(&self, tag: &str) -> Vec<&DesktopDocMeta> {
         self.views()
             .tag(tag)
-            .map_or_else(Vec::new, |tag| self.metas(&tag.docs))
+            .map_or_else(Vec::new, |tag| self.metas(&tag.explorer_ids()))
     }
 
     /// Non-trashed documents placed directly in `folder_id`, in sidebar tree order.
@@ -548,7 +551,7 @@ impl DesktopDocStore {
                 (
                     tag.definition.id.clone(),
                     tag.color(&ui_tokens::LIGHT_THEME),
-                    tag.docs.len(),
+                    tag.explorer_count(),
                 )
             })
             .collect()

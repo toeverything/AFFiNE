@@ -484,7 +484,7 @@ fn group_matches(
                 rank(&tag.definition.name)?,
                 QuickSearchItem::Tag {
                     tag_name: tag.definition.id.clone(),
-                    doc_count: tag.docs.len(),
+                    doc_count: tag.explorer_count(),
                 },
             ))
         })

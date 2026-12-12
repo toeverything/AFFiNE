@@ -503,6 +503,7 @@ impl DesktopCloudHost for MockCloud {
                         trashed: false,
                         tags: Vec::new(),
                         journal_date: None,
+                        updated_date_ms: None,
                         updated_at_ms: 100,
                         outgoing_refs: Vec::new(),
                     },

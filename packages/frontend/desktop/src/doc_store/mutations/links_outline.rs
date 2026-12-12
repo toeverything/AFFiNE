@@ -296,7 +296,7 @@ impl DesktopDocStore {
 
     pub(crate) fn register_seeded(
         &mut self,
-        meta: DesktopDocMeta,
+        mut meta: DesktopDocMeta,
         session: PageDocSession,
         note_id: String,
         surface_id: String,
@@ -313,6 +313,14 @@ impl DesktopDocStore {
             mode: meta.default_mode,
             now_ms: meta.updated_at_ms,
         });
+        meta.updated_date_ms = self
+            .directory
+            .db()
+            .root()
+            .get_page(&meta.id)
+            .ok()
+            .flatten()
+            .and_then(|page| page.updated_date_ms);
         if meta.trashed {
             let _ = self.directory.trash_doc(&doc_id, meta.updated_at_ms);
         }
