@@ -45,6 +45,7 @@ export type DocSnapshot = {
   type: 'page';
   meta: DocMeta;
   blocks: BlockSnapshot;
+  spreadsheet?: Record<string, string>;
 };
 
 const DocMetaSchema = z.object({
@@ -58,6 +59,7 @@ export const DocSnapshotSchema: z.ZodType<DocSnapshot> = z.object({
   type: z.literal('page'),
   meta: DocMetaSchema,
   blocks: BlockSnapshotSchema,
+  spreadsheet: z.record(z.string()).optional(),
 });
 
 export interface BlobCRUD {

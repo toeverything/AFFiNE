@@ -1,0 +1,670 @@
+import '../../components/spreadsheet/grid.css';
+import '../../components/spreadsheet/chart-view';
+
+import { insertDatabaseBlockCommand } from '@blocksuite/affine/blocks/database';
+import { EdgelessCRUDIdentifier } from '@blocksuite/affine/blocks/surface';
+import {
+  menu,
+  popMenu,
+  popupTargetFromElement,
+} from '@blocksuite/affine/components/context-menu';
+import {
+  type ViewExtensionContext,
+  ViewExtensionProvider,
+} from '@blocksuite/affine/ext-loader';
+import { watch } from '@blocksuite/affine/global/lit';
+import {
+  BlockComponent,
+  BlockSelection,
+  BlockViewExtension,
+  FlavourExtension,
+  isGfxBlockComponent,
+  toGfxBlockComponent,
+} from '@blocksuite/affine/std';
+import { GfxViewInteractionExtension } from '@blocksuite/affine/std/gfx';
+import type { Store } from '@blocksuite/affine/store';
+import { QuickToolExtension } from '@blocksuite/affine/widgets/edgeless-toolbar';
+import {
+  SlashMenuConfigExtension,
+  type SlashMenuContext,
+  type SlashMenuItem,
+} from '@blocksuite/affine/widgets/slash-menu';
+import { ChartPanelIcon, DatabaseTableViewIcon } from '@blocksuite/icons/lit';
+import { RANGE_SYNC_EXCLUDE_ATTR } from '@blocksuite/std/inline';
+import { css, html } from 'lit';
+import { literal } from 'lit/static-html.js';
+
+import { isSheetCheckboxKey } from '../../components/spreadsheet/cell-checkbox';
+import { sheetChartData } from '../../components/spreadsheet/chart-data-view';
+import {
+  chartButton,
+  openChartExport,
+} from '../../components/spreadsheet/chart-interaction';
+import {
+  chartsIn,
+  chartSnapshot,
+  type ChartType,
+  chartTypes,
+  createSheetChart,
+} from '../../components/spreadsheet/chart-model';
+import {
+  ownChartData,
+  ownChartSnapshot,
+} from '../../components/spreadsheet/chart-own-data';
+import { mountChartDialog } from '../../components/spreadsheet/chart-panel';
+import { chartSourceNames } from '../../components/spreadsheet/chart-source-form';
+import {
+  calculateSheet,
+  coordinates,
+  sheetMap,
+} from '../../components/spreadsheet/model';
+import {
+  chartBlockFlavour,
+  type ChartBlockModel,
+  type ChartBlockProps,
+} from './model';
+import {
+  defaultChartProps,
+  insertCanvasChart,
+  revealCanvasChart,
+} from './placement';
+import { openTableChartDialog } from './table-dialog';
+import {
+  defaultTableChart,
+  tableChartData,
+  tableChartSnapshot,
+} from './table-source';
+
+const chartIcon = ChartPanelIcon();
+
+function mapFor(store: Store) {
+  return sheetMap({ doc: { yDoc: store.spaceDoc } });
+}
+
+function chartMode({
+  sourceMode,
+  tableChart,
+  sheetChart,
+  linkedChart,
+}: ChartBlockProps) {
+  return (
+    sourceMode ??
+    (tableChart ? 'table' : sheetChart || linkedChart ? 'sheet' : 'own')
+  );
+}
+
+function insertionAnchor({ std, model }: SlashMenuContext) {
+  const { store } = std;
+  if (store.readonly || !store.getModelById(model.id)) return;
+  let anchor = model;
+  let parent = store.getParent(anchor);
+  while (parent && parent.flavour !== 'affine:note') {
+    anchor = parent;
+    parent = store.getParent(anchor);
+  }
+  return parent ? anchor : undefined;
+}
+
+function insertChart(context: SlashMenuContext, props: ChartBlockProps) {
+  const anchor = insertionAnchor(context);
+  if (!anchor) return;
+  return context.std.store.addSiblingBlocks(
+    anchor,
+    [{ flavour: chartBlockFlavour, ...props }],
+    'after'
+  )[0];
+}
+
+class ChartBlock extends BlockComponent<ChartBlockModel> {
+  static override styles = css`
+    affine-chart-block {
+      position: relative;
+      display: block;
+    }
+    affine-chart-block > affine-chart-view {
+      margin-block: 4px;
+      padding: 6px;
+      border: 1px solid var(--affine-border-color);
+      border-radius: 8px;
+      background: var(--affine-background-primary-color);
+    }
+    affine-edgeless-chart > affine-chart-view {
+      width: 100%;
+      height: 100%;
+      box-sizing: border-box;
+      overflow: hidden;
+      padding: 6px;
+      border-radius: 8px;
+      background: var(--affine-background-primary-color);
+      box-shadow: var(--affine-shadow-1, 0 2px 8px #0001);
+    }
+    /* Older canvas placements used a note as their outer frame. */
+    affine-edgeless-note affine-chart-block:only-child > affine-chart-view {
+      border: none;
+      padding: 0;
+      margin: 0;
+      background: transparent;
+    }
+  `;
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.setAttribute(RANGE_SYNC_EXCLUDE_ATTR, 'true');
+    this.contentEditable = 'false';
+    if (!isGfxBlockComponent(this)) {
+      this.addEventListener('click', this.selectChart, true);
+      this.disposables.add(() =>
+        this.removeEventListener('click', this.selectChart, true)
+      );
+    }
+    this.disposables.add(() => {
+      this.unsubscribe?.();
+      this.observedMode = undefined;
+      this.unsubscribe = undefined;
+    });
+  }
+
+  private readonly selectChart = (event: MouseEvent) => {
+    // Let the controls and editable cells keep their own focus and shortcuts.
+    if (
+      event
+        .composedPath()
+        .some(
+          node =>
+            node instanceof HTMLElement &&
+            node.matches('button, input, select, textarea, .data')
+        )
+    ) {
+      if (this.selected$.value) this.selection.clear(['block']);
+      return;
+    }
+    if (!this.selected$.value) {
+      this.rootComponent?.focus({ preventScroll: true });
+      // Focusing the editor can restore the caret from before the chart dialog.
+      // Otherwise the next selectionchange replaces the block with that text.
+      const caret = this.ownerDocument.getSelection();
+      if (caret?.anchorNode && this.host.contains(caret.anchorNode)) {
+        caret.removeAllRanges();
+      }
+      if (!this.store.readonly) this.store.captureSync();
+      this.selection.setGroup('note', [
+        this.selection.create(BlockSelection, { blockId: this.blockId }),
+      ]);
+      // A second click on a point can open its details.
+      event.stopPropagation();
+    }
+  };
+
+  private observedMode?: ReturnType<typeof chartMode>;
+  private unsubscribe?: () => void;
+
+  private observeSource(mode: ReturnType<typeof chartMode>) {
+    if (this.observedMode === mode) return;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.observedMode = mode;
+    if (mode === 'sheet') {
+      const map = mapFor(this.store);
+      const update = (event: { keysChanged: Set<string> }) => {
+        const key = this.model.props.sheetChart;
+        if (
+          (key && event.keysChanged.has(key)) ||
+          [...event.keysChanged].some(
+            key => coordinates(key) || isSheetCheckboxKey(key)
+          )
+        )
+          this.requestUpdate();
+      };
+      map.observe(update);
+      this.unsubscribe = () => map.unobserve(update);
+    } else if (mode === 'table') {
+      const doc = this.store.spaceDoc;
+      const update = () => this.requestUpdate();
+      doc.on('afterTransaction', update);
+      this.unsubscribe = () => doc.off('afterTransaction', update);
+    }
+  }
+
+  private readonly edit = (section?: 'filters') => {
+    if (this.store.readonly) return;
+    const mode = chartMode(this.model.props);
+    if (mode === 'table' && this.model.props.tableChart)
+      this.editTable(section);
+    else this.editSources(mode === 'own' ? 'own' : 'sheet', section);
+  };
+
+  private canEdit() {
+    return (
+      !this.store.readonly &&
+      this.store.getModelById(this.model.id) === this.model
+    );
+  }
+
+  private editTable(section?: 'filters') {
+    const { tableChart } = this.model.props;
+    if (!this.canEdit() || !tableChart) return;
+    openTableChartDialog(
+      this.store,
+      options => {
+        if (!this.canEdit()) throw new Error('Graphique indisponible');
+        this.store.updateBlock(this.model, {
+          tableChart: options,
+          sourceMode: 'table',
+        });
+      },
+      tableChart,
+      undefined,
+      undefined,
+      section,
+      mode => this.editSources(mode)
+    );
+  }
+
+  private editSources(mode: 'own' | 'sheet', section?: 'filters') {
+    if (!this.canEdit()) return;
+    const { sheetChart, tableChart, ownChart, linkedChart } = this.model.props;
+    const map = mapFor(this.store);
+    let editingShared = false;
+    mountChartDialog(map, [], true, {
+      mode,
+      own: ownChart,
+      linked: () => {
+        if (linkedChart || !sheetChart) return linkedChart ?? undefined;
+        const shared = chartsIn(map).find(
+          ({ key }) => key === sheetChart
+        )?.chart;
+        if (shared?.kind !== 'range') return;
+        editingShared = true;
+        return shared.options;
+      },
+      alternateTable: tableChart ? () => this.editTable() : undefined,
+      save: source => {
+        if (!this.canEdit()) throw new Error('Graphique indisponible');
+        this.store.transact(() => {
+          if (source.mode === 'own') {
+            this.store.updateBlock(this.model, {
+              sourceMode: 'own',
+              ownChart: source.options,
+            });
+          } else if (
+            editingShared &&
+            map.has(sheetChart) &&
+            this.model.props.sheetChart === sheetChart
+          ) {
+            map.set(
+              sheetChart,
+              JSON.stringify({ kind: 'range', options: source.options })
+            );
+            this.store.updateBlock(this.model, { sourceMode: 'sheet' });
+          } else {
+            this.store.updateBlock(this.model, {
+              sourceMode: 'sheet',
+              linkedChart: source.options,
+            });
+          }
+        });
+      },
+    }).show(
+      undefined,
+      undefined,
+      tableChart && !ownChart && !linkedChart && !sheetChart
+        ? tableChart.type
+        : undefined,
+      section
+    );
+  }
+
+  private openOptions(
+    snapshot: ReturnType<typeof chartSnapshot> | undefined,
+    type: ChartType
+  ) {
+    const { store, model, std } = this;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'spreadsheet-chart-dialog';
+    dialog.setAttribute('aria-label', 'Options du graphique');
+    dialog.addEventListener('close', () => dialog.remove());
+    const actions = document.createElement('div');
+    actions.className = 'spreadsheet-chart-toolbar';
+    const canEdit = () =>
+      !store.readonly && store.getModelById(model.id) === model;
+    const action = (label: string, run: () => void) =>
+      chartButton(label, () => {
+        dialog.close();
+        run();
+      });
+    if (!store.readonly)
+      actions.append(
+        action('Réutiliser un graphique du tableur', () => {
+          if (!canEdit()) return;
+          mountChartDialog(
+            mapFor(store),
+            [
+              {
+                label: 'Graphique',
+                place: sheetChart => {
+                  if (!canEdit()) throw new Error('Graphique indisponible');
+                  store.updateBlock(model, {
+                    sheetChart,
+                    sourceMode: 'sheet',
+                    linkedChart: null,
+                  });
+                },
+              },
+            ],
+            true
+          ).show(undefined, undefined, type);
+        }),
+        action('Choisir un tableau ou une base', () => {
+          if (!canEdit()) return;
+          openTableChartDialog(
+            store,
+            tableChart => {
+              if (!canEdit()) throw new Error('Graphique indisponible');
+              store.updateBlock(model, { sourceMode: 'table', tableChart });
+            },
+            model.props.tableChart ?? undefined,
+            type
+          );
+        }),
+        action('Nouvelle base de données', () => {
+          if (!canEdit()) return;
+          const tableChart = newChartDatabase({ std, model }, type);
+          if (tableChart)
+            store.updateBlock(model, { sourceMode: 'table', tableChart });
+        })
+      );
+    if (snapshot)
+      actions.append(
+        action('Exporter le graphique', () => {
+          const view = this.renderRoot.querySelector('affine-chart-view');
+          openChartExport(snapshot, view?.hiddenCategories);
+        })
+      );
+    if (!store.readonly)
+      actions.append(
+        action('Supprimer le graphique', () => {
+          if (!canEdit()) return;
+          store.captureSync();
+          if (isGfxBlockComponent(this)) {
+            std.get(EdgelessCRUDIdentifier).deleteElements([model]);
+            this.gfx.selection.clear();
+          } else {
+            store.deleteBlock(model);
+            std.selection.clear(['block']);
+          }
+        })
+      );
+    actions.append(chartButton('Fermer', () => dialog.close()));
+    dialog.append(actions);
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  override renderBlock() {
+    const { sheetChart, tableChart, ownChart, linkedChart } = this.model.props;
+    const mode = chartMode(this.model.props);
+    this.observeSource(mode);
+    const map = mode === 'sheet' ? mapFor(this.store) : undefined;
+    const shared =
+      map && sheetChart && !linkedChart
+        ? chartsIn(map).find(({ key }) => key === sheetChart)?.chart
+        : undefined;
+    const chart = linkedChart
+      ? { kind: 'range' as const, options: linkedChart }
+      : shared;
+    const snapshot =
+      mode === 'own'
+        ? ownChart && ownChartSnapshot(ownChart)
+        : mode === 'table'
+          ? tableChart && tableChartSnapshot(this.store, tableChart)
+          : map && chart && chartSnapshot(chart, calculateSheet(map));
+    const floating = isGfxBlockComponent(this);
+    return html`<affine-chart-view
+        ?floating=${floating}
+        ?canvas=${floating}
+        contenteditable="false"
+        .chart=${{
+          snapshot: snapshot ?? undefined,
+          hasFilters: mode !== 'own',
+          sourceName:
+            mode === 'sheet' && chart?.kind === 'snapshot'
+              ? 'Graphique importé'
+              : chartSourceNames[mode],
+          referenceName: mode === 'sheet' ? 'Cellule' : 'Ligne',
+          readData: () => {
+            if (mode === 'own' && ownChart)
+              return ownChartData(
+                ownChart,
+                this.store.readonly
+                  ? undefined
+                  : change => {
+                      const { ownChart } = this.model.props;
+                      if (
+                        !this.canEdit() ||
+                        !ownChart ||
+                        chartMode(this.model.props) !== 'own'
+                      )
+                        return false;
+                      this.store.updateBlock(this.model, {
+                        ownChart: change(ownChart),
+                      });
+                      return true;
+                    }
+              );
+            if (mode === 'table' && tableChart)
+              return tableChartData(this.store, tableChart);
+            if (map && chart)
+              return sheetChartData(
+                map,
+                linkedChart ? undefined : sheetChart,
+                chart,
+                this.store.readonly,
+                () => this.canEdit() && chartMode(this.model.props) === 'sheet'
+              );
+            return undefined;
+          },
+          settings:
+            !this.store.readonly &&
+            (!shared || shared.kind === 'range' || linkedChart)
+              ? this.edit
+              : undefined,
+          extras: () =>
+            this.openOptions(snapshot ?? undefined, snapshot?.type ?? 'bar'),
+        }}
+      ></affine-chart-view>
+      ${floating ? null : html`<affine-block-selection .selected=${watch(this.selected$)}></affine-block-selection>`}`;
+  }
+}
+
+class EdgelessChartBlock extends toGfxBlockComponent(ChartBlock) {}
+
+const chartInteraction = GfxViewInteractionExtension(chartBlockFlavour, {
+  resizeConstraint: { minWidth: 300, minHeight: 200, lockRatio: false },
+  handleRotate: () => ({
+    beforeRotate(context) {
+      context.set({ rotatable: false });
+    },
+  }),
+});
+
+function insertSheetChart(context: SlashMenuContext, type: ChartType = 'bar') {
+  const { store } = context.std;
+  if (!insertionAnchor(context)) return;
+  store.transact(() =>
+    insertChart(context, {
+      sheetChart: createSheetChart(mapFor(store), type),
+      tableChart: null,
+    })
+  );
+}
+
+function newChartDatabase(context: SlashMenuContext, type: ChartType) {
+  const anchor = insertionAnchor(context);
+  if (!anchor) return;
+  const [, result] = context.std.command.exec(insertDatabaseBlockCommand, {
+    selectedModels: [anchor],
+    viewType: 'table',
+  });
+  return result.insertedDatabaseBlockId
+    ? defaultTableChart(context.std.store, type, result.insertedDatabaseBlockId)
+    : undefined;
+}
+
+function insertTableChart(
+  context: SlashMenuContext,
+  type: ChartType = 'bar',
+  createDatabase = false
+) {
+  const { store } = context.std;
+  if (!insertionAnchor(context)) return;
+  store.transact(() => {
+    const tableChart =
+      defaultTableChart(store, type) ??
+      (createDatabase ? newChartDatabase(context, type) : undefined);
+    if (tableChart) insertChart(context, { sheetChart: '', tableChart });
+    else insertSheetChart(context, type);
+  });
+}
+
+const slash = SlashMenuConfigExtension('affine-chart', {
+  items: context =>
+    !insertionAnchor(context)
+      ? []
+      : [
+          {
+            name: 'Graphique',
+            icon: chartIcon,
+            description: 'Insérer un graphique dans la note',
+            searchAlias: ['graph', 'chart'],
+            group: '7_Database@8',
+            action: context => {
+              const { store } = context.std;
+              store.transact(() => insertChart(context, defaultChartProps()));
+            },
+          },
+          {
+            name: 'Graphique du tableur',
+            icon: chartIcon,
+            description: 'Graphique lié aux cellules du tableur',
+            searchAlias: ['graph', 'chart', 'spreadsheet'],
+            group: '7_Database@9',
+            action: context => insertSheetChart(context),
+          },
+          {
+            name: 'Graphique d’un tableau',
+            icon: chartIcon,
+            description: 'Graphique lié à un tableau ou à une base de données',
+            searchAlias: ['graph', 'chart', 'database'],
+            group: '7_Database@10',
+            action: context => insertTableChart(context, 'bar', true),
+          },
+          {
+            name: 'Types de graphique',
+            icon: chartIcon,
+            group: '7_Database@11',
+            subMenu: (Object.entries(chartTypes) as [ChartType, string][]).map(
+              ([type, label]): SlashMenuItem => ({
+                name: label,
+                icon: chartIcon,
+                searchAlias: ['graphique', 'chart', type],
+                action: context =>
+                  insertChart(context, defaultChartProps(type)),
+              })
+            ),
+          },
+        ],
+});
+
+const canvasChart = QuickToolExtension('affine-chart', ({ block }) => {
+  const insert = (props: () => ChartBlockProps) => {
+    const { store } = block;
+    if (store.readonly || !block.isConnected || !store.root) return;
+    let note: string | undefined;
+    store.captureSync();
+    store.transact(() => {
+      note = insertCanvasChart(store, props(), block.std);
+    });
+    if (note) revealCanvasChart(block.std, note);
+  };
+  const items = [
+    menu.action({
+      name: 'Graphique autonome',
+      prefix: chartIcon,
+      select: () => insert(() => defaultChartProps()),
+    }),
+    menu.action({
+      name: 'Graphique du tableur',
+      prefix: chartIcon,
+      select: () =>
+        insert(() => ({
+          sheetChart: createSheetChart(mapFor(block.store)),
+          tableChart: null,
+        })),
+    }),
+    menu.action({
+      name: 'Graphique d’un tableau',
+      prefix: DatabaseTableViewIcon(),
+      select: () =>
+        openTableChartDialog(block.store, tableChart =>
+          insert(() => ({ sheetChart: '', tableChart }))
+        ),
+    }),
+  ];
+  const open = (event: Event) => {
+    if (event.currentTarget instanceof HTMLElement)
+      popMenu(popupTargetFromElement(event.currentTarget), {
+        options: { items },
+        placement: 'top',
+      });
+  };
+  return {
+    enable: !block.store.readonly,
+    priority: 10,
+    content: html`<edgeless-tool-icon-button
+      class="spreadsheet-canvas-insert-chart"
+      tabindex="0"
+      aria-label="Insérer un graphique"
+      .iconContainerPadding=${6}
+      .tooltip=${'Insérer un graphique'}
+      .tooltipOffset=${17}
+      @click=${open}
+      @keydown=${(event: KeyboardEvent) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          open(event);
+        }
+      }}
+      >${chartIcon}</edgeless-tool-icon-button
+    >`,
+    menu: menu.subMenu({
+      name: 'Insérer un graphique',
+      prefix: chartIcon,
+      options: { items },
+    }),
+  };
+});
+
+export class ChartViewExtension extends ViewExtensionProvider {
+  override name = 'affine-chart-view';
+
+  override effect() {
+    super.effect();
+    customElements.define('affine-chart-block', ChartBlock);
+    customElements.define('affine-edgeless-chart', EdgelessChartBlock);
+  }
+
+  override setup(context: ViewExtensionContext) {
+    super.setup(context);
+    context.register([
+      slash,
+      FlavourExtension(chartBlockFlavour),
+      BlockViewExtension(chartBlockFlavour, model =>
+        model.store.getParent(model.id)?.flavour === 'affine:surface'
+          ? literal`affine-edgeless-chart`
+          : literal`affine-chart-block`
+      ),
+    ]);
+    if (this.isEdgeless(context.scope))
+      context.register([canvasChart, chartInteraction]);
+  }
+}

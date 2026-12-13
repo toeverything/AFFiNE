@@ -4,6 +4,7 @@ import {
   IconButton,
   toast,
 } from '@affine/component';
+import { useFirstFolderChartExample } from '@affine/core/blocksuite/chart/use-chart-example';
 import { NavigationPanelService } from '@affine/core/modules/navigation-panel';
 import {
   type FolderNode,
@@ -37,6 +38,7 @@ export const NavigationPanelOrganize = () => {
 
   const folders = useLiveData(rootFolder.sortedChildren$);
   const isLoading = useLiveData(folderTree.isLoading$);
+  useFirstFolderChartExample(folders, isLoading);
 
   const handleCreateFolder = useCallback(() => {
     const newFolderId = rootFolder.createFolder(

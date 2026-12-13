@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import isMobile from 'is-mobile';
 
 import { Config, getRequestTrackerId, metrics } from '../../base';
 import { Models } from '../../models';
@@ -12,6 +11,7 @@ import { type DocPreviewExposure, htmlSanitize } from '../../native';
 import { Public } from '../auth';
 import { DocReader } from '../doc';
 import { PermissionService } from '../permission';
+import { isMobileRequest } from '../utils/user-agent';
 
 interface RenderOptions {
   title: string;
@@ -55,7 +55,7 @@ const markdownType = new Set([
 export class DocRendererController {
   private readonly logger = new Logger(DocRendererController.name);
   private readonly webAssets: HtmlAssets = defaultAssets;
-  private readonly mobileAssets: HtmlAssets = defaultAssets;
+  private readonly mobileAssets?: HtmlAssets;
 
   constructor(
     private readonly doc: DocReader,
@@ -64,9 +64,13 @@ export class DocRendererController {
     private readonly permission: PermissionService
   ) {
     this.webAssets = this.readHtmlAssets(join(env.projectRoot, 'static'));
-    this.mobileAssets = this.readHtmlAssets(
-      join(env.projectRoot, 'static/mobile')
-    );
+    const mobilePath = join(env.projectRoot, 'static/mobile');
+    if (
+      (env.selfhosted || env.namespaces.canary) &&
+      existsSync(join(mobilePath, 'assets-manifest.json'))
+    ) {
+      this.mobileAssets = this.readHtmlAssets(mobilePath);
+    }
   }
 
   private buildVisitorId(req: Request, workspaceId: string, docId: string) {
@@ -79,14 +83,6 @@ export class DocRendererController {
   @Public()
   @Get('/*path')
   async render(@Req() req: Request, @Res() res: Response) {
-    const assets: HtmlAssets =
-      env.namespaces.canary &&
-      isMobile({
-        ua: req.headers['user-agent'] ?? undefined,
-      })
-        ? this.mobileAssets
-        : this.webAssets;
-
     let opts: RenderOptions | null = null;
     let previewExposure: DocPreviewExposure = 'denied';
     // /workspace/:workspaceId/{:docId | staticPaths}
@@ -164,6 +160,15 @@ export class DocRendererController {
     }
 
     res.setHeader('Content-Type', 'text/html');
+    if (this.mobileAssets) {
+      res.vary('User-Agent');
+      res.vary('Sec-CH-UA-Mobile');
+      res.vary('Sec-CH-UA-Platform');
+    }
+    const assets =
+      this.mobileAssets && isMobileRequest(req.headers)
+        ? this.mobileAssets
+        : this.webAssets;
     const indexable = previewExposure === 'public_indexable';
     if (!indexable) {
       res.setHeader('X-Robots-Tag', 'noindex');

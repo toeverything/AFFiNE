@@ -1,5 +1,9 @@
 import { toast } from '@affine/component';
 import { getStoreManager } from '@affine/core/blocksuite/manager/store';
+import {
+  defaultViewKey,
+  sheetMap,
+} from '@affine/core/components/spreadsheet/model';
 import { AppSidebarService } from '@affine/core/modules/app-sidebar';
 import { DocsService } from '@affine/core/modules/doc';
 import {
@@ -50,7 +54,7 @@ export const usePageHelper = (docCollection: Workspace) => {
 
   const createPageAndOpen = useCallback(
     (
-      mode?: DocMode,
+      mode?: DocMode | 'spreadsheet',
       options: {
         at?: 'new-tab' | 'tail' | 'active';
         show?: boolean;
@@ -62,7 +66,14 @@ export const usePageHelper = (docCollection: Workspace) => {
       appSidebar.setHovering(false);
       const page = createBlankDoc();
 
-      if (mode) {
+      if (mode === 'spreadsheet') {
+        const { doc, release } = docsService.open(page.id);
+        try {
+          sheetMap({ doc }).set(defaultViewKey, 'sheet');
+        } finally {
+          release();
+        }
+      } else if (mode) {
         docRecordList.doc$(page.id).value?.setPrimaryMode(mode);
       }
 
@@ -74,7 +85,7 @@ export const usePageHelper = (docCollection: Workspace) => {
       }
       return page;
     },
-    [appSidebar, createBlankDoc, docRecordList, workbench]
+    [appSidebar, createBlankDoc, docRecordList, docsService, workbench]
   );
 
   const createEdgelessAndOpen = useCallback(
@@ -144,6 +155,10 @@ export const usePageHelper = (docCollection: Workspace) => {
         }
       ) => createPageAndOpen(mode, options),
       createEdgeless: createEdgelessAndOpen,
+      createSpreadsheet: (options?: {
+        at?: 'new-tab' | 'tail' | 'active';
+        show?: boolean;
+      }) => createPageAndOpen('spreadsheet', options),
       importFile: importFileAndOpen,
     };
   }, [createEdgelessAndOpen, createPageAndOpen, importFileAndOpen]);

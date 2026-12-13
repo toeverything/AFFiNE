@@ -1,7 +1,9 @@
 import { cssVar } from '@toeverything/theme';
 import { bodyEmphasized } from '@toeverything/theme/typography';
 import { cssVarV2 } from '@toeverything/theme/v2';
-import { globalStyle, style } from '@vanilla-extract/css';
+import { fallbackVar, globalStyle, style } from '@vanilla-extract/css';
+
+import { globalVars } from '../../../styles/variables.css';
 
 export const root = style({
   background: cssVarV2('layer/background/primary'),
@@ -12,6 +14,11 @@ export const root = style({
     '&:has([data-mode="edgeless"])': {
       height: '100dvh',
       maxHeight: '100dvh',
+      overflow: 'hidden',
+    },
+    '&:has([data-mode="spreadsheet"])': {
+      minHeight: 0,
+      height: `calc(100dvh - max(${globalVars.appTabSafeArea}, ${fallbackVar(globalVars.appKeyboardHeight, '0px')}))`,
       overflow: 'hidden',
     },
   },
@@ -26,6 +33,10 @@ export const header = style({
 
 export const headerContent = style({
   maxWidth: `calc(100% - 200px)`,
+});
+export const spreadsheetHandle = style({
+  minWidth: 40,
+  minHeight: 40,
 });
 export const headerTitle = style([
   bodyEmphasized,
@@ -134,8 +145,7 @@ export const journalDatePicker = style({
   background: cssVarV2('layer/background/primary'),
 });
 
-// When edgeless mode is active, prevent document-level scrolling
-// so native scrollView pan gestures don't scroll the page away from the canvas
+// The canvas and spreadsheet own their scrolling independently of the document.
 globalStyle('html:has([data-lock-document-scroll="true"])', {
   overflow: 'hidden',
   height: '100dvh',

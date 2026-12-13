@@ -25,6 +25,7 @@ export const SurfaceBlockSchema = defineBlockSchema({
       'affine:frame',
       'affine:image',
       'affine:bookmark',
+      'affine:chart',
       'affine:attachment',
       'affine:embed-*',
       'affine:edgeless-text',

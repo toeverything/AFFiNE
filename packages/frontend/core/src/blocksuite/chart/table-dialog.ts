@@ -1,0 +1,246 @@
+import type { Store } from '@blocksuite/affine/store';
+
+import {
+  chartFieldGroup,
+  createChartEditor,
+} from '../../components/spreadsheet/chart-editor';
+import {
+  chartAggregations,
+  chartNumber,
+  type ChartType,
+  chartTypes,
+  supportsChartSeries,
+} from '../../components/spreadsheet/chart-model';
+import { chartSettingsForm } from '../../components/spreadsheet/chart-settings-form';
+import { sourceSelector } from '../../components/spreadsheet/chart-source-form';
+import {
+  chartSource,
+  chartSources,
+  type TableChartOptions,
+  tableChartSnapshot,
+} from './table-source';
+
+export function openTableChartDialog(
+  store: Store,
+  save: (options: TableChartOptions) => void,
+  initial?: TableChartOptions,
+  initialType?: ChartType,
+  sourceId?: string,
+  section?: 'filters',
+  changeMode?: (mode: 'own' | 'sheet') => void
+) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'spreadsheet-chart-dialog';
+  dialog.addEventListener('close', () => dialog.remove());
+  const { heading, form, data, style, updatePreview } = createChartEditor(
+    dialog,
+    () => tableChartSnapshot(store, readOptions())
+  );
+  heading.textContent = initial
+    ? 'Modifier le graphique'
+    : 'Graphique d’un tableau';
+
+  function field(text: string, input: HTMLInputElement | HTMLSelectElement) {
+    const label = document.createElement('label');
+    const caption = document.createElement('span');
+    caption.textContent = text;
+    label.append(caption, input);
+    data.append(label);
+    return { caption, label };
+  }
+  function options(
+    select: HTMLSelectElement,
+    items: [string, string][],
+    value?: string
+  ) {
+    select.replaceChildren(
+      ...items.map(([id, label]) => {
+        const option = document.createElement('option');
+        option.value = id;
+        option.textContent = label;
+        return option;
+      })
+    );
+    if (value !== undefined && items.some(([id]) => id === value))
+      select.value = value;
+  }
+  function select(
+    text: string,
+    items: [string, string][] = [],
+    value?: string
+  ) {
+    const input = document.createElement('select');
+    options(input, items, value);
+    const fieldParts = field(text, input);
+    return { input, ...fieldParts };
+  }
+
+  const title = document.createElement('input');
+  title.maxLength = 120;
+  title.value = initial?.title ?? '';
+  title.placeholder = 'Ex. Budget par mois';
+  const titleField = field('Titre du graphique', title);
+  titleField.label.className = 'spreadsheet-chart-title-field';
+  form.prepend(titleField.label);
+  if (changeMode) {
+    const mode = sourceSelector('table', true);
+    field('Source des données', mode);
+    mode.onchange = () => {
+      const selected = mode.value;
+      if (selected !== 'own' && selected !== 'sheet') return;
+      dialog.close();
+      changeMode(selected);
+    };
+  }
+  const sources = chartSources(store);
+  const { input: source, label: sourceLabel } = select(
+    'Source',
+    sources.map(({ id, label }) => [id, label]),
+    initial?.sourceId ?? sourceId
+  );
+  const type = document.createElement('select');
+  options(type, Object.entries(chartTypes), initialType ?? initial?.type);
+  const header = document.createElement('input');
+  header.type = 'checkbox';
+  header.checked = initial?.header ?? true;
+  const headerField = field('Première ligne comme en-tête', header);
+  data.append(
+    chartFieldGroup('Source des données', sourceLabel, headerField.label)
+  );
+  const categoryField = select('Catégories');
+  const { input: category } = categoryField;
+  const measureField = select('Valeurs');
+  const { input: measure } = measureField;
+  const aggregationField = select(
+    'Calcul',
+    Object.entries(chartAggregations),
+    initial?.aggregation
+  );
+  const { input: aggregation } = aggregationField;
+  const seriesField = select('Grouper par série');
+  const { input: series } = seriesField;
+  const x = chartFieldGroup('Axe X', categoryField.label);
+  const y = chartFieldGroup(
+    'Axe Y',
+    measureField.label,
+    aggregationField.label,
+    seriesField.label
+  );
+  data.append(x, y);
+  const settings = chartSettingsForm(type, aggregation, {
+    preview: data =>
+      tableChartSnapshot(store, { ...readOptions(), data }).points,
+  });
+  data.append(...settings.dataElements);
+  style.append(...settings.styleElements);
+  function readOptions(): TableChartOptions {
+    return {
+      sourceId: source.value,
+      title: title.value.trim(),
+      type: type.value as ChartType,
+      category: category.value,
+      measure: measure.value,
+      series: series.value,
+      aggregation: aggregation.value as TableChartOptions['aggregation'],
+      header: header.checked,
+      ...settings.read(),
+    };
+  }
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  status.className = 'spreadsheet-chart-status';
+  const controls = document.createElement('div');
+  controls.className = 'spreadsheet-chart-toolbar spreadsheet-chart-submit';
+  const submit = document.createElement('button');
+  submit.className = 'spreadsheet-action spreadsheet-primary-action';
+  submit.textContent = initial ? 'Enregistrer' : 'Insérer';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'spreadsheet-action';
+  cancel.textContent = sources.length ? 'Annuler' : 'Fermer';
+  cancel.onclick = () => dialog.close();
+  controls.append(submit, cancel);
+  form.append(status, controls);
+
+  function showFields() {
+    const scatter = type.value === 'scatter';
+    const number = type.value === 'number';
+    const circular = type.value === 'donut' || type.value === 'pie';
+    categoryField.caption.textContent = scatter ? 'Valeurs X' : 'Catégories';
+    x.hidden = number;
+    x.legend.textContent = circular ? 'Catégories' : 'Axe X';
+    y.legend.textContent = number || circular ? 'Mesure' : 'Axe Y';
+    measureField.label.toggleAttribute(
+      'hidden',
+      !scatter && aggregation.value === 'count'
+    );
+    aggregationField.label.toggleAttribute('hidden', scatter);
+    seriesField.label.toggleAttribute(
+      'hidden',
+      !supportsChartSeries(type.value as ChartType)
+    );
+    settings.update();
+  }
+
+  function setColumns(
+    previousCategory?: string,
+    previousMeasure?: string,
+    previousSeries?: string
+  ) {
+    const data = chartSource(store, source.value, header.checked);
+    headerField.label.toggleAttribute('hidden', !data?.table);
+    const columns = data?.columns ?? [];
+    const numeric =
+      data &&
+      columns.find(col =>
+        data.rows.some(row => chartNumber(data.read(row, col.id)) !== undefined)
+      );
+    const entries = columns.map(({ id, label }): [string, string] => [
+      id,
+      label,
+    ]);
+    options(
+      category,
+      [['', 'Une valeur par ligne'], ...entries],
+      previousCategory ?? columns.find(col => col.id !== numeric?.id)?.id
+    );
+    options(measure, entries, previousMeasure ?? numeric?.id);
+    settings.setFields(entries);
+    options(series, [['', 'Aucune série'], ...entries], previousSeries);
+    if (!initial && !numeric) aggregation.value = 'count';
+    showFields();
+  }
+
+  source.onchange = () => setColumns();
+  header.onchange = () =>
+    setColumns(category.value, measure.value, series.value);
+  category.onchange = measure.onchange = series.onchange = settings.update;
+  type.onchange = aggregation.onchange = showFields;
+  setColumns(initial?.category, initial?.measure, initial?.series);
+  settings.set({
+    data: initial?.data ?? { sort: initial?.sort },
+    style: initial?.style,
+  });
+  submit.disabled = !sources.length;
+  if (!sources.length)
+    status.textContent =
+      'Ajoute un tableau ou une base de données à cette note pour créer un graphique.';
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (store.readonly || !chartSource(store, source.value, header.checked)) {
+      status.textContent = 'Source indisponible.';
+      return;
+    }
+    try {
+      save(readOptions());
+      dialog.close();
+    } catch {
+      status.textContent = 'Enregistrement du graphique impossible.';
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  updatePreview();
+  if (section === 'filters') settings.showFilters();
+  else (sources.length ? title : cancel).focus();
+}

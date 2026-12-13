@@ -120,6 +120,10 @@ export class Transformer {
         meta,
         blocks,
       };
+      if (doc.spaceDoc.share.has('affine:spreadsheet')) {
+        const sheet = doc.spaceDoc.getMap<string>('affine:spreadsheet');
+        if (sheet.size) docSnapshot.spreadsheet = Object.fromEntries(sheet);
+      }
       this._slots.afterExport.next({
         type: 'page',
         page: doc,
@@ -209,6 +213,21 @@ export class Transformer {
         undefined,
         options.replaceExisting
       );
+      if (
+        snapshot.spreadsheet ||
+        (options.replaceExisting &&
+          doc.spaceDoc.share.has('affine:spreadsheet'))
+      ) {
+        const sheet = doc.spaceDoc.getMap<string>('affine:spreadsheet');
+        doc.transact(() => {
+          if (options.replaceExisting) sheet.clear();
+          for (const [key, value] of Object.entries(
+            snapshot.spreadsheet ?? {}
+          )) {
+            sheet.set(key, value);
+          }
+        });
+      }
       this._slots.afterImport.next({
         type: 'page',
         snapshot,

@@ -10,6 +10,7 @@ import { BlockSuiteError } from '@blocksuite/global/exceptions';
 import type {
   AfterImportBlockPayload,
   BeforeImportBlockPayload,
+  BlockModel,
   DeltaOperation,
   TransformerMiddleware,
 } from '@blocksuite/store';
@@ -41,6 +42,19 @@ export const replaceIdMiddleware =
             delete model.props.cells[cellId];
           }
         });
+      });
+
+    const replaceChartSourceSubscription = afterImportBlock$
+      .pipe(filter(model => model.flavour === 'affine:chart'))
+      .subscribe(model => {
+        const chart = model as BlockModel<{
+          tableChart: { sourceId: string } | null;
+        }>;
+        const binding = chart.props.tableChart;
+        const sourceId = binding && idMap.get(binding.sourceId);
+        if (binding && sourceId) {
+          chart.props.tableChart = { ...binding, sourceId };
+        }
       });
 
     // replace LinkedPage pageId with new id in paragraph blocks
@@ -247,6 +261,7 @@ export const replaceIdMiddleware =
 
     return () => {
       afterImportBlockSubscription.unsubscribe();
+      replaceChartSourceSubscription.unsubscribe();
       replaceLinkedPageIdSubscription.unsubscribe();
       replaceSurfaceRefIdSubscription.unsubscribe();
       replaceLinkedDocIdSubscription.unsubscribe();

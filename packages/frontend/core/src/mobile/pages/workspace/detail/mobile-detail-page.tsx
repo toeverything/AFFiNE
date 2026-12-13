@@ -6,6 +6,9 @@ import { useGuard } from '@affine/core/components/guard';
 import { useActiveBlocksuiteEditor } from '@affine/core/components/hooks/use-block-suite-editor';
 import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-helper';
 import { PageDetailEditor } from '@affine/core/components/page-detail-editor';
+import { spreadsheetDragAttributes } from '@affine/core/components/spreadsheet/integration';
+import { setSheetOpen } from '@affine/core/components/spreadsheet/model';
+import { useSpreadsheetMode } from '@affine/core/components/spreadsheet/spreadsheet';
 import { DetailPageWrapper } from '@affine/core/desktop/pages/workspace/detail-page/detail-page-wrapper';
 import { PageHeader } from '@affine/core/mobile/components';
 import { AIButtonService } from '@affine/core/modules/ai-button';
@@ -22,7 +25,11 @@ import { i18nTime, useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
-import { EditIcon, ViewIcon as ViewIconBlocksuite } from '@blocksuite/icons/rc';
+import {
+  DatabaseTableViewIcon,
+  EditIcon,
+  ViewIcon as ViewIconBlocksuite,
+} from '@blocksuite/icons/rc';
 import {
   FrameworkScope,
   useLiveData,
@@ -66,11 +73,15 @@ const DetailPageImpl = ({
   chromeVisible,
   immersiveTapHandlers,
   readonly,
+  showSpreadsheet,
+  spreadsheetReadonly,
 }: {
   immersive: boolean;
   chromeVisible: boolean;
   immersiveTapHandlers?: ImmersiveTapHandlers;
   readonly: boolean;
+  showSpreadsheet: boolean;
+  spreadsheetReadonly: boolean;
 }) => {
   const {
     editorService,
@@ -204,8 +215,10 @@ const DetailPageImpl = ({
     <FrameworkScope scope={editor.scope}>
       <div className={styles.mainContainer}>
         <div
-          data-mode={mode}
-          data-lock-document-scroll={lockDocumentScroll ? 'true' : undefined}
+          data-mode={showSpreadsheet ? 'spreadsheet' : mode}
+          data-lock-document-scroll={
+            showSpreadsheet || lockDocumentScroll ? 'true' : undefined
+          }
           ref={scrollViewportRef}
           style={immersiveViewportStyle}
           className={clsx(
@@ -218,7 +231,11 @@ const DetailPageImpl = ({
           onPointerCancel={immersiveTapHandlers?.onPointerCancel}
         >
           <AffineErrorBoundary key={doc.id} className={styles.errorBoundary}>
-            <PageDetailEditor onLoad={onLoad} readonly={readonly} />
+            <PageDetailEditor
+              onLoad={onLoad}
+              readonly={readonly}
+              spreadsheetReadonly={spreadsheetReadonly}
+            />
           </AffineErrorBoundary>
         </div>
       </div>
@@ -262,6 +279,8 @@ const MobileDetailPageHeader = ({
   handleDateChange,
   trackScrollTitle,
   onToggleReadOnly,
+  showSpreadsheet,
+  showSpreadsheetHandle,
 }: {
   date?: string;
   title?: string;
@@ -269,10 +288,16 @@ const MobileDetailPageHeader = ({
   handleDateChange: (date: string) => void;
   trackScrollTitle: boolean;
   onToggleReadOnly?: () => void;
+  showSpreadsheet: boolean;
+  showSpreadsheetHandle: boolean;
 }) => {
   const t = useI18n();
   const editor = useService(EditorService).editor;
   const isReadOnlyMode = useLiveData(editor.readOnlyMode$);
+  const dragAttributes = useMemo(
+    () => spreadsheetDragAttributes(editor),
+    [editor]
+  );
   const [showTitle, setShowTitle] = useState(getShouldShowTitle);
 
   useEffect(() => {
@@ -316,6 +341,17 @@ const MobileDetailPageHeader = ({
       contentClassName={styles.headerContent}
       suffix={
         <>
+          {showSpreadsheetHandle && (
+            <IconButton
+              {...dragAttributes}
+              size="24"
+              className={styles.spreadsheetHandle}
+              aria-label="Tableur · Glisser sur le canevas"
+              data-testid="spreadsheet-drag-handle"
+              icon={<DatabaseTableViewIcon />}
+              onClick={() => setSheetOpen(editor, true)}
+            />
+          )}
           {onToggleReadOnly && (
             <IconButton
               data-testid="readonly-toggle-button"
@@ -345,7 +381,10 @@ const MobileDetailPageHeader = ({
       }
       bottomSpacer={94}
     >
-      <span data-show={!!date || showTitle} className={styles.headerTitle}>
+      <span
+        data-show={!!date || showTitle || showSpreadsheet}
+        className={styles.headerTitle}
+      >
         {date
           ? i18nTime(dayjs(date), { absolute: { accuracy: 'month' } })
           : title}
@@ -376,6 +415,8 @@ const MobileDetailPageContent = ({
   const mode = useLiveData(editor.mode$);
   const doc = docService.doc;
   const isInTrash = useLiveData(doc.meta$.map(meta => meta.trash));
+  const spreadsheetOpen = useSpreadsheetMode(editor);
+  const showSpreadsheet = !editor.isSharedMode && !isInTrash && spreadsheetOpen;
   const canEdit = useGuard('Doc_Update', pageId);
   const enableKeyboardToolbar = useLiveData(
     featureFlagService.flags.enable_mobile_keyboard_toolbar.$
@@ -392,6 +433,7 @@ const MobileDetailPageContent = ({
   const [chromeVisible, setChromeVisible] = useState(true);
   const isReadOnlyMode = useLiveData(editor.readOnlyMode$);
   const readonly = !isPageEditable || isReadOnlyMode;
+  const canEditSpreadsheet = !!canEdit && !isInTrash && !editor.isSharedMode;
 
   const onToggleReadOnly = useCallback(() => {
     const on = editor.toggleReadOnlyMode();
@@ -404,8 +446,10 @@ const MobileDetailPageContent = ({
     tappable: boolean;
   } | null>(null);
 
-  const immersive = shouldEnableEdgelessImmersive({ mode, isLandscape });
-  const trackScrollTitle = shouldTrackMobileDetailPageTitleScroll(mode);
+  const immersive =
+    !showSpreadsheet && shouldEnableEdgelessImmersive({ mode, isLandscape });
+  const trackScrollTitle =
+    !showSpreadsheet && shouldTrackMobileDetailPageTitleScroll(mode);
   useMobileShellTabs({
     background: cssVarV2('layer/background/primary'),
     hidden: immersive && !chromeVisible,
@@ -527,7 +571,18 @@ const MobileDetailPageContent = ({
           allJournalDates={allJournalDates}
           handleDateChange={handleDateChange}
           trackScrollTitle={trackScrollTitle}
-          onToggleReadOnly={isPageEditable ? onToggleReadOnly : undefined}
+          onToggleReadOnly={
+            isPageEditable || (showSpreadsheet && canEditSpreadsheet)
+              ? onToggleReadOnly
+              : undefined
+          }
+          showSpreadsheet={showSpreadsheet}
+          showSpreadsheetHandle={
+            mode === 'edgeless' &&
+            !showSpreadsheet &&
+            canEditSpreadsheet &&
+            !isReadOnlyMode
+          }
         />
       )}
       <JournalConflictBlock date={date} />
@@ -536,6 +591,8 @@ const MobileDetailPageContent = ({
         chromeVisible={chromeVisible}
         immersiveTapHandlers={immersiveTapHandlers}
         readonly={readonly}
+        showSpreadsheet={showSpreadsheet}
+        spreadsheetReadonly={!canEditSpreadsheet || isReadOnlyMode}
       />
     </>
   );

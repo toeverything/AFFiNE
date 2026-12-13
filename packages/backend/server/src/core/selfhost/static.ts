@@ -1,12 +1,13 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import type { Application } from 'express';
 import { static as serveStatic } from 'express';
-import isMobile from 'is-mobile';
 
 import { Config } from '../../base';
+import { isMobileRequest } from '../utils/user-agent';
 import { SetupMiddleware } from './setup';
 
 @Injectable()
@@ -27,6 +28,10 @@ export class StaticFilesResolver implements OnModuleInit {
     // for example, '/affine' in host [//host.com/affine]
     const basePath = this.config.server.path;
     const staticPath = join(env.projectRoot, 'static');
+    const entry = env.selfhosted ? 'selfhost.html' : 'index.html';
+    const mobileEntry = join(staticPath, 'mobile', entry);
+    const hasMobileEntry =
+      (env.selfhosted || env.namespaces.canary) && existsSync(mobileEntry);
 
     // web => {
     //   affine: 'static/index.html',
@@ -65,13 +70,7 @@ export class StaticFilesResolver implements OnModuleInit {
       [basePath + '/admin', basePath + '/admin/*path'],
       this.check.use,
       (_req, res) => {
-        res.sendFile(
-          join(
-            staticPath,
-            'admin',
-            env.selfhosted ? 'selfhost.html' : 'index.html'
-          )
-        );
+        res.sendFile(join(staticPath, 'admin', entry));
       }
     );
     // END REGION
@@ -108,19 +107,13 @@ export class StaticFilesResolver implements OnModuleInit {
 
     // fallback all unknown routes
     app.get([basePath, basePath + '/*path'], this.check.use, (req, res) => {
-      const mobile =
-        env.namespaces.canary &&
-        isMobile({
-          ua: req.headers['user-agent'] ?? undefined,
-        });
-
-      return res.sendFile(
-        join(
-          staticPath,
-          mobile ? 'mobile' : '',
-          env.selfhosted ? 'selfhost.html' : 'index.html'
-        )
-      );
+      if (hasMobileEntry) {
+        res.vary('User-Agent');
+        res.vary('Sec-CH-UA-Mobile');
+        res.vary('Sec-CH-UA-Platform');
+        if (isMobileRequest(req.headers)) return res.sendFile(mobileEntry);
+      }
+      return res.sendFile(join(staticPath, entry));
     });
     // END REGION
   }

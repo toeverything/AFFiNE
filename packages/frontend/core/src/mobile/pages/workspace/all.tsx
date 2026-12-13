@@ -1,5 +1,7 @@
-import { useThemeColorV2 } from '@affine/component';
+import { MobileMenuItem, useThemeColorV2 } from '@affine/component';
 import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/utils';
+import { chartExampleTitle } from '@affine/core/blocksuite/chart/example';
+import { useOpenChartExample } from '@affine/core/blocksuite/chart/use-chart-example';
 import {
   createDocExplorerContext,
   DocExplorerContext,
@@ -8,6 +10,7 @@ import { DocsExplorer } from '@affine/core/components/explorer/docs-view/docs-li
 import { CollectionRulesService } from '@affine/core/modules/collection-rules';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { inferOpenMode } from '@affine/core/utils';
+import { ChartPanelIcon, DatabaseTableViewIcon } from '@blocksuite/icons/rc';
 import { useLiveData, useService } from '@toeverything/infra';
 import { type MouseEvent, useCallback, useEffect, useState } from 'react';
 
@@ -90,9 +93,37 @@ const AllDocs = () => {
 
 export const Component = () => {
   useThemeColorV2('layer/background/mobile/primary');
+  const workspace = useService(WorkspaceService).workspace;
+  const { createSpreadsheet } = usePageHelper(workspace.docCollection);
+  const openChartExample = useOpenChartExample();
 
   return (
-    <Page header={<AllDocsHeader />} tab>
+    <Page
+      header={
+        <AllDocsHeader
+          operations={
+            <>
+              <MobileMenuItem
+                prefixIcon={<DatabaseTableViewIcon />}
+                data-testid="new-spreadsheet-button-in-all-page"
+                onSelect={() => createSpreadsheet()}
+              >
+                Nouveau tableur
+              </MobileMenuItem>
+              <MobileMenuItem
+                prefixIcon={<ChartPanelIcon />}
+                data-testid="open-chart-example"
+                onSelect={openChartExample}
+                disabled={!openChartExample}
+              >
+                {chartExampleTitle}
+              </MobileMenuItem>
+            </>
+          }
+        />
+      }
+      tab
+    >
       <AllDocs />
     </Page>
   );

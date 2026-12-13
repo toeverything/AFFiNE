@@ -1,4 +1,6 @@
 import { notify } from '@affine/component';
+import { chartBlockFlavour } from '@affine/core/blocksuite/chart/model';
+import { defaultTableChart } from '@affine/core/blocksuite/chart/table-source';
 import {
   generateUrl,
   type UseSharingUrl,
@@ -13,7 +15,7 @@ import {
   type MenuOptions,
 } from '@blocksuite/affine/components/context-menu';
 import type { DatabaseBlockModel } from '@blocksuite/affine/model';
-import { LinkIcon } from '@blocksuite/icons/lit';
+import { ChartPanelIcon, LinkIcon } from '@blocksuite/icons/lit';
 import type { FrameworkProvider } from '@toeverything/infra';
 
 export function createDatabaseOptionsConfig(framework: FrameworkProvider) {
@@ -21,7 +23,26 @@ export function createDatabaseOptionsConfig(framework: FrameworkProvider) {
     configure: (model: DatabaseBlockModel, options: MenuOptions) => {
       const items = options.items;
 
-      items.splice(2, 0, createCopyLinkToBlockMenuItem(framework, model));
+      items.splice(
+        2,
+        0,
+        createCopyLinkToBlockMenuItem(framework, model),
+        menu.action({
+          name: 'Créer un graphique',
+          prefix: ChartPanelIcon(),
+          hide: () => model.store.readonly,
+          select: () => {
+            const { store } = model;
+            const tableChart = defaultTableChart(store, 'bar', model.id);
+            if (store.readonly || !tableChart) return;
+            store.addSiblingBlocks(
+              model,
+              [{ flavour: chartBlockFlavour, tableChart }],
+              'after'
+            );
+          },
+        })
+      );
 
       return options;
     },

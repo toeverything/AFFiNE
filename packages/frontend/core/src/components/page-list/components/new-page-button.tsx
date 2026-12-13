@@ -2,7 +2,12 @@ import { DropdownButton, Menu } from '@affine/component';
 import { BlockCard } from '@affine/component/card/block-card';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
-import { EdgelessIcon, ImportIcon, PageIcon } from '@blocksuite/icons/rc';
+import {
+  DatabaseTableViewIcon,
+  EdgelessIcon,
+  ImportIcon,
+  PageIcon,
+} from '@blocksuite/icons/rc';
 import type { MouseEvent, PropsWithChildren } from 'react';
 import { useCallback, useState } from 'react';
 
@@ -12,6 +17,7 @@ type NewPageButtonProps = {
   createNewDoc: (e?: MouseEvent) => void;
   createNewPage: (e?: MouseEvent) => void;
   createNewEdgeless: (e?: MouseEvent) => void;
+  createNewSpreadsheet?: (e?: MouseEvent) => void;
   importFile?: () => void;
   size?: 'small' | 'default';
 };
@@ -19,6 +25,7 @@ type NewPageButtonProps = {
 export const CreateNewPagePopup = ({
   createNewPage,
   createNewEdgeless,
+  createNewSpreadsheet,
   importFile,
 }: NewPageButtonProps) => {
   const t = useI18n();
@@ -47,6 +54,16 @@ export const CreateNewPagePopup = ({
         onAuxClick={createNewEdgeless}
         data-testid="new-edgeless-button-in-all-page"
       />
+      {createNewSpreadsheet && (
+        <BlockCard
+          title="Nouveau tableur"
+          desc="Ouvrir une nouvelle page en vue Tableur"
+          right={<DatabaseTableViewIcon width={20} height={20} />}
+          onClick={createNewSpreadsheet}
+          onAuxClick={createNewSpreadsheet}
+          data-testid="new-spreadsheet-button-in-all-page"
+        />
+      )}
       {importFile ? (
         <BlockCard
           title={t['com.affine.new_import']()}
@@ -65,6 +82,7 @@ export const NewPageButton = ({
   createNewDoc,
   createNewPage,
   createNewEdgeless,
+  createNewSpreadsheet,
   importFile,
   size,
   children,
@@ -101,6 +119,14 @@ export const NewPageButton = ({
       [createNewEdgeless]
     );
 
+  const handleCreateSpreadsheet = useCallback(
+    (e?: MouseEvent) => {
+      createNewSpreadsheet?.(e);
+      setOpen(false);
+    },
+    [createNewSpreadsheet]
+  );
+
   const handleImportFile = useCallback(() => {
     importFile?.();
     setOpen(false);
@@ -113,6 +139,9 @@ export const NewPageButton = ({
           createNewDoc={handleCreateNewDoc}
           createNewPage={handleCreateNewPage}
           createNewEdgeless={handleCreateNewEdgeless}
+          createNewSpreadsheet={
+            createNewSpreadsheet ? handleCreateSpreadsheet : undefined
+          }
           importFile={importFile ? handleImportFile : undefined}
         />
       }

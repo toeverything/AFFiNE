@@ -10,6 +10,7 @@ export const PageListNewPageButton = ({
   onCreateDoc,
   onCreatePage,
   onCreateEdgeless,
+  onCreateSpreadsheet,
   onImportFile,
   ...props
 }: PropsWithChildren<{
@@ -18,6 +19,7 @@ export const PageListNewPageButton = ({
   onCreateDoc: (e?: MouseEvent) => void;
   onCreatePage: (e?: MouseEvent) => void;
   onCreateEdgeless: (e?: MouseEvent) => void;
+  onCreateSpreadsheet?: (e?: MouseEvent) => void;
   onImportFile?: (e?: MouseEvent) => void;
 }> &
   React.HTMLAttributes<HTMLDivElement>) => {
@@ -28,6 +30,7 @@ export const PageListNewPageButton = ({
         importFile={onImportFile}
         createNewDoc={onCreateDoc}
         createNewEdgeless={onCreateEdgeless}
+        createNewSpreadsheet={onCreateSpreadsheet}
         createNewPage={onCreatePage}
       >
         <div className={styles.newPageButtonLabel}>{children}</div>

@@ -35,6 +35,7 @@ interface ExportProps {
       | 'snapshot'
       | 'pdf-export'
   ) => void;
+  exportCsv?: () => void;
   pageMode?: 'page' | 'edgeless';
   className?: string;
 }
@@ -79,6 +80,7 @@ export const ExportMenuItems = ({
   exportHandler,
   className = transitionStyle,
   pageMode = 'page',
+  exportCsv,
 }: ExportProps) => {
   const t = useI18n();
   const featureFlags = useService(FeatureFlagService).flags;
@@ -88,6 +90,15 @@ export const ExportMenuItems = ({
 
   return (
     <>
+      {exportCsv && (
+        <ExportMenuItem
+          onSelect={exportCsv}
+          className={className}
+          type="csv"
+          icon={<ExportIcon />}
+          label="Exporter en CSV"
+        />
+      )}
       <ExportMenuItem
         onSelect={() => exportHandler('html')}
         className={className}
@@ -138,7 +149,12 @@ export const ExportMenuItems = ({
   );
 };
 
-export const Export = ({ exportHandler, className, pageMode }: ExportProps) => {
+export const Export = ({
+  exportHandler,
+  className,
+  pageMode,
+  exportCsv,
+}: ExportProps) => {
   const t = useI18n();
   const items = (
     <>
@@ -146,6 +162,7 @@ export const Export = ({ exportHandler, className, pageMode }: ExportProps) => {
         exportHandler={exportHandler}
         className={className}
         pageMode={pageMode}
+        exportCsv={exportCsv}
       />
       {pageMode !== 'edgeless' && (
         <>

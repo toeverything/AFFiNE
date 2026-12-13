@@ -27,6 +27,14 @@ export const editorContainer = style({
   flex: 1,
   zIndex: 0,
 });
+
+export const topTip = style({ display: 'contents' });
+globalStyle(`${topTip}[data-spreadsheet="true"] > div`, {
+  position: 'relative',
+  flexShrink: 0,
+  boxSizing: 'border-box',
+});
+
 // brings styles of .affine-page-viewport from blocksuite
 export const affineDocViewport = style({
   display: 'flex',

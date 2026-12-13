@@ -1,11 +1,18 @@
 import { RadioGroup, type RadioItem } from '@affine/component';
 import { registerAffineCommand } from '@affine/core/commands';
+import { spreadsheetDragAttributes } from '@affine/core/components/spreadsheet/integration';
+import { setSheetOpen } from '@affine/core/components/spreadsheet/model';
+import { useSpreadsheetMode } from '@affine/core/components/spreadsheet/spreadsheet';
 import { EditorService } from '@affine/core/modules/editor';
 import { ViewService, WorkbenchService } from '@affine/core/modules/workbench';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
 import type { DocMode } from '@blocksuite/affine/model';
-import { EdgelessIcon, PageIcon } from '@blocksuite/icons/rc';
+import {
+  DatabaseTableViewIcon,
+  EdgelessIcon,
+  PageIcon,
+} from '@blocksuite/icons/rc';
 import {
   useLiveData,
   useService,
@@ -35,10 +42,22 @@ const PageRadioItem: RadioItem = {
   className: switchItem,
 };
 
+const SpreadsheetRadioItem: RadioItem = {
+  value: 'spreadsheet',
+  label: <DatabaseTableViewIcon width={18} height={18} />,
+  testId: 'switch-spreadsheet-mode-button',
+  className: switchItem,
+  attrs: { 'aria-label': 'Tableur', title: 'Tableur' },
+};
+
+type EditorView = DocMode | 'spreadsheet';
+
 export const EditorModeSwitch = () => {
   const t = useI18n();
   const editor = useService(EditorService).editor;
   const trash = useLiveData(editor.doc.trash$);
+  const spreadsheetOpen = useSpreadsheetMode(editor);
+  const showSpreadsheet = !editor.isSharedMode && !trash;
   const currentMode = useLiveData(editor.mode$);
   const view = useServiceOptional(ViewService)?.view;
   const workbench = useServiceOptional(WorkbenchService)?.workbench;
@@ -60,10 +79,12 @@ export const EditorModeSwitch = () => {
   }, [currentMode, editor, trash]);
 
   const onModeChange = useCallback(
-    (mode: DocMode) => {
-      mode === 'page' ? togglePage() : toggleEdgeless();
+    (mode: EditorView) => {
+      if (showSpreadsheet) setSheetOpen(editor, mode === 'spreadsheet');
+      if (mode === 'page') togglePage();
+      if (mode === 'edgeless') toggleEdgeless();
     },
-    [toggleEdgeless, togglePage]
+    [editor, showSpreadsheet, toggleEdgeless, togglePage]
   );
 
   const shouldHide = useCallback(
@@ -91,8 +112,15 @@ export const EditorModeSwitch = () => {
 
   return (
     <PureEditorModeSwitch
-      mode={currentMode}
+      mode={showSpreadsheet && spreadsheetOpen ? 'spreadsheet' : currentMode}
+      showSpreadsheet={showSpreadsheet}
       setMode={onModeChange}
+      openSpreadsheet={() => onModeChange('spreadsheet')}
+      spreadsheetDragEditor={
+        showSpreadsheet && !spreadsheetOpen && currentMode === 'edgeless'
+          ? editor
+          : undefined
+      }
       hidePage={shouldHide('page')}
       hideEdgeless={shouldHide('edgeless')}
     />
@@ -100,8 +128,11 @@ export const EditorModeSwitch = () => {
 };
 
 export interface PureEditorModeSwitchProps {
-  mode?: DocMode;
+  mode?: EditorView;
   setMode?: (mode: DocMode) => void;
+  showSpreadsheet?: boolean;
+  openSpreadsheet?: () => void;
+  spreadsheetDragEditor?: Parameters<typeof spreadsheetDragAttributes>[0];
   hidePage?: boolean;
   hideEdgeless?: boolean;
 }
@@ -111,14 +142,26 @@ export const PureEditorModeSwitch = ({
   setMode,
   hidePage,
   hideEdgeless,
+  showSpreadsheet,
+  openSpreadsheet,
+  spreadsheetDragEditor,
 }: PureEditorModeSwitchProps) => {
-  const items = useMemo(
-    () => [
+  const items = useMemo(() => {
+    const sheetItem = spreadsheetDragEditor
+      ? {
+          ...SpreadsheetRadioItem,
+          attrs: {
+            ...SpreadsheetRadioItem.attrs,
+            ...spreadsheetDragAttributes(spreadsheetDragEditor),
+          },
+        }
+      : SpreadsheetRadioItem;
+    return [
       ...(hidePage ? [] : [PageRadioItem]),
       ...(hideEdgeless ? [] : [EdgelessRadioItem]),
-    ],
-    [hideEdgeless, hidePage]
-  );
+      ...(showSpreadsheet ? [sheetItem] : []),
+    ];
+  }, [hideEdgeless, hidePage, showSpreadsheet, spreadsheetDragEditor]);
   return (
     <RadioGroup
       iconMode
@@ -128,7 +171,10 @@ export const PureEditorModeSwitch = ({
       gap={8}
       value={mode}
       items={items}
-      onChange={setMode}
+      onChange={(mode: EditorView) => {
+        if (mode === 'spreadsheet') openSpreadsheet?.();
+        else setMode?.(mode);
+      }}
     />
   );
 };

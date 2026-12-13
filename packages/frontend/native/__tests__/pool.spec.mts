@@ -254,3 +254,73 @@ test('deleted-workspace reads leave SQLite files unchanged', async t => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a note keeps its chart and sheet after offline edits, a merge and a database reopen', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'affine-chart-sync-'));
+  const database = join(folder, 'workspace.db');
+  const pool = new DocStoragePool();
+  await pool.connect('workspace', database);
+  t.teardown(async () => {
+    await pool.disconnect('workspace');
+    await rm(folder, { recursive: true, force: true });
+  });
+
+  const desktop = new Y.Doc();
+  const mobile = new Y.Doc();
+  const reopened = new Y.Doc();
+  t.teardown(() => [desktop, mobile, reopened].forEach(doc => doc.destroy()));
+  const sheet = desktop.getMap<string>('affine:spreadsheet');
+  const chartKey = 'chart:ventes';
+  sheet.set(
+    chartKey,
+    JSON.stringify({
+      kind: 'range',
+      options: {
+        title: 'Ventes',
+        type: 'bar',
+        labels: 'A2:A3',
+        values: 'B2:B3',
+      },
+    })
+  );
+  sheet.set('B2', '12');
+  sheet.set('B3', '=SOMME(B2;1)');
+  const blocks = desktop.getMap<Y.Map<unknown>>('blocks');
+  const note = new Y.Map();
+  note.set('sys:flavour', 'affine:note');
+  note.set('sys:children', Y.Array.from(['chart-block']));
+  blocks.set('note', note);
+  const chart = new Y.Map();
+  chart.set('sys:flavour', 'affine:chart');
+  chart.set('prop:sheetChart', chartKey);
+  blocks.set('chart-block', chart);
+
+  const seed = Y.encodeStateAsUpdate(desktop);
+  Y.applyUpdate(mobile, seed);
+  const checkpoint = Y.encodeStateVector(desktop);
+  sheet.set('B2', '24');
+  mobile.getMap('affine:spreadsheet').set('A3', 'Février');
+  const first = Y.encodeStateAsUpdate(desktop, checkpoint);
+  const second = Y.encodeStateAsUpdate(mobile, checkpoint);
+  await pool.pushUpdate(
+    'workspace',
+    'note',
+    pool.mergeUpdates([second, seed, first, second])
+  );
+  await pool.disconnect('workspace');
+  await pool.connect('workspace', database);
+  const persisted = await pool.getDocDiff('workspace', 'note');
+  t.truthy(persisted);
+  Y.applyUpdate(reopened, persisted!.missing);
+  const saved = reopened.getMap<string>('affine:spreadsheet');
+  const savedBlocks = reopened.getMap<Y.Map<unknown>>('blocks');
+  t.deepEqual(
+    (savedBlocks.get('note')!.get('sys:children') as Y.Array<string>).toArray(),
+    ['chart-block']
+  );
+  const link = savedBlocks.get('chart-block')!.get('prop:sheetChart') as string;
+  t.is(JSON.parse(saved.get(link)!).options.values, 'B2:B3');
+  t.is(saved.get('A3'), 'Février');
+  t.is(saved.get('B2'), '24');
+  t.is(saved.get('B3'), '=SOMME(B2;1)');
+});

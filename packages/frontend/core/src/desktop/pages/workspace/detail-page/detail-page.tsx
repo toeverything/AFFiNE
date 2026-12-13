@@ -15,6 +15,7 @@ import { useActiveBlocksuiteEditor } from '@affine/core/components/hooks/use-blo
 import { PageDetailEditor } from '@affine/core/components/page-detail-editor';
 import { WorkspacePropertySidebar } from '@affine/core/components/properties/sidebar';
 import { TrashPageFooter } from '@affine/core/components/pure/trash-page-footer';
+import { useSpreadsheetMode } from '@affine/core/components/spreadsheet/spreadsheet';
 import { TopTip } from '@affine/core/components/top-tip';
 import { ServerService } from '@affine/core/modules/cloud';
 import { DocService } from '@affine/core/modules/doc';
@@ -100,6 +101,8 @@ const DetailPageImpl = memo(function DetailPageImpl() {
   const activeSidebarTab = useLiveData(view.activeSidebarTab$);
 
   const isInTrash = useLiveData(doc.meta$.map(meta => meta.trash));
+  const showSpreadsheet =
+    useSpreadsheetMode(editor) && !editor.isSharedMode && !isInTrash;
   const editorContainer = useLiveData(editor.editorContainer$);
 
   const isSideBarOpen = useLiveData(workbench.sidebarOpen$);
@@ -343,7 +346,9 @@ const DetailPageImpl = memo(function DetailPageImpl() {
         >
           {/* Add a key to force rerender when page changed, to avoid error boundary persisting. */}
           <AffineErrorBoundary key={doc.id}>
-            <TopTip pageId={doc.id} workspace={workspace} />
+            <div className={styles.topTip} data-spreadsheet={showSpreadsheet}>
+              <TopTip pageId={doc.id} workspace={workspace} />
+            </div>
             <Scrollable.Root>
               <Scrollable.Viewport
                 onScroll={handleScroll}
@@ -353,10 +358,17 @@ const DetailPageImpl = memo(function DetailPageImpl() {
                   'affine-page-viewport',
                   styles.affineDocViewport,
                   styles.editorContainer,
-                  { [styles.pageModeViewportContentBox]: mode === 'page' }
+                  {
+                    [styles.pageModeViewportContentBox]:
+                      mode === 'page' && !showSpreadsheet,
+                  }
                 )}
               >
-                <PageDetailEditor onLoad={onLoad} readonly={readonly} />
+                <PageDetailEditor
+                  onLoad={onLoad}
+                  readonly={readonly}
+                  rememberSpreadsheetViewport
+                />
               </Scrollable.Viewport>
               <Scrollable.Scrollbar
                 className={clsx({
@@ -366,7 +378,7 @@ const DetailPageImpl = memo(function DetailPageImpl() {
             </Scrollable.Root>
             <EditorOutlineViewer
               editor={editorContainer?.host ?? null}
-              show={mode === 'page' && !isSideBarOpen}
+              show={mode === 'page' && !showSpreadsheet && !isSideBarOpen}
               openOutlinePanel={openOutlinePanel}
             />
           </AffineErrorBoundary>

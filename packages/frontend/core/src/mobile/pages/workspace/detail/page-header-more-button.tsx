@@ -6,8 +6,14 @@ import {
   MobileMenuItem,
 } from '@affine/component/ui/menu';
 import { useFavorite } from '@affine/core/blocksuite/block-suite-header/favorite';
+import { chartExampleTitle } from '@affine/core/blocksuite/chart/example';
+import { placeEditorChart } from '@affine/core/blocksuite/chart/placement';
+import { useOpenChartExample } from '@affine/core/blocksuite/chart/use-chart-example';
 import { Guard, useGuard } from '@affine/core/components/guard';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
+import { setSheetOpen } from '@affine/core/components/spreadsheet/model';
+import { useSpreadsheetMode } from '@affine/core/components/spreadsheet/spreadsheet';
+import { useSpreadsheetCsv } from '@affine/core/components/spreadsheet/use-csv';
 import { DocInfoSheet } from '@affine/core/mobile/components';
 import { MobileTocMenu } from '@affine/core/mobile/components/toc-menu';
 import { DocService } from '@affine/core/modules/doc';
@@ -17,8 +23,11 @@ import { preventDefault } from '@affine/core/utils';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
 import {
+  ChartPanelIcon,
   DeleteIcon,
   EdgelessIcon,
+  ExportIcon,
+  ImportIcon,
   InformationIcon,
   MoreHorizontalIcon,
   PageIcon,
@@ -59,6 +68,7 @@ export const PageHeaderMenuButton = () => {
 
   const handleSwitchMode = useCallback(() => {
     const mode = primaryMode === 'page' ? 'edgeless' : 'page';
+    setSheetOpen(editorService.editor, false);
     // TODO(@JimmFly): remove setMode when there has view mode switch
     editorService.editor.setMode(mode);
     editorService.editor.doc.setPrimaryMode(mode);
@@ -120,6 +130,13 @@ export const PageHeaderMenuButton = () => {
     });
   }, [backCoordinator, doc, openConfirmModal, t]);
 
+  const sheetOpen = useSpreadsheetMode(editorService.editor);
+  const openChartExample = useOpenChartExample();
+  const readonly = useLiveData(editorService.editor.readOnlyMode$);
+  const { importCsv, exportCsv } = useSpreadsheetCsv(
+    editorService.editor,
+    !!canEdit && !readonly
+  );
   const EditMenu = (
     <>
       <EditorModeSwitch />
@@ -167,6 +184,48 @@ export const PageHeaderMenuButton = () => {
         </MobileMenuItem>
       </MobileMenu>
       <JournalConflictsMenuItem />
+      {!sheetOpen && (
+        <MobileMenuItem
+          prefixIcon={<ChartPanelIcon />}
+          data-testid="insert-chart"
+          onSelect={() => {
+            void placeEditorChart(
+              editorService.editor,
+              editorService.editor.mode$.value
+            ).catch(() => toast('Insertion du graphique impossible.'));
+          }}
+          disabled={!canEdit || readonly}
+        >
+          Insérer un graphique
+        </MobileMenuItem>
+      )}
+      <MobileMenuItem
+        prefixIcon={<ChartPanelIcon />}
+        data-testid="open-chart-example"
+        onSelect={openChartExample}
+        disabled={!openChartExample}
+      >
+        {chartExampleTitle}
+      </MobileMenuItem>
+      {sheetOpen && (
+        <>
+          <MobileMenuItem
+            prefixIcon={<ImportIcon />}
+            data-testid="import-csv"
+            onSelect={importCsv}
+            disabled={!canEdit || readonly}
+          >
+            Importer un CSV
+          </MobileMenuItem>
+          <MobileMenuItem
+            prefixIcon={<ExportIcon />}
+            data-testid="export-to-csv"
+            onSelect={exportCsv}
+          >
+            Exporter en CSV
+          </MobileMenuItem>
+        </>
+      )}
       <Guard docId={docId} permission="Doc_Trash">
         {canMoveToTrash => (
           <MobileMenuItem

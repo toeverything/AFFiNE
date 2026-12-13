@@ -1,4 +1,5 @@
 import type { ReactToLit } from '@affine/component';
+import { ChartViewExtension } from '@affine/core/blocksuite/chart/view';
 import { AIViewExtension } from '@affine/core/blocksuite/view-extensions/ai';
 import { CloudViewExtension } from '@affine/core/blocksuite/view-extensions/cloud';
 import { CodeBlockPreviewViewExtension } from '@affine/core/blocksuite/view-extensions/code-block-preview';
@@ -87,6 +88,7 @@ class ViewProvider {
   constructor() {
     this._manager = new ViewExtensionManager([
       ...getInternalViewExtensions(),
+      ChartViewExtension,
 
       AffineThemeViewExtension,
       AffineEditorViewExtension,
