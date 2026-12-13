@@ -1,6 +1,7 @@
 import '../../components/spreadsheet/grid.css';
 import '../../components/spreadsheet/chart-view';
 
+import { getOrCreateI18n, I18n } from '@affine/i18n';
 import { insertDatabaseBlockCommand } from '@blocksuite/affine/blocks/database';
 import { EdgelessCRUDIdentifier } from '@blocksuite/affine/blocks/surface';
 import {
@@ -149,6 +150,12 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
 
   override connectedCallback() {
     super.connectedCallback();
+    const i18n = getOrCreateI18n();
+    const refresh = () => this.requestUpdate();
+    i18n.on('languageChanged', refresh);
+    this.disposables.add(() => {
+      i18n.off('languageChanged', refresh);
+    });
     this.setAttribute(RANGE_SYNC_EXCLUDE_ATTR, 'true');
     this.contentEditable = 'false';
     if (!isGfxBlockComponent(this)) {
@@ -246,7 +253,8 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
     openTableChartDialog(
       this.store,
       options => {
-        if (!this.canEdit()) throw new Error('Graphique indisponible');
+        if (!this.canEdit())
+          throw new Error(I18n['com.affine.spreadsheet.chart.unavailable']());
         this.store.updateBlock(this.model, {
           tableChart: options,
           sourceMode: 'table',
@@ -279,7 +287,8 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
       },
       alternateTable: tableChart ? () => this.editTable() : undefined,
       save: source => {
-        if (!this.canEdit()) throw new Error('Graphique indisponible');
+        if (!this.canEdit())
+          throw new Error(I18n['com.affine.spreadsheet.chart.unavailable']());
         this.store.transact(() => {
           if (source.mode === 'own') {
             this.store.updateBlock(this.model, {
@@ -321,7 +330,10 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
     const { store, model, std } = this;
     const dialog = document.createElement('dialog');
     dialog.className = 'spreadsheet-chart-dialog';
-    dialog.setAttribute('aria-label', 'Options du graphique');
+    dialog.setAttribute(
+      'aria-label',
+      I18n['com.affine.spreadsheet.chart.options']()
+    );
     dialog.addEventListener('close', () => dialog.remove());
     const actions = document.createElement('div');
     actions.className = 'spreadsheet-chart-toolbar';
@@ -334,15 +346,18 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
       });
     if (!store.readonly)
       actions.append(
-        action('Réutiliser un graphique du tableur', () => {
+        action(I18n['com.affine.spreadsheet.chart.reuse'](), () => {
           if (!canEdit()) return;
           mountChartDialog(
             mapFor(store),
             [
               {
-                label: 'Graphique',
+                label: I18n['com.affine.spreadsheet.chart.name'](),
                 place: sheetChart => {
-                  if (!canEdit()) throw new Error('Graphique indisponible');
+                  if (!canEdit())
+                    throw new Error(
+                      I18n['com.affine.spreadsheet.chart.unavailable']()
+                    );
                   store.updateBlock(model, {
                     sheetChart,
                     sourceMode: 'sheet',
@@ -354,19 +369,22 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
             true
           ).show(undefined, undefined, type);
         }),
-        action('Choisir un tableau ou une base', () => {
+        action(I18n['com.affine.spreadsheet.chart.choose-table'](), () => {
           if (!canEdit()) return;
           openTableChartDialog(
             store,
             tableChart => {
-              if (!canEdit()) throw new Error('Graphique indisponible');
+              if (!canEdit())
+                throw new Error(
+                  I18n['com.affine.spreadsheet.chart.unavailable']()
+                );
               store.updateBlock(model, { sourceMode: 'table', tableChart });
             },
             model.props.tableChart ?? undefined,
             type
           );
         }),
-        action('Nouvelle base de données', () => {
+        action(I18n['com.affine.spreadsheet.chart.new-database'](), () => {
           if (!canEdit()) return;
           const tableChart = newChartDatabase({ std, model }, type);
           if (tableChart)
@@ -375,14 +393,14 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
       );
     if (snapshot)
       actions.append(
-        action('Exporter le graphique', () => {
+        action(I18n['com.affine.spreadsheet.chart.export'](), () => {
           const view = this.renderRoot.querySelector('affine-chart-view');
           openChartExport(snapshot, view?.hiddenCategories);
         })
       );
     if (!store.readonly)
       actions.append(
-        action('Supprimer le graphique', () => {
+        action(I18n['com.affine.spreadsheet.chart.delete'](), () => {
           if (!canEdit()) return;
           store.captureSync();
           if (isGfxBlockComponent(this)) {
@@ -394,7 +412,9 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
           }
         })
       );
-    actions.append(chartButton('Fermer', () => dialog.close()));
+    actions.append(
+      chartButton(I18n['com.affine.spreadsheet.close'](), () => dialog.close())
+    );
     dialog.append(actions);
     document.body.append(dialog);
     dialog.showModal();
@@ -428,9 +448,12 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
           hasFilters: mode !== 'own',
           sourceName:
             mode === 'sheet' && chart?.kind === 'snapshot'
-              ? 'Graphique importé'
+              ? I18n['com.affine.spreadsheet.chart.imported']()
               : chartSourceNames[mode],
-          referenceName: mode === 'sheet' ? 'Cellule' : 'Ligne',
+          referenceName:
+            mode === 'sheet'
+              ? I18n['com.affine.spreadsheet.cell']()
+              : I18n['com.affine.spreadsheet.row'](),
           readData: () => {
             if (mode === 'own' && ownChart)
               return ownChartData(
@@ -532,9 +555,9 @@ const slash = SlashMenuConfigExtension('affine-chart', {
       ? []
       : [
           {
-            name: 'Graphique',
+            name: I18n['com.affine.spreadsheet.chart.name'](),
             icon: chartIcon,
-            description: 'Insérer un graphique dans la note',
+            description: I18n['com.affine.spreadsheet.chart.insert-page'](),
             searchAlias: ['graph', 'chart'],
             group: '7_Database@8',
             action: context => {
@@ -543,23 +566,25 @@ const slash = SlashMenuConfigExtension('affine-chart', {
             },
           },
           {
-            name: 'Graphique du tableur',
+            name: I18n['com.affine.spreadsheet.chart.from-sheet'](),
             icon: chartIcon,
-            description: 'Graphique lié aux cellules du tableur',
+            description:
+              I18n['com.affine.spreadsheet.chart.from-sheet-description'](),
             searchAlias: ['graph', 'chart', 'spreadsheet'],
             group: '7_Database@9',
             action: context => insertSheetChart(context),
           },
           {
-            name: 'Graphique d’un tableau',
+            name: I18n['com.affine.spreadsheet.chart.from-table'](),
             icon: chartIcon,
-            description: 'Graphique lié à un tableau ou à une base de données',
+            description:
+              I18n['com.affine.spreadsheet.chart.from-table-description'](),
             searchAlias: ['graph', 'chart', 'database'],
             group: '7_Database@10',
             action: context => insertTableChart(context, 'bar', true),
           },
           {
-            name: 'Types de graphique',
+            name: I18n['com.affine.spreadsheet.chart.types'](),
             icon: chartIcon,
             group: '7_Database@11',
             subMenu: (Object.entries(chartTypes) as [ChartType, string][]).map(
@@ -588,12 +613,12 @@ const canvasChart = QuickToolExtension('affine-chart', ({ block }) => {
   };
   const items = [
     menu.action({
-      name: 'Graphique autonome',
+      name: I18n['com.affine.spreadsheet.chart.standalone'](),
       prefix: chartIcon,
       select: () => insert(() => defaultChartProps()),
     }),
     menu.action({
-      name: 'Graphique du tableur',
+      name: I18n['com.affine.spreadsheet.chart.from-sheet'](),
       prefix: chartIcon,
       select: () =>
         insert(() => ({
@@ -602,7 +627,7 @@ const canvasChart = QuickToolExtension('affine-chart', ({ block }) => {
         })),
     }),
     menu.action({
-      name: 'Graphique d’un tableau',
+      name: I18n['com.affine.spreadsheet.chart.from-table'](),
       prefix: DatabaseTableViewIcon(),
       select: () =>
         openTableChartDialog(block.store, tableChart =>
@@ -623,9 +648,9 @@ const canvasChart = QuickToolExtension('affine-chart', ({ block }) => {
     content: html`<edgeless-tool-icon-button
       class="spreadsheet-canvas-insert-chart"
       tabindex="0"
-      aria-label="Insérer un graphique"
+      aria-label=${I18n['com.affine.spreadsheet.chart.insert']()}
       .iconContainerPadding=${6}
-      .tooltip=${'Insérer un graphique'}
+      .tooltip=${I18n['com.affine.spreadsheet.chart.insert']()}
       .tooltipOffset=${17}
       @click=${open}
       @keydown=${(event: KeyboardEvent) => {
@@ -637,7 +662,7 @@ const canvasChart = QuickToolExtension('affine-chart', ({ block }) => {
       >${chartIcon}</edgeless-tool-icon-button
     >`,
     menu: menu.subMenu({
-      name: 'Insérer un graphique',
+      name: I18n['com.affine.spreadsheet.chart.insert'](),
       prefix: chartIcon,
       options: { items },
     }),

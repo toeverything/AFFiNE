@@ -20,7 +20,7 @@ describe('spreadsheet grid', () => {
     const cell = (address: string) =>
       host.querySelector<HTMLElement>(`[data-address="${address}"]`)!;
     const field = host.querySelector<HTMLInputElement>(
-      'input[aria-label="Valeur ou formule"]'
+      'input[aria-label="Value or formula"]'
     )!;
     const submit = (address: string, value: string) => {
       cell(address).click();
@@ -44,7 +44,7 @@ describe('spreadsheet grid', () => {
     expect(cell('A3').textContent).toBe('10');
     expect(
       host.querySelector<HTMLInputElement>(
-        'input[aria-label="Valeur ou formule"]'
+        'input[aria-label="Value or formula"]'
       )?.readOnly
     ).toBe(true);
     cleanup();
@@ -56,9 +56,8 @@ describe('spreadsheet grid', () => {
     const map = sheetMap({ doc: { yDoc: new Doc() } });
     const onViewportChange = vi.fn();
     const getAddress = () =>
-      host.querySelector<HTMLInputElement>(
-        'input[aria-label="Aller à une cellule"]'
-      )?.value;
+      host.querySelector<HTMLInputElement>('input[aria-label="Go to cell"]')
+        ?.value;
 
     const first = mountSpreadsheet(host, map, false, { onViewportChange });
     host.querySelector<HTMLElement>('[data-address="B2"]')!.click();
@@ -96,7 +95,7 @@ describe('spreadsheet grid', () => {
     let dispose = mountSpreadsheet(host, map, false, { placeChart });
     try {
       const field = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Valeur ou formule"]'
+        'input[aria-label="Value or formula"]'
       )!;
       const cell = (address: string) =>
         host.querySelector<HTMLElement>(`[data-address="${address}"]`)!;
@@ -126,18 +125,18 @@ describe('spreadsheet grid', () => {
 
       cell('B2').click();
       const tool = document.querySelector<HTMLElement>(
-        'editor-toolbar[aria-label="Mise en forme de la cellule"]'
+        'editor-toolbar[aria-label="Cell formatting"]'
       )!;
       expect(tool.hidden).toBe(false);
-      tool.querySelector<HTMLElement>('[aria-label="Gras"]')!.click();
+      tool.querySelector<HTMLElement>('[aria-label="Bold"]')!.click();
       expect(cell('B2').style.fontWeight).toBe('700');
       expect(map.get('format:B2:bold')).toBe('1');
       expect(map.get('B2')).toBe('=SOMME(B1;B1)');
       tool
-        .querySelector<HTMLElement>('[aria-label="Effacer le style"]')!
+        .querySelector<HTMLElement>('[aria-label="Clear formatting"]')!
         .click();
 
-      button('Insérer un graphique').click();
+      button('Insert chart').click();
       const [{ key, chart }] = chartsIn(map);
       expect(placeChart).not.toHaveBeenCalled();
       expect(chart.kind).toBe('range');
@@ -150,9 +149,7 @@ describe('spreadsheet grid', () => {
       const svg = () => shadow().querySelector('svg[aria-label="Budget"]');
       await view().updateComplete;
       shadow()
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Paramètres du graphique"]'
-        )!
+        .querySelector<HTMLButtonElement>('[aria-label="Chart settings"]')!
         .click();
       const chartForm = document.querySelector<HTMLFormElement>(
         '.spreadsheet-chart-form'
@@ -172,19 +169,19 @@ describe('spreadsheet grid', () => {
         field.value = value;
         field.dispatchEvent(new Event('input', { bubbles: true }));
       };
-      set('Titre du graphique', 'Budget');
-      set('Libellés (facultatif)', 'A1:A2');
-      set('Valeurs', 'B1:B3');
+      set('Chart title', 'Budget');
+      set('Labels (optional)', 'A1:A2');
+      set('Values', 'B1:B3');
       chartForm.dispatchEvent(new Event('submit', { cancelable: true }));
       expect(chartForm.querySelector('[role="status"]')?.textContent).toContain(
-        'même longueur'
+        'same length'
       );
       expect(chartsIn(map)[0].chart).toEqual(chart);
-      set('Valeurs', 'B1:B2');
-      set('Borne minimale', '0');
-      set('Borne maximale', '12');
-      set('Valeur du repère', '6');
-      set('Nom du repère', 'Cible');
+      set('Values', 'B1:B2');
+      set('Minimum', '0');
+      set('Maximum', '12');
+      set('Reference value', '6');
+      set('Reference label', 'Cible');
       await Promise.resolve();
       const draft = document.querySelector(
         '.spreadsheet-chart-draft svg[aria-label="Budget"]'
@@ -200,7 +197,7 @@ describe('spreadsheet grid', () => {
       tabs[1].click();
       await view().updateComplete;
       const source = shadow().querySelector<HTMLInputElement>(
-        '[aria-label="Valeur · B1"]'
+        '[aria-label="Value · B1"]'
       )!;
       source.value = '5';
       source.dispatchEvent(new Event('change', { bubbles: true }));
@@ -211,16 +208,16 @@ describe('spreadsheet grid', () => {
 
       expect(cell('B2').style.fontWeight).toBe('');
       expect(map.get('B2')).toBe('=SOMME(B1;B1)');
-      button('Bibliothèque').click();
+      button('Library').click();
       const library = document.querySelector<HTMLDialogElement>(
         '.spreadsheet-chart-dialog[open]'
       )!;
       const destination = [...library.querySelectorAll('select')].find(select =>
-        select.parentElement?.textContent?.startsWith('Insérer dans')
+        select.parentElement?.textContent?.startsWith('Insert into')
       )!;
       destination.selectedIndex = 1;
       [...library.querySelectorAll('button')]
-        .find(item => item.textContent === 'Placer')!
+        .find(item => item.textContent === 'Place')!
         .click();
       expect(placeChart).toHaveBeenCalledWith(key);
       await Promise.resolve();
@@ -247,7 +244,7 @@ describe('spreadsheet grid', () => {
     const checkbox = () =>
       cell('A1').querySelector<HTMLInputElement>('input[type=checkbox]')!;
     const action = [...host.querySelectorAll('button')].find(
-      item => item.textContent === 'Case à cocher'
+      item => item.textContent === 'Checkbox'
     )!;
     try {
       cell('B1').click();
@@ -263,7 +260,7 @@ describe('spreadsheet grid', () => {
       expect(host.querySelector('.spreadsheet-function-menu')).toBeNull();
       expect(action.closest('header')).not.toBeNull();
       const formula = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Valeur ou formule"]'
+        'input[aria-label="Value or formula"]'
       )!;
       formula.value = '=NB.SI(A1; VRAI)';
       formula.dispatchEvent(new Event('input'));
@@ -294,7 +291,7 @@ describe('spreadsheet grid', () => {
     const dispose = mountSpreadsheet(host, map, false);
     try {
       const field = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Aller à une cellule"]'
+        'input[aria-label="Go to cell"]'
       )!;
       field.focus();
       field.value = 'xfd1048576';
@@ -309,7 +306,7 @@ describe('spreadsheet grid', () => {
         '1048577'
       );
       const formula = host.querySelector<HTMLInputElement>(
-        'input[aria-label="Valeur ou formule"]'
+        'input[aria-label="Value or formula"]'
       )!;
       formula.focus();
       formula.value = '75';

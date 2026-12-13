@@ -24,17 +24,20 @@ describe('spreadsheet CSV import', () => {
     }
   });
 
-  it('imports sparse exports at their original coordinates', () => {
-    const doc = new Doc();
-    const map = sheetMap({ doc: { yDoc: doc } });
-    try {
-      expect(
-        importSpreadsheetCsv(map, 'Cellule;Valeur\nXFD1048576;"42"', true)
-      ).toBe(1);
-      expect(map.get('XFD1048576')).toBe('42');
-      expect(map.has('A1')).toBe(false);
-    } finally {
-      doc.destroy();
+  it.each(['Cellule;Valeur', 'Cell;Value'])(
+    'imports a sparse %s file at its original coordinates',
+    header => {
+      const doc = new Doc();
+      const map = sheetMap({ doc: { yDoc: doc } });
+      try {
+        expect(
+          importSpreadsheetCsv(map, header + '\nXFD1048576;"Février"', true)
+        ).toBe(1);
+        expect(map.get('XFD1048576')).toBe('Février');
+        expect(map.has('A1')).toBe(false);
+      } finally {
+        doc.destroy();
+      }
     }
-  });
+  );
 });

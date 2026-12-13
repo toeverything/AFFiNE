@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { mountCanvasCharts } from './canvas-charts';
 import {
   type CanvasViewport,
@@ -55,8 +57,13 @@ export function spreadsheetDragAttributes(editor: Editor) {
 
   return {
     draggable: true,
-    title: 'Tableur · Glisser sur le canevas',
+    get title() {
+      return I18n['com.affine.spreadsheet.canvas.drag']();
+    },
     'data-spreadsheet-drag-handle': 'true',
+    get 'data-spreadsheet-label'() {
+      return I18n['com.affine.spreadsheet.name']();
+    },
     onDragStart(event: Pick<DragEvent, 'dataTransfer' | 'preventDefault'>) {
       if (touch) {
         event.preventDefault();
@@ -160,24 +167,27 @@ function mountCanvasSpreadsheet(
 
   const card = document.createElement('section');
   card.className = 'spreadsheet-canvas-card';
-  card.setAttribute('aria-label', 'Tableur sur le canevas');
+  card.setAttribute('aria-label', I18n['com.affine.spreadsheet.canvas.grid']());
 
   const grip = document.createElement('span');
   grip.className = 'spreadsheet-canvas-grip';
-  grip.title = 'Déplacer le tableur';
+  grip.title = I18n['com.affine.spreadsheet.canvas.move']();
   grip.textContent = '⠿';
   const open = spreadsheetButton('↗');
-  open.setAttribute('aria-label', 'Ouvrir le tableur');
-  open.title = 'Ouvrir l’onglet Tableur';
+  open.setAttribute('aria-label', I18n['com.affine.spreadsheet.open']());
+  open.title = I18n['com.affine.spreadsheet.open-tab']();
   open.onclick = () => openSheet();
   const remove = spreadsheetButton('×');
-  remove.setAttribute('aria-label', 'Retirer le tableur du canevas');
+  remove.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.canvas.remove']()
+  );
   remove.onclick = () => map.delete(canvasPlacementKey);
   const grid = document.createElement('div');
   grid.className = 'spreadsheet-canvas-grid';
   const resize = document.createElement('div');
   resize.className = 'spreadsheet-canvas-resize';
-  resize.title = 'Redimensionner le tableur';
+  resize.title = I18n['com.affine.spreadsheet.canvas.resize']();
   card.append(grid);
   if (!readonly) card.append(resize);
   layer.append(card);
@@ -357,8 +367,11 @@ function mountSpreadsheetReferences(
 ) {
   const previews = new Map<NativeTableCell, HTMLButtonElement>();
   const action = spreadsheetButton('↗', 'spreadsheet-reference-edit');
-  action.setAttribute('aria-label', 'Lier une cellule du tableur');
-  action.title = 'Lier ou modifier une référence au tableur';
+  action.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.link.action']()
+  );
+  action.title = I18n['com.affine.spreadsheet.link.edit']();
   let active: NativeTableCell | undefined;
 
   const picker = document.createElement('dialog');
@@ -366,17 +379,21 @@ function mountSpreadsheetReferences(
   picker.contentEditable = 'false';
   const form = document.createElement('form');
   const label = document.createElement('label');
-  label.textContent = 'Cellule du tableur';
+  label.textContent = I18n['com.affine.spreadsheet.link.cell']();
   const input = document.createElement('input');
   input.placeholder = 'A1';
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.required = true;
   label.append(input);
-  const cancel = spreadsheetButton('Annuler');
+  const cancel = spreadsheetButton(I18n['Cancel']());
   cancel.onclick = () => picker.close();
-  const unlink = spreadsheetButton('Retirer le lien');
-  const submit = spreadsheetButton('Lier');
+  const unlink = spreadsheetButton(
+    I18n['com.affine.spreadsheet.link.remove']()
+  );
+  const submit = spreadsheetButton(
+    I18n['com.affine.spreadsheet.link.confirm']()
+  );
   submit.type = 'submit';
   const controls = document.createElement('div');
   controls.append(cancel, unlink, submit);
@@ -399,7 +416,7 @@ function mountSpreadsheetReferences(
     event.preventDefault();
     const cell = input.value.trim().toUpperCase();
     if (!coordinates(cell)) {
-      input.setCustomValidity('Entre une cellule entre A1 et XFD1048576.');
+      input.setCustomValidity(I18n['com.affine.spreadsheet.link.address']());
       input.reportValidity();
       return;
     }
@@ -463,7 +480,7 @@ function mountSpreadsheetReferences(
       if (display.parentElement !== td) td.append(display);
       cell.classList.add('spreadsheet-reference-cell');
       const value = calculate(id);
-      const label = `Ouvrir ${id} dans le tableur`;
+      const label = I18n['com.affine.spreadsheet.link.open']({ address: id });
       if (display.textContent !== (value || id))
         display.textContent = value || id;
       display.title = label;

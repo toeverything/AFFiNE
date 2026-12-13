@@ -8,14 +8,14 @@ async function insertChart(page: Page, count: number) {
   await page.getByTestId('insert-chart').click();
   await expect(charts).toHaveCount(count);
   return charts.filter({
-    hasText: 'Aucune valeur numérique à afficher.',
+    hasText: 'No numeric values to display.',
   });
 }
 
 async function settings(page: Page, chart: Locator) {
-  await chart.getByRole('button', { name: 'Paramètres du graphique' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Modifier le graphique' });
-  await expect(dialog.getByRole('tab', { name: 'Données' })).toHaveAttribute(
+  await chart.getByRole('button', { name: 'Chart settings' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit chart' });
+  await expect(dialog.getByRole('tab', { name: 'Data' })).toHaveAttribute(
     'aria-selected',
     'true'
   );
@@ -31,20 +31,18 @@ test('a note preserves independent data and two live spreadsheet series', async 
 
   const own = await insertChart(page, 1);
   const ownSettings = await settings(page, own);
-  const mode = (dialog: Locator) => dialog.getByLabel('Source des données');
+  const mode = (dialog: Locator) => dialog.getByLabel('Data source');
   const save = (dialog: Locator) =>
-    dialog.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+    dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(mode(ownSettings)).toHaveValue('own');
-  await ownSettings.getByLabel('Titre du graphique').fill('Autonome');
+  await ownSettings.getByLabel('Chart title').fill('Autonome');
   await ownSettings
-    .getByRole('textbox', { name: 'Libellé · ligne 1' })
+    .getByRole('textbox', { name: 'Label · row 1' })
     .fill('Janvier');
-  await ownSettings
-    .getByRole('textbox', { name: 'Valeur · ligne 1' })
-    .fill('15');
-  await ownSettings.getByRole('button', { name: 'Ajouter une ligne' }).click();
+  await ownSettings.getByRole('textbox', { name: 'Value · row 1' }).fill('15');
+  await ownSettings.getByRole('button', { name: 'Add row' }).click();
   await expect(
-    ownSettings.getByRole('textbox', { name: 'Valeur · ligne 4' })
+    ownSettings.getByRole('textbox', { name: 'Value · row 4' })
   ).toBeVisible();
   await save(ownSettings);
   const ownPlot = page.getByRole('img', { name: 'Autonome', exact: true });
@@ -52,24 +50,24 @@ test('a note preserves independent data and two live spreadsheet series', async 
   const standalone = charts.first();
   await expect(ownPlot).toContainText('Janvier · 15');
   await expect(
-    standalone.getByText('Données propres au graphique', { exact: true })
+    standalone.getByText('Chart’s own data', { exact: true })
   ).toBeVisible();
-  await standalone.getByRole('tab', { name: 'Données' }).click();
+  await standalone.getByRole('tab', { name: 'Data' }).click();
   const firstValue = standalone.getByRole('textbox', {
-    name: 'Valeur · 1',
+    name: 'Value · 1',
     exact: true,
   });
   await firstValue.fill('17');
   await firstValue.press('Enter');
-  await standalone.getByRole('tab', { name: 'Graphique', exact: true }).click();
+  await standalone.getByRole('tab', { name: 'Chart', exact: true }).click();
   await expect(ownPlot).toContainText('Janvier · 17');
 
   const sheetButton = page.getByTestId('switch-spreadsheet-mode-button');
   const noteButton = page.getByTestId('switch-page-mode-button');
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   async function setCell(address: string, value: string) {
     await sheet.locator(`[data-address="${address}"]`).click();
-    const field = sheet.getByLabel('Valeur ou formule');
+    const field = sheet.getByLabel('Value or formula');
     await field.fill(value);
     await field.press('Enter');
   }
@@ -94,22 +92,18 @@ test('a note preserves independent data and two live spreadsheet series', async 
   const second = await insertChart(page, 2);
   const linkedSettings = await settings(page, second);
   await mode(linkedSettings).selectOption('sheet');
-  await linkedSettings.getByLabel('Titre du graphique').fill('Comparaison');
+  await linkedSettings.getByLabel('Chart title').fill('Comparaison');
   await linkedSettings
-    .getByLabel('Plage X (facultative)', { exact: true })
+    .getByLabel('X range (optional)', { exact: true })
     .fill('A2:A12');
-  await linkedSettings.getByLabel('Nom de la série 1').fill('Recettes');
-  await linkedSettings.getByLabel('Plage Y de la série 1').fill('B2:B12');
-  await linkedSettings
-    .getByRole('button', { name: 'Ajouter une série' })
-    .click();
-  await linkedSettings.getByLabel('Nom de la série 2').fill('Dépenses');
-  await linkedSettings.getByLabel('Plage Y de la série 2').fill('C2:C11');
+  await linkedSettings.getByLabel('Series 1 name').fill('Recettes');
+  await linkedSettings.getByLabel('Series 1 Y range').fill('B2:B12');
+  await linkedSettings.getByRole('button', { name: 'Add series' }).click();
+  await linkedSettings.getByLabel('Series 2 name').fill('Dépenses');
+  await linkedSettings.getByLabel('Series 2 Y range').fill('C2:C11');
   await save(linkedSettings);
-  await expect(linkedSettings.getByRole('status')).toContainText(
-    'même longueur'
-  );
-  await linkedSettings.getByLabel('Plage Y de la série 2').fill('C2:C12');
+  await expect(linkedSettings.getByRole('status')).toContainText('same length');
+  await linkedSettings.getByLabel('Series 2 Y range').fill('C2:C12');
   await expect(linkedSettings.getByText(/même longueur/)).toHaveCount(0);
   await save(linkedSettings);
 
@@ -121,7 +115,7 @@ test('a note preserves independent data and two live spreadsheet series', async 
   await expect(linkedPlot).toContainText('Février · Recettes · 13');
   await expect(linkedPlot).toContainText('Février · Dépenses · 23');
   await expect(
-    linked.getByText('Lié au tableur', { exact: true })
+    linked.getByText('Linked to spreadsheet', { exact: true })
   ).toBeVisible();
   await sheetButton.click();
   await setCell('B3', '=SOMME(30;7)');
@@ -132,18 +126,14 @@ test('a note preserves independent data and two live spreadsheet series', async 
 
   const manual = await settings(page, linked);
   await mode(manual).selectOption('own');
-  await manual.getByLabel('Libellé · ligne 1').fill('Prévision');
-  await manual.getByLabel('Valeur · ligne 1').fill('99');
+  await manual.getByLabel('Label · row 1').fill('Prévision');
+  await manual.getByLabel('Value · row 1').fill('99');
   await save(manual);
   await expect(linkedPlot).toContainText('Prévision · 99');
   const restored = await settings(page, linked);
   await mode(restored).selectOption('sheet');
-  await expect(restored.getByLabel('Nom de la série 2')).toHaveValue(
-    'Dépenses'
-  );
-  await expect(restored.getByLabel('Plage Y de la série 2')).toHaveValue(
-    'C2:C12'
-  );
+  await expect(restored.getByLabel('Series 2 name')).toHaveValue('Dépenses');
+  await expect(restored.getByLabel('Series 2 Y range')).toHaveValue('C2:C12');
   await save(restored);
   await expect(linkedPlot).toContainText('Février · Recettes · 37');
   await expect(linkedPlot).toContainText('Février · Dépenses · 23');
@@ -156,13 +146,13 @@ test('a note preserves independent data and two live spreadsheet series', async 
   };
   await switchMode('sheet');
   await expect(
-    first.getByText('Lié au tableur', { exact: true })
+    first.getByText('Linked to spreadsheet', { exact: true })
   ).toBeVisible();
-  await expect(ownPlot).toContainText('Février · Série 1 · 37');
+  await expect(ownPlot).toContainText('Février · Series 1 · 37');
   await switchMode('own');
   await expect(ownPlot).toContainText('Janvier · 17');
   await switchMode('sheet');
-  await expect(ownPlot).toContainText('Février · Série 1 · 37');
+  await expect(ownPlot).toContainText('Février · Series 1 · 37');
   await switchMode('own');
   await page.getByRole('link', { name: 'All docs', exact: true }).click();
   await page
@@ -177,15 +167,15 @@ test('a note preserves independent data and two live spreadsheet series', async 
 
   const scatter = await settings(page, linked);
   await mode(scatter).selectOption('own');
-  await expect(scatter.getByLabel('Valeur · ligne 1')).toHaveValue('99');
+  await expect(scatter.getByLabel('Value · row 1')).toHaveValue('99');
   await mode(scatter).selectOption('sheet');
   await scatter.getByRole('tab', { name: 'Style' }).click();
-  await scatter.getByRole('button', { name: 'Nuage de points (XY)' }).click();
-  await scatter.getByRole('tab', { name: 'Données' }).click();
-  await scatter.getByLabel('Plage Y de la série 1').fill('B2:B3');
-  await scatter.getByLabel('Plage Y de la série 2').fill('C2:C3');
-  await scatter.getByLabel('Plage X de la série 1').fill('D2:E2');
-  await scatter.getByLabel('Plage X de la série 2').fill('D3:E3');
+  await scatter.getByRole('button', { name: 'Scatter (XY)' }).click();
+  await scatter.getByRole('tab', { name: 'Data' }).click();
+  await scatter.getByLabel('Series 1 Y range').fill('B2:B3');
+  await scatter.getByLabel('Series 2 Y range').fill('C2:C3');
+  await scatter.getByLabel('Series 1 X range').fill('D2:E2');
+  await scatter.getByLabel('Series 2 X range').fill('D3:E3');
   await save(scatter);
   await expect(linkedPlot).toContainText('B3 · Recettes · X : 2 · Y : 37');
   await expect(linkedPlot).toContainText('C3 · Dépenses · X : 200 · Y : 23');

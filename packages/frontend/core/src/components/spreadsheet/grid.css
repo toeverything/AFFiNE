@@ -200,7 +200,7 @@
   border-radius: 6px;
   color: var(--affine-text-primary-color, #202124);
   background: var(--affine-background-primary-color, #fff);
-  content: 'Tableur';
+  content: attr(data-spreadsheet-label);
   pointer-events: none;
 }
 

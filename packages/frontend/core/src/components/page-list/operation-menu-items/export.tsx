@@ -96,7 +96,7 @@ export const ExportMenuItems = ({
           className={className}
           type="csv"
           icon={<ExportIcon />}
-          label="Exporter en CSV"
+          label={t['com.affine.spreadsheet.csv.export']()}
         />
       )}
       <ExportMenuItem

@@ -6,7 +6,6 @@ import {
   MobileMenuItem,
 } from '@affine/component/ui/menu';
 import { useFavorite } from '@affine/core/blocksuite/block-suite-header/favorite';
-import { chartExampleTitle } from '@affine/core/blocksuite/chart/example';
 import { placeEditorChart } from '@affine/core/blocksuite/chart/placement';
 import { useOpenChartExample } from '@affine/core/blocksuite/chart/use-chart-example';
 import { Guard, useGuard } from '@affine/core/components/guard';
@@ -192,11 +191,13 @@ export const PageHeaderMenuButton = () => {
             void placeEditorChart(
               editorService.editor,
               editorService.editor.mode$.value
-            ).catch(() => toast('Insertion du graphique impossible.'));
+            ).catch(() =>
+              toast(t['com.affine.spreadsheet.chart.insert-error']())
+            );
           }}
           disabled={!canEdit || readonly}
         >
-          Insérer un graphique
+          {t['com.affine.spreadsheet.chart.insert']()}
         </MobileMenuItem>
       )}
       <MobileMenuItem
@@ -205,7 +206,7 @@ export const PageHeaderMenuButton = () => {
         onSelect={openChartExample}
         disabled={!openChartExample}
       >
-        {chartExampleTitle}
+        {t['com.affine.spreadsheet.example.title']()}
       </MobileMenuItem>
       {sheetOpen && (
         <>
@@ -215,14 +216,14 @@ export const PageHeaderMenuButton = () => {
             onSelect={importCsv}
             disabled={!canEdit || readonly}
           >
-            Importer un CSV
+            {t['com.affine.spreadsheet.csv.import']()}
           </MobileMenuItem>
           <MobileMenuItem
             prefixIcon={<ExportIcon />}
             data-testid="export-to-csv"
             onSelect={exportCsv}
           >
-            Exporter en CSV
+            {t['com.affine.spreadsheet.csv.export']()}
           </MobileMenuItem>
         </>
       )}

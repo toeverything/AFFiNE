@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import type { ChartPoint, ChartSnapshot } from './chart-model';
 import { chartHeights, chartPalettes } from './chart-settings';
 
@@ -58,7 +60,10 @@ export function renderChart(
   svg.setAttribute('width', String(chartWidth));
   svg.setAttribute('height', String(height));
   svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', chart.title || 'Graphique');
+  svg.setAttribute(
+    'aria-label',
+    chart.title || I18n['com.affine.spreadsheet.chart.name']()
+  );
   svg.setAttribute('font-family', 'system-ui, sans-serif');
 
   function draw<K extends keyof SVGElementTagNameMap>(
@@ -169,11 +174,16 @@ export function renderChart(
       rx: 12,
       fill: dark ? '#171b24' : '#fff',
     });
-  text(chart.title.slice(0, 58) || 'Graphique', 22, 35, {
-    fill: ink,
-    'font-size': 20,
-    'font-weight': 600,
-  });
+  text(
+    chart.title.slice(0, 58) || I18n['com.affine.spreadsheet.chart.name'](),
+    22,
+    35,
+    {
+      fill: ink,
+      'font-size': 20,
+      'font-weight': 600,
+    }
+  );
   const plotRight = showLegend ? 438 : 600;
   const plotTop = 64;
   const plotBottom = height - (style.xName ? 73 : 55);
@@ -204,14 +214,20 @@ export function renderChart(
         group.setAttribute('aria-pressed', String(!options.hidden?.has(name)));
     });
     if (legend.length > count)
-      text(`+${legend.length - count} catégories`, 486, height - 19);
+      text(
+        I18n['com.affine.spreadsheet.chart.more-categories']({
+          total: String(legend.length - count),
+        }),
+        486,
+        height - 19
+      );
   }
   if (!visible.length) {
     const message = points.length
-      ? 'Aucune catégorie visible'
+      ? I18n['com.affine.spreadsheet.chart.no-categories']()
       : circular
-        ? 'Aucune valeur positive'
-        : 'Aucune valeur numérique';
+        ? I18n['com.affine.spreadsheet.chart.no-positive']()
+        : I18n['com.affine.spreadsheet.chart.no-numbers']();
     text(message, (plotLeft + plotRight) / 2, height / 2, {
       'text-anchor': 'middle',
     });
@@ -662,12 +678,17 @@ export async function chartPng(svg: SVGSVGElement) {
     canvas.width = Number(svg.getAttribute('width') ?? chartWidth) * 2;
     canvas.height = Number(svg.getAttribute('height') ?? chartHeight) * 2;
     const context = canvas.getContext('2d');
-    if (!context) throw new Error('Canvas 2D indisponible');
+    if (!context)
+      throw new Error(I18n['com.affine.spreadsheet.chart.canvas-error']());
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         blob =>
-          blob ? resolve(blob) : reject(new Error('Export PNG impossible')),
+          blob
+            ? resolve(blob)
+            : reject(
+                new Error(I18n['com.affine.spreadsheet.chart.png-error']())
+              ),
         'image/png'
       )
     );

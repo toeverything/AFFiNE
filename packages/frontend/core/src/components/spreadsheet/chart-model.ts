@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import { nanoid } from 'nanoid';
 
 import {
@@ -16,24 +17,50 @@ export const chartSeriesLimit = 50;
 export const chartFileLimit = 2_500_000;
 export const chartRangeLength = 24;
 export const chartTypes = {
-  bar: 'Colonnes',
-  horizontalBar: 'Barres horizontales',
-  line: 'Courbe',
-  area: 'Aire',
-  pie: 'Secteurs',
-  donut: 'Anneau',
-  scatter: 'Nuage de points (XY)',
-  number: 'Indicateur numérique',
+  get bar() {
+    return I18n['com.affine.spreadsheet.chart.type.column']();
+  },
+  get horizontalBar() {
+    return I18n['com.affine.spreadsheet.chart.type.bar']();
+  },
+  get line() {
+    return I18n['com.affine.spreadsheet.chart.type.line']();
+  },
+  get area() {
+    return I18n['com.affine.spreadsheet.chart.type.area']();
+  },
+  get pie() {
+    return I18n['com.affine.spreadsheet.chart.type.pie']();
+  },
+  get donut() {
+    return I18n['com.affine.spreadsheet.chart.type.doughnut']();
+  },
+  get scatter() {
+    return I18n['com.affine.spreadsheet.chart.type.scatter']();
+  },
+  get number() {
+    return I18n['com.affine.spreadsheet.chart.type.number']();
+  },
 };
 
 export type ChartType = keyof typeof chartTypes;
 
 export const chartAggregations = {
-  sum: 'Somme',
-  count: 'Nombre',
-  average: 'Moyenne',
-  min: 'Minimum',
-  max: 'Maximum',
+  get sum() {
+    return I18n['com.affine.spreadsheet.chart.aggregation.sum']();
+  },
+  get count() {
+    return I18n['com.affine.spreadsheet.chart.aggregation.count']();
+  },
+  get average() {
+    return I18n['com.affine.spreadsheet.chart.aggregation.average']();
+  },
+  get min() {
+    return I18n['com.affine.spreadsheet.chart.aggregation.minimum']();
+  },
+  get max() {
+    return I18n['com.affine.spreadsheet.chart.aggregation.maximum']();
+  },
 };
 
 export type ChartAggregation = keyof typeof chartAggregations;
@@ -601,13 +628,19 @@ export function chartSnapshot(
               : category || (named ? String(index + 1) : cell),
           value,
           ...(named && acceptsSeries
-            ? { series: source.name || `Série ${seriesIndex + 1}` }
+            ? {
+                series:
+                  source.name ||
+                  I18n['com.affine.spreadsheet.chart.numbered-series']({
+                    index: String(seriesIndex + 1),
+                  }),
+              }
             : !named &&
               seriesRange.length && {
                 series:
                   (seriesRange[index] &&
                     calculate(seriesRange[index]).trim()) ||
-                  '(Vide)',
+                  I18n['com.affine.spreadsheet.blank'](),
               }),
           ...(type === 'scatter' && {
             x: xRange.length ? chartNumber(category) : index + 1,

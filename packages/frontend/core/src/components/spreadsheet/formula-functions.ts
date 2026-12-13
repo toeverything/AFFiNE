@@ -1,54 +1,94 @@
+import { I18n } from '@affine/i18n';
 export const formulaLibrary = {
-  SOMME: { alias: 'SUM', label: 'Additionner les valeurs', args: 'plage' },
-  MOYENNE: { alias: 'AVERAGE', label: 'Calculer la moyenne', args: 'plage' },
-  MIN: { alias: 'MIN', label: 'Trouver le minimum', args: 'plage' },
-  MAX: { alias: 'MAX', label: 'Trouver le maximum', args: 'plage' },
-  NB: { alias: 'COUNT', label: 'Compter les nombres', args: 'plage' },
+  SOMME: {
+    alias: 'SUM',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.sum']();
+    },
+  },
+  MOYENNE: {
+    alias: 'AVERAGE',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.average']();
+    },
+  },
+  MIN: {
+    alias: 'MIN',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.min']();
+    },
+  },
+  MAX: {
+    alias: 'MAX',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.max']();
+    },
+  },
+  NB: {
+    alias: 'COUNT',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.count']();
+    },
+  },
   NBVAL: {
     alias: 'COUNTA',
-    label: 'Compter les cellules remplies',
-    args: 'plage',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.counta']();
+    },
   },
   'NB.SI': {
     alias: 'COUNTIF',
-    label: 'Compter selon un critère',
-    args: 'plage; critère',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.countif']();
+    },
   },
   'SOMME.SI': {
     alias: 'SUMIF',
-    label: 'Additionner selon un critère',
-    args: 'plage; critère; plage à sommer',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.sumif']();
+    },
   },
   SI: {
     alias: 'IF',
-    label: 'Choisir selon une condition',
-    args: 'condition; si vrai; si faux',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.if']();
+    },
   },
   SIERREUR: {
     alias: 'IFERROR',
-    label: 'Remplacer un résultat en erreur',
-    args: 'valeur; si erreur',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.iferror']();
+    },
   },
   ET: {
     alias: 'AND',
-    label: 'Vérifier toutes les conditions',
-    args: 'condition; condition',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.and']();
+    },
   },
   OU: {
     alias: 'OR',
-    label: 'Vérifier au moins une condition',
-    args: 'condition; condition',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.or']();
+    },
   },
   ARRONDI: {
     alias: 'ROUND',
-    label: 'Arrondir un nombre',
-    args: 'nombre; décimales',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.round']();
+    },
   },
-  ABS: { alias: 'ABS', label: 'Obtenir la valeur absolue', args: 'nombre' },
+  ABS: {
+    alias: 'ABS',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.abs']();
+    },
+  },
   CONCAT: {
     alias: 'CONCATENATE',
-    label: 'Assembler du texte',
-    args: 'texte; texte',
+    get label() {
+      return I18n['com.affine.spreadsheet.formula.concat']();
+    },
   },
 } as const;
 

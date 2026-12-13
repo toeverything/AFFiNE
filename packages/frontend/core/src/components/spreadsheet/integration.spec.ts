@@ -173,7 +173,7 @@ describe('spreadsheet integrations', () => {
     expect(transform()).toContain('translate(235px, 180px)');
     view
       .querySelector<HTMLButtonElement>(
-        '[aria-label="Retirer le tableur du canevas"]'
+        '[aria-label="Remove spreadsheet from canvas"]'
       )!
       .click();
     expect(gridCell()).toBeNull();
@@ -288,7 +288,7 @@ describe('spreadsheet integrations', () => {
     await chartView().updateComplete;
     chartView()
       .shadowRoot?.querySelector<HTMLButtonElement>(
-        '[aria-label="Retirer le graphique du canevas"]'
+        '[aria-label="Remove chart from canvas"]'
       )
       ?.click();
     expect(card()).toBeNull();

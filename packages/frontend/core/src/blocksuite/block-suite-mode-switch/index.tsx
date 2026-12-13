@@ -47,7 +47,6 @@ const SpreadsheetRadioItem: RadioItem = {
   label: <DatabaseTableViewIcon width={18} height={18} />,
   testId: 'switch-spreadsheet-mode-button',
   className: switchItem,
-  attrs: { 'aria-label': 'Tableur', title: 'Tableur' },
 };
 
 type EditorView = DocMode | 'spreadsheet';
@@ -146,22 +145,30 @@ export const PureEditorModeSwitch = ({
   openSpreadsheet,
   spreadsheetDragEditor,
 }: PureEditorModeSwitchProps) => {
+  const t = useI18n();
+  const sheetLabel = t['com.affine.spreadsheet.name']();
   const items = useMemo(() => {
-    const sheetItem = spreadsheetDragEditor
-      ? {
-          ...SpreadsheetRadioItem,
-          attrs: {
-            ...SpreadsheetRadioItem.attrs,
-            ...spreadsheetDragAttributes(spreadsheetDragEditor),
-          },
-        }
-      : SpreadsheetRadioItem;
+    const sheetItem = {
+      ...SpreadsheetRadioItem,
+      attrs: {
+        'aria-label': sheetLabel,
+        title: sheetLabel,
+        ...(spreadsheetDragEditor &&
+          spreadsheetDragAttributes(spreadsheetDragEditor)),
+      },
+    };
     return [
       ...(hidePage ? [] : [PageRadioItem]),
       ...(hideEdgeless ? [] : [EdgelessRadioItem]),
       ...(showSpreadsheet ? [sheetItem] : []),
     ];
-  }, [hideEdgeless, hidePage, showSpreadsheet, spreadsheetDragEditor]);
+  }, [
+    hideEdgeless,
+    hidePage,
+    sheetLabel,
+    showSpreadsheet,
+    spreadsheetDragEditor,
+  ]);
   return (
     <RadioGroup
       iconMode

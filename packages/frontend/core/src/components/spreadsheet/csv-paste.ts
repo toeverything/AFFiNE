@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { csvImportByteLimit, importSpreadsheetCsv } from './csv';
 import type { SheetMap } from './model';
 
@@ -8,56 +10,57 @@ export function openCsvPaste(
 ) {
   const dialog = document.createElement('dialog');
   dialog.className = 'spreadsheet-chart-dialog spreadsheet-csv-paste';
-  dialog.setAttribute('aria-label', 'Coller des données');
+  dialog.setAttribute('aria-label', I18n['com.affine.spreadsheet.csv.paste']());
   const title = document.createElement('h2');
-  title.textContent = 'Coller des données';
+  title.textContent = I18n['com.affine.spreadsheet.csv.paste']();
   const form = document.createElement('form');
   const label = document.createElement('label');
-  label.append('Données à importer');
+  label.append(I18n['com.affine.spreadsheet.csv.input']());
   const input = document.createElement('textarea');
   input.rows = 6;
   input.required = true;
   input.autofocus = true;
   input.spellcheck = false;
-  input.placeholder = 'Colle deux colonnes depuis un tableur ou du texte CSV.';
+  input.placeholder = I18n['com.affine.spreadsheet.csv.placeholder']();
   label.append(input);
   const hint = document.createElement('p');
-  hint.textContent =
-    'L’import commence en A1 et remplace les cellules couvertes par les données.';
+  hint.textContent = I18n['com.affine.spreadsheet.csv.replace']();
   const actions = document.createElement('div');
   actions.className = 'spreadsheet-chart-toolbar';
   const sample = document.createElement('button');
   sample.type = 'button';
   sample.className = 'spreadsheet-action';
-  sample.textContent = 'Charger l’exemple';
+  sample.textContent = I18n['com.affine.spreadsheet.csv.load-example']();
   sample.onclick = () => {
-    input.value = 'Mois;Ventes\nJanvier;12\nFévrier;24\nMars;21';
+    input.value = I18n['com.affine.spreadsheet.csv.example']();
     input.setCustomValidity('');
     input.focus();
   };
   const cancel = document.createElement('button');
   cancel.type = 'button';
   cancel.className = 'spreadsheet-action';
-  cancel.textContent = 'Annuler';
+  cancel.textContent = I18n['Cancel']();
   cancel.onclick = () => dialog.close();
   const submit = document.createElement('button');
   submit.type = 'submit';
   submit.className = 'spreadsheet-action spreadsheet-primary-action';
-  submit.textContent = 'Importer en A1';
+  submit.textContent = I18n['com.affine.spreadsheet.csv.confirm']();
   input.oninput = () => input.setCustomValidity('');
   form.onsubmit = event => {
     event.preventDefault();
     try {
       if (!input.value.trim())
-        throw new Error('Ajoute des données à importer.');
+        throw new Error(I18n['com.affine.spreadsheet.csv.required']());
       if (new Blob([input.value]).size > csvImportByteLimit)
-        throw new Error('Les données dépassent 10 Mo.');
+        throw new Error(I18n['com.affine.spreadsheet.csv.too-large']());
       const count = importSpreadsheetCsv(map, input.value);
       onImport(count);
       dialog.close();
     } catch (error) {
       input.setCustomValidity(
-        error instanceof Error ? error.message : 'Import impossible.'
+        error instanceof Error
+          ? error.message
+          : I18n['com.affine.spreadsheet.csv.import-error']()
       );
       input.reportValidity();
     }

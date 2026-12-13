@@ -462,11 +462,13 @@ const PageHeaderMenuItem = ({
             void placeEditorChart(
               editorService.editor,
               editorService.editor.mode$.value
-            ).catch(() => toast('Insertion du graphique impossible.'));
+            ).catch(() =>
+              toast(t['com.affine.spreadsheet.chart.insert-error']())
+            );
           }}
           disabled={!canEdit || isReadOnlyMode}
         >
-          Insérer un graphique
+          {t['com.affine.spreadsheet.chart.insert']()}
         </MenuItem>
       )}
       {sheetOpen && (
@@ -476,7 +478,7 @@ const PageHeaderMenuItem = ({
           onSelect={importCsv}
           disabled={!canEdit || isReadOnlyMode}
         >
-          Importer un CSV
+          {t['com.affine.spreadsheet.csv.import']()}
         </MenuItem>
       )}
       <Export

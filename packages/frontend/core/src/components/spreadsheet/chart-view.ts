@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import {
   ChartPanelIcon,
   DatabaseTableViewIcon,
@@ -233,7 +234,7 @@ export class NotesChartView extends LitElement {
     try {
       await this.chart.insertInNote();
     } catch {
-      this.insertionError = 'Insertion impossible. Réessaie depuis le tableur.';
+      this.insertionError = I18n['com.affine.spreadsheet.chart.page-error']();
     } finally {
       this.inserting = false;
       this.requestUpdate();
@@ -324,32 +325,34 @@ export class NotesChartView extends LitElement {
         <div
           class="tabs"
           role="tablist"
-          aria-label="Vues du graphique"
+          aria-label=${I18n['com.affine.spreadsheet.chart.views']()}
           @keydown=${this.tabKeys}
         >
           <button
             type="button"
             role="tab"
             id="tab-chart"
-            title="Graphique"
+            title=${I18n['com.affine.spreadsheet.chart.name']()}
             tabindex=${this.tab === 'chart' ? 0 : -1}
             aria-selected=${this.tab === 'chart'}
             aria-controls="graph"
             @click=${() => this.select('chart')}
           >
-            ${ChartPanelIcon(iconSize)} Graphique
+            ${ChartPanelIcon(iconSize)}
+            ${I18n['com.affine.spreadsheet.chart.name']()}
           </button>
           <button
             type="button"
             role="tab"
             id="tab-data"
-            title="Données"
+            title=${I18n['com.affine.spreadsheet.chart.data']()}
             tabindex=${this.tab === 'data' ? 0 : -1}
             aria-selected=${this.tab === 'data'}
             aria-controls="graph"
             @click=${() => this.select('data')}
           >
-            ${DatabaseTableViewIcon(iconSize)} Données
+            ${DatabaseTableViewIcon(iconSize)}
+            ${I18n['com.affine.spreadsheet.chart.data']()}
           </button>
         </div>
         ${chart.sourceName ? html`<span class="source">${chart.sourceName}</span>` : nothing}
@@ -365,17 +368,17 @@ export class NotesChartView extends LitElement {
                     this.requestUpdate();
                   }}
                 >
-                  + Ligne
+                  ${I18n['com.affine.spreadsheet.chart.row']()}
                 </button>`
               : nothing
           }
-          ${chart.settings && chart.hasFilters !== false ? html`<button type="button" title="Filtres" aria-label="Filtres du graphique" @click=${() => chart.settings?.('filters')}>${FilterIcon(iconSize)}</button>` : nothing}
+          ${chart.settings && chart.hasFilters !== false ? html`<button type="button" title=${I18n['com.affine.spreadsheet.chart.filters']()} aria-label=${I18n['com.affine.spreadsheet.chart.filter-title']()} @click=${() => chart.settings?.('filters')}>${FilterIcon(iconSize)}</button>` : nothing}
           ${
             chart.snapshot
               ? html`<button
                   type="button"
-                  title="Agrandir le graphique"
-                  aria-label="Agrandir le graphique"
+                  title=${I18n['com.affine.spreadsheet.chart.expand']()}
+                  aria-label=${I18n['com.affine.spreadsheet.chart.expand']()}
                   @click=${() => {
                     if (chart.snapshot)
                       expandChart(
@@ -389,8 +392,8 @@ export class NotesChartView extends LitElement {
                 </button>`
               : nothing
           }
-          ${chart.settings ? html`<button class="settings" type="button" title="Réglages du graphique" aria-label="Paramètres du graphique" @click=${() => chart.settings?.()}>${SettingsPanelIcon(iconSize)} Réglages</button>` : nothing}
-          ${chart.extras ? html`<button type="button" title="Options du graphique" aria-label="Options du graphique" @click=${chart.extras}>${MoreHorizontalIcon(iconSize)}</button>` : nothing}
+          ${chart.settings ? html`<button class="settings" type="button" title=${I18n['com.affine.spreadsheet.chart.settings-name']()} aria-label=${I18n['com.affine.spreadsheet.chart.settings-button']()} @click=${() => chart.settings?.()}>${SettingsPanelIcon(iconSize)} ${I18n['com.affine.spreadsheet.chart.settings']()}</button>` : nothing}
+          ${chart.extras ? html`<button type="button" title=${I18n['com.affine.spreadsheet.chart.options']()} aria-label=${I18n['com.affine.spreadsheet.chart.options']()} @click=${chart.extras}>${MoreHorizontalIcon(iconSize)}</button>` : nothing}
           ${chart.move ?? nothing}${chart.remove ?? nothing}
         </div>
       </div>
@@ -412,11 +415,13 @@ export class NotesChartView extends LitElement {
                       'theme'
                     )
                   : html`<div class="empty-action">
-                      <strong>${chart.snapshot?.title || 'Graphique'}</strong>
-                      <span
-                        >${chart.snapshot ? 'Aucune valeur numérique à afficher.' : 'Choisis une source pour ce graphique.'}</span
+                      <strong
+                        >${chart.snapshot?.title || I18n['com.affine.spreadsheet.chart.name']()}</strong
                       >
-                      ${chart.snapshot ? html`<button type="button" @click=${() => this.select('data')}>Voir les données</button>` : chart.extras ? html`<button type="button" @click=${chart.extras}>Choisir une source</button>` : nothing}
+                      <span
+                        >${chart.snapshot ? I18n['com.affine.spreadsheet.chart.empty']() : I18n['com.affine.spreadsheet.chart.choose-source-hint']()}</span
+                      >
+                      ${chart.snapshot ? html`<button type="button" @click=${() => this.select('data')}>${I18n['com.affine.spreadsheet.chart.show-data']()}</button>` : chart.extras ? html`<button type="button" @click=${chart.extras}>${I18n['com.affine.spreadsheet.chart.choose-source']()}</button>` : nothing}
                     </div>`
               }
             </div>`
@@ -461,7 +466,7 @@ export class NotesChartView extends LitElement {
                                   this.requestUpdate();
                                 }}
                               >
-                                Précédent
+                                ${I18n['com.affine.spreadsheet.previous']()}
                               </button>
                               <span>${page + 1} / ${last + 1}</span>
                               <button
@@ -472,13 +477,13 @@ export class NotesChartView extends LitElement {
                                   this.requestUpdate();
                                 }}
                               >
-                                Suivant
+                                ${I18n['com.affine.spreadsheet.next']()}
                               </button>
                             </div>`
                           : nothing
                       }`
                   : html`<p class="empty">
-                      Choisis une source dans les paramètres.
+                      ${I18n['com.affine.spreadsheet.chart.empty-data']()}
                     </p>`
               }
             </div>`
@@ -488,11 +493,11 @@ export class NotesChartView extends LitElement {
           ? html`<button
               type="button"
               class="note-action"
-              title="Afficher dans la note ce graphique lié aux cellules du tableur"
+              title=${I18n['com.affine.spreadsheet.chart.add-to-page-hint']()}
               ?disabled=${this.inserting}
               @click=${this.insertInNote}
             >
-              Insérer dans la note
+              ${I18n['com.affine.spreadsheet.chart.add-to-page']()}
             </button>`
           : nothing
       }

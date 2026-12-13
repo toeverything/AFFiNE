@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { chartFieldGroup } from './chart-editor';
 import {
   chartPointLimit,
@@ -8,9 +10,15 @@ import {
 import type { OwnChartRow } from './chart-own-data';
 
 export const chartSourceNames = {
-  own: 'Données propres au graphique',
-  sheet: 'Lié au tableur',
-  table: 'Lié à un tableau de la note',
+  get own() {
+    return I18n['com.affine.spreadsheet.chart.source.own']();
+  },
+  get sheet() {
+    return I18n['com.affine.spreadsheet.chart.source.sheet']();
+  },
+  get table() {
+    return I18n['com.affine.spreadsheet.chart.source.table']();
+  },
 };
 
 export function sourceSelector(
@@ -53,9 +61,15 @@ function labelled(label: string, field: HTMLInputElement) {
 export function ownChartForm() {
   const rows = document.createElement('tbody');
   const table = document.createElement('table');
-  table.setAttribute('aria-label', 'Données du graphique');
+  table.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.chart.own-data']()
+  );
   const headings = table.createTHead().insertRow();
-  for (const name of ['Libellé', 'Valeur']) {
+  for (const name of [
+    I18n['com.affine.spreadsheet.chart.label'](),
+    I18n['com.affine.spreadsheet.chart.value'](),
+  ]) {
     const heading = document.createElement('th');
     heading.textContent = name;
     heading.scope = 'col';
@@ -67,18 +81,24 @@ export function ownChartForm() {
   scroll.append(table);
   let scatter = false;
   function updateLabels() {
-    const x = scatter ? 'X' : 'Libellé';
-    const y = scatter ? 'Y' : 'Valeur';
+    const x = scatter ? 'X' : I18n['com.affine.spreadsheet.chart.label']();
+    const y = scatter ? 'Y' : I18n['com.affine.spreadsheet.chart.value']();
     headings.cells[0].textContent = x;
     headings.cells[1].textContent = y;
     for (const [index, row] of Array.from(rows.rows).entries()) {
       row.cells[0].firstElementChild?.setAttribute(
         'aria-label',
-        `${x} · ligne ${index + 1}`
+        I18n['com.affine.spreadsheet.chart.row-field']({
+          field: x,
+          index: String(index + 1),
+        })
       );
       row.cells[1].firstElementChild?.setAttribute(
         'aria-label',
-        `${y} · ligne ${index + 1}`
+        I18n['com.affine.spreadsheet.chart.row-field']({
+          field: y,
+          index: String(index + 1),
+        })
       );
     }
     add.disabled = rows.rows.length >= chartPointLimit;
@@ -92,12 +112,16 @@ export function ownChartForm() {
     row.insertCell().append(value);
     return label;
   }
-  const add = button('Ajouter une ligne', () => {
+  const add = button(I18n['com.affine.spreadsheet.chart.add-row'](), () => {
     if (rows.rows.length >= chartPointLimit) return;
     insert({ x: '', y: '' }).focus();
     updateLabels();
   });
-  const node = chartFieldGroup('Valeurs du graphique', scroll, add);
+  const node = chartFieldGroup(
+    I18n['com.affine.spreadsheet.chart.own-values'](),
+    scroll,
+    add
+  );
   return {
     node,
     set(values: OwnChartRow[]) {
@@ -132,40 +156,71 @@ export function chartSeriesForm(
   let scatter = false;
   let entries: SeriesFields[] = [];
   const controls = document.createElement('div');
-  const add = button('Ajouter une série', () => {
+  const add = button(I18n['com.affine.spreadsheet.chart.add-series'](), () => {
     if (!entries.length) insert(firstSeries());
     const added = insert({ name: '', y: '' });
     update();
     onChange();
     added.name.focus();
   });
-  const node = chartFieldGroup('Séries (axe Y)', controls, add);
+  const node = chartFieldGroup(
+    I18n['com.affine.spreadsheet.chart.y-series'](),
+    controls,
+    add
+  );
   function update() {
     add.disabled = entries.length >= chartSeriesLimit;
     entries.forEach(({ group, name, x, y, remove }, index) => {
       const position = index + 1;
-      group.setAttribute('aria-label', `Série ${position}`);
-      name.placeholder = `Série ${position}`;
-      name.setAttribute('aria-label', `Nom de la série ${position}`);
-      y.setAttribute('aria-label', `Plage Y de la série ${position}`);
-      x.setAttribute('aria-label', `Plage X de la série ${position}`);
+      group.setAttribute(
+        'aria-label',
+        I18n['com.affine.spreadsheet.chart.numbered-series']({
+          index: String(position),
+        })
+      );
+      name.placeholder = I18n['com.affine.spreadsheet.chart.numbered-series']({
+        index: String(position),
+      });
+      name.setAttribute(
+        'aria-label',
+        I18n['com.affine.spreadsheet.chart.series-name-index']({
+          index: String(position),
+        })
+      );
+      y.setAttribute(
+        'aria-label',
+        I18n['com.affine.spreadsheet.chart.series-y-index']({
+          index: String(position),
+        })
+      );
+      x.setAttribute(
+        'aria-label',
+        I18n['com.affine.spreadsheet.chart.series-x-index']({
+          index: String(position),
+        })
+      );
       x.parentElement?.toggleAttribute('hidden', !scatter);
-      remove.setAttribute('aria-label', `Retirer la série ${position}`);
+      remove.setAttribute(
+        'aria-label',
+        I18n['com.affine.spreadsheet.chart.remove-series']({
+          index: String(position),
+        })
+      );
       remove.hidden = entries.length === 1;
     });
   }
   function insert(series: ChartRangeSeries) {
     const name = input(series.name, 100);
     const x = input(series.x ?? '', chartRangeLength);
-    x.placeholder = 'Même plage que l’axe X';
+    x.placeholder = I18n['com.affine.spreadsheet.chart.use-x']();
     const y = input(series.y, chartRangeLength);
-    y.placeholder = 'B2:B12 ou B2:L2';
+    y.placeholder = I18n['com.affine.spreadsheet.chart.range-example']();
     for (const field of [x, y]) {
       field.autocomplete = 'off';
       field.autocapitalize = 'characters';
       field.spellcheck = false;
     }
-    const remove = button('Retirer', () => {
+    const remove = button(I18n['com.affine.spreadsheet.remove'](), () => {
       entries = entries.filter(entry => entry.group !== group);
       group.remove();
       update();
@@ -174,9 +229,9 @@ export function chartSeriesForm(
     });
     const group = chartFieldGroup(
       '',
-      labelled('Nom', name),
-      labelled('Plage Y', y),
-      labelled('Plage X (facultative)', x),
+      labelled(I18n['com.affine.spreadsheet.chart.name-field'](), name),
+      labelled(I18n['com.affine.spreadsheet.chart.y-range'](), y),
+      labelled(I18n['com.affine.spreadsheet.chart.optional-x'](), x),
       remove
     );
     group.legend.remove();

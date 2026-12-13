@@ -1,6 +1,7 @@
 import './chart-view';
 
 import { downloadBlob } from '@affine/core/utils/resource';
+import { I18n } from '@affine/i18n';
 
 import {
   type CanvasViewport,
@@ -148,7 +149,8 @@ export function mountCanvasCharts(
     const snapshot = chartSnapshot(found.chart, calculateSheet(map));
     const svg = renderChart(snapshot);
     const title = document.createElement('h2');
-    title.textContent = snapshot.title || 'Graphique';
+    title.textContent =
+      snapshot.title || I18n['com.affine.spreadsheet.chart.name']();
     settings.setAttribute('aria-label', title.textContent);
     const actions = document.createElement('div');
     actions.className = 'spreadsheet-chart-toolbar';
@@ -162,16 +164,17 @@ export function mountCanvasCharts(
         Promise.resolve()
           .then(run)
           .catch(() => {
-            status.textContent = 'Action impossible pour ce graphique.';
+            status.textContent =
+              I18n['com.affine.spreadsheet.chart.action-error']();
           });
       };
       actions.append(control);
     }
-    action('Exporter le graphique', () => {
+    action(I18n['com.affine.spreadsheet.chart.export'](), () => {
       settings.close();
       openChartExport(snapshot, cards.get(key)?.content.hiddenCategories);
     });
-    action('Exporter en JSON', () =>
+    action(I18n['com.affine.spreadsheet.chart.export-json'](), () =>
       downloadBlob(
         new Blob([chartFile(snapshot)], { type: 'application/json' }),
         filename + '.json'
@@ -179,28 +182,31 @@ export function mountCanvasCharts(
     );
     const chart = found.chart;
     if (edit && chart.kind === 'range') {
-      action('Modifier', () => {
+      action(I18n['com.affine.spreadsheet.edit'](), () => {
         settings.close();
         edit.show(key, chart.options);
       });
     }
     if (!readonly && placement.placeInNote) {
-      action('Insérer dans la note', async () => {
+      action(I18n['com.affine.spreadsheet.chart.add-to-page'](), async () => {
         await placement.placeInNote?.(key);
         settings.close();
       });
     }
     if (!readonly && view === 'sheet' && placement.placeChart) {
-      action('Placer sur le canevas', async () => {
+      action(I18n['com.affine.spreadsheet.chart.place-canvas'](), async () => {
         await placement.placeChart?.(key);
         settings.close();
       });
     }
     const { insertChartImage } = placement;
     if (!readonly && insertChartImage) {
-      action('Insérer une image dans la note', async () => {
+      action(I18n['com.affine.spreadsheet.chart.image-page'](), async () => {
         const image = await chartPng(svg);
-        await insertChartImage(image, snapshot.title || 'Graphique');
+        await insertChartImage(
+          image,
+          snapshot.title || I18n['com.affine.spreadsheet.chart.name']()
+        );
         settings.close();
       });
     }
@@ -209,7 +215,9 @@ export function mountCanvasCharts(
         placement.chartInDocument?.(key) ||
         map.has(placementKey(key, view === 'sheet' ? 'canvas' : 'sheet'));
       action(
-        linked() ? 'Retirer de cette vue' : 'Supprimer le graphique',
+        linked()
+          ? I18n['com.affine.spreadsheet.chart.remove-view']()
+          : I18n['com.affine.spreadsheet.chart.delete'](),
         () => {
           const remove = () => {
             if (linked()) {
@@ -226,7 +234,7 @@ export function mountCanvasCharts(
         }
       );
     }
-    action('Fermer', () => settings.close());
+    action(I18n['com.affine.spreadsheet.close'](), () => settings.close());
     settings.replaceChildren(title, actions, status);
     if (!settings.isConnected) document.body.append(settings);
     if (!settings.open) settings.showModal();
@@ -336,18 +344,21 @@ export function mountCanvasCharts(
     }
 
     if (!readonly) {
-      const move = makeButton('⠿', 'Déplacer le graphique');
+      const move = makeButton('⠿', I18n['com.affine.spreadsheet.chart.move']());
       move.classList.add('spreadsheet-chart-move');
       card.move = move;
       const remove = makeButton(
         '×',
         view === 'sheet'
-          ? 'Retirer le graphique du tableur'
-          : 'Retirer le graphique du canevas'
+          ? I18n['com.affine.spreadsheet.chart.remove-sheet']()
+          : I18n['com.affine.spreadsheet.chart.remove-canvas']()
       );
       remove.onclick = () => map.delete(placementKey(key, view));
       card.remove = remove;
-      const resize = makeButton('', 'Redimensionner le graphique');
+      const resize = makeButton(
+        '',
+        I18n['com.affine.spreadsheet.chart.resize']()
+      );
       resize.className = 'spreadsheet-canvas-resize';
       node.append(resize);
       attachGesture(move, false);
@@ -385,7 +396,7 @@ export function mountCanvasCharts(
       const snapshot = chartSnapshot(chart, calculate);
       card.content.chart = {
         snapshot,
-        referenceName: 'Cellule',
+        referenceName: I18n['com.affine.spreadsheet.cell'](),
         readData: () => sheetChartData(map, key, chart, readonly),
         settings:
           edit && chart.kind === 'range'

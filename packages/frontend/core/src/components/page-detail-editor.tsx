@@ -1,5 +1,6 @@
 import './page-detail-editor.css';
 
+import { I18n } from '@affine/i18n';
 import { type NoteBlockModel, NoteDisplayMode } from '@blocksuite/affine/model';
 import { useLiveData, useService } from '@toeverything/infra';
 import clsx from 'clsx';
@@ -83,13 +84,13 @@ export const PageDetailEditor = ({
     async (image, caption) => {
       const store = doc.blockSuiteDoc;
       if (spreadsheetReadonly || store.readonly)
-        throw new Error('Document en lecture seule');
+        throw new Error(I18n['com.affine.spreadsheet.readonly']());
 
       const root = store.root;
-      if (!root) throw new Error('Document indisponible');
+      if (!root) throw new Error(I18n['com.affine.spreadsheet.unavailable']());
       const sourceId = await store.blobSync.set(image);
       if (store.root !== root || store.readonly || doc.trash$.value)
-        throw new Error('Document indisponible');
+        throw new Error(I18n['com.affine.spreadsheet.unavailable']());
 
       const props = {
         sourceId,
@@ -122,11 +123,13 @@ export const PageDetailEditor = ({
   const placement = useMemo<ChartPlacementActions>(
     () => ({
       placeChart: key => {
-        if (spreadsheetReadonly) throw new Error('Document en lecture seule');
+        if (spreadsheetReadonly)
+          throw new Error(I18n['com.affine.spreadsheet.readonly']());
         return placeEditorChart(editor, 'edgeless', key);
       },
       placeInNote: key => {
-        if (spreadsheetReadonly) throw new Error('Document en lecture seule');
+        if (spreadsheetReadonly)
+          throw new Error(I18n['com.affine.spreadsheet.readonly']());
         return placeEditorChart(editor, 'page', key);
       },
       chartInDocument: key =>

@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import type { Store } from '@blocksuite/affine/store';
 
 import {
@@ -37,8 +38,8 @@ export function openTableChartDialog(
     () => tableChartSnapshot(store, readOptions())
   );
   heading.textContent = initial
-    ? 'Modifier le graphique'
-    : 'Graphique d’un tableau';
+    ? I18n['com.affine.spreadsheet.chart.edit']()
+    : I18n['com.affine.spreadsheet.chart.from-table']();
 
   function field(text: string, input: HTMLInputElement | HTMLSelectElement) {
     const label = document.createElement('label');
@@ -78,13 +79,13 @@ export function openTableChartDialog(
   const title = document.createElement('input');
   title.maxLength = 120;
   title.value = initial?.title ?? '';
-  title.placeholder = 'Ex. Budget par mois';
-  const titleField = field('Titre du graphique', title);
+  title.placeholder = I18n['com.affine.spreadsheet.chart.title-example']();
+  const titleField = field(I18n['com.affine.spreadsheet.chart.title'](), title);
   titleField.label.className = 'spreadsheet-chart-title-field';
   form.prepend(titleField.label);
   if (changeMode) {
     const mode = sourceSelector('table', true);
-    field('Source des données', mode);
+    field(I18n['com.affine.spreadsheet.chart.source'](), mode);
     mode.onchange = () => {
       const selected = mode.value;
       if (selected !== 'own' && selected !== 'sheet') return;
@@ -94,7 +95,7 @@ export function openTableChartDialog(
   }
   const sources = chartSources(store);
   const { input: source, label: sourceLabel } = select(
-    'Source',
+    I18n['com.affine.spreadsheet.source'](),
     sources.map(({ id, label }) => [id, label]),
     initial?.sourceId ?? sourceId
   );
@@ -103,25 +104,37 @@ export function openTableChartDialog(
   const header = document.createElement('input');
   header.type = 'checkbox';
   header.checked = initial?.header ?? true;
-  const headerField = field('Première ligne comme en-tête', header);
-  data.append(
-    chartFieldGroup('Source des données', sourceLabel, headerField.label)
+  const headerField = field(
+    I18n['com.affine.spreadsheet.chart.header'](),
+    header
   );
-  const categoryField = select('Catégories');
+  data.append(
+    chartFieldGroup(
+      I18n['com.affine.spreadsheet.chart.source'](),
+      sourceLabel,
+      headerField.label
+    )
+  );
+  const categoryField = select(
+    I18n['com.affine.spreadsheet.chart.categories']()
+  );
   const { input: category } = categoryField;
-  const measureField = select('Valeurs');
+  const measureField = select(I18n['com.affine.spreadsheet.chart.values']());
   const { input: measure } = measureField;
   const aggregationField = select(
-    'Calcul',
+    I18n['com.affine.spreadsheet.chart.aggregate'](),
     Object.entries(chartAggregations),
     initial?.aggregation
   );
   const { input: aggregation } = aggregationField;
-  const seriesField = select('Grouper par série');
+  const seriesField = select(I18n['com.affine.spreadsheet.chart.group-by']());
   const { input: series } = seriesField;
-  const x = chartFieldGroup('Axe X', categoryField.label);
+  const x = chartFieldGroup(
+    I18n['com.affine.spreadsheet.chart.x-axis'](),
+    categoryField.label
+  );
   const y = chartFieldGroup(
-    'Axe Y',
+    I18n['com.affine.spreadsheet.chart.y-axis'](),
     measureField.label,
     aggregationField.label,
     seriesField.label
@@ -153,11 +166,15 @@ export function openTableChartDialog(
   controls.className = 'spreadsheet-chart-toolbar spreadsheet-chart-submit';
   const submit = document.createElement('button');
   submit.className = 'spreadsheet-action spreadsheet-primary-action';
-  submit.textContent = initial ? 'Enregistrer' : 'Insérer';
+  submit.textContent = initial
+    ? I18n['Save']()
+    : I18n['com.affine.spreadsheet.insert']();
   const cancel = document.createElement('button');
   cancel.type = 'button';
   cancel.className = 'spreadsheet-action';
-  cancel.textContent = sources.length ? 'Annuler' : 'Fermer';
+  cancel.textContent = sources.length
+    ? I18n['Cancel']()
+    : I18n['com.affine.spreadsheet.close']();
   cancel.onclick = () => dialog.close();
   controls.append(submit, cancel);
   form.append(status, controls);
@@ -166,10 +183,17 @@ export function openTableChartDialog(
     const scatter = type.value === 'scatter';
     const number = type.value === 'number';
     const circular = type.value === 'donut' || type.value === 'pie';
-    categoryField.caption.textContent = scatter ? 'Valeurs X' : 'Catégories';
+    categoryField.caption.textContent = scatter
+      ? I18n['com.affine.spreadsheet.chart.x-values']()
+      : I18n['com.affine.spreadsheet.chart.categories']();
     x.hidden = number;
-    x.legend.textContent = circular ? 'Catégories' : 'Axe X';
-    y.legend.textContent = number || circular ? 'Mesure' : 'Axe Y';
+    x.legend.textContent = circular
+      ? I18n['com.affine.spreadsheet.chart.categories']()
+      : I18n['com.affine.spreadsheet.chart.x-axis']();
+    y.legend.textContent =
+      number || circular
+        ? I18n['com.affine.spreadsheet.chart.measure']()
+        : I18n['com.affine.spreadsheet.chart.y-axis']();
     measureField.label.toggleAttribute(
       'hidden',
       !scatter && aggregation.value === 'count'
@@ -201,12 +225,16 @@ export function openTableChartDialog(
     ]);
     options(
       category,
-      [['', 'Une valeur par ligne'], ...entries],
+      [['', I18n['com.affine.spreadsheet.chart.per-row']()], ...entries],
       previousCategory ?? columns.find(col => col.id !== numeric?.id)?.id
     );
     options(measure, entries, previousMeasure ?? numeric?.id);
     settings.setFields(entries);
-    options(series, [['', 'Aucune série'], ...entries], previousSeries);
+    options(
+      series,
+      [['', I18n['com.affine.spreadsheet.chart.no-series']()], ...entries],
+      previousSeries
+    );
     if (!initial && !numeric) aggregation.value = 'count';
     showFields();
   }
@@ -223,19 +251,19 @@ export function openTableChartDialog(
   });
   submit.disabled = !sources.length;
   if (!sources.length)
-    status.textContent =
-      'Ajoute un tableau ou une base de données à cette note pour créer un graphique.';
+    status.textContent = I18n['com.affine.spreadsheet.chart.needs-table']();
   form.onsubmit = event => {
     event.preventDefault();
     if (store.readonly || !chartSource(store, source.value, header.checked)) {
-      status.textContent = 'Source indisponible.';
+      status.textContent =
+        I18n['com.affine.spreadsheet.chart.missing-source']();
       return;
     }
     try {
       save(readOptions());
       dialog.close();
     } catch {
-      status.textContent = 'Enregistrement du graphique impossible.';
+      status.textContent = I18n['com.affine.spreadsheet.chart.save-error']();
     }
   };
   document.body.append(dialog);

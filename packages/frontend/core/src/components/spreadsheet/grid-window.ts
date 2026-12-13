@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import type { CanvasViewport } from './canvas-layout';
 import { address, columnName, sheetColumns, sheetRows } from './model';
 
@@ -21,7 +23,10 @@ export function createGridWindow(onWindowChange: () => void) {
   const viewport = document.createElement('div');
   viewport.className = 'spreadsheet-viewport';
   viewport.tabIndex = 0;
-  viewport.setAttribute('aria-label', 'Défilement du tableur');
+  viewport.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.viewport']()
+  );
   const area = document.createElement('div');
   area.className = 'spreadsheet-grid-area';
   area.style.width = `${scrollWidth}px`;
@@ -29,7 +34,7 @@ export function createGridWindow(onWindowChange: () => void) {
   const grid = document.createElement('table');
   grid.className = 'spreadsheet-grid';
   grid.setAttribute('role', 'grid');
-  grid.setAttribute('aria-label', 'Cellules du tableur');
+  grid.setAttribute('aria-label', I18n['com.affine.spreadsheet.grid']());
   grid.setAttribute('aria-rowcount', String(sheetRows + 1));
   grid.setAttribute('aria-colcount', String(sheetColumns + 1));
   area.append(grid);

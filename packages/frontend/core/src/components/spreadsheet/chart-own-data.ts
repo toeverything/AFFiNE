@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import {
   chartFromSamples,
   chartNumber,
@@ -46,7 +48,13 @@ export function ownChartData(
   update?: (change: (chart: OwnChartOptions) => OwnChartOptions) => boolean
 ): ChartDataView {
   return {
-    columns: options.type === 'scatter' ? ['X', 'Y'] : ['Libellé', 'Valeur'],
+    columns:
+      options.type === 'scatter'
+        ? ['X', 'Y']
+        : [
+            I18n['com.affine.spreadsheet.chart.label'](),
+            I18n['com.affine.spreadsheet.chart.value'](),
+          ],
     rows: options.rows.map((row, index) => ({
       id: String(index),
       name: String(index + 1),

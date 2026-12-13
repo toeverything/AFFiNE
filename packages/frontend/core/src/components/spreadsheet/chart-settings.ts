@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 export const chartPalettes = {
   colorful: ['#2168d4', '#11856c', '#cb5623', '#7547af', '#ad3260', '#007a8c'],
   blue: ['#2168d4'],
@@ -13,11 +14,21 @@ export const chartHeights = {
   extraLarge: 560,
 };
 export const chartSorts = {
-  source: 'Ordre de la source',
-  labelAscending: 'Catégorie croissante',
-  labelDescending: 'Catégorie décroissante',
-  ascending: 'Valeur croissante',
-  descending: 'Valeur décroissante',
+  get source() {
+    return I18n['com.affine.spreadsheet.chart.order.source']();
+  },
+  get labelAscending() {
+    return I18n['com.affine.spreadsheet.chart.order.category-asc']();
+  },
+  get labelDescending() {
+    return I18n['com.affine.spreadsheet.chart.order.category-desc']();
+  },
+  get ascending() {
+    return I18n['com.affine.spreadsheet.chart.order.value-asc']();
+  },
+  get descending() {
+    return I18n['com.affine.spreadsheet.chart.order.value-desc']();
+  },
 };
 
 export type ChartSort = keyof typeof chartSorts;
@@ -41,14 +52,30 @@ export type ChartStyle = {
 };
 
 export const chartOperators = {
-  equals: 'Est égal à',
-  different: 'Est différent de',
-  contains: 'Contient',
-  excludes: 'Ne contient pas',
-  greater: 'Est supérieur à',
-  less: 'Est inférieur à',
-  empty: 'Est vide',
-  filled: 'Est renseigné',
+  get equals() {
+    return I18n['com.affine.spreadsheet.chart.filter.equals']();
+  },
+  get different() {
+    return I18n['com.affine.spreadsheet.chart.filter.different']();
+  },
+  get contains() {
+    return I18n['com.affine.spreadsheet.chart.filter.contains']();
+  },
+  get excludes() {
+    return I18n['com.affine.spreadsheet.chart.filter.excludes']();
+  },
+  get greater() {
+    return I18n['com.affine.spreadsheet.chart.filter.greater']();
+  },
+  get less() {
+    return I18n['com.affine.spreadsheet.chart.filter.less']();
+  },
+  get empty() {
+    return I18n['com.affine.spreadsheet.chart.filter.empty']();
+  },
+  get filled() {
+    return I18n['com.affine.spreadsheet.chart.filter.filled']();
+  },
 };
 
 export type ChartFilter = {

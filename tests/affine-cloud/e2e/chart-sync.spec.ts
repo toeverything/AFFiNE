@@ -24,17 +24,17 @@ test('a linked chart follows spreadsheet edits across two signed-in browsers', a
   await clickNewPageButton(page, 'Budget partagé');
 
   const sheetButton = page.getByTestId('switch-spreadsheet-mode-button');
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await sheetButton.click();
-  await sheet.getByRole('button', { name: 'Coller des données' }).click();
-  const paste = page.getByRole('dialog', { name: 'Coller des données' });
+  await sheet.getByRole('button', { name: 'Paste data' }).click();
+  const paste = page.getByRole('dialog', { name: 'Paste data' });
   await paste
-    .getByLabel('Données à importer')
+    .getByLabel('Data to import')
     .fill('Mois;Ventes\nJanvier;12\nFévrier;18');
-  await paste.getByRole('button', { name: 'Importer en A1' }).click();
-  await sheet.getByRole('button', { name: 'Insérer un graphique' }).click();
+  await paste.getByRole('button', { name: 'Import at A1' }).click();
+  await sheet.getByRole('button', { name: 'Insert chart' }).click();
   await sheet
-    .getByRole('button', { name: 'Insérer dans la note', exact: true })
+    .getByRole('button', { name: 'Insert into page', exact: true })
     .click();
   const series = { name: 'Ventes', exact: true };
   await expect(
@@ -54,13 +54,13 @@ test('a linked chart follows spreadsheet edits across two signed-in browsers', a
     await sheetButton.click();
     const cell = sheet.locator('[data-address="B3"]');
     await cell.click();
-    const formula = sheet.getByLabel('Valeur ou formule');
+    const formula = sheet.getByLabel('Value or formula');
     await formula.fill('=SOMME(30;7)');
     await formula.press('Enter');
     await expect(plot).toContainText('Février · 37', { timeout: 30000 });
 
-    await chart.getByRole('tab', { name: 'Données' }).click();
-    const value = chart.getByRole('textbox', { name: 'Valeur · B3' });
+    await chart.getByRole('tab', { name: 'Data' }).click();
+    const value = chart.getByRole('textbox', { name: 'Value · B3' });
     await value.fill('41');
     await value.press('Enter');
     await expect(cell).toHaveText('41', { timeout: 30000 });

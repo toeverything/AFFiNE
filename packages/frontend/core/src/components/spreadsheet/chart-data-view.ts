@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { setSheetCell, sheetCheckboxState } from './cell-checkbox';
 import {
   type ChartOptions,
@@ -59,7 +61,11 @@ export function sheetChartData(
 ): ChartDataView {
   if (chart.kind === 'snapshot')
     return {
-      columns: ['Catégorie', 'Valeur', 'Série'],
+      columns: [
+        I18n['com.affine.spreadsheet.chart.category'](),
+        I18n['com.affine.spreadsheet.chart.value'](),
+        I18n['com.affine.spreadsheet.chart.series'](),
+      ],
       rows: chart.snapshot.points.map((point, index) => ({
         id: String(index),
         name: String(index + 1),
@@ -70,18 +76,28 @@ export function sheetChartData(
     };
   const { labels, values, series, type, rangeSeries } = chart.options;
   const fields: [string, string[]][] = [
-    [type === 'scatter' ? 'X' : 'Libellé', chartRange(labels)],
+    [
+      type === 'scatter' ? 'X' : I18n['com.affine.spreadsheet.chart.label'](),
+      chartRange(labels),
+    ],
   ];
   if (rangeSeries?.length) {
     rangeSeries.forEach(({ name, x, y }, index) => {
-      const label = name || `Série ${index + 1}`;
+      const label =
+        name ||
+        I18n['com.affine.spreadsheet.chart.numbered-series']({
+          index: String(index + 1),
+        });
       if (type === 'scatter' && x) fields.push([`X · ${label}`, chartRange(x)]);
       fields.push([`Y · ${label}`, chartRange(y)]);
     });
   } else {
     fields.push(
-      [type === 'scatter' ? 'Y' : 'Valeur', chartRange(values)],
-      ['Série', chartRange(series ?? '')]
+      [
+        type === 'scatter' ? 'Y' : I18n['com.affine.spreadsheet.chart.value'](),
+        chartRange(values),
+      ],
+      [I18n['com.affine.spreadsheet.chart.series'](), chartRange(series ?? '')]
     );
   }
   const active = fields.filter(([, range]) => range.length);

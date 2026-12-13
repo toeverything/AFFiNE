@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { mountCanvasCharts, placeSheetChart } from './canvas-charts';
 import {
   isSheetCheckboxKey,
@@ -59,17 +61,21 @@ export function mountSpreadsheet(
   } = {}
 ) {
   const surface = element('section', 'affine-prototype-spreadsheet');
-  surface.setAttribute('aria-label', 'Tableur du document');
+  surface.setAttribute('aria-label', I18n['com.affine.spreadsheet.document']());
   const gridWindow = createGridWindow(renderWindow);
   const { viewport, grid, cells, chartViewport } = gridWindow;
 
   const controls = element('header', 'spreadsheet-controls');
-  const title = element('h2', 'spreadsheet-title', 'Tableur');
+  const title = element(
+    'h2',
+    'spreadsheet-title',
+    I18n['com.affine.spreadsheet.name']()
+  );
   const actions = element('div', 'spreadsheet-actions');
   const openDefault = element('button', 'spreadsheet-action');
   openDefault.type = 'button';
   openDefault.disabled = readonly;
-  openDefault.title = 'Choisir la vue à l’ouverture du document';
+  openDefault.title = I18n['com.affine.spreadsheet.default-hint']();
   openDefault.onclick = () => {
     if (map.get(defaultViewKey) === 'sheet') map.delete(defaultViewKey);
     else map.set(defaultViewKey, 'sheet');
@@ -78,26 +84,36 @@ export function mountSpreadsheet(
   actions.append(openDefault);
   const destinations: Parameters<typeof mountChartDialog>[1] = [
     {
-      label: 'Tableur',
+      label: I18n['com.affine.spreadsheet.name'](),
       place: key => placeSheetChart(map, key, chartViewport, viewport),
     },
   ];
   if (options.placeInNote) {
-    destinations.push({ label: 'Note', place: options.placeInNote });
+    destinations.push({
+      label: I18n['com.affine.spreadsheet.page'](),
+      place: options.placeInNote,
+    });
   }
   if (options.placeChart) {
-    destinations.push({ label: 'Canevas', place: options.placeChart });
+    destinations.push({
+      label: I18n['com.affine.spreadsheet.canvas.name'](),
+      place: options.placeChart,
+    });
   }
   const insertChartImage = options.insertChartImage;
   if (insertChartImage) {
     destinations.push({
-      label: 'Image dans la note',
+      label: I18n['com.affine.spreadsheet.image-on-page'](),
       async place(key) {
         const found = chartsIn(map).find(chart => chart.key === key);
-        if (!found) throw new Error('Graphique indisponible');
+        if (!found)
+          throw new Error(I18n['com.affine.spreadsheet.chart.unavailable']());
         const snapshot = chartSnapshot(found.chart, calculateSheet(map));
         const image = await chartPng(renderChart(snapshot));
-        await insertChartImage(image, snapshot.title || 'Graphique');
+        await insertChartImage(
+          image,
+          snapshot.title || I18n['com.affine.spreadsheet.chart.name']()
+        );
       },
     });
   }
@@ -107,7 +123,7 @@ export function mountSpreadsheet(
     const insert = element(
       'button',
       'spreadsheet-action',
-      'Insérer un graphique'
+      I18n['com.affine.spreadsheet.chart.insert']()
     );
     insert.type = 'button';
     insert.classList.add('spreadsheet-primary-action');
@@ -117,7 +133,11 @@ export function mountSpreadsheet(
       if (map.doc) map.doc.transact(create);
       else create();
     };
-    const library = element('button', 'spreadsheet-action', 'Bibliothèque');
+    const library = element(
+      'button',
+      'spreadsheet-action',
+      I18n['com.affine.spreadsheet.library']()
+    );
     library.type = 'button';
     library.onclick = () => chartDialog.show();
     actions.append(insert, library);
@@ -126,16 +146,22 @@ export function mountSpreadsheet(
   const formula = element('form', 'spreadsheet-formula');
   const selectedAddress = element('input', 'spreadsheet-address');
   selectedAddress.value = 'A1';
-  selectedAddress.title = 'Aller à une cellule';
-  selectedAddress.setAttribute('aria-label', 'Aller à une cellule');
+  selectedAddress.title = I18n['com.affine.spreadsheet.go-to']();
+  selectedAddress.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.go-to']()
+  );
   selectedAddress.maxLength = 10;
   selectedAddress.autocomplete = 'off';
   selectedAddress.spellcheck = false;
   selectedAddress.enterKeyHint = 'go';
   const formulaLabel = element('span', 'spreadsheet-fx', 'ƒx');
   const formulaInput = element('input');
-  formulaInput.placeholder = 'Valeur ou formule';
-  formulaInput.setAttribute('aria-label', 'Valeur ou formule');
+  formulaInput.placeholder = I18n['com.affine.spreadsheet.formula.input']();
+  formulaInput.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.formula.input']()
+  );
   formulaInput.autocomplete = 'off';
   formulaInput.enterKeyHint = 'done';
   formulaInput.spellcheck = false;
@@ -145,13 +171,21 @@ export function mountSpreadsheet(
   const status = element('span', 'spreadsheet-cell-status');
   status.setAttribute('role', 'status');
   if (!readonly && !options.compact) {
-    const paste = element('button', 'spreadsheet-action', 'Coller des données');
+    const paste = element(
+      'button',
+      'spreadsheet-action',
+      I18n['com.affine.spreadsheet.csv.paste']()
+    );
     paste.type = 'button';
     paste.onclick = () => {
       finish(true);
       openCsvPaste(surface, map, count => {
         status.textContent =
-          count === 1 ? '1 cellule importée.' : `${count} cellules importées.`;
+          count === 1
+            ? I18n['com.affine.spreadsheet.csv.imported-one']()
+            : I18n['com.affine.spreadsheet.csv.imported-many']({
+                total: String(count),
+              });
       });
     };
     actions.append(paste);
@@ -159,7 +193,7 @@ export function mountSpreadsheet(
   const checkboxAction = element(
     'button',
     'spreadsheet-action',
-    'Case à cocher'
+    I18n['com.affine.spreadsheet.checkbox.name']()
   );
   checkboxAction.type = 'button';
   checkboxAction.setAttribute('aria-pressed', 'false');
@@ -167,7 +201,7 @@ export function mountSpreadsheet(
   const footer = element(
     'footer',
     'spreadsheet-footer',
-    '1 048 576 lignes · 16 384 colonnes'
+    I18n['com.affine.spreadsheet.dimensions']()
   );
   let selection = { row: 0, column: 0 };
   let formulaEdited = false;
@@ -187,13 +221,16 @@ export function mountSpreadsheet(
     const changed = toggleSheetCheckbox(map, currentAddress());
     status.textContent = changed
       ? ''
-      : 'Choisis une cellule vide ou une valeur VRAI ou FAUX.';
+      : I18n['com.affine.spreadsheet.checkbox.invalid']();
     if (changed) currentCell()?.focus({ preventScroll: true });
   };
   if (options.compact) {
     formula.prepend(options.compact.grip);
     if (!readonly) {
-      checkboxAction.setAttribute('aria-label', 'Case à cocher');
+      checkboxAction.setAttribute(
+        'aria-label',
+        I18n['com.affine.spreadsheet.checkbox.name']()
+      );
       checkboxAction.textContent = '☑';
       formula.append(checkboxAction);
     }
@@ -219,8 +256,8 @@ export function mountSpreadsheet(
     const checkbox = sheetCheckboxState(map, currentAddress()) !== undefined;
     checkboxAction.setAttribute('aria-pressed', String(checkbox));
     checkboxAction.title = checkbox
-      ? 'Retirer la case à cocher'
-      : 'Ajouter une case à cocher';
+      ? I18n['com.affine.spreadsheet.checkbox.remove']()
+      : I18n['com.affine.spreadsheet.checkbox.add']();
   }
 
   function refresh() {
@@ -236,7 +273,10 @@ export function mountSpreadsheet(
           input.type = 'checkbox';
           input.tabIndex = -1;
           input.disabled = readonly;
-          input.setAttribute('aria-label', `Case ${id}`);
+          input.setAttribute(
+            'aria-label',
+            I18n['com.affine.spreadsheet.checkbox.address']({ address: id })
+          );
           input.onchange = event => {
             const checkbox = event.currentTarget as HTMLInputElement;
             write(id, checkbox.checked ? 'VRAI' : 'FAUX');
@@ -244,7 +284,9 @@ export function mountSpreadsheet(
           cell.replaceChildren(input);
         }
         input.checked = checked;
-        cell.title = checked ? 'Cochée' : 'Décochée';
+        cell.title = checked
+          ? I18n['com.affine.spreadsheet.checkbox.checked']()
+          : I18n['com.affine.spreadsheet.checkbox.unchecked']();
         cell.setAttribute('aria-label', `${id}, ${cell.title}`);
         continue;
       }
@@ -264,8 +306,8 @@ export function mountSpreadsheet(
       formulaInput.value = raw(currentAddress());
     const isDefault = map.get(defaultViewKey) === 'sheet';
     openDefault.textContent = isDefault
-      ? '✓ Vue par défaut'
-      : 'Ouvrir par défaut';
+      ? I18n['com.affine.spreadsheet.default-active']()
+      : I18n['com.affine.spreadsheet.default']();
     openDefault.setAttribute('aria-pressed', String(isDefault));
   }
 
@@ -362,7 +404,10 @@ export function mountSpreadsheet(
     editingAddress = currentAddress();
     const input = element('input', 'spreadsheet-cell-entry');
     input.value = initial ?? raw(editingAddress);
-    input.setAttribute('aria-label', `Modifier ${editingAddress}`);
+    input.setAttribute(
+      'aria-label',
+      I18n['com.affine.spreadsheet.edit-cell']({ address: editingAddress })
+    );
     input.autocomplete = 'off';
     input.enterKeyHint = 'done';
     input.spellcheck = false;
@@ -396,7 +441,7 @@ export function mountSpreadsheet(
       const position = coordinates(selectedAddress.value.trim().toUpperCase());
       if (!position) {
         selectedAddress.setCustomValidity(
-          'Saisis une adresse comprise entre A1 et XFD1048576.'
+          I18n['com.affine.spreadsheet.invalid-address']()
         );
         selectedAddress.reportValidity();
         return;

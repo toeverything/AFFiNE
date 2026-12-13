@@ -1,4 +1,5 @@
 import { toast } from '@affine/component';
+import { I18n } from '@affine/i18n';
 import { useCallback } from 'react';
 
 import {
@@ -14,7 +15,9 @@ export function useSpreadsheetCsv(
 ) {
   const map = sheetMap(editor);
   const exportCsv = useCallback(() => {
-    exportSpreadsheetCsv(map).catch(() => toast('Export CSV impossible.'));
+    exportSpreadsheetCsv(map).catch(() =>
+      toast(I18n['com.affine.spreadsheet.csv.export-error']())
+    );
   }, [map]);
   const importCsv = useCallback(() => {
     if (!canImport) return;
@@ -25,23 +28,28 @@ export function useSpreadsheetCsv(
       const file = input.files?.[0];
       if (!file) return;
       if (file.size > csvImportByteLimit) {
-        toast('Le fichier CSV dépasse 10 Mo.');
+        toast(I18n['com.affine.spreadsheet.csv.file-too-large']());
         return;
       }
       file
         .text()
         .then(text => {
           const sparse =
-            /^Tableur-cellules(?: \(\d+\))?\.csv$/i.test(file.name) &&
-            /^\ufeff?Cellule;Valeur(?:\r?\n|$)/.test(text);
+            /^(?:Tableur-cellules|Spreadsheet-cells)(?: \(\d+\))?\.csv$/i.test(
+              file.name
+            ) && /^\ufeff?(?:Cellule;Valeur|Cell;Value)(?:\r?\n|$)/.test(text);
           const count = importSpreadsheetCsv(map, text, sparse);
           toast(
-            count ? 'CSV importé dans le tableur.' : 'Le fichier CSV est vide.'
+            count
+              ? I18n['com.affine.spreadsheet.csv.success']()
+              : I18n['com.affine.spreadsheet.csv.empty']()
           );
         })
         .catch((error: unknown) =>
           toast(
-            error instanceof Error ? error.message : 'Import CSV impossible.'
+            error instanceof Error
+              ? error.message
+              : I18n['com.affine.spreadsheet.csv.failure']()
           )
         );
     };

@@ -1,4 +1,5 @@
 import type { Editor } from '@affine/core/modules/editor';
+import { I18n } from '@affine/i18n';
 import { EdgelessCRUDIdentifier } from '@blocksuite/affine/blocks/surface';
 import { Bound } from '@blocksuite/affine/global/gfx';
 import {
@@ -56,7 +57,8 @@ export function insertCanvasChart(
   std: BlockStdScope
 ) {
   const { viewport, surface } = std.get(GfxControllerIdentifier);
-  if (!surface || store.readonly) throw new Error('Insertion indisponible');
+  if (!surface || store.readonly)
+    throw new Error(I18n['com.affine.spreadsheet.chart.unavailable-insert']());
   const bounds = new Bound(
     viewport.centerX - 240,
     viewport.centerY - 160,
@@ -115,7 +117,8 @@ export async function placeEditorChart(
     !editor.readOnlyMode$.value &&
     !editor.doc.trash$.value &&
     (!key || sheetMap(editor).has(key));
-  if (!editable()) throw new Error('Insertion indisponible');
+  if (!editable())
+    throw new Error(I18n['com.affine.spreadsheet.chart.unavailable-insert']());
 
   const canvas = mode === 'edgeless';
   let std: BlockStdScope | undefined;
@@ -134,12 +137,13 @@ export async function placeEditorChart(
       !container?.host ||
       container !== editor.editorContainer$.value
     )
-      throw new Error('Canevas indisponible');
+      throw new Error(I18n['com.affine.spreadsheet.canvas.unavailable']());
     std = container.host.std;
   }
 
   const root = store.root;
-  if (!root) throw new Error('Insertion indisponible');
+  if (!root)
+    throw new Error(I18n['com.affine.spreadsheet.chart.unavailable-insert']());
   const existing = key ? findPlacedChart(store, canvas, key) : undefined;
   // Previously a chart on the canvas was the child of an edgeless-only note.
   const parent = existing && store.getParent(existing);
@@ -175,7 +179,8 @@ export async function placeEditorChart(
       }
     });
   }
-  if (!id) throw new Error('Insertion indisponible');
+  if (!id)
+    throw new Error(I18n['com.affine.spreadsheet.chart.unavailable-insert']());
   if (std) {
     revealCanvasChart(std, id);
   } else {

@@ -346,7 +346,7 @@ const MobileDetailPageHeader = ({
               {...dragAttributes}
               size="24"
               className={styles.spreadsheetHandle}
-              aria-label="Tableur · Glisser sur le canevas"
+              aria-label={t['com.affine.spreadsheet.canvas.drag']()}
               data-testid="spreadsheet-drag-handle"
               icon={<DatabaseTableViewIcon />}
               onClick={() => setSheetOpen(editor, true)}

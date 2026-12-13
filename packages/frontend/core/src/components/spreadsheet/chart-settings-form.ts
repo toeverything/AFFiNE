@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { chartTypePicker } from './chart-editor';
 import { chartFiltersForm } from './chart-filters-form';
 import {
@@ -67,77 +69,141 @@ export function chartSettingsForm(
   }
 
   const filters = chartFiltersForm(Boolean(configuration.sheet), updateGroups);
-  const data = section('Tri et regroupement');
-  const sort = select(data.fields, 'Trier par', chartSorts);
-  const period = select(data.fields, 'Regrouper les dates', {
-    none: 'Aucun',
-    day: 'Jour',
-    month: 'Mois',
-    year: 'Année',
-  });
+  const data = section(I18n['com.affine.spreadsheet.chart.grouping']());
+  const sort = select(
+    data.fields,
+    I18n['com.affine.spreadsheet.chart.sort'](),
+    chartSorts
+  );
+  const period = select(
+    data.fields,
+    I18n['com.affine.spreadsheet.chart.group-dates'](),
+    {
+      none: I18n['com.affine.spreadsheet.none'](),
+      day: I18n['com.affine.spreadsheet.chart.day'](),
+      month: I18n['com.affine.spreadsheet.chart.month'](),
+      year: I18n['com.affine.spreadsheet.chart.year'](),
+    }
+  );
   const groupLabels = configuration.sheet
-    ? check(data.fields, 'Regrouper les libellés identiques')
+    ? check(data.fields, I18n['com.affine.spreadsheet.chart.group-labels']())
     : undefined;
-  const omitZero = check(data.fields, 'Masquer les valeurs nulles');
-  const cumulative = check(data.fields, 'Valeurs cumulées');
+  const omitZero = check(
+    data.fields,
+    I18n['com.affine.spreadsheet.chart.omit-zero']()
+  );
+  const cumulative = check(
+    data.fields,
+    I18n['com.affine.spreadsheet.chart.running-total']()
+  );
   const groups = document.createElement('div');
   groups.className = 'spreadsheet-chart-groups';
   data.fields.append(groups);
 
   const picker = chartTypePicker(type);
-  const style = section('Apparence');
+  const style = section(I18n['com.affine.spreadsheet.chart.appearance']());
   style.node.open = true;
-  const palette = select(style.fields, 'Palette', {
-    colorful: 'Multicolore',
-    blue: 'Bleu',
-    green: 'Vert',
-    purple: 'Violet',
-    orange: 'Orange',
-  });
-  const height = select(style.fields, 'Hauteur', {
-    small: 'Petite',
-    medium: 'Moyenne',
-    large: 'Grande',
-    extraLarge: 'Très grande',
-  });
-  const grid = select(style.fields, 'Quadrillage', {
-    horizontal: 'Horizontal',
-    vertical: 'Vertical',
-    both: 'Les deux axes',
-    none: 'Aucun',
-  });
-  const stacking = select(style.fields, 'Disposition des barres', {
-    grouped: 'Groupées',
-    stacked: 'Empilées',
-    percent: 'Empilées à 100 %',
-  });
-  const labels = select(style.fields, 'Étiquettes', {
-    none: 'Aucune',
-    value: 'Valeur',
-    category: 'Catégorie',
-    percent: 'Pourcentage',
-  });
-  const legend = check(style.fields, 'Afficher la légende');
-  const center = check(style.fields, 'Afficher le total au centre');
-  const smooth = check(style.fields, 'Lisser les courbes');
-  const gradient = check(style.fields, 'Dégradé sous la courbe');
+  const palette = select(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.palette'](),
+    {
+      colorful: I18n['com.affine.spreadsheet.chart.palette.colorful'](),
+      blue: I18n['com.affine.spreadsheet.chart.palette.blue'](),
+      green: I18n['com.affine.spreadsheet.chart.palette.green'](),
+      purple: I18n['com.affine.spreadsheet.chart.palette.purple'](),
+      orange: I18n['com.affine.spreadsheet.chart.palette.orange'](),
+    }
+  );
+  const height = select(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.height'](),
+    {
+      small: I18n['com.affine.spreadsheet.chart.height.small'](),
+      medium: I18n['com.affine.spreadsheet.chart.height.medium'](),
+      large: I18n['com.affine.spreadsheet.chart.height.large'](),
+      extraLarge: I18n['com.affine.spreadsheet.chart.height.extra-large'](),
+    }
+  );
+  const grid = select(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.grid'](),
+    {
+      horizontal: I18n['com.affine.spreadsheet.chart.grid.horizontal'](),
+      vertical: I18n['com.affine.spreadsheet.chart.grid.vertical'](),
+      both: I18n['com.affine.spreadsheet.chart.grid.both'](),
+      none: I18n['com.affine.spreadsheet.none'](),
+    }
+  );
+  const stacking = select(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.bars'](),
+    {
+      grouped: I18n['com.affine.spreadsheet.chart.bars.grouped'](),
+      stacked: I18n['com.affine.spreadsheet.chart.bars.stacked'](),
+      percent: I18n['com.affine.spreadsheet.chart.bars.percent'](),
+    }
+  );
+  const labels = select(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.data-labels'](),
+    {
+      none: I18n['com.affine.spreadsheet.chart.labels.none'](),
+      value: I18n['com.affine.spreadsheet.chart.value'](),
+      category: I18n['com.affine.spreadsheet.chart.category'](),
+      percent: I18n['com.affine.spreadsheet.chart.percent'](),
+    }
+  );
+  const legend = check(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.legend']()
+  );
+  const center = check(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.center']()
+  );
+  const smooth = check(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.smooth']()
+  );
+  const gradient = check(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.gradient']()
+  );
   const colorByValue = check(
     style.fields,
-    'Intensité de couleur selon la valeur'
+    I18n['com.affine.spreadsheet.chart.intensity']()
   );
-  const xName = axisName(style.fields, 'Nom de l’axe X');
-  const yName = axisName(style.fields, 'Nom de l’axe Y');
-  const scale = section('Échelle et repère');
+  const xName = axisName(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.x-title']()
+  );
+  const yName = axisName(
+    style.fields,
+    I18n['com.affine.spreadsheet.chart.y-title']()
+  );
+  const scale = section(I18n['com.affine.spreadsheet.chart.scale']());
   function numberField(title: string, placeholder: string) {
     const input = document.createElement('input');
     input.inputMode = 'decimal';
     input.placeholder = placeholder;
     return field(scale.fields, title, input);
   }
-  const min = numberField('Borne minimale', 'Automatique');
-  const max = numberField('Borne maximale', 'Automatique');
-  const reference = numberField('Valeur du repère', 'Facultatif');
-  const referenceName = axisName(scale.fields, 'Nom du repère');
+  const min = numberField(
+    I18n['com.affine.spreadsheet.chart.minimum'](),
+    I18n['com.affine.spreadsheet.chart.auto']()
+  );
+  const max = numberField(
+    I18n['com.affine.spreadsheet.chart.maximum'](),
+    I18n['com.affine.spreadsheet.chart.auto']()
+  );
+  const reference = numberField(
+    I18n['com.affine.spreadsheet.chart.reference-value'](),
+    I18n['com.affine.spreadsheet.optional']()
+  );
+  const referenceName = axisName(
+    scale.fields,
+    I18n['com.affine.spreadsheet.chart.reference-name']()
+  );
   function validateScale() {
     const lower = chartNumber(min.value);
     const upper = chartNumber(max.value);
@@ -147,7 +213,7 @@ export function chartSettingsForm(
           !scale.node.hidden &&
           input.value.trim() &&
           chartNumber(input.value) === undefined
-          ? 'Saisis un nombre.'
+          ? I18n['com.affine.spreadsheet.chart.invalid-number']()
           : ''
       );
     }
@@ -158,7 +224,7 @@ export function chartSettingsForm(
       lower >= upper
     )
       max.setCustomValidity(
-        'La borne maximale doit dépasser la borne minimale.'
+        I18n['com.affine.spreadsheet.chart.invalid-bounds']()
       );
   }
   min.oninput = max.oninput = reference.oninput = validateScale;
@@ -194,12 +260,12 @@ export function chartSettingsForm(
     if (type.value === 'number' || type.value === 'scatter') return;
     for (const [title, names, selection] of [
       [
-        'Catégories visibles',
+        I18n['com.affine.spreadsheet.chart.visible-categories'](),
         [...new Set(points.map(point => point.label))],
         hidden,
       ],
       [
-        'Séries visibles',
+        I18n['com.affine.spreadsheet.chart.visible-series'](),
         [
           ...new Set(
             points.flatMap(point =>

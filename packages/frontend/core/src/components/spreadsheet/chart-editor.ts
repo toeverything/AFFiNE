@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { renderChart } from './chart-image';
 import { type ChartSnapshot, chartTypes } from './chart-model';
 
@@ -16,7 +18,10 @@ export function createChartEditor(
   close.type = 'button';
   close.className = 'spreadsheet-action spreadsheet-chart-close';
   close.textContent = '×';
-  close.setAttribute('aria-label', 'Fermer les réglages');
+  close.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.chart.settings-close']()
+  );
   close.onclick = () => {
     if (dialog.dispatchEvent(new Event('cancel', { cancelable: true })))
       dialog.close();
@@ -28,7 +33,7 @@ export function createChartEditor(
   const preview = document.createElement('div');
   preview.className = 'spreadsheet-chart-draft';
   const previewTitle = document.createElement('h3');
-  previewTitle.textContent = 'Aperçu';
+  previewTitle.textContent = I18n['com.affine.spreadsheet.chart.preview']();
   const plot = document.createElement('div');
   preview.append(previewTitle, plot);
 
@@ -37,8 +42,14 @@ export function createChartEditor(
   const tabs = document.createElement('div');
   tabs.className = 'spreadsheet-chart-settings-tabs';
   tabs.setAttribute('role', 'tablist');
-  tabs.setAttribute('aria-label', 'Réglages du graphique');
-  const sections = ['Données', 'Style'].map((label, index) => {
+  tabs.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.chart.settings-name']()
+  );
+  const sections = [
+    I18n['com.affine.spreadsheet.chart.data'](),
+    I18n['com.affine.spreadsheet.chart.style'](),
+  ].map((label, index) => {
     const tab = document.createElement('button');
     tab.type = 'button';
     tab.textContent = label;
@@ -116,7 +127,7 @@ export function chartTypePicker(select: HTMLSelectElement) {
   const group = document.createElement('fieldset');
   group.className = 'spreadsheet-chart-type';
   const title = document.createElement('legend');
-  title.textContent = 'Type de graphique';
+  title.textContent = I18n['com.affine.spreadsheet.chart.type']();
   select.hidden = true;
   select.setAttribute('aria-label', title.textContent);
   const tiles = document.createElement('div');

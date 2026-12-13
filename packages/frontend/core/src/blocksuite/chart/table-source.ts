@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import { DatabaseBlockDataSource } from '@blocksuite/affine/blocks/database';
 import { TableDataManager } from '@blocksuite/affine/blocks/table';
 import type {
@@ -51,8 +52,12 @@ export function chartSources(store: Store) {
     label:
       model.flavour === 'affine:database'
         ? (model as DatabaseBlockModel).props.title.toString() ||
-          `Base de données ${index + 1}`
-        : `Tableau ${index + 1}`,
+          I18n['com.affine.spreadsheet.chart.database']({
+            index: String(index + 1),
+          })
+        : I18n['com.affine.spreadsheet.chart.table']({
+            index: String(index + 1),
+          }),
   }));
 }
 
@@ -74,7 +79,9 @@ export function chartSource(store: Store, id: string, header: boolean) {
           id: columnId,
           label:
             (header && ordered[0] && read(ordered[0].rowId, columnId)) ||
-            `Colonne ${index + 1}`,
+            I18n['com.affine.spreadsheet.chart.column']({
+              index: String(index + 1),
+            }),
         })),
       read,
     };
@@ -106,7 +113,7 @@ export function chartSource(store: Store, id: string, header: boolean) {
       name: (row: string) => titles.get(row),
       rows: [...titles.keys()],
       columns: [
-        { id: primary, label: 'Titre' },
+        { id: primary, label: I18n['Title']() },
         ...columns.map(column => ({ id: column.id, label: column.name })),
       ],
       read(row: string, column: string): string {
@@ -117,7 +124,10 @@ export function chartSource(store: Store, id: string, header: boolean) {
           return value.map(key => options?.get(key) ?? String(key)).join(', ');
         if (typeof value === 'string') return options?.get(value) ?? value;
         if (value instanceof Text) return value.toString();
-        if (typeof value === 'boolean') return value ? 'Oui' : 'Non';
+        if (typeof value === 'boolean')
+          return value
+            ? I18n['com.affine.spreadsheet.yes']()
+            : I18n['com.affine.spreadsheet.no']();
         if (typeof value !== 'number' || !Number.isFinite(value)) return '';
         if (!dates.has(column)) return String(value);
         const date = new Date(value);
@@ -149,10 +159,16 @@ export function tableChartSnapshot(
       {
         ref: source.table ? String(index + (options.header ? 2 : 1)) : row,
         name: source.name?.(row),
-        label: category ? raw || '(Vide)' : `Ligne ${index + 1}`,
+        label: category
+          ? raw || I18n['com.affine.spreadsheet.blank']()
+          : I18n['com.affine.spreadsheet.row-number']({
+              index: String(index + 1),
+            }),
         value: chartNumber(source.read(row, measure)),
         ...(grouped && {
-          series: source.read(row, grouped).trim() || '(Vide)',
+          series:
+            source.read(row, grouped).trim() ||
+            I18n['com.affine.spreadsheet.blank'](),
         }),
         ...(type === 'scatter' && {
           x: category ? chartNumber(raw) : index + 1,
@@ -304,7 +320,7 @@ export function tableChartData(
         };
       case 'checkbox':
         return {
-          value: String(value === 'Oui'),
+          value: String(value === I18n['com.affine.spreadsheet.yes']()),
           type: 'checkbox',
           write: next => update(next === 'true'),
         };

@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import {
   type ChartDataSettings,
   type ChartFilter,
@@ -8,19 +10,19 @@ export function chartFiltersForm(sheet: boolean, update: () => void) {
   const details = document.createElement('details');
   details.className = 'spreadsheet-chart-section';
   const heading = document.createElement('summary');
-  heading.textContent = 'Filtres';
+  heading.textContent = I18n['com.affine.spreadsheet.chart.filters']();
   const body = document.createElement('div');
   body.className = 'spreadsheet-chart-fields';
   details.append(heading, body);
   const match = document.createElement('select');
   const modes = document.createElement('label');
-  modes.append('Afficher les lignes qui remplissent', match);
+  modes.append(I18n['com.affine.spreadsheet.chart.filter.show'](), match);
   const rules = document.createElement('div');
   rules.className = 'spreadsheet-chart-fields';
   const add = document.createElement('button');
   add.type = 'button';
   add.className = 'spreadsheet-action';
-  add.textContent = 'Ajouter un filtre';
+  add.textContent = I18n['com.affine.spreadsheet.chart.filter.add']();
   body.append(modes, rules, add);
   let fields: [string, string][] = [];
   const rows: {
@@ -45,8 +47,8 @@ export function chartFiltersForm(sheet: boolean, update: () => void) {
     if (value && items.some(([id]) => id === value)) select.value = value;
   }
   options(match, [
-    ['all', 'Toutes les conditions'],
-    ['any', 'Au moins une condition'],
+    ['all', I18n['com.affine.spreadsheet.chart.filter.all']()],
+    ['any', I18n['com.affine.spreadsheet.chart.filter.any']()],
   ]);
   match.onchange = update;
   function insert(filter?: ChartFilter) {
@@ -58,19 +60,27 @@ export function chartFiltersForm(sheet: boolean, update: () => void) {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'spreadsheet-action';
-    remove.textContent = 'Retirer';
+    remove.textContent = I18n['com.affine.spreadsheet.remove']();
     field.setAttribute(
       'aria-label',
-      sheet ? 'Plage du filtre' : 'Colonne du filtre'
+      sheet
+        ? I18n['com.affine.spreadsheet.chart.filter.range']()
+        : I18n['com.affine.spreadsheet.chart.filter.column']()
     );
     if (field instanceof HTMLInputElement) {
-      field.placeholder = 'Ex. D2:D6';
+      field.placeholder = I18n['com.affine.spreadsheet.chart.filter.example']();
       field.maxLength = 24;
       field.value = filter?.field ?? '';
     } else options(field, fields, filter?.field);
     options(operation, Object.entries(chartOperators), filter?.op);
-    operation.setAttribute('aria-label', 'Condition du filtre');
-    value.setAttribute('aria-label', 'Valeur du filtre');
+    operation.setAttribute(
+      'aria-label',
+      I18n['com.affine.spreadsheet.chart.filter.condition']()
+    );
+    value.setAttribute(
+      'aria-label',
+      I18n['com.affine.spreadsheet.chart.filter.value']()
+    );
     value.maxLength = 120;
     value.value = filter?.value ?? '';
     const row = { field, operation, value };

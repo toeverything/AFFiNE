@@ -10,13 +10,13 @@ test('a chart can be selected, deleted and restored in a note', async ({
   await page.getByTestId('header-dropDownButton').click();
   await page.getByTestId('insert-chart').click();
   const block = page.locator('affine-page-root affine-chart-block');
-  await block.getByRole('button', { name: 'Voir les données' }).click();
-  const value = block.getByLabel('Valeur · 1', { exact: true });
+  await block.getByRole('button', { name: 'View data' }).click();
+  const value = block.getByLabel('Value · 1', { exact: true });
   await value.fill('21');
   await value.press('Backspace');
   await expect(value).toHaveValue('2');
   await value.press('Enter');
-  await block.getByRole('tab', { name: 'Graphique', exact: true }).click();
+  await block.getByRole('tab', { name: 'Chart', exact: true }).click();
   const plot = block.locator('svg[role=img]');
   await expect(plot).toContainText('1 · 2');
   await plot.getByRole('button', { name: '1 · 2', exact: true }).click();
@@ -33,8 +33,8 @@ test('a chart can be selected, deleted and restored in a note', async ({
   await expect(block).toHaveCount(0);
   await page.keyboard.press('ControlOrMeta+z');
   await expect(plot).toContainText('1 · 2');
-  await block.getByRole('button', { name: 'Options du graphique' }).click();
-  await page.getByRole('button', { name: 'Supprimer le graphique' }).click();
+  await block.getByRole('button', { name: 'Chart options' }).click();
+  await page.getByRole('button', { name: 'Delete chart' }).click();
   await expect(block).toHaveCount(0);
 });
 
@@ -50,14 +50,12 @@ test('a chart keeps selection after saving settings with a previous text caret',
   await page.getByTestId('header-dropDownButton').click();
   await page.getByTestId('insert-chart').click();
   const block = page.locator('affine-page-root affine-chart-block');
-  await block
-    .getByRole('button', { name: 'Paramètres du graphique' })
-    .press('Enter');
-  const dialog = page.getByRole('dialog', { name: 'Modifier le graphique' });
-  await dialog.getByLabel('Libellé · ligne 2').fill('Février');
-  await dialog.getByLabel('Valeur · ligne 2').fill('28');
+  await block.getByRole('button', { name: 'Chart settings' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Edit chart' });
+  await dialog.getByLabel('Label · row 2').fill('Février');
+  await dialog.getByLabel('Value · row 2').fill('28');
   await dialog
-    .getByRole('button', { name: 'Enregistrer', exact: true })
+    .getByRole('button', { name: 'Save', exact: true })
     .press('Enter');
   await block
     .getByRole('button', { name: 'Février · 28', exact: true })
@@ -77,18 +75,18 @@ test('the spreadsheet formats the clicked cell and groups checkbox with the othe
   await page.goto('/');
   await clickNewPageButton(page, 'Mise en forme');
   await page.getByTestId('switch-spreadsheet-mode-button').click();
-  const grid = page.getByRole('region', { name: 'Tableur du document' });
+  const grid = page.getByRole('region', { name: 'Document spreadsheet' });
   const cell = grid.locator('[data-address="D5"]');
   await cell.click();
   const format = page.getByRole('toolbar', {
-    name: 'Mise en forme de la cellule',
+    name: 'Cell formatting',
   });
   await expect(format).toBeVisible({ timeout: 2000 });
   const rect = (await cell.boundingBox())!;
   const tool = (await format.boundingBox())!;
   expect(tool.y + tool.height).toBeLessThanOrEqual(rect.y);
   expect(tool.y + tool.height).toBeGreaterThan(rect.y - 18);
-  await format.getByRole('button', { name: 'Gras' }).click();
+  await format.getByRole('button', { name: 'Bold' }).click();
   await expect(cell).toHaveCSS('font-weight', '700');
   await page.keyboard.press('Escape');
   await expect(format).toBeHidden();
@@ -96,8 +94,8 @@ test('the spreadsheet formats the clicked cell and groups checkbox with the othe
   await expect(grid.getByText(/∑ Fonctions/)).toHaveCount(0);
   const check = grid
     .locator('header')
-    .getByRole('button', { name: 'Case à cocher' });
-  const paste = grid.getByRole('button', { name: 'Coller des données' });
+    .getByRole('button', { name: 'Checkbox' });
+  const paste = grid.getByRole('button', { name: 'Paste data' });
   expect((await check.boundingBox())!.y).toBe((await paste.boundingBox())!.y);
   await check.click();
   const checkbox = cell.getByRole('checkbox');
@@ -115,7 +113,7 @@ test('a floating chart uses the canvas resize handles and retains its size', asy
   page,
 }) => {
   await page.goto('/');
-  await clickNewPageButton(page, 'Canevas');
+  await clickNewPageButton(page, 'Edgeless');
   await page.getByTestId('switch-edgeless-mode-button').click();
   const canvas = page.locator('affine-edgeless-root');
   const notes = canvas.locator('affine-edgeless-note');
@@ -123,7 +121,7 @@ test('a floating chart uses the canvas resize handles and retains its size', asy
   await expect(tool).toBeVisible();
   const count = await notes.count();
   await tool.click();
-  await page.getByText('Graphique autonome', { exact: true }).click();
+  await page.getByText('Standalone chart', { exact: true }).click();
   const chart = canvas.locator('affine-edgeless-chart');
   await expect(chart).toBeInViewport();
   await expect(notes).toHaveCount(count);
@@ -166,16 +164,16 @@ test('a dropped spreadsheet stays editable and resizable in one frame', async ({
   const source = page.locator('[data-spreadsheet-drag-handle=true]');
   const target = canvas.locator('.edgeless-background');
   await source.dragTo(target, { targetPosition: { x: 120, y: 145 } });
-  const sheet = canvas.getByRole('region', { name: 'Tableur sur le canevas' });
+  const sheet = canvas.getByRole('region', { name: 'Spreadsheet on canvas' });
   await expect(sheet).toBeVisible();
   await expect(sheet.locator('header')).toHaveCount(0);
   const cell = sheet.locator('[data-address="A1"]');
   await cell.dblclick();
-  const editor = sheet.getByLabel('Modifier A1');
+  const editor = sheet.getByLabel('Edit A1');
   await editor.fill('25');
   await editor.press('Enter');
   await expect(cell).toHaveText('25');
-  const grip = sheet.getByTitle('Redimensionner le tableur');
+  const grip = sheet.getByTitle('Resize spreadsheet');
   const old = await sheet.evaluate(e => [e.clientWidth, e.clientHeight]);
   await grip.hover();
   const box = (await grip.boundingBox())!;
@@ -189,10 +187,10 @@ test('a dropped spreadsheet stays editable and resizable in one frame', async ({
     .poll(() => sheet.evaluate(e => e.clientWidth))
     .toBeGreaterThan(old[0]);
   const resized = await sheet.evaluate(e => [e.clientWidth, e.clientHeight]);
-  await sheet.getByRole('button', { name: 'Ouvrir le tableur' }).click();
+  await sheet.getByRole('button', { name: 'Open spreadsheet' }).click();
   await expect(
     page
-      .getByRole('region', { name: 'Tableur du document' })
+      .getByRole('region', { name: 'Document spreadsheet' })
       .locator('[data-address="A1"]')
   ).toHaveText('25');
   await page.getByTestId('switch-edgeless-mode-button').click();
@@ -209,8 +207,8 @@ test('keyboard navigation reveals clipped cells and the last grid cell remains e
   await page.goto('/');
   await clickNewPageButton(page, 'Dernière cellule');
   await page.getByTestId('switch-spreadsheet-mode-button').click();
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
-  const address = sheet.getByLabel('Aller à une cellule');
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
+  const address = sheet.getByLabel('Go to cell');
   const first = sheet.locator('[data-address="A1"]');
   await first.click();
   const viewport = sheet.locator('.spreadsheet-viewport');
@@ -228,8 +226,61 @@ test('keyboard navigation reveals clipped cells and the last grid cell remains e
   await expect(cell).toHaveAttribute('aria-selected', 'true');
   await expect(cell).toBeInViewport({ ratio: 0.99, timeout: 2500 });
   await page.keyboard.press('F2');
-  const edit = sheet.getByLabel('Modifier XFD1048576');
+  const edit = sheet.getByLabel('Edit XFD1048576');
   await edit.fill('=SUM(3;4)');
   await edit.press('Enter');
   await expect(cell).toHaveText('7');
+});
+
+test('French sheet, chart settings and formulas survive a switch to English', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('global-cache:i18n_lng'))
+      localStorage.setItem('global-cache:i18n_lng', JSON.stringify('fr'));
+  });
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'fr');
+  await clickNewPageButton(page, 'Atelier');
+  const sheetButton = page.getByTestId('switch-spreadsheet-mode-button');
+  await sheetButton.click();
+  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  await sheet.getByRole('button', { name: 'Coller des données' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Coller des données' });
+  await dialog.getByRole('button', { name: 'Charger l’exemple' }).click();
+  await dialog.getByRole('button', { name: 'Importer en A1' }).click();
+  await sheet.locator('[data-address="B3"]').click();
+  const field = sheet.getByLabel('Valeur ou formule');
+  await field.fill('=SO');
+  await expect(sheet.getByRole('option').first()).toContainText(
+    'Additionner les valeurs'
+  );
+  await field.fill('=SOMME(12;9)');
+  await field.press('Enter');
+  await sheet.getByRole('button', { name: 'Insérer un graphique' }).click();
+  await sheet.getByRole('button', { name: 'Insérer dans la note' }).click();
+  const chart = page.locator('affine-page-root affine-chart-block').first();
+  await expect(chart.getByRole('img', { name: 'Ventes' })).toContainText(
+    'Février · 21'
+  );
+  await chart.getByRole('button', { name: 'Paramètres du graphique' }).click();
+  const settings = page.getByRole('dialog', { name: 'Modifier le graphique' });
+  await expect(settings.getByRole('tab', { name: 'Données' })).toBeVisible();
+  await expect(settings.getByLabel('Source des données')).toHaveValue('sheet');
+  await settings.getByRole('button', { name: 'Annuler' }).click();
+  await page.evaluate(() =>
+    localStorage.setItem('global-cache:i18n_lng', JSON.stringify('en'))
+  );
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(chart.getByRole('tab', { name: 'Data' })).toBeVisible();
+  await expect(chart.getByRole('img', { name: 'Ventes' })).toContainText(
+    'Février · 21'
+  );
+  await sheetButton.click();
+  const english = page.getByRole('region', { name: 'Document spreadsheet' });
+  await english.locator('[data-address="B3"]').click();
+  await expect(english.getByLabel('Value or formula')).toHaveValue(
+    '=SOMME(12;9)'
+  );
 });

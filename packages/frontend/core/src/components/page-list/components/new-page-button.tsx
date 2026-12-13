@@ -56,8 +56,8 @@ export const CreateNewPagePopup = ({
       />
       {createNewSpreadsheet && (
         <BlockCard
-          title="Nouveau tableur"
-          desc="Ouvrir une nouvelle page en vue Tableur"
+          title={t['com.affine.spreadsheet.new']()}
+          desc={t['com.affine.spreadsheet.new-description']()}
           right={<DatabaseTableViewIcon width={20} height={20} />}
           onClick={createNewSpreadsheet}
           onAuxClick={createNewSpreadsheet}

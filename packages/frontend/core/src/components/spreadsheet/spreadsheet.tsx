@@ -1,5 +1,6 @@
 import './grid.css';
 
+import { useTranslation } from '@affine/i18n';
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import type { ChartPlacementActions } from './chart-panel';
@@ -31,6 +32,9 @@ export function SpreadsheetPanel({
   rememberViewport?: boolean;
   placement: ChartPlacementActions;
 }) {
+  const {
+    i18n: { language },
+  } = useTranslation();
   const container = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -47,7 +51,7 @@ export function SpreadsheetPanel({
         : {}),
       ...placement,
     });
-  }, [map, readonly, initialCell, rememberViewport, placement]);
+  }, [map, readonly, initialCell, rememberViewport, placement, language]);
 
   return <div ref={container} className="spreadsheet-panel" />;
 }
@@ -63,6 +67,9 @@ export function SpreadsheetIntegrations({
   readonly: boolean;
   placement: ChartPlacementActions;
 }) {
+  const {
+    i18n: { language },
+  } = useTranslation();
   const anchor = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -74,7 +81,7 @@ export function SpreadsheetIntegrations({
       readonly,
       placement
     );
-  }, [editor, mode, readonly, placement]);
+  }, [editor, mode, readonly, placement, language]);
 
   return <div hidden ref={anchor} />;
 }

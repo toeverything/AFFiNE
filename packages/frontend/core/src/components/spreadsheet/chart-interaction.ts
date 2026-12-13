@@ -1,4 +1,5 @@
 import { downloadBlob } from '@affine/core/utils/resource';
+import { I18n } from '@affine/i18n';
 
 import { chartPng, renderChart, svgFile } from './chart-image';
 import type { ChartPoint, ChartSample, ChartSnapshot } from './chart-model';
@@ -28,7 +29,7 @@ export function chartFileName(title: string) {
     title
       .replace(/[^\p{L}\p{N}_ -]/gu, '')
       .trim()
-      .slice(0, 60) || 'Graphique'
+      .slice(0, 60) || I18n['com.affine.spreadsheet.chart.name']()
   );
 }
 
@@ -36,14 +37,14 @@ export function openChartExport(
   snapshot: ChartSnapshot,
   hidden?: ReadonlySet<string>
 ) {
-  const dialog = chartDialog('Exporter le graphique');
+  const dialog = chartDialog(I18n['com.affine.spreadsheet.chart.export']());
   const background = document.createElement('select');
   const label = document.createElement('label');
-  label.append('Arrière-plan', background);
+  label.append(I18n['com.affine.spreadsheet.chart.background'](), background);
   for (const [value, text] of [
-    ['white', 'Clair'],
-    ['dark', 'Sombre'],
-    ['transparent', 'Transparent'],
+    ['white', I18n['com.affine.spreadsheet.chart.light']()],
+    ['dark', I18n['com.affine.spreadsheet.chart.dark']()],
+    ['transparent', I18n['com.affine.spreadsheet.chart.transparent']()],
   ]) {
     const option = document.createElement('option');
     option.value = value;
@@ -72,27 +73,32 @@ export function openChartExport(
         status.textContent = '';
         await action();
       } catch {
-        status.textContent = 'Export impossible avec ce navigateur.';
+        status.textContent =
+          I18n['com.affine.spreadsheet.chart.export-error']();
       }
     });
   if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
     actions.append(
-      exportAction('Copier en PNG', async () => {
-        await navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': chartPng(image()) }),
-        ]);
-        status.textContent = 'Image copiée.';
-      })
+      exportAction(
+        I18n['com.affine.spreadsheet.chart.copy-image'](),
+        async () => {
+          await navigator.clipboard.write([
+            new ClipboardItem({ 'image/png': chartPng(image()) }),
+          ]);
+          status.textContent = I18n['com.affine.spreadsheet.chart.copied']();
+        }
+      )
     );
   }
   actions.append(
-    exportAction('Télécharger PNG', async () =>
-      downloadBlob(await chartPng(image()), `${filename}.png`)
+    exportAction(
+      I18n['com.affine.spreadsheet.chart.download-png'](),
+      async () => downloadBlob(await chartPng(image()), `${filename}.png`)
     ),
-    exportAction('Télécharger SVG', () =>
+    exportAction(I18n['com.affine.spreadsheet.chart.download-svg'](), () =>
       downloadBlob(svgFile(image()), `${filename}.svg`)
     ),
-    chartButton('Fermer', () => dialog.close())
+    chartButton(I18n['com.affine.spreadsheet.close'](), () => dialog.close())
   );
   dialog.append(label, preview, actions, status);
   document.body.append(dialog);
@@ -105,7 +111,7 @@ export function expandChart(
   referenceName: string
 ) {
   const dialog = chartDialog(
-    snapshot.title || 'Graphique',
+    snapshot.title || I18n['com.affine.spreadsheet.chart.name'](),
     'spreadsheet-chart-expanded'
   );
   const preview = document.createElement('div');
@@ -118,7 +124,7 @@ export function expandChart(
   draw();
   dialog.append(
     preview,
-    chartButton('Fermer', () => dialog.close())
+    chartButton(I18n['com.affine.spreadsheet.close'](), () => dialog.close())
   );
   document.body.append(dialog);
   dialog.showModal();
@@ -131,15 +137,20 @@ function openDetails(
 ) {
   const suffix = point.series ? ` · ${point.series}` : '';
   const dialog = chartDialog(
-    `Données · ${point.label}${suffix}`,
+    I18n['com.affine.spreadsheet.chart.details']({
+      label: point.label,
+      series: suffix,
+    }),
     'spreadsheet-chart-details'
   );
   const table = document.createElement('table');
   const columns = [
     referenceName,
-    'Catégorie',
-    ...(point.series === undefined ? [] : ['Série']),
-    'Valeur',
+    I18n['com.affine.spreadsheet.chart.category'](),
+    ...(point.series === undefined
+      ? []
+      : [I18n['com.affine.spreadsheet.chart.series']()]),
+    I18n['com.affine.spreadsheet.chart.value'](),
   ];
   const heading = table.createTHead().insertRow();
   for (const name of columns) {
@@ -155,11 +166,14 @@ function openDetails(
   status.setAttribute('role', 'status');
   const pageSize = 50;
   let page = 0;
-  const previous = chartButton('Précédent', () => {
-    page--;
-    refresh();
-  });
-  const next = chartButton('Suivant', () => {
+  const previous = chartButton(
+    I18n['com.affine.spreadsheet.previous'](),
+    () => {
+      page--;
+      refresh();
+    }
+  );
+  const next = chartButton(I18n['com.affine.spreadsheet.next'](), () => {
     page++;
     refresh();
   });
@@ -180,12 +194,16 @@ function openDetails(
     }
     previous.disabled = !page;
     next.disabled = first + pageSize >= rows.length;
-    status.textContent = `${first + 1}–${Math.min(first + pageSize, rows.length)} sur ${rows.length}`;
+    status.textContent = I18n['com.affine.spreadsheet.chart.pagination']({
+      first: String(first + 1),
+      last: String(Math.min(first + pageSize, rows.length)),
+      total: String(rows.length),
+    });
   }
   actions.append(
     previous,
     next,
-    chartButton('Exporter les lignes en CSV', () => {
+    chartButton(I18n['com.affine.spreadsheet.chart.export-rows'](), () => {
       const escaped = (value: string) => `"${value.replaceAll('"', '""')}"`;
       const csv = [columns, ...rows.map(fields)]
         .map(row => row.map(escaped).join(';'))
@@ -194,10 +212,11 @@ function openDetails(
         new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }),
         `${chartFileName(point.label)}.csv`
       ).catch(() => {
-        status.textContent = 'Export impossible avec ce navigateur.';
+        status.textContent =
+          I18n['com.affine.spreadsheet.chart.export-error']();
       });
     }),
-    chartButton('Fermer', () => dialog.close())
+    chartButton(I18n['com.affine.spreadsheet.close'](), () => dialog.close())
   );
   refresh();
   dialog.append(table, status, actions);

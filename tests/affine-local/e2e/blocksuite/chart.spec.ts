@@ -10,7 +10,7 @@ import { expect, type Page } from '@playwright/test';
 
 async function openExample(page: Page) {
   const sidebar = page.getByRole('navigation').first();
-  const link = sidebar.getByText('Découvrir les graphiques', { exact: true });
+  const link = sidebar.getByText('Explore charts', { exact: true });
   const folder = sidebar.getByText('First Folder', { exact: true });
   await expect(folder).toBeVisible();
   if (!(await link.isVisible())) await folder.click();
@@ -25,9 +25,9 @@ test('a sheet chart stays editable in a note and on the canvas after reload', as
   await clickNewPageButton(page, 'Budget');
   const sheetButton = page.getByTestId('switch-spreadsheet-mode-button');
   const noteButton = page.getByTestId('switch-page-mode-button');
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await sheetButton.click();
-  const field = sheet.getByLabel('Valeur ou formule');
+  const field = sheet.getByLabel('Value or formula');
   for (const [address, value] of [
     ['A1', 'Mois'],
     ['B1', 'Budget'],
@@ -38,18 +38,18 @@ test('a sheet chart stays editable in a note and on the canvas after reload', as
     await field.fill(value);
     await field.press('Enter');
   }
-  await sheet.getByRole('button', { name: 'Insérer un graphique' }).click();
+  await sheet.getByRole('button', { name: 'Insert chart' }).click();
   const plot = { name: 'Budget', exact: true };
   await expect(sheet.getByRole('img', plot)).toContainText('Janvier · 5');
   const place = async (label: string) => {
-    await sheet.getByRole('button', { name: 'Options du graphique' }).click();
+    await sheet.getByRole('button', { name: 'Chart options' }).click();
     await page
       .getByRole('dialog')
       .getByRole('button', { name: label, exact: true })
       .click();
   };
   await sheet
-    .getByRole('button', { name: 'Insérer dans la note', exact: true })
+    .getByRole('button', { name: 'Insert into page', exact: true })
     .click();
   const note = page.locator('affine-page-root affine-chart-block');
   await expect(note.getByRole('img', plot)).toContainText('Janvier · 5');
@@ -61,21 +61,21 @@ test('a sheet chart stays editable in a note and on the canvas after reload', as
   await expect(note.getByRole('img', plot)).toContainText('Janvier · 11');
   await page.reload();
   await expect(note.getByRole('img', plot)).toContainText('Janvier · 11');
-  await note.getByRole('tab', { name: 'Données' }).click();
-  const source = note.getByRole('textbox', { name: 'Valeur · B2' });
+  await note.getByRole('tab', { name: 'Data' }).click();
+  const source = note.getByRole('textbox', { name: 'Value · B2' });
   await source.fill('12');
   await source.press('Enter');
   await sheetButton.click();
   await expect(sheet.getByRole('img', plot)).toContainText('Janvier · 12');
-  await place('Insérer dans la note');
+  await place('Insert into page');
   await expect(note).toHaveCount(1);
 
   await sheetButton.click();
-  await place('Placer sur le canevas');
+  await place('Place on canvas');
   const card = page.locator('affine-edgeless-chart');
   await expect(card).toBeInViewport();
-  await card.getByRole('tab', { name: 'Données' }).click();
-  const value = card.getByRole('textbox', { name: 'Valeur · B2' });
+  await card.getByRole('tab', { name: 'Data' }).click();
+  const value = card.getByRole('textbox', { name: 'Value · B2' });
   await value.fill('23');
   await value.press('Enter');
   await noteButton.click();
@@ -83,7 +83,7 @@ test('a sheet chart stays editable in a note and on the canvas after reload', as
   await page.reload();
   await expect(note.getByRole('img', plot)).toContainText('Janvier · 23');
   await sheetButton.click();
-  await place('Retirer de cette vue');
+  await place('Remove from this view');
   await expect(sheet.locator('affine-chart-view')).toHaveCount(0);
   await noteButton.click();
   await expect(note.getByRole('img', plot)).toBeVisible();
@@ -96,9 +96,9 @@ test('desktop sheet remembers its cell and viewport when revisiting a note', asy
   await clickNewPageButton(page, 'Position du tableur');
   const sheetButton = page.getByTestId('switch-spreadsheet-mode-button');
   const noteButton = page.getByTestId('switch-page-mode-button');
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await sheetButton.click();
-  const address = sheet.getByLabel('Aller à une cellule');
+  const address = sheet.getByLabel('Go to cell');
   await address.fill('N120');
   await address.press('Enter');
   const cell = sheet.locator('[data-address="O121"]');
@@ -131,15 +131,15 @@ test('the slash menu creates a chart with editable data in an empty note', async
   await page.keyboard.press('/');
   const slash = page.locator('affine-slash-menu');
   await expect(slash.locator('.slash-menu')).toBeVisible();
-  await page.keyboard.type('graphique');
-  await slash.getByTestId('Graphique du tableur').click();
+  await page.keyboard.type('chart');
+  await slash.getByTestId('Chart from spreadsheet').click();
   const chart = page.locator('affine-page-root affine-chart-block');
-  await chart.getByRole('button', { name: 'Voir les données' }).click();
-  const value = chart.getByRole('textbox', { name: 'Valeur · B2' });
+  await chart.getByRole('button', { name: 'View data' }).click();
+  const value = chart.getByRole('textbox', { name: 'Value · B2' });
   await value.fill('7');
   await value.press('Enter');
-  await chart.getByRole('tab', { name: 'Graphique', exact: true }).click();
-  await expect(chart.getByRole('img', { name: 'Graphique' })).toContainText(
+  await chart.getByRole('tab', { name: 'Chart', exact: true }).click();
+  await expect(chart.getByRole('img', { name: 'Chart' })).toContainText(
     'B2 · 7'
   );
 });
@@ -155,7 +155,7 @@ test('a chart created from an AFFiNE table updates the source cell', async ({
   await page.getByTestId('header-dropDownButton').click();
   await page.getByTestId('insert-chart').click();
   const chart = page.locator('affine-page-root affine-chart-block');
-  await chart.getByRole('tab', { name: 'Données' }).click();
+  await chart.getByRole('tab', { name: 'Data' }).click();
   const value = chart.getByRole('textbox', { name: 'Cell2 · 2' });
   await value.fill('34');
   await value.press('Enter');
@@ -171,15 +171,15 @@ test('the canvas chart tool adds an editable chart beside existing notes', async
   const canvas = page.locator('affine-edgeless-root');
   const tool = canvas.locator('.spreadsheet-canvas-insert-chart');
   await tool.click();
-  await page.getByText('Graphique du tableur', { exact: true }).click();
+  await page.getByText('Chart from spreadsheet', { exact: true }).click();
   const chart = canvas.locator('affine-edgeless-chart');
   await expect(chart).toBeInViewport();
-  await chart.getByRole('button', { name: 'Voir les données' }).click();
-  const value = chart.getByRole('textbox', { name: 'Valeur · B2' });
+  await chart.getByRole('button', { name: 'View data' }).click();
+  const value = chart.getByRole('textbox', { name: 'Value · B2' });
   await value.fill('9');
   await value.press('Enter');
-  await chart.getByRole('tab', { name: 'Graphique', exact: true }).click();
-  await expect(chart.getByRole('img', { name: 'Graphique' })).toContainText(
+  await chart.getByRole('tab', { name: 'Chart', exact: true }).click();
+  await expect(chart.getByRole('img', { name: 'Chart' })).toContainText(
     'B2 · 9'
   );
 });
@@ -194,59 +194,57 @@ test('the in-app example keeps both sources live across modes and reopens the sa
   const note = page.locator('affine-page-root');
   const sales = note.locator('affine-chart-block').first();
   const orders = note.locator('affine-chart-block').nth(1);
-  const salesPlot = { name: 'Ventes', exact: true };
-  const ordersPlot = { name: 'Commandes par canal', exact: true };
-  await expect(sales.getByRole('img', salesPlot)).toContainText('Février · 18');
-  await expect(orders.getByRole('img', ordersPlot)).toContainText(
-    'En ligne · 6'
+  const salesPlot = { name: 'Sales', exact: true };
+  const ordersPlot = { name: 'Orders by channel', exact: true };
+  await expect(sales.getByRole('img', salesPlot)).toContainText(
+    'February · 18'
   );
+  await expect(orders.getByRole('img', ordersPlot)).toContainText('Online · 6');
   const example = new URL(page.url()).pathname;
   expect(example).not.toBe(new URL(original).pathname);
-  await sales.getByRole('tab', { name: 'Données' }).click();
-  const february = sales.getByRole('textbox', { name: 'Valeur · B3' });
+  await sales.getByRole('tab', { name: 'Data' }).click();
+  const february = sales.getByRole('textbox', { name: 'Value · B3' });
   await february.fill('24');
   await february.press('Enter');
   await page.getByTestId('switch-spreadsheet-mode-button').click();
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await expect(sheet.locator('[data-address="B3"]')).toHaveText('24');
-  await expect(sheet.getByRole('img', salesPlot)).toContainText('Février · 24');
+  await expect(sheet.getByRole('img', salesPlot)).toContainText(
+    'February · 24'
+  );
 
-  const paste = sheet.getByRole('button', { name: 'Coller des données' });
-  const dialog = page.getByRole('dialog', { name: 'Coller des données' });
+  const paste = sheet.getByRole('button', { name: 'Paste data' });
+  const dialog = page.getByRole('dialog', { name: 'Paste data' });
   await paste.click();
-  await dialog.getByRole('button', { name: 'Charger l’exemple' }).click();
-  await dialog.getByRole('button', { name: 'Annuler' }).click();
+  await dialog.getByRole('button', { name: 'Load example' }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(sheet.locator('[data-address="B4"]')).toHaveText('15');
   await paste.click();
-  await dialog.getByRole('button', { name: 'Charger l’exemple' }).click();
-  await dialog.getByRole('button', { name: 'Importer en A1' }).click();
-  await expect(sheet.getByRole('img', salesPlot)).toContainText('Mars · 21');
+  await dialog.getByRole('button', { name: 'Load example' }).click();
+  await dialog.getByRole('button', { name: 'Import at A1' }).click();
+  await expect(sheet.getByRole('img', salesPlot)).toContainText('March · 21');
 
   await page.getByTestId('switch-edgeless-mode-button').click();
   const canvas = page.locator('affine-edgeless-root');
   const card = canvas.locator('affine-edgeless-note').filter({
     has: page.locator('affine-table'),
   });
-  await expect(canvas.getByRole('img', salesPlot)).toContainText('Mars · 21');
+  await expect(canvas.getByRole('img', salesPlot)).toContainText('March · 21');
   await card.dblclick();
-  await card.getByRole('tab', { name: 'Données' }).click();
-  const boutique = card.getByRole('textbox', { name: 'Commandes · 2' });
+  await card.getByRole('tab', { name: 'Data' }).click();
+  const boutique = card.getByRole('textbox', { name: 'Orders · 2' });
   await boutique.fill('11');
   await boutique.press('Enter');
   await page.getByTestId('switch-page-mode-button').click();
   await expect(note.locator('affine-table-cell').nth(3)).toContainText('11');
-  await expect(orders.getByRole('img', ordersPlot)).toContainText(
-    'Boutique · 11'
-  );
+  await expect(orders.getByRole('img', ordersPlot)).toContainText('Store · 11');
   await page.reload();
-  await expect(sales.getByRole('img', salesPlot)).toContainText('Mars · 21');
+  await expect(sales.getByRole('img', salesPlot)).toContainText('March · 21');
   await page.goto(original);
   await expect(note.locator('affine-chart-block')).toHaveCount(0);
   await openExample(page);
   await expect(page).toHaveURL(url => url.pathname === example);
-  await expect(orders.getByRole('img', ordersPlot)).toContainText(
-    'Boutique · 11'
-  );
+  await expect(orders.getByRole('img', ordersPlot)).toContainText('Store · 11');
 });
 
 test('the document list opens an example with an editable native table and CSV imports', async ({
@@ -262,31 +260,31 @@ test('the document list opens an example with an editable native table and CSV i
   await page.keyboard.press('Escape');
   await page
     .getByTestId('doc-list-item-title')
-    .filter({ hasText: 'Découvrir les graphiques' })
+    .filter({ hasText: 'Explore charts' })
     .click();
   const note = page.locator('affine-page-root');
   const online = note
-    .getByRole('row', { name: 'En ligne 6' })
+    .getByRole('row', { name: 'Online 6' })
     .getByRole('cell', { name: '6', exact: true });
   await online.dblclick();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('10');
   await note
-    .getByText('D’un tableau de note au graphique', { exact: true })
+    .getByText('From a table on the page to a chart', { exact: true })
     .click();
   await expect(
-    note.getByRole('img', { name: 'Commandes par canal' })
-  ).toContainText('En ligne · 10');
+    note.getByRole('img', { name: 'Orders by channel' })
+  ).toContainText('Online · 10');
 
   await page.getByTestId('switch-spreadsheet-mode-button').click();
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
-  await sheet.getByRole('button', { name: 'Coller des données' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Coller des données' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
+  await sheet.getByRole('button', { name: 'Paste data' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Paste data' });
   await dialog
-    .getByLabel('Données à importer')
+    .getByLabel('Data to import')
     .fill('Mois\tVentes\nJanvier\t7\nFévrier\t8\nMars\t9');
-  await dialog.getByRole('button', { name: 'Importer en A1' }).click();
-  await expect(sheet.getByRole('img', { name: 'Ventes' })).toContainText(
+  await dialog.getByRole('button', { name: 'Import at A1' }).click();
+  await expect(sheet.getByRole('img', { name: 'Sales' })).toContainText(
     'Janvier · 7'
   );
   const chooser = page.waitForEvent('filechooser');
@@ -300,7 +298,7 @@ test('the document list opens an example with an editable native table and CSV i
     buffer: Buffer.from('Mois;Ventes\nJanvier;24\nFévrier;30\nMars;42'),
   });
   await page.getByTestId('switch-page-mode-button').click();
-  await expect(note.getByRole('img', { name: 'Ventes' })).toContainText(
+  await expect(note.getByRole('img', { name: 'Sales' })).toContainText(
     'Mars · 42'
   );
 });
@@ -311,54 +309,54 @@ test('duplicating a document preserves both linked sources and edits only the co
   await page.goto('/');
   await openExample(page);
   const note = page.locator('affine-page-root');
-  const sales = note.getByRole('img', { name: 'Ventes', exact: true });
+  const sales = note.getByRole('img', { name: 'Sales', exact: true });
   const orders = note.getByRole('img', {
-    name: 'Commandes par canal',
+    name: 'Orders by channel',
     exact: true,
   });
-  await expect(sales).toContainText('Février · 18');
-  await expect(orders).toContainText('En ligne · 6');
+  await expect(sales).toContainText('February · 18');
+  await expect(orders).toContainText('Online · 6');
   const original = page.url();
   await page.reload();
   await expect(sales).toBeVisible();
   await page.getByTestId('header-dropDownButton').click();
   await page.getByTestId('editor-option-menu-duplicate').press('Enter');
   await expect(page.locator('doc-title .inline-editor').first()).toHaveText(
-    /Découvrir les graphiques\(1\)/
+    /Explore charts\(1\)/
   );
-  await expect(sales).toContainText('Février · 18');
-  await expect(orders).toContainText('En ligne · 6');
+  await expect(sales).toContainText('February · 18');
+  await expect(orders).toContainText('Online · 6');
   await page.getByTestId('switch-spreadsheet-mode-button').click();
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await sheet.locator('[data-address="B3"]').click();
-  await sheet.getByLabel('Valeur ou formule').fill('37');
-  await sheet.getByLabel('Valeur ou formule').press('Enter');
+  await sheet.getByLabel('Value or formula').fill('37');
+  await sheet.getByLabel('Value or formula').press('Enter');
   await page.getByTestId('switch-page-mode-button').click();
   const cell = note
-    .getByRole('row', { name: 'En ligne 6' })
+    .getByRole('row', { name: 'Online 6' })
     .getByRole('cell', { name: '6', exact: true });
   await cell.dblclick();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('14');
   await note
-    .getByText('D’un tableau de note au graphique', { exact: true })
+    .getByText('From a table on the page to a chart', { exact: true })
     .click();
-  await expect(orders).toContainText('En ligne · 14');
+  await expect(orders).toContainText('Online · 14');
   await page.reload();
-  await expect(sales).toContainText('Février · 37');
-  await expect(orders).toContainText('En ligne · 14');
+  await expect(sales).toContainText('February · 37');
+  await expect(orders).toContainText('Online · 14');
   await page.goto(original);
-  await expect(sales).toContainText('Février · 18');
-  await expect(orders).toContainText('En ligne · 6');
+  await expect(sales).toContainText('February · 18');
+  await expect(orders).toContainText('Online · 6');
 });
 
 test('changing the default mode from the document menu leaves the spreadsheet', async ({
   page,
 }) => {
   await page.goto('/');
-  await clickNewPageButton(page, 'Canevas');
+  await clickNewPageButton(page, 'Edgeless');
   await page.getByTestId('switch-spreadsheet-mode-button').click();
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await expect(sheet).toBeVisible();
   await page.getByTestId('header-dropDownButton').click();
   await page.getByTestId('editor-option-menu-edgeless').press('Enter');
@@ -372,9 +370,9 @@ test('the spreadsheet exports and reimports accented text, checkbox values and c
   await page.goto('/');
   await clickNewPageButton(page, 'Export');
   const openSheet = page.getByTestId('switch-spreadsheet-mode-button');
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await openSheet.click();
-  const field = sheet.getByLabel('Valeur ou formule');
+  const field = sheet.getByLabel('Value or formula');
   await sheet.locator('[data-address="A1"]').click();
   await field.fill('Été; "Nord"');
   await field.press('Enter');
@@ -382,14 +380,14 @@ test('the spreadsheet exports and reimports accented text, checkbox values and c
   await field.fill('=SOMME(4;8)');
   await field.press('Enter');
   await sheet.locator('[data-address="C1"]').click();
-  await sheet.getByRole('button', { name: 'Case à cocher' }).click();
+  await sheet.getByRole('button', { name: 'Checkbox' }).click();
   await sheet.locator('[data-address="C1"] input').check();
   await page.getByTestId('header-dropDownButton').click();
   await page.getByTestId('export-menu').hover();
   const download = page.waitForEvent('download');
   await page.getByTestId('export-to-csv').click();
   const csv = await download;
-  expect(csv.suggestedFilename()).toBe('Tableur.csv');
+  expect(csv.suggestedFilename()).toBe('Spreadsheet.csv');
   const bytes = await readFile((await csv.path())!);
   expect(bytes.toString('utf8')).toBe('\ufeff"Été; ""Nord""";"12";"VRAI"');
   await clickNewPageButton(page, 'Réimport');
@@ -424,19 +422,19 @@ test('a document snapshot restores the sheet, both charts and their editable sou
   await page.keyboard.press('Escape');
   await openExample(page);
   const note = page.locator('affine-page-root');
-  const sales = note.getByRole('img', { name: 'Ventes', exact: true });
+  const sales = note.getByRole('img', { name: 'Sales', exact: true });
   const orders = note.getByRole('img', {
-    name: 'Commandes par canal',
+    name: 'Orders by channel',
     exact: true,
   });
-  await expect(sales).toContainText('Février · 18');
+  await expect(sales).toContainText('February · 18');
   const documentId = await note.evaluate(
     root => (root as HTMLElement & { store: { id: string } }).store.id
   );
   await expect(page).toHaveURL(url => url.pathname.endsWith('/' + documentId));
   const original = page.url();
   await page.reload();
-  await expect(sales).toContainText('Février · 18');
+  await expect(sales).toContainText('February · 18');
   await menu.click();
   await page.getByTestId('export-menu').press('ArrowRight');
   const downloaded = page.waitForEvent('download');
@@ -459,15 +457,87 @@ test('a document snapshot restores the sheet, both charts and their editable sou
   await page.getByRole('button', { name: 'Complete', exact: true }).click();
   await expect(page).not.toHaveURL(beforeImport);
   await expect(page).not.toHaveURL(original);
-  await expect(sales).toContainText('Février · 18');
-  await expect(orders).toContainText('En ligne · 6');
+  await expect(sales).toContainText('February · 18');
+  await expect(orders).toContainText('Online · 6');
   await page.getByTestId('switch-spreadsheet-mode-button').click();
-  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await sheet.locator('[data-address="B3"]').click();
-  await sheet.getByLabel('Valeur ou formule').fill('45');
-  await sheet.getByLabel('Valeur ou formule').press('Enter');
+  await sheet.getByLabel('Value or formula').fill('45');
+  await sheet.getByLabel('Value or formula').press('Enter');
   await page.getByTestId('switch-page-mode-button').click();
-  await expect(sales).toContainText('Février · 45');
+  await expect(sales).toContainText('February · 45');
   await page.goto(original);
-  await expect(sales).toContainText('Février · 18');
+  await expect(sales).toContainText('February · 18');
+});
+
+test('a linked chart and the spreadsheet stay in sync across two open tabs', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/');
+  await openExample(page);
+  const plot = { name: 'Sales', exact: true };
+  const charts = 'affine-page-root affine-chart-block';
+  await expect(
+    page.locator(charts).first().getByRole('img', plot)
+  ).toContainText('February · 18');
+  const reader = await context.newPage();
+  await reader.goto(page.url());
+  const chart = reader.locator(charts).first();
+  const sales = chart.getByRole('img', plot);
+  await expect(sales).toContainText('February · 18');
+
+  await page.getByTestId('switch-spreadsheet-mode-button').click();
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
+  const cell = sheet.locator('[data-address="B3"]');
+  await cell.click();
+  const field = sheet.getByLabel('Value or formula');
+  await field.fill('37');
+  await field.press('Enter');
+  await expect(sales).toContainText('February · 37');
+
+  await chart.getByRole('tab', { name: 'Data' }).click();
+  const source = chart.getByRole('textbox', { name: 'Value · B3' });
+  await source.fill('41');
+  await source.press('Enter');
+  await expect(cell).toHaveText('41');
+  await reader.reload();
+  await expect(sales).toContainText('February · 41');
+  await reader.close();
+});
+
+test('English UI round-trips a French sparse CSV without moving distant cells to A1', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await clickNewPageButton(page, 'CSV');
+  await page.getByTestId('switch-spreadsheet-mode-button').click();
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
+  const menu = page.getByTestId('header-dropDownButton');
+  await menu.click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByTestId('import-csv').click(),
+  ]);
+  await chooser.setFiles({
+    name: 'Tableur-cellules (1).csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('\ufeffCellule;Valeur\r\nXFD1048576;"Février"'),
+  });
+  await expect(page.getByTestId('import-csv')).toBeHidden();
+  const address = sheet.getByLabel('Go to cell');
+  await address.fill('XFD1048576');
+  await address.press('Enter');
+  await expect(sheet.locator('[data-address="XFD1048576"]')).toHaveText(
+    'Février'
+  );
+  await menu.click();
+  await page.getByTestId('export-menu').press('ArrowRight');
+  const download = page.waitForEvent('download');
+  await page.getByTestId('export-to-csv').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('Spreadsheet-cells.csv');
+  expect(await readFile((await file.path())!, 'utf8')).toBe(
+    '\ufeffCell;Value\r\nXFD1048576;"Février"'
+  );
 });

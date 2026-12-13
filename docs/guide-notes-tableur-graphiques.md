@@ -1,8 +1,14 @@
 # Notes, tableur et graphiques
 
+## Retrouver les commandes dans ta langue
+
+Les commandes du tableur et des graphiques suivent la langue d’AFFiNE. Dans une interface en anglais, cherche **Spreadsheet** pour le tableur et **Settings → Data** pour les réglages des données. Choisis **Chart’s own data** pour un graphique autonome ou **Linked to spreadsheet** pour utiliser les cellules du document. Si la traduction de ces commandes manque dans ta langue, elles s’affichent en anglais.
+
+Changer la langue ne traduit pas le contenu d’une note déjà créée. Les noms de séries, les données et les formules restent tels que tu les as saisis. Tu peux utiliser aussi bien `=SOMME(B2:B3)` que `=SUM(B2:B3)`.
+
 ## Essayer un exemple dans l’application
 
-Sur Mac, dans l’espace local de démonstration, déplie **First Folder** dans la barre latérale et ouvre la page **Découvrir les graphiques**. Tu peux aussi la retrouver en cherchant son titre dans la liste des documents. Elle contient un graphique **Ventes** alimenté par le tableur et un anneau **Commandes par canal** alimenté par un tableau de la note.
+Sur Mac, dans l’espace local de démonstration, déplie **First Folder** dans la barre latérale et ouvre la page **Découvrir les graphiques**. Si elle a été créée en anglais, cherche **Explore charts**. Tu peux aussi retrouver la page en cherchant son titre dans la liste des documents. Elle contient un graphique **Ventes** alimenté par le tableur et un anneau **Commandes par canal** alimenté par un tableau de la note.
 
 Dans le tableur de l’exemple, remplace **18** par **24** en **B3** et valide avec **Entrée**. Reviens à la note. Février affiche maintenant **24**. Tu peux fermer puis rouvrir le document pour retrouver ta modification. Utilise **… → Dupliquer** sur ordinateur pour faire tes propres essais dans une copie indépendante.
 
@@ -67,6 +73,8 @@ Pour commencer depuis une ligne vide de la note, tape **/graphique**, puis chois
 
 ## Travailler dans le tableur
 
+Pour créer directement un tableur, ouvre **Toutes les pages** et clique sur la flèche à côté de **Nouveau document**. Choisis **Nouveau tableur**. Pour travailler dans une note existante, clique sur **Tableur** en haut de la note.
+
 - **Se déplacer.** Clique sur une cellule ou entre son adresse, par exemple `B12`, dans **Aller à une cellule** et valide. Sur ordinateur, tu retrouves ta sélection et ton défilement quand tu reviens de la note au tableur pendant la même session.
 - **Calculer.** Dans **Valeur ou formule**, commence par `=` puis valide avec **Entrée**. Essaie `=SOMME(B2:B3)`, `=MOYENNE(B2:B3)` ou `=SI(B3>15;"Oui";"Non")`. Pour retrouver une fonction, tape ses premières lettres, par exemple `=SO`, sélectionne la suggestion avec les flèches et appuie sur **Tab**.
 - **Cocher.** Sélectionne une cellule vide et clique sur **Case à cocher** dans la même rangée que **Coller des données**. Clique dans la case pour passer de **FAUX** à **VRAI**. Une cellule qui contient déjà 0, 1, FAUX ou VRAI peut aussi être convertie. Appuie de nouveau sur **Case à cocher** pour retirer le contrôle.
@@ -86,7 +94,7 @@ Sur ordinateur, en mode **Edgeless**, fais glisser l’icône du tableur depuis 
 | Coller depuis un autre tableur | Copie tes lignes, clique sur **Coller des données**, colle le texte, relis les lignes puis clique sur **Importer en A1**.                               | Les cellules couvertes sont remplacées, les cellules hors de cette zone sont conservées. **Annuler** ferme la fenêtre avant toute modification.                              |
 | Exporter                       | Dans le **Tableur**, ouvre **… du document → Exporter → Exporter en CSV**. Sur téléphone, **Exporter en CSV** se trouve directement dans le menu **…**. | Le fichier contient les valeurs affichées, y compris les résultats des formules et VRAI/FAUX. Les styles, les cases interactives et les graphiques restent dans le document. |
 
-Pour conserver tes données actuelles pendant un essai d’import, crée d’abord un nouveau document. Si des cellules sont très éloignées, l’export produit **Tableur-cellules.csv**, avec une adresse par ligne. Garde ce nom lors du réimport pour retrouver les valeurs à leurs adresses d’origine.
+Pour conserver tes données actuelles pendant un essai d’import, crée d’abord un nouveau document. Si des cellules sont très éloignées, l’export produit **Tableur-cellules.csv** en français ou **Spreadsheet-cells.csv** en anglais, avec une adresse par ligne. Garde le nom du fichier lors du réimport pour retrouver les valeurs à leurs adresses d’origine. Les deux formats fonctionnent même si tu as changé la langue d’AFFiNE entre-temps.
 
 ### Sauvegarder le document complet
 

@@ -6,6 +6,7 @@ import {
 import { setSheetOpen } from '@affine/core/components/spreadsheet/model';
 import { useSpreadsheetMode } from '@affine/core/components/spreadsheet/spreadsheet';
 import { EditorService } from '@affine/core/modules/editor';
+import { useI18n } from '@affine/i18n';
 import track from '@affine/track';
 import type { DocMode } from '@blocksuite/affine/model';
 import { useLiveData, useService } from '@toeverything/infra';
@@ -23,17 +24,18 @@ const PageRadioItem: RadioItem = {
   label: 'Page',
   testId: 'switch-page-mode-button',
 };
-const items = [
-  PageRadioItem,
-  EdgelessRadioItem,
-  {
-    value: 'spreadsheet',
-    label: 'Tableur',
-    testId: 'switch-spreadsheet-mode-button',
-  },
-] satisfies RadioItem[];
-
 export const EditorModeSwitch = () => {
+  const t = useI18n();
+  const items = [
+    PageRadioItem,
+    EdgelessRadioItem,
+    {
+      value: 'spreadsheet',
+      label: t['com.affine.spreadsheet.name'](),
+      testId: 'switch-spreadsheet-mode-button',
+    },
+  ] satisfies RadioItem[];
+
   const { close } = useMobileMenuController();
   const editor = useService(EditorService).editor;
   const trash = useLiveData(editor.doc.trash$);

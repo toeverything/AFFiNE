@@ -1,3 +1,5 @@
+import { I18n } from '@affine/i18n';
+
 import { completeFormula, formulaCompletions } from './model';
 
 let listSequence = 0;
@@ -10,7 +12,10 @@ export function mountFormulaCompletion(
   list.className = 'spreadsheet-suggestions';
   list.id = `spreadsheet-formulas-${++listSequence}`;
   list.setAttribute('role', 'listbox');
-  list.setAttribute('aria-label', 'Fonctions du tableur');
+  list.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.formula.list']()
+  );
   list.hidden = true;
   surface.append(list);
   input.setAttribute('role', 'combobox');

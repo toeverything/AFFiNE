@@ -5095,6 +5095,1417 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.split-view-folder-warning.description"](): string;
     /**
+      * `(Empty)`
+      */
+    ["com.affine.spreadsheet.blank"](): string;
+    /**
+      * `Spreadsheet · Drag onto canvas`
+      */
+    ["com.affine.spreadsheet.canvas.drag"](): string;
+    /**
+      * `Spreadsheet on canvas`
+      */
+    ["com.affine.spreadsheet.canvas.grid"](): string;
+    /**
+      * `Move spreadsheet`
+      */
+    ["com.affine.spreadsheet.canvas.move"](): string;
+    /**
+      * `Edgeless`
+      */
+    ["com.affine.spreadsheet.canvas.name"](): string;
+    /**
+      * `Remove spreadsheet from canvas`
+      */
+    ["com.affine.spreadsheet.canvas.remove"](): string;
+    /**
+      * `Resize spreadsheet`
+      */
+    ["com.affine.spreadsheet.canvas.resize"](): string;
+    /**
+      * `Canvas unavailable`
+      */
+    ["com.affine.spreadsheet.canvas.unavailable"](): string;
+    /**
+      * `Cell`
+      */
+    ["com.affine.spreadsheet.cell"](): string;
+    /**
+      * `This action is unavailable for this chart.`
+      */
+    ["com.affine.spreadsheet.chart.action-error"](): string;
+    /**
+      * `Add row`
+      */
+    ["com.affine.spreadsheet.chart.add-row"](): string;
+    /**
+      * `Add series`
+      */
+    ["com.affine.spreadsheet.chart.add-series"](): string;
+    /**
+      * `Insert into page`
+      */
+    ["com.affine.spreadsheet.chart.add-to-page"](): string;
+    /**
+      * `Show this chart on the page and keep it linked to the spreadsheet`
+      */
+    ["com.affine.spreadsheet.chart.add-to-page-hint"](): string;
+    /**
+      * `Calculation`
+      */
+    ["com.affine.spreadsheet.chart.aggregate"](): string;
+    /**
+      * `Average`
+      */
+    ["com.affine.spreadsheet.chart.aggregation.average"](): string;
+    /**
+      * `Count`
+      */
+    ["com.affine.spreadsheet.chart.aggregation.count"](): string;
+    /**
+      * `Maximum`
+      */
+    ["com.affine.spreadsheet.chart.aggregation.maximum"](): string;
+    /**
+      * `Minimum`
+      */
+    ["com.affine.spreadsheet.chart.aggregation.minimum"](): string;
+    /**
+      * `Sum`
+      */
+    ["com.affine.spreadsheet.chart.aggregation.sum"](): string;
+    /**
+      * `Appearance`
+      */
+    ["com.affine.spreadsheet.chart.appearance"](): string;
+    /**
+      * `Automatic`
+      */
+    ["com.affine.spreadsheet.chart.auto"](): string;
+    /**
+      * `Background`
+      */
+    ["com.affine.spreadsheet.chart.background"](): string;
+    /**
+      * `Bar layout`
+      */
+    ["com.affine.spreadsheet.chart.bars"](): string;
+    /**
+      * `Grouped`
+      */
+    ["com.affine.spreadsheet.chart.bars.grouped"](): string;
+    /**
+      * `100% stacked`
+      */
+    ["com.affine.spreadsheet.chart.bars.percent"](): string;
+    /**
+      * `Stacked`
+      */
+    ["com.affine.spreadsheet.chart.bars.stacked"](): string;
+    /**
+      * `2D canvas unavailable`
+      */
+    ["com.affine.spreadsheet.chart.canvas-error"](): string;
+    /**
+      * `Categories`
+      */
+    ["com.affine.spreadsheet.chart.categories"](): string;
+    /**
+      * `Category`
+      */
+    ["com.affine.spreadsheet.chart.category"](): string;
+    /**
+      * `Show total in center`
+      */
+    ["com.affine.spreadsheet.chart.center"](): string;
+    /**
+      * `Choose a source`
+      */
+    ["com.affine.spreadsheet.chart.choose-source"](): string;
+    /**
+      * `Choose a data source for this chart.`
+      */
+    ["com.affine.spreadsheet.chart.choose-source-hint"](): string;
+    /**
+      * `Choose a table or database`
+      */
+    ["com.affine.spreadsheet.chart.choose-table"](): string;
+    /**
+      * `Column {{index}}`
+      */
+    ["com.affine.spreadsheet.chart.column"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Shared X range (optional)`
+      */
+    ["com.affine.spreadsheet.chart.common-x"](): string;
+    /**
+      * `Image copied.`
+      */
+    ["com.affine.spreadsheet.chart.copied"](): string;
+    /**
+      * `Copy as PNG`
+      */
+    ["com.affine.spreadsheet.chart.copy-image"](): string;
+    /**
+      * `Create chart`
+      */
+    ["com.affine.spreadsheet.chart.create"](): string;
+    /**
+      * `Dark`
+      */
+    ["com.affine.spreadsheet.chart.dark"](): string;
+    /**
+      * `Data`
+      */
+    ["com.affine.spreadsheet.chart.data"](): string;
+    /**
+      * `Data labels`
+      */
+    ["com.affine.spreadsheet.chart.data-labels"](): string;
+    /**
+      * `Database {{index}}`
+      */
+    ["com.affine.spreadsheet.chart.database"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Day`
+      */
+    ["com.affine.spreadsheet.chart.day"](): string;
+    /**
+      * `Delete chart`
+      */
+    ["com.affine.spreadsheet.chart.delete"](): string;
+    /**
+      * `Data · {{label}}{{series}}`
+      */
+    ["com.affine.spreadsheet.chart.details"](options: Readonly<{
+        label: string;
+        series: string;
+    }>): string;
+    /**
+      * `Download PNG`
+      */
+    ["com.affine.spreadsheet.chart.download-png"](): string;
+    /**
+      * `Download SVG`
+      */
+    ["com.affine.spreadsheet.chart.download-svg"](): string;
+    /**
+      * `Edit chart`
+      */
+    ["com.affine.spreadsheet.chart.edit"](): string;
+    /**
+      * `No numeric values to display.`
+      */
+    ["com.affine.spreadsheet.chart.empty"](): string;
+    /**
+      * `Choose a data source in settings.`
+      */
+    ["com.affine.spreadsheet.chart.empty-data"](): string;
+    /**
+      * `Existing chart`
+      */
+    ["com.affine.spreadsheet.chart.existing"](): string;
+    /**
+      * `Expand chart`
+      */
+    ["com.affine.spreadsheet.chart.expand"](): string;
+    /**
+      * `Export chart`
+      */
+    ["com.affine.spreadsheet.chart.export"](): string;
+    /**
+      * `This browser cannot export the chart.`
+      */
+    ["com.affine.spreadsheet.chart.export-error"](): string;
+    /**
+      * `Export as JSON`
+      */
+    ["com.affine.spreadsheet.chart.export-json"](): string;
+    /**
+      * `Export rows as CSV`
+      */
+    ["com.affine.spreadsheet.chart.export-rows"](): string;
+    /**
+      * `Chart filters`
+      */
+    ["com.affine.spreadsheet.chart.filter-title"](): string;
+    /**
+      * `Add filter`
+      */
+    ["com.affine.spreadsheet.chart.filter.add"](): string;
+    /**
+      * `All conditions`
+      */
+    ["com.affine.spreadsheet.chart.filter.all"](): string;
+    /**
+      * `Any condition`
+      */
+    ["com.affine.spreadsheet.chart.filter.any"](): string;
+    /**
+      * `Filter column`
+      */
+    ["com.affine.spreadsheet.chart.filter.column"](): string;
+    /**
+      * `Filter condition`
+      */
+    ["com.affine.spreadsheet.chart.filter.condition"](): string;
+    /**
+      * `Contains`
+      */
+    ["com.affine.spreadsheet.chart.filter.contains"](): string;
+    /**
+      * `Is not equal to`
+      */
+    ["com.affine.spreadsheet.chart.filter.different"](): string;
+    /**
+      * `Is empty`
+      */
+    ["com.affine.spreadsheet.chart.filter.empty"](): string;
+    /**
+      * `Is equal to`
+      */
+    ["com.affine.spreadsheet.chart.filter.equals"](): string;
+    /**
+      * `e.g. D2:D6`
+      */
+    ["com.affine.spreadsheet.chart.filter.example"](): string;
+    /**
+      * `Does not contain`
+      */
+    ["com.affine.spreadsheet.chart.filter.excludes"](): string;
+    /**
+      * `Is not empty`
+      */
+    ["com.affine.spreadsheet.chart.filter.filled"](): string;
+    /**
+      * `Is greater than`
+      */
+    ["com.affine.spreadsheet.chart.filter.greater"](): string;
+    /**
+      * `Is less than`
+      */
+    ["com.affine.spreadsheet.chart.filter.less"](): string;
+    /**
+      * `Filter range`
+      */
+    ["com.affine.spreadsheet.chart.filter.range"](): string;
+    /**
+      * `Show rows matching`
+      */
+    ["com.affine.spreadsheet.chart.filter.show"](): string;
+    /**
+      * `Filter value`
+      */
+    ["com.affine.spreadsheet.chart.filter.value"](): string;
+    /**
+      * `Filters`
+      */
+    ["com.affine.spreadsheet.chart.filters"](): string;
+    /**
+      * `Chart from spreadsheet`
+      */
+    ["com.affine.spreadsheet.chart.from-sheet"](): string;
+    /**
+      * `Link a chart to spreadsheet cells`
+      */
+    ["com.affine.spreadsheet.chart.from-sheet-description"](): string;
+    /**
+      * `Chart from a table`
+      */
+    ["com.affine.spreadsheet.chart.from-table"](): string;
+    /**
+      * `Link a chart to a table or database`
+      */
+    ["com.affine.spreadsheet.chart.from-table-description"](): string;
+    /**
+      * `Fill below the line`
+      */
+    ["com.affine.spreadsheet.chart.gradient"](): string;
+    /**
+      * `Gridlines`
+      */
+    ["com.affine.spreadsheet.chart.grid"](): string;
+    /**
+      * `Both axes`
+      */
+    ["com.affine.spreadsheet.chart.grid.both"](): string;
+    /**
+      * `Horizontal`
+      */
+    ["com.affine.spreadsheet.chart.grid.horizontal"](): string;
+    /**
+      * `Vertical`
+      */
+    ["com.affine.spreadsheet.chart.grid.vertical"](): string;
+    /**
+      * `Group by series`
+      */
+    ["com.affine.spreadsheet.chart.group-by"](): string;
+    /**
+      * `Group dates by`
+      */
+    ["com.affine.spreadsheet.chart.group-dates"](): string;
+    /**
+      * `Group matching labels`
+      */
+    ["com.affine.spreadsheet.chart.group-labels"](): string;
+    /**
+      * `Sort and group`
+      */
+    ["com.affine.spreadsheet.chart.grouping"](): string;
+    /**
+      * `Use first row as headers`
+      */
+    ["com.affine.spreadsheet.chart.header"](): string;
+    /**
+      * `Height`
+      */
+    ["com.affine.spreadsheet.chart.height"](): string;
+    /**
+      * `Extra large`
+      */
+    ["com.affine.spreadsheet.chart.height.extra-large"](): string;
+    /**
+      * `Large`
+      */
+    ["com.affine.spreadsheet.chart.height.large"](): string;
+    /**
+      * `Medium`
+      */
+    ["com.affine.spreadsheet.chart.height.medium"](): string;
+    /**
+      * `Small`
+      */
+    ["com.affine.spreadsheet.chart.height.small"](): string;
+    /**
+      * `Insert an image into the page`
+      */
+    ["com.affine.spreadsheet.chart.image-page"](): string;
+    /**
+      * `Import chart from JSON`
+      */
+    ["com.affine.spreadsheet.chart.import-json"](): string;
+    /**
+      * `Imported chart`
+      */
+    ["com.affine.spreadsheet.chart.imported"](): string;
+    /**
+      * `Insert chart`
+      */
+    ["com.affine.spreadsheet.chart.insert"](): string;
+    /**
+      * `Could not insert the chart.`
+      */
+    ["com.affine.spreadsheet.chart.insert-error"](): string;
+    /**
+      * `Insert into`
+      */
+    ["com.affine.spreadsheet.chart.insert-into"](): string;
+    /**
+      * `Insert a chart into the page`
+      */
+    ["com.affine.spreadsheet.chart.insert-page"](): string;
+    /**
+      * `Vary color intensity by value`
+      */
+    ["com.affine.spreadsheet.chart.intensity"](): string;
+    /**
+      * `The maximum must be greater than the minimum.`
+      */
+    ["com.affine.spreadsheet.chart.invalid-bounds"](): string;
+    /**
+      * `The chart file is invalid or too large.`
+      */
+    ["com.affine.spreadsheet.chart.invalid-file"](): string;
+    /**
+      * `Enter a number.`
+      */
+    ["com.affine.spreadsheet.chart.invalid-number"](): string;
+    /**
+      * `Label`
+      */
+    ["com.affine.spreadsheet.chart.label"](): string;
+    /**
+      * `Labels`
+      */
+    ["com.affine.spreadsheet.chart.labels"](): string;
+    /**
+      * `None`
+      */
+    ["com.affine.spreadsheet.chart.labels.none"](): string;
+    /**
+      * `Show legend`
+      */
+    ["com.affine.spreadsheet.chart.legend"](): string;
+    /**
+      * `Light`
+      */
+    ["com.affine.spreadsheet.chart.light"](): string;
+    /**
+      * `Maximum`
+      */
+    ["com.affine.spreadsheet.chart.maximum"](): string;
+    /**
+      * `Measure`
+      */
+    ["com.affine.spreadsheet.chart.measure"](): string;
+    /**
+      * `Minimum`
+      */
+    ["com.affine.spreadsheet.chart.minimum"](): string;
+    /**
+      * `Source unavailable.`
+      */
+    ["com.affine.spreadsheet.chart.missing-source"](): string;
+    /**
+      * `Month`
+      */
+    ["com.affine.spreadsheet.chart.month"](): string;
+    /**
+      * `+{{total}} categories`
+      */
+    ["com.affine.spreadsheet.chart.more-categories"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Move chart`
+      */
+    ["com.affine.spreadsheet.chart.move"](): string;
+    /**
+      * `Chart`
+      */
+    ["com.affine.spreadsheet.chart.name"](): string;
+    /**
+      * `Name`
+      */
+    ["com.affine.spreadsheet.chart.name-field"](): string;
+    /**
+      * `Add a table or database to this page to create a chart.`
+      */
+    ["com.affine.spreadsheet.chart.needs-table"](): string;
+    /**
+      * `New database`
+      */
+    ["com.affine.spreadsheet.chart.new-database"](): string;
+    /**
+      * `No visible categories`
+      */
+    ["com.affine.spreadsheet.chart.no-categories"](): string;
+    /**
+      * `No numeric values`
+      */
+    ["com.affine.spreadsheet.chart.no-numbers"](): string;
+    /**
+      * `No positive values`
+      */
+    ["com.affine.spreadsheet.chart.no-positive"](): string;
+    /**
+      * `No series`
+      */
+    ["com.affine.spreadsheet.chart.no-series"](): string;
+    /**
+      * `Series {{index}}`
+      */
+    ["com.affine.spreadsheet.chart.numbered-series"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Hide zero values`
+      */
+    ["com.affine.spreadsheet.chart.omit-zero"](): string;
+    /**
+      * `Labels (optional)`
+      */
+    ["com.affine.spreadsheet.chart.optional-labels"](): string;
+    /**
+      * `X range (optional)`
+      */
+    ["com.affine.spreadsheet.chart.optional-x"](): string;
+    /**
+      * `X values (optional)`
+      */
+    ["com.affine.spreadsheet.chart.optional-x-values"](): string;
+    /**
+      * `Chart options`
+      */
+    ["com.affine.spreadsheet.chart.options"](): string;
+    /**
+      * `Category ascending`
+      */
+    ["com.affine.spreadsheet.chart.order.category-asc"](): string;
+    /**
+      * `Category descending`
+      */
+    ["com.affine.spreadsheet.chart.order.category-desc"](): string;
+    /**
+      * `Source order`
+      */
+    ["com.affine.spreadsheet.chart.order.source"](): string;
+    /**
+      * `Value ascending`
+      */
+    ["com.affine.spreadsheet.chart.order.value-asc"](): string;
+    /**
+      * `Value descending`
+      */
+    ["com.affine.spreadsheet.chart.order.value-desc"](): string;
+    /**
+      * `Chart data`
+      */
+    ["com.affine.spreadsheet.chart.own-data"](): string;
+    /**
+      * `Chart values`
+      */
+    ["com.affine.spreadsheet.chart.own-values"](): string;
+    /**
+      * `Could not insert the chart. Try again from the spreadsheet.`
+      */
+    ["com.affine.spreadsheet.chart.page-error"](): string;
+    /**
+      * `{{first}}–{{last}} of {{total}}`
+      */
+    ["com.affine.spreadsheet.chart.pagination"](options: Readonly<{
+        first: string;
+        last: string;
+        total: string;
+    }>): string;
+    /**
+      * `Palette`
+      */
+    ["com.affine.spreadsheet.chart.palette"](): string;
+    /**
+      * `Blue`
+      */
+    ["com.affine.spreadsheet.chart.palette.blue"](): string;
+    /**
+      * `Multicolor`
+      */
+    ["com.affine.spreadsheet.chart.palette.colorful"](): string;
+    /**
+      * `Green`
+      */
+    ["com.affine.spreadsheet.chart.palette.green"](): string;
+    /**
+      * `Orange`
+      */
+    ["com.affine.spreadsheet.chart.palette.orange"](): string;
+    /**
+      * `Purple`
+      */
+    ["com.affine.spreadsheet.chart.palette.purple"](): string;
+    /**
+      * `One value per row`
+      */
+    ["com.affine.spreadsheet.chart.per-row"](): string;
+    /**
+      * `Percentage`
+      */
+    ["com.affine.spreadsheet.chart.percent"](): string;
+    /**
+      * `Place`
+      */
+    ["com.affine.spreadsheet.chart.place"](): string;
+    /**
+      * `Place on canvas`
+      */
+    ["com.affine.spreadsheet.chart.place-canvas"](): string;
+    /**
+      * `Could not export PNG`
+      */
+    ["com.affine.spreadsheet.chart.png-error"](): string;
+    /**
+      * `Preview`
+      */
+    ["com.affine.spreadsheet.chart.preview"](): string;
+    /**
+      * `Select up to {{limit}} cells in a single row or column. The X and Y ranges of each series must have the same length.`
+      */
+    ["com.affine.spreadsheet.chart.range-error"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `B2:B12 or B2:L2`
+      */
+    ["com.affine.spreadsheet.chart.range-example"](): string;
+    /**
+      * `Could not read the file.`
+      */
+    ["com.affine.spreadsheet.chart.read-error"](): string;
+    /**
+      * `Reference label`
+      */
+    ["com.affine.spreadsheet.chart.reference-name"](): string;
+    /**
+      * `Reference value`
+      */
+    ["com.affine.spreadsheet.chart.reference-value"](): string;
+    /**
+      * `Remove chart from canvas`
+      */
+    ["com.affine.spreadsheet.chart.remove-canvas"](): string;
+    /**
+      * `Remove series {{index}}`
+      */
+    ["com.affine.spreadsheet.chart.remove-series"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Remove chart from spreadsheet`
+      */
+    ["com.affine.spreadsheet.chart.remove-sheet"](): string;
+    /**
+      * `Remove from this view`
+      */
+    ["com.affine.spreadsheet.chart.remove-view"](): string;
+    /**
+      * `Resize chart`
+      */
+    ["com.affine.spreadsheet.chart.resize"](): string;
+    /**
+      * `Reuse a spreadsheet chart`
+      */
+    ["com.affine.spreadsheet.chart.reuse"](): string;
+    /**
+      * `+ Row`
+      */
+    ["com.affine.spreadsheet.chart.row"](): string;
+    /**
+      * `{{field}} · row {{index}}`
+      */
+    ["com.affine.spreadsheet.chart.row-field"](options: Readonly<{
+        field: string;
+        index: string;
+    }>): string;
+    /**
+      * `Running totals`
+      */
+    ["com.affine.spreadsheet.chart.running-total"](): string;
+    /**
+      * `Could not save the chart.`
+      */
+    ["com.affine.spreadsheet.chart.save-error"](): string;
+    /**
+      * `Scale and reference line`
+      */
+    ["com.affine.spreadsheet.chart.scale"](): string;
+    /**
+      * `Series`
+      */
+    ["com.affine.spreadsheet.chart.series"](): string;
+    /**
+      * `Series name`
+      */
+    ["com.affine.spreadsheet.chart.series-name"](): string;
+    /**
+      * `Series {{index}} name`
+      */
+    ["com.affine.spreadsheet.chart.series-name-index"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Series {{index}} X range`
+      */
+    ["com.affine.spreadsheet.chart.series-x-index"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Series {{index}} Y range`
+      */
+    ["com.affine.spreadsheet.chart.series-y-index"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Settings`
+      */
+    ["com.affine.spreadsheet.chart.settings"](): string;
+    /**
+      * `Chart settings`
+      */
+    ["com.affine.spreadsheet.chart.settings-button"](): string;
+    /**
+      * `Close settings`
+      */
+    ["com.affine.spreadsheet.chart.settings-close"](): string;
+    /**
+      * `Chart settings`
+      */
+    ["com.affine.spreadsheet.chart.settings-name"](): string;
+    /**
+      * `View data`
+      */
+    ["com.affine.spreadsheet.chart.show-data"](): string;
+    /**
+      * `Smooth lines`
+      */
+    ["com.affine.spreadsheet.chart.smooth"](): string;
+    /**
+      * `Sort by`
+      */
+    ["com.affine.spreadsheet.chart.sort"](): string;
+    /**
+      * `Data source`
+      */
+    ["com.affine.spreadsheet.chart.source"](): string;
+    /**
+      * `Chart’s own data`
+      */
+    ["com.affine.spreadsheet.chart.source.own"](): string;
+    /**
+      * `Linked to spreadsheet`
+      */
+    ["com.affine.spreadsheet.chart.source.sheet"](): string;
+    /**
+      * `Linked to a table on the page`
+      */
+    ["com.affine.spreadsheet.chart.source.table"](): string;
+    /**
+      * `Standalone chart`
+      */
+    ["com.affine.spreadsheet.chart.standalone"](): string;
+    /**
+      * `Style`
+      */
+    ["com.affine.spreadsheet.chart.style"](): string;
+    /**
+      * `Table {{index}}`
+      */
+    ["com.affine.spreadsheet.chart.table"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Chart title`
+      */
+    ["com.affine.spreadsheet.chart.title"](): string;
+    /**
+      * `e.g. Monthly budget`
+      */
+    ["com.affine.spreadsheet.chart.title-example"](): string;
+    /**
+      * `Transparent`
+      */
+    ["com.affine.spreadsheet.chart.transparent"](): string;
+    /**
+      * `Chart type`
+      */
+    ["com.affine.spreadsheet.chart.type"](): string;
+    /**
+      * `Area`
+      */
+    ["com.affine.spreadsheet.chart.type.area"](): string;
+    /**
+      * `Horizontal bar`
+      */
+    ["com.affine.spreadsheet.chart.type.bar"](): string;
+    /**
+      * `Column`
+      */
+    ["com.affine.spreadsheet.chart.type.column"](): string;
+    /**
+      * `Doughnut`
+      */
+    ["com.affine.spreadsheet.chart.type.doughnut"](): string;
+    /**
+      * `Line`
+      */
+    ["com.affine.spreadsheet.chart.type.line"](): string;
+    /**
+      * `Number`
+      */
+    ["com.affine.spreadsheet.chart.type.number"](): string;
+    /**
+      * `Pie`
+      */
+    ["com.affine.spreadsheet.chart.type.pie"](): string;
+    /**
+      * `Scatter (XY)`
+      */
+    ["com.affine.spreadsheet.chart.type.scatter"](): string;
+    /**
+      * `Chart types`
+      */
+    ["com.affine.spreadsheet.chart.types"](): string;
+    /**
+      * `Chart unavailable`
+      */
+    ["com.affine.spreadsheet.chart.unavailable"](): string;
+    /**
+      * `Insertion is unavailable`
+      */
+    ["com.affine.spreadsheet.chart.unavailable-insert"](): string;
+    /**
+      * `Give each series a different name.`
+      */
+    ["com.affine.spreadsheet.chart.unique-name"](): string;
+    /**
+      * `Use the shared X range`
+      */
+    ["com.affine.spreadsheet.chart.use-x"](): string;
+    /**
+      * `Value`
+      */
+    ["com.affine.spreadsheet.chart.value"](): string;
+    /**
+      * `Values`
+      */
+    ["com.affine.spreadsheet.chart.values"](): string;
+    /**
+      * `Chart views`
+      */
+    ["com.affine.spreadsheet.chart.views"](): string;
+    /**
+      * `Visible categories`
+      */
+    ["com.affine.spreadsheet.chart.visible-categories"](): string;
+    /**
+      * `Visible series`
+      */
+    ["com.affine.spreadsheet.chart.visible-series"](): string;
+    /**
+      * `X axis`
+      */
+    ["com.affine.spreadsheet.chart.x-axis"](): string;
+    /**
+      * `X-axis title`
+      */
+    ["com.affine.spreadsheet.chart.x-title"](): string;
+    /**
+      * `X values`
+      */
+    ["com.affine.spreadsheet.chart.x-values"](): string;
+    /**
+      * `Y axis`
+      */
+    ["com.affine.spreadsheet.chart.y-axis"](): string;
+    /**
+      * `Y range`
+      */
+    ["com.affine.spreadsheet.chart.y-range"](): string;
+    /**
+      * `Series (Y axis)`
+      */
+    ["com.affine.spreadsheet.chart.y-series"](): string;
+    /**
+      * `Y-axis title`
+      */
+    ["com.affine.spreadsheet.chart.y-title"](): string;
+    /**
+      * `Year`
+      */
+    ["com.affine.spreadsheet.chart.year"](): string;
+    /**
+      * `Add checkbox`
+      */
+    ["com.affine.spreadsheet.checkbox.add"](): string;
+    /**
+      * `Checkbox {{address}}`
+      */
+    ["com.affine.spreadsheet.checkbox.address"](options: {
+        readonly address: string;
+    }): string;
+    /**
+      * `Checked`
+      */
+    ["com.affine.spreadsheet.checkbox.checked"](): string;
+    /**
+      * `Choose a blank cell or a TRUE or FALSE value.`
+      */
+    ["com.affine.spreadsheet.checkbox.invalid"](): string;
+    /**
+      * `Checkbox`
+      */
+    ["com.affine.spreadsheet.checkbox.name"](): string;
+    /**
+      * `Remove checkbox`
+      */
+    ["com.affine.spreadsheet.checkbox.remove"](): string;
+    /**
+      * `Unchecked`
+      */
+    ["com.affine.spreadsheet.checkbox.unchecked"](): string;
+    /**
+      * `Close`
+      */
+    ["com.affine.spreadsheet.close"](): string;
+    /**
+      * `The file exceeds the spreadsheet dimensions.`
+      */
+    ["com.affine.spreadsheet.csv.bounds"](): string;
+    /**
+      * `Import at A1`
+      */
+    ["com.affine.spreadsheet.csv.confirm"](): string;
+    /**
+      * `The CSV file is empty.`
+      */
+    ["com.affine.spreadsheet.csv.empty"](): string;
+    /**
+      * `Month;Sales
+    January;12
+    February;24
+    March;21`
+      */
+    ["com.affine.spreadsheet.csv.example"](): string;
+    /**
+      * `Export as CSV`
+      */
+    ["com.affine.spreadsheet.csv.export"](): string;
+    /**
+      * `Could not export CSV.`
+      */
+    ["com.affine.spreadsheet.csv.export-error"](): string;
+    /**
+      * `Could not import CSV.`
+      */
+    ["com.affine.spreadsheet.csv.failure"](): string;
+    /**
+      * `The CSV file exceeds 10 MB.`
+      */
+    ["com.affine.spreadsheet.csv.file-too-large"](): string;
+    /**
+      * `Invalid CSV header.`
+      */
+    ["com.affine.spreadsheet.csv.header"](): string;
+    /**
+      * `Import CSV`
+      */
+    ["com.affine.spreadsheet.csv.import"](): string;
+    /**
+      * `Could not import the data.`
+      */
+    ["com.affine.spreadsheet.csv.import-error"](): string;
+    /**
+      * `{{total}} cells imported.`
+      */
+    ["com.affine.spreadsheet.csv.imported-many"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `1 cell imported.`
+      */
+    ["com.affine.spreadsheet.csv.imported-one"](): string;
+    /**
+      * `Incomplete CSV row.`
+      */
+    ["com.affine.spreadsheet.csv.incomplete"](): string;
+    /**
+      * `Data to import`
+      */
+    ["com.affine.spreadsheet.csv.input"](): string;
+    /**
+      * `Invalid CSV cell address.`
+      */
+    ["com.affine.spreadsheet.csv.invalid-address"](): string;
+    /**
+      * `Invalid CSV quoting.`
+      */
+    ["com.affine.spreadsheet.csv.invalid-quotes"](): string;
+    /**
+      * `Invalid CSV address or value.`
+      */
+    ["com.affine.spreadsheet.csv.invalid-row"](): string;
+    /**
+      * `Load example`
+      */
+    ["com.affine.spreadsheet.csv.load-example"](): string;
+    /**
+      * `Paste data`
+      */
+    ["com.affine.spreadsheet.csv.paste"](): string;
+    /**
+      * `Paste two spreadsheet columns or CSV text.`
+      */
+    ["com.affine.spreadsheet.csv.placeholder"](): string;
+    /**
+      * `Import starts at A1 and replaces the cells covered by the incoming data.`
+      */
+    ["com.affine.spreadsheet.csv.replace"](): string;
+    /**
+      * `Add data to import.`
+      */
+    ["com.affine.spreadsheet.csv.required"](): string;
+    /**
+      * `CSV imported into the spreadsheet.`
+      */
+    ["com.affine.spreadsheet.csv.success"](): string;
+    /**
+      * `The data exceeds 10 MB.`
+      */
+    ["com.affine.spreadsheet.csv.too-large"](): string;
+    /**
+      * `A quoted CSV field was left open.`
+      */
+    ["com.affine.spreadsheet.csv.unclosed"](): string;
+    /**
+      * `Set as default`
+      */
+    ["com.affine.spreadsheet.default"](): string;
+    /**
+      * `✓ Default view`
+      */
+    ["com.affine.spreadsheet.default-active"](): string;
+    /**
+      * `Choose the view shown when opening this document`
+      */
+    ["com.affine.spreadsheet.default-hint"](): string;
+    /**
+      * `1,048,576 rows · 16,384 columns`
+      */
+    ["com.affine.spreadsheet.dimensions"](): string;
+    /**
+      * `Document spreadsheet`
+      */
+    ["com.affine.spreadsheet.document"](): string;
+    /**
+      * `Edit`
+      */
+    ["com.affine.spreadsheet.edit"](): string;
+    /**
+      * `Edit {{address}}`
+      */
+    ["com.affine.spreadsheet.edit-cell"](options: {
+        readonly address: string;
+    }): string;
+    /**
+      * `Select **Edgeless** at the top of the document. Double-click the doughnut chart. In **Data**, edit the order count for Store. The table in Page view shows the updated number.`
+      */
+    ["com.affine.spreadsheet.example.canvas-edit"](): string;
+    /**
+      * `To create a chart on the canvas, add a table to a note. In the bottom toolbar, choose **Insert chart → Chart from a table**. Select the source, categories and values, then choose **Insert**.`
+      */
+    ["com.affine.spreadsheet.example.canvas-insert"](): string;
+    /**
+      * `On the canvas`
+      */
+    ["com.affine.spreadsheet.example.canvas-title"](): string;
+    /**
+      * `Channel`
+      */
+    ["com.affine.spreadsheet.example.channel"](): string;
+    /**
+      * `Open **Data** on the chart below. Change 18 to 24 in **B3** and press Enter. Switch back to **Chart** to see February’s bar grow.`
+      */
+    ["com.affine.spreadsheet.example.edit"](): string;
+    /**
+      * `To use a file, open the document’s **…** menu in Spreadsheet and choose **Import CSV**. Click **Insert chart**. Under **Settings → Data**, use A2:A4 for the months and B2:B4 for sales. Extend the ranges when you add rows.`
+      */
+    ["com.affine.spreadsheet.example.import-file"](): string;
+    /**
+      * `In Spreadsheet, choose **Paste data**, then **Load example**. Click **Import at A1**. March sales change to 21. You can also paste two columns copied from your own spreadsheet.`
+      */
+    ["com.affine.spreadsheet.example.import-paste"](): string;
+    /**
+      * `Try an import`
+      */
+    ["com.affine.spreadsheet.example.import-title"](): string;
+    /**
+      * `Market`
+      */
+    ["com.affine.spreadsheet.example.market"](): string;
+    /**
+      * `Online`
+      */
+    ["com.affine.spreadsheet.example.online"](): string;
+    /**
+      * `Orders`
+      */
+    ["com.affine.spreadsheet.example.orders"](): string;
+    /**
+      * `Orders by channel`
+      */
+    ["com.affine.spreadsheet.example.orders-by-channel"](): string;
+    /**
+      * `The example page is unavailable.`
+      */
+    ["com.affine.spreadsheet.example.page-error"](): string;
+    /**
+      * `Choose **Chart from spreadsheet** to plot the document’s cells in Page or Edgeless. To reuse an existing chart, click **Insert into page** below the chart in Spreadsheet. To add it to the canvas, open the chart’s **…** menu and choose **Place on canvas**.`
+      */
+    ["com.affine.spreadsheet.example.reuse"](): string;
+    /**
+      * `Month;Sales
+    January;12
+    February;18
+    March;15`
+      */
+    ["com.affine.spreadsheet.example.sales-data"](): string;
+    /**
+      * `From a spreadsheet to a chart`
+      */
+    ["com.affine.spreadsheet.example.sheet-title"](): string;
+    /**
+      * `Store`
+      */
+    ["com.affine.spreadsheet.example.store"](): string;
+    /**
+      * `Select **Spreadsheet** at the top of the document. B3 now shows 24, and the same chart appears below the cells. Try a line chart under **Settings → Style**. In Edgeless, the orders chart is on the right.`
+      */
+    ["com.affine.spreadsheet.example.style"](): string;
+    /**
+      * `Double-click the quantity in the **Online** row, change 6 to 10 and click outside the table. The corresponding slice grows in the doughnut chart.`
+      */
+    ["com.affine.spreadsheet.example.table-edit"](): string;
+    /**
+      * `The example table is unavailable.`
+      */
+    ["com.affine.spreadsheet.example.table-error"](): string;
+    ["com.affine.spreadsheet.example.table-setup"](): string;
+    /**
+      * `From a table on the page to a chart`
+      */
+    ["com.affine.spreadsheet.example.table-title"](): string;
+    /**
+      * `Explore charts`
+      */
+    ["com.affine.spreadsheet.example.title"](): string;
+    /**
+      * `Fill color`
+      */
+    ["com.affine.spreadsheet.format.background"](): string;
+    /**
+      * `Bold`
+      */
+    ["com.affine.spreadsheet.format.bold"](): string;
+    /**
+      * `Center`
+      */
+    ["com.affine.spreadsheet.format.center"](): string;
+    /**
+      * `Clear formatting`
+      */
+    ["com.affine.spreadsheet.format.clear"](): string;
+    /**
+      * `Italic`
+      */
+    ["com.affine.spreadsheet.format.italic"](): string;
+    /**
+      * `Align left`
+      */
+    ["com.affine.spreadsheet.format.left"](): string;
+    /**
+      * `Align right`
+      */
+    ["com.affine.spreadsheet.format.right"](): string;
+    /**
+      * `Strikethrough`
+      */
+    ["com.affine.spreadsheet.format.strike"](): string;
+    /**
+      * `Text color`
+      */
+    ["com.affine.spreadsheet.format.text-color"](): string;
+    /**
+      * `Cell formatting`
+      */
+    ["com.affine.spreadsheet.format.toolbar"](): string;
+    /**
+      * `Underline`
+      */
+    ["com.affine.spreadsheet.format.underline"](): string;
+    /**
+      * `Return the absolute value`
+      */
+    ["com.affine.spreadsheet.formula.abs"](): string;
+    /**
+      * `Check whether all conditions are true`
+      */
+    ["com.affine.spreadsheet.formula.and"](): string;
+    /**
+      * `Calculate the average`
+      */
+    ["com.affine.spreadsheet.formula.average"](): string;
+    /**
+      * `Join text`
+      */
+    ["com.affine.spreadsheet.formula.concat"](): string;
+    /**
+      * `Count numbers`
+      */
+    ["com.affine.spreadsheet.formula.count"](): string;
+    /**
+      * `Count non-empty cells`
+      */
+    ["com.affine.spreadsheet.formula.counta"](): string;
+    /**
+      * `Count cells matching a condition`
+      */
+    ["com.affine.spreadsheet.formula.countif"](): string;
+    /**
+      * `Choose a result based on a condition`
+      */
+    ["com.affine.spreadsheet.formula.if"](): string;
+    /**
+      * `Replace an error with another value`
+      */
+    ["com.affine.spreadsheet.formula.iferror"](): string;
+    /**
+      * `Value or formula`
+      */
+    ["com.affine.spreadsheet.formula.input"](): string;
+    /**
+      * `Spreadsheet functions`
+      */
+    ["com.affine.spreadsheet.formula.list"](): string;
+    /**
+      * `Find the maximum`
+      */
+    ["com.affine.spreadsheet.formula.max"](): string;
+    /**
+      * `Find the minimum`
+      */
+    ["com.affine.spreadsheet.formula.min"](): string;
+    /**
+      * `Check whether any condition is true`
+      */
+    ["com.affine.spreadsheet.formula.or"](): string;
+    /**
+      * `Round a number`
+      */
+    ["com.affine.spreadsheet.formula.round"](): string;
+    /**
+      * `Add values`
+      */
+    ["com.affine.spreadsheet.formula.sum"](): string;
+    /**
+      * `Add values matching a condition`
+      */
+    ["com.affine.spreadsheet.formula.sumif"](): string;
+    /**
+      * `Go to cell`
+      */
+    ["com.affine.spreadsheet.go-to"](): string;
+    /**
+      * `Spreadsheet cells`
+      */
+    ["com.affine.spreadsheet.grid"](): string;
+    /**
+      * `Image on page`
+      */
+    ["com.affine.spreadsheet.image-on-page"](): string;
+    /**
+      * `Insert`
+      */
+    ["com.affine.spreadsheet.insert"](): string;
+    /**
+      * `Enter an address from A1 to XFD1048576.`
+      */
+    ["com.affine.spreadsheet.invalid-address"](): string;
+    /**
+      * `Library`
+      */
+    ["com.affine.spreadsheet.library"](): string;
+    /**
+      * `Link a spreadsheet cell`
+      */
+    ["com.affine.spreadsheet.link.action"](): string;
+    /**
+      * `Enter a cell address from A1 to XFD1048576.`
+      */
+    ["com.affine.spreadsheet.link.address"](): string;
+    /**
+      * `Spreadsheet cell`
+      */
+    ["com.affine.spreadsheet.link.cell"](): string;
+    /**
+      * `Link`
+      */
+    ["com.affine.spreadsheet.link.confirm"](): string;
+    /**
+      * `Link or edit a spreadsheet reference`
+      */
+    ["com.affine.spreadsheet.link.edit"](): string;
+    /**
+      * `Open {{address}} in the spreadsheet`
+      */
+    ["com.affine.spreadsheet.link.open"](options: {
+        readonly address: string;
+    }): string;
+    /**
+      * `Remove link`
+      */
+    ["com.affine.spreadsheet.link.remove"](): string;
+    /**
+      * `Spreadsheet`
+      */
+    ["com.affine.spreadsheet.name"](): string;
+    /**
+      * `New spreadsheet`
+      */
+    ["com.affine.spreadsheet.new"](): string;
+    /**
+      * `Open a new document in Spreadsheet view`
+      */
+    ["com.affine.spreadsheet.new-description"](): string;
+    /**
+      * `Next`
+      */
+    ["com.affine.spreadsheet.next"](): string;
+    /**
+      * `No`
+      */
+    ["com.affine.spreadsheet.no"](): string;
+    /**
+      * `None`
+      */
+    ["com.affine.spreadsheet.none"](): string;
+    /**
+      * `Open spreadsheet`
+      */
+    ["com.affine.spreadsheet.open"](): string;
+    /**
+      * `Open Spreadsheet tab`
+      */
+    ["com.affine.spreadsheet.open-tab"](): string;
+    /**
+      * `Optional`
+      */
+    ["com.affine.spreadsheet.optional"](): string;
+    /**
+      * `Page`
+      */
+    ["com.affine.spreadsheet.page"](): string;
+    /**
+      * `Previous`
+      */
+    ["com.affine.spreadsheet.previous"](): string;
+    /**
+      * `This document is read-only`
+      */
+    ["com.affine.spreadsheet.readonly"](): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.spreadsheet.remove"](): string;
+    /**
+      * `Row`
+      */
+    ["com.affine.spreadsheet.row"](): string;
+    /**
+      * `Row {{index}}`
+      */
+    ["com.affine.spreadsheet.row-number"](options: {
+        readonly index: string;
+    }): string;
+    /**
+      * `Source`
+      */
+    ["com.affine.spreadsheet.source"](): string;
+    /**
+      * `Document unavailable`
+      */
+    ["com.affine.spreadsheet.unavailable"](): string;
+    /**
+      * `Spreadsheet viewport`
+      */
+    ["com.affine.spreadsheet.viewport"](): string;
+    /**
+      * `Yes`
+      */
+    ["com.affine.spreadsheet.yes"](): string;
+    /**
       * `Do not show this again`
       */
     ["do-not-show-this-again"](): string;

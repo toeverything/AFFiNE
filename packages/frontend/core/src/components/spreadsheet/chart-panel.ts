@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import { nanoid } from 'nanoid';
 
 import { chartFieldGroup, createChartEditor } from './chart-editor';
@@ -115,8 +116,8 @@ export function mountChartDialog(
 
   const title = document.createElement('input');
   title.maxLength = 120;
-  title.placeholder = 'Ex. Budget par mois';
-  const titleField = field('Titre du graphique', title);
+  title.placeholder = I18n['com.affine.spreadsheet.chart.title-example']();
+  const titleField = field(I18n['com.affine.spreadsheet.chart.title'](), title);
   titleField.label.className = 'spreadsheet-chart-title-field';
   form.prepend(titleField.label);
   const type = document.createElement('select');
@@ -129,12 +130,18 @@ export function mountChartDialog(
   const labels = document.createElement('input');
   labels.maxLength = chartRangeLength;
   labels.placeholder = 'A2:A6';
-  const labelsField = field('Libellés', labels);
+  const labelsField = field(
+    I18n['com.affine.spreadsheet.chart.labels'](),
+    labels
+  );
   const values = document.createElement('input');
   values.maxLength = chartRangeLength;
   values.required = true;
   values.placeholder = 'B2:B6';
-  const valuesField = field('Valeurs', values);
+  const valuesField = field(
+    I18n['com.affine.spreadsheet.chart.values'](),
+    values
+  );
   const aggregation = document.createElement('select');
   for (const [value, label] of Object.entries(chartAggregations)) {
     const option = document.createElement('option');
@@ -142,22 +149,34 @@ export function mountChartDialog(
     option.textContent = label;
     aggregation.append(option);
   }
-  const aggregationField = field('Calcul', aggregation);
+  const aggregationField = field(
+    I18n['com.affine.spreadsheet.chart.aggregate'](),
+    aggregation
+  );
   const series = document.createElement('input');
   series.maxLength = chartRangeLength;
   series.placeholder = 'C2:C6';
-  const seriesField = field('Grouper par série', series);
+  const seriesField = field(
+    I18n['com.affine.spreadsheet.chart.group-by'](),
+    series
+  );
   const firstName = document.createElement('input');
   firstName.maxLength = 100;
-  firstName.placeholder = 'Facultatif';
-  const firstNameField = field('Nom de la série', firstName);
+  firstName.placeholder = I18n['com.affine.spreadsheet.optional']();
+  const firstNameField = field(
+    I18n['com.affine.spreadsheet.chart.series-name'](),
+    firstName
+  );
   const named = chartSeriesForm(
     () => ({ name: firstName.value.trim(), y: values.value.trim() }),
     showAxes
   );
-  const x = chartFieldGroup('Axe X', labelsField.label);
+  const x = chartFieldGroup(
+    I18n['com.affine.spreadsheet.chart.x-axis'](),
+    labelsField.label
+  );
   const y = chartFieldGroup(
-    'Axe Y',
+    I18n['com.affine.spreadsheet.chart.y-axis'](),
     firstNameField.label,
     valuesField.label,
     aggregationField.label,
@@ -178,7 +197,9 @@ export function mountChartDialog(
     linkedLoaded = true;
   }
   if (source && ownForm) {
-    data.prepend(field('Source des données', source).label);
+    data.prepend(
+      field(I18n['com.affine.spreadsheet.chart.source'](), source).label
+    );
     data.append(ownForm.node);
     source.onchange = () => {
       if (source.value === 'table' && note?.alternateTable) {
@@ -215,8 +236,13 @@ export function mountChartDialog(
     valuesField.label.toggleAttribute('hidden', namedSeries);
     named.node.hidden = own || (!namedSeries && number);
     named.showXY(xy);
-    x.legend.textContent = circular ? 'Catégories' : 'Axe X';
-    y.legend.textContent = number || circular ? 'Mesure' : 'Axe Y';
+    x.legend.textContent = circular
+      ? I18n['com.affine.spreadsheet.chart.categories']()
+      : I18n['com.affine.spreadsheet.chart.x-axis']();
+    y.legend.textContent =
+      number || circular
+        ? I18n['com.affine.spreadsheet.chart.measure']()
+        : I18n['com.affine.spreadsheet.chart.y-axis']();
     aggregationField.label.toggleAttribute('hidden', xy);
     seriesField.label.toggleAttribute(
       'hidden',
@@ -227,11 +253,11 @@ export function mountChartDialog(
     settings.update();
     labelsField.caption.textContent = namedSeries
       ? xy
-        ? 'Plage X commune (facultative)'
-        : 'Plage X (facultative)'
+        ? I18n['com.affine.spreadsheet.chart.common-x']()
+        : I18n['com.affine.spreadsheet.chart.optional-x']()
       : xy
-        ? 'Valeurs X (facultatif)'
-        : 'Libellés (facultatif)';
+        ? I18n['com.affine.spreadsheet.chart.optional-x-values']()
+        : I18n['com.affine.spreadsheet.chart.optional-labels']();
   }
   type.onchange = aggregation.onchange = showAxes;
   for (const input of [labels, values, series]) {
@@ -247,7 +273,10 @@ export function mountChartDialog(
       option.textContent = label;
       destination.append(option);
     });
-    data.prepend(field('Insérer dans', destination).label);
+    data.prepend(
+      field(I18n['com.affine.spreadsheet.chart.insert-into'](), destination)
+        .label
+    );
   }
   const settings = chartSettingsForm(type, aggregation, {
     sheet: true,
@@ -287,13 +316,13 @@ export function mountChartDialog(
       style: settings.read().style,
     };
   }
-  const save = button('Insérer');
+  const save = button(I18n['com.affine.spreadsheet.insert']());
   save.classList.add('spreadsheet-primary-action');
   const controls = document.createElement('div');
   controls.className = 'spreadsheet-chart-toolbar spreadsheet-chart-submit';
   controls.append(
     save,
-    button('Annuler', () => panel.close())
+    button(I18n['Cancel'](), () => panel.close())
   );
   form.append(status, controls);
 
@@ -302,7 +331,7 @@ export function mountChartDialog(
       note?.save(source);
       panel.close();
     } catch {
-      status.textContent = 'Enregistrement du graphique impossible.';
+      status.textContent = I18n['com.affine.spreadsheet.chart.save-error']();
     }
   }
 
@@ -317,7 +346,7 @@ export function mountChartDialog(
       if (panel.open) panel.close();
     } catch {
       if (created) map.delete(key);
-      status.textContent = 'Insertion du graphique impossible.';
+      status.textContent = I18n['com.affine.spreadsheet.chart.insert-error']();
     } finally {
       busy = false;
       form.inert = false;
@@ -342,14 +371,20 @@ export function mountChartDialog(
     const options = readOptions();
     const ranges = options.rangeSeries;
     const names = ranges?.map(
-      ({ name }, index) => name || `Série ${index + 1}`
+      ({ name }, index) =>
+        name ||
+        I18n['com.affine.spreadsheet.chart.numbered-series']({
+          index: String(index + 1),
+        })
     );
     if (names && new Set(names).size !== names.length) {
-      status.textContent = 'Donne un nom différent à chaque série.';
+      status.textContent = I18n['com.affine.spreadsheet.chart.unique-name']();
       return;
     }
     if (!validChartRanges(options)) {
-      status.textContent = `Choisis des plages sur une ligne ou une colonne (jusqu’à ${chartPointLimit} cellules). Pour chaque série, les axes X et Y doivent avoir la même longueur.`;
+      status.textContent = I18n['com.affine.spreadsheet.chart.range-error']({
+        limit: String(chartPointLimit),
+      });
       return;
     }
     if (note) {
@@ -378,20 +413,22 @@ export function mountChartDialog(
         if (!panel.open || disposed) return;
         if (!snapshot) {
           status.textContent =
-            'Fichier de graphique invalide ou trop volumineux.';
+            I18n['com.affine.spreadsheet.chart.invalid-file']();
           return;
         }
         await store({ kind: 'snapshot', snapshot });
       } catch {
-        status.textContent = 'Lecture du fichier impossible.';
+        status.textContent = I18n['com.affine.spreadsheet.chart.read-error']();
       }
     };
     const reuseLabel = document.createElement('label');
-    reuseLabel.append('Graphique existant', reuse);
+    reuseLabel.append(I18n['com.affine.spreadsheet.chart.existing'](), reuse);
     library.append(
-      button('Importer un graphique JSON', () => file.click()),
+      button(I18n['com.affine.spreadsheet.chart.import-json'](), () =>
+        file.click()
+      ),
       reuseLabel,
-      button('Placer', async () => {
+      button(I18n['com.affine.spreadsheet.chart.place'](), async () => {
         if (!map.has(reuse.value)) return;
         await place(reuse.value);
       }),
@@ -419,8 +456,11 @@ export function mountChartDialog(
       const appearance =
         note?.mode === 'own' ? (note.own ?? options) : (options ?? note?.own);
       heading.textContent =
-        key || note ? 'Modifier le graphique' : 'Insérer un graphique';
-      save.textContent = key || note ? 'Enregistrer' : 'Insérer';
+        key || note
+          ? I18n['com.affine.spreadsheet.chart.edit']()
+          : I18n['com.affine.spreadsheet.chart.insert']();
+      save.textContent =
+        key || note ? I18n['Save']() : I18n['com.affine.spreadsheet.insert']();
       title.value = appearance?.title ?? '';
       type.value = initialType ?? appearance?.type ?? 'bar';
       ownForm?.set(note?.own?.rows ?? newOwnChart().rows);
@@ -437,7 +477,8 @@ export function mountChartDialog(
             option.textContent =
               (chart.kind === 'range'
                 ? chart.options.title
-                : chart.snapshot.title) || 'Graphique';
+                : chart.snapshot.title) ||
+              I18n['com.affine.spreadsheet.chart.name']();
             return option;
           })
         );

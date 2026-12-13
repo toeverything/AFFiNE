@@ -28,7 +28,7 @@ export function createDatabaseOptionsConfig(framework: FrameworkProvider) {
         0,
         createCopyLinkToBlockMenuItem(framework, model),
         menu.action({
-          name: 'Créer un graphique',
+          name: I18n['com.affine.spreadsheet.chart.create'](),
           prefix: ChartPanelIcon(),
           hide: () => model.store.readonly,
           select: () => {

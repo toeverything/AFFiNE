@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import { TableDataManager } from '@blocksuite/affine/blocks/table';
 import type { NoteBlockModel, TableBlockModel } from '@blocksuite/affine/model';
 import { type Store, Text } from '@blocksuite/affine/store';
@@ -10,7 +11,8 @@ import type { DocCreateOptions } from '../../modules/doc/types';
 import { chartBlockFlavour } from './model';
 import { defaultTableChart } from './table-source';
 
-export const chartExampleTitle = 'Découvrir les graphiques';
+export const chartExampleTitle = () =>
+  I18n['com.affine.spreadsheet.example.title']();
 
 function paragraph(store: Store, parent: string, value: string, type = 'text') {
   const text = new Text(
@@ -29,10 +31,13 @@ function addOrdersTable(store: Store, note: string) {
   const manager = new TableDataManager(table);
   manager.addNColumn(2);
   const orders = [
-    ['Canal', 'Commandes'],
-    ['Boutique', '9'],
-    ['En ligne', '6'],
-    ['Marché', '3'],
+    [
+      I18n['com.affine.spreadsheet.example.channel'](),
+      I18n['com.affine.spreadsheet.example.orders'](),
+    ],
+    [I18n['com.affine.spreadsheet.example.store'](), '9'],
+    [I18n['com.affine.spreadsheet.example.online'](), '6'],
+    [I18n['com.affine.spreadsheet.example.market'](), '3'],
   ];
   orders.forEach((values, index) => {
     const row = manager.addRow(index - 1);
@@ -41,13 +46,14 @@ function addOrdersTable(store: Store, note: string) {
     });
   });
   const options = defaultTableChart(store, 'donut', id);
-  if (!options) throw new Error('Tableau de l’exemple indisponible.');
+  if (!options)
+    throw new Error(I18n['com.affine.spreadsheet.example.table-error']());
   store.addBlock(
     chartBlockFlavour,
     {
       tableChart: {
         ...options,
-        title: 'Commandes par canal',
+        title: I18n['com.affine.spreadsheet.example.orders-by-channel'](),
         style: { palette: 'colorful', labels: 'value', legend: true },
       },
     },
@@ -57,50 +63,55 @@ function addOrdersTable(store: Store, note: string) {
 
 export function chartExampleOptions(): DocCreateOptions {
   return {
-    title: chartExampleTitle,
+    title: chartExampleTitle(),
     primaryMode: 'page',
     docProps: {
-      paragraph: { type: 'h2', text: new Text('Du tableur au graphique') },
+      paragraph: {
+        type: 'h2',
+        text: new Text(I18n['com.affine.spreadsheet.example.sheet-title']()),
+      },
       onStoreLoad(store, { noteId }) {
         const note = store.getModelById(noteId) as NoteBlockModel;
         store.updateBlock(note, { xywh: '[0,0,500,420]' });
         const map = sheetMap({ doc: { yDoc: store.spaceDoc } });
         importSpreadsheetCsv(
           map,
-          'Mois;Ventes\nJanvier;12\nFévrier;18\nMars;15'
+          I18n['com.affine.spreadsheet.example.sales-data']()
         );
         const key = createSheetChart(map);
         placeChart(map, key, 'sheet', [192, 326], 360, 248);
-        paragraph(
-          store,
-          noteId,
-          'Ouvre **Données** sur le graphique ci-dessous. Sur la ligne **B3**, remplace 18 par 24 et valide avec Entrée. Reviens à **Graphique** pour voir la barre de février monter.'
-        );
+        paragraph(store, noteId, I18n['com.affine.spreadsheet.example.edit']());
         store.addBlock(chartBlockFlavour, { sheetChart: key }, noteId);
         paragraph(
           store,
           noteId,
-          'Passe en mode **Tableur** en haut du document. Tu retrouveras 24 en B3 et le même graphique sous les cellules. Dans **Réglages → Style**, essaie la courbe. Sur le canevas, la carte des commandes se trouve à droite.'
+          I18n['com.affine.spreadsheet.example.style']()
         );
 
         const page = store.root;
-        if (!page) throw new Error('Page de l’exemple indisponible.');
+        if (!page)
+          throw new Error(I18n['com.affine.spreadsheet.example.page-error']());
         const orders = store.addBlock(
           'affine:note',
           { xywh: '[536,0,500,580]', index: 'a1' },
           page
         );
-        paragraph(store, orders, 'D’un tableau de note au graphique', 'h2');
         paragraph(
           store,
           orders,
-          'Double-clique sur la quantité de la ligne **En ligne**, remplace 6 par 10 et clique hors du tableau. La part correspondante grandit dans l’anneau.'
+          I18n['com.affine.spreadsheet.example.table-title'](),
+          'h2'
+        );
+        paragraph(
+          store,
+          orders,
+          I18n['com.affine.spreadsheet.example.table-edit']()
         );
         addOrdersTable(store, orders);
         paragraph(
           store,
           orders,
-          'Pour partir d’une liste ou de post-it, reporte les libellés et les nombres dans deux colonnes d’un tableau. Sur une ligne vide, tape **/graphique** et choisis **Graphique d’un tableau**. Dans **Réglages → Données**, choisis le tableau et les colonnes.'
+          I18n['com.affine.spreadsheet.example.table-setup']()
         );
 
         const guide = store.addBlock(
@@ -108,33 +119,39 @@ export function chartExampleOptions(): DocCreateOptions {
           { xywh: '[0,960,1036,380]', index: 'a2' },
           page
         );
-        paragraph(store, guide, 'Essayer un import', 'h2');
         paragraph(
           store,
           guide,
-          'Dans le Tableur, ouvre **Coller des données**, puis **Charger l’exemple**. Clique sur **Importer en A1**. Les ventes de mars passent à 21. Tu peux aussi coller deux colonnes copiées depuis ton propre tableur.'
+          I18n['com.affine.spreadsheet.example.import-title'](),
+          'h2'
         );
         paragraph(
           store,
           guide,
-          'Pour ton fichier, ouvre le menu **…** du document en mode Tableur et choisis **Importer un CSV**. Clique ensuite sur **Insérer un graphique**. Dans **Réglages → Données**, les mois correspondent ici à A2:A4 et les ventes à B2:B4. Étends ces plages si tu ajoutes des lignes.'
-        );
-        paragraph(store, guide, 'Sur le canevas', 'h2');
-        paragraph(
-          store,
-          guide,
-          'Passe en mode **Edgeless** en haut du document. Double-clique dans la carte de l’anneau. Dans **Données**, modifie le nombre de commandes de Boutique. Tu retrouveras ce nombre dans le tableau en mode Note.'
+          I18n['com.affine.spreadsheet.example.import-paste']()
         );
         paragraph(
           store,
           guide,
-          'Pour créer ton propre graphique sur le canevas, ajoute un tableau dans une note. Dans la barre du bas, choisis **Insérer un graphique → Graphique d’un tableau**. Sélectionne la source, les catégories et les valeurs, puis **Insérer**.'
+          I18n['com.affine.spreadsheet.example.import-file']()
         );
         paragraph(
           store,
           guide,
-          'L’option **Graphique du tableur** trace les cellules du document depuis la note ou le canevas. Pour réutiliser un graphique existant, clique sur **Insérer dans la note** sous le graphique du Tableur. Pour le canevas, ouvre le menu **…** du graphique puis **Placer sur le canevas**.'
+          I18n['com.affine.spreadsheet.example.canvas-title'](),
+          'h2'
         );
+        paragraph(
+          store,
+          guide,
+          I18n['com.affine.spreadsheet.example.canvas-edit']()
+        );
+        paragraph(
+          store,
+          guide,
+          I18n['com.affine.spreadsheet.example.canvas-insert']()
+        );
+        paragraph(store, guide, I18n['com.affine.spreadsheet.example.reuse']());
       },
     },
   };

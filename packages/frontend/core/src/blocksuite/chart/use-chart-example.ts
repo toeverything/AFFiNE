@@ -65,9 +65,15 @@ export function useFirstFolderChartExample(
       )
     )
       return;
+    // Early versions created the tutorial in French regardless of the workspace language.
+    const title = chartExampleTitle();
     const existing = savedId
       ? docs.list.doc$(savedId).value
-      : records.find(item => item.title$.value === chartExampleTitle);
+      : records.find(
+          item =>
+            item.title$.value === title ||
+            item.title$.value === 'Découvrir les graphiques'
+        );
     if ((savedId && !existing) || existing?.trash$.value) {
       state.set(installed, true);
       return;

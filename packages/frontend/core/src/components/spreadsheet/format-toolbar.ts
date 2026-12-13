@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import {
   BoldIcon,
   ColorPanelIcon,
@@ -24,7 +25,10 @@ export function mountFormatToolbar(
   const toolbar = document.createElement('editor-toolbar');
   toolbar.className = 'spreadsheet-format-toolbar';
   toolbar.setAttribute('role', 'toolbar');
-  toolbar.setAttribute('aria-label', 'Mise en forme de la cellule');
+  toolbar.setAttribute(
+    'aria-label',
+    I18n['com.affine.spreadsheet.format.toolbar']()
+  );
   toolbar.hidden = true;
 
   function button(label: string, icon: TemplateResult, action: () => void) {
@@ -47,10 +51,26 @@ export function mountFormatToolbar(
   }
 
   const marks = [
-    { style: 'bold', label: 'Gras', icon: BoldIcon() },
-    { style: 'italic', label: 'Italique', icon: ItalicIcon() },
-    { style: 'strike', label: 'Barré', icon: StrikeThroughIcon() },
-    { style: 'underline', label: 'Souligné', icon: UnderLineIcon() },
+    {
+      style: 'bold',
+      label: I18n['com.affine.spreadsheet.format.bold'](),
+      icon: BoldIcon(),
+    },
+    {
+      style: 'italic',
+      label: I18n['com.affine.spreadsheet.format.italic'](),
+      icon: ItalicIcon(),
+    },
+    {
+      style: 'strike',
+      label: I18n['com.affine.spreadsheet.format.strike'](),
+      icon: StrikeThroughIcon(),
+    },
+    {
+      style: 'underline',
+      label: I18n['com.affine.spreadsheet.format.underline'](),
+      icon: UnderLineIcon(),
+    },
   ] as const;
   const markButtons = marks.map(({ style, label, icon }) => ({
     style,
@@ -62,9 +82,21 @@ export function mountFormatToolbar(
   toolbar.append(document.createElement('editor-toolbar-separator'));
 
   const alignment = [
-    { value: 'left', label: 'Aligner à gauche', icon: TextAlignLeftIcon() },
-    { value: 'center', label: 'Centrer', icon: TextAlignCenterIcon() },
-    { value: 'right', label: 'Aligner à droite', icon: TextAlignRightIcon() },
+    {
+      value: 'left',
+      label: I18n['com.affine.spreadsheet.format.left'](),
+      icon: TextAlignLeftIcon(),
+    },
+    {
+      value: 'center',
+      label: I18n['com.affine.spreadsheet.format.center'](),
+      icon: TextAlignCenterIcon(),
+    },
+    {
+      value: 'right',
+      label: I18n['com.affine.spreadsheet.format.right'](),
+      icon: TextAlignRightIcon(),
+    },
   ].map(({ value, label, icon }) => ({
     value,
     node: button(label, icon, () =>
@@ -76,13 +108,13 @@ export function mountFormatToolbar(
   const colors = [
     {
       style: 'color',
-      label: 'Couleur du texte',
+      label: I18n['com.affine.spreadsheet.format.text-color'](),
       fallback: '#202124',
       icon: TextColorIcon(),
     },
     {
       style: 'background',
-      label: 'Couleur de fond',
+      label: I18n['com.affine.spreadsheet.format.background'](),
       fallback: '#ffffff',
       icon: ColorPanelIcon(),
     },
@@ -99,7 +131,9 @@ export function mountFormatToolbar(
     input.onclick = event => event.stopPropagation();
     return { input, style, fallback };
   });
-  button('Effacer le style', ResetIcon(), () => clearCellStyle(map, address()));
+  button(I18n['com.affine.spreadsheet.format.clear'](), ResetIcon(), () =>
+    clearCellStyle(map, address())
+  );
 
   function position() {
     if (toolbar.hidden) return;
