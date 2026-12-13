@@ -46,7 +46,7 @@
 <img src="https://github.com/toeverything/AFFiNE/assets/79301703/49a426bb-8d2b-4216-891a-fa5993642253" style="width: 100%"/>
 </div>
 
-[Guide en français du prototype — notes, tableur, import et export CSV, graphiques liés](docs/guide-notes-tableur-graphiques.md)
+[Using spreadsheets and live charts in Page and Edgeless](docs/spreadsheets-and-charts.md)
 
 ## Getting started & staying tuned with us.
 
