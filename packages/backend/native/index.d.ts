@@ -4,6 +4,7 @@
 declare const _default: typeof import('./index')
 export default _default
 
+export const AFFINE_PRO_PUBLIC_KEY: string | undefined | null
 export declare class BackendRuntime {
   executeAuthSessionCommandV1(input: any): Promise<any>
   resolveAuthPrincipalV1(input: any): Promise<any>
@@ -202,8 +203,6 @@ export declare class Tokenizer {
  * A Buffer containing the y-octo update binary to apply to the root doc
  */
 export declare function addDocToRootDoc(rootDocBin: Buffer, docId: string, title?: string | undefined | null): Buffer
-
-export const AFFINE_PRO_PUBLIC_KEY: string | undefined | null
 
 export interface AggregateHitsOptions {
   fields: Array<string>

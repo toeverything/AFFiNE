@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
 import { BaseModel } from './base';
 
@@ -22,46 +22,49 @@ export interface UpsertCalendarEventInput {
 
 @Injectable()
 export class CalendarEventModel extends BaseModel {
-  async upsert(input: UpsertCalendarEventInput) {
-    const recurrenceId = input.recurrenceId ?? input.externalEventId;
-    return await this.db.calendarEvent.upsert({
-      where: {
-        subscriptionId_externalEventId_recurrenceId: {
-          subscriptionId: input.subscriptionId,
-          externalEventId: input.externalEventId,
+  async upsertMany(events: UpsertCalendarEventInput[]) {
+    const unique = new Map<string, UpsertCalendarEventInput>();
+    for (const event of events) {
+      const recurrenceId = event.recurrenceId ?? event.externalEventId;
+      unique.set(
+        JSON.stringify([
+          event.subscriptionId,
+          event.externalEventId,
           recurrenceId,
-        },
-      },
-      create: {
-        subscriptionId: input.subscriptionId,
-        externalEventId: input.externalEventId,
-        recurrenceId,
-        etag: input.etag ?? null,
-        status: input.status ?? null,
-        title: input.title ?? null,
-        description: input.description ?? null,
-        location: input.location ?? null,
-        startAtUtc: input.startAtUtc,
-        endAtUtc: input.endAtUtc,
-        originalTimezone: input.originalTimezone ?? null,
-        allDay: input.allDay,
-        providerUpdatedAt: input.providerUpdatedAt ?? null,
-        raw: input.raw,
-      },
-      update: {
-        etag: input.etag ?? null,
-        status: input.status ?? null,
-        title: input.title ?? null,
-        description: input.description ?? null,
-        location: input.location ?? null,
-        startAtUtc: input.startAtUtc,
-        endAtUtc: input.endAtUtc,
-        originalTimezone: input.originalTimezone ?? null,
-        allDay: input.allDay,
-        providerUpdatedAt: input.providerUpdatedAt ?? null,
-        raw: input.raw,
-      },
-    });
+        ]),
+        {
+          ...event,
+          recurrenceId,
+        }
+      );
+    }
+
+    const rows = [...unique.values()];
+    for (let i = 0; i < rows.length; i += 500) {
+      const values = rows.slice(i, i + 500).map(
+        event => Prisma.sql`(
+        gen_random_uuid()::text, ${event.subscriptionId}, ${event.externalEventId},
+        ${event.recurrenceId}, ${event.etag ?? null}, ${event.status ?? null},
+        ${event.title ?? null}, ${event.description ?? null}, ${event.location ?? null},
+        ${event.startAtUtc}, ${event.endAtUtc}, ${event.originalTimezone ?? null},
+        ${event.allDay}, ${event.providerUpdatedAt ?? null}, ${JSON.stringify(event.raw)}::jsonb, NOW()
+      )`
+      );
+      await this.db.$executeRaw`
+        INSERT INTO calendar_events (
+          id, subscription_id, external_event_id, recurrence_id, etag, status, title,
+          description, location, start_at_utc, end_at_utc, original_timezone,
+          all_day, provider_updated_at, raw, updated_at
+        ) VALUES ${Prisma.join(values)}
+        ON CONFLICT (subscription_id, external_event_id, recurrence_id) DO UPDATE SET
+          etag = EXCLUDED.etag, status = EXCLUDED.status, title = EXCLUDED.title,
+          description = EXCLUDED.description, location = EXCLUDED.location,
+          start_at_utc = EXCLUDED.start_at_utc, end_at_utc = EXCLUDED.end_at_utc,
+          original_timezone = EXCLUDED.original_timezone, all_day = EXCLUDED.all_day,
+          provider_updated_at = EXCLUDED.provider_updated_at, raw = EXCLUDED.raw,
+          updated_at = EXCLUDED.updated_at
+      `;
+    }
   }
 
   async deleteBySubscription(subscriptionId: string) {
