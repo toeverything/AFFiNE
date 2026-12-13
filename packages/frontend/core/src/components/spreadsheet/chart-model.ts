@@ -210,6 +210,25 @@ export function chartRange(source: string): string[] {
   );
 }
 
+// Validate both the single-range editor and named series. Each series
+// may have its own X axis for scatter plots.
+export function validChartRanges(options: ChartOptions) {
+  const { labels, values, series, rangeSeries, type, data } = options;
+  const sharedX = chartRange(labels).length;
+  if (labels && !sharedX) return false;
+  const count = chartRange(values).length;
+  if (!count || (series && chartRange(series).length !== count)) return false;
+  if (data?.filters?.some(filter => !chartRange(filter.field).length))
+    return false;
+  if (!rangeSeries?.length) return !labels || sharedX === count;
+  return rangeSeries.every(({ x, y }) => {
+    const length = chartRange(y).length;
+    if (!length) return false;
+    if (type === 'scatter' && x) return chartRange(x).length === length;
+    return !labels || sharedX === length;
+  });
+}
+
 export function createSheetChart(map: SheetMap, type: ChartType = 'bar') {
   const key = chartPrefix + nanoid();
   const options = suggestChartOptions(map) ?? {

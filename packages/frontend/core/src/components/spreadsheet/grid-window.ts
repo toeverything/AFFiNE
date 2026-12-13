@@ -42,7 +42,7 @@ export function createGridWindow(onWindowChange: () => void) {
   let firstRow = 0;
   let firstColumn = 0;
   const rowHeight = () =>
-    window.matchMedia('(max-width: 600px)').matches ? 36 : 28;
+    window.matchMedia('(pointer: coarse)').matches ? 36 : 28;
   const chartViewport: CanvasViewport = {
     get left() {
       return viewport.getBoundingClientRect().left;
@@ -81,13 +81,15 @@ export function createGridWindow(onWindowChange: () => void) {
       viewport.clientWidth || 900,
       window.innerWidth || 900
     );
+    // A clipped cell must scroll fully into view on keyboard navigation.
+    // render() keeps one extra row and column for the partial edges.
     const visibleRows = Math.max(
       1,
-      Math.ceil((height - heightPerRow) / heightPerRow)
+      Math.floor((height - heightPerRow) / heightPerRow)
     );
     const visibleColumns = Math.max(
       1,
-      Math.ceil((width - rowHeader) / columnWidth)
+      Math.floor((width - rowHeader) / columnWidth)
     );
     return {
       visibleRows,

@@ -174,6 +174,12 @@ describe('spreadsheet grid', () => {
       };
       set('Titre du graphique', 'Budget');
       set('Libellés (facultatif)', 'A1:A2');
+      set('Valeurs', 'B1:B3');
+      chartForm.dispatchEvent(new Event('submit', { cancelable: true }));
+      expect(chartForm.querySelector('[role="status"]')?.textContent).toContain(
+        'même longueur'
+      );
+      expect(chartsIn(map)[0].chart).toEqual(chart);
       set('Valeurs', 'B1:B2');
       set('Borne minimale', '0');
       set('Borne maximale', '12');

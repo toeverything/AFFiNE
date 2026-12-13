@@ -8,7 +8,6 @@ import {
   type ChartOptions,
   chartPointLimit,
   chartPrefix,
-  chartRange,
   chartRangeLength,
   chartsIn,
   chartSnapshot,
@@ -18,6 +17,7 @@ import {
   type SheetChart,
   suggestChartOptions,
   supportsChartSeries,
+  validChartRanges,
 } from './chart-model';
 import {
   newOwnChart,
@@ -348,25 +348,8 @@ export function mountChartDialog(
       status.textContent = 'Donne un nom différent à chaque série.';
       return;
     }
-    if (
-      !chartRange(options.values).length ||
-      ranges?.some(({ x, y }) => {
-        const values = chartRange(y);
-        const horizontal =
-          options.type === 'scatter' ? x || options.labels : options.labels;
-        return (
-          !values.length ||
-          Boolean(horizontal && chartRange(horizontal).length !== values.length)
-        );
-      }) ||
-      options.data?.filters?.some(filter => !chartRange(filter.field).length) ||
-      [options.labels, options.series].some(
-        range => range && !chartRange(range).length
-      )
-    ) {
-      status.textContent = ranges
-        ? `Choisis des plages sur une ligne ou une colonne (jusqu’à ${chartPointLimit} cellules). Pour chaque série, les axes X et Y doivent avoir la même longueur.`
-        : `Choisis des plages sur une ligne ou une colonne (jusqu’à ${chartPointLimit} cellules).`;
+    if (!validChartRanges(options)) {
+      status.textContent = `Choisis des plages sur une ligne ou une colonne (jusqu’à ${chartPointLimit} cellules). Pour chaque série, les axes X et Y doivent avoir la même longueur.`;
       return;
     }
     if (note) {

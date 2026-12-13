@@ -201,3 +201,35 @@ test('a dropped spreadsheet stays editable and resizable in one frame', async ({
     resized
   );
 });
+
+test('keyboard navigation reveals clipped cells and the last grid cell remains editable', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1150, height: 532 });
+  await page.goto('/');
+  await clickNewPageButton(page, 'Dernière cellule');
+  await page.getByTestId('switch-spreadsheet-mode-button').click();
+  const sheet = page.getByRole('region', { name: 'Tableur du document' });
+  const address = sheet.getByLabel('Aller à une cellule');
+  const first = sheet.locator('[data-address="A1"]');
+  await first.click();
+  const viewport = sheet.locator('.spreadsheet-viewport');
+  const cellSize = (await first.boundingBox())!;
+  const height = await viewport.evaluate(el => el.clientHeight);
+  const lastFullRow = Math.floor(height / cellSize.height) - 1;
+  await sheet.locator(`[data-address="A${lastFullRow}"]`).click();
+  await page.keyboard.press('ArrowDown');
+  await expect(
+    sheet.locator(`[data-address="A${lastFullRow + 1}"]`)
+  ).toBeInViewport({ ratio: 0.99, timeout: 2500 });
+  await address.fill('XFD1048576');
+  await address.press('Enter');
+  const cell = sheet.locator('[data-address="XFD1048576"]');
+  await expect(cell).toHaveAttribute('aria-selected', 'true');
+  await expect(cell).toBeInViewport({ ratio: 0.99, timeout: 2500 });
+  await page.keyboard.press('F2');
+  const edit = sheet.getByLabel('Modifier XFD1048576');
+  await edit.fill('=SUM(3;4)');
+  await edit.press('Enter');
+  await expect(cell).toHaveText('7');
+});

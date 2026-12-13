@@ -1,9 +1,10 @@
 import { setSheetCell, sheetCheckboxState } from './cell-checkbox';
 import {
+  type ChartOptions,
   chartPointLimit,
   chartRange,
-  chartsIn,
   type SheetChart,
+  validChartRanges,
 } from './chart-model';
 import type { ChartDataView } from './chart-view';
 import {
@@ -25,6 +26,28 @@ function extend(source: string) {
   const column = last.column + (horizontal ? 1 : 0);
   if (row >= sheetRows || column >= sheetColumns) return source;
   return `${range[0]}:${address(row, column)}`;
+}
+
+function appendChartRow(options: ChartOptions): ChartOptions | undefined {
+  if (options.rangeSeries?.length) return;
+  const values = extend(options.values);
+  if (values === options.values) return;
+  const length = chartRange(options.values).length;
+  const next = {
+    ...options,
+    values,
+    labels: extend(options.labels),
+    series: options.series && extend(options.series),
+    data: options.data && {
+      ...options.data,
+      filters: options.data.filters?.map(filter =>
+        chartRange(filter.field).length === length
+          ? { ...filter, field: extend(filter.field) }
+          : filter
+      ),
+    },
+  };
+  return validChartRanges(next) ? next : undefined;
 }
 
 export function sheetChartData(
@@ -93,41 +116,24 @@ export function sheetChartData(
       };
     }),
   }));
+  const previous = key && map.get(key);
+  const next = !readonly && previous && appendChartRow(chart.options);
   return {
     columns: active.map(([name]) => name),
     rows,
     add:
-      readonly || !key || rangeSeries?.length || extend(values) === values
-        ? undefined
-        : () => {
-            const current = chartsIn(map).find(
-              chart => chart.key === key
-            )?.chart;
-            if (current?.kind !== 'range') return;
-            const options = current.options;
-            if (extend(options.values) === options.values) return;
-            const length = chartRange(options.values).length;
-            const extendAligned = (range: string) =>
-              chartRange(range).length === length ? extend(range) : range;
+      key && next
+        ? () => {
+            // A chart can be edited in another view while this tab is open.
+            if (!canWrite() || map.get(key) !== previous) return;
             map.set(
               key,
               JSON.stringify({
                 kind: 'range',
-                options: {
-                  ...options,
-                  labels: extendAligned(options.labels),
-                  values: extend(options.values),
-                  series: options.series && extendAligned(options.series),
-                  data: options.data && {
-                    ...options.data,
-                    filters: options.data.filters?.map(filter => ({
-                      ...filter,
-                      field: extendAligned(filter.field),
-                    })),
-                  },
-                },
+                options: next,
               } satisfies SheetChart)
             );
-          },
+          }
+        : undefined,
   };
 }

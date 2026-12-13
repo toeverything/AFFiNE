@@ -8,11 +8,11 @@ Dans le tableur de l’exemple, remplace **18** par **24** en **B3** et valide a
 
 ## Choisir une vue
 
-| Vue | Pour quoi faire | Premier geste |
-| --- | --- | --- |
-| **Note** ou **Page** | Écrire un document avec du texte, des tableaux et des graphiques | Clique sur une ligne vide et écris. Tape `/` pour insérer un bloc. |
-| **Sans bordures** ou **Edgeless** | Disposer plusieurs notes et graphiques sur un canevas | Utilise la barre du bas pour ajouter un élément. Double-clique dans une carte pour modifier son contenu. |
-| **Tableur** | Saisir des données, calculer et tracer des séries | Sélectionne une cellule puis saisis une valeur dans **Valeur ou formule**. |
+| Vue                               | Pour quoi faire                                                  | Premier geste                                                                                            |
+| --------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **Note** ou **Page**              | Écrire un document avec du texte, des tableaux et des graphiques | Clique sur une ligne vide et écris. Tape `/` pour insérer un bloc.                                       |
+| **Sans bordures** ou **Edgeless** | Disposer plusieurs notes et graphiques sur un canevas            | Utilise la barre du bas pour ajouter un élément. Double-clique dans une carte pour modifier son contenu. |
+| **Tableur**                       | Saisir des données, calculer et tracer des séries                | Sélectionne une cellule puis saisis une valeur dans **Valeur ou formule**.                               |
 
 Sur ordinateur, les trois vues se trouvent en haut du document. Sur téléphone, ouvre le menu **…** du document, puis touche **Page**, **Edgeless** ou **Tableur**. Quitte la lecture seule pour pouvoir modifier le contenu. Chaque document possède son propre tableur.
 
@@ -80,11 +80,11 @@ Sur ordinateur, en mode **Edgeless**, fais glisser l’icône du tableur depuis 
 
 ## Importer, coller et exporter un CSV
 
-| Action | Étapes | Résultat |
-| --- | --- | --- |
-| Importer un fichier | Ouvre le **Tableur**, puis le menu **… du document → Importer un CSV**. Choisis un fichier UTF-8 de 10 Mo maximum. | Les lignes et les colonnes sont lues à partir de **A1**. Le point-virgule, la virgule et la tabulation sont reconnus. |
-| Coller depuis un autre tableur | Copie tes lignes, clique sur **Coller des données**, colle le texte, relis les lignes puis clique sur **Importer en A1**. | Les cellules couvertes sont remplacées, les cellules hors de cette zone sont conservées. **Annuler** ferme la fenêtre avant toute modification. |
-| Exporter | Dans le **Tableur**, ouvre **… du document → Exporter → Exporter en CSV**. Sur téléphone, **Exporter en CSV** se trouve directement dans le menu **…**. | Le fichier contient les valeurs affichées, y compris les résultats des formules et VRAI/FAUX. Les styles, les cases interactives et les graphiques restent dans le document. |
+| Action                         | Étapes                                                                                                                                                  | Résultat                                                                                                                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Importer un fichier            | Ouvre le **Tableur**, puis le menu **… du document → Importer un CSV**. Choisis un fichier UTF-8 de 10 Mo maximum.                                      | Les lignes et les colonnes sont lues à partir de **A1**. Le point-virgule, la virgule et la tabulation sont reconnus.                                                        |
+| Coller depuis un autre tableur | Copie tes lignes, clique sur **Coller des données**, colle le texte, relis les lignes puis clique sur **Importer en A1**.                               | Les cellules couvertes sont remplacées, les cellules hors de cette zone sont conservées. **Annuler** ferme la fenêtre avant toute modification.                              |
+| Exporter                       | Dans le **Tableur**, ouvre **… du document → Exporter → Exporter en CSV**. Sur téléphone, **Exporter en CSV** se trouve directement dans le menu **…**. | Le fichier contient les valeurs affichées, y compris les résultats des formules et VRAI/FAUX. Les styles, les cases interactives et les graphiques restent dans le document. |
 
 Pour conserver tes données actuelles pendant un essai d’import, crée d’abord un nouveau document. Si des cellules sont très éloignées, l’export produit **Tableur-cellules.csv**, avec une adresse par ligne. Garde ce nom lors du réimport pour retrouver les valeurs à leurs adresses d’origine.
 

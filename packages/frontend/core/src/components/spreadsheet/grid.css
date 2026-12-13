@@ -3,6 +3,7 @@
 }
 
 .affine-prototype-spreadsheet {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -91,11 +92,16 @@
 }
 
 .spreadsheet-viewport {
+  contain: size;
+  min-height: 65px;
   overflow: auto;
   overflow-anchor: none;
   flex: 1;
 }
 .spreadsheet-grid {
+  position: sticky;
+  top: 0;
+  left: 0;
   table-layout: fixed;
   border-spacing: 0;
   width: max-content;
@@ -125,9 +131,9 @@
 }
 .spreadsheet-grid th:is(.spreadsheet-row-heading, .spreadsheet-corner) {
   left: 0;
-  width: 44px;
-  min-width: 44px;
-  max-width: 44px;
+  width: 67px;
+  min-width: 67px;
+  max-width: 67px;
   z-index: 1;
 }
 
@@ -464,15 +470,6 @@ affine-table-cell:hover .spreadsheet-reference-edit,
   }
 }
 
-.affine-prototype-spreadsheet {
-  position: relative;
-}
-
-.spreadsheet-viewport {
-  contain: size;
-  min-height: 65px;
-}
-
 .affine-prototype-spreadsheet [hidden] {
   display: none !important;
 }
@@ -637,18 +634,6 @@ dialog.spreadsheet-chart-dialog {
 
 .spreadsheet-grid-area {
   position: relative;
-}
-
-.spreadsheet-grid {
-  position: sticky;
-  top: 0;
-  left: 0;
-}
-
-.spreadsheet-grid th:is(.spreadsheet-row-heading, .spreadsheet-corner) {
-  width: 67px;
-  min-width: 67px;
-  max-width: 67px;
 }
 
 .spreadsheet-formula input.spreadsheet-address {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyUpdate, Doc, encodeStateAsUpdate } from 'yjs';
 
+import { sheetChartData } from './chart-data-view';
 import {
   chartFile,
   chartRange,
@@ -67,6 +68,68 @@ describe('spreadsheet charts and formats', () => {
       { label: 'Février', series: 'Entrées', value: 0 },
       { label: 'Février', series: 'Sorties', value: 5 },
     ]);
+  });
+
+  it('extends all paired ranges together and rechecks editability on add', () => {
+    const doc = new Doc();
+    try {
+      const map = sheetMap({ doc: { yDoc: doc } });
+      const key = 'chart:registrations';
+      const chart = {
+        kind: 'range' as const,
+        options: {
+          type: 'bar' as const,
+          title: 'Total',
+          labels: 'A1:B1',
+          values: 'A2:B2',
+          series: 'A3:B3',
+        },
+      };
+      map.set(key, JSON.stringify(chart));
+      let editable = true;
+      const data = sheetChartData(map, key, chart, false, () => editable);
+      expect(data.add).toBeDefined();
+      editable = false;
+      data.add?.();
+      expect(chartsIn(map)[0].chart).toEqual(chart);
+      editable = true;
+      data.add?.();
+      // The old action must not overwrite edits made in another open view.
+      const updated = chartsIn(map)[0].chart;
+      expect(updated).toMatchObject({
+        options: { labels: 'A1:C1', values: 'A2:C2', series: 'A3:C3' },
+      });
+      const changed = {
+        ...chart,
+        options: { ...chart.options, title: 'Updated' },
+      };
+      map.set(key, JSON.stringify(changed));
+      data.add?.();
+      expect(chartsIn(map)[0].chart).toEqual(changed);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('does not append a value beyond the last available label', () => {
+    const doc = new Doc();
+    try {
+      const map = sheetMap({ doc: { yDoc: doc } });
+      const key = 'chart:limit';
+      const chart = {
+        kind: 'range' as const,
+        options: {
+          type: 'bar' as const,
+          title: '',
+          labels: 'XFC1:XFD1',
+          values: 'A2:B2',
+        },
+      };
+      map.set(key, JSON.stringify(chart));
+      expect(sheetChartData(map, key, chart, false).add).toBeUndefined();
+    } finally {
+      doc.destroy();
+    }
   });
 
   it('accepts horizontal and vertical ranges within the grid', () => {
