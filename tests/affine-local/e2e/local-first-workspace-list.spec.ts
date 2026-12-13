@@ -1,5 +1,4 @@
 import { test } from '@affine-test/kit/playwright';
-import { getPagesCount } from '@affine-test/kit/utils/filter';
 import { openHomePage } from '@affine-test/kit/utils/load-page';
 import { waitForEditorLoad } from '@affine-test/kit/utils/page-logic';
 import { clickSideBarAllPageButton } from '@affine-test/kit/utils/sidebar';
@@ -29,27 +28,30 @@ test('create one workspace in the workspace list', async ({
 }) => {
   await openHomePage(page);
   await waitForEditorLoad(page);
-  const newWorkspaceNameStr = 'New Workspace';
-  await createLocalWorkspace({ name: newWorkspaceNameStr }, page);
+  await createLocalWorkspace({ name: 'New Workspace' }, page);
+  await openWorkspaceListModal(page);
+  await expect(page.getByTestId('workspace-card')).toHaveCount(2);
 
-  // check new workspace name
-  const newWorkspaceName = page.getByTestId('workspace-name');
-  await newWorkspaceName.click();
-
-  //check workspace list length
-  const workspaceCards = await page.$$('data-testid=workspace-card');
-  expect(workspaceCards.length).toBe(2);
-
-  //check page list length
   await page.keyboard.press('Escape');
   await clickSideBarAllPageButton(page);
-  await page.waitForTimeout(2000);
-  const result = await getPagesCount(page);
-  expect(result).toBe(2);
+
+  // The chart example is added after the two onboarding docs are imported.
+  const expectedTitles = [
+    'Getting Started',
+    'How to use folder and Tags',
+    'Explore charts',
+  ];
+  const docs = page.getByTestId('doc-list-item');
+  async function expectStarterDocs() {
+    await expect(docs).toHaveCount(expectedTitles.length);
+    for (const title of expectedTitles) {
+      await expect(docs.getByText(title, { exact: true })).toBeVisible();
+    }
+  }
+
+  await expectStarterDocs();
   await page.reload();
-  await page.waitForTimeout(4000);
-  const result1 = await getPagesCount(page);
-  expect(result1).toBe(2);
+  await expectStarterDocs();
   const currentWorkspace = await workspace.current();
 
   expect(currentWorkspace.meta.flavour).toContain('local');
