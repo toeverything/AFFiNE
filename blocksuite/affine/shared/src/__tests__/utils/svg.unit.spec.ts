@@ -100,6 +100,37 @@ describe('sanitizeSvg', () => {
     expect(sanitized).not.toContain('url(');
   });
 
+  // Mermaid's dark theme CSS contains `stroke:url(#<id>-gradient)`. Inline
+  // styles and <style> elements share the same CSS check; happy-dom drops
+  // <style> elements during DOMPurify, so these cases use inline styles.
+  test('keeps css that only references same-document fragments', () => {
+    const sanitized = sanitizeSvg(`
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <defs><linearGradient id="m-gradient"></linearGradient></defs>
+        <path style="fill: #1f2020; stroke: url(#m-gradient)" d="M0 0h10v10z"></path>
+        <path style="fill: url( '#m-gradient' )" d="M0 0h10v10z"></path>
+        <path style='fill: url("#m-gradient")' d="M0 0h10v10z"></path>
+      </svg>
+    `);
+
+    expect(sanitized).toContain('stroke: url(#m-gradient)');
+    expect(sanitized).toContain("fill: url( '#m-gradient' )");
+    expect(sanitized).toContain('fill: url(&quot;#m-gradient&quot;)');
+  });
+
+  test('removes css mixing fragment references with external urls', () => {
+    const sanitized = sanitizeSvg(`
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <path style="stroke: url(#ok); fill: url(https://example.com/x.svg#y)" d="M0 0h10v10z"></path>
+        <path style="stroke: url(#ok); fill: url(data:image/png;base64,AAAA)" d="M0 0h10v10z"></path>
+        <path style="fill: url(#ok&quot;) url(https://example.com/z)" d="M0 0h10v10z"></path>
+      </svg>
+    `);
+
+    expect(sanitized).not.toContain('https://example.com');
+    expect(sanitized).not.toContain('url(');
+  });
+
   test('removes links sharing the current registrable domain', () => {
     setLocation('https://sub.example.co.uk/workspace');
 
