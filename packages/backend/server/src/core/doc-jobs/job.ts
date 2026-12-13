@@ -12,14 +12,17 @@ import {
 import { DatabaseDocReader, DocStorageOptions } from '../doc';
 import { StorageRuntimeProvider } from '../storage-runtime';
 
-const INVALID_ROOT_RETRY_MS = 5 * 60_000;
+const INVALID_ROOT_RETRY_MS = 60 * 60_000;
 const DOC_BATCH_SIZE = 100;
 const WORKSPACE_BATCH_SIZE = 100;
 
 @Injectable()
 export class DocJobRunner {
   private readonly logger = new Logger(DocJobRunner.name);
-  private readonly invalidRootRetryAt = new Map<string, number>();
+  private readonly invalidRoots = new Map<
+    string,
+    { revision: string; retryAt: number }
+  >();
   private summaryWorkspaceCursor = 0;
 
   constructor(
@@ -59,12 +62,18 @@ export class DocJobRunner {
     }
 
     const now = Date.now();
-    for (const [workspaceId, retryAt] of this.invalidRootRetryAt) {
-      if (retryAt <= now) this.invalidRootRetryAt.delete(workspaceId);
+    for (const [workspaceId, root] of this.invalidRoots) {
+      if (root.retryAt <= now) this.invalidRoots.delete(workspaceId);
     }
-    const deferred = [...this.invalidRootRetryAt.keys()];
+    const deferred = JSON.stringify(Object.fromEntries(this.invalidRoots));
+    const rootRevision = Prisma.sql`COALESCE(((extract(epoch FROM root.updated_at) * 1000)::bigint)::text, '0')`;
     const documents = await this.prisma.$queryRaw<
-      { workspaceId: string; docId: string; revision: string }[]
+      {
+        workspaceId: string;
+        docId: string;
+        revision: string;
+        rootRevision: string;
+      }[]
     >`
       WITH lifecycle_mode AS (
         SELECT EXISTS (
@@ -80,7 +89,8 @@ export class DocJobRunner {
         ) sources GROUP BY workspace_id, guid
       )
       SELECT snapshot.workspace_id AS "workspaceId", snapshot.guid AS "docId",
-        ((extract(epoch FROM snapshot.updated_at) * 1000)::bigint)::text AS revision
+        ((extract(epoch FROM snapshot.updated_at) * 1000)::bigint)::text AS revision,
+        ${rootRevision} AS "rootRevision"
       FROM current_sources snapshot CROSS JOIN lifecycle_mode
       JOIN workspaces workspace ON workspace.id = snapshot.workspace_id
       LEFT JOIN current_sources root ON root.workspace_id = snapshot.workspace_id AND root.guid = snapshot.workspace_id
@@ -90,7 +100,8 @@ export class DocJobRunner {
         AND source.source_kind = 'document'
         AND source.source_key = snapshot.guid
       WHERE workspace.enable_doc_embedding
-        ${deferred.length ? Prisma.sql`AND snapshot.workspace_id NOT IN (${Prisma.join(deferred)})` : Prisma.empty}
+        AND (lifecycle_mode.active OR ${deferred}::jsonb -> snapshot.workspace_id ->> 'revision'
+          IS DISTINCT FROM ${rootRevision})
         AND (NOT lifecycle_mode.active OR EXISTS (
           SELECT 1 FROM storage_reconciliation_checkpoints checkpoint
           WHERE checkpoint.kind = 'workspace_doc_lifecycle'
@@ -108,30 +119,33 @@ export class DocJobRunner {
         AND (
           source.id IS NULL
           OR source.deleted_at IS NOT NULL
-          OR (NOT lifecycle_mode.active AND split_part(source.descriptor_revision, ':', 1) <> COALESCE(((extract(epoch FROM root.updated_at) * 1000)::bigint)::text, '0'))
+          OR (NOT lifecycle_mode.active AND split_part(source.descriptor_revision, ':', 1) <> ${rootRevision})
           OR source.content_revision <> ((extract(epoch FROM snapshot.updated_at) * 1000)::bigint)::text
         )
       ORDER BY snapshot.updated_at, snapshot.workspace_id, snapshot.guid
       LIMIT ${DOC_BATCH_SIZE}
     `;
+    const failedRoots = new Set<string>();
     let syncedDocuments = 0;
     for (const document of documents) {
-      if (this.invalidRootRetryAt.has(document.workspaceId)) continue;
+      if (failedRoots.has(document.workspaceId)) continue;
       try {
         await this.embedding.syncDocument(
           document.workspaceId,
           document.docId,
           document.revision
         );
+        this.invalidRoots.delete(document.workspaceId);
         syncedDocuments++;
       } catch (error) {
         if (
           backendRuntimeErrorCode(error) === 'embedding_legacy_root_invalid'
         ) {
-          this.invalidRootRetryAt.set(
-            document.workspaceId,
-            Date.now() + INVALID_ROOT_RETRY_MS
-          );
+          failedRoots.add(document.workspaceId);
+          this.invalidRoots.set(document.workspaceId, {
+            revision: document.rootRevision,
+            retryAt: Date.now() + INVALID_ROOT_RETRY_MS,
+          });
         }
         this.logger.error('document embedding sync failed', {
           ...document,
