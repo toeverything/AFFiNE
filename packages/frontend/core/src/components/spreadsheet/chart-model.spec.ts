@@ -31,6 +31,43 @@ describe('spreadsheet charts and formats', () => {
     expect(ownChartData(chart).rows[0].cells[1].write).toBeUndefined();
   });
 
+  it('opens valid series when a saved chart contains a malformed entry', () => {
+    const doc = new Doc();
+    try {
+      const map = sheetMap({ doc: { yDoc: doc } });
+      map.set('chart:broken', '{');
+      const options = {
+        type: 'bar',
+        title: 'Visits',
+        labels: 'A2:A5',
+        values: 'B2:B5',
+      };
+      const rangeSeries = [
+        null,
+        { name: 'Online', y: 'B2:B5', x: 0 },
+        { name: 'Invalid', y: [] },
+      ];
+      map.set(
+        'chart:visits',
+        JSON.stringify({ kind: 'range', options: { ...options, rangeSeries } })
+      );
+      expect(chartsIn(map)).toEqual([
+        {
+          key: 'chart:visits',
+          chart: {
+            kind: 'range',
+            options: {
+              ...options,
+              rangeSeries: [{ name: 'Online', y: 'B2:B5' }],
+            },
+          },
+        },
+      ]);
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it('pairs each named series with horizontal categories, keeping gaps aligned', () => {
     const cells = new Map([
       ['A1', 'Janvier'],

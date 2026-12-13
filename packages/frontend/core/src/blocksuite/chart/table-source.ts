@@ -61,6 +61,8 @@ export function chartSources(store: Store) {
   }));
 }
 
+// Normalize tables and databases to the same row and column interface.
+// Keep their stable IDs so editing a sorted chart still targets the source row.
 export function chartSource(store: Store, id: string, header: boolean) {
   const model = store.getModelById(id);
   if (model?.flavour === 'affine:table') {

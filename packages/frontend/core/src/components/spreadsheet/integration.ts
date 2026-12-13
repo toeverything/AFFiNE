@@ -267,6 +267,8 @@ function mountCanvasSpreadsheet(
     placeSpreadsheet(event.clientX, event.clientY);
   }
 
+  // Preview movement in canvas coordinates so zoom does not change drag speed.
+  // Persist once on pointer-up and restore the saved placement on cancellation.
   function captureDrag(handle: HTMLElement, resizing: boolean) {
     let drag:
       | { pointer: number; from: Position; original: Placement }
@@ -452,6 +454,8 @@ function mountSpreadsheetReferences(
     previews.delete(cell);
   }
 
+  // Keep the reference expression in the table model. Only its DOM preview
+  // displays the calculated value, so edits and copies retain the link.
   function refreshReferences() {
     const calculate = calculateSheet(map);
     for (const cell of previews.keys()) {

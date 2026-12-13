@@ -65,6 +65,37 @@ describe('spreadsheet', () => {
       '1048576',
     ]);
   });
+  it('counts text and logical results separately from numeric aggregates', () => {
+    const cells = new Map([
+      ['A1', '3'],
+      ['A2', 'pending'],
+      ['A3', '=1=1'],
+      ['A4', '7'],
+      ['B1', '=COUNT(A1:A5)'],
+      ['B2', '=COUNTA(A1:A5)'],
+      ['B3', '=AVERAGE(A1:A5)'],
+      ['B4', '=COUNTIF(A1:A5;">2")'],
+    ]);
+    const result = sheetCalculator(cell => cells.get(cell));
+    expect(result('B1')).toBe('2');
+    expect(result('B2')).toBe('4');
+    expect(result('B3')).toBe('5');
+    expect(result('B4')).toBe('2');
+  });
+
+  it('matches SUMIF cells by offset across different rows and columns', () => {
+    const cells = new Map([
+      ['A1', 'yes'],
+      ['A2', 'no'],
+      ['A3', 'yes'],
+      ['D5', '12'],
+      ['D6', '80'],
+      ['D7', '7'],
+      ['E1', '=SUMIF(A1:A3;"yes";D5:D7)'],
+    ]);
+    expect(sheetCalculator(cell => cells.get(cell))('E1')).toBe('19');
+  });
+
   it('reports invalid references, cycles and division by zero', () => {
     const cells = new Map([
       ['A1', '=B1'],

@@ -8,6 +8,8 @@ const rowHeader = 67;
 const scrollHeight = 8_000_000;
 const scrollWidth = rowHeader + sheetColumns * columnWidth;
 
+// The sheet can exceed the browser's maximum scroll height. Map the first
+// and last visible positions to the ends of a bounded pixel track.
 function axis(total: number, count: number, length: number, visible: number) {
   const maxStart = total - count;
   const limit = Math.max(1, length - visible);

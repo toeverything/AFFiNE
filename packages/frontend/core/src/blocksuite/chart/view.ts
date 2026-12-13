@@ -43,6 +43,7 @@ import {
 } from '../../components/spreadsheet/chart-interaction';
 import {
   chartsIn,
+  type ChartSnapshot,
   chartSnapshot,
   type ChartType,
   chartTypes,
@@ -50,6 +51,7 @@ import {
 } from '../../components/spreadsheet/chart-model';
 import {
   ownChartData,
+  type OwnChartOptions,
   ownChartSnapshot,
 } from '../../components/spreadsheet/chart-own-data';
 import { mountChartDialog } from '../../components/spreadsheet/chart-panel';
@@ -88,10 +90,11 @@ function chartMode({
   sheetChart,
   linkedChart,
 }: ChartBlockProps) {
-  return (
-    sourceMode ??
-    (tableChart ? 'table' : sheetChart || linkedChart ? 'sheet' : 'own')
-  );
+  // Earlier blocks predate sourceMode. Preserve the source they were using.
+  if (sourceMode) return sourceMode;
+  if (tableChart) return 'table';
+  if (sheetChart || linkedChart) return 'sheet';
+  return 'own';
 }
 
 function insertionAnchor({ std, model }: SlashMenuContext) {
@@ -205,6 +208,8 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
   private observedMode?: ReturnType<typeof chartMode>;
   private unsubscribe?: () => void;
 
+  // A chart can retain several saved configurations, but only its active
+  // source should trigger a refresh. Detach the old listener on every switch.
   private observeSource(mode: ReturnType<typeof chartMode>) {
     if (this.observedMode === mode) return;
     this.unsubscribe?.();
@@ -212,6 +217,7 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
     this.observedMode = mode;
     if (mode === 'sheet') {
       const map = mapFor(this.store);
+      // A formula in the selected range can depend on cells outside it.
       const update = (event: { keysChanged: Set<string> }) => {
         const key = this.model.props.sheetChart;
         if (
@@ -289,6 +295,8 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
       save: source => {
         if (!this.canEdit())
           throw new Error(I18n['com.affine.spreadsheet.chart.unavailable']());
+        // Update only the selected source. Keeping the inactive configuration
+        // lets users switch back without losing their rows or ranges.
         this.store.transact(() => {
           if (source.mode === 'own') {
             this.store.updateBlock(this.model, {
@@ -323,10 +331,7 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
     );
   }
 
-  private openOptions(
-    snapshot: ReturnType<typeof chartSnapshot> | undefined,
-    type: ChartType
-  ) {
+  private openOptions(snapshot: ChartSnapshot | undefined, type: ChartType) {
     const { store, model, std } = this;
     const dialog = document.createElement('dialog');
     dialog.className = 'spreadsheet-chart-dialog';
@@ -420,6 +425,18 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
     dialog.showModal();
   }
 
+  private readonly updateOwnChart = (
+    change: (chart: OwnChartOptions) => OwnChartOptions
+  ) => {
+    // Re-read the block on commit. Another editor may have switched sources.
+    const props = this.model.props;
+    if (!this.canEdit() || !props.ownChart || chartMode(props) !== 'own') {
+      return false;
+    }
+    this.store.updateBlock(this.model, { ownChart: change(props.ownChart) });
+    return true;
+  };
+
   override renderBlock() {
     const { sheetChart, tableChart, ownChart, linkedChart } = this.model.props;
     const mode = chartMode(this.model.props);
@@ -432,19 +449,43 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
     const chart = linkedChart
       ? { kind: 'range' as const, options: linkedChart }
       : shared;
-    const snapshot =
-      mode === 'own'
-        ? ownChart && ownChartSnapshot(ownChart)
-        : mode === 'table'
-          ? tableChart && tableChartSnapshot(this.store, tableChart)
-          : map && chart && chartSnapshot(chart, calculateSheet(map));
+    let snapshot: ChartSnapshot | undefined;
+    if (mode === 'own' && ownChart) {
+      snapshot = ownChartSnapshot(ownChart);
+    } else if (mode === 'table' && tableChart) {
+      snapshot = tableChartSnapshot(this.store, tableChart);
+    } else if (map && chart) {
+      snapshot = chartSnapshot(chart, calculateSheet(map));
+    }
+
+    // Build editable rows only when the Data tab is open.
+    const readData = () => {
+      if (mode === 'own' && ownChart) {
+        return ownChartData(
+          ownChart,
+          this.store.readonly ? undefined : this.updateOwnChart
+        );
+      }
+      if (mode === 'table' && tableChart) {
+        return tableChartData(this.store, tableChart);
+      }
+      if (!map || !chart) return;
+      return sheetChartData(
+        map,
+        linkedChart ? undefined : sheetChart,
+        chart,
+        this.store.readonly,
+        () => this.canEdit() && chartMode(this.model.props) === 'sheet'
+      );
+    };
+
     const floating = isGfxBlockComponent(this);
     return html`<affine-chart-view
         ?floating=${floating}
         ?canvas=${floating}
         contenteditable="false"
         .chart=${{
-          snapshot: snapshot ?? undefined,
+          snapshot,
           hasFilters: mode !== 'own',
           sourceName:
             mode === 'sheet' && chart?.kind === 'snapshot'
@@ -454,45 +495,13 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
             mode === 'sheet'
               ? I18n['com.affine.spreadsheet.cell']()
               : I18n['com.affine.spreadsheet.row'](),
-          readData: () => {
-            if (mode === 'own' && ownChart)
-              return ownChartData(
-                ownChart,
-                this.store.readonly
-                  ? undefined
-                  : change => {
-                      const { ownChart } = this.model.props;
-                      if (
-                        !this.canEdit() ||
-                        !ownChart ||
-                        chartMode(this.model.props) !== 'own'
-                      )
-                        return false;
-                      this.store.updateBlock(this.model, {
-                        ownChart: change(ownChart),
-                      });
-                      return true;
-                    }
-              );
-            if (mode === 'table' && tableChart)
-              return tableChartData(this.store, tableChart);
-            if (map && chart)
-              return sheetChartData(
-                map,
-                linkedChart ? undefined : sheetChart,
-                chart,
-                this.store.readonly,
-                () => this.canEdit() && chartMode(this.model.props) === 'sheet'
-              );
-            return undefined;
-          },
+          readData,
           settings:
             !this.store.readonly &&
             (!shared || shared.kind === 'range' || linkedChart)
               ? this.edit
               : undefined,
-          extras: () =>
-            this.openOptions(snapshot ?? undefined, snapshot?.type ?? 'bar'),
+          extras: () => this.openOptions(snapshot, snapshot?.type ?? 'bar'),
         }}
       ></affine-chart-view>
       ${floating ? null : html`<affine-block-selection .selected=${watch(this.selected$)}></affine-block-selection>`}`;

@@ -14,10 +14,14 @@ export type SheetMap = YMap<string>;
 
 type SpreadsheetEditor = { doc: { yDoc: YDoc } };
 
+// The default view belongs to the document. Selection and scroll position
+// belong to each editor, so two open tabs can show different parts of a sheet.
 const openModes = new WeakMap<SpreadsheetEditor, boolean>();
 const sheetLocations = new WeakMap<SpreadsheetEditor, string>();
 const subscriptions = new WeakMap<SpreadsheetEditor, Set<() => void>>();
 
+// Cell addresses, formatting and chart definitions share this document map.
+// Only keys accepted by coordinates() represent cells.
 export function sheetMap(editor: SpreadsheetEditor) {
   return editor.doc.yDoc.getMap<string>('affine:spreadsheet');
 }
@@ -135,27 +139,29 @@ export function calculateSheet(map: SheetMap) {
   );
 }
 
+function indexPopulatedCells(keys: Iterable<string>): PopulatedCell[] {
+  const cells: PopulatedCell[] = [];
+  for (const cell of keys) {
+    const position = coordinates(cell);
+    if (position) cells.push({ ...position, cell });
+  }
+  // Range scans need the same row order as the grid, even after remote edits.
+  return cells.sort((a, b) => a.row - b.row || a.column - b.column);
+}
+
+/** Reuse results within one refresh. Create a new calculator after a sheet edit. */
 export function sheetCalculator(
   read: (cell: string) => string | undefined,
   populatedKeys?: () => Iterable<string>
 ) {
   let populated: PopulatedCell[] | undefined;
-  const getPopulated =
-    populatedKeys &&
-    (() => {
-      if (!populated) {
-        populated = [];
-        for (const cell of populatedKeys()) {
-          const position = coordinates(cell);
-          if (position) populated.push({ ...position, cell });
-        }
-        populated.sort(
-          (left, right) => left.row - right.row || left.column - right.column
-        );
-      }
-      return populated;
-    });
+  const getPopulated = populatedKeys
+    ? () => (populated ??= indexPopulatedCells(populatedKeys()))
+    : undefined;
+
   const cache = new Map<string, Value>();
+  // Only a reference back into the current chain is a cycle. Other formulas
+  // can safely depend on a cell that has already finished evaluating.
   const path = new Set<string>();
 
   const lookup = (cell: string): Value => {
@@ -236,19 +242,14 @@ function rangeSize(range: CellRange) {
 const textOrder = new Intl.Collator(undefined, { sensitivity: 'accent' });
 
 function compare(left: Value, right: Value, operator: string) {
-  const a = logicalValue(left) ?? left;
-  const b = logicalValue(right) ?? right;
-  const va = toNumber(a);
-  const vb = toNumber(b);
+  const leftValue = logicalValue(left) ?? left;
+  const rightValue = logicalValue(right) ?? right;
+  const leftNumber = cellNumber(leftValue);
+  const rightNumber = cellNumber(rightValue);
   const order =
-    a !== '' &&
-    b !== '' &&
-    typeof a !== 'boolean' &&
-    typeof b !== 'boolean' &&
-    Number.isFinite(va) &&
-    Number.isFinite(vb)
-      ? Math.sign(va - vb)
-      : textOrder.compare(String(a), String(b));
+    leftNumber !== undefined && rightNumber !== undefined
+      ? Math.sign(leftNumber - rightNumber)
+      : textOrder.compare(String(leftValue), String(rightValue));
   switch (operator) {
     case '=':
       return order === 0;
@@ -268,30 +269,74 @@ function compare(left: Value, right: Value, operator: string) {
 }
 
 function matches(value: Value, criterion: Value) {
-  if (typeof criterion === 'string') {
-    const operator = /^(<=|>=|<>|=|<|>)/.exec(criterion)?.[0];
-    if (operator) {
-      const expected = criterion.slice(operator.length);
-      if (operator !== '=' && operator !== '<>' && expected.trim()) {
-        const expectedBoolean = logicalValue(expected);
-        const actualBoolean = logicalValue(value);
-        if (expectedBoolean !== undefined && actualBoolean === undefined)
-          return false;
-        if (
-          expectedBoolean === undefined &&
-          Number.isFinite(toNumber(expected)) &&
-          (actualBoolean !== undefined ||
-            !String(value).trim() ||
-            !Number.isFinite(toNumber(value)))
-        )
-          return false;
-      }
-      return compare(value, expected, operator);
+  if (typeof criterion !== 'string') return compare(value, criterion, '=');
+  const operator = /^(<=|>=|<>|=|<|>)/.exec(criterion)?.[0];
+  if (!operator) return compare(value, criterion, '=');
+
+  const expected = criterion.slice(operator.length);
+  // A numeric threshold such as ">2" must not match text by alphabetical order.
+  const ordered = operator !== '=' && operator !== '<>';
+  if (ordered && expected.trim()) {
+    const expectsBoolean = logicalValue(expected) !== undefined;
+    const isBoolean = logicalValue(value) !== undefined;
+    if (expectsBoolean && !isBoolean) return false;
+
+    const expectsNumber =
+      !expectsBoolean && Number.isFinite(toNumber(expected));
+    if (
+      expectsNumber &&
+      (isBoolean || !String(value).trim() || !Number.isFinite(toNumber(value)))
+    ) {
+      return false;
     }
   }
-  return compare(value, criterion, '=');
+  return compare(value, expected, operator);
 }
 
+function cellNumber(value: Value) {
+  if (typeof value === 'boolean' || value === '') return undefined;
+  const number = toNumber(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function aggregateValues(name: FormulaName, values: Iterable<Value>) {
+  let total = 0;
+  let count = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const value of values) {
+    // COUNTA includes text and boolean results. COUNT only includes numbers.
+    if (name === 'NBVAL') {
+      if (value !== '') count++;
+      continue;
+    }
+    const number = cellNumber(value);
+    if (number === undefined) continue;
+    total += number;
+    count++;
+    min = Math.min(min, number);
+    max = Math.max(max, number);
+  }
+  switch (name) {
+    case 'NB':
+    case 'NBVAL':
+      return count;
+    case 'MIN':
+      return count ? min : 0;
+    case 'MAX':
+      return count ? max : 0;
+    case 'MOYENNE':
+      if (!count) throw new FormulaError('#DIV/0!');
+      return numeric(total / count);
+    case 'SOMME':
+      return numeric(total);
+    default:
+      throw new FormulaError('#FORMULE!');
+  }
+}
+
+// Parse expressions into functions so IF and IFERROR can skip unused branches.
+// Evaluating every argument up front would turn IF(FALSE;1/0;0) into an error.
 function evaluate(
   formula: string,
   lookup: (cell: string) => Value,
@@ -349,6 +394,8 @@ function evaluate(
   function* entries(range: CellRange) {
     const { top, bottom, left, right } = range;
     const size = rangeSize(range);
+    // A reference can span a million rows. Scan stored cells for large
+    // ranges and stop as soon as the sorted index passes the bottom edge.
     if (size > 4096 && getPopulated) {
       for (const entry of getPopulated()) {
         countRead();
@@ -472,6 +519,8 @@ function evaluate(
             visited++;
             if (matches(lookup(cell), criterion)) count++;
           }
+          // Sparse iteration skips empty cells. COUNTIF must still include
+          // those addresses when the criterion matches an empty string.
           return (
             count +
             (matches('', criterion) ? rangeSize(criteriaRange) - visited : 0)
@@ -494,12 +543,9 @@ function evaluate(
           const criterion = criteria();
           let total = 0;
           for (const { row, column, cell } of entries(sumRange)) {
-            const value = lookup(cell);
-            const number =
-              typeof value === 'boolean' || value === ''
-                ? NaN
-                : toNumber(value);
-            if (!Number.isFinite(number)) continue;
+            const number = cellNumber(lookup(cell));
+            if (number === undefined) continue;
+            // SUMIF pairs cells by position even when the ranges start on different rows.
             const key = address(
               criteriaRange.top + row - sumRange.top,
               criteriaRange.left + column - sumRange.left
@@ -511,33 +557,7 @@ function evaluate(
         };
       }
       default:
-        return () => {
-          let total = 0;
-          let count = 0;
-          let min = Infinity;
-          let max = -Infinity;
-          for (const value of values(args)) {
-            if (value === '') continue;
-            const number =
-              name === 'NBVAL'
-                ? 0
-                : typeof value === 'boolean'
-                  ? NaN
-                  : toNumber(value);
-            if (!Number.isFinite(number)) continue;
-            total += number;
-            count++;
-            min = Math.min(min, number);
-            max = Math.max(max, number);
-          }
-          if (name === 'NB' || name === 'NBVAL') return count;
-          if (name === 'MIN') return count ? min : 0;
-          if (name === 'MAX') return count ? max : 0;
-          if (name === 'MOYENNE' && !count) throw new FormulaError('#DIV/0!');
-          const result = name === 'SOMME' ? total : total / count;
-          if (!Number.isFinite(result)) throw new FormulaError('#VALEUR!');
-          return result;
-        };
+        return () => aggregateValues(name, values(args));
     }
   }
 

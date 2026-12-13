@@ -18,6 +18,8 @@ import type { TableChartOptions } from './table-source';
 
 export const chartBlockFlavour = 'affine:chart';
 
+// sheetChart points to a shared chart in the document. linkedChart stores
+// ranges chosen directly in a note. Both read cells from the same spreadsheet.
 export type ChartBlockProps = {
   sheetChart: string;
   tableChart: TableChartOptions | null;

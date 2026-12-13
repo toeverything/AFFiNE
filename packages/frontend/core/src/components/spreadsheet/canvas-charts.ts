@@ -27,6 +27,8 @@ type ChartCard = {
   preview?: Placement;
 };
 
+// A chart has one data definition and a separate position in each view.
+// Removing it from the canvas must leave its sheet placement intact.
 function placementKey(chart: string, view: ChartView) {
   return `${view}:${chart}`;
 }

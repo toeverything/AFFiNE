@@ -31,6 +31,23 @@ function pathThrough(positions: [number, number][], smooth = false) {
     .join(' ');
 }
 
+// The on-screen SVG follows the app theme. An exported SVG also needs to
+// work in an image viewer where AFFiNE's CSS variables are unavailable.
+function chartColors(background: ChartRenderOptions['background']) {
+  switch (background) {
+    case 'theme':
+      return {
+        ink: 'var(--affine-text-primary-color, #253247)',
+        muted: 'var(--affine-text-secondary-color, #546176)',
+        gridColor: 'var(--affine-border-color, #e1e7ef)',
+      };
+    case 'dark':
+      return { ink: '#e5e9f2', muted: '#aab4ca', gridColor: '#3d4658' };
+    default:
+      return { ink: '#253247', muted: '#546176', gridColor: '#e1e7ef' };
+  }
+}
+
 export function renderChart(
   chart: ChartSnapshot,
   options: ChartRenderOptions = {}
@@ -38,23 +55,7 @@ export function renderChart(
   const style = chart.style ?? {};
   const height = chartHeights[style.height ?? 'medium'];
   const palette = chartPalettes[style.palette ?? 'colorful'];
-  const dark = options.background === 'dark';
-  const themed = options.background === 'theme';
-  const ink = themed
-    ? 'var(--affine-text-primary-color, #253247)'
-    : dark
-      ? '#e5e9f2'
-      : '#253247';
-  const muted = themed
-    ? 'var(--affine-text-secondary-color, #546176)'
-    : dark
-      ? '#aab4ca'
-      : '#546176';
-  const gridColor = themed
-    ? 'var(--affine-border-color, #e1e7ef)'
-    : dark
-      ? '#3d4658'
-      : '#e1e7ef';
+  const { ink, muted, gridColor } = chartColors(options.background);
   const svg = document.createElementNS(svgNamespace, 'svg');
   svg.setAttribute('viewBox', `0 0 ${chartWidth} ${height}`);
   svg.setAttribute('width', String(chartWidth));
@@ -167,12 +168,12 @@ export function renderChart(
       ? 0.3 + 0.7 * ((value / scale - minValue) / (maxValue - minValue))
       : 1;
 
-  if (!themed && options.background !== 'transparent')
+  if (options.background !== 'theme' && options.background !== 'transparent')
     draw('rect', {
       width: chartWidth,
       height,
       rx: 12,
-      fill: dark ? '#171b24' : '#fff',
+      fill: options.background === 'dark' ? '#171b24' : '#fff',
     });
   text(
     chart.title.slice(0, 58) || I18n['com.affine.spreadsheet.chart.name'](),

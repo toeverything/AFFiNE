@@ -30,6 +30,8 @@ function extend(source: string) {
   return `${range[0]}:${address(row, column)}`;
 }
 
+// A new row must extend the values and their matching labels together.
+// Named series can point in different directions, so they require explicit edits.
 function appendChartRow(options: ChartOptions): ChartOptions | undefined {
   if (options.rangeSeries?.length) return;
   const values = extend(options.values);

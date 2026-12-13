@@ -260,34 +260,44 @@ export function mountSpreadsheet(
       : I18n['com.affine.spreadsheet.checkbox.add']();
   }
 
+  function renderCheckbox(
+    cell: HTMLTableCellElement,
+    id: string,
+    checked: boolean
+  ) {
+    let input = cell.querySelector<HTMLInputElement>(
+      '.spreadsheet-cell-checkbox'
+    );
+    if (!input) {
+      input = element('input', 'spreadsheet-cell-checkbox');
+      input.type = 'checkbox';
+      input.tabIndex = -1;
+      input.disabled = readonly;
+      input.setAttribute(
+        'aria-label',
+        I18n['com.affine.spreadsheet.checkbox.address']({ address: id })
+      );
+      input.onchange = event => {
+        const checkbox = event.currentTarget as HTMLInputElement;
+        write(id, checkbox.checked ? 'VRAI' : 'FAUX');
+      };
+      cell.replaceChildren(input);
+    }
+    input.checked = checked;
+    cell.title = checked
+      ? I18n['com.affine.spreadsheet.checkbox.checked']()
+      : I18n['com.affine.spreadsheet.checkbox.unchecked']();
+    cell.setAttribute('aria-label', `${id}, ${cell.title}`);
+  }
+
   function refresh() {
     for (const [id, cell] of cells) {
+      // A remote change can refresh the grid while the user is still typing.
+      // Keep the active editor mounted until it commits or cancels the draft.
       if (id === editingAddress) continue;
       const checked = sheetCheckboxState(map, id);
       if (checked !== undefined) {
-        let input = cell.querySelector<HTMLInputElement>(
-          '.spreadsheet-cell-checkbox'
-        );
-        if (!input) {
-          input = element('input', 'spreadsheet-cell-checkbox');
-          input.type = 'checkbox';
-          input.tabIndex = -1;
-          input.disabled = readonly;
-          input.setAttribute(
-            'aria-label',
-            I18n['com.affine.spreadsheet.checkbox.address']({ address: id })
-          );
-          input.onchange = event => {
-            const checkbox = event.currentTarget as HTMLInputElement;
-            write(id, checkbox.checked ? 'VRAI' : 'FAUX');
-          };
-          cell.replaceChildren(input);
-        }
-        input.checked = checked;
-        cell.title = checked
-          ? I18n['com.affine.spreadsheet.checkbox.checked']()
-          : I18n['com.affine.spreadsheet.checkbox.unchecked']();
-        cell.setAttribute('aria-label', `${id}, ${cell.title}`);
+        renderCheckbox(cell, id, checked);
         continue;
       }
       const value = calculate(id);
@@ -348,9 +358,7 @@ export function mountSpreadsheet(
 
   function select(
     position: typeof selection,
-    focus = true,
-    align = false,
-    reveal = true
+    { focus = true, align = false, reveal = true } = {}
   ) {
     formatting?.hide();
     const previous = currentCell();
@@ -398,7 +406,7 @@ export function mountSpreadsheet(
   function start(initial?: string) {
     if (readonly || editing) return;
     formatting?.hide();
-    if (!currentCell()) select(selection, false);
+    if (!currentCell()) select(selection, { focus: false });
     const cell = currentCell();
     if (!cell) return;
     editingAddress = currentAddress();
@@ -446,7 +454,7 @@ export function mountSpreadsheet(
         selectedAddress.reportValidity();
         return;
       }
-      select(position, true, true);
+      select(position, { align: true });
       return;
     }
     if (formulaEdited) write(currentAddress(), formulaInput.value);
@@ -621,15 +629,18 @@ export function mountSpreadsheet(
     if (keys.some(isCellStyleKey)) refreshFormats();
   };
   map.observe(onSheetChange);
-  const startAt = options.initialCell && coordinates(options.initialCell);
+  const startAt = options.initialCell
+    ? coordinates(options.initialCell)
+    : undefined;
   const saved = options.savedViewport;
   const savedCell = saved && coordinates(saved.cell);
   if (!startAt && saved && savedCell) {
     viewport.scrollTop = saved.top;
     viewport.scrollLeft = saved.left;
-    select(savedCell, false, false, false);
+    // Revealing the selection would undo the exact scroll offsets just restored.
+    select(savedCell, { focus: false, reveal: false });
   } else {
-    select(startAt || selection, false, !!startAt);
+    select(startAt ?? selection, { focus: false, align: Boolean(startAt) });
   }
   if (options.onViewportChange) {
     viewport.addEventListener('scroll', saveViewport, { passive: true });

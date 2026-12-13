@@ -210,6 +210,8 @@ export function chartFile(snapshot: ChartSnapshot) {
   });
 }
 
+// Normalize a row or column into cell addresses in sheet order, including
+// reversed selections. A rectangle would make the X/Y pairing ambiguous.
 export function chartRange(source: string): string[] {
   const match =
     /^([a-z]{1,3}[1-9]\d{0,6})(?:\s*:\s*([a-z]{1,3}[1-9]\d{0,6}))?$/i.exec(
@@ -318,80 +320,77 @@ export function suggestChartOptions(map: SheetMap): ChartOptions | undefined {
   };
 }
 
+function isRangeText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= chartRangeLength;
+}
+
+function readRangeSeries(items: unknown[]): ChartRangeSeries[] {
+  const result: ChartRangeSeries[] = [];
+  for (const item of items.slice(0, chartSeriesLimit)) {
+    if (
+      !chartObject(item) ||
+      typeof item.name !== 'string' ||
+      !isRangeText(item.y)
+    ) {
+      continue;
+    }
+    const series: ChartRangeSeries = {
+      name: item.name.slice(0, 100),
+      y: item.y,
+    };
+    if (isRangeText(item.x)) series.x = item.x;
+    result.push(series);
+  }
+  return result;
+}
+
+// A document can contain charts from older clients. Keep valid settings and
+// skip malformed entries without preventing the other charts from opening.
+function readSheetChart(source: string): SheetChart | undefined {
+  const saved = decode(source);
+  if (!saved) return;
+  if (saved.kind === 'snapshot') {
+    const snapshot = readSnapshot(saved.snapshot);
+    return snapshot && { kind: 'snapshot', snapshot };
+  }
+  if (saved.kind !== 'range' || !chartObject(saved.options)) return;
+
+  const {
+    title,
+    type,
+    labels,
+    values,
+    aggregation,
+    series,
+    rangeSeries,
+    style,
+    data,
+  } = saved.options;
+  if (
+    typeof title !== 'string' ||
+    title.length > 120 ||
+    !isChartType(type) ||
+    !isRangeText(labels) ||
+    !isRangeText(values)
+  )
+    return;
+
+  const options: ChartOptions = { title, type, labels, values };
+  if (isChartAggregation(aggregation)) options.aggregation = aggregation;
+  if (isRangeText(series)) options.series = series;
+  if (Array.isArray(rangeSeries))
+    options.rangeSeries = readRangeSeries(rangeSeries);
+  if (chartObject(style)) options.style = readChartStyle(style);
+  if (chartObject(data)) options.data = readChartDataSettings(data);
+  return { kind: 'range', options };
+}
+
 export function chartsIn(map: SheetMap) {
   const charts: { key: string; chart: SheetChart }[] = [];
   map.forEach((value, key) => {
     if (!key.startsWith(chartPrefix)) return;
-    const data = decode(value);
-    if (!data) return;
-    if (data.kind === 'snapshot') {
-      const snapshot = readSnapshot(data.snapshot);
-      if (snapshot) charts.push({ key, chart: { kind: 'snapshot', snapshot } });
-    } else if (data.kind === 'range' && chartObject(data.options)) {
-      const {
-        title,
-        type,
-        labels,
-        values,
-        aggregation,
-        series,
-        rangeSeries,
-        style,
-        data: settings,
-      } = data.options;
-      if (
-        typeof title === 'string' &&
-        title.length <= 120 &&
-        isChartType(type) &&
-        typeof labels === 'string' &&
-        labels.length <= chartRangeLength &&
-        typeof values === 'string' &&
-        values.length <= chartRangeLength
-      ) {
-        charts.push({
-          key,
-          chart: {
-            kind: 'range',
-            options: {
-              title,
-              type,
-              labels,
-              values,
-              ...(isChartAggregation(aggregation) && { aggregation }),
-              ...(typeof series === 'string' &&
-                series.length <= chartRangeLength && { series }),
-              ...(Array.isArray(rangeSeries) && {
-                rangeSeries: rangeSeries
-                  .slice(0, chartSeriesLimit)
-                  .flatMap((series): ChartRangeSeries[] => {
-                    if (
-                      !chartObject(series) ||
-                      typeof series.name !== 'string' ||
-                      typeof series.y !== 'string' ||
-                      series.y.length > chartRangeLength
-                    )
-                      return [];
-                    return [
-                      {
-                        name: series.name.slice(0, 100),
-                        y: series.y,
-                        ...(typeof series.x === 'string' &&
-                          series.x.length <= chartRangeLength && {
-                            x: series.x,
-                          }),
-                      },
-                    ];
-                  }),
-              }),
-              ...(chartObject(style) && { style: readChartStyle(style) }),
-              ...(chartObject(settings) && {
-                data: readChartDataSettings(settings),
-              }),
-            },
-          },
-        });
-      }
-    }
+    const chart = readSheetChart(value);
+    if (chart) charts.push({ key, chart });
   });
   return charts;
 }
@@ -419,6 +418,8 @@ export function chartFromSamples(
   domain?: { categories: string[]; series: string[] }
 ): ChartSnapshot {
   const { title, type, style, data } = options;
+  // An aggregate point can represent several input rows. Keep those rows
+  // attached to the point so sorting and filtering preserve its drill-down.
   const sources = new Map<ChartPoint, ChartSample[]>();
   const hidden = new Set(data?.hidden);
   const hiddenSeries = new Set(data?.hiddenSeries);
@@ -437,9 +438,14 @@ export function chartFromSamples(
       (hidden.has(label) || (series !== undefined && hiddenSeries.has(series)))
     )
       continue;
+    // A number combines all samples. Scatter points stay distinct even
+    // when several measurements have the same X coordinate.
     const groupKey = number ? '' : group && !scatter ? label : String(index);
     let bucket = buckets.get(groupKey);
-    if (!bucket) buckets.set(groupKey, (bucket = new Map()));
+    if (!bucket) {
+      bucket = new Map();
+      buckets.set(groupKey, bucket);
+    }
     const key = number ? undefined : series;
     const rows = bucket.get(key);
     if (rows) rows.push(sample);
@@ -596,63 +602,62 @@ export function chartSnapshot(
   const filterRanges = new Map(
     data?.filters?.map(filter => [filter.field, chartRange(filter.field)])
   );
-  const named = rangeSeries?.length ? rangeSeries : undefined;
+  const hasNamedSeries = Boolean(rangeSeries?.length);
   const acceptsSeries = type === 'scatter' || supportsChartSeries(type);
-  const ranges = named ?? [{ name: '', y: values }];
-  const samples = ranges.flatMap((source, seriesIndex) => {
+  const ranges = rangeSeries?.length ? rangeSeries : [{ name: '', y: values }];
+  const samples: ChartSample[] = [];
+
+  function passesFilters(index: number) {
+    return passesChartFilters(data, field => {
+      const cell = filterRanges.get(field)?.[index];
+      return cell ? calculate(cell) : '';
+    });
+  }
+
+  for (const [seriesIndex, source] of ranges.entries()) {
     const xRange =
       type === 'scatter' && source.x ? chartRange(source.x) : labelRange;
-    return chartRange(source.y).flatMap((cell, index): ChartSample[] => {
-      if (
-        !passesChartFilters(data, field => {
-          const address = filterRanges.get(field)?.[index];
-          return address ? calculate(address) : '';
-        })
-      )
-        return [];
-
+    // Pair X, Y and filters by their original offset. Removing empty values
+    // first would shift every subsequent point onto the wrong category.
+    for (const [index, cell] of chartRange(source.y).entries()) {
+      if (!passesFilters(index)) continue;
       const raw = calculate(cell);
       const value = chartNumber(raw);
       const category = xRange[index] && calculate(xRange[index]).trim();
-      if (
-        value === undefined &&
-        !(aggregation === 'count' && type !== 'number' && (raw || category))
-      )
-        return [];
-      return [
-        {
-          ref: cell,
-          label:
-            type === 'scatter'
-              ? cell
-              : category || (named ? String(index + 1) : cell),
-          value,
-          ...(named && acceptsSeries
-            ? {
-                series:
-                  source.name ||
-                  I18n['com.affine.spreadsheet.chart.numbered-series']({
-                    index: String(seriesIndex + 1),
-                  }),
-              }
-            : !named &&
-              seriesRange.length && {
-                series:
-                  (seriesRange[index] &&
-                    calculate(seriesRange[index]).trim()) ||
-                  I18n['com.affine.spreadsheet.blank'](),
-              }),
-          ...(type === 'scatter' && {
-            x: xRange.length ? chartNumber(category) : index + 1,
-          }),
-        },
-      ];
-    });
-  });
+      const countRow =
+        aggregation === 'count' && type !== 'number' && (raw || category);
+      if (value === undefined && !countRow) continue;
+
+      const fallbackLabel = hasNamedSeries ? String(index + 1) : cell;
+      const sample: ChartSample = {
+        ref: cell,
+        label: type === 'scatter' ? cell : category || fallbackLabel,
+        value,
+      };
+      if (hasNamedSeries && acceptsSeries) {
+        sample.series =
+          source.name ||
+          I18n['com.affine.spreadsheet.chart.numbered-series']({
+            index: String(seriesIndex + 1),
+          });
+      } else if (!hasNamedSeries && seriesRange.length) {
+        const seriesCell = seriesRange[index];
+        sample.series =
+          (seriesCell && calculate(seriesCell).trim()) ||
+          I18n['com.affine.spreadsheet.blank']();
+      }
+      if (type === 'scatter') {
+        sample.x = xRange.length ? chartNumber(category) : index + 1;
+      }
+      samples.push(sample);
+    }
+  }
   return chartFromSamples(
     chart.options,
     samples,
     aggregation,
-    Boolean(named || seriesRange.length || data?.groupLabels || data?.period)
+    Boolean(
+      hasNamedSeries || seriesRange.length || data?.groupLabels || data?.period
+    )
   );
 }

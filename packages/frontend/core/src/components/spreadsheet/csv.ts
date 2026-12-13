@@ -13,6 +13,23 @@ import {
 
 export const csvImportByteLimit = 10 * 1024 * 1024;
 
+const maxDenseCells = 250_000;
+const sparseHeaders = {
+  en: ['Cell', 'Value'],
+  fr: ['Cellule', 'Valeur'],
+};
+
+// Require both the export name and its header. A normal two-column CSV
+// beginning with "Cell;Value" should still import at A1.
+export function isSparseExport(fileName: string, text: string) {
+  const name = fileName.replace(/ \(\d+\)\.csv$/i, '.csv');
+  if (!/^(Tableur-cellules|Spreadsheet-cells)\.csv$/i.test(name)) return false;
+  const header = text.replace(/^\ufeff/, '').split(/\r?\n/, 1)[0];
+  return Object.values(sparseHeaders).some(
+    fields => header === fields.join(';')
+  );
+}
+
 export function exportSpreadsheetCsv(map: SheetMap) {
   const used: { id: string; row: number; column: number }[] = [];
   let lastRow = 0;
@@ -26,13 +43,15 @@ export function exportSpreadsheetCsv(map: SheetMap) {
   }
   const calculate = calculateSheet(map);
   const quote = (text: string) => '"' + text.replaceAll('"', '""') + '"';
-  const sparse = (lastRow + 1) * (lastColumn + 1) > 250_000;
+  // Two distant cells can span billions of empty positions. Write only their
+  // addresses and values once the rectangular export would be too large.
+  const sparse = (lastRow + 1) * (lastColumn + 1) > maxDenseCells;
   const french = I18n.language === 'fr';
   const base = french ? 'Tableur' : 'Spreadsheet';
   const cellsFile = french ? 'Tableur-cellules' : 'Spreadsheet-cells';
   const lines = sparse
     ? [
-        french ? 'Cellule;Valeur' : 'Cell;Value',
+        (french ? sparseHeaders.fr : sparseHeaders.en).join(';'),
         ...used
           .sort((a, b) => a.row - b.row || a.column - b.column)
           .map(({ id }) => id + ';' + quote(calculate(id))),
@@ -68,11 +87,7 @@ function csvDelimiter(text: string) {
   )[0];
 }
 
-export function importSpreadsheetCsv(
-  map: SheetMap,
-  source: string,
-  sparse = false
-) {
+function parseCsv(source: string, sparse: boolean) {
   const text = source.replace(/^\ufeff/, '');
   const separator = csvDelimiter(text);
   const cells = new Map<string, string>();
@@ -83,36 +98,39 @@ export function importSpreadsheetCsv(
   let closed = false;
   let rowAddress = '';
 
-  function save() {
+  function readSparseField() {
+    if (column > 1)
+      throw new Error(I18n['com.affine.spreadsheet.csv.invalid-row']());
+    if (row === 0) {
+      // Exports created in either language must open in both interfaces.
+      const valid = Object.values(sparseHeaders).some(
+        fields => field === fields[column]
+      );
+      if (!valid) throw new Error(I18n['com.affine.spreadsheet.csv.header']());
+      return;
+    }
+    if (column === 0) {
+      rowAddress = field;
+      return;
+    }
+    if (!coordinates(rowAddress)) {
+      throw new Error(I18n['com.affine.spreadsheet.csv.invalid-address']());
+    }
+    cells.set(rowAddress, field);
+  }
+
+  function finishField() {
     if (row >= sheetRows + (sparse ? 1 : 0) || column >= sheetColumns)
       throw new Error(I18n['com.affine.spreadsheet.csv.bounds']());
-    if (sparse) {
-      // Files can move between installations with different UI languages.
-      if (
-        row === 0 &&
-        !(column === 0 ? ['Cellule', 'Cell'] : ['Valeur', 'Value']).includes(
-          field
-        )
-      )
-        throw new Error(I18n['com.affine.spreadsheet.csv.header']());
-      if (column > 1)
-        throw new Error(I18n['com.affine.spreadsheet.csv.invalid-row']());
-      if (row > 0) {
-        if (column === 0) rowAddress = field;
-        else if (coordinates(rowAddress)) cells.set(rowAddress, field);
-        else
-          throw new Error(I18n['com.affine.spreadsheet.csv.invalid-address']());
-      }
-    } else {
-      cells.set(address(row, column), field);
-    }
+    if (sparse) readSparseField();
+    else cells.set(address(row, column), field);
     column++;
     field = '';
     closed = false;
   }
 
   function endRow() {
-    save();
+    finishField();
     if (sparse && column !== 2)
       throw new Error(I18n['com.affine.spreadsheet.csv.incomplete']());
     row++;
@@ -130,7 +148,7 @@ export function importSpreadsheetCsv(
         closed = true;
       } else field += char;
     } else if (char === separator) {
-      save();
+      finishField();
     } else if (char === '\r' || char === '\n') {
       endRow();
       if (char === '\r' && text[i + 1] === '\n') i++;
@@ -144,6 +162,17 @@ export function importSpreadsheetCsv(
   }
   if (quoted) throw new Error(I18n['com.affine.spreadsheet.csv.unclosed']());
   if (field || column || closed) endRow();
+  return cells;
+}
+
+export function importSpreadsheetCsv(
+  map: SheetMap,
+  source: string,
+  sparse = false
+) {
+  // Parse the entire file before writing. A malformed final row must not
+  // leave a partial import in the document or in other open views.
+  const cells = parseCsv(source, sparse);
   if (!cells.size) return 0;
   const apply = () => {
     for (const [id, value] of cells) setSheetCell(map, id, value);

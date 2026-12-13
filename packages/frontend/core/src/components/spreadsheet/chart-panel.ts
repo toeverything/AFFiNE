@@ -183,6 +183,8 @@ export function mountChartDialog(
     seriesField.label
   );
   data.append(x, y, named.node);
+  // Load ranges on the first switch to the sheet. Loading them on every
+  // switch would overwrite unsaved changes in this dialog.
   let linkedLoaded = false;
   function setRanges(options?: ChartOptions) {
     aggregation.value = options?.aggregation ?? 'sum';

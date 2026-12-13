@@ -6,6 +6,7 @@ import {
   csvImportByteLimit,
   exportSpreadsheetCsv,
   importSpreadsheetCsv,
+  isSparseExport,
 } from './csv';
 import { sheetMap } from './model';
 
@@ -34,10 +35,7 @@ export function useSpreadsheetCsv(
       file
         .text()
         .then(text => {
-          const sparse =
-            /^(?:Tableur-cellules|Spreadsheet-cells)(?: \(\d+\))?\.csv$/i.test(
-              file.name
-            ) && /^\ufeff?(?:Cellule;Valeur|Cell;Value)(?:\r?\n|$)/.test(text);
+          const sparse = isSparseExport(file.name, text);
           const count = importSpreadsheetCsv(map, text, sparse);
           toast(
             count
