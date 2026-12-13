@@ -965,11 +965,17 @@ dialog.spreadsheet-chart-config[open] {
   width: 100%;
 }
 
+/* AFFiNE resets the appearance of all inputs, including native checkboxes. */
+.spreadsheet-cell-checkbox,
+.spreadsheet-chart-dialog input[type='checkbox'] {
+  appearance: auto;
+  accent-color: var(--affine-primary-color, #1e6ce8);
+}
+
 .spreadsheet-chart-settings-pane input[type='checkbox'] {
   justify-self: end;
   width: 16px;
   height: 16px;
-  accent-color: var(--affine-primary-color, #1e6ce8);
 }
 
 .spreadsheet-chart-settings-pane :is(select, input:not([type='checkbox'])) {
@@ -1122,7 +1128,6 @@ dialog.spreadsheet-chart-config[open] {
   height: 15px;
   vertical-align: middle;
   cursor: pointer;
-  accent-color: var(--affine-primary-color, #1e6ce8);
 }
 
 .spreadsheet-cell-checkbox:disabled {

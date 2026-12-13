@@ -100,8 +100,11 @@ test('the spreadsheet formats the clicked cell and groups checkbox with the othe
   const paste = grid.getByRole('button', { name: 'Coller des données' });
   expect((await check.boundingBox())!.y).toBe((await paste.boundingBox())!.y);
   await check.click();
-  await cell.getByRole('checkbox').check();
-  await expect(cell.getByRole('checkbox')).toBeChecked();
+  const checkbox = cell.getByRole('checkbox');
+  // The global input reset can hide the native checkmark while checked stays true.
+  await expect(checkbox).not.toHaveCSS('appearance', 'none', { timeout: 2000 });
+  await checkbox.check();
+  await expect(checkbox).toBeChecked();
   const next = grid.locator('[data-address="E6"]');
   await next.dblclick();
   await expect(format).toBeHidden();
