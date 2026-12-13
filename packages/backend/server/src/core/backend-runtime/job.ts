@@ -131,20 +131,21 @@ export class BackendRuntimeEmbeddingService {
         projection = projectDocSearch(snapshot.bin, docId, revision);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (
-          scheduling ||
-          !['invalid_binary', 'parser_error: blocks map not found'].includes(
-            message
-          )
-        )
-          throw error;
-        documents.push({
-          ...skipped,
-          skipReason:
-            message === 'invalid_binary'
-              ? 'invalid_document'
-              : 'document_blocks_missing',
-        });
+        if (scheduling) throw error;
+        switch (message) {
+          case 'invalid_binary':
+          case 'parser_error: cyclic block parent chain':
+            documents.push({ ...skipped, skipReason: 'invalid_document' });
+            break;
+          case 'parser_error: blocks map not found':
+            documents.push({
+              ...skipped,
+              skipReason: 'document_blocks_missing',
+            });
+            break;
+          default:
+            throw error;
+        }
         continue;
       }
       if (

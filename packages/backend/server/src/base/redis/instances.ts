@@ -1,7 +1,7 @@
 import {
   Injectable,
   Logger,
-  OnModuleDestroy,
+  OnApplicationShutdown,
   OnModuleInit,
 } from '@nestjs/common';
 import { Redis as IORedis, RedisOptions } from 'ioredis';
@@ -30,7 +30,7 @@ function redisConnection(
   return [url.toString(), redisOptions(options)];
 }
 
-class Redis extends IORedis implements OnModuleInit, OnModuleDestroy {
+class Redis extends IORedis implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(this.constructor.name);
 
   errorHandler = (err: Error) => {
@@ -41,7 +41,7 @@ class Redis extends IORedis implements OnModuleInit, OnModuleDestroy {
     this.on('error', this.errorHandler);
   }
 
-  async onModuleDestroy() {
+  async onApplicationShutdown() {
     try {
       await this.quit();
     } catch {

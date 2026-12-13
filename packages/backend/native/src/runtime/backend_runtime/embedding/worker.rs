@@ -71,6 +71,7 @@ pub(super) fn start(service: Arc<EmbeddingService>) -> WorkerHandle {
   let owner = format!("{}:{}", std::process::id(), Uuid::new_v4());
   let task = tokio::spawn(async move {
     let mut next_gc = Instant::now();
+    let mut retry_secs = 0;
     let mut probe = None;
     let mut claim = None;
     loop {
@@ -79,15 +80,18 @@ pub(super) fn start(service: Arc<EmbeddingService>) -> WorkerHandle {
         _ = stopping.changed() => break,
         result = async {
           tokio::select! {
-            _ = service.wake.notified() => {}
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = service.wake.notified(), if retry_secs == 0 => {}
+            _ = tokio::time::sleep(Duration::from_secs(retry_secs.max(2))) => {}
           }
           process_next(&service, &owner, &mut next_gc, &mut probe, &mut claim).await
         } => {
           probe = None;
           claim = None;
           if let Err(error) = result {
-            eprintln!("embedding worker failed: {error}");
+            retry_secs = (retry_secs * 2).clamp(2, 60);
+            eprintln!("embedding worker failed, retrying in {retry_secs}s: {error}");
+          } else {
+            retry_secs = 0;
           }
         }
       }

@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, type Provider } from '@nestjs/common';
 import ava, { TestFn } from 'ava';
 import { CLS_ID, ClsServiceManager } from 'nestjs-cls';
 import Sinon from 'sinon';
@@ -13,10 +13,10 @@ const test = ava as TestFn<{
   app2: INestApplication;
 }>;
 
-async function createApp() {
+async function createApp(...providers: Provider[]) {
   const m = await createTestingModule(
     {
-      providers: [Listeners],
+      providers: [Listeners, ...providers],
     },
     false
   );
@@ -95,3 +95,23 @@ test('should continuously use the same request id', async t => {
   await eventbus1.waitFor('__test__.requestId');
   t.true(listener.lastCall.returned('test-request-id'));
 });
+
+test.serial(
+  'keeps the Socket.IO publisher available while the application drains',
+  async t => {
+    const sender = await createApp({
+      provide: 'shutdown-broadcast',
+      inject: [EventBus],
+      useFactory: (bus: EventBus) => ({
+        beforeApplicationShutdown() {
+          bus.broadcast('__test__.event2', { count: 1 });
+        },
+      }),
+    });
+    const received = t.context.app1
+      .get(EventBus)
+      .waitFor('__test__.event2', 2000);
+    const [, payload] = await Promise.all([sender.close(), received]);
+    t.deepEqual(payload, [{ count: 1 }]);
+  }
+);
