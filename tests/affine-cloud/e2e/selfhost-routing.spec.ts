@@ -1,18 +1,25 @@
 import { test } from '@affine-test/kit/playwright';
 import { expect } from '@playwright/test';
 
+// The normal cloud suite serves /workspace through the desktop dev server.
+// Only a self-hosted instance with both web bundles can test this route.
+const selfhostUrl = process.env.AFFINE_SELFHOST_TEST_URL;
+test.use({ baseURL: selfhostUrl ?? 'http://localhost:3010/' });
+
 test('a self-hosted document link serves the mobile editor to a phone', async ({
   request,
 }) => {
-  const config = await request.post('/graphql', {
-    data: { query: '{ serverConfig { type } }' },
-  });
-  expect(config.ok()).toBe(true);
-  const { data } = await config.json();
-  test.skip(
-    data.serverConfig.type !== 'Selfhosted',
-    'Requires the self-hosted server'
-  );
+  if (!selfhostUrl) {
+    const config = await request.post('/graphql', {
+      data: { query: '{ serverConfig { type } }' },
+    });
+    expect(config.ok()).toBe(true);
+    const { data } = await config.json();
+    test.skip(
+      data.serverConfig.type !== 'Selfhosted',
+      'Set AFFINE_SELFHOST_TEST_URL to an instance with web and mobile assets'
+    );
+  }
 
   const url = '/workspace/routing-check/document';
   const [desktop, mobile, mobileEntry] = await Promise.all([
