@@ -3,6 +3,7 @@ import { I18n } from '@affine/i18n';
 
 import { chartPng, renderChart, svgFile } from './chart-image';
 import type { ChartPoint, ChartSample, ChartSnapshot } from './chart-model';
+import { quoteCsvField } from './csv';
 
 export function chartButton(text: string, action: () => void | Promise<void>) {
   const button = document.createElement('button');
@@ -117,10 +118,23 @@ export function expandChart(
   const preview = document.createElement('div');
   preview.className = 'spreadsheet-chart-export-preview';
   const hidden = new Set(visible);
-  const draw = () =>
+  const draw = () => {
+    const focused = document.activeElement;
+    const legend = 'g[aria-pressed]';
+    const name =
+      focused?.matches(legend) && preview.contains(focused)
+        ? focused.getAttribute('aria-label')
+        : null;
     preview.replaceChildren(
       interactiveChart(snapshot, hidden, draw, referenceName, 'theme')
     );
+    if (name !== null) {
+      const entries = preview.querySelectorAll<SVGElement>(legend);
+      [...entries]
+        .find(entry => entry.getAttribute('aria-label') === name)
+        ?.focus();
+    }
+  };
   draw();
   dialog.append(
     preview,
@@ -204,9 +218,8 @@ function openDetails(
     previous,
     next,
     chartButton(I18n['com.affine.spreadsheet.chart.export-rows'](), () => {
-      const escaped = (value: string) => `"${value.replaceAll('"', '""')}"`;
       const csv = [columns, ...rows.map(fields)]
-        .map(row => row.map(escaped).join(';'))
+        .map(row => row.map(quoteCsvField).join(';'))
         .join('\r\n');
       return downloadBlob(
         new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }),

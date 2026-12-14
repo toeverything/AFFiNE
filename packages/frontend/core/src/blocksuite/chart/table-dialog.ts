@@ -5,6 +5,7 @@ import {
   chartFieldGroup,
   createChartEditor,
 } from '../../components/spreadsheet/chart-editor';
+import { setChartOptions } from '../../components/spreadsheet/chart-filters-form';
 import {
   chartAggregations,
   chartNumber,
@@ -49,29 +50,13 @@ export function openTableChartDialog(
     data.append(label);
     return { caption, label };
   }
-  function options(
-    select: HTMLSelectElement,
-    items: [string, string][],
-    value?: string
-  ) {
-    select.replaceChildren(
-      ...items.map(([id, label]) => {
-        const option = document.createElement('option');
-        option.value = id;
-        option.textContent = label;
-        return option;
-      })
-    );
-    if (value !== undefined && items.some(([id]) => id === value))
-      select.value = value;
-  }
   function select(
     text: string,
     items: [string, string][] = [],
     value?: string
   ) {
     const input = document.createElement('select');
-    options(input, items, value);
+    setChartOptions(input, items, value);
     const fieldParts = field(text, input);
     return { input, ...fieldParts };
   }
@@ -100,7 +85,11 @@ export function openTableChartDialog(
     initial?.sourceId ?? sourceId
   );
   const type = document.createElement('select');
-  options(type, Object.entries(chartTypes), initialType ?? initial?.type);
+  setChartOptions(
+    type,
+    Object.entries(chartTypes),
+    initialType ?? initial?.type
+  );
   const header = document.createElement('input');
   header.type = 'checkbox';
   header.checked = initial?.header ?? true;
@@ -223,14 +212,14 @@ export function openTableChartDialog(
       id,
       label,
     ]);
-    options(
+    setChartOptions(
       category,
       [['', I18n['com.affine.spreadsheet.chart.per-row']()], ...entries],
       previousCategory ?? columns.find(col => col.id !== numeric?.id)?.id
     );
-    options(measure, entries, previousMeasure ?? numeric?.id);
+    setChartOptions(measure, entries, previousMeasure ?? numeric?.id);
     settings.setFields(entries);
-    options(
+    setChartOptions(
       series,
       [['', I18n['com.affine.spreadsheet.chart.no-series']()], ...entries],
       previousSeries
@@ -254,13 +243,29 @@ export function openTableChartDialog(
     status.textContent = I18n['com.affine.spreadsheet.chart.needs-table']();
   form.onsubmit = event => {
     event.preventDefault();
-    if (store.readonly || !chartSource(store, source.value, header.checked)) {
+    const current = chartSource(store, source.value, header.checked);
+    if (store.readonly || !current) {
       status.textContent =
         I18n['com.affine.spreadsheet.chart.missing-source']();
       return;
     }
+    // Resolve the IDs again in case a collaborator changed the table while
+    // this dialog was open. A title edit should never change the data source.
+    const options = readOptions();
+    const columns = new Set(current.columns.map(column => column.id));
+    const selected = [
+      options.category,
+      options.measure,
+      options.series,
+      ...(options.data?.filters ?? []).map(filter => filter.field),
+    ];
+    if (selected.some(id => id && !columns.has(id))) {
+      status.textContent =
+        I18n['com.affine.spreadsheet.chart.source-changed']();
+      return;
+    }
     try {
-      save(readOptions());
+      save(options);
       dialog.close();
     } catch {
       status.textContent = I18n['com.affine.spreadsheet.chart.save-error']();

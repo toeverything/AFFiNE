@@ -177,7 +177,7 @@ export function readChartDataSettings(
       data[key] = names
         .filter(
           (name): name is string =>
-            typeof name === 'string' && name.length <= 100
+            typeof name === 'string' && (key === 'hidden' || name.length <= 100)
         )
         .slice(0, 200);
   }
@@ -190,8 +190,8 @@ export function passesChartFilters(
 ) {
   if (!settings?.filters?.length) return true;
   const test = ({ field, op, value }: ChartFilter) => {
-    const actual = read(field).trim().toLocaleLowerCase();
-    const target = value.trim().toLocaleLowerCase();
+    const actual = read(field).trim().toLowerCase();
+    const target = value.trim().toLowerCase();
     switch (op) {
       case 'equals':
         return actual === target;

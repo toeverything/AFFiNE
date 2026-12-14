@@ -6,13 +6,18 @@ import {
 import { useCallback, useEffect } from 'react';
 
 import { useGuard } from '../../components/guard';
-import { setSheetOpen } from '../../components/spreadsheet/model';
+import { setSheetOpen, sheetMap } from '../../components/spreadsheet/model';
 import { DocsService } from '../../modules/doc';
 import { EditorService } from '../../modules/editor';
 import type { FolderNode } from '../../modules/organize';
 import { WorkbenchService } from '../../modules/workbench';
 import { WorkspaceLocalState, WorkspaceService } from '../../modules/workspace';
-import { chartExampleOptions, chartExampleTitle } from './example';
+import {
+  chartExampleMarker,
+  chartExampleOptions,
+  chartExampleTitle,
+} from './example';
+import { chartBlockFlavour, type ChartBlockModel } from './model';
 
 const exampleIdKey = 'chart-example-doc';
 
@@ -37,6 +42,27 @@ export function useOpenChartExample() {
     workbench.openDoc({ docId: record.id, mode: 'page' });
   }, [docs, editor, state, workbench]);
   return ready && canCreate ? open : undefined;
+}
+
+// A title is only a hint. Legacy examples predate the marker but contain
+// both a spreadsheet chart and a chart backed by a native table.
+async function isChartExample(docs: DocsService, id: string) {
+  const { doc, release } = docs.open(id);
+  try {
+    await doc.waitForSyncReady();
+    const sheet = sheetMap({ doc });
+    if (sheet.get(chartExampleMarker) === '1') return true;
+    const charts = doc.blockSuiteDoc.getModelsByFlavour(
+      chartBlockFlavour
+    ) as ChartBlockModel[];
+    return (
+      charts.some(
+        chart => chart.props.sheetChart && sheet.has(chart.props.sheetChart)
+      ) && charts.some(chart => chart.props.tableChart)
+    );
+  } finally {
+    release();
+  }
 }
 
 // Also upgrade local demo workspaces created before the example lived in First Folder.
@@ -78,15 +104,38 @@ export function useFirstFolderChartExample(
       state.set(installed, true);
       return;
     }
-    const record = existing ?? docs.createDoc(chartExampleOptions());
-    state.set(exampleIdKey, record.id);
-    if (
-      !folder.children$.value.some(
-        child => child.type$.value === 'doc' && child.data$.value === record.id
+    let cancelled = false;
+    const install = (id?: string) => {
+      if (
+        cancelled ||
+        state.get(installed) ||
+        state.get(exampleIdKey) !== savedId
       )
-    ) {
-      folder.createLink('doc', record.id, folder.indexAt('after'));
-    }
-    state.set(installed, true);
+        return;
+      const record = id
+        ? docs.list.doc$(id).value
+        : docs.createDoc(chartExampleOptions());
+      if (!record || record.trash$.value) return;
+      state.set(exampleIdKey, record.id);
+      if (
+        !folder.children$.value.some(
+          child =>
+            child.type$.value === 'doc' && child.data$.value === record.id
+        )
+      ) {
+        folder.createLink('doc', record.id, folder.indexAt('after'));
+      }
+      state.set(installed, true);
+    };
+    if (existing && !savedId) {
+      isChartExample(docs, existing.id)
+        .then(matches => install(matches ? existing.id : undefined))
+        .catch(() => {
+          // Retry on a later mount instead of overwriting an unreadable document.
+        });
+    } else install(savedId);
+    return () => {
+      cancelled = true;
+    };
   }, [canCreate, docs, folders, loading, local, ready, state]);
 }

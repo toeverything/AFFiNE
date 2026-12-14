@@ -11,6 +11,7 @@ import type { DocCreateOptions } from '../../modules/doc/types';
 import { chartBlockFlavour } from './model';
 import { defaultTableChart } from './table-source';
 
+export const chartExampleMarker = 'tutorial:charts';
 export const chartExampleTitle = () =>
   I18n['com.affine.spreadsheet.example.title']();
 
@@ -74,6 +75,7 @@ export function chartExampleOptions(): DocCreateOptions {
         const note = store.getModelById(noteId) as NoteBlockModel;
         store.updateBlock(note, { xywh: '[0,0,500,420]' });
         const map = sheetMap({ doc: { yDoc: store.spaceDoc } });
+        map.set(chartExampleMarker, '1');
         importSpreadsheetCsv(
           map,
           I18n['com.affine.spreadsheet.example.sales-data']()

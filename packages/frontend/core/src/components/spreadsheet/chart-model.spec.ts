@@ -4,10 +4,12 @@ import { applyUpdate, Doc, encodeStateAsUpdate } from 'yjs';
 import { sheetChartData } from './chart-data-view';
 import {
   chartFile,
+  chartFromSamples,
   chartRange,
   chartsIn,
   chartSnapshot,
   parseChartFile,
+  validChartRanges,
 } from './chart-model';
 import { newOwnChart, ownChartData, ownChartSnapshot } from './chart-own-data';
 import { cellStyle, setCellStyle } from './format';
@@ -365,4 +367,71 @@ describe('spreadsheet charts and formats', () => {
     });
     expect(chartFile(snapshot)).not.toContain('B1');
   });
+});
+
+describe('chart grouping and ranges', () => {
+  it('requires filter coverage for every plotted offset', () => {
+    const options = {
+      title: '',
+      type: 'bar' as const,
+      labels: '',
+      values: 'B2:B3',
+      data: { filters: [{ field: 'C2', op: 'empty' as const, value: '' }] },
+    };
+    expect(validChartRanges(options)).toBe(false);
+    options.data.filters[0].field = 'C2:C3';
+    expect(validChartRanges(options)).toBe(true);
+    expect(
+      validChartRanges({
+        ...options,
+        rangeSeries: [{ name: 'Longer', y: 'B2:B4' }],
+      })
+    ).toBe(false);
+  });
+
+  it('groups domain values by month before filling missing buckets', () => {
+    const result = chartFromSamples(
+      { type: 'bar', title: '', data: { omitZero: false, period: 'month' } },
+      [{ label: '2026-01-01', value: 1, ref: 'A1' }],
+      'sum',
+      true,
+      { categories: ['2026-01-01', '2026-02-01', 'Other'], series: [] }
+    );
+    expect(result.points).toEqual([
+      { label: '2026-01', value: 1 },
+      { label: '2026-02', value: 0 },
+      { label: 'Other', value: 0 },
+    ]);
+  });
+
+  it('keeps categories with the same long prefix separate through export', () => {
+    const prefix = 'a'.repeat(100);
+    const result = chartFromSamples(
+      { type: 'bar', title: '' },
+      [1, 2].map(value => ({
+        label: prefix + value,
+        ref: 'A' + value,
+        value,
+        series: 'Q',
+      })),
+      'sum',
+      true
+    );
+    expect(result.points.map(p => p.value)).toEqual([1, 2]);
+    expect(result.sources?.get(result.points[0])).toHaveLength(1);
+    expect(parseChartFile(chartFile(result))?.points).toEqual(result.points);
+  });
+});
+
+it('checks the byte size of JSON exports containing non-ASCII labels', () => {
+  const snapshot = {
+    title: '',
+    type: 'line' as const,
+    points: Array.from({ length: 10000 }, () => ({
+      label: 'é'.repeat(100),
+      series: 'é'.repeat(100),
+      value: 1,
+    })),
+  };
+  expect(() => chartFile(snapshot)).toThrow(RangeError);
 });

@@ -388,7 +388,10 @@ class ChartBlock extends BlockComponent<ChartBlockModel> {
             model.props.tableChart ?? undefined,
             type
           );
-        }),
+        })
+      );
+    if (insertionAnchor({ std, model }))
+      actions.append(
         action(I18n['com.affine.spreadsheet.chart.new-database'](), () => {
           if (!canEdit()) return;
           const tableChart = newChartDatabase({ std, model }, type);

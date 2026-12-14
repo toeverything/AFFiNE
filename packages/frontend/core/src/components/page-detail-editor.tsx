@@ -122,25 +122,23 @@ export const PageDetailEditor = ({
 
   const placement = useMemo<ChartPlacementActions>(
     () => ({
-      placeChart: key => {
-        if (spreadsheetReadonly)
-          throw new Error(I18n['com.affine.spreadsheet.readonly']());
-        return placeEditorChart(editor, 'edgeless', key);
-      },
-      placeInNote: key => {
-        if (spreadsheetReadonly)
-          throw new Error(I18n['com.affine.spreadsheet.readonly']());
-        return placeEditorChart(editor, 'page', key);
-      },
+      // In mobile Edgeless the sheet can be editable while the document
+      // store is read-only. Only offer destinations that accept writes.
+      ...(!readonly &&
+        !spreadsheetReadonly && {
+          placeChart: (key: string) =>
+            placeEditorChart(editor, 'edgeless', key),
+          placeInNote: (key: string) => placeEditorChart(editor, 'page', key),
+          insertChartImage,
+        }),
       chartInDocument: key =>
         (
           doc.blockSuiteDoc.getModelsByFlavour(
             chartBlockFlavour
           ) as ChartBlockModel[]
         ).some(model => model.props.sheetChart === key),
-      insertChartImage,
     }),
-    [doc, editor, spreadsheetReadonly, insertChartImage]
+    [doc, editor, readonly, spreadsheetReadonly, insertChartImage]
   );
 
   useEffect(() => {
@@ -154,7 +152,7 @@ export const PageDetailEditor = ({
           map={sheetMap(editor)}
           readonly={spreadsheetReadonly ?? false}
           initialCell={sheetLocation(editor)}
-          rememberViewport={rememberSpreadsheetViewport}
+          viewportOwner={rememberSpreadsheetViewport ? editor : undefined}
           placement={placement}
         />
       )}

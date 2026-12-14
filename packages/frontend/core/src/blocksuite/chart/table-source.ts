@@ -115,7 +115,9 @@ export function chartSource(store: Store, id: string, header: boolean) {
       name: (row: string) => titles.get(row),
       rows: [...titles.keys()],
       columns: [
-        { id: primary, label: I18n['Title']() },
+        ...(columns.some(column => column.id === primary)
+          ? []
+          : [{ id: primary, label: I18n['Title']() }]),
         ...columns.map(column => ({ id: column.id, label: column.name })),
       ],
       read(row: string, column: string): string {

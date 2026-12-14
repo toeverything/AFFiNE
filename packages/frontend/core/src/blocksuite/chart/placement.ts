@@ -13,7 +13,11 @@ import type { Store } from '@blocksuite/affine/store';
 
 import type { ChartType } from '../../components/spreadsheet/chart-model';
 import { newOwnChart } from '../../components/spreadsheet/chart-own-data';
-import { setSheetOpen, sheetMap } from '../../components/spreadsheet/model';
+import {
+  setSheetOpen,
+  sheetIsOpen,
+  sheetMap,
+} from '../../components/spreadsheet/model';
 import {
   chartBlockFlavour,
   type ChartBlockModel,
@@ -185,7 +189,22 @@ export async function placeEditorChart(
     revealCanvasChart(std, id);
   } else {
     // Finish the local write before showing a note that can be reloaded immediately.
+    const initialMode = editor.mode$.value;
+    const wasInSheet = sheetIsOpen(editor);
+    const previousSelection = editor.selector$.value;
+    const previousFocus = document.activeElement;
     await editor.doc.workspace.engine.doc.waitForUpdated(editor.doc.id);
+    // Saving must not navigate away from a view selected in the meantime.
+    if (
+      !editable() ||
+      editor.mode$.value !== initialMode ||
+      sheetIsOpen(editor) !== wasInSheet ||
+      editor.selector$.value !== previousSelection ||
+      (document.activeElement !== previousFocus &&
+        document.activeElement?.closest('affine-chart-block, dialog[open]')) ||
+      !store.getModelById(id)
+    )
+      return;
     editor.setMode('page');
     setSheetOpen(editor, false);
     editor.setSelector({ blockIds: [id] });

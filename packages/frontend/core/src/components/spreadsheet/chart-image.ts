@@ -594,7 +594,7 @@ export function renderChart(
         point.series === undefined && bars ? index : seriesIndex
       );
       const offset =
-        point.series !== undefined && !stacked
+        bars && point.series !== undefined && !stacked
           ? (activeSeries.indexOf(point.series) -
               (activeSeries.length - 1) / 2) *
             thickness

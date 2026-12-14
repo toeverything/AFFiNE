@@ -176,12 +176,17 @@ export function mountCanvasCharts(
       settings.close();
       openChartExport(snapshot, cards.get(key)?.content.hiddenCategories);
     });
-    action(I18n['com.affine.spreadsheet.chart.export-json'](), () =>
-      downloadBlob(
-        new Blob([chartFile(snapshot)], { type: 'application/json' }),
-        filename + '.json'
-      )
-    );
+    action(I18n['com.affine.spreadsheet.chart.export-json'](), async () => {
+      try {
+        await downloadBlob(
+          new Blob([chartFile(snapshot)], { type: 'application/json' }),
+          filename + '.json'
+        );
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        status.textContent = I18n['com.affine.spreadsheet.chart.export-size']();
+      }
+    });
     const chart = found.chart;
     if (edit && chart.kind === 'range') {
       action(I18n['com.affine.spreadsheet.edit'](), () => {

@@ -165,7 +165,6 @@ function readSnapshot(data: unknown): ChartSnapshot | undefined {
     if (
       !chartObject(point) ||
       typeof point.label !== 'string' ||
-      point.label.length > 100 ||
       typeof point.value !== 'number' ||
       !Number.isFinite(point.value) ||
       (point.series !== undefined &&
@@ -192,6 +191,11 @@ function readSnapshot(data: unknown): ChartSnapshot | undefined {
 }
 
 export function parseChartFile(source: string) {
+  if (
+    source.length > chartFileLimit ||
+    new Blob([source]).size > chartFileLimit
+  )
+    return;
   const data = decode(source);
   return data?.format === 'affine-spreadsheet-chart-v1'
     ? readSnapshot(data.chart)
@@ -199,7 +203,7 @@ export function parseChartFile(source: string) {
 }
 
 export function chartFile(snapshot: ChartSnapshot) {
-  return JSON.stringify({
+  const source = JSON.stringify({
     format: 'affine-spreadsheet-chart-v1',
     chart: {
       title: snapshot.title,
@@ -208,6 +212,10 @@ export function chartFile(snapshot: ChartSnapshot) {
       points: snapshot.points,
     },
   });
+  // An exported file must fit the library's UTF-8 byte budget.
+  if (new Blob([source]).size > chartFileLimit)
+    throw new RangeError('Chart exceeds the JSON import limit');
+  return source;
 }
 
 // Normalize a row or column into cell addresses in sheet order, including
@@ -247,12 +255,15 @@ export function validChartRanges(options: ChartOptions) {
   if (labels && !sharedX) return false;
   const count = chartRange(values).length;
   if (!count || (series && chartRange(series).length !== count)) return false;
-  if (data?.filters?.some(filter => !chartRange(filter.field).length))
-    return false;
-  if (!rangeSeries?.length) return !labels || sharedX === count;
+  const filterLengths =
+    data?.filters?.map(filter => chartRange(filter.field).length) ?? [];
+  const covered = (length: number) =>
+    filterLengths.every(size => size >= length);
+  if (!rangeSeries?.length)
+    return covered(count) && (!labels || sharedX === count);
   return rangeSeries.every(({ x, y }) => {
     const length = chartRange(y).length;
-    if (!length) return false;
+    if (!length || !covered(length)) return false;
     if (type === 'scatter' && x) return chartRange(x).length === length;
     return !labels || sharedX === length;
   });
@@ -430,7 +441,7 @@ export function chartFromSamples(
     if (sample.value === undefined && (scatter || aggregation !== 'count'))
       continue;
     if (scatter && sample.x === undefined) continue;
-    const label = chartDateLabel(sample.label, data?.period).slice(0, 100);
+    const label = chartDateLabel(sample.label, data?.period);
     const series = sample.series?.slice(0, 100);
     if (
       !number &&
@@ -459,7 +470,7 @@ export function chartFromSamples(
     (aggregation === 'count' || aggregation === 'sum')
   ) {
     for (const raw of domain.categories.slice(0, chartPointLimit)) {
-      const label = raw.slice(0, 100);
+      const label = chartDateLabel(raw, data?.period);
       if (!hidden.has(label) && !buckets.has(label))
         buckets.set(label, new Map());
     }
@@ -502,7 +513,7 @@ export function chartFromSamples(
         const label = number
           ? chartAggregations[aggregation]
           : rows[0]
-            ? chartDateLabel(rows[0].label, data?.period).slice(0, 100)
+            ? chartDateLabel(rows[0].label, data?.period)
             : groupKey;
         const point = {
           label,
@@ -608,6 +619,9 @@ export function chartSnapshot(
   const samples: ChartSample[] = [];
 
   function passesFilters(index: number) {
+    // Older charts can contain a shorter filter. A missing address is not a blank cell.
+    for (const range of filterRanges.values())
+      if (index >= range.length) return false;
     return passesChartFilters(data, field => {
       const cell = filterRanges.get(field)?.[index];
       return cell ? calculate(cell) : '';

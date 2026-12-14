@@ -3,7 +3,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Doc } from 'yjs';
 
+import { setSheetCell } from './cell-checkbox';
+import { chartFiltersForm } from './chart-filters-form';
+import { renderChart } from './chart-image';
+import { expandChart } from './chart-interaction';
 import { chartsIn } from './chart-model';
+import { mountChartDialog } from './chart-panel';
 import { NotesChartView } from './chart-view';
 import { mountSpreadsheet } from './grid';
 import { defaultViewKey, sheetMap } from './model';
@@ -343,4 +348,149 @@ describe('spreadsheet grid', () => {
       host.remove();
     }
   });
+});
+
+it('does not turn a plain edit into a checkbox after concurrent edits', () => {
+  const doc = new Doc();
+  const map = sheetMap({ doc: { yDoc: doc } });
+  map.set('checkbox:A1', '1');
+  map.set('A1', 'pending');
+  setSheetCell(map, 'A1', '0');
+  expect(map.get('A1')).toBe('0');
+  expect(map.has('checkbox:A1')).toBe(false);
+  doc.destroy();
+});
+
+it('refreshes a focused formula field until a local edit starts', () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const doc = new Doc();
+  const map = sheetMap({ doc: { yDoc: doc } });
+  const dispose = mountSpreadsheet(host, map, false);
+  try {
+    const input = host.querySelector<HTMLInputElement>(
+      'input[aria-label="Value or formula"]'
+    )!;
+    input.focus();
+    map.set('A1', '24');
+    expect(input.value).toBe('24');
+    input.value = '=SU';
+    input.setSelectionRange(3, 3);
+    input.dispatchEvent(new Event('input'));
+    map.set('A1', '25');
+    expect(input.value).toBe('=SU');
+    input.setSelectionRange(0, 0);
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+    );
+    expect(input.value).toBe('=SU');
+  } finally {
+    dispose();
+    host.remove();
+    doc.destroy();
+  }
+});
+
+it('keeps a removed filter column unavailable until the user picks a replacement', () => {
+  const ui = chartFiltersForm(false, () => {});
+  ui.setFields([['a', 'Name']]);
+  ui.set({ filters: [{ field: 'b', op: 'equals', value: 'Closed' }] });
+  const field = ui.details.querySelector<HTMLSelectElement>('fieldset select')!;
+  expect(field.value).toBe('b');
+  expect(field.selectedOptions[0].disabled).toBe(true);
+  expect(ui.read().filters?.[0].field).toBe('b');
+  ui.setFields([
+    ['a', 'Name'],
+    ['b', 'Status'],
+  ]);
+  expect(field.value).toBe('b');
+  expect(field.selectedOptions[0].disabled).toBe(false);
+  field.value = 'a';
+  expect(ui.read().filters?.[0].field).toBe('a');
+});
+
+it('refreshes formula previews and never recreates a concurrently removed chart', async () => {
+  const doc = new Doc();
+  const map = sheetMap({ doc: { yDoc: doc } });
+  const options = {
+    title: 'Attendance',
+    type: 'bar' as const,
+    labels: 'A2',
+    values: 'B2',
+  };
+  map.set('A2', 'Feb');
+  map.set('B1', '18');
+  map.set('B2', '=B1');
+  map.set('chart:test', JSON.stringify({ kind: 'range', options }));
+  const dialog = mountChartDialog(map);
+  try {
+    dialog.show('chart:test', options);
+    const form = document.querySelector<HTMLFormElement>(
+      'dialog[open] .spreadsheet-chart-form'
+    )!;
+    const preview = document.querySelector(
+      'dialog[open] .spreadsheet-chart-draft'
+    )!;
+    expect(preview.textContent).toContain('Feb · 18');
+    map.set('B1', '24');
+    form.dispatchEvent(new Event('input'));
+    await Promise.resolve();
+    expect(preview.textContent).toContain('Feb · 24');
+    map.delete('chart:test');
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(form.querySelector('[role=status]')?.textContent).toContain(
+      'unavailable'
+    );
+    expect(map.has('chart:test')).toBe(false);
+  } finally {
+    dialog.dispose();
+    doc.destroy();
+  }
+});
+
+it.each(['line', 'area'] as const)(
+  'aligns %s markers for two series with the same category',
+  type => {
+    const svg = renderChart({
+      title: 'Sales',
+      type,
+      points: [
+        { label: 'Jan', value: 1, series: 'A' },
+        { label: 'Jan', value: 2, series: 'B' },
+        { label: 'Feb', value: 3, series: 'A' },
+        { label: 'Feb', value: 4, series: 'B' },
+      ],
+    });
+    const positions = [...svg.querySelectorAll('circle')].map(dot =>
+      dot.getAttribute('cx')
+    );
+    expect(positions).toHaveLength(4);
+    expect(positions[0]).toBe(positions[1]);
+    expect(positions[2]).toBe(positions[3]);
+    expect(positions[0]).not.toBe(positions[2]);
+  }
+);
+
+it('keeps focus on a legend entry after a keyboard toggle', () => {
+  expandChart(
+    {
+      title: 'Sales',
+      type: 'line',
+      points: [{ label: 'Jan', value: 1, series: 'Online' }],
+    },
+    new Set(),
+    'Cell'
+  );
+  const dialog = document.querySelector<HTMLDialogElement>(
+    'dialog.spreadsheet-chart-expanded'
+  )!;
+  const legend = () => dialog.querySelector<SVGElement>('g[aria-pressed]')!;
+  try {
+    legend().focus();
+    legend().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(legend().getAttribute('aria-pressed')).toBe('false');
+    expect(document.activeElement).toBe(legend());
+  } finally {
+    dialog.close();
+  }
 });

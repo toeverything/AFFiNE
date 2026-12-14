@@ -6,6 +6,32 @@ import {
   chartOperators,
 } from './chart-settings';
 
+// Restoring a deleted column must never silently retarget a saved chart.
+export function setChartOptions(
+  select: HTMLSelectElement,
+  items: [string, string][],
+  value?: string
+) {
+  select.replaceChildren(
+    ...items.map(([id, label]) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = label;
+      return option;
+    })
+  );
+  if (value === undefined) return;
+  if (!items.some(([id]) => id === value)) {
+    if (!value) return;
+    const missing = document.createElement('option');
+    missing.disabled = true;
+    missing.value = value;
+    missing.textContent = I18n['com.affine.spreadsheet.chart.missing-source']();
+    select.prepend(missing);
+  }
+  select.value = value;
+}
+
 export function chartFiltersForm(sheet: boolean, update: () => void) {
   const details = document.createElement('details');
   details.className = 'spreadsheet-chart-section';
@@ -31,22 +57,7 @@ export function chartFiltersForm(sheet: boolean, update: () => void) {
     value: HTMLInputElement;
   }[] = [];
 
-  function options(
-    select: HTMLSelectElement,
-    items: [string, string][],
-    value?: string
-  ) {
-    select.replaceChildren(
-      ...items.map(([id, name]) => {
-        const option = document.createElement('option');
-        option.value = id;
-        option.textContent = name;
-        return option;
-      })
-    );
-    if (value && items.some(([id]) => id === value)) select.value = value;
-  }
-  options(match, [
+  setChartOptions(match, [
     ['all', I18n['com.affine.spreadsheet.chart.filter.all']()],
     ['any', I18n['com.affine.spreadsheet.chart.filter.any']()],
   ]);
@@ -71,8 +82,8 @@ export function chartFiltersForm(sheet: boolean, update: () => void) {
       field.placeholder = I18n['com.affine.spreadsheet.chart.filter.example']();
       field.maxLength = 24;
       field.value = filter?.field ?? '';
-    } else options(field, fields, filter?.field);
-    options(operation, Object.entries(chartOperators), filter?.op);
+    } else setChartOptions(field, fields, filter?.field);
+    setChartOptions(operation, Object.entries(chartOperators), filter?.op);
     operation.setAttribute(
       'aria-label',
       I18n['com.affine.spreadsheet.chart.filter.condition']()
@@ -121,7 +132,7 @@ export function chartFiltersForm(sheet: boolean, update: () => void) {
       fields = columns;
       for (const { field } of rows)
         if (field instanceof HTMLSelectElement)
-          options(field, fields, field.value);
+          setChartOptions(field, fields, field.value);
     },
     set(data?: ChartDataSettings) {
       rows.length = 0;

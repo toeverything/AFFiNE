@@ -67,7 +67,6 @@ export function mountChartDialog(
 ) {
   const panel = document.createElement('dialog');
   panel.className = 'spreadsheet-chart-dialog';
-  let calculate: ReturnType<typeof calculateSheet> | undefined;
   const { heading, form, data, style, select, updatePreview } =
     createChartEditor(panel, () =>
       isOwn() ? ownChartSnapshot(readOwn()) : preview(readOptions())
@@ -77,10 +76,7 @@ export function mountChartDialog(
   const isOwn = () => source?.value === 'own';
   const ownForm = note && ownChartForm();
   const preview = (options: ChartOptions) =>
-    chartSnapshot(
-      { kind: 'range', options },
-      (calculate ??= calculateSheet(map))
-    );
+    chartSnapshot({ kind: 'range', options }, calculateSheet(map));
   const status = document.createElement('p');
   status.className = 'spreadsheet-chart-status';
   status.setAttribute('role', 'status');
@@ -357,7 +353,11 @@ export function mountChartDialog(
   }
 
   async function store(chart: SheetChart) {
-    if (busy || disposed || (editing && !map.has(editing))) return;
+    if (busy || disposed) return;
+    if (editing && !map.has(editing)) {
+      status.textContent = I18n['com.affine.spreadsheet.chart.unavailable']();
+      return;
+    }
     const key = editing ?? chartPrefix + nanoid();
     map.set(key, JSON.stringify(chart));
     if (editing) panel.close();
@@ -447,7 +447,6 @@ export function mountChartDialog(
       section?: 'filters'
     ) {
       editing = key;
-      calculate = undefined;
       linkedLoaded = false;
       if (!isOwn()) {
         options ??=

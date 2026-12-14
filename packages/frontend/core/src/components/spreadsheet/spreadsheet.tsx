@@ -17,19 +17,20 @@ export function useSpreadsheetMode(editor: Parameters<typeof sheetIsOpen>[0]) {
   return useSyncExternalStore(subscribe, snapshot, () => false);
 }
 
-const savedViewports = new WeakMap<SheetMap, SpreadsheetViewport>();
+type ViewportOwner = Parameters<typeof sheetIsOpen>[0];
+const savedViewports = new WeakMap<ViewportOwner, SpreadsheetViewport>();
 
 export function SpreadsheetPanel({
   map,
   readonly,
   initialCell,
-  rememberViewport,
+  viewportOwner,
   placement,
 }: {
   map: SheetMap;
   readonly: boolean;
   initialCell?: string;
-  rememberViewport?: boolean;
+  viewportOwner?: ViewportOwner;
   placement: ChartPlacementActions;
 }) {
   const {
@@ -41,17 +42,17 @@ export function SpreadsheetPanel({
     if (!container.current) return;
     return mountSpreadsheet(container.current, map, readonly, {
       initialCell,
-      ...(rememberViewport
+      ...(viewportOwner
         ? {
-            savedViewport: savedViewports.get(map),
+            savedViewport: savedViewports.get(viewportOwner),
             onViewportChange: (state: SpreadsheetViewport) => {
-              savedViewports.set(map, state);
+              savedViewports.set(viewportOwner, state);
             },
           }
         : {}),
       ...placement,
     });
-  }, [map, readonly, initialCell, rememberViewport, placement, language]);
+  }, [map, readonly, initialCell, viewportOwner, placement, language]);
 
   return <div ref={container} className="spreadsheet-panel" />;
 }
