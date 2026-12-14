@@ -10,13 +10,13 @@ In a fresh local demo workspace, open **First Folder → Explore charts**. On mo
 
 Open **All docs**, click the arrow beside **New doc** and choose **New spreadsheet**. For an existing document, choose **Spreadsheet** in its header. Choose **Set as default** to open that document in the sheet next time.
 
-| Task           | Steps                                                                                                                                                   |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Move around    | Enter an address such as `B12` in **Go to cell** and press Enter. Use the arrow keys to move or Tab to advance across a row.                            |
-| Edit a cell    | Double-click it, press F2 or use **Value or formula**. Press Enter to commit the edit or Escape to cancel an in-cell edit.                              |
-| Use a formula  | Start with `=`. Type `=SU`, select a suggestion with the arrow keys and press Tab to complete its name. Try `=SUM(B2:B4)` or `=IF(B3>15;"High";"Low")`. |
-| Add a checkbox | Select a blank cell or one containing 0 or 1. Choose **Checkbox**. Click the box to toggle it or choose **Checkbox** again to remove the control.       |
-| Format cells   | Click a cell to open its floating toolbar. Choose text style, alignment, text color or fill. Press Escape to dismiss the toolbar.                       |
+| Task           | Steps                                                                                                                                                                            |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Move around    | Enter an address such as `B12` in **Go to cell** and press Enter. Use arrows to scroll across the sheet. Tab and Shift+Tab leave the grid at the last and first visible columns. |
+| Edit a cell    | Double-click it, press F2 or use **Value or formula**. Press Enter to commit the edit or Escape to cancel an in-cell edit.                                                       |
+| Use a formula  | Start with `=`. Type `=SU`, select a suggestion with the arrow keys and press Tab to complete its name. Try `=SUM(B2:B4)` or `=IF(B3>15;"High";"Low")`.                          |
+| Add a checkbox | Select a blank cell or one containing 0 or 1. Choose **Checkbox**. Click the box to toggle it or choose **Checkbox** again to remove the control.                                |
+| Format cells   | Click a cell to open its floating toolbar. Choose text style, alignment, text color or fill. Press Escape to dismiss the toolbar.                                                |
 
 For a status column of checkboxes in D2 through D4, `=COUNTIF(D2:D4;TRUE)` counts the checked rows. Use `=SUMIF(D2:D4;TRUE;B2:B4)` to total the corresponding values in column B.
 
@@ -59,8 +59,8 @@ In Page, click the plot once to select its block. Press Backspace or Delete to r
 
 ## Import, export and restore
 
-- **Import a file.** In Spreadsheet, choose **… → Import CSV**. Use a UTF-8 file up to 10 MiB. Commas, semicolons and tabs are supported. You can also use **Paste data** to preview copied rows. Both operations start at A1 and overwrite cells in the imported area. Try a new document first if you need to keep existing values.
-- **Export values.** Use **… → Export → Export as CSV**. On mobile, choose **Export as CSV** directly in the document menu. CSV stores the results of calculations and the values of checkboxes. To restore checkbox controls after import, select the cells individually and choose **Checkbox**. If the file contains one cell address per line, keep the original export filename so the importer can restore the positions.
+- **Import a file.** In Spreadsheet, choose **… → Import CSV**. Use a UTF-8 file up to 10 MiB. Each import or paste accepts up to 250,000 cells, including blanks. Commas, semicolons and tabs are supported. You can also use **Paste data** to preview copied rows. Both operations start at A1 and overwrite cells in the imported area. Try a new document first if you need to keep existing values.
+- **Export values.** Use **… → Export → Export as CSV**. On mobile, choose **Export as CSV** directly in the document menu. CSV stores calculated values and checkbox states. A leading apostrophe protects text that another spreadsheet might interpret as a formula. AFFiNE shows the original text when you import the file again. To restore checkbox controls after import, select the cells individually and choose **Checkbox**. If the file contains one cell address per line, keep the original export filename so the importer can restore the positions.
 - **Save an editable copy.** On desktop, choose **… → Export → Export to Snapshot**. Restore the `.bs.zip` file through **… → Import → Snapshot**. A snapshot preserves formulas, interactive controls, formatting and live chart links.
 - **Share a chart.** Choose **Export chart** and download a PNG or SVG. Use **Export as JSON** to keep a snapshot of the chart values and style. In the destination spreadsheet, choose **Library → Import chart from JSON**. To keep the source cells editable, transfer the full document snapshot.
 

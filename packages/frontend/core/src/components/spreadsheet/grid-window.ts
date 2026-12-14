@@ -186,6 +186,13 @@ export function createGridWindow(onWindowChange: () => void) {
     chartViewport,
     render,
     reveal,
+    canTab(column: number, step: number) {
+      const end = Math.min(
+        sheetColumns,
+        firstColumn + dimensions().visibleColumns
+      );
+      return column + step >= firstColumn && column + step < end;
+    },
     dispose: () => {
       observer.disconnect();
       viewport.removeEventListener('scroll', schedule);

@@ -6,6 +6,7 @@ import {
   address,
   calculateSheet,
   coordinates,
+  needsTextEscape,
   sheetColumns,
   type SheetMap,
   sheetRows,
@@ -13,7 +14,12 @@ import {
 
 export const csvImportByteLimit = 10 * 1024 * 1024;
 
-const maxDenseCells = 250_000;
+export const csvCellLimit = 250_000;
+
+export function quoteCsvField(text: string) {
+  const escaped = needsTextEscape(text) ? "'" + text : text;
+  return '"' + escaped.replaceAll('"', '""') + '"';
+}
 const sparseHeaders = {
   en: ['Cell', 'Value'],
   fr: ['Cellule', 'Valeur'],
@@ -42,10 +48,9 @@ export function exportSpreadsheetCsv(map: SheetMap) {
     lastColumn = Math.max(lastColumn, position.column);
   }
   const calculate = calculateSheet(map);
-  const quote = (text: string) => '"' + text.replaceAll('"', '""') + '"';
   // Two distant cells can span billions of empty positions. Write only their
   // addresses and values once the rectangular export would be too large.
-  const sparse = (lastRow + 1) * (lastColumn + 1) > maxDenseCells;
+  const sparse = (lastRow + 1) * (lastColumn + 1) > csvCellLimit;
   const french = I18n.language === 'fr';
   const base = french ? 'Tableur' : 'Spreadsheet';
   const cellsFile = french ? 'Tableur-cellules' : 'Spreadsheet-cells';
@@ -54,11 +59,11 @@ export function exportSpreadsheetCsv(map: SheetMap) {
         (french ? sparseHeaders.fr : sparseHeaders.en).join(';'),
         ...used
           .sort((a, b) => a.row - b.row || a.column - b.column)
-          .map(({ id }) => id + ';' + quote(calculate(id))),
+          .map(({ id }) => id + ';' + quoteCsvField(calculate(id))),
       ]
     : Array.from({ length: lastRow + 1 }, (_, row) =>
         Array.from({ length: lastColumn + 1 }, (_, column) =>
-          quote(calculate(address(row, column)))
+          quoteCsvField(calculate(address(row, column)))
         ).join(';')
       );
   return downloadBlob(
@@ -97,6 +102,19 @@ function parseCsv(source: string, sparse: boolean) {
   let quoted = false;
   let closed = false;
   let rowAddress = '';
+  let count = 0;
+
+  // Count input cells, including blanks and repeated sparse addresses, before
+  // allocating entries. Empty fields must still clear existing values.
+  function addCell(id: string) {
+    if (++count > csvCellLimit)
+      throw new Error(
+        I18n['com.affine.spreadsheet.csv.cell-limit']({
+          limit: String(csvCellLimit),
+        })
+      );
+    cells.set(id, field);
+  }
 
   function readSparseField() {
     if (column > 1)
@@ -116,14 +134,14 @@ function parseCsv(source: string, sparse: boolean) {
     if (!coordinates(rowAddress)) {
       throw new Error(I18n['com.affine.spreadsheet.csv.invalid-address']());
     }
-    cells.set(rowAddress, field);
+    addCell(rowAddress);
   }
 
   function finishField() {
     if (row >= sheetRows + (sparse ? 1 : 0) || column >= sheetColumns)
       throw new Error(I18n['com.affine.spreadsheet.csv.bounds']());
     if (sparse) readSparseField();
-    else cells.set(address(row, column), field);
+    else addCell(address(row, column));
     column++;
     field = '';
     closed = false;

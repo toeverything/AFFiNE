@@ -358,10 +358,14 @@ test('changing the default mode from the document menu leaves the spreadsheet', 
   await page.getByTestId('switch-spreadsheet-mode-button').click();
   const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
   await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: 'Set as default' }).click();
   await page.getByTestId('header-dropDownButton').click();
   await page.getByTestId('editor-option-menu-edgeless').press('Enter');
   await expect(sheet).toBeHidden();
   await expect(page.locator('affine-edgeless-root')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('affine-edgeless-root')).toBeVisible();
+  await expect(sheet).toBeHidden();
 });
 
 test('the spreadsheet exports and reimports accented text, checkbox values and calculated results', async ({

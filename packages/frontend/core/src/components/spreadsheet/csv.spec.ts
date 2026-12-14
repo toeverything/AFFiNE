@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { Doc } from 'yjs';
 
-import { importSpreadsheetCsv, isSparseExport } from './csv';
-import { sheetMap } from './model';
+import {
+  csvCellLimit,
+  importSpreadsheetCsv,
+  isSparseExport,
+  quoteCsvField,
+} from './csv';
+import { calculateSheet, sheetMap } from './model';
 
 describe('spreadsheet CSV import', () => {
   it('requires a recognized file name and header for address-based imports', () => {
@@ -64,4 +69,53 @@ describe('spreadsheet CSV import', () => {
       }
     }
   );
+});
+
+it('refuses oversized imports before applying any changes and preserves empty fields', () => {
+  const doc = new Doc();
+  try {
+    const map = sheetMap({ doc: { yDoc: doc } });
+    map.set('A1', 'original');
+    const row = ';'.repeat(999) + '\n';
+    expect(() =>
+      importSpreadsheetCsv(map, row.repeat(csvCellLimit / 1000 + 1))
+    ).toThrow();
+    expect(map.get('A1')).toBe('original');
+    importSpreadsheetCsv(map, ';7');
+    expect(map.has('A1')).toBe(false);
+    expect(map.get('B1')).toBe('7');
+  } finally {
+    doc.destroy();
+  }
+});
+
+it('preserves formula-like text, signed numbers and intentional CSV formulas', () => {
+  const doc = new Doc();
+  try {
+    const map = sheetMap({ doc: { yDoc: doc } });
+    map.set('A1', '=CONCAT("=";"1+1")');
+    const text = calculateSheet(map)('A1');
+    expect(quoteCsvField(text)).toBe('"\'=1+1"');
+    expect(quoteCsvField('-12.5')).toBe('"-12.5"');
+    expect(quoteCsvField('A "B"')).toBe('"A ""B"""');
+    importSpreadsheetCsv(map, quoteCsvField(text) + ';=1+1');
+    expect(calculateSheet(map)('A1')).toBe('=1+1');
+    expect(calculateSheet(map)('B1')).toBe('2');
+    for (const value of [
+      '=1+1',
+      '+A1',
+      '@A1',
+      '-A1',
+      '\t=1',
+      '  =2',
+      '＝1',
+      "'=A1",
+    ]) {
+      expect(quoteCsvField(value).startsWith('"\'')).toBe(true);
+      importSpreadsheetCsv(map, 'Cell;Value\nZ2;' + quoteCsvField(value), true);
+      expect(calculateSheet(map)('Z2')).toBe(value);
+    }
+  } finally {
+    doc.destroy();
+  }
 });

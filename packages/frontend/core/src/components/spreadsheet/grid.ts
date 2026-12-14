@@ -312,7 +312,7 @@ export function mountSpreadsheet(
       cell.setAttribute('aria-label', value ? `${id}, ${value}` : id);
     }
     refreshCheckboxAction();
-    if (document.activeElement !== formulaInput)
+    if (!formulaEdited && formulaInput.value !== raw(currentAddress()))
       formulaInput.value = raw(currentAddress());
     const isDefault = map.get(defaultViewKey) === 'sheet';
     openDefault.textContent = isDefault
@@ -426,6 +426,7 @@ export function mountSpreadsheet(
     input.onblur = () => finish(true);
     input.onkeydown = event => {
       event.stopPropagation();
+      if (event.isComposing) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         finish(false);
@@ -480,7 +481,8 @@ export function mountSpreadsheet(
 
   formulaInput.onkeydown = event => {
     event.stopPropagation();
-    if (event.key === 'Enter' && !event.isComposing) {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
       event.preventDefault();
       formula.requestSubmit();
     } else if (event.key === 'Escape') {
@@ -557,24 +559,13 @@ export function mountSpreadsheet(
       Tab: [event.shiftKey ? -1 : 1, 0],
     };
     const direction = directions[event.key];
+    // Let the browser move focus out of the grid at either visible edge.
     if (
       event.key === 'Tab' &&
-      (event.shiftKey
-        ? selection.row === 0 && selection.column === 0
-        : selection.row === sheetRows - 1 &&
-          selection.column === sheetColumns - 1)
+      !gridWindow.canTab(selection.column, direction[0])
     )
       return;
-    if (event.key === 'Tab') {
-      const next =
-        selection.row * sheetColumns +
-        selection.column +
-        (event.shiftKey ? -1 : 1);
-      select({
-        row: Math.floor(next / sheetColumns),
-        column: next % sheetColumns,
-      });
-    } else if (direction) move(...direction);
+    if (direction) move(...direction);
     else if (event.key === ' ' || event.key === 'Enter') {
       const checked = sheetCheckboxState(map, currentAddress());
       if (checked !== undefined)

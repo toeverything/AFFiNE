@@ -13,7 +13,7 @@ import { useEnableCloud } from '@affine/core/components/hooks/affine/use-enable-
 import { useExportPage } from '@affine/core/components/hooks/affine/use-export-page';
 import { Export, MoveToTrash } from '@affine/core/components/page-list';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
-import { setSheetOpen } from '@affine/core/components/spreadsheet/model';
+import { setDefaultDocumentMode } from '@affine/core/components/spreadsheet/model';
 import { useSpreadsheetMode } from '@affine/core/components/spreadsheet/spreadsheet';
 import { useSpreadsheetCsv } from '@affine/core/components/spreadsheet/use-csv';
 import { useDetailPageHeaderResponsive } from '@affine/core/desktop/pages/workspace/detail-page/use-header-responsive';
@@ -75,6 +75,13 @@ export const PageHeaderMenuButton = ({
     editorService.editor.doc.meta$.map(meta => meta.trash)
   );
 
+  // Keep the import alive while the file picker closes the dropdown.
+  const canEdit = useGuard('Doc_Update', page.id);
+  const readonly = useLiveData(editorService.editor.readOnlyMode$);
+  const csv = useSpreadsheetCsv(
+    editorService.editor,
+    !!canEdit && !readonly && !isInTrash
+  );
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [openHistoryTipsModal, setOpenHistoryTipsModal] = useState(false);
 
@@ -101,6 +108,9 @@ export const PageHeaderMenuButton = ({
       <Menu
         items={
           <PageHeaderMenuItem
+            csv={csv}
+            canEdit={!!canEdit}
+            isReadOnlyMode={!!readonly}
             page={page}
             containerWidth={containerWidth}
             rename={rename}
@@ -135,12 +145,18 @@ export const PageHeaderMenuButton = ({
 
 // fixme: refactor this file
 const PageHeaderMenuItem = ({
+  csv: { importCsv, exportCsv },
+  canEdit,
+  isReadOnlyMode,
   rename,
   page,
   isJournal,
   containerWidth,
   openHistoryModal,
 }: PageMenuProps & {
+  csv: ReturnType<typeof useSpreadsheetCsv>;
+  canEdit: boolean;
+  isReadOnlyMode: boolean;
   openHistoryModal: () => void;
 }) => {
   const pageId = page?.id;
@@ -229,9 +245,7 @@ const PageHeaderMenuItem = ({
 
   const handleSwitchMode = useCallback(() => {
     const mode = primaryMode === 'page' ? 'edgeless' : 'page';
-    setSheetOpen(editorService.editor, false);
-    editorService.editor.setMode(mode);
-    editorService.editor.doc.setPrimaryMode(mode);
+    setDefaultDocumentMode(editorService.editor, mode);
     track.$.header.docOptions.switchPageMode({
       mode,
     });
@@ -344,17 +358,9 @@ const PageHeaderMenuItem = ({
     openInAppService?.showOpenInAppPage();
   }, [openInAppService]);
 
-  const canEdit = useGuard('Doc_Update', pageId);
   const canMoveToTrash = useGuard('Doc_Trash', pageId);
-  const isReadOnlyMode = useLiveData(
-    useServiceOptional(EditorService)?.editor.readOnlyMode$
-  );
 
   const sheetOpen = useSpreadsheetMode(editorService.editor);
-  const { importCsv, exportCsv } = useSpreadsheetCsv(
-    editorService.editor,
-    !!canEdit && !isReadOnlyMode
-  );
   return (
     <>
       {showResponsiveMenu ? ResponsiveMenuItems : null}

@@ -42,16 +42,23 @@ export function mountFormulaCompletion(
 
   function choose(index: number) {
     const option = suggestions[index];
-    if (!option) return;
-    const complete = completeFormula(
-      input.value,
-      input.selectionStart ?? input.value.length,
-      option.name
-    );
+    const cursor = input.selectionStart ?? input.value.length;
+    if (
+      !option ||
+      input.selectionEnd !== cursor ||
+      !formulaCompletions(input.value, cursor).some(
+        item => item.name === option.name
+      )
+    ) {
+      hide();
+      return false;
+    }
+    const complete = completeFormula(input.value, cursor, option.name);
     input.value = complete.value;
     input.setSelectionRange(complete.cursor, complete.cursor);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     hide();
+    return true;
   }
 
   function refresh() {
@@ -95,6 +102,12 @@ export function mountFormulaCompletion(
   function onKeydown(event: KeyboardEvent) {
     if (list.hidden || event.isComposing) return;
     switch (event.key) {
+      case 'Home':
+      case 'End':
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        hide();
+        break;
       case 'ArrowDown':
       case 'ArrowUp':
         event.preventDefault();
@@ -114,9 +127,9 @@ export function mountFormulaCompletion(
       case 'Enter':
       case 'Tab':
         if (event.shiftKey || (event.key === 'Enter' && !navigating)) return;
+        if (!choose(active)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        choose(active);
         break;
       case 'Escape':
         event.preventDefault();

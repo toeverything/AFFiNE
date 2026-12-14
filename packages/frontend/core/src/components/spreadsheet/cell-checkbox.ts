@@ -30,7 +30,11 @@ export function sheetCheckboxState(map: SheetMap, cell: string) {
 export function setSheetCell(map: SheetMap, cell: string, value: string) {
   const marker = prefix + cell;
   const checkbox = map.has(marker);
-  const state = checkbox ? asCheckboxState(value) : undefined;
+  // A concurrent plain-text edit can outlive a stale checkbox marker.
+  const state =
+    sheetCheckboxState(map, cell) !== undefined
+      ? asCheckboxState(value)
+      : undefined;
   if (state !== undefined) value = state ? 'VRAI' : 'FAUX';
   const write = () => {
     if (checkbox && state === undefined) map.delete(marker);

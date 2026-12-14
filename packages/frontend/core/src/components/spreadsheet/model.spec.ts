@@ -6,6 +6,7 @@ import {
   calculateSheet,
   coordinates,
   defaultViewKey,
+  formulaCompletions,
   setSheetOpen,
   sheetCalculator,
   sheetIsOpen,
@@ -159,5 +160,71 @@ describe('spreadsheet', () => {
     unsubscribe();
     setSheetOpen(editor, true);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('formula evaluation boundaries', () => {
+  it('propagates cycles in either order but keeps IF lazy and IFERROR useful', () => {
+    const cells = new Map([
+      ['A1', '=IFERROR(B1;1)'],
+      ['B1', '=IFERROR(A1;2)'],
+      ['C1', '=IF(FALSE;C1;IFERROR(1/0;7))'],
+    ]);
+    for (const order of [
+      ['A1', 'B1'],
+      ['B1', 'A1'],
+    ]) {
+      const result = sheetCalculator(cell => cells.get(cell));
+      expect(order.map(result)).toEqual(['#CYCLE!', '#CYCLE!']);
+      expect(result('C1')).toBe('7');
+    }
+  });
+
+  it('reuses ordinary failures within a chain of IFERROR calls', () => {
+    const cells = new Map([['A1', '=1/0']]);
+    for (let i = 1; i <= 9; i++)
+      cells.set('A' + (i + 1), '=IFERROR(A' + i + ';A' + i + ')');
+    const read = vi.fn((cell: string) => cells.get(cell));
+    expect(sheetCalculator(read)('A10')).toBe('#DIV/0!');
+    expect(read).toHaveBeenCalledTimes(10);
+  });
+
+  it('treats omitted blanks in a sparse AND like explicit blanks, in row order', () => {
+    const cells = new Map([
+      ['A1', 'TRUE'],
+      ['A4097', '=1/0'],
+      ['B1', '=AND(A1:A4096)'],
+      ['B2', '=AND(A1:A4097)'],
+      ['B3', '=OR(A1:A4097)'],
+    ]);
+    const result = sheetCalculator(
+      cell => cells.get(cell),
+      () => cells.keys()
+    );
+    expect(result('B1')).toBe('FAUX');
+    expect(result('B2')).toBe('FAUX');
+    expect(result('B3')).toBe('VRAI');
+  });
+
+  it('only evaluates matching SUMIF amounts', () => {
+    const cells = new Map([
+      ['A1', 'TRUE'],
+      ['A2', 'FALSE'],
+      ['B1', '7'],
+      ['B2', '=1/0'],
+      ['C1', '=SUMIF(A1:A2;TRUE;B1:B2)'],
+      ['C2', '=SUMIF(A1:A2;FALSE;B1:B2)'],
+    ]);
+    const result = sheetCalculator(cell => cells.get(cell));
+    expect(result('C1')).toBe('7');
+    expect(result('C2')).toBe('#DIV/0!');
+  });
+
+  it('only completes names outside quoted strings, including escaped quotes', () => {
+    const text = '=CONCAT("x""+SU";SU)';
+    expect(formulaCompletions(text, text.indexOf('SU') + 2)).toEqual([]);
+    expect(formulaCompletions(text, text.lastIndexOf('SU') + 2)[0].name).toBe(
+      'SUM'
+    );
   });
 });

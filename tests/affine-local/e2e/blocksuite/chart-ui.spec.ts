@@ -284,3 +284,40 @@ test('French sheet, chart settings and formulas survive a switch to English', as
     '=SOMME(12;9)'
   );
 });
+
+test('a composition stays in the cell and Tab can leave the grid in both directions', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await clickNewPageButton(page, 'Keyboard');
+  await page.getByTestId('switch-spreadsheet-mode-button').click();
+  const sheet = page.getByRole('region', { name: 'Document spreadsheet' });
+  const first = sheet.locator('[data-address="A1"]');
+  await first.dblclick();
+  const input = first.locator('input');
+  await input.fill('東京');
+  for (const key of ['Enter', 'Tab', 'Escape']) {
+    await input.dispatchEvent('keydown', {
+      key,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await expect(input).toBeFocused();
+  }
+  await input.press('Tab');
+  await expect(first).toHaveText('東京');
+  await expect(sheet.locator('[data-address="B1"]')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(sheet.locator('[data-address]:focus')).toHaveCount(0);
+  await first.click();
+  await page.keyboard.press('Tab');
+  await expect(sheet.locator('[data-address="B1"]')).toBeFocused();
+  const cells = sheet.locator('[data-address]:focus');
+  const columns = await sheet.locator('[data-address$="1"]').count();
+  for (let i = 0; i < columns && (await cells.count()); i++)
+    await page.keyboard.press('Tab');
+  await expect(cells).toHaveCount(0);
+});

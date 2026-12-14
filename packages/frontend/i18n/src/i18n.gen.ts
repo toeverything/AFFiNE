@@ -5330,6 +5330,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.spreadsheet.chart.export-rows"](): string;
     /**
+      * `This chart exceeds the JSON file size limit. Reduce the number of points or shorten the labels.`
+      */
+    ["com.affine.spreadsheet.chart.export-size"](): string;
+    /**
       * `Chart filters`
       */
     ["com.affine.spreadsheet.chart.filter-title"](): string;
@@ -5851,6 +5855,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.spreadsheet.chart.source"](): string;
     /**
+      * `A source column is unavailable. Select another column or remove the filter.`
+      */
+    ["com.affine.spreadsheet.chart.source-changed"](): string;
+    /**
       * `Chart’s own data`
       */
     ["com.affine.spreadsheet.chart.source.own"](): string;
@@ -6034,6 +6042,12 @@ export function useAFFiNEI18N(): {
       * `The file exceeds the spreadsheet dimensions.`
       */
     ["com.affine.spreadsheet.csv.bounds"](): string;
+    /**
+      * `Import up to {{limit}} cells at a time, including blanks.`
+      */
+    ["com.affine.spreadsheet.csv.cell-limit"](options: {
+        readonly limit: string;
+    }): string;
     /**
       * `Import at A1`
       */

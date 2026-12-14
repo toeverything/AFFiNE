@@ -10,7 +10,7 @@ import { placeEditorChart } from '@affine/core/blocksuite/chart/placement';
 import { useOpenChartExample } from '@affine/core/blocksuite/chart/use-chart-example';
 import { Guard, useGuard } from '@affine/core/components/guard';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
-import { setSheetOpen } from '@affine/core/components/spreadsheet/model';
+import { setDefaultDocumentMode } from '@affine/core/components/spreadsheet/model';
 import { useSpreadsheetMode } from '@affine/core/components/spreadsheet/spreadsheet';
 import { useSpreadsheetCsv } from '@affine/core/components/spreadsheet/use-csv';
 import { DocInfoSheet } from '@affine/core/mobile/components';
@@ -67,10 +67,7 @@ export const PageHeaderMenuButton = () => {
 
   const handleSwitchMode = useCallback(() => {
     const mode = primaryMode === 'page' ? 'edgeless' : 'page';
-    setSheetOpen(editorService.editor, false);
-    // TODO(@JimmFly): remove setMode when there has view mode switch
-    editorService.editor.setMode(mode);
-    editorService.editor.doc.setPrimaryMode(mode);
+    setDefaultDocumentMode(editorService.editor, mode);
     track.$.header.docOptions.switchPageMode({
       mode,
     });
@@ -134,7 +131,7 @@ export const PageHeaderMenuButton = () => {
   const readonly = useLiveData(editorService.editor.readOnlyMode$);
   const { importCsv, exportCsv } = useSpreadsheetCsv(
     editorService.editor,
-    !!canEdit && !readonly
+    !!canEdit && !readonly && !isInTrash
   );
   const EditMenu = (
     <>

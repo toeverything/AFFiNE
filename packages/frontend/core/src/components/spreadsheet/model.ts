@@ -1,3 +1,4 @@
+import type { Editor } from '@affine/core/modules/editor';
 import type { Doc as YDoc, Map as YMap } from 'yjs';
 
 import {
@@ -45,6 +46,16 @@ export function setSheetOpen(
   else sheetLocations.delete(editor);
   openModes.set(editor, open);
   subscriptions.get(editor)?.forEach(listener => listener());
+}
+
+export function setDefaultDocumentMode(
+  editor: Editor,
+  mode: 'page' | 'edgeless'
+) {
+  setSheetOpen(editor, false);
+  sheetMap(editor).delete(defaultViewKey);
+  editor.setMode(mode);
+  editor.doc.setPrimaryMode(mode);
 }
 
 export function subscribeToSheet(
@@ -98,6 +109,8 @@ export function coordinates(cell: string) {
 export function formulaCompletions(value: string, cursor: number) {
   if (!value.startsWith('=')) return [];
   const left = value.slice(0, cursor);
+  // Escaped quotes occur in pairs, so only an odd count is inside a string.
+  if ((left.match(/"/g)?.length ?? 0) % 2) return [];
   const token = /[a-z.]+$/i.exec(left)?.[0] ?? '';
   const ahead = value.slice(cursor).replace(/^[a-z.]+/i, '');
   if (
@@ -125,9 +138,21 @@ export function completeFormula(value: string, cursor: number, name: string) {
   };
 }
 
+// Quoted CSV fields can still be interpreted as formulas by spreadsheet apps.
+// Preserve signed numeric values, including localized decimals and exponents.
+export function needsTextEscape(value: string) {
+  if (/^[+-](?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(value))
+    return false;
+  return /^'*(?:[\t\r\n]|\s*[=+@＝＋－＠-])/.test(value);
+}
+
 type Value = string | number | boolean;
 
 class FormulaError extends Error {}
+
+// Cycles and exhausted budgets depend on the current evaluation path.
+// IFERROR must not turn them into a cached, order-dependent value.
+class EvaluationStopped extends FormulaError {}
 
 type CellPosition = NonNullable<ReturnType<typeof coordinates>>;
 type PopulatedCell = CellPosition & { cell: string };
@@ -159,25 +184,41 @@ export function sheetCalculator(
     ? () => (populated ??= indexPopulatedCells(populatedKeys()))
     : undefined;
 
-  const cache = new Map<string, Value>();
+  const cache = new Map<string, Value | FormulaError>();
+  let remainingReads = 0;
+  function countRead() {
+    if (--remainingReads < 0) throw new EvaluationStopped('#FORMULE!');
+  }
   // Only a reference back into the current chain is a cycle. Other formulas
   // can safely depend on a cell that has already finished evaluating.
   const path = new Set<string>();
 
   const lookup = (cell: string): Value => {
     if (!coordinates(cell)) throw new FormulaError('#RÉF!');
-    if (path.has(cell)) throw new FormulaError('#CYCLE!');
-    if (path.size >= 128) throw new FormulaError('#FORMULE!');
+    countRead();
+    if (path.has(cell)) throw new EvaluationStopped('#CYCLE!');
+    if (path.size >= 128) throw new EvaluationStopped('#FORMULE!');
     const cached = cache.get(cell);
+    if (cached instanceof FormulaError) throw cached;
     if (cached !== undefined) return cached;
     const raw = read(cell) ?? '';
+    // A leading apostrophe protects literal text imported from CSV.
+    if (raw.startsWith("'") && needsTextEscape(raw.slice(1)))
+      return raw.slice(1);
     if (!raw.startsWith('=')) return raw;
 
     path.add(cell);
     try {
-      const result = evaluate(raw.slice(1), lookup, getPopulated);
+      const result = evaluate(raw.slice(1), lookup, countRead, getPopulated);
       cache.set(cell, result);
       return result;
+    } catch (error) {
+      if (
+        error instanceof FormulaError &&
+        !(error instanceof EvaluationStopped)
+      )
+        cache.set(cell, error);
+      throw error;
     } finally {
       path.delete(cell);
     }
@@ -185,8 +226,9 @@ export function sheetCalculator(
 
   return (cell: string): string => {
     try {
-      const value = lookup(cell);
-      return valueText(value);
+      // All references and range scans in this read share a single budget.
+      remainingReads = 4_000_000;
+      return valueText(lookup(cell));
     } catch (error) {
       return error instanceof FormulaError ? error.message : '#FORMULE!';
     }
@@ -340,6 +382,7 @@ function aggregateValues(name: FormulaName, values: Iterable<Value>) {
 function evaluate(
   formula: string,
   lookup: (cell: string) => Value,
+  countRead: () => void,
   getPopulated?: () => PopulatedCell[]
 ): Value {
   if (formula.length > 1024) throw new FormulaError('#FORMULE!');
@@ -349,7 +392,6 @@ function evaluate(
       ?.map(token => (token.startsWith('"') ? token : token.toUpperCase())) ??
     [];
   let index = 0;
-  let rangeReads = 0;
 
   function take(token: string) {
     if (tokens[index] !== token) return false;
@@ -387,10 +429,6 @@ function evaluate(
     return expression();
   }
 
-  function countRead() {
-    if (++rangeReads > 4_000_000) throw new FormulaError('#FORMULE!');
-  }
-
   function* entries(range: CellRange) {
     const { top, bottom, left, right } = range;
     const size = rangeSize(range);
@@ -414,10 +452,25 @@ function evaluate(
     }
   }
 
-  function* values(args: Argument[]) {
+  function* values(args: Argument[], includeBlanks = false) {
     for (const arg of args) {
-      if (typeof arg === 'function') yield arg();
-      else for (const { cell } of entries(arg)) yield lookup(cell);
+      if (typeof arg === 'function') {
+        yield arg();
+        continue;
+      }
+      // AND short-circuits on the first blank. Represent each gap once,
+      // in row order, even when the range spans millions of empty cells.
+      let next = 0;
+      for (const { cell, row, column } of entries(arg)) {
+        if (includeBlanks) {
+          const offset =
+            (row - arg.top) * (arg.right - arg.left + 1) + column - arg.left;
+          if (offset > next) yield '';
+          next = offset + 1;
+        }
+        yield lookup(cell);
+      }
+      if (includeBlanks && next < rangeSize(arg)) yield '';
     }
   }
 
@@ -462,7 +515,11 @@ function evaluate(
           try {
             return value();
           } catch (error) {
-            if (!(error instanceof FormulaError)) throw error;
+            if (
+              !(error instanceof FormulaError) ||
+              error instanceof EvaluationStopped
+            )
+              throw error;
             return fallback();
           }
         };
@@ -470,7 +527,7 @@ function evaluate(
       case 'ET':
       case 'OU':
         return () => {
-          for (const value of values(args)) {
+          for (const value of values(args, name === 'ET')) {
             if (truthy(value) === (name === 'OU')) return name === 'OU';
           }
           return name === 'ET';
@@ -543,14 +600,13 @@ function evaluate(
           const criterion = criteria();
           let total = 0;
           for (const { row, column, cell } of entries(sumRange)) {
-            const number = cellNumber(lookup(cell));
-            if (number === undefined) continue;
             // SUMIF pairs cells by position even when the ranges start on different rows.
             const key = address(
               criteriaRange.top + row - sumRange.top,
               criteriaRange.left + column - sumRange.left
             );
-            if (matches(lookup(key), criterion)) total += number;
+            if (matches(lookup(key), criterion))
+              total += cellNumber(lookup(cell)) ?? 0;
           }
           if (!Number.isFinite(total)) throw new FormulaError('#VALEUR!');
           return total;
