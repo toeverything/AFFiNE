@@ -101,6 +101,11 @@ export class LatexEditorMenu extends SignalWatcher(
     return this.querySelector<RichText>('rich-text');
   }
 
+  private readonly _confirm = () => {
+    this.abortController.abort();
+    this.onConfirm?.();
+  };
+
   private readonly _getVerticalScrollContainer = () => {
     return this.querySelector('.latex-editor');
   };
@@ -154,7 +159,7 @@ export class LatexEditorMenu extends SignalWatcher(
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
-        this.abortController.abort();
+        this._confirm();
       }
       // Firefox's native select all is dropped by the editor's range sync.
       if (e.key === 'a' && (IS_MAC ? e.metaKey : e.ctrlKey)) {
@@ -195,7 +200,7 @@ export class LatexEditorMenu extends SignalWatcher(
         </div>
       </div>
       <div class="latex-editor-confirm">
-        <span @click=${() => this.abortController.abort()}
+        <span @click=${this._confirm}
           >${DoneIcon({
             width: '24',
             height: '24',
@@ -208,6 +213,9 @@ export class LatexEditorMenu extends SignalWatcher(
 
   @property({ attribute: false })
   accessor abortController!: AbortController;
+
+  @property({ attribute: false })
+  accessor onConfirm: (() => void) | undefined = undefined;
 
   @property({ attribute: false })
   accessor latexSignal!: Signal<string>;
