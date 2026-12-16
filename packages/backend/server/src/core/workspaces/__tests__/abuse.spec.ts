@@ -96,7 +96,12 @@ test('invite quota settles partial collisions across the reserved domains', asyn
     limit: 3,
     current: 2,
     reservations: [
-      { email: invited, invitationId: 'invite', userId: 'user', status: 'pending' },
+      {
+        email: invited,
+        invitationId: 'invite',
+        userId: 'user',
+        status: 'pending',
+      },
     ],
   });
   t.teardown(() => reserve.restore());

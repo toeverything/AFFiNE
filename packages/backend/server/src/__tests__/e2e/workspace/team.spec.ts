@@ -149,7 +149,10 @@ teamE2E('should sync billing only when a seat is removed', async t => {
   const quota = app.get(QuotaService);
   t.is((await quota.getWorkspaceSeatQuota(workspace.id)).memberCount, 4);
   t.is(await app.models.workspaceUser.occupiedCount(workspace.id), 4);
-  const checkout = Sinon.stub(app.get(SubscriptionService), 'checkout').resolves({
+  const checkout = Sinon.stub(
+    app.get(SubscriptionService),
+    'checkout'
+  ).resolves({
     id: 'session',
     url: 'https://billing.example/checkout',
   });

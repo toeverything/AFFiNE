@@ -77,9 +77,13 @@ function seatUpdateError(error: unknown, workspaceId: string) {
     case 'seat_limit':
       return new NoMoreSeat({ spaceId: workspaceId });
     case 'seat_payment_pending':
-      return new ActionForbidden('Complete the payment in billing, then try again.');
+      return new ActionForbidden(
+        'Complete the payment in billing, then try again.'
+      );
     case 'license_seats_not_confirmed':
-      return new ActionForbidden('Wait for the updated license, then try again.');
+      return new ActionForbidden(
+        'Wait for the updated license, then try again.'
+      );
     default:
       return error;
   }
@@ -215,10 +219,16 @@ export class WorkspaceInvitationResolver {
       }
 
       if (successfulCandidates.length > 0) {
-        await this.inviteQuota.commitWorkspaceInviteQuota(admission.reservationId, {
-          targetCount: successfulCandidates.length,
-          targetDomains: aggregateTargetDomains(successfulCandidates, candidates),
-        });
+        await this.inviteQuota.commitWorkspaceInviteQuota(
+          admission.reservationId,
+          {
+            targetCount: successfulCandidates.length,
+            targetDomains: aggregateTargetDomains(
+              successfulCandidates,
+              candidates
+            ),
+          }
+        );
       } else {
         await this.inviteQuota.releaseWorkspaceInviteQuota(
           admission.reservationId
