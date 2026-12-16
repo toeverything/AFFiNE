@@ -395,6 +395,9 @@ test.describe('embed youtube card', () => {
     await createBookmarkBlockBySlashMenu(page, YOUTUBE_URL);
     const snapshot = (await getPageSnapshot(page)) as BlockSnapshot;
     expect(ignoreSnapshotId(snapshot)).toMatchSnapshot('embed-youtube.json');
+    await expect(
+      page.locator('affine-embed-youtube-block iframe')
+    ).toHaveAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
     await page.evaluate(() => {
       const block = document.querySelector<EmbedYoutubeBlockComponent>(
         'affine-embed-youtube-block'
