@@ -82,6 +82,53 @@ test('invite quota rejection has no invite side effects', async t => {
   t.is(quota.releaseWorkspaceInviteQuota.callCount, 0);
 });
 
+test('invite quota settles partial collisions across the reserved domains', async t => {
+  const owner = await app.create(Mockers.User);
+  const workspace = await app.create(Mockers.Workspace, { owner });
+  const collided = 'collision@example.com';
+  const invited = 'invited@example.org';
+  quota.assertWorkspaceInviteQuota.resolves({ reservationId: 'batch' });
+  const reserve = Sinon.stub(
+    app.get(BackendRuntimeProvider),
+    'reserveWorkspaceSeatsV1'
+  ).resolves({
+    allowed: true,
+    limit: 3,
+    current: 2,
+    reservations: [
+      {
+        email: invited,
+        invitationId: 'invite',
+        userId: 'user',
+        status: 'pending',
+      },
+    ],
+  });
+  t.teardown(() => reserve.restore());
+  await app.login(owner);
+  const response = await app
+    .POST('/graphql')
+    .send({
+      query: inviteByEmailsMutation.query,
+      variables: { workspaceId: workspace.id, emails: [collided, invited] },
+    })
+    .expect(200);
+  t.is(response.body.errors, undefined);
+  const { inviteMembers } = response.body.data;
+  t.like(inviteMembers[0], { email: collided, inviteId: null });
+  t.like(inviteMembers[1], { email: invited, inviteId: 'invite' });
+  t.deepEqual(quota.commitWorkspaceInviteQuota.firstCall.args, [
+    'batch',
+    {
+      targetCount: 1,
+      targetDomains: [
+        { domain: 'example.com', count: 0 },
+        { domain: 'example.org', count: 1 },
+      ],
+    },
+  ]);
+});
+
 test('abuse request source trusts Cloudflare facts only when configured', t => {
   const config = app.get(Config);
   const previousTrusted = config.auth.trustedCloudflareHeaders;

@@ -195,11 +195,12 @@ async fn reconcile_source(
   candidate: &SourceCandidate,
 ) -> RuntimeResult<Option<PaymentApplyResult>> {
   let mut resources = vec![PaymentScope::source(&candidate.namespace, &candidate.source_id)?];
-  resources.push(if candidate.plan == Plan::SelfHostedTeam {
-    PaymentScope::billing_target(&candidate.namespace, &candidate.target_type, &candidate.target_id)?
-  } else {
-    PaymentScope::cloud_target(&candidate.target_type, &candidate.target_id, candidate.plan)?
-  });
+  resources.push(PaymentScope::subscription_target(
+    &candidate.namespace,
+    &candidate.target_type,
+    &candidate.target_id,
+    candidate.plan,
+  )?);
   if let Some(customer_id) = candidate.customer_id.as_deref() {
     resources.push(PaymentScope::customer(&candidate.namespace, customer_id)?);
   }

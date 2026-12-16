@@ -213,6 +213,26 @@ impl PaymentRuntime {
   }
 }
 
+impl BackendRuntime {
+  pub(in crate::runtime::backend_runtime) async fn sync_cloud_workspace_seats(
+    &self,
+    workspace_id: &str,
+    extra: u32,
+  ) -> napi::Result<bool> {
+    if !self.stripe_enabled()? {
+      return Ok(false);
+    }
+    let mut changes = PaymentApplyResult::default();
+    let result = self
+      .payment_runtime()
+      .await?
+      .sync_cloud_workspace_seats(&mut changes, workspace_id, extra)
+      .await;
+    super::super::entitlement::publish_changes(self, &changes.targets, &changes.owner_ids).await;
+    result.map_err(to_napi_error)
+  }
+}
+
 #[napi_derive::napi]
 impl BackendRuntime {
   #[napi]

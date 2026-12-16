@@ -74,6 +74,7 @@ impl BackendRuntime {
         quantity: access.quantity,
         payload: None,
         metadata: serde_json::json!({}),
+        issued_at: None,
         starts_at: None,
         expires_at: None,
         grace_until: None,

@@ -76,7 +76,6 @@ export declare class BackendRuntime {
   removeTeamLicenseV1(workspaceId: string): Promise<RuntimeLicenseChange | null>
   updateTeamLicenseRecurringV1(key: string, recurring: string): Promise<void>
   createTeamLicensePortalV1(workspaceId: string): Promise<string>
-  updateTeamLicenseSeatsV1(workspaceId: string): Promise<RuntimeLicenseSeatUpdateResult>
   checkLicensesV1(): Promise<RuntimeLicenseHealthResult>
   upsertAdminGrantV1(input: RuntimeAdminGrantInput): Promise<void>
   revokeAdminGrantV1(targetType: string, targetId: string): Promise<void>
@@ -124,6 +123,7 @@ export declare class BackendRuntime {
   abortStorageReservationV1(input: RuntimeStorageReservationMutation): Promise<boolean>
   reserveWorkspaceReviewSeatV1(input: RuntimeSeatReviewInput): Promise<boolean>
   activateWorkspaceSeatV1(input: RuntimeSeatActivationInput): Promise<boolean>
+  syncWorkspaceSeatsAfterRemovalV1(workspaceId: string): Promise<void>
   reserveWorkspaceSeatsV1(input: RuntimeSeatReservationInput): Promise<RuntimeSeatReservationDecision>
   reserveStorageQuotaV1(input: RuntimeStorageReservationInput): Promise<RuntimeStorageReservationDecision>
   getWorkspaceLifecycleActiveV1(): Promise<boolean>
@@ -1448,11 +1448,6 @@ export interface RuntimeLicenseChange {
 export interface RuntimeLicenseHealthResult {
   changes: Array<RuntimeLicenseChange>
   transientFailure: boolean
-}
-
-export interface RuntimeLicenseSeatUpdateResult {
-  status: string
-  license?: RuntimeInstalledLicense
 }
 
 export interface RuntimeMailDeliveryQuotaDecision {

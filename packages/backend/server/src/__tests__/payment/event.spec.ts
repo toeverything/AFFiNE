@@ -3,7 +3,6 @@ import Sinon from 'sinon';
 
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { WorkspaceService } from '../../core/workspaces';
-import type { Models } from '../../models';
 import { StripeWebhookController } from '../../plugins/payment/controller';
 import { PaymentEventHandlers } from '../../plugins/payment/event';
 import { LicenseController } from '../../plugins/payment/license-controller';
@@ -19,31 +18,16 @@ ava('payment HTTP and event adapters only forward protocol data', async t => {
   const capture = runtime.capturePaymentWebhookV1 as Sinon.SinonStub;
   const workspace = Sinon.createStubInstance(WorkspaceService);
   runtime.stripeEnabled.returns(true);
-  const models = {
-    workspaceUser: {
-      chargedCount: Sinon.stub().resolves(3),
-      getOwner: Sinon.stub().resolves({ id: 'owner-1' }),
-    },
-  } as unknown as Models;
-  const events = new PaymentEventHandlers(workspace, runtime, models);
+  const events = new PaymentEventHandlers(workspace, runtime);
 
   execute.resolves({ status: 'pending' });
   await events.prepareSubscriptionCancellation({ id: 'user-1' });
   t.deepEqual(execute.lastCall.args, [
     { action: 'prepare_user_deletion', userId: 'user-1' },
   ]);
-  await events.updateTeamSubscriptionQuantity({ workspaceId: 'workspace-1' });
-  t.like(execute.lastCall.args[0], {
-    action: 'update_quantity',
-    actorUserId: 'owner-1',
-    targetType: 'workspace',
-    targetId: 'workspace-1',
-    plan: 'team',
-    quantity: 3,
-  });
   runtime.stripeEnabled.returns(false);
   await events.prepareSubscriptionCancellation({ id: 'user-2' });
-  t.is(execute.callCount, 2);
+  t.is(execute.callCount, 1);
 
   workspace.isTeamWorkspace.resolves(false);
   workspace.sendTeamWorkspaceUpgradedEmail.resolves();

@@ -98,6 +98,7 @@ pub(super) struct StripeSubscription {
   pub status: String,
   pub cancel_at_period_end: bool,
   pub latest_invoice: Option<StripeExpandedId>,
+  pub pending_update: Option<serde_json::Value>,
   pub current_period_start: i64,
   pub current_period_end: i64,
   pub trial_start: Option<i64>,
@@ -121,7 +122,13 @@ pub(super) struct StripeSubscriptionSchedule {
   pub id: String,
   pub status: String,
   pub subscription: Option<StripeExpandedId>,
+  pub current_phase: Option<StripeScheduleCurrentPhase>,
   pub phases: Vec<StripeSchedulePhase>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct StripeScheduleCurrentPhase {
+  pub start_date: i64,
 }
 
 #[derive(Clone, Debug, Deserialize)]

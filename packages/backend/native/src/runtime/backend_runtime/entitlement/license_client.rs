@@ -1,4 +1,5 @@
 use napi::{Error, Result, Status, bindgen_prelude::Buffer};
+use sqlx::PgConnection;
 
 use super::{
   BackendRuntime, RuntimeError, RuntimeInstalledLicense, RuntimeLicenseInstallInput, RuntimeLicenseRefreshInput,
@@ -17,12 +18,6 @@ pub struct RuntimeLicenseChange {
 pub struct RuntimeLicenseHealthResult {
   pub changes: Vec<RuntimeLicenseChange>,
   pub transient_failure: bool,
-}
-
-#[napi_derive::napi(object)]
-pub struct RuntimeLicenseSeatUpdateResult {
-  pub status: String,
-  pub license: Option<RuntimeInstalledLicense>,
 }
 
 #[napi_derive::napi]
@@ -56,7 +51,7 @@ impl BackendRuntime {
         return Err(Error::new(Status::InvalidArg, "workspace_license_already_exists"));
       }
       return self
-        .refresh_recurring_license(&installed)
+        .refresh_recurring_license(None, &installed)
         .await?
         .ok_or_else(|| Error::new(Status::InvalidArg, "license_generation_changed"));
     }
@@ -161,57 +156,6 @@ impl BackendRuntime {
   }
 
   #[napi]
-  pub async fn update_team_license_seats_v1(&self, workspace_id: String) -> Result<RuntimeLicenseSeatUpdateResult> {
-    let Some(license) = self.get_installed_license_v1(workspace_id.clone()).await? else {
-      return Ok(RuntimeLicenseSeatUpdateResult {
-        status: "not_applicable".into(),
-        license: None,
-      });
-    };
-    if license.variant.as_deref() == Some("onetime") {
-      return Ok(RuntimeLicenseSeatUpdateResult {
-        status: "not_applicable".into(),
-        license: None,
-      });
-    }
-    let statuses = affine_core::access_control::InvitationStatus::CHARGEABLE
-      .map(affine_core::access_control::InvitationStatus::as_str);
-    let seats: i64 = sqlx::query_scalar(
-      "SELECT (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active') + (SELECT count(*) \
-       FROM workspace_invitations WHERE workspace_id=$1 AND status=ANY($2))",
-    )
-    .bind(&workspace_id)
-    .bind(statuses.as_slice())
-    .fetch_one(&self.pool().await?)
-    .await
-    .map_err(|error| RuntimeError::database("count license seats", error))?;
-    let request = crate::license::LicenseSeatsRequest {
-      license_key: license.key.clone(),
-      validate_key: license.validate_key.clone(),
-      seats: u32::try_from(seats).map_err(|_| RuntimeError::invalid_state("license seat count is invalid"))?,
-    };
-    let response = tokio::task::spawn_blocking(move || crate::license::update_license_seats_request(&request))
-      .await
-      .map_err(|_| RuntimeError::invalid_state("license request failed"))?
-      .map_err(|_| RuntimeError::invalid_state("license request failed"))?;
-    remote_command(response)?;
-    sqlx::query(
-      "UPDATE installed_licenses SET validated_at=LEAST(validated_at,clock_timestamp()-INTERVAL '1 hour') WHERE \
-       workspace_id=$1 AND key=$2 AND validate_key=$3",
-    )
-    .bind(&license.workspace_id)
-    .bind(&license.key)
-    .bind(&license.validate_key)
-    .execute(&self.pool().await?)
-    .await
-    .map_err(|error| RuntimeError::database("schedule pending license seat confirmation", error))?;
-    Ok(RuntimeLicenseSeatUpdateResult {
-      status: "pending".into(),
-      license: None,
-    })
-  }
-
-  #[napi]
   pub async fn check_licenses_v1(&self) -> Result<RuntimeLicenseHealthResult> {
     self.check_licenses(false).await
   }
@@ -257,7 +201,7 @@ impl BackendRuntime {
           Err(_) => transient_failure = true,
         }
       } else {
-        match self.refresh_recurring_license(&license).await {
+        match self.refresh_recurring_license(None, &license).await {
           Ok(Some(refreshed)) => changes.push(activated_change(&refreshed)),
           Ok(None) => {}
           Err(error) => {
@@ -306,8 +250,124 @@ impl BackendRuntime {
     remote_command(response)
   }
 
+  pub(in crate::runtime::backend_runtime) async fn sync_license_workspace_seats(
+    &self,
+    connection: &mut PgConnection,
+    workspace_id: &str,
+    extra: u32,
+  ) -> Result<bool> {
+    let row = sqlx::query(
+      "SELECT i.* FROM installed_licenses i
+       JOIN entitlements e ON e.subject_id=i.key AND e.target_id=i.workspace_id
+       WHERE i.workspace_id=$1 AND i.variant IS DISTINCT FROM 'onetime'
+         AND i.recurring IN ('monthly','yearly') AND i.license IS NOT NULL
+         AND e.target_type='workspace' AND e.source='selfhost_license'
+         AND e.plan IN ('selfhost_team','selfhostedteam') AND e.status='active' AND e.signed_payload=i.license
+         AND (e.starts_at IS NULL OR e.starts_at<=clock_timestamp())
+         AND (e.expires_at IS NULL OR e.expires_at>clock_timestamp())",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| RuntimeError::database("load renewable workspace license", error))?;
+    let Some(license) = row.map(installed) else {
+      return Ok(false);
+    };
+    let occupied = super::super::strict_quota::occupied_seats(&mut *connection, workspace_id).await?;
+    let goal = (occupied + i64::from(extra)).max(1);
+    let direction = crate::license::SeatQuantityDirection::for_seat_change(extra);
+    let result = async {
+      let current = self
+        .refresh_recurring_license(Some(connection), &license)
+        .await?
+        .ok_or_else(|| RuntimeError::invalid_state("license_seats_not_confirmed"))?;
+      if !direction.changes_quantity(i64::from(current.quantity), goal) {
+        return Ok(true);
+      }
+      let request = crate::license::LicenseSeatsRequest {
+        license_key: license.key.clone(),
+        validate_key: license.validate_key.clone(),
+        seats: u32::try_from(goal).map_err(|_| RuntimeError::invalid_state("license seat count is invalid"))?,
+        direction,
+      };
+      let response = tokio::task::spawn_blocking(move || crate::license::update_license_seats_request(&request))
+        .await
+        .map_err(|_| RuntimeError::invalid_state("license request failed"))?
+        .map_err(|_| RuntimeError::invalid_state("license request failed"))?;
+      if response.error.as_ref().is_some_and(|error| {
+        error.status == 400
+          && serde_json::from_str::<serde_json::Value>(&error.body)
+            .ok()
+            .is_some_and(|body| {
+              matches!(
+                body.pointer("/data/reason").and_then(serde_json::Value::as_str),
+                Some(
+                  "subscription_is_not_renewable"
+                    | "subscription_already_canceled"
+                    | "cant_update_onetime_subscription"
+                )
+              )
+            })
+      }) {
+        return Ok(false);
+      }
+      remote_command(response)?;
+      if self
+        .refresh_recurring_license(Some(connection), &license)
+        .await?
+        .is_some_and(|refreshed| !direction.changes_quantity(i64::from(refreshed.quantity), goal))
+      {
+        return Ok(true);
+      }
+      Err(RuntimeError::invalid_state("license_seats_not_confirmed").into())
+    }
+    .await;
+    if result.is_err() {
+      sqlx::query(
+        "UPDATE installed_licenses SET validated_at=LEAST(validated_at,clock_timestamp()-INTERVAL '1 hour')
+         WHERE workspace_id=$1 AND key=$2 AND validate_key=$3",
+      )
+      .bind(workspace_id)
+      .bind(&license.key)
+      .bind(&license.validate_key)
+      .execute(connection)
+      .await
+      .map_err(|error| RuntimeError::database("mark license health check due", error))?;
+    }
+    result
+  }
+
+  pub(in crate::runtime::backend_runtime) async fn refresh_stale_workspace_seat_license(
+    &self,
+    connection: &mut PgConnection,
+    workspace_id: &str,
+  ) -> Result<()> {
+    let row = sqlx::query(
+      "SELECT i.* FROM installed_licenses i WHERE i.workspace_id=$1 AND i.variant IS DISTINCT FROM 'onetime'
+         AND i.recurring IN ('monthly','yearly') AND i.license IS NOT NULL
+         AND i.validated_at<=clock_timestamp()-INTERVAL '30 minutes'
+         AND EXISTS (SELECT 1 FROM entitlements e WHERE e.target_type='workspace' AND e.target_id=i.workspace_id
+           AND e.source='selfhost_license' AND e.subject_id=i.key AND e.status IN ('active','grace')
+           AND (e.expires_at IS NULL OR e.expires_at>clock_timestamp()))",
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| RuntimeError::database("load workspace license due for refresh", error))?;
+    if let Some(row) = row
+      && self
+        .refresh_recurring_license(Some(connection), &installed(row))
+        .await?
+        .is_none()
+    {
+      return Err(RuntimeError::invalid_state("license_seats_not_confirmed").into());
+    }
+    Ok(())
+  }
+
   async fn refresh_recurring_license(
     &self,
+    connection: Option<&mut PgConnection>,
     license: &RuntimeInstalledLicense,
   ) -> Result<Option<RuntimeInstalledLicense>> {
     let request = crate::license::LicenseHealthRequest {
@@ -326,14 +386,30 @@ impl BackendRuntime {
         "license_protocol_generation_changed",
       ));
     }
+    let mut acquired;
+    let connection = match connection {
+      Some(connection) => connection,
+      None => {
+        acquired = self
+          .pool()
+          .await?
+          .acquire()
+          .await
+          .map_err(|error| RuntimeError::database("acquire license refresh connection", error))?;
+        &mut *acquired
+      }
+    };
     self
-      .refresh_license_v1(RuntimeLicenseRefreshInput {
-        workspace_id: license.workspace_id.clone(),
-        key: license.key.clone(),
-        expected_validate_key: license.validate_key.clone(),
-        recurring: remote.recurring,
-        license: remote.envelope,
-      })
+      .refresh_license_v1(
+        connection,
+        RuntimeLicenseRefreshInput {
+          workspace_id: license.workspace_id.clone(),
+          key: license.key.clone(),
+          expected_validate_key: license.validate_key.clone(),
+          recurring: remote.recurring,
+          license: remote.envelope,
+        },
+      )
       .await
   }
 }

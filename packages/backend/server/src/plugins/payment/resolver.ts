@@ -24,6 +24,7 @@ import {
 import { CurrentUser, Public } from '../../core/auth';
 import { FeatureService } from '../../core/features';
 import { PermissionAccess } from '../../core/permission';
+import { Models } from '../../models';
 import { Invoice, Subscription } from './model';
 import {
   CheckoutParams,
@@ -254,7 +255,8 @@ export class SubscriptionResolver {
   constructor(
     private readonly service: SubscriptionService,
     private readonly ac: PermissionAccess,
-    private readonly feature: FeatureService
+    private readonly feature: FeatureService,
+    private readonly models: Models
   ) {}
 
   @Public()
@@ -347,6 +349,7 @@ export class SubscriptionResolver {
         throw new AuthenticationRequired();
       }
 
+      let quantity: number | undefined;
       if (input.plan === SubscriptionPlan.Team) {
         const workspaceId = input.args?.workspaceId;
         if (!workspaceId) {
@@ -356,10 +359,15 @@ export class SubscriptionResolver {
           .user(user.id)
           .workspace(workspaceId)
           .assert('Workspace.Payment.Manage');
+        quantity = Math.max(
+          await this.models.workspaceUser.occupiedCount(workspaceId),
+          1
+        );
       }
 
       session = await this.service.checkout(input, {
         user,
+        quantity,
         workspaceId: input.args?.workspaceId,
       });
     }

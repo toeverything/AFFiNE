@@ -2512,6 +2512,11 @@ async fn strict_seat_reservation_serializes_last_seats() {
   let first = first.unwrap();
   let second = second.unwrap();
   assert_ne!(first.allowed, second.allowed);
+  let duplicate = runtime
+    .reserve_workspace_seats_v1(input(if first.allowed { "first" } else { "second" }))
+    .await
+    .unwrap();
+  assert!(duplicate.allowed && duplicate.reservations.is_empty());
   assert_eq!(first.reservations.len() + second.reservations.len(), 2);
   assert_eq!(
     sqlx::query_scalar::<_, i64>(

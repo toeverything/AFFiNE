@@ -130,6 +130,11 @@ pub(in crate::runtime::backend_runtime) async fn execute(
     .begin()
     .await
     .map_err(|error| RuntimeError::database("begin domain command", error))?;
+  if let DomainCommandInputV1::RevokeWorkspaceMember { workspace_id, .. }
+  | DomainCommandInputV1::LeaveWorkspace { workspace_id, .. } = &input
+  {
+    crate::runtime::backend_runtime::strict_quota::lock_seat_transaction(&mut transaction, workspace_id).await?;
+  }
   let authorizer = PermissionAuthorizer::with_telemetry(pool, deployment, telemetry);
   let output = match input {
     DomainCommandInputV1::CreateComment {
