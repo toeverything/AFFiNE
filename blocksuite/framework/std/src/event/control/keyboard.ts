@@ -1,6 +1,7 @@
 import { DisposableGroup } from '@blocksuite/global/disposable';
-import { IS_ANDROID, IS_MAC } from '@blocksuite/global/env';
+import { IS_MAC } from '@blocksuite/global/env';
 
+import { isAndroidIME } from '../android-ime.js';
 import {
   type UIEventHandler,
   UIEventState,
@@ -94,15 +95,13 @@ export class KeyboardControl {
 
   bindHotkey(keymap: Record<string, UIEventHandler>, options?: EventOptions) {
     const disposables = new DisposableGroup();
-    if (IS_ANDROID) {
-      disposables.add(
-        this._dispatcher.add('beforeInput', ctx => {
-          if (this.composition) return false;
-          const binding = androidBindKeymapPatch(keymap);
-          return binding(ctx);
-        })
-      );
-    }
+    const androidBinding = androidBindKeymapPatch(keymap);
+    disposables.add(
+      this._dispatcher.add('beforeInput', ctx => {
+        if (this.composition || !isAndroidIME()) return false;
+        return androidBinding(ctx);
+      })
+    );
 
     const formatBinding = bindInputTypeKeymap(keymap, formatInputTypeBindings);
     disposables.add(

@@ -2,15 +2,6 @@ package app.affine.pro
 
 import android.webkit.WebView
 
-internal enum class AndroidImeInputType(
-    val value: String,
-    val key: String,
-    val keyCode: Int,
-) {
-    BACKWARD_DELETE("deleteContentBackward", "Backspace", 8),
-    FORWARD_DELETE("deleteContentForward", "Delete", 46),
-}
-
 internal fun dispatchAndroidEditorInput(
     webView: WebView,
     inputType: AndroidImeInputType,
