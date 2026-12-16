@@ -354,6 +354,16 @@ pub(crate) fn signed_test_license(workspace_id: &str) -> (Vec<u8>, String) {
 
 #[cfg(test)]
 pub(crate) fn signed_test_license_with_id(workspace_id: &str, license_id: &str) -> (Vec<u8>, String) {
+  signed_test_license_for_seats(workspace_id, license_id, 10, Utc::now() - chrono::Duration::minutes(1))
+}
+
+#[cfg(test)]
+pub(crate) fn signed_test_license_for_seats(
+  workspace_id: &str,
+  license_id: &str,
+  seat_quantity: i32,
+  issued_at: chrono::DateTime<Utc>,
+) -> (Vec<u8>, String) {
   use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
   use chrono::Duration;
   use p256::{
@@ -362,17 +372,16 @@ pub(crate) fn signed_test_license_with_id(workspace_id: &str, license_id: &str) 
   };
 
   let signing_key = SigningKey::from_pkcs8_pem(tests::TEST_PRIVATE_KEY).unwrap();
-  let now = Utc::now();
   let claims = LicenseClaimsV1 {
     format_version: 1,
     license_id: license_id.to_string(),
     workspace_id: workspace_id.to_string(),
     audience: "affine-selfhost".to_string(),
     plan: "selfhost_team".to_string(),
-    seat_quantity: 10,
-    issued_at: (now - Duration::minutes(1)).to_rfc3339(),
-    not_before: (now - Duration::minutes(1)).to_rfc3339(),
-    expires_at: (now + Duration::minutes(10)).to_rfc3339(),
+    seat_quantity,
+    issued_at: issued_at.to_rfc3339(),
+    not_before: issued_at.to_rfc3339(),
+    expires_at: (issued_at + Duration::minutes(15)).to_rfc3339(),
   };
   let signature: Signature = signing_key.sign(&serde_json::to_vec(&claims).unwrap());
   let payload = serde_json::to_vec(&LicenseEnvelopeV1 {

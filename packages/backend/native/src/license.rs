@@ -41,6 +41,27 @@ pub(crate) struct LicenseSeatsRequest {
   pub license_key: String,
   pub validate_key: String,
   pub seats: u32,
+  pub direction: SeatQuantityDirection,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SeatQuantityDirection {
+  Expand,
+  Shrink,
+}
+
+impl SeatQuantityDirection {
+  pub(crate) fn for_seat_change(extra: u32) -> Self {
+    if extra == 0 { Self::Shrink } else { Self::Expand }
+  }
+
+  pub(crate) fn changes_quantity(self, current: i64, goal: i64) -> bool {
+    match self {
+      Self::Expand => current < goal,
+      Self::Shrink => current > goal,
+    }
+  }
 }
 
 pub(crate) struct LicenseInfo {
@@ -120,7 +141,7 @@ pub(crate) fn update_license_recurring_request(request: &LicenseRecurringRequest
 }
 
 pub(crate) fn update_license_seats_request(request: &LicenseSeatsRequest) -> AnyResult<CommandResponse> {
-  let body = serde_json::to_vec(&serde_json::json!({ "seats": request.seats }))?;
+  let body = serde_json::to_vec(&serde_json::json!({ "seats": request.seats, "direction": request.direction }))?;
   command(
     &format!("/api/team/v1/licenses/{}/seats", request.license_key),
     safefetch::SafeFetchMethod::Post,

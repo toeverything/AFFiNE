@@ -228,22 +228,6 @@ export class SubscriptionService {
     return normalizeSubscription(subscription);
   }
 
-  async updateSubscriptionQuantity(
-    identity: SubscriptionIdentity,
-    quantity: number
-  ) {
-    const target = subscriptionTarget(identity);
-    await this.command({
-      action: 'update_quantity',
-      actorUserId: target.actor,
-      targetType: target.type,
-      targetId: target.id,
-      plan: identity.plan,
-      quantity,
-      intentId: randomUUID(),
-    });
-  }
-
   async generateLicenseKey(sessionId: string) {
     if (!sessionId) throw new InvalidLicenseSessionId();
     return this.command<string>({

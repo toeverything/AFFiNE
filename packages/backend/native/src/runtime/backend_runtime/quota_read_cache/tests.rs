@@ -121,18 +121,32 @@ async fn workspace_state_uses_canonical_owner_seats_storage_and_team_scope() {
   .execute(&pool)
   .await
   .unwrap();
-  for (index, status) in ["pending", "waiting_review", "waiting_seat", "accepted"]
-    .into_iter()
-    .enumerate()
+  for (index, (status, has_invitee)) in [
+    ("pending", true),
+    ("pending", false),
+    ("waiting_review", true),
+    ("waiting_seat", true),
+    ("accepted", true),
+  ]
+  .into_iter()
+  .enumerate()
   {
-    sqlx::query("INSERT INTO workspace_invitations(id,workspace_id,normalized_email,status) VALUES($1,$2,$3,$4)")
-      .bind(format!("invitation:{suffix}:{index}"))
-      .bind(&workspace_id)
-      .bind(format!("invite-{index}-{suffix}@example.com"))
-      .bind(status)
-      .execute(&pool)
-      .await
-      .unwrap();
+    let invitee = format!("invitee-{index}-{suffix}");
+    if has_invitee {
+      insert_user(&pool, &invitee).await;
+    }
+    sqlx::query(
+      "INSERT INTO workspace_invitations(id,workspace_id,normalized_email,status,invitee_user_id) \
+       VALUES($1,$2,$3,$4,$5)",
+    )
+    .bind(format!("invitation:{suffix}:{index}"))
+    .bind(&workspace_id)
+    .bind(format!("invite-{index}-{suffix}@example.com"))
+    .bind(status)
+    .bind(has_invitee.then_some(invitee))
+    .execute(&pool)
+    .await
+    .unwrap();
   }
   sqlx::query(
     "INSERT INTO entitlements(id,target_type,target_id,source,plan,status) \
@@ -201,7 +215,7 @@ async fn workspace_state_uses_canonical_owner_seats_storage_and_team_scope() {
     .unwrap();
   assert_eq!(state.plan, "pro");
   assert!(state.uses_owner_quota);
-  assert_eq!(state.member_count, 5);
+  assert_eq!(state.member_count, 4);
   assert_eq!(state.used_storage_quota, 330);
   assert!(!state.readonly);
 
@@ -220,8 +234,8 @@ async fn workspace_state_uses_canonical_owner_seats_storage_and_team_scope() {
     .unwrap();
   assert_eq!(state.plan, "team");
   assert!(!state.uses_owner_quota);
-  assert_eq!(state.member_count, 5);
-  assert_eq!(state.overcapacity_member_count, 2);
+  assert_eq!(state.member_count, 4);
+  assert_eq!(state.overcapacity_member_count, 1);
   assert_eq!(state.used_storage_quota, 130);
   let owner = cache(&pool, Deployment::Cloud).user_state(&owner_id).await.unwrap();
   assert_eq!(owner.used_storage_quota, 200);

@@ -1,18 +1,14 @@
-import { randomUUID } from 'node:crypto';
-
 import { Injectable } from '@nestjs/common';
 
 import { OnEvent } from '../../base';
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { WorkspaceService } from '../../core/workspaces';
-import { Models } from '../../models';
 
 @Injectable()
 export class PaymentEventHandlers {
   constructor(
     private readonly workspace: WorkspaceService,
-    private readonly runtime: BackendRuntimeProvider,
-    private readonly models: Models
+    private readonly runtime: BackendRuntimeProvider
   ) {}
 
   @OnEvent('user.preDelete')
@@ -23,26 +19,6 @@ export class PaymentEventHandlers {
     await this.runtime.executePaymentCommandV1({
       action: 'prepare_user_deletion',
       userId: id,
-    });
-  }
-
-  @OnEvent('workspace.members.updated')
-  async updateTeamSubscriptionQuantity({
-    workspaceId,
-  }: Events['workspace.members.updated']) {
-    if (!this.runtime.stripeEnabled()) {
-      return;
-    }
-    const quantity = await this.models.workspaceUser.chargedCount(workspaceId);
-    const owner = await this.models.workspaceUser.getOwner(workspaceId);
-    await this.runtime.executePaymentCommandV1({
-      action: 'update_quantity',
-      actorUserId: owner.id,
-      targetType: 'workspace',
-      targetId: workspaceId,
-      plan: 'team',
-      quantity,
-      intentId: randomUUID(),
     });
   }
 

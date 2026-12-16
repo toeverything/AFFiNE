@@ -274,24 +274,19 @@ export async function countWorkspaceUsers(
   return members + invitations;
 }
 
-export async function countChargedWorkspaceUsers(
+export async function countOccupiedWorkspaceSeats(
   db: WorkspaceUserCompatDb,
   workspaceId: string
 ) {
-  const [members, invitations] = await Promise.all([
-    db.workspaceMember.count({
-      where: { workspaceId, state: 'active' },
-    }),
-    db.workspaceInvitation.count({
-      where: {
-        workspaceId,
-        status: {
-          not: 'waiting_review',
-        },
-      },
-    }),
-  ]);
-  return members + invitations;
+  const [row] = await db.$queryRaw<{ count: number }[]>`
+    SELECT (
+      (SELECT count(*) FROM workspace_members
+        WHERE workspace_id = ${workspaceId} AND state = 'active')
+      + (SELECT count(*) FROM workspace_invitations
+        WHERE workspace_id = ${workspaceId} AND status = 'pending')
+    )::int AS count
+  `;
+  return row.count;
 }
 
 export async function findUserActiveWorkspaceRoles(

@@ -9,10 +9,14 @@ mod helpers;
 mod license;
 mod mutation;
 mod portal;
+mod quantity;
 mod read;
 mod recovery;
 mod revenuecat;
 mod schedule;
+use quantity::QuantityChange;
+pub(in crate::runtime::backend_runtime) use quantity::elastic_cloud_subscription;
+pub(super) use quantity::sync_schedule_quantity;
 mod stripe_checkout;
 
 use admission::{load_user_purchase_facts, open_purchase, purchase_time};

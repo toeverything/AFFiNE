@@ -194,6 +194,7 @@ pub(in crate::runtime::backend_runtime) struct EntitlementWrite<'a> {
   pub quantity: Option<i32>,
   pub payload: Option<&'a [u8]>,
   pub metadata: Value,
+  pub issued_at: Option<DateTime<Utc>>,
   pub starts_at: Option<DateTime<Utc>>,
   pub expires_at: Option<DateTime<Utc>>,
   pub grace_until: Option<DateTime<Utc>>,
@@ -215,13 +216,13 @@ pub(in crate::runtime::backend_runtime) async fn upsert(
   let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
   sqlx::query(
     "INSERT INTO \
-     entitlements(id,target_type,target_id,source,subject_id,plan,status,quantity,signed_payload,metadata,starts_at,\
-     expires_at,grace_until,validated_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14) ON \
-     CONFLICT(id) DO UPDATE SET \
+     entitlements(id,target_type,target_id,source,subject_id,plan,status,quantity,signed_payload,metadata,issued_at,\
+     starts_at,expires_at,grace_until,validated_at,updated_at) \
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15) ON CONFLICT(id) DO UPDATE SET \
      target_type=EXCLUDED.target_type,target_id=EXCLUDED.target_id,plan=EXCLUDED.plan,status=EXCLUDED.status,\
-     quantity=EXCLUDED.quantity,signed_payload=EXCLUDED.signed_payload,metadata=EXCLUDED.metadata,starts_at=EXCLUDED.\
-     starts_at,expires_at=EXCLUDED.expires_at,grace_until=EXCLUDED.grace_until,validated_at=EXCLUDED.validated_at,\
-     updated_at=EXCLUDED.updated_at",
+     quantity=EXCLUDED.quantity,signed_payload=EXCLUDED.signed_payload,metadata=EXCLUDED.metadata,issued_at=EXCLUDED.\
+     issued_at,starts_at=EXCLUDED.starts_at,expires_at=EXCLUDED.expires_at,grace_until=EXCLUDED.grace_until,\
+     validated_at=EXCLUDED.validated_at,updated_at=EXCLUDED.updated_at",
   )
   .bind(&id)
   .bind(&data.target.target_type)
@@ -233,6 +234,7 @@ pub(in crate::runtime::backend_runtime) async fn upsert(
   .bind(data.quantity)
   .bind(data.payload)
   .bind(data.metadata)
+  .bind(data.issued_at)
   .bind(data.starts_at)
   .bind(data.expires_at)
   .bind(data.grace_until)

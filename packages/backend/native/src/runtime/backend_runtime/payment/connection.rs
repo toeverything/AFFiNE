@@ -42,6 +42,19 @@ impl PaymentScope {
     Self::new(namespace, &format!("billing-target:{target_type}"), target_id)
   }
 
+  pub(super) fn subscription_target(
+    namespace: &str,
+    target_type: &str,
+    target_id: &str,
+    plan: Plan,
+  ) -> RuntimeResult<Self> {
+    if plan == Plan::SelfHostedTeam {
+      Self::billing_target(namespace, target_type, target_id)
+    } else {
+      Self::cloud_target(target_type, target_id, plan)
+    }
+  }
+
   pub(super) fn cloud_target(target_type: &str, target_id: &str, plan: Plan) -> RuntimeResult<Self> {
     let family = cloud_plan_family(plan).ok_or_else(|| RuntimeError::invalid_input("invalid cloud payment plan"))?;
     if !matches!((target_type, family), ("user", "pro" | "ai") | ("workspace", "team")) {

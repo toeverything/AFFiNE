@@ -128,7 +128,6 @@ pub(super) struct LockedStripeSubscription {
   pub canceled_at: Option<chrono::DateTime<chrono::Utc>>,
   pub period_start: Option<chrono::DateTime<chrono::Utc>>,
   pub metadata: Value,
-  pub quantity: Option<i32>,
 }
 
 impl PaymentRuntime {
@@ -158,11 +157,7 @@ impl PaymentRuntime {
     .ok_or_else(|| RuntimeError::invalid_state("subscription_not_found"))?;
     let source_id = required_column(&discovery, "source_identity", "payment subscription identity missing")?;
     let customer_id = required_column(&discovery, "external_customer_id", "payment customer identity missing")?;
-    let target_scope = if plan == Plan::SelfHostedTeam {
-      PaymentScope::billing_target(namespace, target_type, target_id)?
-    } else {
-      PaymentScope::cloud_target(target_type, target_id, plan)?
-    };
+    let target_scope = PaymentScope::subscription_target(namespace, target_type, target_id, plan)?;
     let resources = vec![
       PaymentScope::source(namespace, &source_id)?,
       PaymentScope::customer(namespace, &customer_id)?,
@@ -175,7 +170,7 @@ impl PaymentRuntime {
       .with_release(async |connection| {
         let row = sqlx::query(
           r#"SELECT source_identity,external_customer_id,external_subscription_id,recurring,canceled_at,
-                    period_start,metadata,quantity
+                    period_start,metadata
              FROM provider_subscriptions
              WHERE provider='stripe' AND provider_namespace=$1 AND target_type=$2 AND target_id=$3
                AND (plan=$4 OR ($4='selfhost_team' AND plan='selfhostedteam'))
@@ -206,7 +201,6 @@ impl PaymentRuntime {
           canceled_at: row.get("canceled_at"),
           period_start: row.get("period_start"),
           metadata: row.get("metadata"),
-          quantity: row.get("quantity"),
         };
         work(connection, locked).await
       })

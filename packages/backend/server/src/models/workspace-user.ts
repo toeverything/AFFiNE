@@ -10,7 +10,7 @@ import { EventBus, NewOwnerIsNotActiveMember, PaginationInput } from '../base';
 import { BaseModel } from './base';
 import { WorkspaceRole, workspaceUserSelect } from './common';
 import {
-  countChargedWorkspaceUsers,
+  countOccupiedWorkspaceSeats,
   countWorkspaceUsers,
   findUserActiveWorkspaceRoles,
   hasSharedWorkspace,
@@ -378,11 +378,8 @@ export class WorkspaceUserModel extends BaseModel {
     return await countWorkspaceUsers(this.db, workspaceId);
   }
 
-  /**
-   * Get the number of users those in the status should be charged in billing system in a workspace.
-   */
-  async chargedCount(workspaceId: string) {
-    return await countChargedWorkspaceUsers(this.db, workspaceId);
+  async occupiedCount(workspaceId: string) {
+    return await countOccupiedWorkspaceSeats(this.db, workspaceId);
   }
 
   async getUserActiveRoles(

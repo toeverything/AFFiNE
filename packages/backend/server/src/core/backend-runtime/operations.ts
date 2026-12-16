@@ -238,14 +238,6 @@ export class BackendRuntimeCoreOperations {
     );
   }
 
-  updateTeamLicenseSeatsV1(
-    ...args: Parameters<RuntimeInstance['updateTeamLicenseSeatsV1']>
-  ) {
-    return this.measured('updateTeamLicenseSeatsV1', runtime =>
-      runtime.updateTeamLicenseSeatsV1(...args)
-    );
-  }
-
   checkLicensesV1(...args: Parameters<RuntimeInstance['checkLicensesV1']>) {
     return this.measured('checkLicensesV1', runtime =>
       runtime.checkLicensesV1(...args)
@@ -557,6 +549,12 @@ export class BackendRuntimeCoreOperations {
   async cleanupExpiredStorageReservationsV1(limit: number) {
     return await this.measured('cleanupExpiredStorageReservationsV1', rt =>
       this.quotaRuntime(rt).cleanupExpiredStorageReservationsV1(limit)
+    );
+  }
+
+  syncWorkspaceSeatsAfterRemovalV1(workspaceId: string) {
+    return this.measured('syncWorkspaceSeatsAfterRemovalV1', runtime =>
+      runtime.syncWorkspaceSeatsAfterRemovalV1(workspaceId)
     );
   }
 

@@ -8,7 +8,7 @@ use sqlx::{Postgres, Row, Transaction};
 
 use super::*;
 
-struct ActiveLicenseSubscription {
+pub(super) struct ActiveLicenseSubscription {
   quantity: i32,
   recurring: String,
   period_end: Option<DateTime<Utc>>,
@@ -286,7 +286,7 @@ async fn license_connection(
   .ok_or_else(|| RuntimeError::invalid_state("payment_busy"))
 }
 
-async fn active_license_subscription(
+pub(super) async fn active_license_subscription(
   tx: &mut Transaction<'_, Postgres>,
   license_key: &str,
   namespace: &str,

@@ -2220,16 +2220,46 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     account_id: license_marker.clone(),
     live: false,
   };
-  let (portal_endpoint, mut portal_requests) = mock_http(
-    (0..3)
-      .map(|_| MockResponse {
-        status: 200,
-        body: r#"{"id":"bps_license","url":"https://billing.example/renew"}"#.into(),
-        delay: Duration::ZERO,
-      })
-      .collect(),
-  )
-  .await;
+  let license_subscription = |legacy: bool, quantity| {
+    let license_source = format!("sub-{license_marker}-{legacy}");
+    let license_customer = format!("cus-{license_marker}-{legacy}");
+    json!({
+      "id": license_source,
+      "created": now - 3600,
+      "customer": license_customer,
+      "status": "active",
+      "cancel_at_period_end": false,
+      "current_period_start": now - 3600,
+      "current_period_end": now + 86400,
+      "items": {"data": [{
+        "id": format!("si-{license_marker}-{legacy}"),
+        "quantity": quantity,
+        "price": {
+          "id": format!("price-{license_marker}"),
+          "active": false,
+          "lookup_key": "selfhostedteam_yearly",
+          "unit_amount": 12000,
+          "currency": "usd",
+          "recurring": {"interval": "year", "interval_count": 1},
+          "product": format!("prod-{license_marker}")
+        }
+      }], "has_more": false},
+      "metadata": {}
+    })
+  };
+  let mut responses: Vec<_> = (0..3)
+    .map(|_| MockResponse {
+      status: 200,
+      body: r#"{"id":"bps_license","url":"https://billing.example/renew"}"#.into(),
+      delay: Duration::ZERO,
+    })
+    .collect();
+  responses.extend([5, 4].map(|quantity| MockResponse {
+    status: 200,
+    body: license_subscription(false, quantity).to_string(),
+    delay: Duration::ZERO,
+  }));
+  let (portal_endpoint, mut portal_requests) = mock_http(responses).await;
   let license_runtime = PaymentRuntime {
     pool: pool.clone(),
     stripe: Some(Arc::new(
@@ -2249,30 +2279,8 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     let license_key = format!("rfc12-{license_marker}-{legacy}");
     let license_source = format!("sub-{license_marker}-{legacy}");
     let license_customer = format!("cus-{license_marker}-{legacy}");
-    let observation: stripe_client::StripeSubscription = serde_json::from_value(json!({
-      "id": license_source,
-      "created": now - 3600,
-      "customer": license_customer,
-      "status": "active",
-      "cancel_at_period_end": false,
-      "current_period_start": now - 3600,
-      "current_period_end": now + 86400,
-      "items": {"data": [{
-        "id": format!("si-{license_marker}-{legacy}"),
-        "quantity": 5,
-        "price": {
-          "id": format!("price-{license_marker}"),
-          "active": false,
-          "lookup_key": "selfhostedteam_yearly",
-          "unit_amount": 12000,
-          "currency": "usd",
-          "recurring": {"interval": "year", "interval_count": 1},
-          "product": format!("prod-{license_marker}")
-        }
-      }], "has_more": false},
-      "metadata": {}
-    }))
-    .unwrap();
+    let observation =
+      serde_json::from_value::<stripe_client::StripeSubscription>(license_subscription(legacy, 5)).unwrap();
     let stale_snapshot = super::snapshot::stripe_subscription_snapshot(
       &pool,
       license_runtime.stripe.as_deref().unwrap(),
@@ -2359,6 +2367,15 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
       json!({"action":"check_license_health","licenseKey":license_key,"validateKey":generation,"workspaceId":"remote-workspace"})
     }).await.err().unwrap();
     assert_eq!(refunded.to_string(), "license_expired");
+    let denied = license_runtime
+      .execute_for_test(json!({
+        "action":"update_quantity","targetType":"instance","targetId":license_key,
+        "plan":"selfhost_team","quantity":6,"intentId":operation_id,
+        "validateKey":(!legacy).then_some(&generation)
+      }))
+      .await
+      .unwrap_err();
+    assert_eq!(denied.to_string(), "license_expired");
     sqlx::query("DELETE FROM payment_financial_facts WHERE provider_namespace=$1 AND source_identity=$2")
       .bind(&license_namespace_key)
       .bind(&license_source)
@@ -2507,6 +2524,25 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
       "action":"check_license_health","licenseKey":license_key,"validateKey":generation,"workspaceId":"remote-workspace",
     })).await.unwrap();
     assert_eq!(renewed["validateKey"], generation);
+    if !legacy {
+      for (direction, goal, current) in [("expand", 2, 5), ("shrink", 6, 4)] {
+        let result = license_runtime
+          .execute_for_test(json!({
+            "action":"update_quantity","targetType":"instance","targetId":license_key,
+            "plan":"selfhost_team","quantity":goal,"direction":direction,
+            "validateKey":generation,"intentId":uuid::Uuid::new_v4().to_string(),
+          }))
+          .await
+          .unwrap();
+        assert_eq!(result, json!({"status":"unchanged","quantity":current}));
+        assert!(
+          portal_requests
+            .try_recv()
+            .unwrap()
+            .starts_with("GET /v1/subscriptions/")
+        );
+      }
+    }
     assert_eq!(
       license_runtime
         .execute_for_test(json!({
@@ -5382,4 +5418,313 @@ async fn operator_reconciliation_verifies_sources_and_commits_with_audit() {
     .unwrap();
   cleanup(&pool, &stripe_namespace, &marker).await;
   cleanup(&pool, &rc_namespace, &marker).await;
+}
+
+#[tokio::test]
+async fn stripe_team_invites_require_a_committed_seat_increase() {
+  use crate::runtime::types::{RuntimeSeatReservationInput, RuntimeSeatReservationTarget};
+
+  let _guard = crate::runtime::migrations::DATABASE_TEST_LOCK.lock().await;
+  let Some(backend) = super::super::tests::runtime_from_database_url().await.unwrap() else {
+    return;
+  };
+  let pool = backend.pool().await.unwrap();
+
+  for (period, scenario) in [
+    ("monthly", "expand"),
+    ("yearly", "pending"),
+    ("yearly", "scheduled"),
+    ("yearly", "schedule_failed"),
+    ("monthly", "already_expanded"),
+    ("monthly", "over_limit_removal"),
+    ("monthly", "nonrenewing"),
+  ] {
+    let pending = scenario == "pending";
+    let schedule_failed = scenario == "schedule_failed";
+    let update = matches!(scenario, "expand" | "pending" | "scheduled" | "schedule_failed");
+    let marker = uuid::Uuid::new_v4().simple().to_string();
+    let namespace = provider_namespace(&marker);
+    let namespace_key = namespace.canonical_key().unwrap();
+    let customer = format!("cus-{marker}");
+    let sub_id = format!("sub-{marker}");
+    let schedule_id = format!("schedule-{marker}");
+    let owner = insert_user(&pool, &marker).await;
+    let workspace = insert_workspace(&pool, &marker, &owner).await;
+    if scenario == "over_limit_removal" || schedule_failed {
+      let member = insert_user(&pool, &format!("{marker}-member")).await;
+      sqlx::query(
+        "INSERT INTO workspace_members(id,workspace_id,user_id,role,state) VALUES($1,$2,$3,'member','active')",
+      )
+      .bind(uuid::Uuid::new_v4().to_string())
+      .bind(&workspace)
+      .bind(member)
+      .execute(&pool)
+      .await
+      .unwrap();
+    }
+    let mut initial = team_subscription(&workspace, &customer, &sub_id);
+    initial.recurring = SubscriptionRecurring::parse(period).unwrap();
+    initial.quantity = Some(if schedule_failed { 3.0 } else { 1.0 });
+    let mut connection = PaymentConnection::try_acquire(
+      &pool,
+      vec![
+        PaymentScope::source(&namespace_key, &sub_id).unwrap(),
+        PaymentScope::customer(&namespace_key, &customer).unwrap(),
+        PaymentScope::cloud_target("workspace", &workspace, Plan::Team).unwrap(),
+      ],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    apply_payment_snapshot(
+      &mut connection,
+      snapshot(namespace, SnapshotCoverage::Single, &customer, vec![initial]),
+      Deployment::Cloud,
+    )
+    .await
+    .unwrap();
+    connection.release().await.unwrap();
+
+    let now = Utc::now().timestamp();
+    let scheduled = period == "yearly";
+    let reply = |body: Value| MockResponse {
+      status: 200,
+      body: body.to_string(),
+      delay: Duration::ZERO,
+    };
+    let subscription = |quantity, pending: bool| {
+      reply(json!({
+        "id": sub_id, "customer": customer, "status": "active", "created": now-60,
+        "current_period_start": now-60, "current_period_end": now+86400, "cancel_at_period_end": scenario == "nonrenewing",
+        "pending_update": pending.then(|| json!({"expires_at":now+86400})),
+        "schedule": scheduled.then_some(&schedule_id),
+        "items": {"data":[{"id":"si_team","quantity":quantity,"price":{
+          "id":"price_team","lookup_key":format!("team_{period}"),"active":true,"currency":"usd","product":"prod_team"
+        }}],"has_more":false}
+      }))
+    };
+    let schedule = || {
+      reply(json!({"id":schedule_id,"status":"active","subscription":sub_id,
+        "current_phase":{"start_date":now-30,"end_date":now+86400},"phases":[
+          {"start_date":now-60,"end_date":now-30,"items":[{"price":"price_team","quantity":1}]},
+          {"start_date":now-30,"end_date":now+86400,"items":[{"price":"price_team","quantity":2}]},
+          {"start_date":now+86400,"end_date":now+172800,"items":[{"price":"price_future","quantity":1}]}
+        ]
+      }))
+    };
+    let remote_quantity = if scenario == "already_expanded" || schedule_failed {
+      3
+    } else {
+      1
+    };
+    let invoice_id = format!("in-{marker}");
+    let invoice = || {
+      reply(json!({
+        "id":invoice_id,"customer":customer,"subscription":sub_id,"status":"paid",
+        "billing_reason":"subscription_update","created":now,"currency":"usd","total":100,
+        "lines":{"data":[],"has_more":false}
+      }))
+    };
+    let mut responses = vec![subscription(remote_quantity, false)];
+    if update {
+      responses.push(subscription(if pending { 1 } else { 2 }, pending));
+    }
+    if scheduled {
+      if pending {
+        responses.push(subscription(2, false));
+      }
+      responses.extend([
+        schedule(),
+        if schedule_failed {
+          MockResponse {
+            status: 503,
+            body: "{}".into(),
+            delay: Duration::ZERO,
+          }
+        } else {
+          reply(json!({}))
+        },
+      ]);
+      if pending {
+        responses.extend([
+          subscription(2, false),
+          invoice(),
+          invoice(),
+          invoice(),
+          subscription(2, false),
+        ]);
+      }
+    }
+    let (endpoint, mut requests) = mock_http(responses).await;
+    let stripe = StripeRuntimeConfig {
+      api_key: Arc::new(Zeroizing::new("stripe-secret".into())),
+      webhook_key: Arc::new(Zeroizing::new("webhook-secret".into())),
+      account_id: marker.clone(),
+      live: false,
+    };
+    {
+      let mut config = backend.config.write().unwrap();
+      let payment = &mut Arc::get_mut(&mut config).unwrap().payment;
+      payment.enabled = true;
+      payment.stripe = Some(stripe.clone());
+    }
+    let payment = Arc::new(PaymentRuntime {
+      pool: pool.clone(),
+      stripe: Some(Arc::new(StripeClient::with_endpoint(&stripe, &endpoint).unwrap())),
+      revenuecat: None,
+      permits: Arc::new(tokio::sync::Semaphore::new(8)),
+      deployment: Deployment::Cloud,
+      revenuecat_config: None,
+      mail_hash_key: [0; 32],
+      license_issuer_private_key: None,
+      worker: tokio::sync::Mutex::new(None),
+    });
+    *backend.payment.lock().await = Some(payment.clone());
+    let invite = if scenario == "over_limit_removal" || schedule_failed {
+      let result = backend.sync_workspace_seats_after_removal_v1(workspace.clone()).await;
+      if schedule_failed {
+        assert!(result.unwrap_err().reason.contains("stripe_http"));
+        let mut tx = pool.begin().await.unwrap();
+        let quota = super::super::strict_quota::load_command_quota_in(&mut tx, Deployment::Cloud, &workspace, false)
+          .await
+          .unwrap()
+          .unwrap();
+        assert_eq!(quota.facts().grant.limits.seat_limit, 2);
+        tx.rollback().await.unwrap();
+      } else {
+        result.unwrap();
+      }
+      None
+    } else {
+      Some(
+        backend
+          .reserve_workspace_seats_v1(RuntimeSeatReservationInput {
+            workspace_id: workspace.clone(),
+            actor_user_id: owner,
+            targets: vec![RuntimeSeatReservationTarget {
+              email: format!("rfc12-{marker}-invite@example.invalid"),
+            }],
+          })
+          .await,
+      )
+    };
+    let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM workspace_invitations WHERE workspace_id=$1")
+      .bind(&workspace)
+      .fetch_all(&pool)
+      .await
+      .unwrap();
+    if pending {
+      assert!(invite.unwrap().err().unwrap().reason.contains("seat_payment_pending"));
+      assert!(statuses.is_empty());
+    } else if schedule_failed {
+      assert!(statuses.is_empty());
+    } else if scenario == "nonrenewing" {
+      assert!(!invite.unwrap().unwrap().allowed);
+      assert!(statuses.is_empty());
+    } else if scenario != "over_limit_removal" {
+      let decision = invite.unwrap().unwrap();
+      assert!(decision.allowed, "{period}: {:?}", decision.reason);
+      assert_eq!(decision.reservations.len(), 1);
+      assert_eq!(decision.reservations[0].status, "pending");
+      assert_eq!(statuses, ["pending"]);
+    }
+    let operation: Option<(String, Value, bool)> = sqlx::query_as(
+      "SELECT status,steps,COALESCE(next_attempt_at>now(),false) FROM payment_operations WHERE provider_namespace=$1",
+    )
+    .bind(&namespace_key)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    if update {
+      let (status, steps, backed_off) = operation.unwrap();
+      assert_eq!(steps.as_array().unwrap().len(), 1);
+      assert_eq!(status, if schedule_failed { "pending" } else { "completed" });
+      assert_eq!(backed_off, schedule_failed);
+    } else {
+      assert!(operation.is_none());
+    }
+
+    if pending {
+      for (event, kind) in [
+        ("applied", "customer.subscription.pending_update_applied"),
+        ("delayed", "customer.subscription.updated"),
+        ("invoice", "invoice.paid"),
+      ] {
+        let event_id = format!("{marker}-{event}");
+        sqlx::query(
+          "INSERT INTO \
+           payment_events(id,provider,provider_namespace,external_event_id,event_type,metadata,processing_status)
+           VALUES($1,'stripe',$2,$1,$3,$4,'pending')",
+        )
+        .bind(&event_id)
+        .bind(&namespace_key)
+        .bind(kind)
+        .bind(json!({"data":{"object":if event == "invoice" {
+          json!({"object":"invoice","id":invoice_id})
+        } else {
+          json!({"object":"subscription","id":sub_id,"customer":customer,"quantity":1})
+        }}}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let receipt = super::worker::claim_receipt(&payment).await.unwrap().unwrap();
+        let lock = PaymentConnection::try_acquire(&pool, vec![PaymentScope::source(&namespace_key, &sub_id).unwrap()])
+          .await
+          .unwrap()
+          .unwrap();
+        assert_eq!(
+          super::worker::recover_receipt(&payment, &receipt)
+            .await
+            .unwrap_err()
+            .to_string(),
+          "payment_busy"
+        );
+        lock.release().await.unwrap();
+        super::worker::recover_receipt(&payment, &receipt).await.unwrap();
+        let (seats, receipt_state): (i32, String) = sqlx::query_as(
+          "SELECT s.quantity,e.processing_status FROM provider_subscriptions s
+           JOIN payment_events e ON e.external_event_id=$2 WHERE s.source_identity=$1",
+        )
+        .bind(&sub_id)
+        .bind(&event_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((seats, receipt_state.as_str()), (2, "processed"));
+      }
+    }
+
+    let requests = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
+    assert!(requests[0].starts_with("GET /v1/subscriptions/"));
+    if update {
+      assert!(requests[1].starts_with("POST /v1/subscriptions/"));
+      assert!(requests[1].contains("items%5B0%5D%5Bquantity%5D=2"));
+      assert!(requests[1].contains("payment_behavior=pending_if_incomplete"));
+      assert!(requests[1].contains(if scheduled {
+        "proration_behavior=always_invoice"
+      } else {
+        "proration_behavior=none"
+      }));
+    } else {
+      assert_eq!(requests.len(), 1, "{scenario}");
+    }
+    if scheduled {
+      let schedule_post = &requests[if pending { 4 } else { 3 }];
+      assert!(schedule_post.starts_with("POST /v1/subscription_schedules/"));
+      assert!(schedule_post.contains("phases%5B1%5D%5Bitems%5D%5B0%5D%5Bquantity%5D=2"));
+      assert!(schedule_post.contains(&format!("phases%5B0%5D%5Bstart_date%5D={}", now - 30)));
+      assert!(!schedule_post.contains("phases%5B2%5D"));
+      if pending {
+        assert!(schedule_post.contains(&format!("payment:receipt:{marker}-applied:schedule")));
+        assert_eq!(requests.len(), 10);
+        assert!(
+          requests[6..9]
+            .iter()
+            .all(|request| request.starts_with("GET /v1/invoices/"))
+        );
+        assert!(requests[9].starts_with("GET /v1/subscriptions/"));
+      }
+    }
+    cleanup(&pool, &namespace_key, &marker).await;
+  }
 }

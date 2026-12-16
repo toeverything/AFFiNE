@@ -237,6 +237,7 @@ pub(super) async fn reconcile_cloud_bindings(
             "conflictMember": conflict_member,
             "paidFrom": paid_from,
           }),
+          issued_at: None,
           starts_at: candidate.starts_at,
           expires_at: subscription.end,
           grace_until: subscription.grace_until,
