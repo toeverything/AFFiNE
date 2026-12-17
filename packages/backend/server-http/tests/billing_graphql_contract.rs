@@ -595,7 +595,7 @@ fn billing_graphql_enforces_payment_feature_permissions_and_error_envelopes() {
       Some(&Value::from("AUTHENTICATION_REQUIRED"))
     );
 
-    // Team checkout ignores args.quantity (quantity is scoped strictly to SelfHostedTeam).
+    // Team checkout ignores args.quantity and derives quantity from occupied workspace seats.
     let resp = schema
       .execute(
         Request::new(
@@ -608,7 +608,7 @@ fn billing_graphql_enforces_payment_feature_permissions_and_error_envelopes() {
       )
       .await;
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
-    assert_eq!(billing.last_checkout.lock().unwrap().as_ref().unwrap().quantity, None);
+    assert_eq!(billing.last_checkout.lock().unwrap().as_ref().unwrap().quantity, Some(2));
 
     // Anonymous prices default throttle: 121 aliases fail on 121st with 429 BEFORE calling list_prices.
     let aliases = (0..121)

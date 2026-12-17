@@ -13,7 +13,7 @@ use server_types::DomainError;
 use server_types::license::{
   Keyring, LicenseV2Error, PRO_KID, VerifiedAnyLicense, normalize_license, verify_any_license,
 };
-use sqlx::{Connection as _, Postgres, Row, Transaction};
+use sqlx::{Connection as _, PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::acl::load_workspace_docs_access_in;
@@ -67,6 +67,26 @@ pub enum RemoteHealthOutcome {
   },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeatQuantityDirection {
+  Expand,
+  Shrink,
+}
+
+impl SeatQuantityDirection {
+  pub const fn for_seat_change(extra: u32) -> Self {
+    if extra == 0 { Self::Shrink } else { Self::Expand }
+  }
+
+  pub const fn changes_quantity(self, current: i64, goal: i64) -> bool {
+    match self {
+      Self::Expand => current < goal,
+      Self::Shrink => current > goal,
+    }
+  }
+}
+
 /// Remote license lifecycle API client (`https://app.affine.pro/api/team/v1/licenses/*`).
 #[async_trait::async_trait]
 pub trait SelfhostLicenseClient: Send + Sync + 'static {
@@ -86,7 +106,13 @@ pub trait SelfhostLicenseClient: Send + Sync + 'static {
     workspace_id: &str,
   ) -> Result<RemoteHealthOutcome, DomainError>;
 
-  async fn update_seats(&self, license_key: &str, validate_key: &str, seats: u32) -> Result<(), DomainError>;
+  async fn update_seats(
+    &self,
+    license_key: &str,
+    validate_key: &str,
+    seats: u32,
+    direction: SeatQuantityDirection,
+  ) -> Result<bool, DomainError>;
 
   async fn create_customer_portal(&self, license_key: &str, validate_key: &str) -> Result<String, DomainError>;
 }
@@ -198,14 +224,20 @@ impl SelfhostLicenseClient for ReqwestSelfhostLicenseClient {
       .map(RemoteHealthOutcome::Active)
   }
 
-  async fn update_seats(&self, license_key: &str, validate_key: &str, seats: u32) -> Result<(), DomainError> {
+  async fn update_seats(
+    &self,
+    license_key: &str,
+    validate_key: &str,
+    seats: u32,
+    direction: SeatQuantityDirection,
+  ) -> Result<bool, DomainError> {
     let resp = self
       .client
       .post(self.url(&format!("/api/team/v1/licenses/{license_key}/seats")))
       .header("x-validate-key", validate_key)
       .header("content-type", "application/json")
       .body(
-        serde_json::to_vec(&json!({ "seats": seats }))
+        serde_json::to_vec(&json!({ "seats": seats, "direction": direction }))
           .map_err(|e| DomainError::Internal(format!("serialize license seats body: {e}")))?,
       )
       .send()
@@ -214,9 +246,23 @@ impl SelfhostLicenseClient for ReqwestSelfhostLicenseClient {
     if !resp.status().is_success() {
       let status = resp.status();
       let body = resp.text().await.unwrap_or_default();
+      if status.as_u16() == 400
+        && serde_json::from_str::<serde_json::Value>(&body)
+          .ok()
+          .is_some_and(|parsed| {
+            matches!(
+              parsed.pointer("/data/reason").and_then(serde_json::Value::as_str),
+              Some(
+                "subscription_is_not_renewable" | "subscription_already_canceled" | "cant_update_onetime_subscription"
+              )
+            )
+          })
+      {
+        return Ok(false);
+      }
       return Err(map_remote_status(status.as_u16(), &body));
     }
-    Ok(())
+    Ok(true)
   }
 
   async fn create_customer_portal(&self, license_key: &str, validate_key: &str) -> Result<String, DomainError> {
@@ -726,60 +772,159 @@ impl SelfhostLicenseService {
       .await
   }
 
-  /// Syncs active + chargeable invitation seat count to the remote license
-  /// service for recurring (non-`onetime`) self-hosted licenses.
-  pub async fn sync_workspace_seats(&self, workspace_id: &str) -> Result<(), DomainError> {
-    let (installed, seats) = {
-      let mut tx = self
-        .db
-        .begin_tiered(WorkloadTier::InteractiveRead)
-        .await
-        .map_err(|e| DomainError::Unavailable(format!("begin sync_workspace_seats: {e}")))?;
-      let Some(row) = load_installed_row_in(tx.tx_mut(), workspace_id).await? else {
-        let _ = tx.rollback().await;
-        return Ok(());
-      };
-      if is_onetime_variant(row.variant.as_deref()) {
-        let _ = tx.rollback().await;
-        return Ok(());
-      }
-      let seats: i64 = sqlx::query_scalar(
-        r#"SELECT
-             (SELECT COUNT(*) FROM workspace_members WHERE workspace_id = $1 AND state = 'active')
-             + (SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id = $1 AND status = ANY($2))"#,
-      )
-      .bind(workspace_id)
-      .bind(crate::workspaces::CHARGEABLE_INVITATION_STATUSES.as_slice())
-      .fetch_one(&mut **tx.tx_mut())
-      .await
-      .map_err(|e| DomainError::Internal(format!("count workspace seats for license sync: {e}")))?;
-      let _ = tx.rollback().await;
-      (row, seats)
+  /// Synchronizes recurring self-hosted license seat quantity with the remote
+  /// license server in a single direction (`Expand` when `extra > 0`, `Shrink`
+  /// when `extra == 0`) on the caller's seat-change connection.
+  pub async fn sync_license_workspace_seats(
+    &self,
+    conn: &mut PgConnection,
+    workspace_id: &str,
+    extra: u32,
+  ) -> Result<bool, DomainError> {
+    let row = sqlx::query(
+      r#"SELECT i.key, i.workspace_id, i.validate_key, i.variant
+         FROM installed_licenses i
+         JOIN entitlements e ON e.subject_id = i.key AND e.target_id = i.workspace_id
+         WHERE i.workspace_id = $1
+           AND i.variant IS DISTINCT FROM 'onetime'
+           AND i.recurring IN ('monthly', 'yearly')
+           AND i.license IS NOT NULL
+           AND e.target_type = 'workspace'
+           AND e.source = 'selfhost_license'
+           AND e.plan IN ('selfhost_team', 'selfhostedteam')
+           AND e.status = 'active'
+           AND e.signed_payload = i.license
+           AND (e.starts_at IS NULL OR e.starts_at <= clock_timestamp())
+           AND (e.expires_at IS NULL OR e.expires_at > clock_timestamp())"#,
+    )
+    .bind(workspace_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| DomainError::Internal(format!("load renewable workspace license: {e}")))?;
+
+    let Some(license) = row.map(|r| InstalledRow {
+      key: r.get("key"),
+      workspace_id: r.get("workspace_id"),
+      validate_key: r.get("validate_key"),
+      variant: r.get("variant"),
+    }) else {
+      return Ok(false);
     };
 
-    let seats_u32 = u32::try_from(seats.max(0)).unwrap_or(u32::MAX);
-    self
-      .client
-      .update_seats(&installed.key, &installed.validate_key, seats_u32)
-      .await?;
+    let occupied = crate::workspaces::occupied_seats(&mut *conn, workspace_id).await?;
+    let goal = (occupied + i64::from(extra)).max(1);
+    let direction = SeatQuantityDirection::for_seat_change(extra);
 
-    let mut conn = self
-      .db
-      .acquire_tiered(WorkloadTier::InteractiveWrite)
+    let result = async {
+      let current = self
+        .refresh_recurring_license_on_conn(&mut *conn, &license)
+        .await?
+        .ok_or_else(|| DomainError::Forbidden("license_seats_not_confirmed".to_owned()))?;
+      if !direction.changes_quantity(i64::from(current.quantity), goal) {
+        return Ok(true);
+      }
+      let seats_u32 =
+        u32::try_from(goal).map_err(|_| DomainError::Validation("license seat count is invalid".to_owned()))?;
+      let updated = self
+        .client
+        .update_seats(&license.key, &license.validate_key, seats_u32, direction)
+        .await?;
+      if !updated {
+        return Ok(false);
+      }
+      if self
+        .refresh_recurring_license_on_conn(&mut *conn, &license)
+        .await?
+        .is_some_and(|refreshed| !direction.changes_quantity(i64::from(refreshed.quantity), goal))
+      {
+        return Ok(true);
+      }
+      Err(DomainError::Forbidden("license_seats_not_confirmed".to_owned()))
+    }
+    .await;
+
+    if result.is_err() {
+      sqlx::query(
+        "UPDATE installed_licenses
+         SET validated_at = LEAST(validated_at, clock_timestamp() - interval '1 hour')
+         WHERE workspace_id = $1 AND key = $2 AND validate_key = $3",
+      )
+      .bind(workspace_id)
+      .bind(&license.key)
+      .bind(&license.validate_key)
+      .execute(conn)
       .await
-      .map_err(|e| DomainError::Unavailable(format!("acquire seat sync schedule: {e}")))?;
-    sqlx::query(
-      "UPDATE installed_licenses
-       SET validated_at = LEAST(validated_at, clock_timestamp() - interval '1 hour')
-       WHERE workspace_id = $1 AND key = $2 AND validate_key = $3",
+      .map_err(|e| DomainError::Internal(format!("mark license health check due: {e}")))?;
+    }
+
+    result
+  }
+
+  /// Refreshes a recurring workspace license before seat admission when its
+  /// `validated_at` timestamp is at least 30 minutes old.
+  pub async fn refresh_stale_workspace_seat_license(
+    &self,
+    conn: &mut PgConnection,
+    workspace_id: &str,
+  ) -> Result<(), DomainError> {
+    let row = sqlx::query(
+      r#"SELECT i.key, i.workspace_id, i.validate_key, i.variant
+         FROM installed_licenses i
+         WHERE i.workspace_id = $1
+           AND i.variant IS DISTINCT FROM 'onetime'
+           AND i.recurring IN ('monthly', 'yearly')
+           AND i.license IS NOT NULL
+           AND i.validated_at <= clock_timestamp() - interval '30 minutes'
+           AND EXISTS (
+             SELECT 1 FROM entitlements e
+             WHERE e.target_type = 'workspace'
+               AND e.target_id = i.workspace_id
+               AND e.source = 'selfhost_license'
+               AND e.subject_id = i.key
+               AND e.status IN ('active', 'grace')
+               AND (e.expires_at IS NULL OR e.expires_at > clock_timestamp())
+           )"#,
     )
-    .bind(&installed.workspace_id)
-    .bind(&installed.key)
-    .bind(&installed.validate_key)
-    .execute(&mut *conn)
+    .bind(workspace_id)
+    .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| DomainError::Internal(format!("schedule pending license seat confirmation: {e}")))?;
+    .map_err(|e| DomainError::Internal(format!("load workspace license due for refresh: {e}")))?;
+
+    if let Some(r) = row {
+      let installed = InstalledRow {
+        key: r.get("key"),
+        workspace_id: r.get("workspace_id"),
+        validate_key: r.get("validate_key"),
+        variant: r.get("variant"),
+      };
+      if self
+        .refresh_recurring_license_on_conn(conn, &installed)
+        .await?
+        .is_none()
+      {
+        return Err(DomainError::Forbidden("license_seats_not_confirmed".to_owned()));
+      }
+    }
     Ok(())
+  }
+
+  async fn refresh_recurring_license_on_conn(
+    &self,
+    conn: &mut PgConnection,
+    license: &InstalledRow,
+  ) -> Result<Option<InstalledLicenseView>, DomainError> {
+    let remote = match self
+      .client
+      .health(&license.key, &license.validate_key, &license.workspace_id)
+      .await?
+    {
+      RemoteHealthOutcome::Active(payload) => payload,
+      RemoteHealthOutcome::Denied { error, .. } => return Err(error),
+    };
+    if remote.validate_key != license.validate_key {
+      return Err(DomainError::Conflict("license_protocol_generation_changed".to_owned()));
+    }
+    self.refresh_license_on_conn(conn, None, license, &remote).await
   }
 
   /// Periodic health-check renewal for recurring self-hosted licenses whose
@@ -1088,7 +1233,8 @@ impl SelfhostLicenseService {
                  plan = $3,
                  quantity = $4,
                  signed_payload = $5,
-                 expires_at = COALESCE($6, expires_at),
+                 issued_at = $6,
+                 expires_at = COALESCE($7, expires_at),
                  grace_until = NULL,
                  metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('errorCode', NULL, 'errorMessage', NULL),
                  validated_at = $2,
@@ -1100,6 +1246,7 @@ impl SelfhostLicenseService {
           .bind(verified.entitlement_plan_name())
           .bind(verified.seat_quantity())
           .bind(&normalized)
+          .bind(verified.issued_at())
           .bind(verified.expires_at())
           .execute(&mut **tx.tx_mut())
           .await
@@ -1117,8 +1264,8 @@ impl SelfhostLicenseService {
           sqlx::query(
             r#"INSERT INTO entitlements
                  (id, target_type, target_id, source, subject_id, plan, status, quantity, signed_payload,
-                  metadata, starts_at, expires_at, grace_until, validated_at, updated_at)
-               VALUES ($1, 'workspace', $2, 'selfhost_license', $3, $4, 'active', $5, $6, $7, NULL, $8, NULL, $9, $9)"#,
+                  metadata, issued_at, starts_at, expires_at, grace_until, validated_at, updated_at)
+               VALUES ($1, 'workspace', $2, 'selfhost_license', $3, $4, 'active', $5, $6, $7, $8, NULL, $9, NULL, $10, $10)"#,
           )
           .bind(Uuid::new_v4().to_string())
           .bind(&row.workspace_id)
@@ -1127,6 +1274,7 @@ impl SelfhostLicenseService {
           .bind(verified.seat_quantity())
           .bind(&normalized)
           .bind(metadata)
+          .bind(verified.issued_at())
           .bind(verified.expires_at())
           .bind(now)
           .execute(&mut **tx.tx_mut())
@@ -1204,71 +1352,145 @@ impl SelfhostLicenseService {
     row: &InstalledRow,
     remote: &RemoteLicensePayload,
   ) -> Result<Option<InstalledLicenseView>, DomainError> {
-    let recurring = normalize_recurring(Some(&remote.recurring));
-
     let mut tx = self
       .db
       .begin_tiered(WorkloadTier::InteractiveWrite)
       .await
       .map_err(|e| DomainError::Unavailable(format!("begin license refresh tx: {e}")))?;
-    lock_workspace_license_in_tx(tx.tx_mut(), &row.workspace_id).await?;
+    match self
+      .refresh_license_core_in_tx(tx.tx_mut(), actor_user_id, row, remote)
+      .await
+    {
+      Ok(Some(view)) => {
+        tx.commit()
+          .await
+          .map_err(|e| DomainError::Internal(format!("commit refreshed license: {e}")))?;
+        self.publish_license_invalidation(&row.workspace_id).await;
+        Ok(Some(view))
+      }
+      Ok(None) => {
+        let _ = tx.rollback().await;
+        Ok(None)
+      }
+      Err(err) => {
+        let _ = tx.rollback().await;
+        Err(err)
+      }
+    }
+  }
+
+  async fn refresh_license_on_conn(
+    &self,
+    conn: &mut PgConnection,
+    actor_user_id: Option<&str>,
+    row: &InstalledRow,
+    remote: &RemoteLicensePayload,
+  ) -> Result<Option<InstalledLicenseView>, DomainError> {
+    let mut tx = conn
+      .begin()
+      .await
+      .map_err(|e| DomainError::Unavailable(format!("begin license refresh tx: {e}")))?;
+    match self
+      .refresh_license_core_in_tx(&mut tx, actor_user_id, row, remote)
+      .await
+    {
+      Ok(Some(view)) => {
+        tx.commit()
+          .await
+          .map_err(|e| DomainError::Internal(format!("commit refreshed license: {e}")))?;
+        self.publish_license_invalidation(&row.workspace_id).await;
+        Ok(Some(view))
+      }
+      Ok(None) => {
+        let _ = tx.rollback().await;
+        Ok(None)
+      }
+      Err(err) => {
+        let _ = tx.rollback().await;
+        Err(err)
+      }
+    }
+  }
+
+  async fn refresh_license_core_in_tx(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    actor_user_id: Option<&str>,
+    row: &InstalledRow,
+    remote: &RemoteLicensePayload,
+  ) -> Result<Option<InstalledLicenseView>, DomainError> {
+    let recurring = normalize_recurring(Some(&remote.recurring));
+    lock_workspace_license_in_tx(tx, &row.workspace_id).await?;
+    let current: bool = sqlx::query_scalar(
+      "SELECT EXISTS(SELECT 1 FROM installed_licenses WHERE workspace_id = $1 AND key = $2 AND validate_key = $3)",
+    )
+    .bind(&row.workspace_id)
+    .bind(&row.key)
+    .bind(&row.validate_key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| DomainError::Internal(format!("check license refresh generation: {e}")))?;
+    if !current {
+      return Ok(None);
+    }
+
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-      .fetch_one(&mut **tx.tx_mut())
+      .fetch_one(&mut **tx)
       .await
       .map_err(|e| DomainError::Internal(format!("license refresh clock: {e}")))?;
     if let Some(actor) = actor_user_id {
-      self
-        .assert_payment_manage_in(tx.tx_mut(), actor, &row.workspace_id, now)
-        .await?;
+      self.assert_payment_manage_in(tx, actor, &row.workspace_id, now).await?;
     }
 
     let normalized = normalize_license(&remote.envelope).map_err(map_license_error)?;
     let verified = verify_installable_license(normalized.as_ref(), &self.keyring, &row.workspace_id, now)?;
+    let entitlements = sqlx::query(
+      r#"SELECT subject_id,
+                (status = 'revoked'
+                  OR issued_at > $3::timestamptz(3)
+                  OR (issued_at = $3::timestamptz(3) AND quantity IS DISTINCT FROM $4)) AS outdated,
+                CASE WHEN issued_at IS NULL THEN signed_payload END AS legacy_payload,
+                LEAST(updated_at, expires_at - INTERVAL '1 millisecond') AS verification_time
+         FROM entitlements
+         WHERE source = 'selfhost_license'
+           AND target_type = 'workspace'
+           AND target_id = $1
+           AND (subject_id = $2 OR (status IN ('active', 'grace') AND subject_id IS NOT NULL))"#,
+    )
+    .bind(&row.workspace_id)
+    .bind(&row.key)
+    .bind(verified.issued_at())
+    .bind(verified.seat_quantity())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| DomainError::Internal(format!("check refreshed license identity and issue time: {e}")))?;
+
     if verified.license_id() != row.key {
-      let _ = tx.rollback().await;
       return Err(DomainError::Validation(
         "invalid_license_to_activate:license_identity_changed".to_owned(),
       ));
     }
-
-    let conflicting_subject: Option<String> = sqlx::query_scalar(
-      r#"SELECT subject_id FROM entitlements
-         WHERE source = 'selfhost_license'
-           AND target_type = 'workspace'
-           AND target_id = $1
-           AND status IN ('active', 'grace')
-           AND subject_id IS NOT NULL
-           AND subject_id <> $2
-         LIMIT 1"#,
-    )
-    .bind(&row.workspace_id)
-    .bind(&row.key)
-    .fetch_optional(&mut **tx.tx_mut())
-    .await
-    .map_err(|e| DomainError::Internal(format!("verify refreshed license active subject: {e}")))?;
-    if conflicting_subject.is_some() {
-      let _ = tx.rollback().await;
+    if entitlements
+      .iter()
+      .any(|ent| ent.get::<Option<String>, _>("subject_id").as_deref() != Some(row.key.as_str()))
+    {
       return Ok(None);
     }
-
-    let explicitly_revoked: bool = sqlx::query_scalar(
-      r#"SELECT EXISTS(
-           SELECT 1 FROM entitlements
-           WHERE source = 'selfhost_license'
-             AND subject_id = $1
-             AND target_type = 'workspace'
-             AND target_id = $2
-             AND status = 'revoked'
-         )"#,
-    )
-    .bind(&row.key)
-    .bind(&row.workspace_id)
-    .fetch_one(&mut **tx.tx_mut())
-    .await
-    .map_err(|e| DomainError::Internal(format!("check explicit license revocation: {e}")))?;
-    if explicitly_revoked {
-      let _ = tx.rollback().await;
-      return Ok(None);
+    for ent in entitlements {
+      if ent.get::<Option<bool>, _>("outdated") == Some(true) {
+        return Ok(None);
+      }
+      if let Some(payload) = ent.get::<Option<Vec<u8>>, _>("legacy_payload") {
+        let verification_time = ent.get::<Option<DateTime<Utc>>, _>("verification_time").unwrap_or(now);
+        if let Ok(prev_norm) = normalize_license(&payload)
+          && let Ok(previous) =
+            verify_installable_license(prev_norm.as_ref(), &self.keyring, &row.workspace_id, verification_time)
+          && (previous.issued_at() > verified.issued_at()
+            || (previous.issued_at() == verified.issued_at() && previous.seat_quantity() != verified.seat_quantity()))
+        {
+          return Ok(None);
+        }
+      }
     }
 
     let updated = sqlx::query(
@@ -1292,17 +1514,16 @@ impl SelfhostLicenseService {
     .bind(now)
     .bind(verified.expires_at())
     .bind(&remote.envelope)
-    .fetch_optional(&mut **tx.tx_mut())
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| DomainError::Internal(format!("cas update refreshed license: {e}")))?;
 
     let Some(updated_row) = updated else {
-      let _ = tx.rollback().await;
       return Ok(None);
     };
 
     upsert_entitlement_in_tx(
-      tx.tx_mut(),
+      tx,
       &EntitlementUpsertParams {
         workspace_id: &row.workspace_id,
         validate_key: &row.validate_key,
@@ -1315,11 +1536,6 @@ impl SelfhostLicenseService {
     )
     .await?;
 
-    tx.commit()
-      .await
-      .map_err(|e| DomainError::Internal(format!("commit refreshed license: {e}")))?;
-
-    self.publish_license_invalidation(&row.workspace_id).await;
     Ok(Some(installed_view_from_row(updated_row)))
   }
 
@@ -1589,8 +1805,27 @@ impl SelfhostLicenseBillingSpi {
 
 #[async_trait::async_trait]
 impl BillingSpi for SelfhostLicenseBillingSpi {
-  async fn on_workspace_members_changed(&self, workspace_id: &str) -> Result<(), DomainError> {
-    self.licenses.sync_workspace_seats(workspace_id).await
+  async fn refresh_seat_admission_license(
+    &self,
+    conn: &mut PgConnection,
+    workspace_id: &str,
+  ) -> Result<(), DomainError> {
+    self
+      .licenses
+      .refresh_stale_workspace_seat_license(conn, workspace_id)
+      .await
+  }
+
+  async fn sync_workspace_seats(
+    &self,
+    conn: &mut PgConnection,
+    workspace_id: &str,
+    extra_seats: u32,
+  ) -> Result<bool, DomainError> {
+    self
+      .licenses
+      .sync_license_workspace_seats(conn, workspace_id, extra_seats)
+      .await
   }
 
   async fn create_selfhost_customer_portal(&self, workspace_id: &str) -> Result<String, DomainError> {
@@ -1745,8 +1980,8 @@ async fn upsert_entitlement_in_tx(
   sqlx::query(
     r#"INSERT INTO entitlements
          (id, target_type, target_id, source, subject_id, plan, status, quantity, signed_payload,
-          metadata, starts_at, expires_at, grace_until, validated_at, updated_at)
-       VALUES ($1, 'workspace', $2, 'selfhost_license', $3, $4, 'active', $5, $6, $7, NULL, $8, NULL, $9, $9)
+          metadata, issued_at, starts_at, expires_at, grace_until, validated_at, updated_at)
+       VALUES ($1, 'workspace', $2, 'selfhost_license', $3, $4, 'active', $5, $6, $7, $8, NULL, $9, NULL, $10, $10)
        ON CONFLICT (id) DO UPDATE SET
          target_type = EXCLUDED.target_type,
          target_id = EXCLUDED.target_id,
@@ -1755,6 +1990,7 @@ async fn upsert_entitlement_in_tx(
          quantity = EXCLUDED.quantity,
          signed_payload = EXCLUDED.signed_payload,
          metadata = EXCLUDED.metadata,
+         issued_at = EXCLUDED.issued_at,
          expires_at = EXCLUDED.expires_at,
          grace_until = NULL,
          validated_at = EXCLUDED.validated_at,
@@ -1767,6 +2003,7 @@ async fn upsert_entitlement_in_tx(
   .bind(verified.seat_quantity())
   .bind(normalized_payload)
   .bind(metadata)
+  .bind(verified.issued_at())
   .bind(verified.expires_at())
   .bind(now)
   .execute(&mut **tx)
@@ -1919,6 +2156,12 @@ mod tests {
           vec![("content-type".into(), "text/html".into())],
           b"<html><body>404 Not Found</body></html>".to_vec(),
         )
+      } else if line.contains("/lic-non-renewable/seats") {
+        (
+          400,
+          vec![("content-type".into(), "application/json".into())],
+          b"{\"name\":\"INVALID_LICENSE_UPDATE_PARAMS\",\"message\":\"bad\",\"data\":{\"reason\":\"subscription_is_not_renewable\"}}".to_vec(),
+        )
       } else if line.contains("/lic-ok/deactivate") || line.contains("/lic-ok/seats") {
         (200, vec![], b"{}".to_vec())
       } else if line.contains("/lic-ok/create-customer-portal") {
@@ -1948,7 +2191,18 @@ mod tests {
     assert_eq!(health.recurring, "monthly");
     assert_eq!(health.validate_key, vk);
 
-    client.update_seats("lic-ok", &vk, 12).await.unwrap();
+    assert!(
+      client
+        .update_seats("lic-ok", &vk, 12, SeatQuantityDirection::Expand)
+        .await
+        .unwrap()
+    );
+    assert!(
+      !client
+        .update_seats("lic-non-renewable", &vk, 12, SeatQuantityDirection::Expand)
+        .await
+        .unwrap()
+    );
     assert_eq!(
       client.create_customer_portal("lic-ok", &vk).await.unwrap(),
       "https://billing.affine.test/session/1"

@@ -455,7 +455,7 @@ impl DocSharingService {
 
   /// Checks whether the workspace is currently in a readonly/over-quota state
   /// (seat_limit <= 0, charged seats > seat_limit, or storage > storage_quota_bytes).
-  pub(crate) async fn is_workspace_readonly_in(
+  pub async fn is_workspace_readonly_in(
     tx: &mut Transaction<'_, Postgres>,
     quota_gate: &dyn QuotaGate,
     workspace_id: &str,
@@ -465,24 +465,8 @@ impl DocSharingService {
     if grant.limits.seat_limit <= 0 {
       return Ok(true);
     }
-    let active_seats: i64 =
-      sqlx::query_scalar("SELECT COUNT(*)::bigint FROM workspace_members WHERE workspace_id = $1 AND state = 'active'")
-        .bind(workspace_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| DomainError::Internal(format!("count active workspace seats: {e}")))?;
-
-    let inv_statuses: &[&str] = &["pending", "waiting_review", "waiting_seat"];
-    let pending_seats: i64 = sqlx::query_scalar(
-      "SELECT COUNT(*)::bigint FROM workspace_invitations WHERE workspace_id = $1 AND status::text = ANY($2)",
-    )
-    .bind(workspace_id)
-    .bind(inv_statuses)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|e| DomainError::Internal(format!("count chargeable invitations: {e}")))?;
-
-    if active_seats.saturating_add(pending_seats) > i64::from(grant.limits.seat_limit) {
+    let occupied_seats = crate::workspaces::occupied_seats(&mut **tx, workspace_id).await?;
+    if occupied_seats > i64::from(grant.limits.seat_limit) {
       return Ok(true);
     }
 

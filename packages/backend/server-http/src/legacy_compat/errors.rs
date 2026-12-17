@@ -118,6 +118,26 @@ pub fn domain_error_to_envelope(err: &DomainError) -> LegacyErrorEnvelope {
           data: Some(serde_json::json!({ "docId": doc_id })),
         };
       }
+      if msg == "seat_payment_pending" {
+        return LegacyErrorEnvelope {
+          status: StatusCode::FORBIDDEN.as_u16(),
+          code: "Forbidden".into(),
+          error_type: "ACTION_FORBIDDEN".into(),
+          name: "ACTION_FORBIDDEN".into(),
+          message: "Complete the payment in billing, then try again.".into(),
+          data: None,
+        };
+      }
+      if msg == "license_seats_not_confirmed" {
+        return LegacyErrorEnvelope {
+          status: StatusCode::FORBIDDEN.as_u16(),
+          code: "Forbidden".into(),
+          error_type: "ACTION_FORBIDDEN".into(),
+          name: "ACTION_FORBIDDEN".into(),
+          message: "Wait for the updated license, then try again.".into(),
+          data: None,
+        };
+      }
       if msg == "workspace_license_already_exists" {
         return LegacyErrorEnvelope {
           status: StatusCode::FORBIDDEN.as_u16(),
@@ -708,14 +728,36 @@ pub fn domain_error_to_envelope(err: &DomainError) -> LegacyErrorEnvelope {
         data: None,
       }
     }
-    DomainError::PreconditionFailed(msg) => LegacyErrorEnvelope {
-      status: StatusCode::PRECONDITION_FAILED.as_u16(),
-      code: "Precondition Failed".into(),
-      error_type: "BAD_REQUEST".into(),
-      name: "BAD_REQUEST".into(),
-      message: msg.clone(),
-      data: None,
-    },
+    DomainError::PreconditionFailed(msg) => {
+      if msg == "seat_payment_pending" {
+        return LegacyErrorEnvelope {
+          status: StatusCode::FORBIDDEN.as_u16(),
+          code: "Forbidden".into(),
+          error_type: "ACTION_FORBIDDEN".into(),
+          name: "ACTION_FORBIDDEN".into(),
+          message: "Complete the payment in billing, then try again.".into(),
+          data: None,
+        };
+      }
+      if msg == "license_seats_not_confirmed" {
+        return LegacyErrorEnvelope {
+          status: StatusCode::FORBIDDEN.as_u16(),
+          code: "Forbidden".into(),
+          error_type: "ACTION_FORBIDDEN".into(),
+          name: "ACTION_FORBIDDEN".into(),
+          message: "Wait for the updated license, then try again.".into(),
+          data: None,
+        };
+      }
+      LegacyErrorEnvelope {
+        status: StatusCode::PRECONDITION_FAILED.as_u16(),
+        code: "Precondition Failed".into(),
+        error_type: "BAD_REQUEST".into(),
+        name: "BAD_REQUEST".into(),
+        message: msg.clone(),
+        data: None,
+      }
+    }
     DomainError::RateLimited(msg) => LegacyErrorEnvelope {
       status: StatusCode::TOO_MANY_REQUESTS.as_u16(),
       code: "Too Many Requests".into(),

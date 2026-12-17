@@ -743,13 +743,18 @@ impl server_spi::BillingSpi for RecordingBillingSpi {
     Ok(())
   }
 
-  async fn on_workspace_members_changed(&self, workspace_id: &str) -> Result<(), server_types::DomainError> {
+  async fn sync_workspace_seats(
+    &self,
+    _conn: &mut sqlx::PgConnection,
+    workspace_id: &str,
+    _extra_seats: u32,
+  ) -> Result<bool, server_types::DomainError> {
     self
       .members_changed_workspaces
       .lock()
       .unwrap()
       .push(workspace_id.to_owned());
-    Ok(())
+    Ok(false)
   }
 
   async fn create_selfhost_customer_portal(&self, workspace_id: &str) -> Result<String, server_types::DomainError> {
@@ -926,7 +931,7 @@ fn billing_spi_hooks_team_owner_delete_block_and_customer_portal() {
     let ws_id = ws_resp["data"]["createWorkspace"]["id"].as_str().unwrap().to_owned();
     *quota_gate.team_workspace_id.lock().unwrap() = Some(ws_id.clone());
 
-    // 1. Invite member & revoke member must fire BillingSpi::on_workspace_members_changed.
+    // 1. Invite within seat limit does not blindly sync; revoking occupied pending invite triggers shrink sync.
     let (_, inv_resp) = gql(
       &router,
       Some(&owner_cookie),
@@ -935,10 +940,7 @@ fn billing_spi_hooks_team_owner_delete_block_and_customer_portal() {
     )
     .await;
     assert!(inv_resp["errors"].is_null(), "inviteMembers errors: {inv_resp}");
-    assert_eq!(
-      billing_spi.members_changed_workspaces.lock().unwrap().as_slice(),
-      std::slice::from_ref(&ws_id)
-    );
+    assert!(billing_spi.members_changed_workspaces.lock().unwrap().is_empty());
 
     let (_, rev_resp) = gql(
       &router,
@@ -948,7 +950,10 @@ fn billing_spi_hooks_team_owner_delete_block_and_customer_portal() {
     )
     .await;
     assert!(rev_resp["errors"].is_null(), "revokeMember errors: {rev_resp}");
-    assert_eq!(billing_spi.members_changed_workspaces.lock().unwrap().len(), 2);
+    assert_eq!(
+      billing_spi.members_changed_workspaces.lock().unwrap().as_slice(),
+      std::slice::from_ref(&ws_id)
+    );
 
     // 2. Selfhost customer portal calls BillingSpi::create_selfhost_customer_portal.
     let (_, portal_resp) = gql(
@@ -1618,8 +1623,14 @@ fn doc_acl_owner_protection_pagination_attachments_open_app_and_licenses() {
           },
         ))
       }
-      async fn update_seats(&self, _key: &str, _vk: &str, _seats: u32) -> Result<(), server_types::DomainError> {
-        Ok(())
+      async fn update_seats(
+        &self,
+        _key: &str,
+        _vk: &str,
+        _seats: u32,
+        _direction: server_domain::selfhost_license::SeatQuantityDirection,
+      ) -> Result<bool, server_types::DomainError> {
+        Ok(true)
       }
       async fn create_customer_portal(&self, key: &str, _vk: &str) -> Result<String, server_types::DomainError> {
         Ok(format!("https://portal.affine.test/{key}"))

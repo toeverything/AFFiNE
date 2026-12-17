@@ -185,8 +185,21 @@ pub trait BillingSpi: Send + Sync + 'static {
     Ok(())
   }
 
-  async fn on_workspace_members_changed(&self, _workspace_id: &str) -> Result<(), DomainError> {
+  async fn refresh_seat_admission_license(
+    &self,
+    _conn: &mut sqlx::PgConnection,
+    _workspace_id: &str,
+  ) -> Result<(), DomainError> {
     Ok(())
+  }
+
+  async fn sync_workspace_seats(
+    &self,
+    _conn: &mut sqlx::PgConnection,
+    _workspace_id: &str,
+    _extra_seats: u32,
+  ) -> Result<bool, DomainError> {
+    Ok(false)
   }
 
   async fn create_selfhost_customer_portal(&self, _workspace_id: &str) -> Result<String, DomainError> {

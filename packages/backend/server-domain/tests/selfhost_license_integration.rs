@@ -548,8 +548,14 @@ fn check_licenses_holds_zero_pool_connections_during_http_and_cas_prevents_resur
           envelope: self.health_envelope.clone(),
         }))
       }
-      async fn update_seats(&self, _k: &str, _vk: &str, _s: u32) -> Result<(), DomainError> {
-        Ok(())
+      async fn update_seats(
+        &self,
+        _k: &str,
+        _vk: &str,
+        _s: u32,
+        _direction: server_domain::selfhost_license::SeatQuantityDirection,
+      ) -> Result<bool, DomainError> {
+        Ok(true)
       }
       async fn create_customer_portal(&self, _k: &str, _vk: &str) -> Result<String, DomainError> {
         Ok("https://portal.test".into())
@@ -1158,10 +1164,12 @@ fn check_licenses_rotates_cursor_past_100_failures_expires_onetime_and_syncs_cha
       }
     }
 
-    let synced_seats = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+    let synced_seats = Arc::new(std::sync::Mutex::new(
+      Vec::<(u32, server_domain::selfhost_license::SeatQuantityDirection)>::new(),
+    ));
     struct CursorClient {
       signing_key: HybridSigningKey,
-      synced_seats: Arc<std::sync::Mutex<Vec<u32>>>,
+      synced_seats: Arc<std::sync::Mutex<Vec<(u32, server_domain::selfhost_license::SeatQuantityDirection)>>>,
     }
     #[async_trait::async_trait]
     impl SelfhostLicenseClient for CursorClient {
@@ -1173,18 +1181,31 @@ fn check_licenses_rotates_cursor_past_100_failures_expires_onetime_and_syncs_cha
       }
       async fn health(&self, key: &str, vk: &str, ws: &str) -> Result<RemoteHealthOutcome, DomainError> {
         if ws == "ws-100" {
+          let qty = self
+            .synced_seats
+            .lock()
+            .unwrap()
+            .last()
+            .map(|(seats, _)| *seats as i32)
+            .unwrap_or(33);
           Ok(RemoteHealthOutcome::Active(RemoteLicensePayload {
             recurring: "monthly".into(),
             validate_key: vk.to_owned(),
-            envelope: sign_v2_license(&self.signing_key, key, ws, "selfhost_team", 33),
+            envelope: sign_v2_license(&self.signing_key, key, ws, "selfhost_team", qty),
           }))
         } else {
           Err(DomainError::Unavailable("simulated remote outage".into()))
         }
       }
-      async fn update_seats(&self, _k: &str, _vk: &str, seats: u32) -> Result<(), DomainError> {
-        self.synced_seats.lock().unwrap().push(seats);
-        Ok(())
+      async fn update_seats(
+        &self,
+        _k: &str,
+        _vk: &str,
+        seats: u32,
+        direction: server_domain::selfhost_license::SeatQuantityDirection,
+      ) -> Result<bool, DomainError> {
+        self.synced_seats.lock().unwrap().push((seats, direction));
+        Ok(true)
       }
       async fn create_customer_portal(&self, _k: &str, _vk: &str) -> Result<String, DomainError> {
         Ok("https://portal.test".into())
@@ -1233,7 +1254,7 @@ fn check_licenses_rotates_cursor_past_100_failures_expires_onetime_and_syncs_cha
       tx.rollback().await.unwrap();
     }
 
-    // Verify sync_workspace_seats counts active members + CHARGEABLE_INVITATION_STATUSES (excluding revoked).
+    // Verify sync_license_workspace_seats counts active members + pending invitations only.
     let owner_id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO users (id, name, email) VALUES ($1, 'S', 'seat-owner@example.com')")
       .bind(&owner_id)
@@ -1271,8 +1292,20 @@ fn check_licenses_rotates_cursor_past_100_failures_expires_onetime_and_syncs_cha
       .await
       .unwrap();
     }
-    svc.sync_workspace_seats("ws-100").await.unwrap();
-    assert_eq!(synced_seats.lock().unwrap().as_slice(), &[4]);
+    let mut seat_conn = server_domain::workspaces::lock_seat_changes(&db, "ws-100")
+      .await
+      .unwrap();
+    assert!(
+      svc
+        .sync_license_workspace_seats(&mut seat_conn, "ws-100", 0)
+        .await
+        .unwrap()
+    );
+    drop(seat_conn);
+    assert_eq!(
+      synced_seats.lock().unwrap().as_slice(),
+      &[(2, server_domain::selfhost_license::SeatQuantityDirection::Shrink)]
+    );
   });
   drop(lease);
 }
@@ -1780,8 +1813,14 @@ fn repeated_expired_license_denial_does_not_wipe_new_pending_invites_or_admins()
           error: DomainError::Forbidden("license_expired".to_owned()),
         })
       }
-      async fn update_seats(&self, _key: &str, _vk: &str, _qty: u32) -> Result<(), DomainError> {
-        Ok(())
+      async fn update_seats(
+        &self,
+        _key: &str,
+        _vk: &str,
+        _qty: u32,
+        _direction: server_domain::selfhost_license::SeatQuantityDirection,
+      ) -> Result<bool, DomainError> {
+        Ok(true)
       }
       async fn create_customer_portal(&self, _key: &str, _vk: &str) -> Result<String, DomainError> {
         Ok(String::new())
@@ -1984,4 +2023,693 @@ fn community_grant_bound_rejects_eleventh_seat_from_over_claimed_quota_gate() {
       }
     }
   });
+}
+
+fn sign_v2_license_at(
+  signing_key: &HybridSigningKey,
+  license_id: &str,
+  ws_id: &str,
+  tier: &str,
+  seats: i32,
+  issued_at: DateTime<Utc>,
+) -> Vec<u8> {
+  let claims = LicenseClaimsV2 {
+    format_version: 2,
+    alg: LICENSE_V2_ALG.to_owned(),
+    kid: PRO_KID.to_owned(),
+    license_id: license_id.to_owned(),
+    audience: LICENSE_AUDIENCE_SELFHOST.to_owned(),
+    scope: LicenseScopeV2 {
+      kind: "workspace".to_owned(),
+      workspace_id: Some(ws_id.to_owned()),
+    },
+    tier: tier.to_owned(),
+    limits: LicenseLimitsV2 {
+      blob_limit_bytes: 524_288_000,
+      storage_quota_bytes: 1_099_511_627_776,
+      seat_limit: seats,
+      seat_quota_bytes: None,
+      history_period_seconds: 31_536_000,
+      copilot_action_limit: None,
+    },
+    rights: LicenseRightsV2 {
+      commercial: true,
+      copilot_byok: true,
+      unlimited_copilot: true,
+    },
+    recurring: Some("yearly".to_owned()),
+    issued_at: issued_at.to_rfc3339(),
+    not_before: (issued_at - Duration::days(1)).to_rfc3339(),
+    expires_at: Some((issued_at + Duration::days(365)).to_rfc3339()),
+  };
+  signing_key.sign_claims_v2(&claims).unwrap()
+}
+
+#[test]
+fn auto_seat_expansion_invite_approve_link_review_and_shrink_on_removal() {
+  use server_domain::selfhost_license::{SeatQuantityDirection, SelfhostLicenseBillingSpi};
+  use std::sync::Mutex;
+
+  let cluster = test_db_harness::pg::PgCluster::from_env_or_docker().expect("test postgres cluster");
+  let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
+  let migrations = test_db_harness::migrations::MigrationSet::load(&migrations_dir).expect("load migrations");
+  let template = cluster.ensure_template(&migrations).expect("ensure template");
+  let lease = cluster
+    .lease(&template, test_db_harness::pg::DEFAULT_LEASE_TTL)
+    .expect("lease test db");
+  let db_url = lease.url().to_owned();
+
+  let rt = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .unwrap();
+  rt.block_on(async move {
+    let db = ServerDb::connect(DbConfig {
+      database_url: db_url,
+      channel: "canary".into(),
+      role: server_types::ServerRole::Allinone,
+      selfhosted: true,
+      max_connections: 4,
+      statement_timeout_ms: 5_000,
+      tier_permits: [8, 4, 2, 2],
+    })
+    .await
+    .unwrap();
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+      .execute(db.pool())
+      .await
+      .unwrap();
+    db.ensure_schema_ready().await.unwrap();
+
+    let owner_id = Uuid::new_v4().to_string();
+    let ws_id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO users (id, name, email) VALUES ($1, 'Owner', 'expand-owner@example.test')")
+      .bind(&owner_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    sqlx::query("INSERT INTO workspaces (id) VALUES ($1)")
+      .bind(&ws_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    sqlx::query(
+      "INSERT INTO workspace_members (id, workspace_id, user_id, role, state, source) VALUES ($1, $2, $3, 'owner', 'active', 'legacy')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&ws_id)
+    .bind(&owner_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let (signing_key, pro_public_key) = test_keypair(0x8E);
+    let keyring = Keyring::with_pro_public_key(pro_public_key);
+    let gate = Arc::new(CommunityQuotaGate::with_keyring(keyring.clone()));
+    let lic_key = format!("lic-auto-{}", Uuid::new_v4().simple());
+    let vk = Uuid::new_v4().to_string();
+    let t0 = Utc::now() - Duration::minutes(10);
+
+    struct DynamicSeatClient {
+      signing_key: HybridSigningKey,
+      ws_id: String,
+      lic_key: String,
+      vk: String,
+      seats: Mutex<i32>,
+      issued_at: Mutex<DateTime<Utc>>,
+      calls: Mutex<Vec<(u32, SeatQuantityDirection)>>,
+      non_renewable: Mutex<bool>,
+      freeze_health_seats: Mutex<bool>,
+    }
+
+    #[async_trait::async_trait]
+    impl SelfhostLicenseClient for DynamicSeatClient {
+      async fn activate(&self, _k: &str, _w: &str, _op: &str) -> Result<RemoteLicensePayload, DomainError> {
+        let seats = *self.seats.lock().unwrap();
+        let ts = *self.issued_at.lock().unwrap();
+        Ok(RemoteLicensePayload {
+          recurring: "yearly".into(),
+          validate_key: self.vk.clone(),
+          envelope: sign_v2_license_at(&self.signing_key, &self.lic_key, &self.ws_id, "selfhost_team", seats, ts),
+        })
+      }
+      async fn deactivate(&self, _k: &str, _vk: &str) -> Result<(), DomainError> {
+        Ok(())
+      }
+      async fn health(&self, _k: &str, vk: &str, _w: &str) -> Result<RemoteHealthOutcome, DomainError> {
+        let seats = *self.seats.lock().unwrap();
+        let ts = *self.issued_at.lock().unwrap();
+        Ok(RemoteHealthOutcome::Active(RemoteLicensePayload {
+          recurring: "yearly".into(),
+          validate_key: vk.to_owned(),
+          envelope: sign_v2_license_at(&self.signing_key, &self.lic_key, &self.ws_id, "selfhost_team", seats, ts),
+        }))
+      }
+      async fn update_seats(
+        &self,
+        _k: &str,
+        _vk: &str,
+        seats: u32,
+        direction: SeatQuantityDirection,
+      ) -> Result<bool, DomainError> {
+        self.calls.lock().unwrap().push((seats, direction));
+        if *self.non_renewable.lock().unwrap() {
+          return Ok(false);
+        }
+        if !*self.freeze_health_seats.lock().unwrap() {
+          *self.seats.lock().unwrap() = seats as i32;
+          let mut ts = self.issued_at.lock().unwrap();
+          *ts += Duration::seconds(5);
+        }
+        Ok(true)
+      }
+      async fn create_customer_portal(&self, _k: &str, _vk: &str) -> Result<String, DomainError> {
+        Ok("https://portal.test".into())
+      }
+    }
+
+    let client = Arc::new(DynamicSeatClient {
+      signing_key,
+      ws_id: ws_id.clone(),
+      lic_key: lic_key.clone(),
+      vk,
+      seats: Mutex::new(2),
+      issued_at: Mutex::new(t0),
+      calls: Mutex::new(Vec::new()),
+      non_renewable: Mutex::new(false),
+      freeze_health_seats: Mutex::new(false),
+    });
+
+    let license_svc = SelfhostLicenseService::new(db.clone(), gate.clone(), Arc::new(NoopEventPublisher::default()))
+      .with_keyring(keyring)
+      .with_client(client.clone());
+    license_svc.activate_license(&owner_id, &ws_id, &lic_key).await.unwrap();
+
+    let ws_svc = WorkspaceService::new(db.clone(), gate.clone(), Arc::new(NoopEventPublisher::default()))
+      .with_billing_spi(Arc::new(SelfhostLicenseBillingSpi::new(license_svc.clone())));
+
+    // 1. Batch invite of 2 members when limit=2 and occupied=1 triggers Expand(3) and succeeds.
+    let batch = ws_svc
+      .invite_members_with_source(
+        &owner_id,
+        &ws_id,
+        &["m1@example.test".to_owned(), "m2@example.test".to_owned()],
+        WorkspaceRole::Member,
+        None,
+      )
+      .await
+      .expect("auto-expanded batch invite succeeds");
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(|(_, r)| r.is_ok()));
+    assert_eq!(ws_svc.occupied_seats(&ws_id).await.unwrap(), 3);
+    assert_eq!(*client.calls.lock().unwrap(), vec![(3, SeatQuantityDirection::Expand)]);
+
+    // 2. Invite link review reservations do not occupy seats and cap at max(2 * 3, 6) = 6.
+    let link = ws_svc
+      .create_invite_link(&owner_id, &ws_id, 86_400_000, None)
+      .await
+      .unwrap();
+    let mut link_users = Vec::new();
+    for idx in 0..7 {
+      let uid = Uuid::new_v4().to_string();
+      sqlx::query("INSERT INTO users (id, name, email) VALUES ($1, 'LinkUser', $2)")
+        .bind(&uid)
+        .bind(format!("link-{idx}@example.test"))
+        .execute(db.pool())
+        .await
+        .unwrap();
+      link_users.push(uid);
+    }
+    for uid in &link_users[..6] {
+      ws_svc
+        .accept_invitation(uid, &link.invite_id)
+        .await
+        .expect("waiting_review reservation within 2*limit cap");
+    }
+    let cap_err = ws_svc
+      .accept_invitation(&link_users[6], &link.invite_id)
+      .await
+      .expect_err("7th waiting_review must hit cap");
+    assert!(
+      matches!(&cap_err, DomainError::Forbidden(msg) if msg.as_str() == format!("no_more_seat:{ws_id}")),
+      "unexpected cap err: {cap_err:?}"
+    );
+    assert_eq!(ws_svc.occupied_seats(&ws_id).await.unwrap(), 3);
+    assert_eq!(client.calls.lock().unwrap().len(), 1, "link reservations must not call update_seats");
+
+    // 3. Approving one waiting_review user triggers Expand(4) and increases occupied seats to 4.
+    ws_svc
+      .approve_member(&owner_id, &ws_id, &link_users[0])
+      .await
+      .expect("approve_member auto-expands");
+    assert_eq!(ws_svc.occupied_seats(&ws_id).await.unwrap(), 4);
+    assert_eq!(
+      *client.calls.lock().unwrap(),
+      vec![(3, SeatQuantityDirection::Expand), (4, SeatQuantityDirection::Expand)]
+    );
+
+    // 4. Revoking a waiting_review user does NOT trigger Shrink.
+    ws_svc
+      .revoke_member(&owner_id, &ws_id, &link_users[1])
+      .await
+      .expect("revoke waiting_review");
+    assert_eq!(client.calls.lock().unwrap().len(), 2, "revoking waiting_review must not shrink");
+
+    // 5. Revoking an active member triggers Shrink(3), and leaving triggers Shrink(2).
+    ws_svc
+      .revoke_member(&owner_id, &ws_id, &link_users[0])
+      .await
+      .expect("revoke active member");
+    assert_eq!(ws_svc.occupied_seats(&ws_id).await.unwrap(), 3);
+    assert_eq!(client.calls.lock().unwrap().last(), Some(&(3, SeatQuantityDirection::Shrink)));
+
+    // Accept one pending invitation as an active user, then leave -> triggers Shrink(2).
+    let pending_inv = batch[0].1.as_ref().unwrap();
+    let m1_uid: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'm1@example.test'")
+      .fetch_one(db.pool())
+      .await
+      .unwrap();
+    ws_svc
+      .accept_invitation(&m1_uid, &pending_inv.id)
+      .await
+      .expect("accept pending invitation");
+    ws_svc.leave_workspace(&m1_uid, &ws_id).await.expect("leave workspace");
+    assert_eq!(ws_svc.occupied_seats(&ws_id).await.unwrap(), 2);
+    assert_eq!(client.calls.lock().unwrap().last(), Some(&(2, SeatQuantityDirection::Shrink)));
+
+    // 6. Non-renewable license (update_seats returns Ok(false)) yields no_more_seat.
+    *client.non_renewable.lock().unwrap() = true;
+    let err = ws_svc
+      .invite_member(&owner_id, &ws_id, "m3@example.test", WorkspaceRole::Member)
+      .await
+      .expect_err("non-renewable license cannot expand");
+    assert!(
+      matches!(&err, DomainError::Forbidden(msg) if msg.as_str() == format!("no_more_seat:{ws_id}")),
+      "got {err:?}"
+    );
+
+    // 7. License seats not confirmed on health refresh returns PreconditionFailed(license_seats_not_confirmed).
+    *client.non_renewable.lock().unwrap() = false;
+    *client.freeze_health_seats.lock().unwrap() = true;
+    let err = ws_svc
+      .invite_member(&owner_id, &ws_id, "m3@example.test", WorkspaceRole::Member)
+      .await
+      .expect_err("unconfirmed expanded seats must fail");
+    assert!(
+      matches!(&err, DomainError::Forbidden(msg) if msg == "license_seats_not_confirmed"),
+      "got {err:?}"
+    );
+  });
+  drop(lease);
+}
+
+#[test]
+fn entitlement_issued_at_monotonicity_and_stale_admission_refresh() {
+  use server_domain::selfhost_license::SeatQuantityDirection;
+  use std::sync::Mutex;
+
+  let cluster = test_db_harness::pg::PgCluster::from_env_or_docker().expect("test postgres cluster");
+  let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
+  let migrations = test_db_harness::migrations::MigrationSet::load(&migrations_dir).expect("load migrations");
+  let template = cluster.ensure_template(&migrations).expect("ensure template");
+  let lease = cluster
+    .lease(&template, test_db_harness::pg::DEFAULT_LEASE_TTL)
+    .expect("lease test db");
+  let db_url = lease.url().to_owned();
+
+  let rt = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .unwrap();
+  rt.block_on(async move {
+    let db = ServerDb::connect(DbConfig {
+      database_url: db_url,
+      channel: "canary".into(),
+      role: server_types::ServerRole::Allinone,
+      selfhosted: true,
+      max_connections: 4,
+      statement_timeout_ms: 5_000,
+      tier_permits: [8, 4, 2, 2],
+    })
+    .await
+    .unwrap();
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+      .execute(db.pool())
+      .await
+      .unwrap();
+    db.ensure_schema_ready().await.unwrap();
+
+    let owner_id = Uuid::new_v4().to_string();
+    let ws_id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO users (id, name, email) VALUES ($1, 'Owner', 'mono-owner@example.test')")
+      .bind(&owner_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    sqlx::query("INSERT INTO workspaces (id) VALUES ($1)")
+      .bind(&ws_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    sqlx::query(
+      "INSERT INTO workspace_members (id, workspace_id, user_id, role, state, source) VALUES ($1, $2, $3, 'owner', 'active', 'legacy')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&ws_id)
+    .bind(&owner_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let (signing_key, pro_public_key) = test_keypair(0x9F);
+    let keyring = Keyring::with_pro_public_key(pro_public_key);
+    let gate = Arc::new(CommunityQuotaGate::with_keyring(keyring.clone()));
+    let lic_key = format!("lic-mono-{}", Uuid::new_v4().simple());
+    let vk = Uuid::new_v4().to_string();
+    let t1 = DateTime::from_timestamp_millis((Utc::now() - Duration::minutes(20)).timestamp_millis()).unwrap();
+    let t2 = t1 + Duration::minutes(5);
+    let env_t1 = sign_v2_license_at(&signing_key, &lic_key, &ws_id, "selfhost_team", 3, t1);
+    let env_t2 = sign_v2_license_at(&signing_key, &lic_key, &ws_id, "selfhost_team", 5, t2);
+    let env_t2_conflict = sign_v2_license_at(&signing_key, &lic_key, &ws_id, "selfhost_team", 99, t2);
+
+    struct ScriptedHealthClient {
+      vk: String,
+      activate_env: Vec<u8>,
+      health_env: Mutex<Vec<u8>>,
+    }
+    #[async_trait::async_trait]
+    impl SelfhostLicenseClient for ScriptedHealthClient {
+      async fn activate(&self, _k: &str, _w: &str, _op: &str) -> Result<RemoteLicensePayload, DomainError> {
+        Ok(RemoteLicensePayload {
+          recurring: "yearly".into(),
+          validate_key: self.vk.clone(),
+          envelope: self.activate_env.clone(),
+        })
+      }
+      async fn deactivate(&self, _k: &str, _vk: &str) -> Result<(), DomainError> {
+        Ok(())
+      }
+      async fn health(&self, _k: &str, vk: &str, _w: &str) -> Result<RemoteHealthOutcome, DomainError> {
+        Ok(RemoteHealthOutcome::Active(RemoteLicensePayload {
+          recurring: "yearly".into(),
+          validate_key: vk.to_owned(),
+          envelope: self.health_env.lock().unwrap().clone(),
+        }))
+      }
+      async fn update_seats(
+        &self,
+        _k: &str,
+        _vk: &str,
+        _s: u32,
+        _direction: SeatQuantityDirection,
+      ) -> Result<bool, DomainError> {
+        Ok(true)
+      }
+      async fn create_customer_portal(&self, _k: &str, _vk: &str) -> Result<String, DomainError> {
+        Ok("https://portal.test".into())
+      }
+    }
+
+    let client = Arc::new(ScriptedHealthClient {
+      vk,
+      activate_env: env_t1.clone(),
+      health_env: Mutex::new(env_t2.clone()),
+    });
+    let svc = SelfhostLicenseService::new(db.clone(), gate.clone(), Arc::new(NoopEventPublisher::default()))
+      .with_keyring(keyring)
+      .with_client(client.clone());
+
+    svc.activate_license(&owner_id, &ws_id, &lic_key).await.unwrap();
+    let (qty, issued): (i32, Option<DateTime<Utc>>) = sqlx::query_as(
+      "SELECT quantity, issued_at FROM entitlements WHERE source = 'selfhost_license' AND target_id = $1 AND status = 'active'",
+    )
+    .bind(&ws_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(qty, 3);
+    assert_eq!(issued, Some(t1));
+
+    // Mark validated_at 31 minutes old -> refresh_stale_workspace_seat_license updates to T2 (5 seats).
+    sqlx::query("UPDATE installed_licenses SET validated_at = clock_timestamp() - interval '31 minutes' WHERE workspace_id = $1")
+      .bind(&ws_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    let mut conn = db.pool().acquire().await.unwrap();
+    svc.refresh_stale_workspace_seat_license(&mut conn, &ws_id).await.unwrap();
+    let (qty2, issued2): (i32, Option<DateTime<Utc>>) = sqlx::query_as(
+      "SELECT quantity, issued_at FROM entitlements WHERE source = 'selfhost_license' AND target_id = $1 AND status = 'active'",
+    )
+    .bind(&ws_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(qty2, 5);
+    assert_eq!(issued2, Some(t2));
+
+    // Stale T1 license during refresh must be rejected (monotonicity preserves 5 seats @ T2).
+    *client.health_env.lock().unwrap() = env_t1;
+    sqlx::query("UPDATE installed_licenses SET validated_at = clock_timestamp() - interval '31 minutes' WHERE workspace_id = $1")
+      .bind(&ws_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    let stale_err = svc
+      .refresh_stale_workspace_seat_license(&mut conn, &ws_id)
+      .await
+      .expect_err("stale T1 license must be rejected");
+    assert!(
+      matches!(&stale_err, DomainError::Forbidden(msg) if msg == "license_seats_not_confirmed"),
+      "got {stale_err:?}"
+    );
+    let (qty3, issued3): (i32, Option<DateTime<Utc>>) = sqlx::query_as(
+      "SELECT quantity, issued_at FROM entitlements WHERE source = 'selfhost_license' AND target_id = $1 AND status = 'active'",
+    )
+    .bind(&ws_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(qty3, 5);
+    assert_eq!(issued3, Some(t2));
+
+    // Conflicting same-timestamp T2 license with different quantity (99) must also be rejected.
+    *client.health_env.lock().unwrap() = env_t2_conflict;
+    sqlx::query("UPDATE installed_licenses SET validated_at = clock_timestamp() - interval '31 minutes' WHERE workspace_id = $1")
+      .bind(&ws_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    let conflict_err = svc
+      .refresh_stale_workspace_seat_license(&mut conn, &ws_id)
+      .await
+      .expect_err("conflicting T2 license must be rejected");
+    assert!(
+      matches!(&conflict_err, DomainError::Forbidden(msg) if msg == "license_seats_not_confirmed"),
+      "got {conflict_err:?}"
+    );
+    let (qty4, issued4): (i32, Option<DateTime<Utc>>) = sqlx::query_as(
+      "SELECT quantity, issued_at FROM entitlements WHERE source = 'selfhost_license' AND target_id = $1 AND status = 'active'",
+    )
+    .bind(&ws_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(qty4, 5);
+    assert_eq!(issued4, Some(t2));
+  });
+  drop(lease);
+}
+
+#[test]
+fn selfhost_refresh_error_rolls_back_validated_at_and_waiting_review_keeps_workspace_writable() {
+  use server_domain::selfhost_license::SeatQuantityDirection;
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  let cluster = test_db_harness::pg::PgCluster::from_env_or_docker().expect("test postgres cluster");
+  let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
+  let migrations = test_db_harness::migrations::MigrationSet::load(&migrations_dir).expect("load migrations");
+  let template = cluster.ensure_template(&migrations).expect("ensure template");
+  let lease = cluster
+    .lease(&template, test_db_harness::pg::DEFAULT_LEASE_TTL)
+    .expect("lease test db");
+  let db_url = lease.url().to_owned();
+
+  let rt = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .unwrap();
+  rt.block_on(async move {
+    // max_connections = 1 also verifies lock_seat_changes uses an off-pool connection without starving db.pool().
+    let db = ServerDb::connect(DbConfig {
+      database_url: db_url,
+      channel: "canary".into(),
+      role: server_types::ServerRole::Allinone,
+      selfhosted: true,
+      max_connections: 1,
+      statement_timeout_ms: 5_000,
+      tier_permits: [1, 1, 1, 1],
+    })
+    .await
+    .unwrap();
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+      .execute(db.pool())
+      .await
+      .unwrap();
+    db.ensure_schema_ready().await.unwrap();
+
+    let owner_id = Uuid::new_v4().to_string();
+    let ws_id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO users (id, name, email) VALUES ($1, 'Owner', 'seat-refresh-owner@example.test')")
+      .bind(&owner_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    sqlx::query("INSERT INTO workspaces (id) VALUES ($1)")
+      .bind(&ws_id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    sqlx::query(
+      "INSERT INTO workspace_members (id, workspace_id, user_id, role, state, source) VALUES ($1, $2, $3, 'owner', 'active', 'legacy')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&ws_id)
+    .bind(&owner_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let (signing_key, pro_public_key) = test_keypair(0xA3);
+    let keyring = Keyring::with_pro_public_key(pro_public_key);
+    let gate = Arc::new(CommunityQuotaGate::with_keyring(keyring.clone()));
+    let lic_key = format!("lic-refresh-{}", Uuid::new_v4().simple());
+    let vk = Uuid::new_v4().to_string();
+    let t0 = Utc::now() - Duration::minutes(5);
+    let valid_env = sign_v2_license_at(&signing_key, &lic_key, &ws_id, "selfhost_team", 2, t0);
+    let wrong_id_env = sign_v2_license_at(&signing_key, "wrong-license-id", &ws_id, "selfhost_team", 3, t0 + Duration::seconds(10));
+
+    struct FailingRefreshClient {
+      vk: String,
+      valid_env: Vec<u8>,
+      wrong_id_env: Vec<u8>,
+      fail_health: AtomicBool,
+    }
+    #[async_trait::async_trait]
+    impl SelfhostLicenseClient for FailingRefreshClient {
+      async fn activate(&self, _k: &str, _w: &str, _op: &str) -> Result<RemoteLicensePayload, DomainError> {
+        Ok(RemoteLicensePayload {
+          recurring: "yearly".into(),
+          validate_key: self.vk.clone(),
+          envelope: self.valid_env.clone(),
+        })
+      }
+      async fn deactivate(&self, _k: &str, _vk: &str) -> Result<(), DomainError> {
+        Ok(())
+      }
+      async fn health(&self, _k: &str, vk: &str, _w: &str) -> Result<RemoteHealthOutcome, DomainError> {
+        let env = if self.fail_health.load(Ordering::SeqCst) {
+          self.wrong_id_env.clone()
+        } else {
+          self.valid_env.clone()
+        };
+        Ok(RemoteHealthOutcome::Active(RemoteLicensePayload {
+          recurring: "yearly".into(),
+          validate_key: vk.to_owned(),
+          envelope: env,
+        }))
+      }
+      async fn update_seats(
+        &self,
+        _k: &str,
+        _vk: &str,
+        _s: u32,
+        _direction: SeatQuantityDirection,
+      ) -> Result<bool, DomainError> {
+        Ok(true)
+      }
+      async fn create_customer_portal(&self, _k: &str, _vk: &str) -> Result<String, DomainError> {
+        Ok("https://portal.test".into())
+      }
+    }
+
+    let client = Arc::new(FailingRefreshClient {
+      vk,
+      valid_env,
+      wrong_id_env,
+      fail_health: AtomicBool::new(false),
+    });
+    let svc = SelfhostLicenseService::new(db.clone(), gate.clone(), Arc::new(NoopEventPublisher::default()))
+      .with_keyring(keyring)
+      .with_client(client.clone());
+    svc.activate_license(&owner_id, &ws_id, &lic_key).await.unwrap();
+
+    // Under max_connections = 1, acquire off-pool lock_seat_changes (with ServerDb session timeouts),
+    // trigger an error inside refresh_license_on_conn (wrong license_id), and verify tx is explicitly
+    // rolled back so the post-error validated_at update succeeds.
+    client.fail_health.store(true, Ordering::SeqCst);
+    let mut seat_conn = server_domain::workspaces::lock_seat_changes(&db, &ws_id)
+      .await
+      .unwrap();
+    let seat_timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+      .fetch_one(&mut *seat_conn)
+      .await
+      .unwrap();
+    assert_eq!(seat_timeout, "5s");
+    // Pool still has its 1 connection free while seat_conn is held!
+    let ping: i32 = sqlx::query_scalar("SELECT 1").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(ping, 1);
+
+    let err = svc
+      .sync_license_workspace_seats(&mut seat_conn, &ws_id, 2)
+      .await
+      .expect_err("wrong license_id during refresh must fail");
+    assert!(err.to_string().contains("license_identity_changed"), "got {err}");
+    seat_conn.close().await;
+
+    // validated_at must have been pushed back at least 1 hour by the post-error UPDATE.
+    let stale: bool = sqlx::query_scalar(
+      "SELECT validated_at <= clock_timestamp() - interval '55 minutes' FROM installed_licenses WHERE workspace_id = $1",
+    )
+    .bind(&ws_id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(stale, "validated_at must be moved back on refresh failure");
+
+    // Full-capacity workspace (seat_limit = 2, occupied = 2) plus waiting_review rows must NOT be readonly.
+    let ws_svc = WorkspaceService::new(db.clone(), gate.clone(), Arc::new(NoopEventPublisher::default()));
+    ws_svc
+      .invite_member(&owner_id, &ws_id, "second-seat@example.test", WorkspaceRole::Member)
+      .await
+      .expect("2nd occupied seat succeeds");
+    assert_eq!(ws_svc.occupied_seats(&ws_id).await.unwrap(), 2);
+    for idx in 0..3 {
+      sqlx::query(
+        "INSERT INTO workspace_invitations (id, workspace_id, normalized_email, requested_role, status, kind, created_at, updated_at)
+         VALUES ($1, $2, $3, 'member', 'waiting_review', 'link', now(), now())",
+      )
+      .bind(Uuid::new_v4().to_string())
+      .bind(&ws_id)
+      .bind(format!("review-{idx}@example.test"))
+      .execute(db.pool())
+      .await
+      .unwrap();
+    }
+    let mut tx = db.pool().begin().await.unwrap();
+    let readonly = server_domain::doc_sharing::DocSharingService::is_workspace_readonly_in(
+      &mut tx,
+      gate.as_ref(),
+      &ws_id,
+      Utc::now(),
+    )
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(
+      !readonly,
+      "full-capacity workspace with waiting_review queue must stay writable"
+    );
+  });
+  drop(lease);
 }

@@ -1,15 +1,18 @@
 //! Canonical workspace, membership/ACL, and usage query domain service.
 
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use server_db::{ServerDb, WorkloadTier};
 use server_spi::{
-  BillingSpi, CommunityBillingSpi, CommunityRateLimitPolicy, QuotaGate, RateLimitPolicy, RequestSource,
+  BillingSpi, CommunityBillingSpi, CommunityRateLimitPolicy, QuotaGate, RateLimitPolicy, RateLimitRejection,
+  RequestSource,
 };
 use server_types::DomainError;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Connection as _, PgConnection, PgExecutor, Postgres, Row, Transaction};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::{
@@ -17,8 +20,13 @@ use crate::{
   events::{InvalidationHintV1, InvalidationPublisher},
 };
 
-/// Chargeable invitation statuses matching `v0.27.5` `InvitationStatus::CHARGEABLE`.
-pub const CHARGEABLE_INVITATION_STATUSES: [&str; 3] = ["pending", "waiting_review", "waiting_seat"];
+/// Invitation statuses that occupy a workspace seat (`InvitationStatus::OCCUPYING`).
+pub const OCCUPYING_INVITATION_STATUSES: [&str; 1] = ["pending"];
+/// Open invitation statuses for duplicate collision checks (`InvitationStatus::OPEN`).
+pub const OPEN_INVITATION_STATUSES: [&str; 2] = ["pending", "waiting_review"];
+/// Invitation statuses displayed in workspace member lists.
+const LISTABLE_INVITATION_STATUSES: [&str; 3] = ["pending", "waiting_review", "waiting_seat"];
+const SEAT_CHANGES_LOCK: i64 = 8302;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -282,13 +290,28 @@ impl WorkspaceService {
       .await;
   }
 
-  async fn notify_billing_members_changed(&self, workspace_id: &str) {
-    self
-      .publish_workspace_members_changed(workspace_id, "members-updated")
-      .await;
-    if let Err(err) = self.billing_spi.on_workspace_members_changed(workspace_id).await {
-      tracing::warn!(workspace_id, error = %err, "billing_spi on_workspace_members_changed failed");
+  async fn sync_seats_after_removal(&self, workspace_id: &str) {
+    let mut conn = match lock_seat_changes(&self.db, workspace_id).await {
+      Ok(conn) => conn,
+      Err(err) => {
+        tracing::warn!(workspace_id, error = %err, "lock_seat_changes after removal failed");
+        return;
+      }
+    };
+    if let Err(err) = self.billing_spi.sync_workspace_seats(&mut conn, workspace_id, 0).await {
+      tracing::warn!(workspace_id, error = %err, "sync_workspace_seats after removal failed");
     }
+    conn.close().await;
+  }
+
+  /// Counts seats currently occupied by active members and pending invitations.
+  pub async fn occupied_seats(&self, workspace_id: &str) -> Result<i64, DomainError> {
+    let mut conn = self
+      .db
+      .acquire_tiered(WorkloadTier::InteractiveRead)
+      .await
+      .map_err(|e| DomainError::Internal(format!("acquire occupied_seats: {e}")))?;
+    occupied_seats(&mut *conn, workspace_id).await
   }
 
   pub fn with_redis(mut self, redis: Option<redis::Client>) -> Self {
@@ -791,9 +814,113 @@ impl WorkspaceService {
 
     let private_key =
       crate::app_config::resolve_effective_private_key(self.app_config.as_ref(), &self.private_key).await?;
-    let mut tx = self
-      .db
-      .begin_tiered(WorkloadTier::InteractiveWrite)
+    let mut seat_conn = lock_seat_changes(&self.db, workspace_id).await?;
+    self
+      .billing_spi
+      .refresh_seat_admission_license(&mut seat_conn, workspace_id)
+      .await?;
+
+    let mut attempt_outcome = self
+      .try_invite_members_in_conn(
+        &mut seat_conn,
+        actor_user_id,
+        workspace_id,
+        &valid_inputs,
+        requested_role,
+        source,
+        &private_key,
+        slots.clone(),
+      )
+      .await?;
+
+    if let InviteAttemptOutcome::RateLimited(rejection) = attempt_outcome {
+      seat_conn.close().await;
+      return Err(rejection.apply_post_rollback().await?);
+    }
+
+    if let InviteAttemptOutcome::SeatLimitExceeded { requested } = attempt_outcome {
+      if self
+        .billing_spi
+        .sync_workspace_seats(&mut seat_conn, workspace_id, requested)
+        .await?
+      {
+        attempt_outcome = self
+          .try_invite_members_in_conn(
+            &mut seat_conn,
+            actor_user_id,
+            workspace_id,
+            &valid_inputs,
+            requested_role,
+            source,
+            &private_key,
+            slots,
+          )
+          .await?;
+      }
+      if let InviteAttemptOutcome::RateLimited(rejection) = attempt_outcome {
+        seat_conn.close().await;
+        return Err(rejection.apply_post_rollback().await?);
+      }
+      if matches!(attempt_outcome, InviteAttemptOutcome::SeatLimitExceeded { .. }) {
+        seat_conn.close().await;
+        return Err(DomainError::Forbidden(format!("no_more_seat:{workspace_id}")));
+      }
+    }
+    seat_conn.close().await;
+
+    let InviteAttemptOutcome::Completed {
+      slots,
+      notified_invitees,
+      inserted_any,
+    } = attempt_outcome
+    else {
+      return Err(DomainError::Forbidden(format!("no_more_seat:{workspace_id}")));
+    };
+
+    if inserted_any {
+      for uid in notified_invitees {
+        crate::notifications::publish_notification_count_changed(&self.db, self.event_bus.as_ref(), &uid, "created")
+          .await;
+      }
+
+      let _ = self
+        .invalidation
+        .publish_invalidation(&InvalidationHintV1::QuotaSeatUsage {
+          workspace_id: workspace_id.to_owned(),
+        })
+        .await;
+      self
+        .publish_workspace_members_changed(workspace_id, "members-updated")
+        .await;
+    }
+
+    Ok(
+      invitee_emails
+        .iter()
+        .cloned()
+        .zip(
+          slots
+            .into_iter()
+            .map(|slot| slot.unwrap_or_else(|| Err(DomainError::Internal("missing invite slot result".to_owned())))),
+        )
+        .collect(),
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn try_invite_members_in_conn(
+    &self,
+    conn: &mut PgConnection,
+    actor_user_id: &str,
+    workspace_id: &str,
+    valid_inputs: &[(usize, String)],
+    requested_role: WorkspaceRole,
+    source: Option<&RequestSource>,
+    private_key: &str,
+    mut slots: Vec<Option<Result<WorkspaceInvitationRecord, DomainError>>>,
+  ) -> Result<InviteAttemptOutcome, DomainError> {
+    let mut tx = conn
+      .begin()
       .await
       .map_err(|e| DomainError::Internal(format!("begin invite_members: {e}")))?;
 
@@ -806,24 +933,24 @@ impl WorkspaceService {
     sorted_emails.sort_unstable();
     sorted_emails.dedup();
     for email in sorted_emails {
-      crate::users::lock_email_in_tx(tx.tx_mut(), email).await?;
+      crate::users::lock_email_in_tx(&mut tx, email).await?;
     }
 
     let owner_id: String = sqlx::query_scalar(
       "SELECT user_id FROM workspace_members WHERE workspace_id = $1 AND role = 'owner' AND state = 'active' LIMIT 1",
     )
     .bind(workspace_id)
-    .fetch_optional(&mut **tx.tx_mut())
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| DomainError::Internal(format!("locate workspace owner for invite: {e}")))?
     .ok_or_else(|| DomainError::NotFound(format!("workspace {workspace_id} not found")))?;
 
     let mut initial_user_map: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
-    for (_, email) in &valid_inputs {
+    for (_, email) in valid_inputs {
       let uid: Option<String> =
         sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower($1) ORDER BY id LIMIT 1")
           .bind(email)
-          .fetch_optional(&mut **tx.tx_mut())
+          .fetch_optional(&mut *tx)
           .await
           .map_err(|e| DomainError::Internal(format!("lookup invitee user: {e}")))?;
       initial_user_map.insert(email.clone(), uid);
@@ -837,16 +964,16 @@ impl WorkspaceService {
     users_to_lock.dedup();
     sqlx::query("SELECT id FROM users WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE")
       .bind(&users_to_lock)
-      .fetch_all(&mut **tx.tx_mut())
+      .fetch_all(&mut *tx)
       .await
       .map_err(|e| DomainError::Internal(format!("lock invite_members users: {e}")))?;
 
-    lock_workspace_row(tx.tx_mut(), workspace_id).await?;
+    lock_workspace_row(&mut tx, workspace_id).await?;
 
     // Re-check workspace name and actor invite permission under row locks to prevent TOCTOU races.
     let locked_workspace_name: Option<String> = sqlx::query_scalar("SELECT name FROM workspaces WHERE id = $1")
       .bind(workspace_id)
-      .fetch_one(&mut **tx.tx_mut())
+      .fetch_one(&mut *tx)
       .await
       .map_err(|e| DomainError::Internal(format!("reload locked workspace name for invite: {e}")))?;
     if let Some(name) = locked_workspace_name.as_deref()
@@ -861,7 +988,7 @@ impl WorkspaceService {
       "SELECT user_id FROM workspace_members WHERE workspace_id = $1 AND role = 'owner' AND state = 'active' LIMIT 1",
     )
     .bind(workspace_id)
-    .fetch_optional(&mut **tx.tx_mut())
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| DomainError::Internal(format!("verify locked workspace owner for invite: {e}")))?
     .ok_or_else(|| DomainError::NotFound(format!("workspace {workspace_id} not found")))?;
@@ -870,11 +997,11 @@ impl WorkspaceService {
     }
 
     let mut locked_user_map: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
-    for (_, email) in &valid_inputs {
+    for (_, email) in valid_inputs {
       let uid: Option<String> =
         sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower($1) ORDER BY id LIMIT 1")
           .bind(email)
-          .fetch_optional(&mut **tx.tx_mut())
+          .fetch_optional(&mut *tx)
           .await
           .map_err(|e| DomainError::Internal(format!("recheck invitee user: {e}")))?;
       if initial_user_map.get(email).and_then(|v| v.as_deref()) != uid.as_deref() {
@@ -884,14 +1011,14 @@ impl WorkspaceService {
     }
 
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-      .fetch_one(&mut **tx.tx_mut())
+      .fetch_one(&mut *tx)
       .await
       .map_err(|e| DomainError::Internal(format!("load invite decision time: {e}")))?;
 
-    let actor_role = require_active_member_role(tx.tx_mut(), workspace_id, actor_user_id).await?;
+    let actor_role = require_active_member_role(&mut tx, workspace_id, actor_user_id).await?;
     let grant = self
       .quota_gate
-      .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
+      .resolve_workspace_grant(&mut tx, workspace_id, now)
       .await?;
     let effective_actor_role = actor_role.effective(grant.rights.commercial);
     if !matches!(effective_actor_role, WorkspaceRole::Owner | WorkspaceRole::Admin) {
@@ -902,18 +1029,18 @@ impl WorkspaceService {
 
     let mut candidates: Vec<(usize, String, Option<String>)> = Vec::with_capacity(valid_inputs.len());
     for (idx, email) in valid_inputs {
-      let invitee_user_id = locked_user_map.get(&email).cloned().flatten();
+      let invitee_user_id = locked_user_map.get(email).cloned().flatten();
       if let Some(uid) = invitee_user_id.as_deref() {
         let already_member: bool = sqlx::query_scalar(
           "SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND state = 'active')",
         )
         .bind(workspace_id)
         .bind(uid)
-        .fetch_one(&mut **tx.tx_mut())
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| DomainError::Internal(format!("check existing workspace member: {e}")))?;
         if already_member {
-          slots[idx] = Some(Err(DomainError::Conflict(format!("already_in_space:{workspace_id}"))));
+          slots[*idx] = Some(Err(DomainError::Conflict(format!("already_in_space:{workspace_id}"))));
           continue;
         }
       }
@@ -928,159 +1055,159 @@ impl WorkspaceService {
          )",
       )
       .bind(workspace_id)
-      .bind(&email)
+      .bind(email)
       .bind(invitee_user_id.as_deref())
-      .bind(CHARGEABLE_INVITATION_STATUSES.as_slice())
-      .fetch_one(&mut **tx.tx_mut())
+      .bind(OPEN_INVITATION_STATUSES.as_slice())
+      .fetch_one(&mut *tx)
       .await
       .map_err(|e| DomainError::Internal(format!("check duplicate workspace invitation: {e}")))?;
       if duplicate_invite {
-        slots[idx] = Some(Err(DomainError::Conflict(
+        slots[*idx] = Some(Err(DomainError::Conflict(
           "pending invitation already exists".to_owned(),
         )));
         continue;
       }
 
-      candidates.push((idx, email, invitee_user_id));
+      candidates.push((*idx, email.clone(), invitee_user_id));
     }
 
-    if !candidates.is_empty() {
-      let candidate_refs: Vec<&str> = candidates.iter().map(|(_, e, _)| e.as_str()).collect();
-      if let Err(rejection) = self
-        .rate_limit_policy
-        .check_workspace_invite(tx.tx_mut(), workspace_id, actor_user_id, &candidate_refs, source, now)
+    if candidates.is_empty() {
+      tx.rollback()
         .await
-      {
+        .map_err(|e| DomainError::Internal(format!("rollback empty invite_members: {e}")))?;
+      return Ok(InviteAttemptOutcome::Completed {
+        slots,
+        notified_invitees: Vec::new(),
+        inserted_any: false,
+      });
+    }
+
+    let candidate_refs: Vec<&str> = candidates.iter().map(|(_, e, _)| e.as_str()).collect();
+    if let Err(rejection) = self
+      .rate_limit_policy
+      .check_workspace_invite(&mut tx, workspace_id, actor_user_id, &candidate_refs, source, now)
+      .await
+    {
+      tx.rollback()
+        .await
+        .map_err(|e| DomainError::Internal(format!("rollback rejected workspace invite: {e}")))?;
+      return Ok(InviteAttemptOutcome::RateLimited(rejection));
+    }
+
+    let current_occupied_seats = count_occupied_seats_in_tx(&mut tx, workspace_id).await?;
+    let requested = candidates.len() as u32;
+    match check_clamped_seat_admission(
+      self.quota_gate.as_ref(),
+      &mut tx,
+      workspace_id,
+      current_occupied_seats,
+      candidates.len() as i32,
+      now,
+    )
+    .await
+    {
+      Ok(_) => {}
+      Err(DomainError::QuotaExceeded { kind: "seat_limit", .. }) => {
         tx.rollback()
           .await
-          .map_err(|e| DomainError::Internal(format!("rollback rejected workspace invite: {e}")))?;
-        return Err(rejection.apply_post_rollback().await?);
+          .map_err(|e| DomainError::Internal(format!("rollback seat-limited workspace invite: {e}")))?;
+        return Ok(InviteAttemptOutcome::SeatLimitExceeded { requested });
       }
-
-      let current_charged_seats = count_charged_seats_in_tx(tx.tx_mut(), workspace_id).await?;
-      check_clamped_seat_admission(
-        self.quota_gate.as_ref(),
-        tx.tx_mut(),
-        workspace_id,
-        current_charged_seats,
-        candidates.len() as i32,
-        now,
-      )
-      .await
-      .map_err(|err| map_seat_limit_err(workspace_id, err))?;
-
-      let mut notified_invitees: Vec<String> = Vec::new();
-      for (idx, email, mut invitee_user_id) in candidates {
-        if invitee_user_id.is_none() {
-          let placeholder_id = Uuid::new_v4().to_string();
-          let placeholder_name = email
-            .split('@')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Invited user");
-          let created_id: String = sqlx::query_scalar(
-            r#"INSERT INTO users (id, name, email, registered, created_at)
-               VALUES ($1, $2, $3, false, clock_timestamp())
-               RETURNING id"#,
-          )
-          .bind(&placeholder_id)
-          .bind(placeholder_name)
-          .bind(&email)
-          .fetch_one(&mut **tx.tx_mut())
-          .await
-          .map_err(|e| DomainError::Internal(format!("create placeholder invitee user: {e}")))?;
-          invitee_user_id = Some(created_id);
-        }
-
-        // Clear any stale non-chargeable invitations for this target so the
-        // `(workspace_id, invitee_user_id)` unique constraint never collides on re-invite.
-        sqlx::query(
-          "DELETE FROM workspace_invitations
-           WHERE workspace_id = $1
-             AND (lower(normalized_email) = lower($2) OR ($3::text IS NOT NULL AND invitee_user_id = $3))
-             AND NOT (status::text = ANY($4))",
-        )
-        .bind(workspace_id)
-        .bind(&email)
-        .bind(invitee_user_id.as_deref())
-        .bind(CHARGEABLE_INVITATION_STATUSES.as_slice())
-        .execute(&mut **tx.tx_mut())
-        .await
-        .map_err(|e| DomainError::Internal(format!("clear stale workspace invitations: {e}")))?;
-
-        let invitation_id = format!("inv_{}", Uuid::new_v4().simple());
-        sqlx::query(
-          r#"INSERT INTO workspace_invitations
-               (id, workspace_id, invitee_user_id, normalized_email, inviter_user_id, requested_role, status, kind, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, 'pending', 'email', $7, $7)"#,
-        )
-        .bind(&invitation_id)
-        .bind(workspace_id)
-        .bind(invitee_user_id.as_deref())
-        .bind(&email)
-        .bind(actor_user_id)
-        .bind(requested_role.as_str())
-        .bind(now)
-        .execute(&mut **tx.tx_mut())
-        .await
-        .map_err(|e| DomainError::Internal(format!("insert workspace invitation: {e}")))?;
-
-        if let Some(ref uid) = invitee_user_id {
-          crate::notifications::insert_invitation_notification_with_key_in_tx(
-            tx.tx_mut(),
-            uid,
-            actor_user_id,
-            workspace_id,
-            &invitation_id,
-            "Invitation",
-            &self.base_url,
-            &private_key,
-          )
-          .await?;
-          notified_invitees.push(uid.clone());
-        }
-
-        slots[idx] = Some(Ok(WorkspaceInvitationRecord {
-          id: invitation_id,
-          workspace_id: workspace_id.to_owned(),
-          invitee_user_id,
-          normalized_email: Some(email),
-          inviter_user_id: Some(actor_user_id.to_owned()),
-          requested_role,
-          status: "pending".to_owned(),
-          created_at: now,
-        }));
-      }
-
-      tx.commit()
-        .await
-        .map_err(|e| DomainError::Internal(format!("commit invite_members: {e}")))?;
-
-      for uid in notified_invitees {
-        crate::notifications::publish_notification_count_changed(&self.db, self.event_bus.as_ref(), &uid, "created")
-          .await;
-      }
-
-      let _ = self
-        .invalidation
-        .publish_invalidation(&InvalidationHintV1::QuotaSeatUsage {
-          workspace_id: workspace_id.to_owned(),
-        })
-        .await;
-      self.notify_billing_members_changed(workspace_id).await;
+      Err(err) => return Err(err),
     }
 
-    Ok(
-      invitee_emails
-        .iter()
-        .cloned()
-        .zip(
-          slots
-            .into_iter()
-            .map(|slot| slot.unwrap_or_else(|| Err(DomainError::Internal("missing invite slot result".to_owned())))),
+    let mut notified_invitees: Vec<String> = Vec::new();
+    for (idx, email, mut invitee_user_id) in candidates {
+      if invitee_user_id.is_none() {
+        let placeholder_id = Uuid::new_v4().to_string();
+        let placeholder_name = email
+          .split('@')
+          .next()
+          .filter(|s| !s.is_empty())
+          .unwrap_or("Invited user");
+        let created_id: String = sqlx::query_scalar(
+          r#"INSERT INTO users (id, name, email, registered, created_at)
+             VALUES ($1, $2, $3, false, clock_timestamp())
+             RETURNING id"#,
         )
-        .collect(),
-    )
+        .bind(&placeholder_id)
+        .bind(placeholder_name)
+        .bind(&email)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| DomainError::Internal(format!("create placeholder invitee user: {e}")))?;
+        invitee_user_id = Some(created_id);
+      }
+
+      // Clear any stale non-open invitations for this target so the
+      // `(workspace_id, invitee_user_id)` unique constraint never collides on re-invite.
+      sqlx::query(
+        "DELETE FROM workspace_invitations
+         WHERE workspace_id = $1
+           AND (lower(normalized_email) = lower($2) OR ($3::text IS NOT NULL AND invitee_user_id = $3))
+           AND NOT (status::text = ANY($4))",
+      )
+      .bind(workspace_id)
+      .bind(&email)
+      .bind(invitee_user_id.as_deref())
+      .bind(OPEN_INVITATION_STATUSES.as_slice())
+      .execute(&mut *tx)
+      .await
+      .map_err(|e| DomainError::Internal(format!("clear stale workspace invitations: {e}")))?;
+
+      let invitation_id = format!("inv_{}", Uuid::new_v4().simple());
+      sqlx::query(
+        r#"INSERT INTO workspace_invitations
+             (id, workspace_id, invitee_user_id, normalized_email, inviter_user_id, requested_role, status, kind, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, 'pending', 'email', $7, $7)"#,
+      )
+      .bind(&invitation_id)
+      .bind(workspace_id)
+      .bind(invitee_user_id.as_deref())
+      .bind(&email)
+      .bind(actor_user_id)
+      .bind(requested_role.as_str())
+      .bind(now)
+      .execute(&mut *tx)
+      .await
+      .map_err(|e| DomainError::Internal(format!("insert workspace invitation: {e}")))?;
+
+      if let Some(ref uid) = invitee_user_id {
+        crate::notifications::insert_invitation_notification_with_key_in_tx(
+          &mut tx,
+          uid,
+          actor_user_id,
+          workspace_id,
+          &invitation_id,
+          "Invitation",
+          &self.base_url,
+          private_key,
+        )
+        .await?;
+        notified_invitees.push(uid.clone());
+      }
+
+      slots[idx] = Some(Ok(WorkspaceInvitationRecord {
+        id: invitation_id,
+        workspace_id: workspace_id.to_owned(),
+        invitee_user_id,
+        normalized_email: Some(email),
+        inviter_user_id: Some(actor_user_id.to_owned()),
+        requested_role,
+        status: "pending".to_owned(),
+        created_at: now,
+      }));
+    }
+
+    tx.commit()
+      .await
+      .map_err(|e| DomainError::Internal(format!("commit invite_members: {e}")))?;
+
+    Ok(InviteAttemptOutcome::Completed {
+      slots,
+      notified_invitees,
+      inserted_any: true,
+    })
   }
 
   /// Accepts a pending workspace invitation or joins via an active workspace
@@ -1214,12 +1341,13 @@ impl WorkspaceService {
       return Err(DomainError::Conflict(format!("already_in_space:{inv_workspace_id}")));
     }
 
-    let current_charged_excluding_this = (count_charged_seats_in_tx(tx.tx_mut(), &inv_workspace_id).await? - 1).max(0);
+    let current_occupied_excluding_this =
+      (count_occupied_seats_in_tx(tx.tx_mut(), &inv_workspace_id).await? - 1).max(0);
     check_clamped_seat_admission(
       self.quota_gate.as_ref(),
       tx.tx_mut(),
       &inv_workspace_id,
-      current_charged_excluding_this,
+      current_occupied_excluding_this,
       1,
       now,
     )
@@ -1293,7 +1421,9 @@ impl WorkspaceService {
         workspace_id: inv_workspace_id.clone(),
       })
       .await;
-    self.notify_billing_members_changed(&inv_workspace_id).await;
+    self
+      .publish_workspace_members_changed(&inv_workspace_id, "members-updated")
+      .await;
 
     Ok(WorkspaceMemberRecord {
       id: invitation_id.to_owned(),
@@ -1519,12 +1649,7 @@ impl WorkspaceService {
   ) -> Result<(), DomainError> {
     let private_key =
       crate::app_config::resolve_effective_private_key(self.app_config.as_ref(), &self.private_key).await?;
-    let mut tx = self
-      .db
-      .begin_tiered(WorkloadTier::InteractiveWrite)
-      .await
-      .map_err(|e| DomainError::Internal(format!("begin revoke_member: {e}")))?;
-
+    let mut tx = begin_seat_transaction(&self.db, workspace_id).await?;
     lock_workspace_row(tx.tx_mut(), workspace_id).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
       .fetch_one(&mut **tx.tx_mut())
@@ -1660,6 +1785,11 @@ impl WorkspaceService {
       }
     }
 
+    let freed_occupied_seat = deleted_members > 0
+      || deleted_invites_rows
+        .iter()
+        .any(|inv| inv.get::<String, _>("status") == "pending");
+
     tx.commit()
       .await
       .map_err(|e| DomainError::Internal(format!("commit revoke_member: {e}")))?;
@@ -1680,7 +1810,12 @@ impl WorkspaceService {
     ] {
       let _ = self.invalidation.publish_invalidation(&hint).await;
     }
-    self.notify_billing_members_changed(workspace_id).await;
+    self
+      .publish_workspace_members_changed(workspace_id, "members-updated")
+      .await;
+    if freed_occupied_seat {
+      self.sync_seats_after_removal(workspace_id).await;
+    }
 
     Ok(())
   }
@@ -2031,7 +2166,7 @@ impl WorkspaceService {
     .bind(pattern.as_deref())
     .bind(skip.max(0))
     .bind(take.clamp(1, 500))
-    .bind(CHARGEABLE_INVITATION_STATUSES.as_slice())
+    .bind(LISTABLE_INVITATION_STATUSES.as_slice())
     .fetch_all(&mut *conn)
     .await
     .map_err(|e| DomainError::Internal(format!("list workspace members: {e}")))?;
@@ -2126,11 +2261,7 @@ impl WorkspaceService {
   pub async fn leave_workspace(&self, actor_user_id: &str, workspace_id: &str) -> Result<(), DomainError> {
     let private_key =
       crate::app_config::resolve_effective_private_key(self.app_config.as_ref(), &self.private_key).await?;
-    let mut tx = self
-      .db
-      .begin_tiered(WorkloadTier::InteractiveWrite)
-      .await
-      .map_err(|e| DomainError::Internal(format!("begin leave_workspace: {e}")))?;
+    let mut tx = begin_seat_transaction(&self.db, workspace_id).await?;
     lock_workspace_row(tx.tx_mut(), workspace_id).await?;
     let role: Option<String> = sqlx::query_scalar(
       "SELECT role::text FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND state = 'active' FOR UPDATE",
@@ -2212,7 +2343,10 @@ impl WorkspaceService {
         doc_id: None,
       })
       .await;
-    self.notify_billing_members_changed(workspace_id).await;
+    self
+      .publish_workspace_members_changed(workspace_id, "members-updated")
+      .await;
+    self.sync_seats_after_removal(workspace_id).await;
     Ok(())
   }
 
@@ -2414,20 +2548,93 @@ impl WorkspaceService {
   ) -> Result<(), DomainError> {
     let private_key =
       crate::app_config::resolve_effective_private_key(self.app_config.as_ref(), &self.private_key).await?;
-    let mut tx = self
-      .db
-      .begin_tiered(WorkloadTier::InteractiveWrite)
+    let mut seat_conn = lock_seat_changes(&self.db, workspace_id).await?;
+    self
+      .billing_spi
+      .refresh_seat_admission_license(&mut seat_conn, workspace_id)
+      .await?;
+
+    let mut outcome = self
+      .try_approve_member_in_conn(
+        &mut seat_conn,
+        actor_user_id,
+        workspace_id,
+        target_user_id,
+        &private_key,
+      )
+      .await?;
+
+    if matches!(outcome, ApproveAttemptOutcome::SeatLimitExceeded) {
+      if self
+        .billing_spi
+        .sync_workspace_seats(&mut seat_conn, workspace_id, 1)
+        .await?
+      {
+        outcome = self
+          .try_approve_member_in_conn(
+            &mut seat_conn,
+            actor_user_id,
+            workspace_id,
+            target_user_id,
+            &private_key,
+          )
+          .await?;
+      }
+      if matches!(outcome, ApproveAttemptOutcome::SeatLimitExceeded) {
+        seat_conn.close().await;
+        return Err(DomainError::Forbidden(format!("no_more_seat:{workspace_id}")));
+      }
+    }
+    seat_conn.close().await;
+
+    if matches!(outcome, ApproveAttemptOutcome::Activated) {
+      crate::notifications::publish_notification_count_changed(
+        &self.db,
+        self.event_bus.as_ref(),
+        target_user_id,
+        "created",
+      )
+      .await;
+
+      for hint in [
+        InvalidationHintV1::QuotaSeatUsage {
+          workspace_id: workspace_id.to_owned(),
+        },
+        InvalidationHintV1::WorkspaceInventoryChanged {
+          workspace_id: workspace_id.to_owned(),
+          doc_id: None,
+        },
+      ] {
+        let _ = self.invalidation.publish_invalidation(&hint).await;
+      }
+      self
+        .publish_workspace_members_changed(workspace_id, "members-updated")
+        .await;
+    }
+    Ok(())
+  }
+
+  async fn try_approve_member_in_conn(
+    &self,
+    conn: &mut PgConnection,
+    actor_user_id: &str,
+    workspace_id: &str,
+    target_user_id: &str,
+    private_key: &str,
+  ) -> Result<ApproveAttemptOutcome, DomainError> {
+    let mut tx = conn
+      .begin()
       .await
       .map_err(|e| DomainError::Internal(format!("begin approve_member: {e}")))?;
-    lock_workspace_row(tx.tx_mut(), workspace_id).await?;
+    lock_workspace_row(&mut tx, workspace_id).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-      .fetch_one(&mut **tx.tx_mut())
+      .fetch_one(&mut *tx)
       .await
       .map_err(|e| DomainError::Internal(format!("load approve_member clock: {e}")))?;
-    let actor_role = require_active_member_role(tx.tx_mut(), workspace_id, actor_user_id).await?;
+    let actor_role = require_active_member_role(&mut tx, workspace_id, actor_user_id).await?;
     let grant = self
       .quota_gate
-      .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
+      .resolve_workspace_grant(&mut tx, workspace_id, now)
       .await?;
     if !matches!(
       actor_role.effective(grant.rights.commercial),
@@ -2446,7 +2653,7 @@ impl WorkspaceService {
     )
     .bind(workspace_id)
     .bind(target_user_id)
-    .fetch_optional(&mut **tx.tx_mut())
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| DomainError::Internal(format!("lock invitation for approve: {e}")))?;
 
@@ -2456,35 +2663,50 @@ impl WorkspaceService {
       )
       .bind(workspace_id)
       .bind(target_user_id)
-      .fetch_one(&mut **tx.tx_mut())
+      .fetch_one(&mut *tx)
       .await
       .map_err(|e| DomainError::Internal(format!("check already active member: {e}")))?;
       if active {
-        return Ok(());
+        tx.rollback()
+          .await
+          .map_err(|e| DomainError::Internal(format!("rollback already active approve: {e}")))?;
+        return Ok(ApproveAttemptOutcome::Noop);
       }
       return Err(DomainError::NotFound("workspace_member_not_found".to_owned()));
     };
 
     let status: String = inv.get("status");
     if status != "waiting_review" {
-      return Ok(());
+      tx.rollback()
+        .await
+        .map_err(|e| DomainError::Internal(format!("rollback non-review approve: {e}")))?;
+      return Ok(ApproveAttemptOutcome::Noop);
     }
     let inv_id: String = inv.get("id");
     let role_str: String = inv.get("requested_role");
     let role = WorkspaceRole::parse(&role_str)?;
     let source: String = inv.get("kind");
 
-    let current_charged_excluding_this = (count_charged_seats_in_tx(tx.tx_mut(), workspace_id).await? - 1).max(0);
-    check_clamped_seat_admission(
+    let current_occupied = count_occupied_seats_in_tx(&mut tx, workspace_id).await?;
+    match check_clamped_seat_admission(
       self.quota_gate.as_ref(),
-      tx.tx_mut(),
+      &mut tx,
       workspace_id,
-      current_charged_excluding_this,
+      current_occupied,
       1,
       now,
     )
     .await
-    .map_err(|err| map_seat_limit_err(workspace_id, err))?;
+    {
+      Ok(_) => {}
+      Err(DomainError::QuotaExceeded { kind: "seat_limit", .. }) => {
+        tx.rollback()
+          .await
+          .map_err(|e| DomainError::Internal(format!("rollback seat-limited approve_member: {e}")))?;
+        return Ok(ApproveAttemptOutcome::SeatLimitExceeded);
+      }
+      Err(err) => return Err(err),
+    }
 
     sqlx::query(
       r#"INSERT INTO workspace_members (id, workspace_id, user_id, role, state, source, created_at, updated_at)
@@ -2497,25 +2719,25 @@ impl WorkspaceService {
     .bind(role.as_str())
     .bind(&source)
     .bind(now)
-    .execute(&mut **tx.tx_mut())
+    .execute(&mut *tx)
     .await
     .map_err(|e| DomainError::Internal(format!("activate approved member: {e}")))?;
 
     sqlx::query("DELETE FROM workspace_invitations WHERE id = $1")
       .bind(&inv_id)
-      .execute(&mut **tx.tx_mut())
+      .execute(&mut *tx)
       .await
       .map_err(|e| DomainError::Internal(format!("delete approved invitation: {e}")))?;
 
     crate::notifications::insert_invitation_notification_with_key_in_tx(
-      tx.tx_mut(),
+      &mut tx,
       target_user_id,
       actor_user_id,
       workspace_id,
       &inv_id,
       "InvitationReviewApproved",
       &self.base_url,
-      &private_key,
+      private_key,
     )
     .await?;
 
@@ -2523,27 +2745,7 @@ impl WorkspaceService {
       .await
       .map_err(|e| DomainError::Internal(format!("commit approve_member: {e}")))?;
 
-    crate::notifications::publish_notification_count_changed(
-      &self.db,
-      self.event_bus.as_ref(),
-      target_user_id,
-      "created",
-    )
-    .await;
-
-    for hint in [
-      InvalidationHintV1::QuotaSeatUsage {
-        workspace_id: workspace_id.to_owned(),
-      },
-      InvalidationHintV1::WorkspaceInventoryChanged {
-        workspace_id: workspace_id.to_owned(),
-        doc_id: None,
-      },
-    ] {
-      let _ = self.invalidation.publish_invalidation(&hint).await;
-    }
-    self.notify_billing_members_changed(workspace_id).await;
-    Ok(())
+    Ok(ApproveAttemptOutcome::Activated)
   }
 
   /// Creates or returns an active workspace invite link (stored in Redis under
@@ -2793,11 +2995,7 @@ impl WorkspaceService {
 
     let private_key =
       crate::app_config::resolve_effective_private_key(self.app_config.as_ref(), &self.private_key).await?;
-    let mut tx = self
-      .db
-      .begin_tiered(WorkloadTier::InteractiveWrite)
-      .await
-      .map_err(|e| DomainError::Internal(format!("begin accept_invite_link: {e}")))?;
+    let mut tx = begin_seat_transaction(&self.db, &ws_id).await?;
 
     let owner_id: String = sqlx::query_scalar(
       "SELECT user_id FROM workspace_members WHERE workspace_id = $1 AND role = 'owner' AND state = 'active' LIMIT 1",
@@ -2876,12 +3074,12 @@ impl WorkspaceService {
         let inviter_user_id: Option<String> = inv.get("inviter_user_id");
         let role = WorkspaceRole::parse(&inv.get::<String, _>("requested_role"))?;
         let source: String = inv.get("kind");
-        let current_charged_excl = (count_charged_seats_in_tx(tx.tx_mut(), &ws_id).await? - 1).max(0);
+        let current_occupied_excl = (count_occupied_seats_in_tx(tx.tx_mut(), &ws_id).await? - 1).max(0);
         check_clamped_seat_admission(
           self.quota_gate.as_ref(),
           tx.tx_mut(),
           &ws_id,
-          current_charged_excl,
+          current_occupied_excl,
           1,
           now,
         )
@@ -2942,7 +3140,6 @@ impl WorkspaceService {
             workspace_id: ws_id.clone(),
           })
           .await;
-        self.notify_billing_members_changed(&ws_id).await;
         return Ok(WorkspaceMemberRecord {
           id: inv_id,
           workspace_id: ws_id,
@@ -2966,10 +3163,25 @@ impl WorkspaceService {
         .map_err(|e| DomainError::Internal(format!("delete stale invite on link accept: {e}")))?;
     }
 
-    let current_charged = count_charged_seats_in_tx(tx.tx_mut(), &ws_id).await?;
-    check_clamped_seat_admission(self.quota_gate.as_ref(), tx.tx_mut(), &ws_id, current_charged, 1, now)
-      .await
-      .map_err(|err| map_seat_limit_err(&ws_id, err))?;
+    let grant = server_types::license::clamp_selfhost_community_grant(
+      self
+        .quota_gate
+        .resolve_workspace_grant(tx.tx_mut(), &ws_id, now)
+        .await?,
+    );
+    if grant.limits.seat_limit <= 0 {
+      return Err(DomainError::Forbidden(format!("no_more_seat:{ws_id}")));
+    }
+    let pending_reviews: i64 = sqlx::query_scalar(
+      "SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id = $1 AND status = 'waiting_review'",
+    )
+    .bind(&ws_id)
+    .fetch_one(&mut **tx.tx_mut())
+    .await
+    .map_err(|e| DomainError::Internal(format!("count workspace invitation reviews: {e}")))?;
+    if pending_reviews >= (2 * i64::from(grant.limits.seat_limit)).max(6) {
+      return Err(DomainError::Forbidden(format!("no_more_seat:{ws_id}")));
+    }
 
     let review_id = format!("inv_{}", Uuid::new_v4().simple());
     let inviter_opt = (!inviter_id.is_empty()).then_some(inviter_id.as_str());
@@ -3023,13 +3235,7 @@ impl WorkspaceService {
       .await;
     }
 
-    let _ = self
-      .invalidation
-      .publish_invalidation(&InvalidationHintV1::QuotaSeatUsage {
-        workspace_id: ws_id.clone(),
-      })
-      .await;
-    self.notify_billing_members_changed(&ws_id).await;
+    self.publish_workspace_members_changed(&ws_id, "members-updated").await;
 
     Ok(WorkspaceMemberRecord {
       id: review_id,
@@ -3263,7 +3469,7 @@ impl WorkspaceService {
     let used_storage_quota =
       load_effective_storage_usage_in_tx(tx.tx_mut(), self.quota_gate.as_ref(), workspace_id, &grant, now).await?;
 
-    let member_count = count_charged_seats_in_tx(tx.tx_mut(), workspace_id).await?;
+    let member_count = count_occupied_seats_in_tx(tx.tx_mut(), workspace_id).await?;
 
     tx.commit()
       .await
@@ -3620,18 +3826,153 @@ async fn require_active_member_role(
   WorkspaceRole::parse(&role)
 }
 
-async fn count_charged_seats_in_tx(tx: &mut Transaction<'_, Postgres>, workspace_id: &str) -> Result<i32, DomainError> {
-  let count: i32 = sqlx::query_scalar(
+enum InviteAttemptOutcome {
+  RateLimited(RateLimitRejection),
+  SeatLimitExceeded {
+    requested: u32,
+  },
+  Completed {
+    slots: Vec<Option<Result<WorkspaceInvitationRecord, DomainError>>>,
+    notified_invitees: Vec<String>,
+    inserted_any: bool,
+  },
+}
+
+enum ApproveAttemptOutcome {
+  SeatLimitExceeded,
+  Noop,
+  Activated,
+}
+
+/// Counts occupied workspace seats (`active` members + `pending` invitations).
+pub async fn occupied_seats<'e>(executor: impl PgExecutor<'e>, workspace_id: &str) -> Result<i64, DomainError> {
+  sqlx::query_scalar(
     r#"SELECT
-         (SELECT COUNT(*)::int FROM workspace_members WHERE workspace_id = $1 AND state = 'active')
-         + (SELECT COUNT(*)::int FROM workspace_invitations WHERE workspace_id = $1 AND status::text = ANY($2))"#,
+         (SELECT COUNT(*) FROM workspace_members WHERE workspace_id = $1 AND state = 'active')
+         + (SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id = $1 AND status::text = ANY($2))"#,
   )
   .bind(workspace_id)
-  .bind(CHARGEABLE_INVITATION_STATUSES.as_slice())
-  .fetch_one(&mut **tx)
+  .bind(OCCUPYING_INVITATION_STATUSES.as_slice())
+  .fetch_one(executor)
   .await
-  .map_err(|e| DomainError::Internal(format!("count charged workspace seats: {e}")))?;
-  Ok(count)
+  .map_err(|e| DomainError::Internal(format!("count occupied workspace seats: {e}")))
+}
+
+const SEAT_CHANGES_MAX_CONCURRENT_CONNECTIONS: usize = 16;
+
+fn seat_changes_semaphore() -> Arc<Semaphore> {
+  static SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+  Arc::clone(SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(SEAT_CHANGES_MAX_CONCURRENT_CONNECTIONS))))
+}
+
+/// Dedicated off-pool connection holding the per-workspace seat-change session
+/// advisory lock (`SEAT_CHANGES_LOCK = 8302`).
+///
+/// Field drop order ensures `conn` closes before `_permit` releases the bounded
+/// semaphore slot, preventing pool starvation even when `db.pool()` has
+/// `max_connections = 1`.
+pub struct SeatChangesLock {
+  conn: PgConnection,
+  _permit: OwnedSemaphorePermit,
+}
+
+impl SeatChangesLock {
+  /// Deterministically closes the underlying PostgreSQL session (sending `Terminate`
+  /// so the session advisory lock is released before returning), then releases the
+  /// semaphore permit. Cancellation paths still drop `conn` before `_permit`.
+  pub async fn close(self) {
+    let _ = self.conn.close().await;
+  }
+}
+
+impl Deref for SeatChangesLock {
+  type Target = PgConnection;
+
+  fn deref(&self) -> &Self::Target {
+    &self.conn
+  }
+}
+
+impl DerefMut for SeatChangesLock {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    &mut self.conn
+  }
+}
+
+/// Acquires the per-workspace seat change session advisory lock on a dedicated
+/// off-pool connection bounded by an in-process semaphore and configured with
+/// `ServerDb`'s session timeouts (`statement_timeout` and
+/// `idle_in_transaction_session_timeout`).
+pub async fn lock_seat_changes(db: &ServerDb, workspace_id: &str) -> Result<SeatChangesLock, DomainError> {
+  let permit = seat_changes_semaphore()
+    .acquire_owned()
+    .await
+    .map_err(|_| DomainError::Unavailable("workspace seat lock semaphore closed".to_owned()))?;
+  let mut conn = db
+    .dedicated_session_conn()
+    .await
+    .map_err(|e| DomainError::Internal(format!("open dedicated workspace seat connection: {e}")))?;
+  if let Err(e) = sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, $2))")
+    .bind(workspace_id)
+    .bind(SEAT_CHANGES_LOCK)
+    .execute(&mut conn)
+    .await
+  {
+    let _ = conn.close().await;
+    return Err(DomainError::Internal(format!("lock workspace seat changes: {e}")));
+  }
+  Ok(SeatChangesLock { conn, _permit: permit })
+}
+
+/// Opens an `InteractiveWrite` transaction that holds the per-workspace seat
+/// advisory lock (`SEAT_CHANGES_LOCK = 8302`) without blocking a pooled
+/// connection while waiting for the lock.
+///
+/// If another caller currently holds `SEAT_CHANGES_LOCK` on a dedicated
+/// off-pool connection (`lock_seat_changes`) and needs a pooled connection to
+/// complete billing sync, rolling back on `pg_try_advisory_xact_lock == false`
+/// releases both the `PgPool` slot and the `InteractiveWrite` permit before
+/// sleeping and retrying, preventing cross-pool wait cycles.
+pub async fn begin_seat_transaction<'a>(
+  db: &'a ServerDb,
+  workspace_id: &str,
+) -> Result<server_db::TieredTx<'a>, DomainError> {
+  let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+  let mut backoff = std::time::Duration::from_millis(5);
+  const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+
+  loop {
+    let mut tx = db
+      .begin_tiered(WorkloadTier::InteractiveWrite)
+      .await
+      .map_err(|e| DomainError::Internal(format!("begin seat transaction: {e}")))?;
+    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))")
+      .bind(workspace_id)
+      .bind(SEAT_CHANGES_LOCK)
+      .fetch_one(&mut **tx.tx_mut())
+      .await
+      .map_err(|e| DomainError::Internal(format!("try lock workspace seat mutation: {e}")))?;
+    if acquired {
+      return Ok(tx);
+    }
+    let _ = tx.rollback().await;
+    let now = tokio::time::Instant::now();
+    if now >= deadline {
+      return Err(DomainError::Unavailable(
+        "workspace seat lock busy; retry shortly".to_owned(),
+      ));
+    }
+    tokio::time::sleep(backoff.min(deadline - now)).await;
+    backoff = (backoff * 2).min(MAX_BACKOFF);
+  }
+}
+
+async fn count_occupied_seats_in_tx(
+  tx: &mut Transaction<'_, Postgres>,
+  workspace_id: &str,
+) -> Result<i32, DomainError> {
+  let count = occupied_seats(&mut **tx, workspace_id).await?;
+  Ok(i32::try_from(count).unwrap_or(i32::MAX))
 }
 
 fn row_to_workspace(row: sqlx::postgres::PgRow) -> WorkspaceRecord {

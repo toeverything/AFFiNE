@@ -767,7 +767,13 @@ impl BillingMutation {
           )));
         };
         assert_workspace_payment_manage(state, &u.id, &ws_id).await?;
-        ("workspace".to_owned(), Some(ws_id), None)
+        let occupied = state
+          .workspaces
+          .occupied_seats(&ws_id)
+          .await
+          .map_err(|e| domain_error_to_graphql(&e))?;
+        let qty = u32::try_from(occupied.max(1)).map_err(|_| ());
+        ("workspace".to_owned(), Some(ws_id), Some(qty))
       } else {
         ("user".to_owned(), Some(u.id.clone()), None)
       }

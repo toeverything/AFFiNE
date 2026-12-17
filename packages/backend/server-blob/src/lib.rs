@@ -1064,17 +1064,7 @@ impl BlobService {
     let grant = server_types::license::clamp_selfhost_community_grant(
       self.quota.resolve_workspace_grant(tx, workspace_id, now).await?,
     );
-    let charged_seats: i64 = sqlx::query_scalar(
-      r#"SELECT
-        (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
-        + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
-          AND status::text = ANY($2))"#,
-    )
-    .bind(workspace_id)
-    .bind(server_domain::workspaces::CHARGEABLE_INVITATION_STATUSES.as_slice())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_error("load strict storage seat usage"))?;
+    let charged_seats = server_domain::workspaces::occupied_seats(&mut **tx, workspace_id).await?;
     if grant.limits.seat_limit <= 0
       || charged_seats > i64::from(grant.limits.seat_limit)
       || grant.expires_at.is_some_and(|expires_at| now >= expires_at)
@@ -1278,17 +1268,7 @@ impl BlobService {
         .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
         .await?,
     );
-    let charged_seats: i64 = sqlx::query_scalar(
-      r#"SELECT
-        (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
-        + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
-          AND status::text = ANY($2))"#,
-    )
-    .bind(workspace_id)
-    .bind(server_domain::workspaces::CHARGEABLE_INVITATION_STATUSES.as_slice())
-    .fetch_one(&mut **tx.tx_mut())
-    .await
-    .map_err(db_error("load completion seat usage"))?;
+    let charged_seats = server_domain::workspaces::occupied_seats(&mut **tx.tx_mut(), workspace_id).await?;
     let used = server_domain::workspaces::load_effective_storage_usage_in_tx(
       tx.tx_mut(),
       self.quota.as_ref(),

@@ -438,17 +438,9 @@ impl SyncStorage {
       .fetch_one(&mut **tx.tx_mut())
       .await?
     };
-    let chargeable_statuses = ["pending", "waiting_review", "waiting_seat"];
-    let member_count: i64 = sqlx::query_scalar(
-      "SELECT (
-         (SELECT COUNT(*) FROM workspace_members WHERE workspace_id = $1 AND state = 'active')
-         + (SELECT COUNT(*) FROM workspace_invitations WHERE workspace_id = $1 AND status::text = ANY($2))
-       )::bigint",
-    )
-    .bind(workspace_id)
-    .bind(chargeable_statuses.as_slice())
-    .fetch_one(&mut **tx.tx_mut())
-    .await?;
+    let member_count = server_domain::workspaces::occupied_seats(&mut **tx.tx_mut(), workspace_id)
+      .await
+      .map_err(|e| SyncError::Internal(e.to_string()))?;
     let _ = tx.rollback().await;
     let overcapacity_member_count = if grant.limits.seat_limit >= 0 {
       (member_count - i64::from(grant.limits.seat_limit)).max(0)
