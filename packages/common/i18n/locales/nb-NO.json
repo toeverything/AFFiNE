@@ -186,6 +186,7 @@
   "desktop.menu.split_left": "Flytt til venstre",
   "desktop.menu.split_right": "Flytt til høyre",
   "desktop.menu.template": "Mal",
+  "desktop.sidebar.add_doc_tooltip": "Nytt dokument",
   "doc.export.copy_as_markdown": "Copy as Markdown",
   "doc.export.export": "Export",
   "doc.export.export_failed": "Eksportering feilet",

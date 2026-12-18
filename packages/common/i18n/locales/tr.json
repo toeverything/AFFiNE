@@ -197,6 +197,8 @@
   "desktop.menu.split_left": "Sola taşı",
   "desktop.menu.split_right": "Sağa hareket et",
   "desktop.menu.template": "Şablon",
+  "desktop.sidebar.add_doc_tooltip": "Yeni doküman",
+  "desktop.sidebar.add_linked_doc_tooltip": "Yeni bağlantılı doküman",
   "doc.export.copy_as_markdown": "Markdown olarak kopyala",
   "doc.export.export": "Export",
   "doc.export.export_failed": "Dışa aktarma başarısız oldu",

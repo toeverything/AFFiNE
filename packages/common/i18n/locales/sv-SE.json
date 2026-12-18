@@ -195,6 +195,8 @@
   "desktop.menu.split_left": "Flytta till vänster",
   "desktop.menu.split_right": "Flytta till höger",
   "desktop.menu.template": "Mall",
+  "desktop.sidebar.add_doc_tooltip": "Nytt dokument",
+  "desktop.sidebar.add_linked_doc_tooltip": "Nytt länk-dokument",
   "doc.export.copy_as_markdown": "Copy as Markdown",
   "doc.export.export": "Export",
   "doc.export.export_failed": "Export misslyckades",

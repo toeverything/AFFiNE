@@ -361,3 +361,119 @@ fn collection_add_tooltip_resets_on_row_change_dialog_and_read_only() {
         "switching to read-only hides the active tooltip"
     );
 }
+
+#[test]
+fn sidebar_tag_add_button_creates_opens_and_persists_the_tagged_page() {
+    use super::SidebarSection;
+    use crate::sidebar_tree::TreeGroup;
+
+    let app = TestShell::new();
+    let tag = app.shell(|view, _, cx| {
+        view.state.sidebar.expanded_sections = [SidebarSection::Tags].into();
+        assert!(view.state.store.create_tag("Sidebar test"));
+        cx.notify();
+        view.state
+            .store
+            .views()
+            .tags
+            .iter()
+            .find(|tag| tag.definition.name == "Sidebar test")
+            .expect("new tag")
+            .definition
+            .id
+            .clone()
+    });
+    app.frame();
+    let row = format!("desktop.sidebar.tag.{tag}");
+    app.hover(&row);
+    app.click("desktop.sidebar.node.add");
+    let id = app.shell(|view, _, _| {
+        assert!(
+            view.state
+                .sidebar
+                .expanded_groups
+                .contains(&TreeGroup::Tag(tag.clone()))
+        );
+        view.state
+            .split
+            .active()
+            .active_route()
+            .doc_id()
+            .expect("open page")
+            .to_owned()
+    });
+    assert_eq!(
+        app.reopen()
+            .store
+            .get_doc(&id)
+            .expect("saved page")
+            .meta
+            .tags,
+        [tag]
+    );
+}
+
+#[test]
+fn sidebar_empty_section_actions_create_folders_and_collections() {
+    use super::SidebarSection;
+
+    for (section, button) in [
+        (SidebarSection::Folders, "desktop.sidebar.empty.new_folder"),
+        (
+            SidebarSection::Collections,
+            "desktop.sidebar.empty.new_collection",
+        ),
+    ] {
+        let app = TestShell::new();
+        app.shell(|view, _, cx| {
+            view.state.switch_workspace(1);
+            if section == SidebarSection::Collections {
+                let ids: Vec<_> = view
+                    .state
+                    .store
+                    .collections
+                    .iter()
+                    .map(|col| col.id.clone())
+                    .collect();
+                for id in ids {
+                    assert!(view.state.store.delete_collection(&id));
+                }
+            }
+            view.state.sidebar.expanded_sections = [section].into();
+            cx.notify();
+        });
+        app.frame();
+        app.click(button);
+        if section == SidebarSection::Folders {
+            assert!(app.name_is_open());
+            app.shell(|view, _, _| {
+                let folder = view
+                    .state
+                    .store
+                    .folder_rows
+                    .iter()
+                    .find(|row| row.data == "New Folder")
+                    .expect("new folder");
+                assert!(view.state.sidebar.expanded_folders.contains(&folder.id));
+            });
+        } else {
+            name_input::assert_collection_prompt_open(&app);
+        }
+        app.input(|handler| handler.replace_text_in_range(None, "Sidebar test"));
+        app.key("enter");
+        if section == SidebarSection::Folders {
+            app.shell(|view, _, _| {
+                assert!(view.state.sidebar.expanded_sections.contains(&section));
+                assert!(
+                    view.state
+                        .store
+                        .folder_rows
+                        .iter()
+                        .any(|row| row.data == "Sidebar test")
+                );
+            });
+        } else {
+            name_input::assert_collection_created_and_opened(&app, "Sidebar test");
+        }
+    }
+}

@@ -106,6 +106,8 @@
   "desktop.menu.split_left": "Áthelyezés balra",
   "desktop.menu.split_right": "Áthelyezés jobbra",
   "desktop.menu.template": "Sablon",
+  "desktop.sidebar.add_doc_tooltip": "Új dokumentum",
+  "desktop.sidebar.add_linked_doc_tooltip": "Új hivatkozott dokumentum",
   "doc.export.copy_as_markdown": "Másolás Markdown formátumban",
   "doc.export.export_failed": "Nem sikerült exportálni",
   "doc.export.export_to_html": "Exportálás HTML-be",

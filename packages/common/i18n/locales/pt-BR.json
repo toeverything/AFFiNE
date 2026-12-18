@@ -261,6 +261,8 @@
   "desktop.menu.split_left": "Mover para a esquerda",
   "desktop.menu.split_right": "Mover para a direita",
   "desktop.menu.template": "Modelo",
+  "desktop.sidebar.add_doc_tooltip": "Nova página",
+  "desktop.sidebar.add_linked_doc_tooltip": "Nova página vinculada",
   "doc.export.copy_as_markdown": "Copy as Markdown",
   "doc.export.export": "Export",
   "doc.export.export_failed": "Falha na exportação",

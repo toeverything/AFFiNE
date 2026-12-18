@@ -356,3 +356,77 @@ fn collection_prompt_reconciles_workspace_modal_mutex_blocks_shortcuts_and_guard
     app.frame();
     app.shell(|view, _, _| assert!(view.collection_prompt.is_none()));
 }
+
+#[test]
+fn sidebar_new_tag_saves_caret_insertions_and_clipboard_edits() {
+    let app = TestShell::new();
+    app.open_tag_input();
+    for key in [
+        "a", "b", "left", "shift-x", "ctrl-a", "ctrl-c", "ctrl-x", "ctrl-v", "enter",
+    ] {
+        app.key(key);
+    }
+    assert!(!app.name_is_open());
+    let reopened = app.reopen();
+    assert!(
+        reopened
+            .store
+            .tag_colors
+            .keys()
+            .any(|id| reopened.store.tag_label(id) == "aXb")
+    );
+}
+
+#[test]
+fn sidebar_new_tag_handles_ime_before_submitting() {
+    let app = TestShell::new();
+    app.open_tag_input();
+    app.key("a");
+    app.input(|handler| handler.replace_and_mark_text_in_range(None, "zhong", Some(5..5)));
+    app.key("escape");
+    assert!(app.name_is_open());
+    app.input(|handler| {
+        assert_eq!(handler.marked_text_range(), None);
+        assert_eq!(
+            handler.text_for_range(0..10, &mut None).as_deref(),
+            Some("a")
+        );
+        handler.replace_and_mark_text_in_range(None, "中文", Some(2..2));
+    });
+    app.key("enter");
+    assert!(app.name_is_open());
+    app.input(|handler| {
+        assert_eq!(handler.marked_text_range(), Some(1..3));
+        handler.replace_text_in_range(None, "中文");
+    });
+    app.key("enter");
+    assert!(!app.name_is_open());
+    let reopened = app.reopen();
+    assert!(
+        reopened
+            .store
+            .tag_colors
+            .keys()
+            .any(|id| reopened.store.tag_label(id) == "a中文")
+    );
+}
+
+#[test]
+fn sidebar_document_rename_accepts_platform_text_after_right_click() {
+    let app = TestShell::new();
+    let doc_id = app.shell(|view, _, _| view.state().store.favorite_docs()[0].id.clone());
+    app.right_click(&format!("desktop.sidebar.fav.{doc_id}"));
+    app.click("desktop.sidebar.tree_menu.rename");
+    app.input(|handler| handler.replace_text_in_range(None, "中文标题"));
+    app.key("enter");
+    assert!(!app.name_is_open());
+    assert_eq!(
+        app.reopen()
+            .store
+            .get_doc(&doc_id)
+            .expect("persisted document")
+            .meta
+            .title,
+        "中文标题",
+    );
+}

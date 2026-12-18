@@ -474,3 +474,105 @@ fn sidebar_folder_add_docs_and_add_others_pickers_reconcile_links() {
         assert!(!view.state.sidebar.has_link_picker_modal());
     });
 }
+
+#[test]
+fn sidebar_tree_menu_flips_up_and_scrolls_in_a_short_viewport() {
+    use super::{Popup, TreeMenu, TreeTarget};
+
+    for height in [220, 340] {
+        let app = TestShell::at_size(1280, height, false);
+        let origin = height as f32 - 8.0;
+        app.shell(|view, _, cx| {
+            let id = view.state.store.favorite_docs()[0].id.clone();
+            let target = TreeTarget::Doc {
+                id,
+                folder_id: Some("folder".into()),
+                path: None,
+            };
+            view.state.sidebar.popup = Some(Popup::Tree(TreeMenu::new(
+                target,
+                point(px(180.0), px(origin)),
+                &view.state,
+            )));
+            cx.notify();
+        });
+        app.frame();
+        let menu = app.shell(|_, window, _| {
+            let frame = window.frame_snapshot();
+            let menu = frame.elements["desktop.sidebar.tree_menu"].bounds;
+            assert!(menu.y >= 0.0 && menu.y < origin);
+            assert!(menu.y + menu.height <= height as f32);
+            if height == 340 {
+                assert_eq!(menu.y + menu.height, origin);
+            }
+            menu
+        });
+        if height == 220 {
+            let position = point(px(menu.x + 20.0), px(menu.y + 40.0));
+            app.move_pointer(position);
+            app.window
+                .dispatch_input(PlatformInput::Scroll(ui::ScrollEvent {
+                    position,
+                    delta: ui::ScrollDelta::Pixels(point(px(0.0), px(-500.0))),
+                    ..Default::default()
+                }));
+            app.frame();
+            app.shell(|_, window, _| {
+                let trash = window.frame_snapshot().elements[TRASH].bounds;
+                assert!(
+                    trash.y >= menu.y && trash.y + trash.height <= menu.y + menu.height,
+                    "trash {trash:?} must scroll into the menu {menu:?}",
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn sidebar_group_context_menus_open_their_routes() {
+    use super::SidebarSection;
+    use crate::DesktopRoute;
+    for (section, command) in [
+        (SidebarSection::Collections, OPEN_TAB),
+        (SidebarSection::Collections, OPEN_SPLIT),
+        (SidebarSection::Tags, OPEN_TAB),
+        (SidebarSection::Tags, OPEN_SPLIT),
+    ] {
+        let app = TestShell::new();
+        let (node, route, tabs) = app.shell(|view, _, cx| {
+            view.state.sidebar.expanded_sections = [section].into();
+            cx.notify();
+            let store = &view.state.store;
+            let (node, route) = if section == SidebarSection::Collections {
+                let id = store.collections[0].id.clone();
+                (
+                    format!("desktop.sidebar.col.{id}"),
+                    DesktopRoute::Collection(id),
+                )
+            } else {
+                let id = store.views().tags[0].definition.id.clone();
+                (format!("desktop.sidebar.tag.{id}"), DesktopRoute::Tag(id))
+            };
+            (node, route, view.state.split.panes[0].tabs.len())
+        });
+        app.frame();
+        app.right_click(&node);
+        if section == SidebarSection::Collections {
+            app.shell(|_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                assert!(!elements.contains_key("desktop.sidebar.tree_menu.open"));
+                assert!(elements.contains_key("desktop.sidebar.tree_menu.add_docs"));
+            });
+        }
+        app.click(command);
+        app.shell(|view, _, _| {
+            let split = &view.state.split;
+            assert_eq!(split.active().active_route(), &route);
+            assert_eq!(split.is_split(), command == OPEN_SPLIT);
+            assert_eq!(
+                split.panes[0].tabs.len(),
+                tabs + usize::from(command == OPEN_TAB)
+            );
+        });
+    }
+}

@@ -195,6 +195,8 @@
   "desktop.menu.split_left": "Переместить влево",
   "desktop.menu.split_right": "Переместить вправо",
   "desktop.menu.template": "Шаблон",
+  "desktop.sidebar.add_doc_tooltip": "Новый документ",
+  "desktop.sidebar.add_linked_doc_tooltip": "Новый связанный документ",
   "doc.export.copy_as_markdown": "Copy as Markdown",
   "doc.export.export": "Export",
   "doc.export.export_failed": "Не удалось выполнить экспорт",

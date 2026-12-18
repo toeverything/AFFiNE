@@ -195,6 +195,8 @@
   "desktop.menu.split_left": "Солға жылжыт",
   "desktop.menu.split_right": "Оңға жылжыт",
   "desktop.menu.template": "Шаблон",
+  "desktop.sidebar.add_doc_tooltip": "Жаңа құжат",
+  "desktop.sidebar.add_linked_doc_tooltip": "Жаңа байланысқан құжат",
   "doc.export.copy_as_markdown": "Markdown ретінде көшір",
   "doc.export.export": "Export",
   "doc.export.export_failed": "Экспорттау сәтсіз аяқталды",

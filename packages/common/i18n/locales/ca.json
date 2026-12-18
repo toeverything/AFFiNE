@@ -195,6 +195,8 @@
   "desktop.menu.split_left": "Moure a l'esquerra",
   "desktop.menu.split_right": "Moure a la dreta",
   "desktop.menu.template": "Plantilla",
+  "desktop.sidebar.add_doc_tooltip": "Nou document",
+  "desktop.sidebar.add_linked_doc_tooltip": "Nou document vinculat",
   "doc.export.copy_as_markdown": "Copy as Markdown",
   "doc.export.export": "Export",
   "doc.export.export_failed": "L'exportació ha fallat",

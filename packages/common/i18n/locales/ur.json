@@ -195,6 +195,8 @@
   "desktop.menu.split_left": "بائیں منتقل کریں۔",
   "desktop.menu.split_right": "دائیں طرف بڑھیں۔",
   "desktop.menu.template": "سانچہ",
+  "desktop.sidebar.add_doc_tooltip": "نئی دستاویز",
+  "desktop.sidebar.add_linked_doc_tooltip": "نیا لنک شدہ دستاویز",
   "doc.export.copy_as_markdown": "مارک ڈاؤن کے بطور کاپی کریں۔",
   "doc.export.export": "Export",
   "doc.export.export_failed": "ایکسپورٹ ناکام ہو گیا۔",
