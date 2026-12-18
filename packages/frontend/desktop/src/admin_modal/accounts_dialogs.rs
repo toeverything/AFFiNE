@@ -550,6 +550,7 @@ pub(super) fn render(
         ui_kit::dismiss_layer("desktop.admin.dialog.dismiss", layer, move |_, app| {
             let _ = weak.update(app, |view, cx| view.close_account_dialog(cx));
         })
+        .blocking(true)
         .persistent(busy),
     )
 }

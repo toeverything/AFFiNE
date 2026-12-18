@@ -333,6 +333,7 @@ pub(crate) fn render_public_doc_reader(
         ui_kit::dismiss_layer("public-reader-layer", reader, move |_, app| {
             shell.update(app, |shell, cx| shell.close_public_doc(cx));
         })
+        .blocking(true)
         .into_any_element(),
     )
 }

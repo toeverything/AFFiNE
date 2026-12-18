@@ -37,7 +37,8 @@ pub use hairline::{
 pub use logical::{LogicalEdges, LogicalStyled};
 pub use measured_popover::{MeasuredPopover, effective_min_width, measured_popover};
 pub use modal::{
-    DismissCallback, DismissLayer, DismissPolicy, DismissStack, Modal, dismiss_layer, modal,
+    DismissCallback, DismissLayer, DismissPolicy, DismissReason, DismissStack, Modal,
+    dismiss_layer, modal,
 };
 pub use motion::{
     MotionPolicy, MotionPreset, PresenceTransition, ScalarTransition, TransformOpacityLayer,

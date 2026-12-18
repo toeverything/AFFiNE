@@ -336,6 +336,7 @@ impl RenderOnce for AdminModal {
         ui_kit::dismiss_layer("desktop.admin.layer", root, move |window, app| {
             let _ = dismiss_shell.update(app, |view, cx| view.dismiss_admin_modal(window, cx));
         })
+        .blocking(true)
         .restore_focus(false)
         .into_any_element()
     }

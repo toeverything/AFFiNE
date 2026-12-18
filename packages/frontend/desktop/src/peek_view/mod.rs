@@ -559,12 +559,16 @@ impl DesktopShellView {
         // The layer holds no element of the peek, so the focus is never inside it and the stack
         // gives every `Escape` to `escape_peek`, before the editor in the peek sees the key.
         let shell = cx.entity();
+        let keeps_escape = self.peek_editor_keeps_escape(window, cx);
         let escape = ui_kit::dismiss_layer(
             "peek-layer",
             div().absolute().size(px(0.0)),
             move |window, app| shell.update(app, |shell, cx| shell.escape_peek(window, cx)),
         )
-        .accepts_input(!self.peek_editor_keeps_escape(window, cx))
+        .focus_scope(self.peek_focus.editor_scope.clone())
+        .blocking(true)
+        .capture_escape(!keeps_escape)
+        .close_on_escape(!keeps_escape)
         .restore_focus(false);
         div()
             .absolute()

@@ -271,6 +271,7 @@ pub(crate) fn render_history_modal(
                     ),
                     move |_, app| shell.update(app, |shell, cx| shell.cancel_restore_history(cx)),
                 )
+                .blocking(true)
                 .persistent(history.restoring),
             )
         });
@@ -311,6 +312,7 @@ pub(crate) fn render_history_modal(
         ui_kit::dismiss_layer("history-layer", modal, move |_, app| {
             shell.update(app, |shell, cx| shell.close_doc_history(cx));
         })
+        .blocking(true)
         .persistent(restoring)
         .into_any_element(),
     )

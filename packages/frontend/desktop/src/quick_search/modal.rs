@@ -663,6 +663,7 @@ impl RenderOnce for QuickSearchModal {
                 }
             });
         })
+        .blocking(true)
         .accepts_input(self.presence.accepts_input)
         .restore_focus(false)
     }

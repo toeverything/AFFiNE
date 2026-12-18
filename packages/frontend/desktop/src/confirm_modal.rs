@@ -451,7 +451,7 @@ impl ConfirmModal<'_> {
 pub(crate) fn backdrop_press<E: InteractiveElement>(mask: E) -> E {
     mask.on_mouse_down(ui::MouseButton::Left, |_, window, app| {
         app.stop_propagation();
-        ui_kit::DismissStack::dismiss_top(window, app);
+        ui_kit::DismissStack::dismiss_top_for(ui_kit::DismissReason::Backdrop, window, app);
     })
 }
 
@@ -502,6 +502,7 @@ pub(crate) fn float_confirm(
     ui::deferred(
         ui::anchored().position(ui::point(px(0.0), px(0.0))).child(
             ui_kit::dismiss_layer(backdrop, modal, move |window, app| dismiss(window, app))
+                .blocking(true)
                 .persistent(persistent),
         ),
     )

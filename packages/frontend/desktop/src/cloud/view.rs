@@ -397,6 +397,7 @@ impl RenderOnce for CloudModal {
         ui_kit::dismiss_layer("desktop.shell.cloud_layer", layer, move |_, app| {
             let _ = dismiss.update(app, |shell, cx| shell.leave_cloud_dialog(cx));
         })
+        .blocking(true)
         .persistent(persistent)
         .restore_focus(false)
         .into_any_element()

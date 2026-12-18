@@ -845,6 +845,8 @@ mod table_cell_escape {
         ] {
             ui.shell(|shell, window, cx| {
                 assert!(shell.state.peek_view.is_open());
+                assert!(ui_kit::DismissStack::has_blocking_modal(window, cx));
+                assert!(ui_kit::DismissStack::top_blocking_focus_scope(window, cx).is_some());
                 assert_eq!(
                     window
                         .frame_snapshot()

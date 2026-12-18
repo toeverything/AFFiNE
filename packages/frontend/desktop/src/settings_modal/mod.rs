@@ -437,6 +437,7 @@ impl RenderOnce for SettingsModal {
         ui_kit::dismiss_layer("desktop.settings.layer", root, move |window, app| {
             let _ = esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
         })
+        .blocking(true)
         .restore_focus(false)
     }
 }

@@ -191,6 +191,7 @@ impl RenderOnce for PeekDocInfoLayer {
         ui_kit::dismiss_layer("desktop.header.dialog.layer", layer, move |window, app| {
             shell.update(app, |shell, cx| shell.close_peek_info(window, cx));
         })
+        .blocking(true)
         .accepts_input(accepts_input)
         .restore_focus(false)
         .into_any_element()

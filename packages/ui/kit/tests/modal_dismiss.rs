@@ -13,7 +13,7 @@ use ui::{
     PlatformInput, Point, Render, ScrollDelta, ScrollEvent, Styled, TouchPhase, UTF16Selection,
     Window, WindowBounds, WindowOptions, canvas, deferred, div, point, px, size,
 };
-use ui_kit::{DismissStack, dismiss_layer, modal};
+use ui_kit::{DismissReason, DismissStack, dismiss_layer, modal};
 
 fn window_opts() -> WindowOptions {
     WindowOptions {
@@ -1333,4 +1333,641 @@ fn attach_root_preserves_host_root_dispatch_and_same_frame_multi_unmount_restore
             .expect("verify outer focus restored");
         });
     }
+}
+
+#[test]
+fn same_frame_double_dispatch_blocks_reentrancy_and_fallthrough_until_next_frame() {
+    #[derive(Clone, Copy)]
+    enum Trigger {
+        Backdrop,
+        Escape,
+    }
+
+    struct Host {
+        lower_open: bool,
+        top_open: bool,
+        top_persistent: bool,
+        reject_top: Rc<Cell<bool>>,
+        log: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div().size_full().relative();
+            if self.lower_open {
+                let log = self.log.clone();
+                let entity = cx.entity();
+                root = root.child(modal(
+                    "lower",
+                    div().w(px(260.0)).h(px(180.0)),
+                    move |_, cx| {
+                        log.borrow_mut().push("lower");
+                        entity.update(cx, |h, cx| {
+                            h.lower_open = false;
+                            cx.notify();
+                        });
+                    },
+                ));
+            }
+            if self.top_open {
+                let log = self.log.clone();
+                let reject = self.reject_top.clone();
+                let entity = cx.entity();
+                root = root.child(
+                    modal("top", div().w(px(180.0)).h(px(120.0)), move |_, cx| {
+                        log.borrow_mut().push("top");
+                        if !reject.get() {
+                            entity.update(cx, |h, cx| {
+                                h.top_open = false;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .persistent(self.top_persistent),
+                );
+            }
+            DismissStack::attach_root(root)
+        }
+    }
+
+    let platform = HeadlessPlatform::new(800, 600, 1.0);
+    let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let reject_top = Rc::new(Cell::new(false));
+    let (win, entity) = app.update(|cx| {
+        let log = log.clone();
+        let reject_top = reject_top.clone();
+        let win = cx
+            .open_window(window_opts(), |_, cx| {
+                cx.new(|_| Host {
+                    lower_open: true,
+                    top_open: true,
+                    top_persistent: false,
+                    reject_top,
+                    log,
+                })
+            })
+            .expect("open window");
+        let entity = win.entity(cx).expect("entity");
+        (win, entity)
+    });
+    let hw = platform.windows().into_iter().next().expect("window");
+
+    for trigger in [Trigger::Backdrop, Trigger::Escape] {
+        let fire_once = || match trigger {
+            Trigger::Backdrop => dispatch_mouse_down(&hw, MouseButton::Left, 40.0, 40.0),
+            Trigger::Escape => dispatch_key(&hw, "escape", false),
+        };
+        let fire_twice_same_frame = || match trigger {
+            Trigger::Backdrop => {
+                // MouseDown does not flush a dirty frame between two events.
+                dispatch_mouse_down(&hw, MouseButton::Left, 40.0, 40.0);
+                dispatch_mouse_down(&hw, MouseButton::Left, 40.0, 40.0);
+            }
+            Trigger::Escape => {
+                // dispatch_key_event flushes a dirty window before the next key event, so
+                // exercise same-frame double Escape dismissal directly before paint.
+                app.update(|cx| {
+                    cx.update_window(win.into(), |_, window, cx| {
+                        assert!(DismissStack::dismiss_top_for(
+                            DismissReason::Escape,
+                            window,
+                            cx
+                        ));
+                        assert!(!DismissStack::dismiss_top_for(
+                            DismissReason::Escape,
+                            window,
+                            cx
+                        ));
+                    })
+                    .expect("same-frame double escape");
+                });
+            }
+        };
+
+        // 1) Two events before next paint: top fires once, lower never fires.
+        reject_top.set(false);
+        log.borrow_mut().clear();
+        app.update(|cx| {
+            entity.update(cx, |h, cx| {
+                h.lower_open = true;
+                h.top_open = true;
+                h.top_persistent = false;
+                cx.notify();
+            });
+        });
+        pump(&platform, &hw);
+        fire_twice_same_frame();
+        assert_eq!(*log.borrow(), vec!["top"]);
+        // After painting, top unmounted so the next event dismisses lower.
+        pump(&platform, &hw);
+        fire_once();
+        pump(&platform, &hw);
+        assert_eq!(*log.borrow(), vec!["top", "lower"]);
+
+        // 2) Top rejects dismissal and stays mounted: same-frame repeat is suppressed,
+        //    next frame resets `dismissed` so retry succeeds.
+        reject_top.set(true);
+        log.borrow_mut().clear();
+        app.update(|cx| {
+            entity.update(cx, |h, cx| {
+                h.lower_open = true;
+                h.top_open = true;
+                h.top_persistent = false;
+                cx.notify();
+            });
+        });
+        pump(&platform, &hw);
+        fire_twice_same_frame();
+        assert_eq!(*log.borrow(), vec!["top"]);
+        pump(&platform, &hw);
+        reject_top.set(false);
+        fire_once();
+        pump(&platform, &hw);
+        assert_eq!(*log.borrow(), vec!["top", "top"]);
+
+        // 3) Persistent top layer refuses dismiss_top_for and never falls through to lower.
+        log.borrow_mut().clear();
+        app.update(|cx| {
+            entity.update(cx, |h, cx| {
+                h.lower_open = true;
+                h.top_open = true;
+                h.top_persistent = true;
+                cx.notify();
+            });
+        });
+        pump(&platform, &hw);
+        fire_once();
+        app.update(|cx| {
+            win.update(cx, |_, window, cx| {
+                let reason = match trigger {
+                    Trigger::Backdrop => DismissReason::Backdrop,
+                    Trigger::Escape => DismissReason::Escape,
+                };
+                assert!(!DismissStack::dismiss_top_for(reason, window, cx));
+            })
+            .expect("check persistent");
+        });
+        pump(&platform, &hw);
+        assert!(log.borrow().is_empty());
+    }
+}
+
+#[test]
+fn ime_capture_guard_respects_blocking_focus_scope_table() {
+    struct MarkedTextInput;
+    impl InputHandler for MarkedTextInput {
+        fn selected_text_range(
+            &mut self,
+            _: bool,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<UTF16Selection> {
+            None
+        }
+        fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+            Some(0..3)
+        }
+        fn text_for_range(
+            &mut self,
+            _: Range<usize>,
+            _: &mut Option<Range<usize>>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<String> {
+            Some("nih".into())
+        }
+        fn replace_text_in_range(
+            &mut self,
+            _: Option<Range<usize>>,
+            _: &str,
+            _: &mut Window,
+            _: &mut App,
+        ) {
+        }
+        fn replace_and_mark_text_in_range(
+            &mut self,
+            _: Option<Range<usize>>,
+            _: &str,
+            _: Option<Range<usize>>,
+            _: &mut Window,
+            _: &mut App,
+        ) {
+        }
+        fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+        fn bounds_for_range(
+            &mut self,
+            _: Range<usize>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<Bounds<Pixels>> {
+            None
+        }
+        fn character_index_for_point(
+            &mut self,
+            _: Point<Pixels>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Option<usize> {
+            None
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum FocusTarget {
+        Background,
+        Modal,
+        Menu,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Case {
+        name: &'static str,
+        modal_open: bool,
+        menu_open: bool,
+        focus: FocusTarget,
+        expect_menu_dismisses: usize,
+        expect_modal_dismisses: usize,
+        expect_input_escapes: usize,
+    }
+
+    struct Host {
+        modal_open: bool,
+        menu_open: bool,
+        bg_focus: FocusHandle,
+        modal_scope: FocusHandle,
+        modal_input_focus: FocusHandle,
+        menu_input_focus: FocusHandle,
+        menu_dismisses: Rc<Cell<usize>>,
+        modal_dismisses: Rc<Cell<usize>>,
+        input_escapes: Rc<Cell<usize>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let input_escapes_bg = self.input_escapes.clone();
+            let bg_focus = self.bg_focus.clone();
+            let mut root = div().size_full().relative().child(
+                div()
+                    .track_focus(&self.bg_focus)
+                    .on_key_down(move |ev: &KeyDownEvent, _, _| {
+                        if ev.keystroke.key == "escape" {
+                            input_escapes_bg.set(input_escapes_bg.get() + 1);
+                        }
+                    })
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                window.handle_input(&bg_focus, MarkedTextInput, cx);
+                            },
+                        )
+                        .size(px(10.0)),
+                    ),
+            );
+            if self.modal_open {
+                let modal_dismisses = self.modal_dismisses.clone();
+                let input_escapes_modal = self.input_escapes.clone();
+                let input_focus = self.modal_input_focus.clone();
+                let content = div()
+                    .w(px(260.0))
+                    .h(px(160.0))
+                    .track_focus(&self.modal_input_focus)
+                    .on_key_down(move |ev: &KeyDownEvent, _, _| {
+                        if ev.keystroke.key == "escape" {
+                            input_escapes_modal.set(input_escapes_modal.get() + 1);
+                        }
+                    })
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                window.handle_input(&input_focus, MarkedTextInput, cx);
+                            },
+                        )
+                        .size(px(10.0)),
+                    );
+                root = root.child(
+                    modal("blocking-modal", content, move |_, _| {
+                        modal_dismisses.set(modal_dismisses.get() + 1);
+                    })
+                    .focus_scope(self.modal_scope.clone()),
+                );
+            }
+            if self.menu_open {
+                let menu_dismisses = self.menu_dismisses.clone();
+                let input_escapes_menu = self.input_escapes.clone();
+                let menu_input_focus = self.menu_input_focus.clone();
+                let menu_content = div()
+                    .absolute()
+                    .w(px(120.0))
+                    .h(px(80.0))
+                    .track_focus(&self.menu_input_focus)
+                    .on_key_down(move |ev: &KeyDownEvent, _, _| {
+                        if ev.keystroke.key == "escape" {
+                            input_escapes_menu.set(input_escapes_menu.get() + 1);
+                        }
+                    })
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                window.handle_input(&menu_input_focus, MarkedTextInput, cx);
+                            },
+                        )
+                        .size(px(10.0)),
+                    );
+                root = root.child(dismiss_layer(
+                    "non-blocking-menu",
+                    menu_content,
+                    move |_, _| {
+                        menu_dismisses.set(menu_dismisses.get() + 1);
+                    },
+                ));
+            }
+            DismissStack::attach_root(root)
+        }
+    }
+
+    let cases = [
+        Case {
+            name: "ime_in_blocking_modal_with_menu_above_yields_to_input",
+            modal_open: true,
+            menu_open: true,
+            focus: FocusTarget::Modal,
+            expect_menu_dismisses: 0,
+            expect_modal_dismisses: 0,
+            expect_input_escapes: 1,
+        },
+        Case {
+            name: "ime_in_sibling_non_blocking_menu_above_blocking_modal_yields_to_input",
+            modal_open: true,
+            menu_open: true,
+            focus: FocusTarget::Menu,
+            expect_menu_dismisses: 0,
+            expect_modal_dismisses: 0,
+            expect_input_escapes: 1,
+        },
+        Case {
+            name: "ime_in_background_with_blocking_modal_and_sibling_menu_blocks_leak",
+            modal_open: true,
+            menu_open: true,
+            focus: FocusTarget::Background,
+            expect_menu_dismisses: 1,
+            expect_modal_dismisses: 0,
+            expect_input_escapes: 0,
+        },
+        Case {
+            name: "ime_in_background_with_unfocused_blocking_modal_blocks_leak",
+            modal_open: true,
+            menu_open: false,
+            focus: FocusTarget::Background,
+            expect_menu_dismisses: 0,
+            expect_modal_dismisses: 1,
+            expect_input_escapes: 0,
+        },
+        Case {
+            name: "ime_in_background_with_non_blocking_menu_only_yields_to_input",
+            modal_open: false,
+            menu_open: true,
+            focus: FocusTarget::Background,
+            expect_menu_dismisses: 0,
+            expect_modal_dismisses: 0,
+            expect_input_escapes: 1,
+        },
+    ];
+
+    let platform = HeadlessPlatform::new(800, 600, 1.0);
+    let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+    let menu_dismisses = Rc::new(Cell::new(0));
+    let modal_dismisses = Rc::new(Cell::new(0));
+    let input_escapes = Rc::new(Cell::new(0));
+    let (win, _) = app.update(|cx| {
+        let m1 = menu_dismisses.clone();
+        let m2 = modal_dismisses.clone();
+        let ie = input_escapes.clone();
+        let win = cx
+            .open_window(window_opts(), |_, cx| {
+                cx.new(|cx| Host {
+                    modal_open: false,
+                    menu_open: false,
+                    bg_focus: cx.focus_handle(),
+                    modal_scope: cx.focus_handle(),
+                    modal_input_focus: cx.focus_handle(),
+                    menu_input_focus: cx.focus_handle(),
+                    menu_dismisses: m1,
+                    modal_dismisses: m2,
+                    input_escapes: ie,
+                })
+            })
+            .expect("open window");
+        let entity = win.entity(cx).expect("entity");
+        (win, entity)
+    });
+    let hw = platform.windows().into_iter().next().expect("window");
+
+    for case in cases {
+        menu_dismisses.set(0);
+        modal_dismisses.set(0);
+        input_escapes.set(0);
+        app.update(|cx| {
+            win.update(cx, |host, window, cx| {
+                host.modal_open = case.modal_open;
+                host.menu_open = case.menu_open;
+                match case.focus {
+                    FocusTarget::Background => window.focus(&host.bg_focus, cx),
+                    FocusTarget::Modal => window.focus(&host.modal_input_focus, cx),
+                    FocusTarget::Menu => window.focus(&host.menu_input_focus, cx),
+                }
+                cx.notify();
+            })
+            .expect("setup case");
+        });
+        pump(&platform, &hw);
+        dispatch_key(&hw, "escape", false);
+        pump(&platform, &hw);
+        assert_eq!(
+            menu_dismisses.get(),
+            case.expect_menu_dismisses,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            modal_dismisses.get(),
+            case.expect_modal_dismisses,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            input_escapes.get(),
+            case.expect_input_escapes,
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn blocking_queries_track_modal_stack_without_scanning_downward() {
+    struct Host {
+        lower_modal: bool,
+        upper_modal_no_explicit_scope: bool,
+        non_blocking_menu: bool,
+        blocking_layer: bool,
+        lower_scope: FocusHandle,
+        layer_scope: FocusHandle,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div().size_full().relative();
+            if self.lower_modal {
+                root = root.child(
+                    modal("lower-m", div().w(px(200.0)).h(px(120.0)), |_, _| {})
+                        .focus_scope(self.lower_scope.clone()),
+                );
+            }
+            if self.upper_modal_no_explicit_scope {
+                root = root.child(modal("upper-m", div().w(px(160.0)).h(px(100.0)), |_, _| {}));
+            }
+            if self.blocking_layer {
+                root = root.child(
+                    dismiss_layer("blocking-l", div().w(px(140.0)).h(px(90.0)), |_, _| {})
+                        .blocking(true)
+                        .focus_scope(self.layer_scope.clone()),
+                );
+            }
+            if self.non_blocking_menu {
+                root = root.child(dismiss_layer(
+                    "menu-l",
+                    div().w(px(120.0)).h(px(80.0)),
+                    |_, _| {},
+                ));
+            }
+            DismissStack::attach_root(root)
+        }
+    }
+
+    let platform = HeadlessPlatform::new(800, 600, 1.0);
+    let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+    let (win, entity) = app.update(|cx| {
+        let win = cx
+            .open_window(window_opts(), |_, cx| {
+                cx.new(|cx| Host {
+                    lower_modal: false,
+                    upper_modal_no_explicit_scope: false,
+                    non_blocking_menu: false,
+                    blocking_layer: false,
+                    lower_scope: cx.focus_handle(),
+                    layer_scope: cx.focus_handle(),
+                })
+            })
+            .expect("open window");
+        let entity = win.entity(cx).expect("entity");
+        (win, entity)
+    });
+    let hw = platform.windows().into_iter().next().expect("window");
+
+    // 1) Empty stack -> false / None.
+    pump(&platform, &hw);
+    app.update(|cx| {
+        win.update(cx, |_, window, cx| {
+            assert!(!DismissStack::has_blocking_modal(window, cx));
+            assert!(DismissStack::top_blocking_focus_scope(window, cx).is_none());
+        })
+        .expect("empty");
+    });
+
+    // 2) Non-blocking menu only -> false / None.
+    app.update(|cx| {
+        entity.update(cx, |h, cx| {
+            h.non_blocking_menu = true;
+            cx.notify();
+        });
+    });
+    pump(&platform, &hw);
+    app.update(|cx| {
+        win.update(cx, |_, window, cx| {
+            assert!(DismissStack::has_active_layer(window, cx));
+            assert!(!DismissStack::has_blocking_modal(window, cx));
+            assert!(DismissStack::top_blocking_focus_scope(window, cx).is_none());
+        })
+        .expect("menu only");
+    });
+
+    // 3) Blocking modal + non-blocking menu above -> true / Some(lower_scope).
+    app.update(|cx| {
+        entity.update(cx, |h, cx| {
+            h.lower_modal = true;
+            h.non_blocking_menu = true;
+            cx.notify();
+        });
+    });
+    pump(&platform, &hw);
+    app.update(|cx| {
+        win.update(cx, |h, window, cx| {
+            assert!(DismissStack::has_blocking_modal(window, cx));
+            assert_eq!(
+                DismissStack::top_blocking_focus_scope(window, cx),
+                Some(h.lower_scope.clone())
+            );
+        })
+        .expect("modal + menu");
+    });
+
+    // 4) Upper blocking modal without explicit focus_scope must not fall through to lower_scope.
+    app.update(|cx| {
+        entity.update(cx, |h, cx| {
+            h.upper_modal_no_explicit_scope = true;
+            cx.notify();
+        });
+    });
+    pump(&platform, &hw);
+    app.update(|cx| {
+        win.update(cx, |h, window, cx| {
+            assert!(DismissStack::has_blocking_modal(window, cx));
+            let scope = DismissStack::top_blocking_focus_scope(window, cx);
+            assert!(scope.is_some());
+            assert_ne!(scope, Some(h.lower_scope.clone()));
+        })
+        .expect("upper modal auto scope");
+    });
+
+    // 5) DismissLayer with .blocking(true) becomes top blocking scope.
+    app.update(|cx| {
+        entity.update(cx, |h, cx| {
+            h.blocking_layer = true;
+            cx.notify();
+        });
+    });
+    pump(&platform, &hw);
+    app.update(|cx| {
+        win.update(cx, |h, window, cx| {
+            assert!(DismissStack::has_blocking_modal(window, cx));
+            assert_eq!(
+                DismissStack::top_blocking_focus_scope(window, cx),
+                Some(h.layer_scope.clone())
+            );
+        })
+        .expect("blocking layer");
+    });
+
+    // 6) Closing all blocking layers resets queries to false / None.
+    app.update(|cx| {
+        entity.update(cx, |h, cx| {
+            h.lower_modal = false;
+            h.upper_modal_no_explicit_scope = false;
+            h.blocking_layer = false;
+            h.non_blocking_menu = true;
+            cx.notify();
+        });
+    });
+    pump(&platform, &hw);
+    app.update(|cx| {
+        win.update(cx, |_, window, cx| {
+            assert!(!DismissStack::has_blocking_modal(window, cx));
+            assert!(DismissStack::top_blocking_focus_scope(window, cx).is_none());
+        })
+        .expect("closed");
+    });
 }

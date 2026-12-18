@@ -408,6 +408,7 @@ impl DesktopShellView {
             ui::deferred(
                 ui::anchored().position(ui::point(px(0.0), px(0.0))).child(
                     ui_kit::dismiss_layer("desktop.collection_editor.dismiss", layer, |_, _| {})
+                        .blocking(true)
                         .persistent(true)
                         .restore_focus(false),
                 ),

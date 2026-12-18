@@ -449,13 +449,16 @@ impl Controls {
             ))
             .child(card);
         Some(
-            ui::deferred(ui::anchored().position(ui::point(px(0.0), px(0.0))).child(
-                ui_kit::dismiss_layer(
-                    "desktop.explorer.save_filters.dismiss",
-                    layer,
-                    move |window, app| escape.close_save_filters(window, app),
+            ui::deferred(
+                ui::anchored().position(ui::point(px(0.0), px(0.0))).child(
+                    ui_kit::dismiss_layer(
+                        "desktop.explorer.save_filters.dismiss",
+                        layer,
+                        move |window, app| escape.close_save_filters(window, app),
+                    )
+                    .blocking(true),
                 ),
-            ))
+            )
             .priority(1)
             .into_any_element(),
         )

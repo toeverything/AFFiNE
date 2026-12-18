@@ -16,6 +16,20 @@ use ui::{
 /// Callback invoked when a modal or dismiss layer is dismissed.
 pub type DismissCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Reason that triggered a dismiss request on [`DismissStack`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DismissReason {
+    Escape,
+    Backdrop,
+}
+
+fn policy_allows(policy: DismissPolicy, reason: DismissReason) -> bool {
+    match reason {
+        DismissReason::Escape => policy.close_on_escape,
+        DismissReason::Backdrop => policy.close_on_backdrop,
+    }
+}
+
 /// Controls how a dismissible layer responds to backdrop clicks, Escape, and focus restoration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DismissPolicy {
@@ -43,12 +57,30 @@ impl Global for DismissRegistry {}
 
 struct AutoFocusScope(FocusHandle);
 
+#[derive(Clone, Copy)]
+struct LayerFlags {
+    policy: DismissPolicy,
+    accepts_input: bool,
+    blocking: bool,
+    capture_escape: bool,
+}
+
+impl LayerFlags {
+    fn new(blocking: bool) -> Self {
+        Self {
+            policy: DismissPolicy::default(),
+            accepts_input: true,
+            blocking,
+            capture_escape: false,
+        }
+    }
+}
+
 struct DismissEntry {
     seq: u64,
     global_id: GlobalElementId,
     focus_scope: Option<FocusHandle>,
-    policy: DismissPolicy,
-    accepts_input: bool,
+    flags: LayerFlags,
     dismissed: bool,
     previous_focus: Option<WeakFocusHandle>,
     on_dismiss: DismissCallback,
@@ -85,7 +117,7 @@ impl Drop for DismissGuard {
             return;
         };
         let entry = inner.entries.remove(index);
-        if entry.policy.restore_focus {
+        if entry.flags.policy.restore_focus {
             match &mut inner.pending_restore {
                 None => {
                     inner.pending_restore = Some(PendingFocusRestore {
@@ -135,34 +167,70 @@ impl DismissStack {
 
     /// Dismisses the top active layer in `window`. Focus restoration runs when the layer unmounts.
     pub fn dismiss_top(window: &mut Window, cx: &mut App) -> bool {
+        Self::dismiss_top_inner(None, window, cx)
+    }
+
+    /// Dismisses the top input-accepting layer when its policy allows `reason`.
+    /// Never skips a dismissed or policy-blocked top layer to dismiss a lower layer.
+    pub fn dismiss_top_for(reason: DismissReason, window: &mut Window, cx: &mut App) -> bool {
+        Self::dismiss_top_inner(Some(reason), window, cx)
+    }
+
+    fn dismiss_top_inner(reason: Option<DismissReason>, window: &mut Window, cx: &mut App) -> bool {
         let Some(stack) = try_window_stack(window, cx) else {
             return false;
         };
-        let (seq, on_dismiss) = {
+        let on_dismiss = {
             let mut inner = stack.borrow_mut();
-            let Some(index) = top_active_index(&inner, window) else {
+            let Some(index) = top_input_index(&inner, window) else {
                 return false;
             };
             let entry = &mut inner.entries[index];
+            if entry.dismissed || reason.is_some_and(|r| !policy_allows(entry.flags.policy, r)) {
+                return false;
+            }
             entry.dismissed = true;
-            (entry.seq, entry.on_dismiss.clone())
+            entry.on_dismiss.clone()
         };
         on_dismiss(window, cx);
-        let weak = Rc::downgrade(&stack);
-        window.defer(cx, move |_, _| {
-            if let Some(stack) = weak.upgrade()
-                && let Some(entry) = stack.borrow_mut().entries.iter_mut().find(|e| e.seq == seq)
-            {
-                entry.dismissed = false;
-            }
-        });
+        window.refresh();
         true
     }
 
     /// Returns true when at least one active, non-dismissed layer is open in `window`.
     pub fn has_active_layer(window: &Window, cx: &App) -> bool {
-        try_window_stack(window, cx)
-            .is_some_and(|stack| top_active_index(&stack.borrow(), window).is_some())
+        try_window_stack(window, cx).is_some_and(|stack| {
+            stack
+                .borrow()
+                .entries
+                .iter()
+                .any(|e| e.flags.accepts_input && !e.dismissed)
+        })
+    }
+
+    /// Returns true when at least one active, non-dismissed blocking modal is open in `window`.
+    /// Data comes from the last completed paint frame (event-time only, not for `render()`).
+    pub fn has_blocking_modal(window: &Window, cx: &App) -> bool {
+        try_window_stack(window, cx).is_some_and(|stack| {
+            stack
+                .borrow()
+                .entries
+                .iter()
+                .any(|e| e.flags.accepts_input && !e.dismissed && e.flags.blocking)
+        })
+    }
+
+    /// Returns the focus scope of the highest-ranked active, non-dismissed blocking modal without
+    /// scanning lower layers. Data comes from the last completed paint frame (event-time only).
+    pub fn top_blocking_focus_scope(window: &Window, cx: &App) -> Option<FocusHandle> {
+        let stack = try_window_stack(window, cx)?;
+        let inner = stack.borrow();
+        inner
+            .entries
+            .iter()
+            .filter(|e| e.flags.accepts_input && !e.dismissed && e.flags.blocking)
+            .max_by_key(|e| entry_rank(e, window))
+            .and_then(|e| e.focus_scope.clone())
     }
 
     /// Returns the number of mounted dismissible layers in `window`.
@@ -204,12 +272,12 @@ fn entry_rank(entry: &DismissEntry, window: &Window) -> (Option<usize>, u64) {
     )
 }
 
-fn top_active_index(inner: &WindowStackInner, window: &Window) -> Option<usize> {
+fn top_input_index(inner: &WindowStackInner, window: &Window) -> Option<usize> {
     inner
         .entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.accepts_input && !e.dismissed)
+        .filter(|(_, e)| e.flags.accepts_input)
         .max_by_key(|(_, e)| entry_rank(e, window))
         .map(|(idx, _)| idx)
 }
@@ -245,30 +313,42 @@ fn handle_root_escape(event: &KeyDownEvent, capture: bool, window: &mut Window, 
     let Some(stack) = try_window_stack(window, cx) else {
         return;
     };
-    let top_info = {
+    let (top_scope, top_capture_escape, top_blocking_scope) = {
         let inner = stack.borrow();
-        top_active_index(&inner, window).map(|i| {
-            let e = &inner.entries[i];
-            (e.focus_scope.clone(), e.policy.close_on_escape)
-        })
+        let Some(top_idx) = top_input_index(&inner, window) else {
+            return;
+        };
+        let top = &inner.entries[top_idx];
+        let top_blocking_scope = inner
+            .entries
+            .iter()
+            .filter(|e| e.flags.accepts_input && e.flags.blocking)
+            .max_by_key(|e| entry_rank(e, window))
+            .map(|e| e.focus_scope.clone());
+        (
+            top.focus_scope.clone(),
+            top.flags.capture_escape,
+            top_blocking_scope,
+        )
     };
-    let Some((focus_scope, close_on_escape)) = top_info else {
-        return;
-    };
-    let in_top = focus_scope
+    let in_top = top_scope
         .as_ref()
         .is_some_and(|scope| scope.contains_focused(window, cx));
-    if capture && in_top {
+    let ime_yields_to_focus = in_top
+        || top_blocking_scope.is_none_or(|scope| {
+            scope
+                .as_ref()
+                .is_some_and(|s| s.contains_focused(window, cx))
+        });
+    if window.has_marked_text(cx) && ime_yields_to_focus {
         return;
     }
-    if !capture && window.has_marked_text(cx) {
+    if capture && in_top && !top_capture_escape {
         return;
     }
     window.prevent_default();
     cx.stop_propagation();
-    if close_on_escape {
-        DismissStack::dismiss_top(window, cx);
-    }
+    DismissStack::dismiss_top_for(DismissReason::Escape, window, cx);
 }
 
 fn flush_pending_restore(seq: u64, blurred: WeakFocusHandle, window: &mut Window, cx: &mut App) {
@@ -308,8 +388,7 @@ fn flush_pending_restore(seq: u64, blurred: WeakFocusHandle, window: &mut Window
 fn register_guard(
     global_id: &GlobalElementId,
     focus_scope: Option<FocusHandle>,
-    policy: DismissPolicy,
-    accepts_input: bool,
+    flags: LayerFlags,
     on_dismiss: DismissCallback,
     window: &mut Window,
     cx: &mut App,
@@ -321,8 +400,7 @@ fn register_guard(
             if let Some(entry) = inner.entries.iter_mut().find(|e| e.seq == guard.seq) {
                 entry.global_id = global_id.clone();
                 entry.focus_scope = focus_scope;
-                entry.policy = policy;
-                entry.accepts_input = accepts_input;
+                entry.flags = flags;
                 entry.dismissed = false;
                 entry.on_dismiss = on_dismiss;
             }
@@ -354,8 +432,7 @@ fn register_guard(
                 seq,
                 global_id: global_id.clone(),
                 focus_scope,
-                policy,
-                accepts_input,
+                flags,
                 dismissed: false,
                 previous_focus,
                 on_dismiss,
@@ -394,22 +471,20 @@ fn handle_backdrop_mouse_down(seq: u64, window: &mut Window, cx: &mut App) {
     let Some(stack) = try_window_stack(window, cx) else {
         return;
     };
-    let should_dismiss = {
+    let can_dispatch = {
         let inner = stack.borrow();
         let Some(me) = inner.entries.iter().find(|e| e.seq == seq) else {
             return;
         };
+        if !me.flags.accepts_input || me.dismissed {
+            return;
+        }
         let my_rank = entry_rank(me, window);
-        let higher_dismissed = inner
-            .entries
-            .iter()
-            .any(|e| e.dismissed && entry_rank(e, window) > my_rank);
-        !higher_dismissed
-            && top_active_index(&inner, window)
-                .is_some_and(|i| inner.entries[i].policy.close_on_backdrop)
+        top_input_index(&inner, window)
+            .is_some_and(|i| entry_rank(&inner.entries[i], window) >= my_rank)
     };
-    if should_dismiss {
-        DismissStack::dismiss_top(window, cx);
+    if can_dispatch {
+        DismissStack::dismiss_top_for(DismissReason::Backdrop, window, cx);
     }
 }
 
@@ -418,8 +493,7 @@ pub struct DismissLayer {
     id: ElementId,
     child: AnyElement,
     focus_scope: Option<FocusHandle>,
-    policy: DismissPolicy,
-    accepts_input: bool,
+    flags: LayerFlags,
     on_dismiss: DismissCallback,
 }
 
@@ -433,8 +507,7 @@ pub fn dismiss_layer(
         id: id.into(),
         child: child.into_any_element(),
         focus_scope: None,
-        policy: DismissPolicy::default(),
-        accepts_input: true,
+        flags: LayerFlags::new(false),
         on_dismiss: Rc::new(on_dismiss),
     }
 }
@@ -445,20 +518,28 @@ impl DismissLayer {
         self
     }
     pub fn close_on_escape(mut self, enabled: bool) -> Self {
-        self.policy.close_on_escape = enabled;
+        self.flags.policy.close_on_escape = enabled;
         self
     }
     pub fn restore_focus(mut self, enabled: bool) -> Self {
-        self.policy.restore_focus = enabled;
+        self.flags.policy.restore_focus = enabled;
         self
     }
     pub fn persistent(mut self, persistent: bool) -> Self {
-        self.policy.close_on_backdrop = !persistent;
-        self.policy.close_on_escape = !persistent;
+        self.flags.policy.close_on_backdrop = !persistent;
+        self.flags.policy.close_on_escape = !persistent;
         self
     }
     pub fn accepts_input(mut self, accepts: bool) -> Self {
-        self.accepts_input = accepts;
+        self.flags.accepts_input = accepts;
+        self
+    }
+    pub fn blocking(mut self, blocking: bool) -> Self {
+        self.flags.blocking = blocking;
+        self
+    }
+    pub fn capture_escape(mut self, capture: bool) -> Self {
+        self.flags.capture_escape = capture;
         self
     }
 }
@@ -509,8 +590,7 @@ impl Element for DismissLayer {
             register_guard(
                 global_id,
                 focus_scope.clone(),
-                self.policy,
-                self.accepts_input,
+                self.flags,
                 self.on_dismiss.clone(),
                 window,
                 cx,
@@ -526,8 +606,7 @@ pub struct Modal {
     content: AnyElement,
     scrim: Option<Hsla>,
     focus_scope: Option<FocusHandle>,
-    policy: DismissPolicy,
-    accepts_input: bool,
+    flags: LayerFlags,
     deferred_priority: Option<usize>,
     backdrop_snapshot: Option<(SnapshotId, Option<SnapshotId>)>,
     on_dismiss: DismissCallback,
@@ -544,8 +623,7 @@ pub fn modal(
         content: content.into_any_element(),
         scrim: None,
         focus_scope: None,
-        policy: DismissPolicy::default(),
-        accepts_input: true,
+        flags: LayerFlags::new(true),
         deferred_priority: None,
         backdrop_snapshot: None,
         on_dismiss: Rc::new(on_dismiss),
@@ -562,24 +640,28 @@ impl Modal {
         self
     }
     pub fn persistent(mut self, persistent: bool) -> Self {
-        self.policy.close_on_backdrop = !persistent;
-        self.policy.close_on_escape = !persistent;
+        self.flags.policy.close_on_backdrop = !persistent;
+        self.flags.policy.close_on_escape = !persistent;
         self
     }
     pub fn close_on_backdrop(mut self, enabled: bool) -> Self {
-        self.policy.close_on_backdrop = enabled;
+        self.flags.policy.close_on_backdrop = enabled;
         self
     }
     pub fn close_on_escape(mut self, enabled: bool) -> Self {
-        self.policy.close_on_escape = enabled;
+        self.flags.policy.close_on_escape = enabled;
         self
     }
     pub fn restore_focus(mut self, enabled: bool) -> Self {
-        self.policy.restore_focus = enabled;
+        self.flags.policy.restore_focus = enabled;
         self
     }
     pub fn accepts_input(mut self, accepts: bool) -> Self {
-        self.accepts_input = accepts;
+        self.flags.accepts_input = accepts;
+        self
+    }
+    pub fn blocking(mut self, blocking: bool) -> Self {
+        self.flags.blocking = blocking;
         self
     }
     pub fn deferred(mut self, priority: usize) -> Self {
@@ -602,8 +684,7 @@ impl IntoElement for Modal {
             content: Some(self.content),
             scrim: self.scrim,
             focus_scope: self.focus_scope,
-            policy: self.policy,
-            accepts_input: self.accepts_input,
+            flags: self.flags,
             backdrop_snapshot: self.backdrop_snapshot,
             on_dismiss: self.on_dismiss,
             seq_slot: Rc::new(Cell::new(None)),
@@ -620,8 +701,7 @@ struct ModalBody {
     content: Option<AnyElement>,
     scrim: Option<Hsla>,
     focus_scope: Option<FocusHandle>,
-    policy: DismissPolicy,
-    accepts_input: bool,
+    flags: LayerFlags,
     backdrop_snapshot: Option<(SnapshotId, Option<SnapshotId>)>,
     on_dismiss: DismissCallback,
     seq_slot: Rc<Cell<Option<u64>>>,
@@ -651,7 +731,7 @@ impl Element for ModalBody {
         if let Some(scrim) = self.scrim {
             backdrop = backdrop.bg(scrim);
         }
-        if self.accepts_input {
+        if self.flags.accepts_input {
             let seq_for_click = self.seq_slot.clone();
             backdrop = backdrop
                 .occlude()
@@ -663,7 +743,7 @@ impl Element for ModalBody {
         }
 
         let mut surface = div().relative().children(self.content.take());
-        if self.accepts_input {
+        if self.flags.accepts_input {
             surface = surface.occlude();
         }
 
@@ -706,8 +786,7 @@ impl Element for ModalBody {
             let seq = register_guard(
                 global_id,
                 focus_scope.clone(),
-                self.policy,
-                self.accepts_input,
+                self.flags,
                 self.on_dismiss.clone(),
                 window,
                 cx,

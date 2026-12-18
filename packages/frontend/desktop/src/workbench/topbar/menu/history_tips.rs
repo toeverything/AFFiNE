@@ -327,6 +327,7 @@ impl HistoryTips {
                 shell.update(app, |shell, cx| shell.close_header_overlay(window, cx));
             },
         )
+        .blocking(true)
         .restore_focus(false)
         .into_any_element()
     }

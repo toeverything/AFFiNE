@@ -245,6 +245,7 @@ pub(super) fn center_dialog(
     ui_kit::dismiss_layer("desktop.header.dialog.layer", modal, move |window, app| {
         shell.update(app, |shell, cx| shell.close_header_overlay(window, cx));
     })
+    .blocking(true)
     .persistent(persistent)
     .restore_focus(false)
     .into_any_element()

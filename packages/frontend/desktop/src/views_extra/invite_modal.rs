@@ -388,6 +388,7 @@ pub(crate) fn render_invite_modal(
         ui_kit::dismiss_layer("invite-layer", modal, move |_, app| {
             shell.update(app, |shell, cx| shell.close_invite_modal(cx));
         })
+        .blocking(true)
         .into_any_element(),
     )
 }
