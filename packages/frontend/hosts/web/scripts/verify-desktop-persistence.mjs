@@ -440,11 +440,29 @@ async function connect(debugPort, target = null, errors = [], cspIssues = []) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+/** Reports whether the boot overlay is still in the DOM; throws on boot error. */
+async function bootOverlayPending(page) {
+  const state = await page.evaluate(
+    "(() => { const el = document.getElementById('boot'); return el ? (el.dataset?.state || 'loading') : null; })()"
+  );
+  if (state === 'error' || state === 'fatal') {
+    const msg = await page.evaluate(
+      "document.getElementById('boot-message')?.textContent ?? ''"
+    );
+    throw new Error(`Boot overlay failed (${state}): ${msg}`);
+  }
+  return state !== null;
+}
+
 /** Waits until the sidebar and the page show ink in two equal frames in a row. */
 async function settledFrame(page) {
   let last = null;
   for (let i = 0; i <= 120; i += 1) {
     if (i > 0) await sleep(500);
+    if (await bootOverlayPending(page)) {
+      last = null;
+      continue;
+    }
     const png = await page.shot();
     const img = decodePng(png);
     if (
@@ -460,7 +478,7 @@ async function settledFrame(page) {
     renderTime.out,
     `desktop-unstable-frame-${renderTime.shard}.png`
   );
-  if (last) writeFileSync(path, last.png);
+  writeFileSync(path, last ? last.png : await page.shot());
   throw new Error(
     `The desktop did not render a stable frame (last frame in ${path}). Errors: ${page.errors.join('; ')}`
   );
@@ -2427,6 +2445,7 @@ async function checkPublicReader(page, desktopUrl, fixture, save) {
   const bodyBox = [280, 100, 660, 190];
   await open('atlas');
   const atlas = await waitFor('public title, paragraph and image', async () => {
+    if (await bootOverlayPending(page)) return null;
     const png = await page.shot();
     const img = decodePng(png);
     return matching(img, imageBox, blue).length > 5000 &&
@@ -2446,6 +2465,7 @@ async function checkPublicReader(page, desktopUrl, fixture, save) {
     'the second public page after its anonymous HEAD',
     async () => {
       if (!fixture.requests.some(r => r.method === 'HEAD')) return null;
+      if (await bootOverlayPending(page)) return null;
       const png = await page.shot();
       const img = decodePng(png);
       return matching(img, bodyBox, isDark).length > 150 &&
@@ -2468,6 +2488,7 @@ async function checkPublicReader(page, desktopUrl, fixture, save) {
     'the revoked page message after HTTP 404',
     async () => {
       if (fixture.requests.length !== 1) return null;
+      if (await bootOverlayPending(page)) return null;
       const png = await page.shot();
       const img = decodePng(png);
       return matching(img, [410, 285, 880, 515], isDark).length > 400 &&
@@ -2528,6 +2549,7 @@ async function checkPublicBack(debugPort, browser, desktopUrl, fixture, save) {
       const back = await waitFor(
         `${name} public Back button to render`,
         async () => {
+          if (await bootOverlayPending(page)) return null;
           const img = decodePng(await page.shot());
           if (revoked) {
             const button = matching(
@@ -2652,6 +2674,7 @@ async function checkPublicReconnect(page, desktopUrl, fixture, save) {
   await page.load('Page.navigate', { url });
   await waitFor('the public reader network error', async () => {
     if (!failures.length) return null;
+    if (await bootOverlayPending(page)) return null;
     const img = decodePng(await page.shot());
     return matching(img, [410, 285, 880, 515], isDark).length > 400;
   });
@@ -2668,6 +2691,7 @@ async function checkPublicReconnect(page, desktopUrl, fixture, save) {
   const frame = await waitFor(
     'the same public page and image after rejoining the network',
     async () => {
+      if (await bootOverlayPending(page)) return null;
       const png = await page.shot();
       return matching(
         decodePng(png),
