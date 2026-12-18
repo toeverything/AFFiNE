@@ -336,6 +336,24 @@ impl PageDocSession {
         )
     }
 
+    /// Update `prop:xywh` on a spatial block as an independent undo step without cloning a
+    /// validation shadow document.
+    pub fn set_block_xywh_undo_step(
+        &mut self,
+        block_id: &str,
+        xywh: [f64; 4],
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        self.single_map_set_undo_step(
+            None,
+            block_id,
+            &super::block_target(block_id),
+            "prop:xywh".to_string(),
+            SessionValue::Any(Any::String(Self::format_xywh(xywh))),
+            now_ms,
+        )
+    }
+
     /// Update `prop:index` on a spatial block.
     pub fn set_block_index(
         &mut self,
@@ -361,6 +379,24 @@ impl PageDocSession {
         self.set_block_prop(
             block_id,
             "prop:rotate",
+            SessionValue::Any(Any::Float64(rotate.into())),
+            now_ms,
+        )
+    }
+
+    /// Update `prop:rotate` on a spatial block as an independent undo step without cloning a
+    /// validation shadow document.
+    pub fn set_block_rotate_undo_step(
+        &mut self,
+        block_id: &str,
+        rotate: f64,
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        self.single_map_set_undo_step(
+            None,
+            block_id,
+            &super::block_target(block_id),
+            "prop:rotate".to_string(),
             SessionValue::Any(Any::Float64(rotate.into())),
             now_ms,
         )

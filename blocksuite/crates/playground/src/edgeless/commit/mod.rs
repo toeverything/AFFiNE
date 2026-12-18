@@ -145,38 +145,95 @@ impl PlaygroundView {
                     return;
                 }
                 let constrained_world = (start_world.0 + dx_f32, start_world.1 + dy_f32);
-                let painted = self.edgeless.authoring.painted_items.clone();
-                let commit = self.page_mut().ok().and_then(|page| {
-                    page.structural_edit(now_ms, move |page| {
-                        let excluded = mindmap_drag_exclusions(page, &mindmap_drags)?;
-                        initial.retain(|item| !excluded.contains(item.id.as_str()));
-                        let frame_updates =
-                            compute_frame_membership_updates(&painted, &initial, constrained_world);
-                        for (surface, id, r, original) in &stationary {
-                            if excluded.contains(id.as_str()) {
-                                continue;
-                            }
-                            page.materialize_shape_position(
-                                surface,
-                                id,
-                                original.as_ref(),
-                                [r.x.into(), r.y.into(), r.w.into(), r.h.into()],
+                let fast_single_item = if mindmap_drags.is_empty()
+                    && stationary.is_empty()
+                    && initial.len() == 1
+                    && compute_frame_membership_updates(
+                        &self.edgeless.authoring.painted_items,
+                        &initial,
+                        constrained_world,
+                    )
+                    .is_empty()
+                {
+                    let item = &initial[0];
+                    if item.kind.is_block()
+                        || (item.surface_id.is_some()
+                            && !matches!(
+                                item.kind,
+                                SpatialItemKind::Group | SpatialItemKind::Connector
+                            ))
+                    {
+                        Some(item.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let commit = if let Some(item) = fast_single_item {
+                    let r = item.rect;
+                    let xywh = [
+                        f64::from(r.x) + dx,
+                        f64::from(r.y) + dy,
+                        f64::from(r.w),
+                        f64::from(r.h),
+                    ];
+                    self.page_mut().ok().and_then(|page| {
+                        if item.kind.is_block() {
+                            page.set_block_xywh_undo_step(&item.id, xywh, now_ms)
+                                .ok()
+                                .flatten()
+                        } else if let Some(sid) = item.surface_id.as_deref() {
+                            page.set_surface_element_field_undo_step(
+                                sid,
+                                &item.id,
+                                "xywh",
+                                SessionValue::Any(Any::String(PageDocSession::format_xywh(xywh))),
                                 now_ms,
-                            )?;
+                            )
+                            .ok()
+                            .flatten()
+                        } else {
+                            None
                         }
-                        for item in &initial {
-                            super::gestures::write_item_delta(page, item, (dx, dy), now_ms)?;
-                        }
-                        for (frame_id, add_ids, remove_ids) in &frame_updates {
-                            page.update_frame_child_element_ids(
-                                frame_id, add_ids, remove_ids, now_ms,
-                            )?;
-                        }
-                        Ok(())
                     })
-                    .ok()
-                    .flatten()
-                });
+                } else {
+                    let painted = self.edgeless.authoring.painted_items.clone();
+                    self.page_mut().ok().and_then(|page| {
+                        page.structural_edit(now_ms, move |page| {
+                            let excluded = mindmap_drag_exclusions(page, &mindmap_drags)?;
+                            initial.retain(|item| !excluded.contains(item.id.as_str()));
+                            let frame_updates = compute_frame_membership_updates(
+                                &painted,
+                                &initial,
+                                constrained_world,
+                            );
+                            for (surface, id, r, original) in &stationary {
+                                if excluded.contains(id.as_str()) {
+                                    continue;
+                                }
+                                page.materialize_shape_position(
+                                    surface,
+                                    id,
+                                    original.as_ref(),
+                                    [r.x.into(), r.y.into(), r.w.into(), r.h.into()],
+                                    now_ms,
+                                )?;
+                            }
+                            for item in &initial {
+                                super::gestures::write_item_delta(page, item, (dx, dy), now_ms)?;
+                            }
+                            for (frame_id, add_ids, remove_ids) in &frame_updates {
+                                page.update_frame_child_element_ids(
+                                    frame_id, add_ids, remove_ids, now_ms,
+                                )?;
+                            }
+                            Ok(())
+                        })
+                        .ok()
+                        .flatten()
+                    })
+                };
                 if let Some(commit) = commit {
                     self.did_edgeless_doc_commit(commit, cx);
                 }
@@ -215,22 +272,23 @@ impl PlaygroundView {
                     return;
                 }
                 let commit = self.page_mut().ok().and_then(|page| {
-                    page.structural_edit(now_ms, move |page| {
-                        if is_block {
-                            page.set_block_rotate(&id, current_rotate, now_ms)?;
-                        } else if let Some(sid) = &surface_id {
-                            page.set_surface_element_field(
-                                sid,
-                                &id,
-                                "rotate",
-                                SessionValue::Any(Any::Float64(current_rotate.into())),
-                                now_ms,
-                            )?;
-                        }
-                        Ok(())
-                    })
-                    .ok()
-                    .flatten()
+                    if is_block {
+                        page.set_block_rotate_undo_step(&id, current_rotate, now_ms)
+                            .ok()
+                            .flatten()
+                    } else if let Some(sid) = &surface_id {
+                        page.set_surface_element_field_undo_step(
+                            sid,
+                            &id,
+                            "rotate",
+                            SessionValue::Any(Any::Float64(current_rotate.into())),
+                            now_ms,
+                        )
+                        .ok()
+                        .flatten()
+                    } else {
+                        None
+                    }
                 });
                 if let Some(commit) = commit {
                     self.did_edgeless_doc_commit(commit, cx);
@@ -943,5 +1001,213 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn single_drag_and_rotate_avoid_validation_shadow_while_connector_keeps_structural_edit() {
+        let (_, app, win, hw) = start_edgeless_toolbar_view();
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                let page = v.page_mut().unwrap();
+                page.add_surface_element(
+                    "surf",
+                    "free-conn",
+                    "aZ",
+                    SurfaceElementSpec::Connector {
+                        mode: 1,
+                        seed: 91,
+                        source: blocksuite_playground_doc::schema::ConnectorEndpointSpec::point(
+                            200.0, 200.0,
+                        ),
+                        target: blocksuite_playground_doc::schema::ConnectorEndpointSpec::point(
+                            360.0, 260.0,
+                        ),
+                        text: None,
+                        label_xywh: None,
+                    },
+                    100,
+                )
+                .unwrap();
+                // Reload the session so validation_shadow starts cold (None).
+                let bytes = page.encode_update_v1().unwrap();
+                let mut cold = PageDocSession::new(page.guid(), 42).unwrap();
+                cold.apply_remote_update_v1(&bytes).unwrap();
+                assert!(!cold.has_validation_shadow());
+                *v.page_mut().unwrap() = cold;
+                v.refresh_document();
+                cx.notify();
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                assert!(!v.page().unwrap().has_validation_shadow());
+
+                // 1. Single shape DragSelection keeps validation_shadow == None.
+                let shape = v
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|item| {
+                        item.surface_id.is_some()
+                            && !item.kind.is_block()
+                            && !matches!(
+                                item.kind,
+                                SpatialItemKind::Group | SpatialItemKind::Connector
+                            )
+                    })
+                    .unwrap()
+                    .clone();
+                let before_shape_xywh = find_surface_element(v.page_snapshot().unwrap(), &shape.id)
+                    .unwrap()
+                    .1
+                    .props["xywh"]
+                    .clone();
+                let (sx0, sy0) = shape.rect.center();
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::DragSelection {
+                    start_world: (sx0, sy0),
+                    current_world: (sx0 + 20.0, sy0 + 15.0),
+                    initial: vec![crate::edgeless::DragItemInitial {
+                        id: shape.id.clone(),
+                        kind: shape.kind,
+                        surface_id: shape.surface_id.clone(),
+                        rect: shape.rect,
+                        rotate_deg: shape.rotate_deg,
+                        connector_source: None,
+                        connector_target: None,
+                        connector_label_xywh: None,
+                    }],
+                    shift: false,
+                    alt_clone: false,
+                    pending_dblclick: None,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (sx0 + 20.0, sy0 + 15.0))), w, cx);
+                assert!(!v.page().unwrap().has_validation_shadow());
+                let after_shape_xywh = find_surface_element(v.page_snapshot().unwrap(), &shape.id)
+                    .unwrap()
+                    .1
+                    .props["xywh"]
+                    .clone();
+                assert_ne!(after_shape_xywh, before_shape_xywh);
+
+                // 2. Single shape RotateSelection keeps validation_shadow == None.
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::RotateSelection {
+                    id: shape.id.clone(),
+                    surface_id: shape.surface_id.clone(),
+                    is_block: false,
+                    center_world: shape.rect.center(),
+                    start_angle: 0.0,
+                    initial_rotate: 0.0,
+                    current_rotate: 35.0,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (40.0, 25.0))), w, cx);
+                assert!(!v.page().unwrap().has_validation_shadow());
+                assert_eq!(
+                    find_surface_element(v.page_snapshot().unwrap(), &shape.id)
+                        .unwrap()
+                        .1
+                        .props["rotate"]
+                        .as_f64(),
+                    Some(35.0)
+                );
+
+                // 3. Single block DragSelection + RotateSelection keep validation_shadow == None.
+                let block = v
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|item| item.kind.is_block())
+                    .unwrap()
+                    .clone();
+                let (bx0, by0) = block.rect.center();
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::DragSelection {
+                    start_world: (bx0, by0),
+                    current_world: (bx0 + 20.0, by0 + 15.0),
+                    initial: vec![crate::edgeless::DragItemInitial {
+                        id: block.id.clone(),
+                        kind: block.kind,
+                        surface_id: block.surface_id.clone(),
+                        rect: block.rect,
+                        rotate_deg: block.rotate_deg,
+                        connector_source: None,
+                        connector_target: None,
+                        connector_label_xywh: None,
+                    }],
+                    shift: false,
+                    alt_clone: false,
+                    pending_dblclick: None,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (bx0 + 20.0, by0 + 15.0))), w, cx);
+                assert!(!v.page().unwrap().has_validation_shadow());
+
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::RotateSelection {
+                    id: block.id.clone(),
+                    surface_id: None,
+                    is_block: true,
+                    center_world: block.rect.center(),
+                    start_angle: 0.0,
+                    initial_rotate: 0.0,
+                    current_rotate: 22.5,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (20.0, 15.0))), w, cx);
+                assert!(!v.page().unwrap().has_validation_shadow());
+
+                // 4. Single Connector drag still runs structural_edit (one undo step for both ends).
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::DragSelection {
+                    start_world: (0.0, 0.0),
+                    current_world: (30.0, 40.0),
+                    initial: vec![crate::edgeless::DragItemInitial {
+                        id: "free-conn".into(),
+                        kind: SpatialItemKind::Connector,
+                        surface_id: Some("surf".into()),
+                        rect: WorldRect::new(200.0, 200.0, 160.0, 60.0),
+                        rotate_deg: 0.0,
+                        connector_source: Some((None, Some([200.0, 200.0]))),
+                        connector_target: Some((None, Some([360.0, 260.0]))),
+                        connector_label_xywh: None,
+                    }],
+                    shift: false,
+                    alt_clone: false,
+                    pending_dblclick: None,
+                });
+                v.on_edgeless_left_up(&release(pointer(v, w, (30.0, 40.0))), w, cx);
+                assert!(v.page().unwrap().has_validation_shadow());
+                let moved_conn = find_surface_element(v.page_snapshot().unwrap(), "free-conn")
+                    .unwrap()
+                    .1
+                    .props
+                    .clone();
+                assert_eq!(
+                    moved_conn["source"]["position"],
+                    serde_json::json!([230, 240])
+                );
+                assert_eq!(
+                    moved_conn["target"]["position"],
+                    serde_json::json!([390, 300])
+                );
+
+                // One undo reverts both connector endpoints together.
+                assert!(v.page_mut().unwrap().undo().unwrap().is_some());
+                v.refresh_document();
+                let undone_conn = find_surface_element(v.page_snapshot().unwrap(), "free-conn")
+                    .unwrap()
+                    .1
+                    .props
+                    .clone();
+                assert_eq!(
+                    undone_conn["source"]["position"],
+                    serde_json::json!([200, 200])
+                );
+                assert_eq!(
+                    undone_conn["target"]["position"],
+                    serde_json::json!([360, 260])
+                );
+            })
+        })
+        .unwrap();
     }
 }

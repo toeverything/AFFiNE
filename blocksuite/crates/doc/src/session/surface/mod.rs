@@ -206,6 +206,39 @@ impl PageDocSession {
         Ok(self.record_commit(commit))
     }
 
+    /// Update one field on an existing surface element as an independent undo step without
+    /// cloning a validation shadow document.
+    pub fn set_surface_element_field_undo_step(
+        &mut self,
+        surface_block_id: &str,
+        element_id: &str,
+        field: impl Into<String>,
+        value: SessionValue,
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        let elements_target = TypeTarget::Path(
+            TypePath::root("blocks")
+                .key(surface_block_id)
+                .key("prop:elements")
+                .key("value"),
+        );
+        let target = TypeTarget::Path(
+            TypePath::root("blocks")
+                .key(surface_block_id)
+                .key("prop:elements")
+                .key("value")
+                .key(element_id),
+        );
+        self.single_map_set_undo_step(
+            Some(&elements_target),
+            element_id,
+            &target,
+            field.into(),
+            value,
+            now_ms,
+        )
+    }
+
     /// Format `[x, y, w, h]` into BlockSuite's wire `xywh` JSON string.
     pub fn format_xywh(xywh: [f64; 4]) -> String {
         let fmt = |v: f64| {

@@ -1,5 +1,6 @@
 use y_octo::{
-    SessionCommit, SessionOriginKind, SessionTxOrigin, TextAttributes, TypePath, TypeTarget,
+    SessionCommit, SessionOriginKind, SessionReadValue, SessionTxOrigin, SessionValue,
+    TextAttributes, TypePath, TypeTarget,
 };
 
 use super::{DocResult, PageCommit, PageDocSession, SelectionSnapshot};
@@ -24,6 +25,59 @@ impl PageDocSession {
     /// Current nesting depth of open local transactions (`0` when idle).
     pub fn tx_depth(&self) -> usize {
         self.session.tx_depth()
+    }
+
+    /// Return `true` when this session holds a cached validation shadow document.
+    pub fn has_validation_shadow(&self) -> bool {
+        self.validation_shadow.borrow().is_some()
+    }
+
+    /// Write one field on an existing map target as an independent tracked undo step without
+    /// cloning a validation shadow document.
+    pub(in crate::session) fn single_map_set_undo_step(
+        &mut self,
+        parent_target: Option<&TypeTarget>,
+        target_key: &str,
+        target: &TypeTarget,
+        key: String,
+        value: SessionValue,
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        if self.session.tx_depth() > 0 {
+            if self.in_untracked_tx.get() {
+                return Err(DocError::InvalidState(
+                    "cannot nest tracked structural_edit inside an untracked transaction".into(),
+                ));
+            }
+            self.session.map_set(target, key, value)?;
+            return Ok(None);
+        }
+        let parent = parent_target.unwrap_or(&self.blocks_target);
+        if !matches!(
+            self.session.get_map_value(parent, target_key)?,
+            Some(SessionReadValue::Map(_))
+        ) {
+            return Err(DocError::InvalidState(format!(
+                "map target {target_key} is missing or not a map"
+            )));
+        }
+        self.stop_capturing()?;
+        self.advance_time(now_ms)?;
+        self.session.begin_tx(SessionTxOrigin::Tracked)?;
+        let result = self.session.map_set(target, key, value);
+        let commit = self.session.commit_tx();
+        let stop_result = self.stop_capturing();
+        if result.is_err() || commit.is_err() || stop_result.is_err() {
+            *self.validation_shadow.get_mut() = None;
+            if self.session.tx_depth() == 0 {
+                self.registration_order.get_mut().raw_mutation = true;
+            }
+            self.invalidate_after_inner_mut();
+        }
+        stop_result?;
+        result?;
+        let commit = commit?;
+        Ok(self.record_commit(commit))
     }
 
     /// Validate the entire compound operation against the same CRDT state before opening
@@ -604,6 +658,283 @@ mod tests {
             page.structural_edit(4, |p| insert(p, 2, "C", 4))?;
             assert_eq!(page.read_page_title()?.as_deref(), Some("ABC"));
         }
+        Ok(())
+    }
+
+    fn spatial_page() -> DocResult<PageDocSession> {
+        let mut page = page()?;
+        page.add_block(
+            "note",
+            BlockSpec::Note {
+                xywh: Some("[10,20,300,200]".into()),
+            },
+            Some("root"),
+            None,
+            1,
+        )?;
+        page.add_block("surf", BlockSpec::Surface, Some("root"), None, 1)?;
+        page.add_surface_element(
+            "surf",
+            "shape-1",
+            "a0",
+            crate::schema::SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: "[40,50,120,80]".into(),
+                seed: 7,
+                filled: true,
+                text: None,
+            },
+            1,
+        )?;
+        page.session
+            .clear_stack_history(page.undo_stack_id, true, true)?;
+        assert!(!page.has_validation_shadow());
+        Ok(page)
+    }
+
+    #[derive(Clone, Copy)]
+    enum SingleWriteKind {
+        BlockXywh,
+        BlockRotate,
+        SurfaceXywh,
+        SurfaceRotate,
+    }
+
+    fn run_single_write(
+        page: &mut PageDocSession,
+        kind: SingleWriteKind,
+        now_ms: u64,
+    ) -> DocResult<super::PageCommit> {
+        use y_octo::{Any, SessionValue};
+        match kind {
+            SingleWriteKind::BlockXywh => {
+                page.set_block_xywh_undo_step("note", [110.0, 120.0, 300.0, 200.0], now_ms)
+            }
+            SingleWriteKind::BlockRotate => page.set_block_rotate_undo_step("note", 45.0, now_ms),
+            SingleWriteKind::SurfaceXywh => page.set_surface_element_field_undo_step(
+                "surf",
+                "shape-1",
+                "xywh",
+                SessionValue::Any(Any::String(PageDocSession::format_xywh([
+                    140.0, 150.0, 120.0, 80.0,
+                ]))),
+                now_ms,
+            ),
+            SingleWriteKind::SurfaceRotate => page.set_surface_element_field_undo_step(
+                "surf",
+                "shape-1",
+                "rotate",
+                SessionValue::Any(Any::Float64(30.0.into())),
+                now_ms,
+            ),
+        }
+    }
+
+    #[test]
+    fn single_map_set_undo_step_isolates_same_ms_typing_without_shadow() -> DocResult {
+        for kind in [
+            SingleWriteKind::BlockXywh,
+            SingleWriteKind::BlockRotate,
+            SingleWriteKind::SurfaceXywh,
+            SingleWriteKind::SurfaceRotate,
+        ] {
+            let mut page = spatial_page()?;
+            insert(&mut page, 1, "B", 100)?;
+            assert!(run_single_write(&mut page, kind, 100)?.is_some());
+            assert!(!page.has_validation_shadow());
+            insert(&mut page, 2, "C", 100)?;
+
+            assert_eq!(page.read_page_title()?.as_deref(), Some("ABC"));
+            assert!(page.undo()?.is_some());
+            assert_eq!(page.read_page_title()?.as_deref(), Some("AB"));
+            assert!(page.undo()?.is_some());
+            assert_eq!(page.read_page_title()?.as_deref(), Some("AB"));
+            assert!(page.undo()?.is_some());
+            assert_eq!(page.read_page_title()?.as_deref(), Some("A"));
+            assert!(!page.can_undo());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn single_map_set_undo_step_closes_open_history_group() -> DocResult {
+        let mut page = spatial_page()?;
+        let group = HistoryGroupId::next();
+        grouped_insert(&mut page, group, 1, "B", 10)?;
+        assert!(page.is_history_group_open(group));
+        assert!(
+            page.set_block_xywh_undo_step("note", [50.0, 60.0, 300.0, 200.0], 11)?
+                .is_some()
+        );
+        assert!(!page.is_history_group_open(group));
+
+        assert!(page.undo()?.is_some());
+        assert_eq!(page.read_page_title()?.as_deref(), Some("AB"));
+        assert!(page.undo()?.is_some());
+        assert_eq!(page.read_page_title()?.as_deref(), Some("A"));
+        assert!(!page.can_undo());
+        Ok(())
+    }
+
+    #[test]
+    fn single_map_set_undo_step_handles_nested_tracked_and_untracked_tx() -> DocResult {
+        let mut page = spatial_page()?;
+        let nested_commit = page.structural_edit(20, |p| {
+            assert!(
+                p.set_block_xywh_undo_step("note", [80.0, 90.0, 300.0, 200.0], 20)?
+                    .is_none()
+            );
+            assert!(
+                p.set_surface_element_field_undo_step(
+                    "surf",
+                    "shape-1",
+                    "rotate",
+                    y_octo::SessionValue::Any(y_octo::Any::Float64(15.0.into())),
+                    20,
+                )?
+                .is_none()
+            );
+            Ok(())
+        })?;
+        assert!(nested_commit.is_some());
+
+        let untracked_err =
+            page.untracked_edit(|p| p.set_block_rotate_undo_step("note", 10.0, 30).map(drop));
+        assert!(untracked_err.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn single_map_set_undo_step_missing_or_non_map_target_has_zero_side_effects() -> DocResult {
+        use y_octo::{Any, SessionValue, TypePath, TypeTarget};
+        for case in [
+            "missing_block",
+            "non_map_block",
+            "missing_surface",
+            "missing_element",
+            "non_map_element",
+        ] {
+            let mut page = spatial_page()?;
+            if case == "non_map_block" {
+                page.inner_mut().map_set(
+                    &TypeTarget::Path(TypePath::root("blocks")),
+                    "scalar-block".into(),
+                    SessionValue::Any(Any::String("bad".into())),
+                )?;
+            } else if case == "non_map_element" {
+                page.inner_mut().map_set(
+                    &TypeTarget::Path(
+                        TypePath::root("blocks")
+                            .key("surf")
+                            .key("prop:elements")
+                            .key("value"),
+                    ),
+                    "scalar-elem".into(),
+                    SessionValue::Any(Any::String("bad".into())),
+                )?;
+            }
+            page.session
+                .clear_stack_history(page.undo_stack_id, true, true)?;
+            let group = HistoryGroupId::next();
+            grouped_insert(&mut page, group, 1, "B", 100)?;
+            insert(&mut page, 2, "C", 200)?;
+
+            let err = match case {
+                "missing_block" => {
+                    page.set_block_xywh_undo_step("missing", [1.0, 2.0, 3.0, 4.0], 10_000)
+                }
+                "non_map_block" => page.set_block_rotate_undo_step("scalar-block", 12.0, 10_000),
+                "missing_surface" => page.set_surface_element_field_undo_step(
+                    "missing-surf",
+                    "shape-1",
+                    "rotate",
+                    SessionValue::Any(Any::Float64(12.0.into())),
+                    10_000,
+                ),
+                "missing_element" => page.set_surface_element_field_undo_step(
+                    "surf",
+                    "missing-elem",
+                    "rotate",
+                    SessionValue::Any(Any::Float64(12.0.into())),
+                    10_000,
+                ),
+                _ => page.set_surface_element_field_undo_step(
+                    "surf",
+                    "scalar-elem",
+                    "rotate",
+                    SessionValue::Any(Any::Float64(12.0.into())),
+                    10_000,
+                ),
+            };
+            assert!(err.is_err(), "{case}");
+
+            // Clock and capture window stay intact so typing at 250 ms merges with 200 ms.
+            insert(&mut page, 3, "D", 250)?;
+            assert!(page.undo()?.is_some());
+            assert_eq!(page.read_page_title()?.as_deref(), Some("AB"), "{case}");
+            assert!(page.undo()?.is_some());
+            assert_eq!(page.read_page_title()?.as_deref(), Some("A"), "{case}");
+            assert!(!page.can_undo(), "{case}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn single_map_set_undo_step_matches_structural_edit_and_replays_warm_shadow() -> DocResult {
+        let mut fast = spatial_page()?;
+        let base_bytes = fast.encode_update_v1()?;
+        let mut structural = spatial_page()?;
+
+        let fast_commit = fast
+            .set_block_xywh_undo_step("note", [200.0, 210.0, 300.0, 200.0], 50)?
+            .unwrap();
+        let structural_commit = structural
+            .structural_edit(50, |p| {
+                p.set_block_xywh("note", [200.0, 210.0, 300.0, 200.0], 50)
+                    .map(drop)
+            })?
+            .unwrap();
+        assert_eq!(fast_commit.update, structural_commit.update);
+        assert!(!fast.has_validation_shadow());
+
+        let mut peer_fast = PageDocSession::new(fast.guid(), 2)?;
+        let mut peer_structural = PageDocSession::new(fast.guid(), 2)?;
+        peer_fast.apply_remote_update_v1(&base_bytes)?;
+        peer_structural.apply_remote_update_v1(&base_bytes)?;
+        peer_fast.apply_remote_update_v1(&fast_commit.update)?;
+        peer_structural.apply_remote_update_v1(&structural_commit.update)?;
+        assert_eq!(
+            peer_fast.encode_state_vector_v1()?,
+            peer_structural.encode_state_vector_v1()?
+        );
+        assert_eq!(
+            peer_fast.read_page_snapshot()?,
+            peer_structural.read_page_snapshot()?
+        );
+
+        let fast_undo = fast.undo()?.unwrap();
+        let structural_undo = structural.undo()?.unwrap();
+        assert_eq!(fast_undo.update, structural_undo.update);
+        let fast_redo = fast.redo()?.unwrap();
+        let structural_redo = structural.redo()?.unwrap();
+        assert_eq!(fast_redo.update, structural_redo.update);
+
+        // Warm shadow receives queued delta and replays cleanly on the next structural_edit.
+        fast.structural_edit(60, |p| insert(p, 1, "B", 60))?;
+        assert!(fast.has_validation_shadow());
+        assert!(
+            fast.set_surface_element_field_undo_step(
+                "surf",
+                "shape-1",
+                "rotate",
+                y_octo::SessionValue::Any(y_octo::Any::Float64(60.0.into())),
+                70,
+            )?
+            .is_some()
+        );
+        assert!(fast.has_validation_shadow());
+        fast.structural_edit(80, |p| insert(p, 2, "C", 80))?;
+        assert_eq!(fast.read_page_title()?.as_deref(), Some("ABC"));
         Ok(())
     }
 }
