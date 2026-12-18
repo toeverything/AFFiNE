@@ -121,7 +121,7 @@ impl PlaygroundView {
     }
 
     /// The shown page as the view read it last, shared without a copy.
-    pub fn shared_page_snapshot(&self) -> Option<Rc<PageSnapshot>> {
+    pub fn shared_page_snapshot(&self) -> Option<std::sync::Arc<PageSnapshot>> {
         self.snapshot.clone()
     }
 

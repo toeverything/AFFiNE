@@ -616,7 +616,7 @@ impl EditorHandle {
     }
 
     /// The page that the pane shows, as its editor read it last.
-    pub fn read_page(&self, cx: &App) -> Result<Rc<PageSnapshot>, EditorError> {
+    pub fn read_page(&self, cx: &App) -> Result<Arc<PageSnapshot>, EditorError> {
         let (view, _) = self.view(cx)?;
         view.read(cx)
             .shared_page_snapshot()

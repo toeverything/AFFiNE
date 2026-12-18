@@ -425,7 +425,7 @@ fn multi_file_picker_ordering_cancel_readonly_and_capability_gating() {
             let summary_after_del = {
                 let page = v.state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
                 page.delete_block_subtree("note", "p-a", 99).unwrap();
-                let snap = Rc::new(page.read_page_snapshot().unwrap());
+                let snap = page.read_page_snapshot_arc().unwrap();
                 v.snapshot = Some(snap);
                 note_summary(v)
             };

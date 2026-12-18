@@ -1,4 +1,4 @@
-use std::rc::{Rc, Weak};
+use std::sync::{Arc, Weak};
 
 use blocksuite_playground_doc::read::{PageSnapshot, TableData};
 
@@ -17,13 +17,13 @@ struct CachedTail {
 }
 
 impl TableEmptyTailCache {
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.entry = None;
     }
 
     pub(super) fn get_or_compute(
         &mut self,
-        snapshot: &Rc<PageSnapshot>,
+        snapshot: &Arc<PageSnapshot>,
         page_generation: u64,
         doc_rev: u64,
         block_id: &str,
@@ -37,13 +37,13 @@ impl TableEmptyTailCache {
                 && entry
                     .snapshot
                     .upgrade()
-                    .is_some_and(|cached| Rc::ptr_eq(&cached, snapshot))
+                    .is_some_and(|cached| Arc::ptr_eq(&cached, snapshot))
         });
         if !matches {
             self.clear();
         }
         let entry = self.entry.get_or_insert_with(|| CachedTail {
-            snapshot: Rc::downgrade(snapshot),
+            snapshot: Arc::downgrade(snapshot),
             page_generation,
             doc_rev,
             block_id: block_id.to_owned(),
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn steady_drag_scans_each_requested_axis_once_in_120_moves() {
-        let snapshot = Rc::new(
+        let snapshot = Arc::new(
             page_with_table(&[&["keep", ""], &["", ""], &["", ""]])
                 .read_page_snapshot()
                 .unwrap(),
@@ -170,8 +170,8 @@ mod tests {
     #[test]
     fn cache_invalidates_on_each_key_change_and_clear() {
         let page = page_with_table(&[&["", ""], &["", ""]]);
-        let first = Rc::new(page.read_page_snapshot().unwrap());
-        let second = Rc::new((*first).clone());
+        let first = Arc::new(page.read_page_snapshot().unwrap());
+        let second = Arc::new((*first).clone());
         let mut cache = TableEmptyTailCache::default();
         let mut calls = 0;
         for (snapshot, generation, rev, block_id, clear, expected) in [
@@ -203,9 +203,9 @@ mod tests {
         let mut peer = PageDocSession::new("table-drag", 18).unwrap();
         peer.apply_remote_update_v1(&local.encode_update_v1().unwrap())
             .unwrap();
-        let mut snapshot = Rc::new(local.read_page_snapshot().unwrap());
+        let mut snapshot = Arc::new(local.read_page_snapshot().unwrap());
         let mut cache = TableEmptyTailCache::default();
-        let lookup = |cache: &mut TableEmptyTailCache, snapshot: &Rc<PageSnapshot>, rev, row| {
+        let lookup = |cache: &mut TableEmptyTailCache, snapshot: &Arc<PageSnapshot>, rev, row| {
             cache.get_or_compute(snapshot, 1, rev, "tail", row, || {
                 table(snapshot).empty_table_tail(row)
             })
@@ -219,17 +219,17 @@ mod tests {
         local
             .apply_remote_update_v1(&peer.encode_update_v1().unwrap())
             .unwrap();
-        snapshot = Rc::new(local.read_page_snapshot().unwrap());
+        snapshot = Arc::new(local.read_page_snapshot().unwrap());
         assert_eq!(lookup(&mut cache, &snapshot, 2, true), 0);
         assert_eq!(lookup(&mut cache, &snapshot, 2, false), 0);
 
-        assert_eq!(Rc::strong_count(&snapshot), 1);
-        let before = Rc::downgrade(&snapshot);
+        assert_eq!(Arc::strong_count(&snapshot), 1);
+        let before = Arc::downgrade(&snapshot);
         local
             .splice_table_cell_text("tail", &row, &col, 0, 4, "", 5)
             .unwrap()
             .unwrap();
-        *Rc::make_mut(&mut snapshot) = local.read_page_snapshot().unwrap();
+        *Arc::make_mut(&mut snapshot) = local.read_page_snapshot().unwrap();
         assert!(before.upgrade().is_none());
         assert_eq!(lookup(&mut cache, &snapshot, 3, true), 2);
         assert_eq!(lookup(&mut cache, &snapshot, 3, false), 1);

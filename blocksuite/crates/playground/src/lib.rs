@@ -209,7 +209,7 @@ pub struct PlaygroundView {
     pub(crate) state: DocState,
     pub(crate) room: Option<RoomRuntime>,
     pub(crate) page_id: Option<String>,
-    pub(crate) snapshot: Option<Rc<PageSnapshot>>,
+    pub(crate) snapshot: Option<std::sync::Arc<PageSnapshot>>,
     pub(crate) preedit_snapshot_cache:
         std::cell::RefCell<Option<editor_session::CachedPreeditSnapshot>>,
     pub(crate) page_titles: BTreeMap<String, String>,
@@ -3397,7 +3397,7 @@ pub(crate) mod tests {
             let (snapshot, _) = session.frame();
             assert!(snapshot.elements.contains_key("edgeless.surface.collect"));
             let (new_page, new_layouts) = session.view(cached);
-            assert!(Rc::ptr_eq(&new_page, &page));
+            assert!(std::sync::Arc::ptr_eq(&new_page, &page));
             assert!(Rc::ptr_eq(&new_layouts, &layouts));
             session.view(|v, _| assert_eq!(v.edgeless.last_frame_relayouts, 0));
         }

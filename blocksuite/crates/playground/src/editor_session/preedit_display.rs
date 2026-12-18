@@ -1,7 +1,7 @@
 //! What a Page composition shows: the preedit in one leaf block ([`TextPreedit`]) or a
 //! patched copy of the page, and which blocks a layout pass marks when that changes.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, PageSnapshot, RichText},
@@ -52,19 +52,29 @@ impl ShownPreedit {
 
 /// Cached body-preedit snapshot keyed by exact identity of the base snapshot, revisions,
 /// active content scope, replacement endpoints, and preedit text (zero hash collisions,
-/// strong `Rc` prevents ABA pointer reuse).
+/// strong `Arc` prevents ABA pointer reuse).
 pub(crate) struct CachedPreeditSnapshot {
-    base: Rc<PageSnapshot>,
+    base: Arc<PageSnapshot>,
     doc_rev: u64,
     page_rev: u64,
     scope_root: Option<String>,
     start: DocPoint,
     end: DocPoint,
     text: String,
-    patched: Rc<PageSnapshot>,
+    patched: Arc<PageSnapshot>,
 }
 
 impl PlaygroundView {
+    /// Drop all internal strong and weak references to the cached [`PageSnapshot`] before
+    /// reading from `SnapshotReadCache`, so exclusive `Arc::get_mut` patching succeeds
+    /// without cloning the page tree.
+    pub(crate) fn drop_snapshot_holders_before_refresh(&mut self) {
+        self.snapshot = None;
+        self.preedit_snapshot_cache.borrow_mut().take();
+        self.external_drop_gaps.clear();
+        self.edgeless.note_headers.clear();
+        self.table_empty_tail_cache.clear();
+    }
     /// The text of the block where the composition starts: the stored text before the start,
     /// the preedit, and the stored text after the end.
     fn composed_text(&self, start: &DocPoint, end: &DocPoint) -> Option<RichText> {
@@ -188,10 +198,10 @@ impl PlaygroundView {
     /// Cached body-preedit snapshot shared across frames while base snapshot, revisions,
     /// content scope, replacement endpoints, and preedit text remain identical.
     /// Inline table/database preedit and non-composing states clear the cache immediately.
-    pub(crate) fn preedit_snapshot_rc(&self) -> Option<Rc<PageSnapshot>> {
+    pub(crate) fn preedit_snapshot_rc(&self) -> Option<Arc<PageSnapshot>> {
         if self.has_inline_preedit() {
             self.preedit_snapshot_cache.borrow_mut().take();
-            return self.preedit_snapshot().map(Rc::new);
+            return self.preedit_snapshot().map(Arc::new);
         }
         let Some(pre) = self
             .editor
@@ -216,7 +226,7 @@ impl PlaygroundView {
             ContentScope::SpatialBlock(id) => Some(id),
         };
         if let Some(cached) = self.preedit_snapshot_cache.borrow().as_ref()
-            && Rc::ptr_eq(&cached.base, base)
+            && Arc::ptr_eq(&cached.base, base)
             && cached.doc_rev == self.doc_rev
             && cached.page_rev == page_rev
             && cached.scope_root.as_deref() == scope_root
@@ -224,21 +234,21 @@ impl PlaygroundView {
             && cached.end == end
             && cached.text == pre.text
         {
-            return Some(Rc::clone(&cached.patched));
+            return Some(Arc::clone(&cached.patched));
         }
-        let Some(patched) = self.preedit_snapshot().map(Rc::new) else {
+        let Some(patched) = self.preedit_snapshot().map(Arc::new) else {
             self.preedit_snapshot_cache.borrow_mut().take();
             return None;
         };
         *self.preedit_snapshot_cache.borrow_mut() = Some(CachedPreeditSnapshot {
-            base: Rc::clone(base),
+            base: Arc::clone(base),
             doc_rev: self.doc_rev,
             page_rev,
             scope_root: scope_root.map(str::to_owned),
             start,
             end,
             text: pre.text.clone(),
-            patched: Rc::clone(&patched),
+            patched: Arc::clone(&patched),
         });
         Some(patched)
     }

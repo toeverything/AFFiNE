@@ -424,7 +424,7 @@ fn kanban_same_lane_and_cross_lane_drag_settle_and_single_undo() {
             page.move_database_row(&db_id, "r4", Some("r2"), NoGroup, 50)
                 .unwrap();
             page.stop_capturing().unwrap();
-            v.snapshot = Some(std::rc::Rc::new(page.read_page_snapshot().unwrap()));
+            v.snapshot = Some(page.read_page_snapshot_arc().unwrap());
             v.env_rev += 1;
             cx.notify();
         })
@@ -552,7 +552,7 @@ fn table_row_and_column_drag_reorder_with_single_undo() {
                 .unwrap();
             page.reorder_database_view_column(&db_id, "v-table", "col-end", 1, 101)
                 .unwrap();
-            let snap = std::rc::Rc::new(page.read_page_snapshot().unwrap());
+            let snap = page.read_page_snapshot_arc().unwrap();
             v.snapshot = Some(snap);
             v.env_rev += 1;
             cx.notify();

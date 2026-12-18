@@ -434,7 +434,7 @@ impl PlaygroundView {
         }
         let render_snapshot = self
             .preedit_snapshot_rc()
-            .unwrap_or_else(|| Rc::clone(&snapshot));
+            .unwrap_or_else(|| std::sync::Arc::clone(&snapshot));
         let preedit_nonce = self.editor.preedit_nonce();
         let editing_selection = self
             .edgeless

@@ -159,7 +159,7 @@ fn kanban_and_grouped_table_drag_write_manually_card_sort_and_zero_popover_flash
             )
             .unwrap();
             page.stop_capturing().unwrap();
-            v.snapshot = Some(std::rc::Rc::new(page.read_page_snapshot().unwrap()));
+            v.snapshot = Some(page.read_page_snapshot_arc().unwrap());
             v.env_rev += 1;
             cx.notify();
         })
@@ -187,7 +187,7 @@ fn kanban_and_grouped_table_drag_write_manually_card_sort_and_zero_popover_flash
             page.set_database_view_filter(&db_id, "v-kanban", None, 62)
                 .unwrap();
             page.stop_capturing().unwrap();
-            v.snapshot = Some(std::rc::Rc::new(page.read_page_snapshot().unwrap()));
+            v.snapshot = Some(page.read_page_snapshot_arc().unwrap());
             v.env_rev += 1;
             cx.notify();
         })

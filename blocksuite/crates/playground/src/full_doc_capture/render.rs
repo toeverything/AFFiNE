@@ -30,7 +30,7 @@ pub(super) enum Content {
     Canvas {
         state: Box<EdgelessCanvasState>,
         origin: (f32, f32),
-        snapshot: Rc<PageSnapshot>,
+        snapshot: std::sync::Arc<PageSnapshot>,
         /// The `(env_rev, preview_rev)` of the scene preparation. Every band renders with them.
         /// The preview revision is process-wide, and a change between bands would lay the notes
         /// out again in the capture window and change the pixels of later bands.
@@ -262,7 +262,7 @@ impl Content {
                     Self::Canvas {
                         state,
                         origin,
-                        snapshot: Rc::clone(snapshot),
+                        snapshot: std::sync::Arc::clone(snapshot),
                         revisions,
                         utc_offset_minutes,
                     },

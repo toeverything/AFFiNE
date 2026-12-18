@@ -9,7 +9,8 @@ pub(super) use surface_block::{PaintSurfaceBlock, SyncedDocCard, prepare_surface
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    rc::{Rc, Weak},
+    rc::Rc,
+    sync::{Arc, Weak},
 };
 
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode, PageSnapshot};
@@ -227,10 +228,17 @@ pub struct NoteHeaderIndexCache {
 }
 
 impl NoteHeaderIndexCache {
-    pub fn sync(&mut self, doc_epoch: u64, page_id: &str, doc_rev: u64, snap: &Rc<PageSnapshot>) {
+    pub fn clear(&mut self) {
+        self.source = None;
+        self.first_page_note = None;
+        self.notes.clear();
+        self.surface_embeds.clear();
+    }
+
+    pub fn sync(&mut self, doc_epoch: u64, page_id: &str, doc_rev: u64, snap: &Arc<PageSnapshot>) {
         if let Some((epoch, page, rev, weak)) = &self.source
             && (*epoch, page.as_str(), *rev) == (doc_epoch, page_id, doc_rev)
-            && std::ptr::eq(weak.as_ptr(), Rc::as_ptr(snap))
+            && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(snap))
         {
             return;
         }
@@ -264,7 +272,7 @@ impl NoteHeaderIndexCache {
                 _ => {}
             }
         }
-        self.source = Some((doc_epoch, page_id.to_owned(), doc_rev, Rc::downgrade(snap)));
+        self.source = Some((doc_epoch, page_id.to_owned(), doc_rev, Arc::downgrade(snap)));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -884,8 +892,8 @@ mod tests {
 
     fn note_header_snapshot(
         notes: impl IntoIterator<Item = (String, NoteDisplayMode)>,
-    ) -> Rc<PageSnapshot> {
-        Rc::new(PageSnapshot {
+    ) -> Arc<PageSnapshot> {
+        Arc::new(PageSnapshot {
             doc_id: "doc".into(),
             surface_ref_registration: Default::default(),
             root: Some(BlockNode {
@@ -959,7 +967,7 @@ mod tests {
         let first = note_header_snapshot([("a".into(), NoteDisplayMode::Both)]);
         let other = note_header_snapshot([("b".into(), NoteDisplayMode::Both)]);
         // (epoch, page, revision, snapshot, indexed note, index kept)
-        let steps: [(u64, &str, u64, &Rc<PageSnapshot>, &str, bool); 6] = [
+        let steps: [(u64, &str, u64, &Arc<PageSnapshot>, &str, bool); 6] = [
             (0, "p", 1, &first, "a", false),
             (0, "p", 1, &first, "a", true),
             // Another allocation under the same epoch, page, and revision rebuilds it.

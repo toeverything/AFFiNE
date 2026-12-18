@@ -1032,11 +1032,11 @@ mod tests {
                             let start = ui::clock_now();
                             let shown = view
                                 .preedit_snapshot_rc()
-                                .unwrap_or_else(|| Rc::clone(&base));
+                                .unwrap_or_else(|| std::sync::Arc::clone(&base));
                             elapsed += ui::clock_now().duration_since(start);
                             copies += INLINE_SNAPSHOT_CLONES.with(Cell::get) - before;
-                            assert!(Rc::ptr_eq(&base, &shown), "{field}");
-                            assert!(Rc::ptr_eq(
+                            assert!(std::sync::Arc::ptr_eq(&base, &shown), "{field}");
+                            assert!(std::sync::Arc::ptr_eq(
                                 &base,
                                 &view.shared_page_snapshot().expect("base snapshot")
                             ));
@@ -1095,7 +1095,7 @@ mod tests {
                         view.replace_and_mark_text_in_range(Some(5..9), MARK, None, w, cx);
                         let base = view.shared_page_snapshot().expect("base snapshot");
                         let shown = view.preedit_snapshot_rc().expect("rich-text preedit");
-                        assert!(!Rc::ptr_eq(&base, &shown));
+                        assert!(!std::sync::Arc::ptr_eq(&base, &shown));
                         assert_eq!(cell_text(&base), "Cell text");
                         assert_eq!(cell_text(&shown), "Cell 字");
                         assert!(view.finish_inline_targets(end, Some(w), Some(cx)));

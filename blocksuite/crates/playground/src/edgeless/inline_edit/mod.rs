@@ -94,7 +94,7 @@ pub(super) fn surface_element_label_style(kind: &SurfaceElementKind) -> Option<S
 }
 
 pub(crate) struct ActiveOverlayTarget {
-    pub(crate) snapshot: Rc<PageSnapshot>,
+    pub(crate) snapshot: std::sync::Arc<PageSnapshot>,
     pub(crate) layout: Rc<FlowLayout>,
     pub(crate) transform: Option<OverlayScreenTransform>,
     pub(crate) content_bounds: Option<FlowRect>,

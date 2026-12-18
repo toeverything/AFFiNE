@@ -97,7 +97,7 @@ impl PlaygroundView {
         label_history_window: Option<&ui::Window>,
     ) {
         self.table_axis_ids.clear();
-        self.preedit_snapshot_cache.borrow_mut().take();
+        self.drop_snapshot_holders_before_refresh();
         self.dirty_text = None;
         let pages = self.state.workspace.list_pages_shared().ok();
         if let Some(ref pages) = pages {
@@ -144,9 +144,8 @@ impl PlaygroundView {
             .page_id
             .as_deref()
             .and_then(|id| self.state.workspace.page(id))
-            .and_then(|page| page.read_page_snapshot().ok())
-            .filter(|snapshot| snapshot.root.is_some())
-            .map(Rc::new);
+            .and_then(|page| page.read_page_snapshot_arc().ok())
+            .filter(|snapshot| snapshot.root.is_some());
         self.doc_rev += 1;
         // Invalidate cached paint-only database hover so stale row_id/rects after Undo or remote
         // edits can never be painted or clicked while the pointer is stationary.
@@ -230,7 +229,7 @@ impl PlaygroundView {
                     .state
                     .workspace
                     .page(&page.id)
-                    .and_then(|s| s.read_page_snapshot().ok())
+                    .and_then(|s| s.read_page_snapshot_arc().ok())
                 {
                     let snippet = extract_page_snippet(&snap);
                     let next_rev = match cached_preview {
@@ -239,7 +238,7 @@ impl PlaygroundView {
                                 && prev.snippet == snippet
                                 && prev.updated_at_ms == updated_ms
                                 && self.default_doc_directory.doc_snapshot(&doc_id).as_deref()
-                                    == Some(&snap) =>
+                                    == Some(snap.as_ref()) =>
                         {
                             prev.revision
                         }
@@ -258,8 +257,7 @@ impl PlaygroundView {
                             revision: next_rev,
                         },
                     );
-                    self.default_doc_directory
-                        .upsert_snapshot(doc_id, std::sync::Arc::new(snap));
+                    self.default_doc_directory.upsert_snapshot(doc_id, snap);
                     self.page_dir_sync.upsert(
                         &page.id,
                         current_rev,
@@ -1109,7 +1107,7 @@ mod tests {
                 assert!(view.preedit_snapshot_rc().is_none());
                 assert!(view.preedit_snapshot_cache.borrow().is_none());
 
-                // 1) Active body preedit caches Rc<PageSnapshot> across repeated calls.
+                // 1) Active body preedit caches Arc<PageSnapshot> across repeated calls.
                 view.replace_and_mark_text_in_range(None, "你好", None, w, cx);
                 let owned = view.display_text().expect("composing display_text");
                 assert!(matches!(owned, Cow::Owned(_)));
@@ -1117,12 +1115,15 @@ mod tests {
 
                 let first = view.preedit_snapshot_rc().expect("cached preedit");
                 let second = view.preedit_snapshot_rc().expect("cached preedit hit");
-                assert!(Rc::ptr_eq(&first, &second), "same preedit must hit cache");
+                assert!(
+                    std::sync::Arc::ptr_eq(&first, &second),
+                    "same preedit must hit cache"
+                );
 
                 // 2a) Changing preedit text invalidates cache.
                 view.replace_and_mark_text_in_range(None, "你好世界", None, w, cx);
                 let after_text = view.preedit_snapshot_rc().expect("rebuilt after text");
-                assert!(!Rc::ptr_eq(&first, &after_text));
+                assert!(!std::sync::Arc::ptr_eq(&first, &after_text));
                 assert_eq!(
                     crate::editor_session::text_content(after_text.block("p1").unwrap()),
                     Some("hello你好世界 world")
@@ -1136,7 +1137,7 @@ mod tests {
                 .unwrap();
                 view.editor.preedit.as_mut().unwrap().replacement = new_rep;
                 let after_anchor = view.preedit_snapshot_rc().expect("rebuilt after anchor");
-                assert!(!Rc::ptr_eq(&after_text, &after_anchor));
+                assert!(!std::sync::Arc::ptr_eq(&after_text, &after_anchor));
                 assert_eq!(
                     crate::editor_session::text_content(after_anchor.block("p1").unwrap()),
                     Some("你好世界hello world")
@@ -1145,7 +1146,7 @@ mod tests {
                 // 2c) Bumping doc_rev invalidates cache.
                 view.doc_rev += 1;
                 let after_doc_rev = view.preedit_snapshot_rc().expect("rebuilt after doc_rev");
-                assert!(!Rc::ptr_eq(&after_anchor, &after_doc_rev));
+                assert!(!std::sync::Arc::ptr_eq(&after_anchor, &after_doc_rev));
 
                 // 2d) Remote/local mutation bumping page_rev invalidates cache.
                 view.page_mut()
@@ -1153,13 +1154,13 @@ mod tests {
                     .insert_text("p1", "prop:text", 11, "!", 100)
                     .unwrap();
                 let after_page_rev = view.preedit_snapshot_rc().expect("rebuilt after page_rev");
-                assert!(!Rc::ptr_eq(&after_doc_rev, &after_page_rev));
+                assert!(!std::sync::Arc::ptr_eq(&after_doc_rev, &after_page_rev));
 
                 // 2e) Switching active_content_scope invalidates cache.
                 view.mode = PlaygroundMode::Edgeless;
                 view.edgeless_readonly_selection_target = Some(("note".into(), true));
                 let after_scope = view.preedit_snapshot_rc().expect("rebuilt after scope");
-                assert!(!Rc::ptr_eq(&after_page_rev, &after_scope));
+                assert!(!std::sync::Arc::ptr_eq(&after_page_rev, &after_scope));
                 view.mode = PlaygroundMode::Page;
                 view.edgeless_readonly_selection_target = None;
 
@@ -1184,7 +1185,7 @@ mod tests {
                     view.preedit_snapshot_cache.borrow().is_none(),
                     "inline preedit must clear body snapshot cache"
                 );
-                assert!(!Rc::ptr_eq(&after_scope, &inline_snap));
+                assert!(!std::sync::Arc::ptr_eq(&after_scope, &inline_snap));
                 let cell_text = match &inline_snap.block("t1").unwrap().content {
                     BlockContent::Table(t) => t
                         .cells

@@ -475,7 +475,7 @@ impl PlaygroundView {
     pub(crate) fn active_overlay_target(
         &self,
     ) -> Option<(
-        Rc<PageSnapshot>,
+        std::sync::Arc<PageSnapshot>,
         Rc<FlowLayout>,
         Option<OverlayScreenTransform>,
     )> {

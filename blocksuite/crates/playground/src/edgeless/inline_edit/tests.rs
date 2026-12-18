@@ -156,9 +156,7 @@ fn appended_typing_preserves_imported_shape_label_marks() {
                 .unwrap()
                 .apply_remote_update_v1(&diff)
                 .unwrap();
-            view.snapshot = Some(std::rc::Rc::new(
-                view.page().unwrap().read_page_snapshot().unwrap(),
-            ));
+            view.snapshot = Some(view.page().unwrap().read_page_snapshot_arc().unwrap());
             view.doc_rev += 1;
             cx.notify();
         })
@@ -587,7 +585,7 @@ fn legacy_label_format_binds_selection_across_peer_prepend_and_v1_reopen() {
                     .unwrap()
                     .unwrap();
                 local.apply_remote_update_v1(&commit.update).unwrap();
-                view.snapshot = Some(std::rc::Rc::new(local.read_page_snapshot().unwrap()));
+                view.snapshot = Some(local.read_page_snapshot_arc().unwrap());
                 view.doc_rev += 1;
                 view.edgeless_refresh_label_editor_from_snapshot(None);
                 let editor = view.edgeless.authoring.label_editor().unwrap();
@@ -916,7 +914,7 @@ mod remote_locks {
     fn sync_label_snapshot(view: &mut crate::PlaygroundView, update: &[u8]) {
         let local = view.page_mut().unwrap();
         local.apply_remote_update_v1(update).unwrap();
-        view.snapshot = Some(std::rc::Rc::new(local.read_page_snapshot().unwrap()));
+        view.snapshot = Some(local.read_page_snapshot_arc().unwrap());
         view.doc_rev += 1;
         view.edgeless_refresh_label_editor_from_snapshot(None);
     }

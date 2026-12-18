@@ -546,38 +546,36 @@ impl PlaygroundView {
     }
 
     pub(super) fn refresh_text_block(&mut self, id: &str) -> bool {
-        let Some(page) = self.page() else {
+        if self.page().is_none() {
+            return false;
+        }
+        let Some(old_node) = self.snapshot.as_ref().and_then(|s| s.block(id)) else {
             return false;
         };
-        let Ok((rich, value)) = page.read_editable_text(id) else {
-            return false;
+        let key = match &old_node.content {
+            BlockContent::Page { .. } => "prop:title",
+            BlockContent::Paragraph { .. }
+            | BlockContent::List { .. }
+            | BlockContent::Code { .. } => "prop:text",
+            _ => return false,
         };
-        // Drop any cached preedit base Rc before Rc::make_mut so commits mutate in place
-        // instead of cloning the full PageSnapshot.
-        self.preedit_snapshot_cache.borrow_mut().take();
-        let Some(node) = self
-            .snapshot
-            .as_mut()
-            .and_then(|s| Rc::make_mut(s).root_block_mut(id))
+        let old_has_math = node_has_math(old_node);
+        // Release all internal snapshot holders before reading so SnapshotReadCache patches
+        // the single dirty block in place without cloning the page tree.
+        self.drop_snapshot_holders_before_refresh();
+        let Some(next) = self
+            .page()
+            .and_then(|page| page.read_page_snapshot_arc().ok())
+            .filter(|snapshot| snapshot.root.is_some())
         else {
             return false;
         };
-        let old_has_math = node_has_math(node);
-        let key = match &mut node.content {
-            BlockContent::Page { title } => {
-                *title = rich;
-                "prop:title"
-            }
-            BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
-                *text = rich;
-                "prop:text"
-            }
-            BlockContent::Code { text, .. } => {
-                *text = rich.plain;
-                "prop:text"
-            }
-            _ => return false,
+        let Some(new_node) = next.block(id) else {
+            self.snapshot = Some(next);
+            return false;
         };
+        let new_has_math = node_has_math(new_node);
+        self.snapshot = Some(next);
         if let Some(changed) = &mut self.dirty_text {
             changed.insert(if key == "prop:title" {
                 "\0title".to_owned()
@@ -585,8 +583,6 @@ impl PlaygroundView {
                 id.to_owned()
             });
         }
-        let new_has_math = node_has_math(node);
-        node.props.insert(key.into(), value);
         self.doc_rev += 1;
         self.advance_math_cache(self.doc_rev - 1, old_has_math, new_has_math);
         true
@@ -696,9 +692,10 @@ impl PlaygroundView {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
-    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{BlockSpec, ParagraphType},
+    };
     use ui::{
         AppContext as _, Application, EntityInputHandler as _, HeadlessPlatform, WindowOptions,
     };
@@ -774,9 +771,9 @@ mod tests {
                     // A leaf paragraph shows its preedit without a copy of the page.
                     assert!(view.preedit_snapshot_rc().is_none());
                     assert!(view.body_text_preedit().is_some());
-                    let before_ptr = Rc::as_ptr(view.snapshot.as_ref().unwrap());
+                    let before_ptr = std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap());
                     view.replace_text_in_range(None, "好", w, cx);
-                    let after_ptr = Rc::as_ptr(view.snapshot.as_ref().unwrap());
+                    let after_ptr = std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap());
                     if before_ptr == after_ptr {
                         reused_count += 1;
                     }
@@ -794,6 +791,169 @@ mod tests {
                     "all 100 CJK commits must reuse PageSnapshot in place without CoW clone"
                 );
                 assert_eq!(view.doc_rev, 302);
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn snapshot_arc_in_place_reuse_drop_holders_and_external_isolation() {
+        let mut state = DocState::new("snap-arc-reuse", 78).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Arc Reuse", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Arc Reuse".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .unwrap();
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "hello".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        page.add_block(
+            "c1",
+            BlockSpec::Code {
+                language: Some("rust".into()),
+                text: "fn main() {}".into(),
+                caption: "cap".into(),
+            },
+            Some("note"),
+            None,
+            4,
+        )
+        .unwrap();
+        page.add_block(
+            "t1",
+            BlockSpec::Table {
+                rows: vec![vec!["a".into(), "".into()], vec!["".into(), "".into()]],
+            },
+            Some("note"),
+            None,
+            5,
+        )
+        .unwrap();
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(PlaygroundView::new)
+                })
+            })
+            .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                view.set_document(state, cx);
+                let width = view.current_page_geometry(f32::from(w.viewport_size().width));
+                assert!(view.ensure_layout(width.column_width, w).is_some());
+
+                // 1. Warm external_drop_gaps cache, then commit: must still release strong Arc and patch in place.
+                let _ =
+                    view.external_doc_drop("doc:other", ui::point(ui::px(400.0), ui::px(220.0)));
+                let ptr0 = std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap());
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p1", 5)));
+                view.replace_text_in_range(None, "!", w, cx);
+                assert_eq!(
+                    std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()),
+                    ptr0,
+                    "first keystroke after warm external_drop_gaps must reuse Arc in place"
+                );
+                view.replace_text_in_range(None, "?", w, cx);
+                assert_eq!(
+                    std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()),
+                    ptr0,
+                    "consecutive keystrokes must reuse Arc in place"
+                );
+
+                // 2. Caption edit reuses Arc in place.
+                view.focus_caption("c1".into(), None, 1, false, w, cx);
+                view.replace_text_in_range(None, "2", w, cx);
+                assert_eq!(
+                    std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()),
+                    ptr0,
+                    "caption edit must reuse Arc in place"
+                );
+                let _ = view.finish_caption_editor(
+                    crate::overlays::InlineTargetEnd::CommitPreedit,
+                    Some(cx),
+                );
+
+                // 3. Table cell edit reuses Arc in place.
+                let (row_id, col_id) =
+                    match &view.snapshot.as_ref().unwrap().block("t1").unwrap().content {
+                        BlockContent::Table(t) => {
+                            (t.rows[0].row_id.clone(), t.columns[0].column_id.clone())
+                        }
+                        _ => panic!("expected table"),
+                    };
+                let commit = view
+                    .page_mut()
+                    .unwrap()
+                    .splice_table_cell_text("t1", &row_id, &col_id, 1, 0, "b", 100)
+                    .unwrap()
+                    .unwrap();
+                view.did_table_cell_commit("t1", commit);
+                assert_eq!(
+                    std::sync::Arc::as_ptr(view.snapshot.as_ref().unwrap()),
+                    ptr0,
+                    "table cell edit must reuse Arc in place"
+                );
+
+                // 4. Same doc_rev with distinct preedit snapshot invalidates NoteHeaderIndexCache.
+                let snap_base = view.shared_page_snapshot().unwrap();
+                view.edgeless.note_headers.sync(
+                    view.doc_epoch,
+                    HOME_PAGE_ID,
+                    view.doc_rev,
+                    &snap_base,
+                );
+                let snap_other = std::sync::Arc::new((*snap_base).clone());
+                assert!(!std::sync::Arc::ptr_eq(&snap_base, &snap_other));
+                view.edgeless.note_headers.sync(
+                    view.doc_epoch,
+                    HOME_PAGE_ID,
+                    view.doc_rev,
+                    &snap_other,
+                );
+
+                // 5. External Arc holder keeps its snapshot immutable while edits rebuild a fresh Arc.
+                let held = view.shared_page_snapshot().unwrap();
+                drop(snap_base);
+                drop(snap_other);
+                assert_eq!(text_content(held.block("p1").unwrap()), Some("hello!?"));
+                view.editor.selection = Some(DocumentSelection::caret(DocPoint::new("p1", 7)));
+                view.replace_text_in_range(None, "X", w, cx);
+                let updated = view.shared_page_snapshot().unwrap();
+                assert!(!std::sync::Arc::ptr_eq(&held, &updated));
+                assert_eq!(text_content(held.block("p1").unwrap()), Some("hello!?"));
+                assert_eq!(text_content(updated.block("p1").unwrap()), Some("hello!?X"));
             })
             .unwrap();
         });

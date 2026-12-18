@@ -7,7 +7,7 @@
 //! undo step. A block drag whose pointer leaves the view ends here, and the host gets the
 //! document of the first top-level linked or synced card of the drag.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{
@@ -81,13 +81,13 @@ struct Gap {
 /// The insertion gaps of one layout of one snapshot, sorted by `y`. A pointer move finds its
 /// gap with a binary search. Only a new snapshot or a new layout builds the gaps again.
 pub(crate) struct DropGapIndex {
-    snapshot: Rc<PageSnapshot>,
+    snapshot: Arc<PageSnapshot>,
     layout: Rc<FlowLayout>,
     gaps: Vec<Gap>,
 }
 
 impl DropGapIndex {
-    fn build(snapshot: Rc<PageSnapshot>, layout: Rc<FlowLayout>, notes: &[&BlockNode]) -> Self {
+    fn build(snapshot: Arc<PageSnapshot>, layout: Rc<FlowLayout>, notes: &[&BlockNode]) -> Self {
         let rects: HashMap<&str, FlowRect> = layout
             .blocks
             .iter()
@@ -157,15 +157,19 @@ fn collect_gaps(
 pub(crate) struct DropGapCache(Option<DropGapIndex>);
 
 impl DropGapCache {
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
     fn index(
         &mut self,
-        snapshot: &Rc<PageSnapshot>,
+        snapshot: &Arc<PageSnapshot>,
         layout: &Rc<FlowLayout>,
         note: Option<&str>,
     ) -> &DropGapIndex {
         let index = match self.0.take() {
             Some(index)
-                if Rc::ptr_eq(&index.snapshot, snapshot) && Rc::ptr_eq(&index.layout, layout) =>
+                if Arc::ptr_eq(&index.snapshot, snapshot) && Rc::ptr_eq(&index.layout, layout) =>
             {
                 index
             }
@@ -192,7 +196,7 @@ fn flow_notes<'a>(snapshot: &'a PageSnapshot, note: Option<&str>) -> Vec<&'a Blo
 /// layout as `(x, y, width)`.
 fn flow_gap(
     cache: &mut DropGapCache,
-    snapshot: &Rc<PageSnapshot>,
+    snapshot: &Arc<PageSnapshot>,
     layout: &Rc<FlowLayout>,
     note: Option<&str>,
     local_y: f32,

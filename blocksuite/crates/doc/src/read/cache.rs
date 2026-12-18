@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     BlockContent, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock, RichText, SnapshotReadMode,
-    SnapshotReader, SurfaceElement, any_as_f64,
+    SnapshotReader, SurfaceElement, SurfaceElementKind, any_as_f64,
     cache_assemble::{
         CachedLeafBlock, CachedSurfaceElements, NodePath, SurfaceElementDirtyPatch,
         assemble_searchable_snapshot, assemble_snapshot, assign_numbered_indices,
@@ -45,6 +45,7 @@ pub(crate) struct SnapshotReadCache {
     assembled: Option<Arc<PageSnapshot>>,
     assembled_paths: HashMap<String, NodePath>,
     assembled_dirty_blocks: BTreeSet<String>,
+    assembled_dirty_surface_elements: BTreeMap<String, SurfaceElementDirtyPatch>,
     assembled_full_rebuild: bool,
     searchable_projector: Option<SearchableProjector>,
 }
@@ -68,6 +69,7 @@ impl SnapshotReadCache {
         self.assembled = None;
         self.assembled_paths.clear();
         self.assembled_dirty_blocks.clear();
+        self.assembled_dirty_surface_elements.clear();
         self.assembled_full_rebuild = false;
         self.searchable_projector = None;
     }
@@ -85,6 +87,7 @@ impl SnapshotReadCache {
         }
         self.surface_ids.remove(block_id);
         self.dirty_surface_elements.remove(block_id);
+        self.assembled_dirty_surface_elements.remove(block_id);
         if !self.dirty_blocks.contains(block_id) {
             self.dirty_blocks.insert(block_id.to_owned());
         }
@@ -105,8 +108,18 @@ impl SnapshotReadCache {
             .or_default();
         patch.membership_changed |= membership_changed;
         patch.dirty_ids.extend(el_ids.iter().cloned());
-        if !self.assembled_dirty_blocks.contains(sid) {
-            self.assembled_dirty_blocks.insert(sid.to_owned());
+        let whole_block_dirty = self.assembled_dirty_blocks.contains(sid)
+            && !self.assembled_dirty_surface_elements.contains_key(sid);
+        if !whole_block_dirty {
+            let assembled_patch = self
+                .assembled_dirty_surface_elements
+                .entry(sid.to_owned())
+                .or_default();
+            assembled_patch.membership_changed |= membership_changed;
+            assembled_patch.dirty_ids.extend(el_ids.iter().cloned());
+            if !self.assembled_dirty_blocks.contains(sid) {
+                self.assembled_dirty_blocks.insert(sid.to_owned());
+            }
         }
     }
 
@@ -249,9 +262,11 @@ impl PageDocSession {
                     &cache.leaves,
                     &cache.assembled_paths,
                     &cache.assembled_dirty_blocks,
+                    &cache.assembled_dirty_surface_elements,
                 )
             {
                 cache.assembled_dirty_blocks.clear();
+                cache.assembled_dirty_surface_elements.clear();
                 false
             } else {
                 true
@@ -275,6 +290,7 @@ impl PageDocSession {
             };
             cache.assembled = Some(Arc::new(snap));
             cache.assembled_dirty_blocks.clear();
+            cache.assembled_dirty_surface_elements.clear();
             cache.assembled_full_rebuild = false;
         }
         cache
@@ -679,6 +695,94 @@ pub(super) fn decode_surface_element(
     let el_json = JsonValue::Object(map);
     let el = SurfaceElement::from_properties(id.to_owned(), el_json.clone(), text);
     Ok((el_json, el))
+}
+
+/// Incrementally patch changed surface elements in place inside `node`. Returns `false`
+/// (fail-closed) when any invariant cannot be proven so the caller falls back to
+/// single-block patching.
+pub(super) fn try_patch_surface_node_elements(
+    node: &mut BlockNode,
+    sid: &str,
+    leaf: &CachedLeafBlock,
+    patch: &SurfaceElementDirtyPatch,
+) -> bool {
+    if node.id != sid
+        || node.flavour != "affine:surface"
+        || leaf.flavour != "affine:surface"
+        || !node.children.is_empty()
+        || !leaf.children.is_empty()
+        || patch.membership_changed
+    {
+        return false;
+    }
+    let (
+        BlockContent::Surface {
+            element_count: nc,
+            elements: node_els,
+        },
+        BlockContent::Surface {
+            element_count: lc,
+            elements: leaf_els,
+        },
+        Some(node_vals),
+        Some(leaf_vals),
+    ) = (
+        &mut node.content,
+        &leaf.content,
+        node.props
+            .get_mut("prop:elements")
+            .and_then(|v| v.as_object_mut()?.get_mut("value")?.as_object_mut()),
+        leaf.props
+            .get("prop:elements")
+            .and_then(|v| v.as_object()?.get("value")?.as_object()),
+    )
+    else {
+        return false;
+    };
+    let has_mindmap = |els: &[SurfaceElement]| {
+        els.iter()
+            .any(|el| matches!(el.kind, SurfaceElementKind::Mindmap(_)))
+    };
+    if node_els.len() != leaf_els.len()
+        || *nc != *lc
+        || node_vals.len() != leaf_vals.len()
+        || has_mindmap(node_els)
+        || has_mindmap(leaf_els)
+    {
+        return false;
+    }
+    let slots: Option<HashMap<&str, usize>> = (patch.dirty_ids.len() > 1).then(|| {
+        node_els
+            .iter()
+            .enumerate()
+            .filter(|(_, el)| patch.dirty_ids.contains(&el.id))
+            .map(|(i, el)| (el.id.as_str(), i))
+            .collect()
+    });
+    let mut updates = Vec::with_capacity(patch.dirty_ids.len());
+    for el_id in &patch.dirty_ids {
+        let idx = match &slots {
+            Some(map) => map.get(el_id.as_str()).copied(),
+            None => node_els.iter().position(|el| el.id == *el_id),
+        };
+        let Some(idx) = idx else {
+            return false;
+        };
+        if !leaf_els
+            .get(idx)
+            .is_some_and(|le| le.id == *el_id && le.index == node_els[idx].index)
+            || !leaf_vals.contains_key(el_id)
+        {
+            return false;
+        }
+        updates.push((idx, el_id));
+    }
+    for (idx, el_id) in updates {
+        node_els[idx] = leaf_els[idx].clone();
+        node_vals.insert(el_id.clone(), leaf_vals[el_id].clone());
+    }
+    node.version = leaf.version;
+    true
 }
 
 #[cfg(test)]
@@ -2523,6 +2627,224 @@ mod tests {
         page.insert_text("p-a", "prop:title", 0, "Updated ", 10)?;
         assert_eq!(page.read_page_title()?, Some("Updated A Title".into()));
         assert_eq!(page.read_page_snapshot()?.title(), "Updated A Title");
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_surface_element_patch_in_place_and_fallbacks_match_uncached() -> DocResult {
+        use crate::schema::MindmapNodeSpec;
+
+        let mut page = PageDocSession::new("doc:surface-inc", 51)?;
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Surface Inc".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block("surf", BlockSpec::Surface, Some("root"), None, 2)?;
+        for (i, id) in ["s1", "s2", "s3"].into_iter().enumerate() {
+            page.add_surface_element(
+                "surf",
+                id,
+                &format!("a{i}"),
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: format!("[{},0,100,60]", i * 120),
+                    seed: (i + 1) as i32,
+                    filled: true,
+                    text: Some(format!("shape {i}")),
+                },
+                (i + 3) as u64,
+            )?;
+        }
+
+        let snap0 = page.read_page_snapshot_arc()?;
+        let arc0_ptr = Arc::as_ptr(&snap0);
+        let els0_ptr = match &snap0.block("surf").unwrap().content {
+            BlockContent::Surface { elements, .. } => elements.as_ptr(),
+            _ => panic!("expected surface"),
+        };
+        drop(snap0);
+
+        // 1. Single-element xywh edit hits in-place Arc::get_mut AND in-place surface element patch.
+        page.set_surface_element_field(
+            "surf",
+            "s2",
+            "xywh",
+            SessionValue::Any(Any::String("[250,40,100,60]".into())),
+            10,
+        )?;
+        let snap1 = page.read_page_snapshot_arc()?;
+        assert_eq!(Arc::as_ptr(&snap1), arc0_ptr, "must reuse Arc in place");
+        let els1_ptr = match &snap1.block("surf").unwrap().content {
+            BlockContent::Surface { elements, .. } => elements.as_ptr(),
+            _ => panic!("expected surface"),
+        };
+        assert_eq!(
+            els1_ptr, els0_ptr,
+            "single-element patch must mutate Vec in place without cloning surface"
+        );
+        assert_eq!(*snap1, page.read_page_snapshot_uncached()?);
+        drop(snap1);
+
+        // 2. Interleaved read_page_title and read_searchable_page_snapshot preserve assembled dirty patch.
+        page.set_surface_element_field(
+            "surf",
+            "s1",
+            "xywh",
+            SessionValue::Any(Any::String("[15,25,100,60]".into())),
+            20,
+        )?;
+        assert_eq!(page.read_page_title()?, Some("Surface Inc".into()));
+        let _ = page.read_searchable_page_snapshot()?;
+        let snap2 = page.read_page_snapshot_arc()?;
+        assert_eq!(Arc::as_ptr(&snap2), arc0_ptr);
+        assert_eq!(*snap2, page.read_page_snapshot_uncached()?);
+        drop(snap2);
+
+        // 3. Whole-block dirty -> local element dirty must NOT downgrade from whole-block dirty.
+        page.set_block_prop("surf", "prop:customFlag", SessionValue::Any(Any::True), 30)?;
+        page.set_surface_element_field(
+            "surf",
+            "s3",
+            "xywh",
+            SessionValue::Any(Any::String("[400,50,100,60]".into())),
+            31,
+        )?;
+        assert!(
+            !page
+                .snapshot_cache_mut()
+                .assembled_dirty_surface_elements
+                .contains_key("surf"),
+            "whole-block dirty surface must not downgrade to element-only patch"
+        );
+        let snap3 = page.read_page_snapshot_arc()?;
+        assert_eq!(Arc::as_ptr(&snap3), arc0_ptr);
+        assert_eq!(
+            snap3.block("surf").unwrap().props.get("prop:customFlag"),
+            Some(&json!(true))
+        );
+        assert_eq!(*snap3, page.read_page_snapshot_uncached()?);
+        drop(snap3);
+
+        // 4. Local element dirty -> whole-block dirty upgrades cleanly.
+        page.set_surface_element_field(
+            "surf",
+            "s2",
+            "xywh",
+            SessionValue::Any(Any::String("[260,45,100,60]".into())),
+            40,
+        )?;
+        assert!(
+            page.snapshot_cache_mut()
+                .assembled_dirty_surface_elements
+                .contains_key("surf")
+        );
+        page.set_block_prop("surf", "prop:customFlag", SessionValue::Any(Any::False), 41)?;
+        assert!(
+            !page
+                .snapshot_cache_mut()
+                .assembled_dirty_surface_elements
+                .contains_key("surf")
+        );
+        let snap4 = page.read_page_snapshot_arc()?;
+        assert_eq!(Arc::as_ptr(&snap4), arc0_ptr);
+        assert_eq!(*snap4, page.read_page_snapshot_uncached()?);
+        drop(snap4);
+
+        // 5. z-order index change falls back to single-block patch and matches uncached.
+        page.set_surface_element_field(
+            "surf",
+            "s1",
+            "index",
+            SessionValue::Any(Any::String("z9".into())),
+            50,
+        )?;
+        let snap5 = page.read_page_snapshot_arc()?;
+        assert_eq!(Arc::as_ptr(&snap5), arc0_ptr);
+        assert_eq!(*snap5, page.read_page_snapshot_uncached()?);
+        drop(snap5);
+
+        // 6. Membership change (add + delete) falls back cleanly and matches uncached.
+        page.add_surface_element(
+            "surf",
+            "s4",
+            "b0",
+            SurfaceElementSpec::Shape {
+                shape_type: "ellipse".into(),
+                xywh: "[500,0,80,80]".into(),
+                seed: 4,
+                filled: true,
+                text: Some("added".into()),
+            },
+            60,
+        )?;
+        let snap6 = page.read_page_snapshot_arc()?;
+        assert_eq!(*snap6, page.read_page_snapshot_uncached()?);
+        drop(snap6);
+        page.remove_surface_element("surf", "s4", 65)?;
+        let snap6b = page.read_page_snapshot_arc()?;
+        assert_eq!(*snap6b, page.read_page_snapshot_uncached()?);
+        drop(snap6b);
+
+        // 7. Mindmap presence forces fallback to single-block patch (runs project_mindmap_owners).
+        page.add_surface_element(
+            "surf",
+            "mm1",
+            "c0",
+            SurfaceElementSpec::Mindmap {
+                seed: 5,
+                layout_type: 0,
+                style: 1,
+                children: vec![(
+                    "s1".into(),
+                    MindmapNodeSpec {
+                        index: "a0".into(),
+                        parent: None,
+                        collapsed: false,
+                    },
+                )],
+            },
+            70,
+        )?;
+        let snap7 = page.read_page_snapshot_arc()?;
+        assert_eq!(*snap7, page.read_page_snapshot_uncached()?);
+        drop(snap7);
+        page.set_surface_element_field(
+            "surf",
+            "s2",
+            "xywh",
+            SessionValue::Any(Any::String("[270,50,100,60]".into())),
+            75,
+        )?;
+        let snap7b = page.read_page_snapshot_arc()?;
+        assert_eq!(*snap7b, page.read_page_snapshot_uncached()?);
+        drop(snap7b);
+
+        // 8. Undo / redo parity against uncached reads.
+        page.stop_capturing()?;
+        page.set_surface_element_field(
+            "surf",
+            "s2",
+            "xywh",
+            SessionValue::Any(Any::String("[310,80,100,60]".into())),
+            90,
+        )?;
+        page.stop_capturing()?;
+        let _ = page.read_page_snapshot_arc()?;
+        assert!(page.undo()?.is_some());
+        assert_eq!(
+            *page.read_page_snapshot_arc()?,
+            page.read_page_snapshot_uncached()?
+        );
+        assert!(page.redo()?.is_some());
+        assert_eq!(
+            *page.read_page_snapshot_arc()?,
+            page.read_page_snapshot_uncached()?
+        );
         Ok(())
     }
 }

@@ -18,7 +18,7 @@ use crate::{
 use super::{
     BlockContent, BlockNode, DatabaseCellValue, DatabaseData, DatabaseRow, MAX_BLOCK_DEPTH,
     NoteDisplayMode, PageSnapshot, RichText, SurfaceRefRegistration, TableCell, TableData,
-    cache::{decode_surface_element, snapshot_reader},
+    cache::{decode_surface_element, snapshot_reader, try_patch_surface_node_elements},
 };
 
 #[derive(Default)]
@@ -361,7 +361,14 @@ pub(super) fn try_patch_assembled(
     leaves: &BTreeMap<String, CachedLeafBlock>,
     paths: &HashMap<String, NodePath>,
     dirty_ids: &BTreeSet<String>,
+    dirty_surface_elements: &BTreeMap<String, SurfaceElementDirtyPatch>,
 ) -> bool {
+    let patch_node = |node: &mut BlockNode, id: &str, leaf: &CachedLeafBlock| {
+        dirty_surface_elements
+            .get(id)
+            .is_some_and(|patch| try_patch_surface_node_elements(node, id, leaf, patch))
+            || patch_node_from_leaf(node, id, leaf)
+    };
     for id in dirty_ids {
         let (Some(leaf), Some(path)) = (leaves.get(id), paths.get(id)) else {
             return false;
@@ -371,7 +378,7 @@ pub(super) fn try_patch_assembled(
         };
         match target {
             ResolvedTarget::Top(node) => {
-                if !patch_node_from_leaf(node, id, leaf) {
+                if !patch_node(node, id, leaf) {
                     return false;
                 }
             }
@@ -379,7 +386,7 @@ pub(super) fn try_patch_assembled(
                 let Some(node) = parent.children.get_mut(slot) else {
                     return false;
                 };
-                if !patch_node_from_leaf(node, id, leaf) {
+                if !patch_node(node, id, leaf) {
                     return false;
                 }
                 if let BlockContent::Database(db) = &mut parent.content {

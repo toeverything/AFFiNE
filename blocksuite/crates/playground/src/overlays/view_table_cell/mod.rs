@@ -21,10 +21,10 @@ pub(crate) use pointer::TablePaintFrame;
 pub(crate) use tail_cache::TableEmptyTailCache;
 pub(crate) use touch_bar::TouchTableAxisScroll;
 
-use std::{ops::Range, rc::Rc};
+use std::ops::Range;
 
 use blocksuite_editor::inline_input::{TextSplice, Utf16ImeBuffer, utf16_len};
-use blocksuite_playground_doc::read::{BlockContent, TableData};
+use blocksuite_playground_doc::read::BlockContent;
 use ui::{Context, Window};
 
 use crate::{
@@ -455,44 +455,33 @@ impl PlaygroundView {
     }
 
     /// Incrementally refresh only a single `affine:table` block in `self.snapshot` via
-    /// O(1) `PageDocSession::read_table_block` and zero-clone `Option::take`, marking
-    /// only `block_id` in `self.dirty_text` so sibling blocks are reused untouched.
+    /// `SnapshotReadCache` in-place patching, marking only `block_id` in `self.dirty_text`
+    /// so sibling blocks are reused untouched.
     fn refresh_table_block(&mut self, block_id: &str) -> bool {
-        let Some(page) = self.page() else {
+        if self.page().is_none() {
             return false;
-        };
-        let Ok(Some(fresh_table)) = page.read_table_block(block_id) else {
-            return false;
-        };
-        let Some(root) = self
+        }
+        let has_table = self
             .snapshot
-            .as_mut()
-            .and_then(|s| Rc::make_mut(s).root.as_mut())
+            .as_ref()
+            .and_then(|s| s.block(block_id))
+            .is_some_and(|node| matches!(node.content, BlockContent::Table(_)));
+        if !has_table {
+            return false;
+        }
+        self.drop_snapshot_holders_before_refresh();
+        let Some(next) = self
+            .page()
+            .and_then(|page| page.read_page_snapshot_arc().ok())
+            .filter(|snapshot| snapshot.root.is_some())
         else {
             return false;
         };
-        fn replace_table(
-            node: &mut blocksuite_playground_doc::read::BlockNode,
-            id: &str,
-            table: &mut Option<TableData>,
-        ) -> bool {
-            if node.id == id {
-                if let Some(t) = table.take() {
-                    node.content = BlockContent::Table(t);
-                }
-                return true;
-            }
-            for child in &mut node.children {
-                if replace_table(child, id, table) {
-                    return true;
-                }
-            }
-            false
-        }
-        let mut slot = Some(fresh_table);
-        if !replace_table(root, block_id, &mut slot) {
+        if next.block(block_id).is_none() {
+            self.snapshot = Some(next);
             return false;
         }
+        self.snapshot = Some(next);
         if let Some(changed) = &mut self.dirty_text {
             changed.insert(block_id.to_owned());
         }

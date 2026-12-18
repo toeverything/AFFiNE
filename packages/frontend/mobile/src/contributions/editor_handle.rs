@@ -245,7 +245,7 @@ impl MobileEditorHandle {
     }
 
     /// The page that the editor shows, as it last read it, without copying.
-    pub fn read_page(&self, cx: &App) -> Result<Rc<PageSnapshot>, EditorError> {
+    pub fn read_page(&self, cx: &App) -> Result<std::sync::Arc<PageSnapshot>, EditorError> {
         let (view, _) = self.view(cx)?;
         view.read(cx)
             .shared_page_snapshot()

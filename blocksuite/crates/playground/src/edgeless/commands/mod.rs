@@ -230,10 +230,10 @@ impl PlaygroundView {
                 self.send_page_update(&id, commit.update);
             }
             self.dirty_text = None;
+            self.drop_snapshot_holders_before_refresh();
             self.snapshot = self
                 .page()
-                .and_then(|page| page.read_page_snapshot().ok())
-                .map(std::rc::Rc::new);
+                .and_then(|page| page.read_page_snapshot_arc().ok());
             self.doc_rev += 1;
             self.sync_caption_editor_from_snapshot();
             cx.notify();
@@ -1624,12 +1624,7 @@ mod tests {
                     .unwrap()
                     .apply_remote_update_v1(&remote_commit.update)
                     .unwrap();
-                view.snapshot = view
-                    .page()
-                    .unwrap()
-                    .read_page_snapshot()
-                    .ok()
-                    .map(std::rc::Rc::new);
+                view.snapshot = view.page().unwrap().read_page_snapshot_arc().ok();
                 view.edgeless_refresh_label_editor_from_snapshot(None);
 
                 view.replace_text_in_range(None, "文", window, cx);
@@ -1647,12 +1642,7 @@ mod tests {
                     .page_mut()
                     .unwrap()
                     .splice_surface_element_text(&surf_id, "sh-ime", "text", 0, 4, "aaaa", 250);
-                view.snapshot = view
-                    .page()
-                    .unwrap()
-                    .read_page_snapshot()
-                    .ok()
-                    .map(std::rc::Rc::new);
+                view.snapshot = view.page().unwrap().read_page_snapshot_arc().ok();
                 assert!(view.edgeless_begin_inline_edit("sh-ime", window, cx));
                 view.set_selected_text_range(2..3, window, cx);
                 view.replace_and_mark_text_in_range(None, "ni", None, window, cx);
@@ -1671,12 +1661,7 @@ mod tests {
                     .unwrap()
                     .apply_remote_update_v1(&shift_commit.update)
                     .unwrap();
-                view.snapshot = view
-                    .page()
-                    .unwrap()
-                    .read_page_snapshot()
-                    .ok()
-                    .map(std::rc::Rc::new);
+                view.snapshot = view.page().unwrap().read_page_snapshot_arc().ok();
                 view.edgeless_refresh_label_editor_from_snapshot(None);
                 view.replace_text_in_range(None, "文", window, cx);
                 view.edgeless_commit_inline_edit(window, cx);
