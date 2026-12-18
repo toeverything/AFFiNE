@@ -7,6 +7,7 @@ use ui::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, Length, MouseButton, MouseDownEvent,
     Overflow, SharedString, Window, div, point, prelude::*, px, size,
 };
+use ui_kit::LogicalStyled as _;
 
 use crate::{
     block_flow::{FlowRect, FormFactor, resolve_code_line_number_default},
@@ -93,7 +94,12 @@ impl CodeToolbarTarget {
     }
 }
 
-fn toggle_switch(suffix: &'static str, on: bool, palette: &Palette) -> AnyElement {
+fn toggle_switch(
+    suffix: &'static str,
+    on: bool,
+    direction: ui::Direction,
+    palette: &Palette,
+) -> AnyElement {
     let track_bg = if on { palette.brand } else { palette.border };
     let knob_x = if on { 14.0 } else { 2.0 };
     div()
@@ -114,7 +120,7 @@ fn toggle_switch(suffix: &'static str, on: bool, palette: &Palette) -> AnyElemen
                 .child(
                     div()
                         .absolute()
-                        .left(px(knob_x))
+                        .inset_s(px(knob_x), direction)
                         .top(px(2.0))
                         .w(px(12.0))
                         .h(px(12.0))
@@ -132,6 +138,7 @@ fn build_menu_row_shell(
     label: &'static str,
     toggle: Option<bool>,
     row_h: f32,
+    direction: ui::Direction,
     palette: &Palette,
 ) -> ui::Stateful<ui::Div> {
     // Use `flex_grow(1.0) + flex_basis(Auto)` (not `flex_1()` which sets `flex_basis: 0%`)
@@ -164,7 +171,7 @@ fn build_menu_row_shell(
         .snapshot_text(label);
     if let Some(on) = toggle {
         row = row
-            .child(toggle_switch(suffix, on, palette))
+            .child(toggle_switch(suffix, on, direction, palette))
             .snapshot_focused(on);
     }
     row
@@ -306,8 +313,16 @@ impl Overlays {
                 block_id: block_id.clone(),
                 action,
             };
-            let mut row =
-                build_menu_row_shell(suffix, open_seq, glyph, label, toggle, row_h, palette);
+            let mut row = build_menu_row_shell(
+                suffix,
+                open_seq,
+                glyph,
+                label,
+                toggle,
+                row_h,
+                scene.direction,
+                palette,
+            );
             if interactive {
                 row = row
                     .cursor_pointer()
@@ -341,6 +356,7 @@ impl Overlays {
                 Some(ui::snap_id!("root.canvas")),
             )
             .snapshot_focused(interactive);
+        root.style().direction = Some(scene.direction.into());
         root.style().max_size.width = Some(px(max_w).into());
         root.style().max_size.height = Some(px(max_h).into());
         root.style().overflow.x = Some(Overflow::Hidden);
@@ -535,6 +551,7 @@ mod tests {
                     self.label,
                     Some(true),
                     30.0,
+                    ui::Direction::Ltr,
                     &palette,
                 ));
             panel.style().max_size.width = Some(px(max_w).into());
@@ -634,6 +651,141 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    struct SwitchDirectionHost {
+        direction: ui::Direction,
+    }
+
+    impl Render for SwitchDirectionHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let palette = PlaygroundTheme::Light.palette();
+            let mut panel = div()
+                .w(px(236.0))
+                .p(px(CODE_MORE_MENU_PADDING))
+                .rounded(px(TOOLBAR_CHROME_RADIUS))
+                .bg(palette.panel)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .flex_col()
+                .snapshot(ui::snap_id!("overlay.code_more_menu"), None)
+                .child(build_menu_row_shell(
+                    "wrap",
+                    1,
+                    "WrapIcon",
+                    "Wrap",
+                    Some(false),
+                    30.0,
+                    self.direction,
+                    &palette,
+                ))
+                .child(build_menu_row_shell(
+                    "line_number",
+                    1,
+                    "NumberedListIcon",
+                    "Cancel line number",
+                    Some(true),
+                    30.0,
+                    self.direction,
+                    &palette,
+                ));
+            panel.style().direction = Some(self.direction.into());
+            div()
+                .size_full()
+                .p(px(12.0))
+                .bg(palette.background)
+                .child(panel)
+        }
+    }
+
+    #[test]
+    fn code_more_menu_toggle_switch_mirrors_knob_in_rtl() {
+        for (name, window_dir, scene_dir, expected_off_x, expected_on_x) in [
+            (
+                "ltr",
+                ui::Direction::Ltr,
+                ui::Direction::Ltr,
+                2.0_f32,
+                14.0_f32,
+            ),
+            (
+                "rtl",
+                ui::Direction::Rtl,
+                ui::Direction::Rtl,
+                14.0_f32,
+                2.0_f32,
+            ),
+            (
+                "ltr_root_rtl_scene",
+                ui::Direction::Ltr,
+                ui::Direction::Rtl,
+                14.0_f32,
+                2.0_f32,
+            ),
+        ] {
+            let platform = HeadlessPlatform::new(260, 104, 2.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::theme::register_bundled_fonts(cx).expect("register fonts");
+            });
+            let win = app
+                .update(|cx| {
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(0.0), px(0.0)),
+                                size(px(260.0), px(104.0)),
+                            ))),
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            window.set_root_layout_direction(window_dir);
+                            cx.new(|_| SwitchDirectionHost {
+                                direction: scene_dir,
+                            })
+                        },
+                    )
+                })
+                .expect("open window");
+            let hw = platform.windows().into_iter().next().expect("window");
+            platform.run_until_parked();
+            hw.request_frame();
+            platform.run_until_parked();
+
+            let (off_x, on_x) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    let snap = window.frame_snapshot();
+                    let scene = window.rendered_scene();
+                    let scale = window.scale_factor();
+                    let find_knob_x = |id: &str| {
+                        let track = snap.elements[id].bounds;
+                        let knob = scene
+                            .quads
+                            .iter()
+                            .find(|q| {
+                                (q.bounds.size.width.0 / scale - 12.0).abs() <= 0.5
+                                    && (q.bounds.size.height.0 / scale - 12.0).abs() <= 0.5
+                                    && (q.bounds.origin.y.0 / scale - (track.y + 2.0)).abs() <= 0.5
+                            })
+                            .unwrap_or_else(|| panic!("{name}: missing knob quad for {id}"));
+                        knob.bounds.origin.x.0 / scale - track.x
+                    };
+                    (
+                        find_knob_x("overlay.code_more_menu.wrap.toggle"),
+                        find_knob_x("overlay.code_more_menu.line_number.toggle"),
+                    )
+                })
+                .expect("inspect")
+            });
+            assert!(
+                (off_x - expected_off_x).abs() <= 0.5,
+                "{name}: expected off knob x={expected_off_x}, got {off_x}",
+            );
+            assert!(
+                (on_x - expected_on_x).abs() <= 0.5,
+                "{name}: expected on knob x={expected_on_x}, got {on_x}",
+            );
         }
     }
 }

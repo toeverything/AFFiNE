@@ -11,6 +11,7 @@ use ui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px, svg,
 };
+use ui_kit::LogicalStyled as _;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
@@ -221,6 +222,7 @@ pub(super) fn toggle_switch_snap(
         window,
         app,
     );
+    let dir = window.layout_direction();
     let pill = div()
         .relative()
         .w(px(SWITCH_WIDTH))
@@ -233,7 +235,7 @@ pub(super) fn toggle_switch_snap(
         .child(
             div()
                 .relative()
-                .left(px(knob_offset))
+                .inset_s(px(knob_offset), dir)
                 .flex_shrink(0.0)
                 .size(px(SWITCH_KNOB))
                 .rounded(px(SWITCH_KNOB * 0.5))
@@ -755,5 +757,188 @@ mod tests {
             assert!(icon_red > 5, "{theme:?} hover red icon");
             assert!(label_red > 5, "{theme:?} hover red label");
         }
+    }
+
+    struct RtlSwitchHost {
+        animated: bool,
+    }
+
+    impl ui::Render for RtlSwitchHost {
+        fn render(
+            &mut self,
+            window: &mut ui::Window,
+            cx: &mut ui::Context<Self>,
+        ) -> impl ui::IntoElement {
+            use crate::DesktopFlexExt as _;
+            use ui::{IntoElement as _, ParentElement, Styled, div};
+            let mode = ThemeMode::Light;
+            let palette = crate::palette_for(mode);
+            let mut stops = crate::settings_modal::controls::FocusStops::default();
+            let noop: std::rc::Rc<dyn Fn(bool, &mut ui::App)> = std::rc::Rc::new(|_, _| {});
+            let row = |label: &'static str, switch: ui::AnyElement| {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .text_size(px(13.0))
+                    .text_color(palette.text_primary)
+                    .child(label)
+                    .child(switch)
+            };
+            let off_switch = super::toggle_switch_snap(
+                "rtl-switch-off",
+                ui::snap_id!("rtl.switch.off"),
+                self.animated,
+                false,
+                mode,
+                &mut stops,
+                window,
+                cx,
+                noop.clone(),
+            )
+            .into_any_element();
+            let on_switch = super::toggle_switch_snap(
+                "rtl-switch-on",
+                ui::snap_id!("rtl.switch.on"),
+                true,
+                false,
+                mode,
+                &mut stops,
+                window,
+                cx,
+                noop,
+            )
+            .into_any_element();
+            div()
+                .size_full()
+                .p(px(16.0))
+                .bg(palette.bg_surface)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(16.0))
+                .child(row("Switch Off", off_switch))
+                .child(row("Switch On", on_switch))
+        }
+    }
+
+    #[test]
+    fn toggle_switch_mirrors_resting_and_animated_knob_in_rtl() {
+        use std::time::Duration;
+        use ui::{
+            AppContext, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, size,
+        };
+
+        let mut mid_x_by_dir = Vec::new();
+        for (name, direction, expected_off_x, expected_on_x) in [
+            ("ltr", ui::Direction::Ltr, 3.0_f32, 23.0_f32),
+            ("rtl", ui::Direction::Rtl, 23.0_f32, 3.0_f32),
+        ] {
+            let platform = HeadlessPlatform::new(260, 108, 2.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let (win, view) = app.update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                crate::set_desktop_motion_policy(cx, crate::MotionPolicy::LIVE);
+                let win = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(0.0), px(0.0)),
+                                size(px(260.0), px(108.0)),
+                            ))),
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            window.set_root_layout_direction(direction);
+                            cx.new(|_| RtlSwitchHost { animated: false })
+                        },
+                    )
+                    .expect("open window");
+                let view = win.entity(cx).expect("view entity");
+                (win, view)
+            });
+            let hw = platform.windows().into_iter().next().expect("window");
+            platform.run_until_parked();
+            hw.request_frame();
+            platform.run_until_parked();
+
+            let measure = || {
+                app.update(|cx| {
+                    win.update(cx, |_, window, _| {
+                        let snap = window.frame_snapshot();
+                        let scene = window.rendered_scene();
+                        let scale = window.scale_factor();
+                        let find_knob_x = |id: &str| {
+                            let track = snap.elements[id].bounds;
+                            let knob = scene
+                                .quads
+                                .iter()
+                                .find(|q| {
+                                    (q.bounds.size.width.0 / scale - super::SWITCH_KNOB).abs()
+                                        <= 0.5
+                                        && (q.bounds.size.height.0 / scale - super::SWITCH_KNOB)
+                                            .abs()
+                                            <= 0.5
+                                        && (q.bounds.origin.y.0 / scale
+                                            - (track.y + super::SWITCH_INSET))
+                                            .abs()
+                                            <= 0.5
+                                })
+                                .unwrap_or_else(|| panic!("{name}: missing knob quad for {id}"));
+                            knob.bounds.origin.x.0 / scale - track.x
+                        };
+                        (find_knob_x("rtl.switch.off"), find_knob_x("rtl.switch.on"))
+                    })
+                    .expect("measure")
+                })
+            };
+
+            let (off_x, on_x) = measure();
+            assert!(
+                (off_x - expected_off_x).abs() <= 0.5,
+                "{name}: expected resting off knob x={expected_off_x}, got {off_x}",
+            );
+            assert!(
+                (on_x - expected_on_x).abs() <= 0.5,
+                "{name}: expected resting on knob x={expected_on_x}, got {on_x}",
+            );
+
+            // Toggle the first switch on and sample a deterministic midpoint on the virtual clock.
+            app.update(|cx| {
+                view.update(cx, |host, cx| {
+                    host.animated = true;
+                    cx.notify();
+                });
+            });
+            hw.request_frame();
+            platform.run_until_parked();
+
+            platform.advance_clock(Duration::from_millis(60));
+            hw.request_frame();
+            platform.run_until_parked();
+            let (mid_x, _) = measure();
+            assert!(
+                mid_x > 3.5 && mid_x < 22.5,
+                "{name}: midpoint knob x={mid_x} must stay strictly between resting stops (3..23)",
+            );
+            mid_x_by_dir.push(mid_x);
+
+            platform.advance_clock(Duration::from_millis(200));
+            hw.request_frame();
+            platform.run_until_parked();
+            let (settled_x, _) = measure();
+            assert!(
+                (settled_x - expected_on_x).abs() <= 0.5,
+                "{name}: expected settled on knob x={expected_on_x}, got {settled_x}",
+            );
+        }
+        assert!(
+            (mid_x_by_dir[0] + mid_x_by_dir[1] - 26.0).abs() <= 0.5,
+            "midpoint must mirror across 46px track: ltr={}, rtl={}",
+            mid_x_by_dir[0],
+            mid_x_by_dir[1],
+        );
     }
 }

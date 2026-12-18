@@ -652,11 +652,7 @@ impl RenderOnce for SwitchGroup {
             sliding = active_motion;
             if sliding {
                 let count = self.items.len() as f32;
-                let opacity = if self.items[index].activate.is_some() {
-                    1.0
-                } else {
-                    0.6
-                };
+                let opacity = self.items[index].activate.as_ref().map_or(0.6, |_| 1.0);
                 group = group.relative().child(
                     ui::canvas(
                         |_, _, _| (),
@@ -666,8 +662,13 @@ impl RenderOnce for SwitchGroup {
                             let width = (bounds.size.width - inset * 2.0 - gap * (count - 1.0))
                                 .max(px(0.0))
                                 / count;
-                            let origin =
-                                bounds.origin + ui::point(inset + (width + gap) * position, inset);
+                            let visual_pos = if window.layout_direction().is_rtl() {
+                                (count - 1.0 - position).max(0.0)
+                            } else {
+                                position
+                            };
+                            let origin = bounds.origin
+                                + ui::point(inset + (width + gap) * visual_pos, inset);
                             let pill = ui::Bounds::new(origin, ui::size(width, px(m.item_height)));
                             let radius = px(m.radius - SWITCH_PADDING);
                             let shadows: Vec<_> =
@@ -791,5 +792,173 @@ impl RenderOnce for SwitchGroup {
                     None => option.cursor(ui::CursorStyle::Arrow).opacity(0.6),
                 }
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{rc::Rc, time::Duration};
+
+    use ui::{
+        AppContext, Application, Bounds, Context, Direction, HeadlessPlatform, IntoElement,
+        ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, point, px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        DesktopAppState, MotionPolicy, register_desktop_fonts, set_desktop_motion_policy,
+        workbench::DesktopShellView,
+    };
+
+    use super::{SETTINGS_SWITCH, SWITCH_PADDING, SwitchGroup, SwitchItem};
+
+    struct RadioHost {
+        shell: ui::Entity<DesktopShellView>,
+        selected: usize,
+    }
+
+    impl Render for RadioHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let noop: Rc<dyn Fn(&mut ui::App)> = Rc::new(|_| {});
+            let item = |idx: usize, id: &'static str, snap: ui::SnapshotId, label: &'static str| {
+                SwitchItem {
+                    id,
+                    snap,
+                    label,
+                    font_family: None,
+                    selected: self.selected == idx,
+                    focus: None,
+                    activate: Some(noop.clone()),
+                }
+            };
+            div()
+                .size_full()
+                .p(px(16.0))
+                .child(ui::ViewElement::new(SwitchGroup {
+                    shell: self.shell.clone(),
+                    metrics: SETTINGS_SWITCH,
+                    parent: None,
+                    items: vec![
+                        item(0, "radio-system", ui::snap_id!("radio.system"), "System"),
+                        item(1, "radio-light", ui::snap_id!("radio.light"), "Light"),
+                        item(2, "radio-dark", ui::snap_id!("radio.dark"), "Dark"),
+                    ],
+                }))
+        }
+    }
+
+    #[test]
+    fn radio_group_slider_mirrors_motion_in_rtl() {
+        let mut mid_rel_x = Vec::new();
+        for (name, direction) in [("ltr", Direction::Ltr), ("rtl", Direction::Rtl)] {
+            let platform = HeadlessPlatform::new(300, 80, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let (win, view) = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                set_desktop_motion_policy(cx, MotionPolicy::LIVE);
+                let win = cx
+                    .open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                point(px(0.0), px(0.0)),
+                                size(px(300.0), px(80.0)),
+                            ))),
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            window.set_root_layout_direction(direction);
+                            let shell = cx.new(|cx| {
+                                DesktopShellView::new(
+                                    DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02"),
+                                    cx,
+                                )
+                            });
+                            cx.new(|_| RadioHost { shell, selected: 0 })
+                        },
+                    )
+                    .expect("open window");
+                let view = win.entity(cx).expect("view entity");
+                (win, view)
+            });
+            let hw = platform.windows().into_iter().next().expect("window");
+            platform.run_until_parked();
+            hw.request_frame();
+            platform.run_until_parked();
+
+            let (sys_x, sys_y, dark_x, track_left, track_right, track_width) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    let snap = window.frame_snapshot();
+                    let sys = snap.elements["radio.system"].bounds;
+                    let dark = snap.elements["radio.dark"].bounds;
+                    let left = sys.x.min(dark.x) - SWITCH_PADDING;
+                    let right = (sys.x + sys.width).max(dark.x + dark.width) + SWITCH_PADDING;
+                    (sys.x, sys.y, dark.x, left, right, right - left)
+                })
+                .expect("bounds")
+            });
+
+            app.update(|cx| {
+                view.update(cx, |host, cx| {
+                    host.selected = 2;
+                    cx.notify();
+                });
+            });
+            hw.request_frame();
+            platform.run_until_parked();
+
+            platform.advance_clock(Duration::from_millis(60));
+            hw.request_frame();
+            platform.run_until_parked();
+
+            let (pill_x, rel_center) = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    let scale = window.scale_factor();
+                    let tokens = crate::theme_tokens_for(ThemeMode::Light);
+                    let active_color = crate::theme_color(
+                        tokens,
+                        "--affine-v2-switch-buttonBackground-active",
+                        tokens.text_primary,
+                    );
+                    let pill = window
+                        .rendered_scene()
+                        .quads
+                        .iter()
+                        .find(|q| {
+                            let x = q.bounds.origin.x.0 / scale;
+                            let y = q.bounds.origin.y.0 / scale;
+                            let h = q.bounds.size.height.0 / scale;
+                            q.background == active_color.into()
+                                && (h - SETTINGS_SWITCH.item_height).abs() <= 0.5
+                                && (y - sys_y).abs() <= 4.0
+                                && x >= track_left - 1.0
+                                && x <= track_right + 1.0
+                        })
+                        .unwrap_or_else(|| panic!("{name}: missing sliding RadioGroup pill quad"));
+                    let x = pill.bounds.origin.x.0 / scale;
+                    let w = pill.bounds.size.width.0 / scale;
+                    (x, (x - track_left) + w * 0.5)
+                })
+                .expect("measure")
+            });
+
+            if direction.is_rtl() {
+                assert!(
+                    pill_x < sys_x - 1.0 && pill_x > dark_x + 1.0,
+                    "{name}: RTL slider must move left from system ({sys_x}) toward dark ({dark_x}), got {pill_x}",
+                );
+            } else {
+                assert!(
+                    pill_x > sys_x + 1.0 && pill_x < dark_x - 1.0,
+                    "{name}: LTR slider must move right from system ({sys_x}) toward dark ({dark_x}), got {pill_x}",
+                );
+            }
+            mid_rel_x.push((rel_center, track_width));
+        }
+        let (ltr_center, track_w) = mid_rel_x[0];
+        let (rtl_center, _) = mid_rel_x[1];
+        assert!(
+            (ltr_center + rtl_center - track_w).abs() <= 1.0,
+            "RadioGroup midpoint must mirror across track width {track_w}: ltr={ltr_center}, rtl={rtl_center}",
+        );
     }
 }
