@@ -48,6 +48,7 @@ use ui::{
 use ui_tokens::{FONT_SANS, icons, illustrations::IllustrationId};
 
 use cache::ExplorerOrderCache;
+pub(crate) use cache::ExplorerOrderLru;
 pub(super) use confirm::{TrashPrompt, render_trash_prompt};
 pub(crate) use controls::Destination;
 use controls::{Controls, ControlsInner, DocAction, ExplorerState, Menu, Popup};
@@ -295,25 +296,23 @@ impl RenderOnce for DocsExplorer {
         let selecting = controls.state.read(app).selecting;
 
         let cached = (!overview).then(|| {
-            let state_handle = controls.state.clone();
-            self.shell.update(app, |shell, cx| {
-                let st = state_handle.read(cx);
-                ExplorerOrderCache::resolve(
-                    &st.order_cache,
-                    &mut shell.state.store,
-                    effective_ids,
-                    order,
-                    prefs.ascending,
-                    prefs.group_by.clone(),
-                    &st.collapsed_groups,
-                    selecting && writable,
-                    &st.selected,
-                    &today_date,
-                    theme,
-                    locale,
-                    &shell.state.display_language,
-                )
-            })
+            let shell = self.shell.read(app);
+            let st = controls.state.read(app);
+            shell.explorer_order_cache.borrow_mut().resolve(
+                &shell.state.store,
+                Some(&st.active_order),
+                effective_ids,
+                order,
+                prefs.ascending,
+                prefs.group_by.clone(),
+                &st.collapsed_groups,
+                selecting && writable,
+                &st.selected,
+                &today_date,
+                theme,
+                locale,
+                &shell.state.display_language,
+            )
         });
 
         let padding_x = match self.pane_width {

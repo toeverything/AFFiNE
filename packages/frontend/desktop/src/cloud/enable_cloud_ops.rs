@@ -267,6 +267,7 @@ impl DesktopShellView {
         if store.active_workspace_idx != index {
             store.workspace_buckets.insert(index, replica.bucket);
             self.state.switch_workspace(index);
+            self.explorer_order_cache.borrow_mut().clear();
         }
         self.state.store.sync_active_workspace_name_from_root();
         if let Some(former) = former.filter(|former| *former != index) {

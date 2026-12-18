@@ -422,6 +422,7 @@ impl DesktopShellView {
             self.state.switch_workspace(previous);
             return false;
         }
+        self.explorer_order_cache.borrow_mut().clear();
         self.state.peek_view.close();
         let mode = match reveal {
             BlockReveal::Edgeless { .. } => DocViewMode::Edgeless,

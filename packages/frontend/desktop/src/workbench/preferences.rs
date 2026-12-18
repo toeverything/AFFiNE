@@ -496,6 +496,7 @@ impl DesktopShellView {
         self.state.parked_layouts.remove(&deleted_id);
         self.editor_host.clear_workspace_blobs(&deleted_id);
         if is_active {
+            self.explorer_order_cache.borrow_mut().clear();
             let next_ws = self.state.store.active_workspace().id.clone();
             if was_last {
                 self.state.parked_layouts.clear();

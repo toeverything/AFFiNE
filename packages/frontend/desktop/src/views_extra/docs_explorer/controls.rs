@@ -59,7 +59,7 @@ pub(super) struct ExplorerState {
     pub(super) collapsed_groups: RevSet,
     pub(super) popup: Option<Popup>,
     pub(super) active_trigger_bounds: TriggerBounds,
-    pub(super) order_cache: RefCell<Option<ExplorerOrderCache>>,
+    pub(super) active_order: RefCell<Option<Rc<ExplorerOrderCache>>>,
     pub(super) tag_menu: RefCell<super::menu::TagMenuCache>,
     pub(super) tag_search_rev: u64,
 }

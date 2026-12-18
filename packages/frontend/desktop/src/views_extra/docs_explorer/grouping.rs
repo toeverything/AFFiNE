@@ -777,7 +777,7 @@ mod tests {
         DesktopAppState, DesktopShellView, palette_for, register_desktop_fonts,
         views_extra::{
             PaneLocation,
-            docs_explorer::cache::{ExplorerOrderCache, RevSet},
+            docs_explorer::cache::{ExplorerOrderLru, RevSet},
         },
     };
 
@@ -951,13 +951,13 @@ mod tests {
             created_ids.push(id);
         }
 
-        let slot = RefCell::new(None);
+        let mut lru = ExplorerOrderLru::default();
         let collapsed = RevSet::default();
         let empty = RevSet::default();
         let visible = Arc::clone(&state.store.views().visible);
-        let cached = ExplorerOrderCache::resolve(
-            &slot,
-            &mut state.store,
+        let cached = lru.resolve(
+            &state.store,
+            None,
             visible,
             super::super::DocOrder::Created,
             true,

@@ -13,7 +13,7 @@ use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
-    cache::{ExplorerOrderCache, RevSet},
+    cache::{ExplorerOrderLru, RevSet},
     tests::ExplorerShell,
 };
 use crate::{
@@ -22,17 +22,17 @@ use crate::{
 };
 
 fn resolve(
-    slot: &RefCell<Option<ExplorerOrderCache>>,
-    store: &mut DesktopDocStore,
+    slot: &RefCell<ExplorerOrderLru>,
+    store: &DesktopDocStore,
     ids: &[String],
     order: ExplorerOrder,
     ascending: bool,
     group_by: Option<ExplorerGroupBy>,
 ) -> super::cache::CachedExplorerOrder {
     let empty = RevSet::default();
-    ExplorerOrderCache::resolve(
-        slot,
+    slot.borrow_mut().resolve(
         store,
+        None,
         Arc::from(ids),
         order,
         ascending,
@@ -173,7 +173,7 @@ fn grouping_by_member_theme_and_template_handles_empty_buckets_and_cache_invalid
             .unwrap();
     }
 
-    let slot = RefCell::new(None);
+    let slot = RefCell::new(ExplorerOrderLru::default());
     let grp =
         |store: &mut DesktopDocStore, by: ExplorerGroupBy| -> Vec<(String, String, Vec<String>)> {
             resolve(&slot, store, &ids, ExplorerOrder::Title, true, Some(by))
@@ -332,7 +332,7 @@ fn ordering_all_extended_properties_matches_js_asc_desc_and_empty_placement() {
     }
 
     let ids = vec![d1.clone(), d2.clone(), d3.clone()];
-    let slot = RefCell::new(None);
+    let slot = RefCell::new(ExplorerOrderLru::default());
     let mut ordered = |order: ExplorerOrder, asc: bool| -> Vec<String> {
         resolve(&slot, &mut store, &ids, order, asc, None)
             .order_ids
@@ -461,7 +461,7 @@ fn ordering_by_custom_workspace_properties_handles_checkbox_number_text_and_empt
             .unwrap();
     }
     let ids = vec![d4.clone(), d3.clone(), d1.clone(), d2.clone()];
-    let slot = RefCell::new(None);
+    let slot = RefCell::new(ExplorerOrderLru::default());
     let mut ordered = |prop: &str, asc: bool| -> Vec<String> {
         resolve(
             &slot,
@@ -614,7 +614,7 @@ fn custom_system_type_properties_dispatch_to_builtin_and_unsupported_types_are_f
             .unwrap();
     }
     let ids = vec![d_page, d_journal, d_edgeless];
-    let slot = RefCell::new(None);
+    let slot = RefCell::new(ExplorerOrderLru::default());
 
     for (prop_id, kind, builtin_grp, builtin_ord) in &created {
         for asc in [true, false] {

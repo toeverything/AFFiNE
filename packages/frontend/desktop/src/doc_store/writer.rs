@@ -195,9 +195,20 @@ impl DesktopDocStore {
     /// Read the stored CRDT state of `doc_id` from the connected session of the active workspace
     /// without mutating the store or holding the session lock across decoding.
     pub(crate) fn session_doc_update_v1(&self, doc_id: &str) -> Option<Vec<u8>> {
+        self.read_active_session(|session| session.doc_update_v1(doc_id))
+            .flatten()
+    }
+
+    /// Run a read-only closure on the connected session of the active workspace without mutating
+    /// the store.
+    pub(super) fn read_active_session<T>(
+        &self,
+        op: impl FnOnce(&WorkspaceSession) -> T,
+    ) -> Option<T> {
         let active = &self.workspaces[self.active_workspace_idx].id;
         let writer = self.writer.as_ref().filter(|w| &w.workspace_id == active)?;
-        writer.session.lock().ok()?.doc_update_v1(doc_id)
+        let session = writer.session.lock().ok()?;
+        Some(op(&session))
     }
 
     /// The connected session of `workspace_id` and the latest shell time of its writer, when

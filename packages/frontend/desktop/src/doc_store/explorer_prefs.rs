@@ -658,16 +658,13 @@ fn unpin_collection_in_db(db: &mut WorkspaceDb, col_id: &str) -> Option<Vec<u8>>
 }
 
 impl DesktopDocStore {
-    pub(crate) fn explorer_property_snapshot(&mut self) -> ExplorerPropertySnapshot {
+    pub(crate) fn explorer_property_snapshot(&self) -> ExplorerPropertySnapshot {
         let visible_ids = self.views().visible.clone();
-        let now = self.writer_now();
-        match self.with_session(now, |session| {
+        self.read_active_session(|session| {
             let dir = session.directory().lock_directory();
-            Ok(read_property_snapshot(dir.db(), &visible_ids))
-        }) {
-            Some(Ok(snapshot)) => snapshot,
-            _ => read_property_snapshot(self.directory.db(), &visible_ids),
-        }
+            read_property_snapshot(dir.db(), &visible_ids)
+        })
+        .unwrap_or_else(|| read_property_snapshot(self.directory.db(), &visible_ids))
     }
 
     pub(crate) fn has_pinned_collections_table(&self) -> bool {

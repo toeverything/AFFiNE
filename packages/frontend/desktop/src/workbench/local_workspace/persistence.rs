@@ -150,6 +150,7 @@ impl DesktopShellView {
                 return;
             };
             self.state.switch_workspace(next);
+            self.explorer_order_cache.borrow_mut().clear();
             if self.state.store.active_workspace_idx == index {
                 self.state.store.set_workspace_frozen(Some(id.to_owned()));
                 cx.notify();

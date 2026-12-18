@@ -394,6 +394,7 @@ impl DesktopShellView {
                         .append_local_workspace("Local Workspace".to_owned())
                 });
             self.state.switch_workspace(target_idx);
+            self.explorer_order_cache.borrow_mut().clear();
             #[cfg(target_arch = "wasm32")]
             if let Err(error) = self.bind_web_local_copy() {
                 self.cloud.error = Some(error.to_string());

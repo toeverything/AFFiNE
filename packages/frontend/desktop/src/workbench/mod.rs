@@ -94,6 +94,8 @@ pub struct DesktopShellView {
     pub(in crate::workbench) page_header_property_rows:
         std::collections::BTreeMap<String, crate::doc_store::CustomPropertyRowsCache>,
     pub(crate) explorer_prefs: ui::Entity<crate::doc_store::ExplorerPrefsStore>,
+    pub(crate) explorer_order_cache:
+        std::rc::Rc<std::cell::RefCell<crate::views_extra::ExplorerOrderLru>>,
     pub(crate) editor_host: DesktopEditorHost,
     pending_block: Option<PendingBlockLink>,
     pending_pane_press: Option<crate::split_view::PaneId>,
@@ -177,6 +179,7 @@ impl DesktopShellView {
             calendar_clock: None,
             page_header_property_rows: std::collections::BTreeMap::new(),
             explorer_prefs: Self::new_explorer_prefs(cx),
+            explorer_order_cache: std::rc::Rc::default(),
             editor_host: DesktopEditorHost::new(),
             pending_block: None,
             pending_pane_press: None,
@@ -335,6 +338,9 @@ impl Render for DesktopShellView {
                 self.state.split.sync_app_tab();
             }
             self.state.reconcile_doc_routes();
+            self.explorer_order_cache
+                .borrow_mut()
+                .retain_workspace(&self.state.store.active_workspace().id);
             let showing_unavailable_inbox = self.cloud.notifications.visible
                 && !self.cloud.notifications.available()
                 && self.collab_runtime.notifications.is_none();

@@ -3257,8 +3257,6 @@ mod people_filters {
 
     #[test]
     fn explorer_cache_and_narrow_viewport_handle_local_cloud_members_and_direct_property_writes() {
-        use std::cell::RefCell;
-
         use affine_client::domain::EdgelessThemeValue;
         use affine_store::workspace_db::{
             CollectionFilter, WorkspaceCollection, WorkspaceDbTableName,
@@ -3267,7 +3265,7 @@ mod people_filters {
 
         use crate::views_extra::{
             doc_order::DocOrder,
-            docs_explorer::cache::{ExplorerOrderCache, RevSet},
+            docs_explorer::cache::{ExplorerOrderLru, RevSet},
         };
 
         // 1. Local workspace: createdBy/updatedBy are None (no "Local user"), created_label has
@@ -3277,12 +3275,12 @@ mod people_filters {
         assert!(state.store.set_doc_is_template("doc-sync", true));
         assert!(state.store.set_doc_edgeless_color_theme("doc-sync", "dark"));
         {
-            let slot = RefCell::new(None);
+            let mut lru = ExplorerOrderLru::default();
             let ids = state.store.views().visible.clone();
             let empty = RevSet::default();
-            let cached = ExplorerOrderCache::resolve(
-                &slot,
-                &mut state.store,
+            let cached = lru.resolve(
+                &state.store,
+                None,
                 ids,
                 DocOrder::Updated,
                 false,
@@ -3370,13 +3368,13 @@ mod people_filters {
                 }),
             )
             .unwrap();
-        let slot = RefCell::new(None);
+        let mut lru = ExplorerOrderLru::default();
         let empty = RevSet::default();
-        let resolve_doc = |store: &mut crate::doc_store::DesktopDocStore, doc_id: &str| {
+        let mut resolve_doc = |store: &crate::doc_store::DesktopDocStore, doc_id: &str| {
             let ids = store.views().visible.clone();
-            let cached = ExplorerOrderCache::resolve(
-                &slot,
+            let cached = lru.resolve(
                 store,
+                None,
                 ids,
                 DocOrder::Updated,
                 false,

@@ -588,6 +588,7 @@ impl DesktopShellView {
         let previous = self.state.store.active_workspace_idx;
         self.cloud.workspace_error = None;
         self.state.switch_workspace(index);
+        self.explorer_order_cache.borrow_mut().clear();
         if self.cloud.binding.take().is_some() {
             self.state.store.workspace_buckets.remove(&previous);
             self.state.store.unbind_writer();
@@ -702,6 +703,7 @@ impl DesktopShellView {
         let previous = self.state.store.active_workspace_idx;
         self.cloud.workspace_error = None;
         self.state.switch_workspace(index);
+        self.explorer_order_cache.borrow_mut().clear();
         self.state.store.workspace_buckets.remove(&previous);
         self.state.navigate_active_pane(DesktopRoute::AllDocs);
         self.state.peek_view.close();
