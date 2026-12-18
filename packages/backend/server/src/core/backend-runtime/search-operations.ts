@@ -107,6 +107,19 @@ export class BackendRuntimeSearchOperations extends BackendRuntimeCoreOperations
     );
   }
 
+  async searchJournals(
+    workspaceId: string,
+    userId: string,
+    limit: number,
+    date?: string,
+    docIds?: string[]
+  ) {
+    await this.ensureWorkspaceLifecycleV1(workspaceId);
+    return this.measured('searchJournals', runtime =>
+      runtime.searchJournals(workspaceId, userId, limit, date, docIds)
+    );
+  }
+
   async compileTurnScope(
     input: CompileScopeInput
   ): Promise<RuntimeTurnScopeSnapshot> {
