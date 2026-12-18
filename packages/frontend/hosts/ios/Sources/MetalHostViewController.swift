@@ -1680,6 +1680,18 @@ final class MetalHostView: UIView, UITextInput {
     UInt64(max(0.0, (timestamp * 1000.0).rounded()))
   }
 
+  override var isAccessibilityElement: Bool {
+    get {
+      if let elements = accessibilityElements, !elements.isEmpty {
+        return false
+      }
+      return super.isAccessibilityElement
+    }
+    set {
+      super.isAccessibilityElement = newValue
+    }
+  }
+
   override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
     shellAccessibilityBridge?.scroll(direction) ?? false
   }

@@ -2186,7 +2186,7 @@ struct IosHostS3SmokeTest {
     let controller = MetalHostViewController(bootstrapCoordinator: bootstrap)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     window.rootViewController = controller
-    window.isHidden = false
+    window.makeKeyAndVisible()
     defer {
       window.isHidden = true
       window.rootViewController = nil
@@ -2336,6 +2336,11 @@ struct IosHostS3SmokeTest {
     controller.renderFrameNow()
     requireS3(affine_ios_host_shell_route(host) == 5, "Document activation must open the Page route")
     recordTree("Page")
+    let originalDirection = controller.view.semanticContentAttribute
+    let originalLayoutDirection = controller.view.effectiveUserInterfaceLayoutDirection
+    defer { controller.view.semanticContentAttribute = originalDirection }
+    controller.view.semanticContentAttribute = .forceLeftToRight
+    bridge.refresh()
     let pageIDs = elements().compactMap(\.accessibilityIdentifier)
     let topIDs = ["mobile.page.back_btn", "mobile.page.readonly_toggle", "mobile.page.more_btn", "mobile.page.title"]
     let topIndices = topIDs.compactMap { pageIDs.firstIndex(of: $0) }
@@ -2346,7 +2351,6 @@ struct IosHostS3SmokeTest {
       "Page must read Back, the header controls, and the title before the document blocks")
     requireS3(!tabs.isEmpty && pageIDs.suffix(tabs.count).elementsEqual(tabs),
       "Page must read bottom tabs after its document content")
-    let originalDirection = controller.view.semanticContentAttribute
     controller.view.semanticContentAttribute = .forceRightToLeft
     bridge.refresh()
     let rtlTabs = elements().compactMap(\.accessibilityIdentifier).filter { $0.hasPrefix("mobile.tab.") }
@@ -2355,19 +2359,42 @@ struct IosHostS3SmokeTest {
     bridge.refresh()
     requireS3(element("mobile.page.title").accessibilityTraits.contains(.header),
       "The document title must have the header trait")
+
+    shellTap(host, canvas, 1, "mobile.page.block.")
+    requireS3(canvas.isFirstResponder && affine_ios_host_wants_software_keyboard(host) && canvas.inputView == nil,
+      "Editing the Page must make the canvas the system keyboard responder")
+    // Set the leaf flag explicitly because the standalone smoke does not load UIKit accessibility.
+    canvas.isAccessibilityElement = true
+    controller.renderFrameNow()
+    recordTree("Page with keyboard")
+    bridge.clear()
+    requireS3(canvas.isFirstResponder && canvas.accessibilityElements == nil && canvas.isAccessibilityElement,
+      "Clearing the tree must restore the UIKit element flag with the keyboard active")
+    canvas.accessibilityElements = []
+    requireS3(canvas.isAccessibilityElement, "An empty tree must leave the UIKit element flag in place")
+    canvas.isAccessibilityElement = false
+    bridge.refresh()
+    recordTree("Page after accessibility refresh")
+
     let readonly = element("mobile.page.readonly_toggle")
     requireS3(readonly.accessibilityValue == "Off"
       && element("mobile.page.more_btn").accessibilityValue == "Collapsed",
       "Page must expose its editing and disclosure states")
-    requireS3(readonly.accessibilityActivate(), "The Page toggle must switch to read-only")
+    requireS3(canvas.isFirstResponder && readonly.accessibilityActivate(),
+      "The Page toggle must switch to read-only while the canvas has keyboard focus")
     controller.renderFrameNow()
     requireS3(readonly.accessibilityValue == "On", "The toggle value must reflect read-only mode")
     requireS3(readonly.accessibilityActivate(), "The Page toggle must return to editing")
     controller.renderFrameNow()
-    shellTap(host, canvas, 1, "mobile.page.block.")
-    canvas.insertText("VoiceOver 世界")
-    requireS3(shellText(host).contains("VoiceOver 世界"), "UITextInput must edit while services run")
-    requireS3(canvas.selectedTextRange != nil, "UITextInput must retain the caret")
+    shellTap(host, canvas, 2, "mobile.page.block.")
+    requireS3(canvas.isFirstResponder, "The editable Page must regain keyboard focus")
+    canvas.insertText("VoiceOver ")
+    canvas.setMarkedText("世界", selectedRange: NSRange(location: 2, length: 0))
+    requireS3(canvas.markedTextRange != nil, "UITextInput must expose marked text while services run")
+    canvas.unmarkText()
+    requireS3(canvas.markedTextRange == nil && shellText(host).contains("VoiceOver 世界"),
+      "UITextInput must commit marked text while services run")
+    requireS3(canvas.selectedTextRange?.isEmpty == true, "UITextInput must retain the caret")
 
     for _ in 1...60 {
       canvas.insertText("\n")
@@ -2465,7 +2492,7 @@ struct IosHostS3SmokeTest {
     func flipDirection() {
       let view = controller.view!
       view.semanticContentAttribute =
-        view.semanticContentAttribute == .forceRightToLeft ? originalDirection : .forceRightToLeft
+        view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .forceLeftToRight : .forceRightToLeft
       bridge.refresh()
     }
     scheduled.removeAll()
@@ -2493,8 +2520,9 @@ struct IosHostS3SmokeTest {
     flipDirection()
     requireS3(posted.count == 3 && scheduled.count == 2 && scheduled[1].work.isCancelled,
       "A change after a late window end must post at once and replace the trailing change")
-    requireS3(controller.view.semanticContentAttribute == originalDirection,
+    requireS3(controller.view.effectiveUserInterfaceLayoutDirection == originalLayoutDirection,
       "The order checks must restore the layout direction")
+    controller.view.semanticContentAttribute = originalDirection
 
     func centerBlock(other: UIAccessibilityElement? = nil) -> UIAccessibilityElement {
       guard let block = elements().first(where: {
