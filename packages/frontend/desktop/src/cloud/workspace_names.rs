@@ -512,7 +512,7 @@ impl DesktopShellView {
                             .try_for_each(|bytes| root.apply_remote_update(bytes).map(|_| ()))
                             .is_ok()
                     {
-                        read_root_workspace_profile(&root)
+                        Some(read_root_workspace_profile(&root))
                     } else {
                         None
                     }

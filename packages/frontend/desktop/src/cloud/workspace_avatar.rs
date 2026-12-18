@@ -501,7 +501,7 @@ impl DesktopShellView {
                     .is_ok()
             {
                 let root = bucket.directory.db().root();
-                let blob = read_root_workspace_profile(root).and_then(|profile| profile.avatar);
+                let blob = read_root_workspace_profile(root).avatar;
                 self.cloud
                     .workspace_avatars
                     .record_local_root(id, root.revision(), blob);
@@ -618,7 +618,7 @@ impl DesktopShellView {
                 if previous.is_some_and(|entry| entry.revision == revision) {
                     continue;
                 }
-                let blob = read_root_workspace_profile(root).and_then(|profile| profile.avatar);
+                let blob = read_root_workspace_profile(root).avatar;
                 changed |= cache.record_local_root(id, revision, blob);
             }
         }

@@ -1730,7 +1730,11 @@ mod tests {
             SessionValue, TypeTarget, YTypeKind,
         };
 
-        let temp_dir = std::env::temp_dir().join("affine-desktop-sqlite-root-avatar-test");
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-desktop-sqlite-root-avatar-test-{}-{}",
+            std::process::id(),
+            random_client_id()
+        ));
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
         let db_path = temp_dir.join("root-avatar.affine");
@@ -1781,7 +1785,7 @@ mod tests {
             store.derived.active_workspace_avatar_key.as_deref(),
             Some(avatar.as_str())
         );
-        assert_ne!(store.derived.workspace_avatar_generation, 0);
+        assert_eq!(store.derived.workspace_avatar_generation, 1);
         assert_eq!(store.active_workspace().name, "Design Lab");
 
         let _ = std::fs::remove_dir_all(&temp_dir);

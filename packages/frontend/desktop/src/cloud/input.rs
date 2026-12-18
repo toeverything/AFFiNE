@@ -310,6 +310,10 @@ impl SingleLineHost for CloudTextInput {
     fn ime_active(&self) -> bool {
         !self.disabled
     }
+    fn ime_cancel_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.core.buffer.cancel_preedit();
+        self.notify_changed(window, cx);
+    }
     fn ime_edit(
         &mut self,
         window: &mut Window,
@@ -323,3 +327,74 @@ impl SingleLineHost for CloudTextInput {
     }
 }
 single_line_ime!(CloudTextInput);
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use ui::{AppContext as _, Application, EntityInputHandler, HeadlessPlatform, WindowOptions};
+
+    use super::*;
+
+    #[test]
+    fn disabled_unmark_clears_preedit_without_emitting_edit_and_unblocks_submission() {
+        let platform = HeadlessPlatform::new(320, 120, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let palette = crate::palette_for(ui_tokens::ThemeMode::Light);
+        let edit_calls = Rc::new(Cell::new(0usize));
+        let edit_calls_cb = edit_calls.clone();
+        let on_submit: SubmitCallback = Rc::new(|_, _, _| {});
+        let on_edit: EditCallback = Rc::new(move |_, _, _| {
+            edit_calls_cb.set(edit_calls_cb.get() + 1);
+        });
+
+        let handle = app
+            .update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let mut input = CloudTextInput::new(
+                            "cloud-input".into(),
+                            ui::snap_id!("cloud-input"),
+                            "hello",
+                            "Email",
+                            false,
+                            palette,
+                            cx,
+                        );
+                        input.sync_sign_in(
+                            false,
+                            palette,
+                            "Email",
+                            false,
+                            on_submit.clone(),
+                            on_edit.clone(),
+                        );
+                        input
+                    })
+                })
+            })
+            .expect("window");
+
+        app.update(|cx| {
+            handle
+                .update(cx, |input, window, cx| {
+                    input.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                    assert!(input.core.composing());
+                    assert_eq!(input.marked_text_range(window, cx), Some(5..7));
+                    let edits_before_disable = edit_calls.get();
+
+                    input.sync(true, palette, on_submit.clone());
+                    input.unmark_text(window, cx);
+                    assert_eq!(input.text(), "hello");
+                    assert!(!input.core.composing());
+                    assert_eq!(input.marked_text_range(window, cx), None);
+                    assert_eq!(edit_calls.get(), edits_before_disable);
+
+                    input.sync(false, palette, on_submit.clone());
+                    assert_eq!(input.submission().as_deref(), Some("hello"));
+                })
+                .expect("input");
+        });
+    }
+}

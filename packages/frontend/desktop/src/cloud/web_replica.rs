@@ -476,7 +476,7 @@ mod tests {
             save_frames(&mut session, &mut frames, &mut pending);
             assert_eq!(frames[&space].len(), 2);
             db.apply_remote_root_update(&frames[&space][1]).unwrap();
-            let profile = read_root_workspace_profile(db.root()).unwrap();
+            let profile = read_root_workspace_profile(db.root());
             if name {
                 assert_eq!(profile.name.as_deref(), Some("Design Lab"));
             } else {

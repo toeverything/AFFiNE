@@ -315,6 +315,10 @@ pub(crate) trait SingleLineHost: EntityInputHandler {
     fn ime_active(&self) -> bool {
         true
     }
+    fn ime_cancel_preedit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.input_mut().buffer.cancel_preedit();
+        cx.notify();
+    }
     fn ime_edit(
         &mut self,
         window: &mut Window,

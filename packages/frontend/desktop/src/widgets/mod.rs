@@ -29,6 +29,12 @@ macro_rules! single_line_ime {
                 $crate::widgets::single_line_input::SingleLineHost::ime_active(self)
             }
 
+            fn ime_cancel_preedit(&mut self, window: &mut ui::Window, cx: &mut ui::Context<Self>) {
+                $crate::widgets::single_line_input::SingleLineHost::ime_cancel_preedit(
+                    self, window, cx,
+                );
+            }
+
             fn ime_text(
                 &self,
                 range: std::ops::Range<usize>,

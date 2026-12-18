@@ -432,4 +432,109 @@ mod tests {
             assert!(!slide.value.is_active(1_300.0));
         }
     }
+
+    #[test]
+    fn workspace_sync_tooltip_updates_while_hovered_without_moving_pointer() {
+        use std::borrow::Cow;
+
+        use ui::{
+            AppContext as _, Application, Bounds, HeadlessPlatform, Modifiers, MouseMoveEvent,
+            PlatformInput, Render, WindowBounds, WindowOptions, point, size,
+        };
+
+        struct TooltipHost {
+            state: WorkspaceSyncProgress,
+        }
+
+        impl Render for TooltipHost {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    WorkspaceCardTitle {
+                        name: "Notes".into(),
+                        sync: Some(WorkspaceCardSync {
+                            state: self.state,
+                            target: "AFFiNE Cloud".into(),
+                            self_hosted: false,
+                            slide_key: Some(1),
+                            locale: Locale::En,
+                            theme: ThemeMode::Light,
+                        }),
+                        palette: crate::palette_for(ThemeMode::Light),
+                    }
+                    .render(window, cx),
+                )
+            }
+        }
+
+        const TOOLTIP: &str = "desktop.sidebar.workspace_sync_tooltip";
+        let platform = HeadlessPlatform::new(320, 120, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app
+            .update(|cx| {
+                let fonts: Vec<Cow<'static, [u8]>> = ui_tokens::bundled_font_bytes()
+                    .iter()
+                    .map(|bytes| Cow::Borrowed(*bytes))
+                    .collect();
+                cx.text_system().add_fonts(fonts).expect("register fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(320.0), px(120.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        cx.new(|_| TooltipHost {
+                            state: Syncing {
+                                settled: 1,
+                                total: 4,
+                            },
+                        })
+                    },
+                )
+            })
+            .expect("open window");
+        let window = platform.windows()[0].clone();
+        let draw = || {
+            window.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| handle.update(cx, |_, win, _| win.frame_snapshot().clone()))
+                .expect("snapshot")
+        };
+
+        let _ = draw();
+        window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(20.0), px(10.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(550));
+        assert_eq!(
+            draw().elements[TOOLTIP].text.as_deref(),
+            Some("Syncing with AFFiNE Cloud (25%)")
+        );
+
+        for (next_state, expected) in [
+            (
+                Syncing {
+                    settled: 3,
+                    total: 4,
+                },
+                "Syncing with AFFiNE Cloud (75%)",
+            ),
+            (Synced, "Synced with AFFiNE Cloud"),
+        ] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |host, _, cx| {
+                        host.state = next_state;
+                        cx.notify();
+                    })
+                    .expect("update host");
+            });
+            assert_eq!(draw().elements[TOOLTIP].text.as_deref(), Some(expected));
+        }
+    }
 }

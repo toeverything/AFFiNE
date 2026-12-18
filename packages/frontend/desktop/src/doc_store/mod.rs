@@ -450,7 +450,6 @@ impl DesktopDocStore {
             self.tag_colors = bucket.tag_colors;
             self.link_graph = bucket.link_graph;
             self.reindex_all();
-            self.sync_active_workspace_name_from_root();
             self.touch_meta();
         }
         Some(deleted_id)

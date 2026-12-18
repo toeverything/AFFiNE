@@ -34,9 +34,22 @@ pub trait SingleLineImeHost: 'static + Sized {
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>>;
 
-    /// While false, the input method reads the text but makes no edit and gets no geometry.
+    /// While false, the input method reads the text and cancels any active composition on
+    /// `unmark_text`, but makes no text edit and gets no geometry.
     fn ime_enabled(&self) -> bool {
         true
+    }
+
+    /// Clears an active composition without emitting a text-change edit when `unmark_text` runs
+    /// while [`Self::ime_enabled`] is false.
+    ///
+    /// The default delegates to [`Self::ime_edit`]; hosts that guard `ime_edit` with an enabled
+    /// check or emit change callbacks must override this to cancel preedit silently without side
+    /// effects.
+    fn ime_cancel_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ime_edit(window, cx, |buffer| {
+            buffer.cancel_preedit();
+        });
     }
 
     /// Displayed text that `range` covers, with the exact range in `adjusted`.
@@ -107,6 +120,8 @@ macro_rules! impl_single_line_ime {
                     $crate::SingleLineImeHost::ime_edit(self, window, cx, |buffer| {
                         buffer.unmark();
                     });
+                } else if $crate::SingleLineImeHost::ime_buffer(self).composing() {
+                    $crate::SingleLineImeHost::ime_cancel_preedit(self, window, cx);
                 }
             }
 

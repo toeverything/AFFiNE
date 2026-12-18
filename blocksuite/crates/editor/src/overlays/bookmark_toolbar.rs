@@ -747,11 +747,14 @@ pub(super) fn card_style_options<V: OverlayHost>(
     let mut row = div().flex().flex_none();
     for (style, snapshot) in BookmarkCardStyle::PAGE_STYLES.into_iter().zip(snapshots) {
         let event = action(style);
+        // `ui::SnapshotId` is `Copy` in plain lib builds, but `!Copy` under `test`/`harness`.
+        #[allow(clippy::clone_on_copy)]
+        let parent_snap = parent.clone();
         row = row.child(
             style
                 .thumbnail_button(style.wire_value(), current_style == style, palette, cx)
                 .on_click(emit_val(cx, event))
-                .snapshot(snapshot, Some(parent.clone()))
+                .snapshot(snapshot, Some(parent_snap))
                 .snapshot_focused(current_style == style)
                 .snapshot_text(style.thumbnail_label().t(locale)),
         );

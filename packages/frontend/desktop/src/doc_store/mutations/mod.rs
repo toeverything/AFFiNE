@@ -499,8 +499,8 @@ impl DesktopDocStore {
 
     pub(crate) fn sync_active_workspace_name_from_root(&mut self) {
         let profile = super::read_root_workspace_profile(self.directory.db().root());
-        self.project_workspace_avatar(profile.as_ref().and_then(|profile| profile.avatar.clone()));
-        if let Some(name) = profile.and_then(|profile| profile.name) {
+        self.project_workspace_avatar(profile.avatar);
+        if let Some(name) = profile.name {
             let trimmed = name.trim();
             if !trimmed.is_empty() {
                 self.workspaces[self.active_workspace_idx].name = trimmed.to_owned();

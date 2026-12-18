@@ -60,6 +60,10 @@ macro_rules! fake_host {
                 self.0.enabled
             }
 
+            fn ime_cancel_preedit(&mut self, _: &mut Window, _: &mut Context<Self>) {
+                self.0.buffer.cancel_preedit();
+            }
+
             fn ime_text(&self, range: Range<usize>, adjusted: &mut Option<Range<usize>>) -> String {
                 let (text, covered) = if self.0.secret {
                     self.0.buffer.masked_text_for_range(range, '•')
@@ -107,6 +111,7 @@ enum Op {
     Index(f32),
     Select(Range<usize>),
     Len,
+    SetEnabled(bool),
 }
 
 #[derive(Debug, PartialEq)]
@@ -162,6 +167,7 @@ fn apply<H: EntityInputHandler>(
             Out::Unit
         }
         Op::Len => Out::Len(host.text_length_utf16(window, cx)),
+        Op::SetEnabled(_) => unreachable!("handled before apply"),
     }
 }
 
@@ -340,6 +346,24 @@ fn single_line_ime_host_drives_every_input_handler_method() {
             expect: (Out::Text(Some("he".into()), Some(0..2)), "hello", None, 0),
             ..row("a disabled host still reads", vec![Op::Text(0..2)])
         },
+        Row {
+            expect: (Out::Unit, "hello", None, 1),
+            ..row(
+                "unmark_text cancels an active composition after disabling",
+                vec![
+                    Op::Mark(None, "ni", None),
+                    Op::SetEnabled(false),
+                    Op::Unmark,
+                ],
+            )
+        },
+        Row {
+            expect: (Out::Unit, "hello", None, 0),
+            ..row(
+                "unmark_text is a no-op after disabling without composition",
+                vec![Op::SetEnabled(false), Op::Unmark],
+            )
+        },
     ];
 
     let platform = HeadlessPlatform::new(320, 240, 1.0);
@@ -370,7 +394,12 @@ fn single_line_ime_host_drives_every_input_handler_method() {
                     .update(cx, |host, window, cx| {
                         let mut last = Out::Unit;
                         for op in row.ops.clone() {
-                            last = apply(host, op, window, cx);
+                            if let Op::SetEnabled(enabled) = op {
+                                host.0.enabled = enabled;
+                                last = Out::Unit;
+                            } else {
+                                last = apply(host, op, window, cx);
+                            }
                         }
                         run(&mut host.0, last)
                     })
@@ -385,7 +414,12 @@ fn single_line_ime_host_drives_every_input_handler_method() {
                     .update(cx, |host, window, cx| {
                         let mut last = Out::Unit;
                         for op in row.ops.clone() {
-                            last = apply(host, op, window, cx);
+                            if let Op::SetEnabled(enabled) = op {
+                                host.0.enabled = enabled;
+                                last = Out::Unit;
+                            } else {
+                                last = apply(host, op, window, cx);
+                            }
                         }
                         run(&mut host.0, last)
                     })

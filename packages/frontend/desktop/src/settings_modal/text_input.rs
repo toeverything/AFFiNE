@@ -524,6 +524,11 @@ impl SingleLineImeHost for SettingsTextInput {
         !self.disabled
     }
 
+    fn ime_cancel_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.cancel_preedit();
+        self.notify_changed(window, cx);
+    }
+
     fn ime_text(&self, range: Range<usize>, adjusted: &mut Option<Range<usize>>) -> String {
         let (text, covered) = if self.secret {
             self.buffer.masked_text_for_range(range, MASK)
@@ -661,6 +666,73 @@ mod tests {
                 .update(cx, |input, _, _| input.text().to_owned())
                 .unwrap();
             assert_eq!(text, password);
+        });
+    }
+
+    #[test]
+    fn disabled_unmark_clears_preedit_without_emitting_on_change() {
+        use std::cell::Cell;
+
+        let platform = HeadlessPlatform::new(320, 120, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let palette = crate::palette_for(ui_tokens::ThemeMode::Light);
+        let changes = Rc::new(Cell::new(0usize));
+        let changes_cb = changes.clone();
+        let on_change: InputCallback = Rc::new(move |_, _, _| {
+            changes_cb.set(changes_cb.get() + 1);
+        });
+
+        let handle = app
+            .update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        SettingsTextInput::new(
+                            "settings-ime".into(),
+                            ui::snap_id!("settings-ime"),
+                            "hello".into(),
+                            "",
+                            palette,
+                            cx,
+                        )
+                    })
+                })
+            })
+            .expect("window");
+
+        app.update(|cx| {
+            handle
+                .update(cx, |input, window, cx| {
+                    input.sync(
+                        "hello",
+                        false,
+                        palette,
+                        Some(on_change.clone()),
+                        None,
+                        None,
+                        window,
+                    );
+                    input.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                    assert!(input.buffer.composing());
+                    assert_eq!(input.marked_text_range(window, cx), Some(5..7));
+                    let changes_before_disable = changes.get();
+
+                    input.sync(
+                        "hello",
+                        true,
+                        palette,
+                        Some(on_change.clone()),
+                        None,
+                        None,
+                        window,
+                    );
+                    input.unmark_text(window, cx);
+                    assert_eq!(input.text(), "hello");
+                    assert!(!input.buffer.composing());
+                    assert_eq!(input.marked_text_range(window, cx), None);
+                    assert_eq!(changes.get(), changes_before_disable);
+                })
+                .expect("input");
         });
     }
 }

@@ -614,7 +614,7 @@ fn open_root_y_doc(root: &WorkspaceRootDoc, client_id: u64) -> Option<DocSession
 }
 
 pub(crate) fn read_root_workspace_name(root: &WorkspaceRootDoc) -> Option<String> {
-    read_root_workspace_profile(root)?.name
+    read_root_workspace_profile(root).name
 }
 
 pub(crate) struct RootWorkspaceProfile {
@@ -622,8 +622,8 @@ pub(crate) struct RootWorkspaceProfile {
     pub avatar: Option<String>,
 }
 
-pub(crate) fn read_root_workspace_profile(root: &WorkspaceRootDoc) -> Option<RootWorkspaceProfile> {
-    Some(RootWorkspaceProfile {
+pub(crate) fn read_root_workspace_profile(root: &WorkspaceRootDoc) -> RootWorkspaceProfile {
+    RootWorkspaceProfile {
         name: root.name(),
         avatar: root.meta_string("avatar").filter(|key| {
             let digest = key.strip_suffix('=').unwrap_or(key);
@@ -632,7 +632,7 @@ pub(crate) fn read_root_workspace_profile(root: &WorkspaceRootDoc) -> Option<Roo
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         }),
-    })
+    }
 }
 
 pub(super) fn write_root_workspace_name(root: &WorkspaceRootDoc, name: &str) -> Option<Vec<u8>> {
@@ -727,7 +727,7 @@ mod tests {
                     root.apply_remote_update(&delta).unwrap();
                 }
             }
-            let profile = read_root_workspace_profile(&root).unwrap();
+            let profile = read_root_workspace_profile(&root);
             assert_eq!(profile.name.as_deref(), name);
             assert_eq!(profile.avatar.as_deref(), expected_avatar, "{avatar:?}");
         }

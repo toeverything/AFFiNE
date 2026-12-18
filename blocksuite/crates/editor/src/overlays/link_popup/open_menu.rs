@@ -372,6 +372,9 @@ pub(crate) fn render_open_doc_split_button<V: OverlayHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    // `SnapshotId` is `Copy` in plain lib builds, but `!Copy` under `test`/`harness`.
+    #[allow(clippy::clone_on_copy)]
+    let open_parent = snap_parent.clone();
     let left = render_open_doc_single_button_inner(
         open_id,
         target,
@@ -383,7 +386,7 @@ pub(crate) fn render_open_doc_split_button<V: OverlayHost>(
         palette,
         cx,
     )
-    .snapshot(open_snap, Some(snap_parent.clone()))
+    .snapshot(open_snap, Some(open_parent))
     .snapshot_focused(false)
     .snapshot_text(target.button_label(locale));
     let right = render_open_doc_chevron_inner(
@@ -734,6 +737,9 @@ pub(crate) fn render_open_doc_dropdown<V: OverlayHost>(
     let mut content = div().flex().flex_col().flex_none().mt(px(-scroll));
     for row in rows {
         let label: SharedString = row.label.into();
+        // `SnapshotId` is `Copy` in plain lib builds, but `!Copy` under `test`/`harness`.
+        #[allow(clippy::clone_on_copy)]
+        let item_parent = row_parent.clone();
         let item = open_menu_row_inner(
             format!("{row_prefix}-{}", row.suffix).into(),
             label.clone(),
@@ -745,7 +751,7 @@ pub(crate) fn render_open_doc_dropdown<V: OverlayHost>(
             palette,
             cx,
         )
-        .snapshot(row.snap_id, Some(row_parent.clone()))
+        .snapshot(row.snap_id, Some(item_parent))
         .snapshot_focused(false)
         .snapshot_text(&label);
         content = content.child(item);
