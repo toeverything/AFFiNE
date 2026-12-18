@@ -22,7 +22,7 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) -> bool {
         let split = (window.is_window_active()
-            && !self.has_blocking_modal()
+            && !self.workbench_input_blocked(window, cx)
             && !self.state.store.is_readonly_sqlite())
         .then(|| self.editor_split_target(position))
         .flatten();

@@ -7,6 +7,67 @@ use super::{DOC, Shell, TODAY};
 use crate::{DesktopRoute, workbench::page_header::set_doc_journal_date};
 
 #[test]
+fn journal_checkbox_pointer_release_before_modal_paints_keeps_date() {
+    use ui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    use ui_kit::DismissStack;
+
+    const CHECKBOX: &str = "desktop.page_header.prop.journal.checkbox";
+    let shell = Shell::open(|state| {
+        assert!(set_doc_journal_date(&mut state.store, DOC, Some(TODAY)));
+    });
+    shell.open_table();
+    let bounds = shell.bounds(CHECKBOX).expect("journal checkbox");
+    let position = point(
+        px(bounds.x + bounds.width * 0.5),
+        px(bounds.y + bounds.height * 0.5),
+    );
+    shell
+        .window
+        .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+    shell.update(|view, window, cx| {
+        view.open_search(window, cx);
+        assert!(view.state.quick_search.open);
+        assert!(!DismissStack::has_blocking_modal(window, cx));
+    });
+    shell
+        .window
+        .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+
+    let date = || {
+        shell.update(|view, _, _| {
+            view.state
+                .store
+                .get_doc(DOC)
+                .unwrap()
+                .meta
+                .journal_date
+                .clone()
+        })
+    };
+    assert_eq!(
+        date().as_deref(),
+        Some(TODAY),
+        "the old checkbox must not write"
+    );
+
+    shell.frame();
+    shell.key("escape");
+    shell.click(CHECKBOX);
+    assert_eq!(date(), None, "an unobstructed click clears the date");
+}
+
+#[test]
 fn journal_picker_preserves_focus_handoff_and_escape_returns_focus() {
     const DATE: &str = "desktop.page_header.prop.journal.date";
     const CALENDAR: &str = "desktop.page_header.custom.menu.date";

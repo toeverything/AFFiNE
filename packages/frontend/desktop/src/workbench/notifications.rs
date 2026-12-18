@@ -33,10 +33,12 @@ fn open_outline_for_notice_pane(
     pane: Option<PaneId>,
     workspace: &str,
     shell: &mut DesktopShellView,
+    window: &Window,
+    cx: &App,
 ) {
     if let Some(pane) = pane
         && shell.state.store.active_workspace().id == workspace
-        && !shell.has_blocking_modal()
+        && !shell.workbench_input_blocked(window, cx)
         && let Some(index) = shell.state.split.panes.iter().position(|p| p.id == pane)
     {
         shell.state.split.focus_pane(index);
@@ -79,9 +81,9 @@ fn deliver_editor_notice(
                 shell.set_notification_callbacks(
                     id,
                     NotificationCallbacks {
-                        on_action: Some(Box::new(move |key, shell, _, _| {
+                        on_action: Some(Box::new(move |key, shell, window, cx| {
                             if key == NOTICE_ACTION_VIEW_IN_TOC {
-                                open_outline_for_notice_pane(pane, &workspace, shell);
+                                open_outline_for_notice_pane(pane, &workspace, shell, window, cx);
                             }
                         })),
                         ..Default::default()
@@ -121,7 +123,7 @@ fn deliver_editor_notice(
                     })),
                     on_action: Some(Box::new(move |key, shell, window, cx| {
                         if key == NOTICE_ACTION_VIEW_IN_TOC {
-                            open_outline_for_notice_pane(pane, &workspace, shell);
+                            open_outline_for_notice_pane(pane, &workspace, shell, window, cx);
                             return;
                         }
                         if key != EDITOR_UNDO_ACTION {

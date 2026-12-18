@@ -100,14 +100,14 @@ impl DesktopShellView {
     fn external_target(
         &self,
         position: Point<Pixels>,
-        window_active: bool,
+        window: &Window,
         require_active: bool,
         freeze_note_fallback: bool,
         cx: &mut Context<Self>,
     ) -> Option<(DropEditor, ExternalDocDrop)> {
-        if (require_active && (!window_active || cx.has_active_drag()))
-            || self.has_blocking_modal()
-            || crate::cloud::has_collab_overlay(self)
+        if (require_active && (!window.is_window_active() || cx.has_active_drag()))
+            || self.has_open_shell_overlay()
+            || ui_kit::DismissStack::has_blocking_modal(window, cx)
             || self.state.store.is_readonly_sqlite()
             || self.dnd.session.is_some()
         {
@@ -129,13 +129,7 @@ impl DesktopShellView {
         require_active: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let target = self.external_target(
-            position,
-            window.is_window_active(),
-            require_active,
-            false,
-            cx,
-        );
+        let target = self.external_target(position, window, require_active, false, cx);
         let active = target.is_some();
         self.dnd.external_hover = target.as_ref().map(|(target, _)| target.pane);
         self.dnd.preview.update(cx, |preview, cx| {
@@ -152,13 +146,7 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) -> Option<u32> {
         self.cancel_external_drop(cx);
-        let (target, drop) = self.external_target(
-            position,
-            window.is_window_active(),
-            require_active,
-            true,
-            cx,
-        )?;
+        let (target, drop) = self.external_target(position, window, require_active, true, cx)?;
         let token = self.dnd.next_generation() as u32;
         self.dnd.pending_external_drop = Some(PendingExternalDrop {
             token,
@@ -179,8 +167,7 @@ impl DesktopShellView {
             .is_some_and(|pending| {
                 (!pending.require_active || window_active)
                     && self.dnd.session.is_none()
-                    && !self.has_blocking_modal()
-                    && !crate::cloud::has_collab_overlay(self)
+                    && !self.has_open_shell_overlay()
                     && !self.state.store.is_readonly_sqlite()
                     && pending.workspace == self.state.store.active_workspace().id
                     && self.external_editor(pending.target.pane, cx).as_ref()
@@ -195,8 +182,7 @@ impl DesktopShellView {
         let lost_native_focus = false;
         let lost_hover = self.dnd.external_hover.is_some_and(|pane| {
             lost_native_focus
-                || self.has_blocking_modal()
-                || crate::cloud::has_collab_overlay(self)
+                || self.has_open_shell_overlay()
                 || self.state.store.is_readonly_sqlite()
                 || self.external_editor(pane, cx).is_none()
         });
@@ -229,7 +215,8 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let live = self.external_drop_is_live(window.is_window_active(), cx);
+        let live = self.external_drop_is_live(window.is_window_active(), cx)
+            && !ui_kit::DismissStack::has_blocking_modal(window, cx);
         let Some(pending) = self
             .dnd
             .pending_external_drop

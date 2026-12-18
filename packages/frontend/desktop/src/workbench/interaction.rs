@@ -1,7 +1,9 @@
 use ui::{
-    ClipboardItem, Context, FocusHandle, InteractiveElement, KeyDownEvent, Modifiers, Styled,
+    App, ClipboardItem, Context, FocusHandle, InteractiveElement, KeyDownEvent, Modifiers, Styled,
     Window, div,
 };
+
+use ui_kit::DismissStack;
 
 use crate::{
     DesktopFlexExt, DesktopPalette, DocInspectorTab,
@@ -127,6 +129,10 @@ impl DesktopShellView {
             cx.stop_propagation();
             return;
         }
+        let workbench_escape = event.keystroke.key == "escape"
+            && !DismissStack::has_blocking_modal(window, cx)
+            && self.header_overlay.is_none()
+            && !self.cloud.notifications.visible;
         if self.state.quick_search.open {
             if self.handle_search_key(event, window, cx) {
                 window.prevent_default();
@@ -138,27 +144,20 @@ impl DesktopShellView {
             }
             window.prevent_default();
             cx.stop_propagation();
-        } else if event.keystroke.key == "escape"
-            && !self.has_blocking_modal()
-            && matches!(self.state.sidebar.popup, Some(Popup::Icon(_)))
-        {
+        } else if workbench_escape && matches!(self.state.sidebar.popup, Some(Popup::Icon(_))) {
             if !event.keystroke.modifiers.modified()
                 && SidebarIconPicker::take_unfocused_escape(self, window, cx)
             {
                 window.prevent_default();
                 cx.stop_propagation();
             }
-        } else if event.keystroke.key == "escape"
+        } else if workbench_escape
             && event.keystroke.modifiers.number_of_modifiers() == 0
-            && !self.has_blocking_modal()
             && self.take_panel_escape(window, cx)
         {
             window.prevent_default();
             cx.stop_propagation();
-        } else if event.keystroke.key == "escape"
-            && !self.has_blocking_modal()
-            && self.state.sidebar.popup_takes_escape(cx)
-        {
+        } else if workbench_escape && self.state.sidebar.popup_takes_escape(cx) {
             // A sidebar menu takes Escape before the editor and the sidebar drawer.
             self.state.sidebar.dismiss_popups();
             window.prevent_default();
@@ -169,7 +168,7 @@ impl DesktopShellView {
             window.prevent_default();
             cx.stop_propagation();
         } else if let Some(reverse) = tab_direction(event)
-            && !self.state.peek_view.is_open()
+            && !DismissStack::has_blocking_modal(window, cx)
         {
             let pane = self.state.split.active();
             let editor_focused = self
@@ -195,13 +194,17 @@ impl DesktopShellView {
         }
     }
 
-    /// Whether a dialog or an overlay covers the workbench and takes the pointer.
-    pub(crate) fn has_blocking_modal(&self) -> bool {
-        self.has_foreground_modal() || self.cloud.notifications.visible
+    /// Pointer listeners can run before a modal that just opened paints.
+    pub(crate) fn workbench_input_blocked(&self, window: &Window, cx: &App) -> bool {
+        DismissStack::has_blocking_modal(window, cx) || self.has_open_shell_overlay()
     }
 
-    pub(super) fn has_foreground_modal(&self) -> bool {
-        self.state.quick_search.open || self.state.modal.is_some() || self.blocks_tab_commands()
+    /// Reads shell state for rendering and commands that can run before the next paint.
+    pub(crate) fn has_open_shell_overlay(&self) -> bool {
+        self.state.quick_search.open
+            || self.state.modal.is_some()
+            || self.blocks_tab_commands()
+            || self.cloud.notifications.visible
     }
 
     fn blocks_tab_commands(&self) -> bool {

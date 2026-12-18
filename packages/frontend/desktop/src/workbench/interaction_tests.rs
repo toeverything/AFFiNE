@@ -2358,7 +2358,7 @@ mod shell_menus {
         app.shell(|view, window, cx| {
             assert_eq!(view.state.split.panes[0].tabs.len(), tab_count);
             assert!(cx.read_from_clipboard().is_none());
-            assert!(view.has_blocking_modal());
+            assert!(view.has_open_shell_overlay());
             assert!(
                 window
                     .frame_snapshot()

@@ -664,13 +664,7 @@ fn resize_drag_and_drag_back_to_origin_do_not_collapse_panels() {
 
 #[test]
 fn resize_cancelled_by_modal_or_window_focus_loss_does_not_collapse() {
-    #[derive(Clone, Copy)]
-    enum Interrupt {
-        BlockingModal,
-        WindowFocusLoss,
-    }
-
-    for interrupt in [Interrupt::BlockingModal, Interrupt::WindowFocusLoss] {
+    for (open_modal, paint_before_release) in [(true, false), (true, true), (false, true)] {
         let app = LiveWorkbench::new(1280, 900);
         app.shell(|view, _, cx| {
             view.state.inspector_tab = Some(DocInspectorTab::Info);
@@ -689,20 +683,20 @@ fn resize_cancelled_by_modal_or_window_focus_loss_does_not_collapse() {
             }));
         app.window.request_frame();
 
-        match interrupt {
-            Interrupt::BlockingModal => {
-                app.shell(|view, _, cx| {
-                    view.state.quick_search.open = true;
-                    cx.notify();
-                });
-            }
-            Interrupt::WindowFocusLoss => {
-                app.shell(|view, _, cx| {
-                    view.check_resize_active(false, cx);
-                });
-            }
+        if open_modal {
+            app.shell(|view, window, cx| view.open_search(window, cx));
+        } else {
+            app.shell(|view, _, cx| view.check_resize_active(false, cx));
         }
-        app.window.request_frame();
+        if paint_before_release {
+            app.window.request_frame();
+        }
+        app.shell(|_, window, cx| {
+            assert_eq!(
+                ui_kit::DismissStack::has_blocking_modal(window, cx),
+                open_modal && paint_before_release
+            );
+        });
 
         app.window
             .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {

@@ -47,10 +47,12 @@ impl HeaderTarget {
         &self,
         shell: &'a DesktopShellView,
         workspace: &str,
+        window: &Window,
+        cx: &App,
     ) -> Option<&'a PaneState> {
         let pane = shell.state.split.active();
         (shell.state.store.active_workspace().id == workspace
-            && !shell.has_blocking_modal()
+            && !shell.workbench_input_blocked(window, cx)
             && pane.id == self.pane_id
             && pane.active_tab().id == self.tab_id
             && pane.active_route().doc_id() == Some(self.doc_id.as_str())
@@ -76,7 +78,7 @@ impl JournalPickerTarget {
                 .history
                 .current()
                 .is_some_and(|entry| entry.seq == self.visit)
-            && !shell.has_blocking_modal()
+            && !shell.has_open_shell_overlay()
             && store
                 .get_doc(&overlay.doc_id)
                 .is_some_and(|entry| entry.meta.journal_date.is_some())
@@ -176,10 +178,10 @@ impl RenderOnce for JournalValue {
             let row = row.clone();
             let workspace = workspace.clone();
             let shell = shell.clone();
-            check = check.cursor_pointer().on_click(move |_, _, app| {
+            check = check.cursor_pointer().on_click(move |_, window, app| {
                 let _ = shell.update(app, |this, cx| {
                     let pane = (target.pane_id, target.tab_id);
-                    if target.journal_pane(this, &workspace).is_none()
+                    if target.journal_pane(this, &workspace, window, cx).is_none()
                         || this.is_pane_readonly(pane.0, pane.1, &target.doc_id)
                         || !this.journal_row_visible(pane, &target.doc_id, &row, checked)
                     {
@@ -254,7 +256,7 @@ impl RenderOnce for JournalValue {
                 .on_click(move |_, window, app| {
                     let _ = shell.update(app, |this, cx| {
                         let Some(visit) = target
-                            .journal_pane(this, &workspace)
+                            .journal_pane(this, &workspace, window, cx)
                             .and_then(|pane| pane.history.current())
                             .map(|entry| entry.seq)
                         else {
@@ -294,9 +296,9 @@ impl RenderOnce for JournalValue {
                 .flex_shrink(0.0)
                 .cursor_pointer()
                 .child(duplicate_tag(theme, label))
-                .on_click(move |_, _, app| {
+                .on_click(move |_, window, app| {
                     let _ = shell.update(app, |this, cx| {
-                        if target.journal_pane(this, &workspace).is_some()
+                        if target.journal_pane(this, &workspace, window, cx).is_some()
                             && this.journal_row_visible(
                                 (target.pane_id, target.tab_id),
                                 &target.doc_id,

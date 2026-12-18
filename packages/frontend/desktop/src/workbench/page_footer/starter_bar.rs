@@ -215,7 +215,9 @@ fn trigger_starter_bar_action(
     };
     let (editor, scope, visible) = {
         let view = entity.read(app);
-        if view.has_blocking_modal() || view.state.store.active_workspace().id != ws_id {
+        if view.workbench_input_blocked(window, app)
+            || view.state.store.active_workspace().id != ws_id
+        {
             return;
         }
         let Some(pane) = view.state.split.panes.iter().find(|p| p.id == pane_id) else {

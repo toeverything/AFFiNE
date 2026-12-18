@@ -857,7 +857,7 @@ mod tests {
                             .contains_key("desktop.sidebar.link_picker"),
                         "link picker must render at workbench root when sidebar is hidden"
                     );
-                    assert!(view.has_blocking_modal());
+                    assert!(view.has_open_shell_overlay());
                 })
                 .unwrap();
             AnyWindowHandle::from(window)

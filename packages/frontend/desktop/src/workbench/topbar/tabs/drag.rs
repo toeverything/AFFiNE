@@ -545,7 +545,7 @@ pub(super) fn register_window_drag_listeners(
             && !drag.canceled
             && window.is_window_active()
             && !shell.tab_drag_canceled()
-            && !shell.has_blocking_modal();
+            && !shell.workbench_input_blocked(window, app);
         let outside = (live && !bounds.contains_y(pointer_y)).then_some(event.position);
         let dropped_outside =
             shell_entity.update(app, |shell, cx| shell.end_tab_drag(outside, window, cx));

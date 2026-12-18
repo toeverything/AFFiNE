@@ -74,7 +74,7 @@ impl ShellNavigation {
         };
         let (canonical_id, scope, visible) = {
             let shell = entity.read(cx);
-            if shell.has_blocking_modal() {
+            if shell.has_open_shell_overlay() {
                 return false;
             }
             let Some(doc_id) = shell.state.split.active().active_route().doc_id() else {
@@ -89,7 +89,7 @@ impl ShellNavigation {
             return false;
         }
         entity.update(cx, |shell, cx| {
-            if shell.has_blocking_modal()
+            if shell.has_open_shell_overlay()
                 || shell.contributions.tab(canonical_id).is_none()
                 || shell
                     .state
@@ -116,7 +116,7 @@ impl ShellNavigation {
         };
         let (canonical_id, scope, visible) = {
             let shell = entity.read(cx);
-            if shell.has_blocking_modal() {
+            if shell.has_open_shell_overlay() {
                 return false;
             }
             let Some(item) = shell.contributions.nav_item(item_id) else {
@@ -128,7 +128,7 @@ impl ShellNavigation {
             return false;
         }
         entity.update(cx, |shell, cx| {
-            if shell.has_blocking_modal()
+            if shell.has_open_shell_overlay()
                 || shell.doc_scope("") != scope
                 || shell.contributions.nav_item(canonical_id).is_none()
             {
@@ -155,7 +155,7 @@ impl ShellNavigation {
             return false;
         };
         entity.update(cx, |shell, cx| {
-            if shell.has_blocking_modal() || shell.state.openable_doc_mode(doc_id).is_none() {
+            if shell.has_open_shell_overlay() || shell.state.openable_doc_mode(doc_id).is_none() {
                 return false;
             }
             shell.state.open_doc_in_active_pane(doc_id);

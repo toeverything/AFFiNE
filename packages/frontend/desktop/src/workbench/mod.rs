@@ -440,6 +440,8 @@ impl Render for DesktopShellView {
         self.drop_stale_page_header_overlay(hide_header_overlays, window, cx);
         self.drop_stale_header_controls(cx);
         let cloud_open = self.cloud.dialog.is_some();
+        // Set focus before the input handlers paint. The dismiss stack still describes
+        // the previous frame here.
         let modal_focus = if cloud_open {
             Some(self.cloud_focus.clone())
         } else if quick_search_open {

@@ -221,7 +221,7 @@ fn a_native_link_target_remains_available_after_dismissing_a_shell_overlay() {
         let blocked = app.update(|cx| {
             shell
                 .update(cx, |view, _, cx| {
-                    assert!(view.has_blocking_modal(), "{overlay}");
+                    assert!(view.has_open_shell_overlay(), "{overlay}");
                     let workspace = view.state.store.active_workspace().id.clone();
                     assert!(view.open_desktop_workspace_link(
                         &workspace,
@@ -243,7 +243,7 @@ fn a_native_link_target_remains_available_after_dismissing_a_shell_overlay() {
                         let draft = &view.admin.session.as_ref().unwrap().form["name"];
                         assert_eq!(draft, "Unsaved draft");
                     }
-                    view.has_blocking_modal()
+                    view.has_open_shell_overlay()
                 })
                 .unwrap()
         });
@@ -264,7 +264,7 @@ fn a_native_link_target_remains_available_after_dismissing_a_shell_overlay() {
         app.update(|cx| {
             shell
                 .update(cx, |view, _, _| {
-                    assert!(!view.has_blocking_modal(), "{overlay}");
+                    assert!(!view.has_open_shell_overlay(), "{overlay}");
                     assert_eq!(
                         view.state.split.active().active_route(),
                         &DesktopRoute::Trash

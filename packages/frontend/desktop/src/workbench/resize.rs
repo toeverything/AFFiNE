@@ -158,7 +158,7 @@ impl DesktopShellView {
     }
 
     pub(super) fn check_resize_active(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        if (!window_active || self.has_blocking_modal())
+        if (!window_active || self.has_open_shell_overlay())
             && let Some(drag) = self.resize.take()
         {
             drag.finish(None, self);
@@ -227,7 +227,7 @@ pub(super) fn pointer_capture(
         if let Some(mut drag) = this.resize {
             if event.pressed_button == Some(MouseButton::Left)
                 && window.is_window_active()
-                && !this.has_blocking_modal()
+                && !this.workbench_input_blocked(window, cx)
             {
                 let pos: f32 = event.position.x.into();
                 drag.dragged = true;
@@ -247,7 +247,7 @@ pub(super) fn pointer_capture(
     });
     let on_up = cx.listener(|this, event: &MouseUpEvent, window, cx| {
         if let Some(mut drag) = this.resize.take() {
-            if !window.is_window_active() || this.has_blocking_modal() {
+            if !window.is_window_active() || this.workbench_input_blocked(window, cx) {
                 drag.finish(None, this);
             } else {
                 let pos: f32 = event.position.x.into();

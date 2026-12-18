@@ -136,7 +136,7 @@ impl PanelHandle {
         };
         let (tab_id, visible) = {
             let shell = entity.read(cx);
-            if shell.has_blocking_modal() || !shell.pane_matches_target(&self.target, cx) {
+            if shell.has_open_shell_overlay() || !shell.pane_matches_target(&self.target, cx) {
                 return false;
             }
             let Some(tab) = shell.contributions.tab(id) else {
@@ -148,7 +148,7 @@ impl PanelHandle {
             return false;
         }
         entity.update(cx, |shell, cx| {
-            if shell.has_blocking_modal()
+            if shell.has_open_shell_overlay()
                 || !shell.pane_matches_target(&self.target, cx)
                 || shell.contributions.tab(tab_id).is_none()
             {
@@ -331,7 +331,7 @@ impl DesktopShellView {
     /// changed its editor, visit, page generation, or session epoch, its action is no longer
     /// visible, or a modal of the shell is open.
     pub(crate) fn close_stale_panel(&mut self, cx: &App) {
-        let keep = !self.has_blocking_modal()
+        let keep = !self.has_open_shell_overlay()
             && (self.contributions.panel.as_ref()).is_some_and(|panel| {
                 self.pane_matches_target(&panel.target, cx)
                     && (self.contributions.actions.iter())
@@ -402,7 +402,7 @@ pub(crate) fn run_editor_action(
     };
     let (visible, target) = {
         let view = entity.read(cx);
-        if view.has_blocking_modal() {
+        if view.has_open_shell_overlay() {
             return;
         }
         let Some(pane) = view.live_pane(pane_id) else {
@@ -439,7 +439,7 @@ pub(crate) fn run_editor_action(
         return;
     }
     let prepared = entity.update(cx, |view, cx| {
-        if view.has_blocking_modal() || !view.pane_matches_target(&target, cx) {
+        if view.has_open_shell_overlay() || !view.pane_matches_target(&target, cx) {
             return None;
         }
         let contributions = &mut view.contributions;
@@ -490,7 +490,7 @@ pub(crate) fn run_editor_action(
     let post_visible = {
         let shell = entity.read(cx);
         if shell.contributions.panel_ids != id
-            || shell.has_blocking_modal()
+            || shell.has_open_shell_overlay()
             || !shell.pane_matches_target(&target, cx)
         {
             return;
@@ -507,7 +507,7 @@ pub(crate) fn run_editor_action(
     }
     entity.update(cx, |shell, cx| {
         if shell.contributions.panel_ids != id
-            || shell.has_blocking_modal()
+            || shell.has_open_shell_overlay()
             || !shell.pane_matches_target(&target, cx)
             || !(shell.contributions.actions.iter()).any(|action| action.action.id == event.id)
         {

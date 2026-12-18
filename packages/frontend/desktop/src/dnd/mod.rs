@@ -580,7 +580,10 @@ impl DesktopShellView {
 
     /// Check the drag at its release and write the drop of the target under the pointer.
     fn commit_at_release(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.dnd.is_dragging() || !self.check_drag(window.is_window_active(), cx) {
+        if !self.dnd.is_dragging()
+            || !self.check_drag(window.is_window_active(), cx)
+            || ui_kit::DismissStack::has_blocking_modal(window, cx)
+        {
             return false;
         }
         self.retarget_drag(cx);
@@ -590,7 +593,7 @@ impl DesktopShellView {
     /// Cancel a running drag that lost its window focus, met a modal dialog, or lost its source
     /// or its target pane. Returns whether the drag goes on.
     fn check_drag(&mut self, window_active: bool, cx: &mut Context<Self>) -> bool {
-        let live = window_active && !self.has_blocking_modal() && self.drag_source_is_live(cx);
+        let live = window_active && !self.has_open_shell_overlay() && self.drag_source_is_live(cx);
         if !live {
             self.cancel_drag(cx);
         }

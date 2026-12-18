@@ -262,7 +262,10 @@ fn apply(
     cx: &mut ui::Context<DesktopShellView>,
 ) {
     let layout = &shell.state.split;
-    if layout.panes[0].active_tab().id != tab || !layout.is_split() || shell.has_blocking_modal() {
+    if layout.panes[0].active_tab().id != tab
+        || !layout.is_split()
+        || shell.workbench_input_blocked(window, cx)
+    {
         return;
     }
     let Some(index) = layout.panes.iter().position(|view| view.id == pane) else {

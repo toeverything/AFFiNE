@@ -1,6 +1,7 @@
 //! Header and workbench key-down routing for `DesktopShellView`.
 
 use ui::{Context, Window};
+use ui_kit::DismissStack;
 
 use super::DesktopShellView;
 
@@ -19,7 +20,7 @@ impl DesktopShellView {
         // Search input, which these keys edit, takes `Escape` before it.
         if key == "escape"
             && !self.search_input.composing()
-            && ui_kit::DismissStack::has_active_layer(window, cx)
+            && DismissStack::has_active_layer(window, cx)
         {
             return;
         }
@@ -37,9 +38,7 @@ impl DesktopShellView {
         } else {
             if key == "escape"
                 && self.cloud.notifications.visible
-                && !self.has_foreground_modal()
-                && !crate::views_extra::has_active_explorer_modal(self, cx)
-                && !crate::views_extra::has_active_trash_confirm(self, cx)
+                && !DismissStack::has_blocking_modal(window, cx)
                 && self.page_header_overlay.is_none()
             {
                 let inbox = &mut self.cloud.notifications;
@@ -61,10 +60,7 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud.dialog.is_some()
-            || crate::cloud::has_collab_overlay(self)
-            || crate::views_extra::has_active_explorer_modal(self, cx)
-        {
+        if DismissStack::has_blocking_modal(window, cx) || self.cloud.notifications.visible {
             return;
         }
         if self.header_overlay.is_some() {
@@ -88,7 +84,8 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         if self.is_workspace_readonly()
-            || self.has_blocking_modal()
+            || self.has_open_shell_overlay()
+            || DismissStack::has_blocking_modal(window, cx)
             || crate::views_extra::has_active_trash_confirm(self, cx)
             || crate::views_extra::has_active_explorer_modal(self, cx)
             || self.title_edit.is_some()
@@ -279,6 +276,52 @@ mod tests {
                     "{label}"
                 );
                 assert_eq!(view.state.store.visible_docs().len(), docs, "{label}");
+            });
+        }
+    }
+
+    #[test]
+    fn shell_modal_focus_and_dismiss_stack_change_on_the_first_frame() {
+        use ui_kit::DismissStack;
+
+        let app = Workbench::new(1280, 800);
+
+        for search in [true, false] {
+            app.focus_paragraph(false);
+            let (editor_focus, modal_focus) = app.shell(|view, window, cx| {
+                let editor_focus = window.focused(cx).expect("editor focus");
+                let modal_focus = if search {
+                    view.state.open_quick_search();
+                    view.quick_search_focus.clone()
+                } else {
+                    view.state.open_settings();
+                    view.settings_focus.clone()
+                };
+                cx.notify();
+                assert!(view.has_open_shell_overlay());
+                assert!(!DismissStack::has_blocking_modal(window, cx));
+                (editor_focus, modal_focus)
+            });
+
+            app.window.request_frame();
+            app.shell(|view, window, cx| {
+                assert!(view.workbench_input_blocked(window, cx));
+                assert!(DismissStack::has_blocking_modal(window, cx));
+                assert!(modal_focus.contains_focused(window, cx));
+                assert!(!editor_focus.is_focused(window));
+
+                view.state.quick_search.close();
+                view.state.close_modal();
+                cx.notify();
+                assert!(!view.has_open_shell_overlay());
+                assert!(DismissStack::has_blocking_modal(window, cx));
+            });
+
+            app.window.request_frame();
+            app.shell(|view, window, cx| {
+                assert!(!view.workbench_input_blocked(window, cx));
+                assert!(DismissStack::top_blocking_focus_scope(window, cx).is_none());
+                assert!(editor_focus.is_focused(window));
             });
         }
     }

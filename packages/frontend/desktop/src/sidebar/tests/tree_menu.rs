@@ -340,7 +340,7 @@ fn sidebar_folder_add_docs_and_add_others_pickers_reconcile_links() {
     app.click("desktop.sidebar.node.more");
     app.click("desktop.sidebar.tree_menu.add_docs");
     app.shell(|view, window, cx| {
-        assert!(view.has_blocking_modal());
+        assert!(view.has_open_shell_overlay());
         assert!(view.tab_input_needs_protection(cx));
         let snap = window.frame_snapshot();
         assert!(snap.elements.contains_key("desktop.sidebar.link_picker"));
@@ -367,7 +367,7 @@ fn sidebar_folder_add_docs_and_add_others_pickers_reconcile_links() {
     });
     app.click("desktop.sidebar.link_picker.cancel");
     app.shell(|view, _, _| {
-        assert!(!view.has_blocking_modal());
+        assert!(!view.has_open_shell_overlay());
         assert_eq!(
             view.state.store.folder_link_targets("f-eng", LinkKind::Doc),
             before_docs
@@ -412,7 +412,7 @@ fn sidebar_folder_add_docs_and_add_others_pickers_reconcile_links() {
     app.click(&target_item_id);
     app.click("desktop.sidebar.link_picker.confirm");
     app.shell(|view, _, _| {
-        assert!(!view.has_blocking_modal());
+        assert!(!view.has_open_shell_overlay());
         assert!(
             view.state
                 .store

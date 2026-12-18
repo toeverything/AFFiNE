@@ -556,8 +556,7 @@ impl DesktopShellView {
             cx,
         );
         let info = render_peek_doc_info_modal(self, viewport, palette, cx);
-        // The layer holds no element of the peek, so the focus is never inside it and the stack
-        // gives every `Escape` to `escape_peek`, before the editor in the peek sees the key.
+        // Keep the peek registered while its editor handles Escape for a transient.
         let shell = cx.entity();
         let keeps_escape = self.peek_editor_keeps_escape(window, cx);
         let escape = ui_kit::dismiss_layer(

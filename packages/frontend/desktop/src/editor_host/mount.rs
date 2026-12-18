@@ -720,7 +720,7 @@ fn bind_doc_info(
                         let _ = shell.update(app, |shell, cx| {
                             if shell.state.store.active_workspace().id != workspace
                                 || editor.upgrade() != shell.editor_host().pane_entity(pane_id)
-                                || shell.has_blocking_modal()
+                                || shell.has_open_shell_overlay()
                             {
                                 return;
                             }

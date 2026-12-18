@@ -305,7 +305,7 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) -> ui::Stateful<ui::Div> {
         if matches!(self.state.sidebar.popup, Some(Popup::Template(_)))
-            && (self.state.quick_search.open || self.has_blocking_modal())
+            && self.has_open_shell_overlay()
         {
             self.state.sidebar.dismiss_popups();
         }
