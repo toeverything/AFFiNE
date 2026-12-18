@@ -118,7 +118,8 @@ pub use heading::slot_after_collapsed_heading;
 pub use rich_blocks::{TableCell, TableColumn, TableData, TableRow};
 pub use surface::*;
 pub use transcription::{
-    TranscriptionData, TranscriptionQuality, TranscriptionSourceAudio, shows_attachment_children,
+    TranscriptionData, TranscriptionQuality, TranscriptionSourceAudio, active_transcription_child,
+    shows_attachment_children,
 };
 
 /// Kind of external embedded card (`affine:embed-*` flavours).
@@ -485,6 +486,9 @@ impl SnapshotReader<'_> {
             for cid in database::read_child_ids(self.page, &t)? {
                 children.extend(self.visit_searchable(blocks, &cid, depth + 1, keep_children)?);
             }
+        }
+        if matches!(content, BlockContent::Attachment { .. }) {
+            transcription::retain_active_transcription(&content, &mut children);
         }
         Ok(keep.then(|| BlockNode {
             id: id.to_string(),

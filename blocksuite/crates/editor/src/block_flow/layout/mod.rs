@@ -13,7 +13,9 @@ use std::{
     rc::Rc,
 };
 
-use blocksuite_playground_doc::read::{BlockContent, BlockNode, RichText, TextAlign as BlockAlign};
+use blocksuite_playground_doc::read::{
+    BlockContent, BlockNode, RichText, TextAlign as BlockAlign, active_transcription_child,
+};
 use ui::{Hsla, Window};
 
 use crate::theme::Palette;
@@ -505,9 +507,12 @@ impl<'a> FlowPass<'a> {
                     // SAME row at `(x + 44, block_top + 5)` with width `width - 54`.
                     let pad_top = super::rich_blocks::CALLOUT_PAD_Y;
                     let pad_x = super::rich_blocks::CALLOUT_PAD_X;
-                    let content_indent = pad_x
-                        + super::rich_blocks::CALLOUT_ICON_SLOT
-                        + super::rich_blocks::CALLOUT_CONTENT_GAP;
+                    let child_gap = if callout_has_child_gutter_chevron(&node.children) {
+                        super::rich_blocks::CALLOUT_CHEVRON_GUTTER
+                    } else {
+                        super::rich_blocks::CALLOUT_CONTENT_GAP
+                    };
+                    let content_indent = pad_x + super::rich_blocks::CALLOUT_ICON_SLOT + child_gap;
                     let start_y = if callout_has_own_text {
                         self.y
                     } else {
@@ -552,18 +557,29 @@ impl<'a> FlowPass<'a> {
                     self.blocks[block_idx].body = Rc::new(wrapped);
                     self.y = block_top + wrapped_h;
                     self.pending_margin = Some(super::rich_blocks::CALLOUT_MARGIN_Y);
+                } else if matches!(node.content, BlockContent::Attachment { .. }) {
+                    // An embedded audio attachment renders only its last `affine:transcription`
+                    // child inside its own box (`audio-attachment-block.ts:74-85`, `audio-block.tsx`).
+                    if let Some(tr) = active_transcription_child(node) {
+                        self.pending_margin = Some(0.0);
+                        self.flow(
+                            std::slice::from_ref(tr),
+                            x,
+                            max_right,
+                            child_depth,
+                            align,
+                            env,
+                        );
+                        self.pending_margin =
+                            Some(self.pending_margin.unwrap_or(0.0).max(margin_bottom));
+                    }
                 } else {
                     // The block's own row has no bottom margin; the last child's bottom margin
                     // collapses through the children container into the block's.
                     self.pending_margin = Some(0.0);
-                    // An attachment shows its transcription inside its own box (`audio-block.tsx`).
-                    let indent = match node.content {
-                        BlockContent::Attachment { .. } => 0.0,
-                        _ => CHILD_INDENT,
-                    };
                     self.flow(
                         &node.children,
-                        x + indent,
+                        x + CHILD_INDENT,
                         max_right,
                         child_depth,
                         align,

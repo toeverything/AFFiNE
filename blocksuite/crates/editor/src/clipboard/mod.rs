@@ -328,6 +328,20 @@ impl SliceBlock {
         )
     }
 
+    /// Check that this block and its descendants obey BlockSuite paste parent-child rules.
+    pub fn has_valid_hierarchy(&self, parent_flavour: Option<&str>) -> bool {
+        let flavour = if self.flavour == "affine:page" {
+            "affine:paragraph"
+        } else {
+            self.flavour.as_str()
+        };
+        blocksuite_playground_doc::schema::is_valid_pasted_child_flavour(parent_flavour, flavour)
+            && self
+                .children
+                .iter()
+                .all(|child| child.has_valid_hierarchy(Some(flavour)))
+    }
+
     pub fn properties(
         &self,
     ) -> blocksuite_playground_doc::DocResult<Vec<(String, y_octo::SessionValue)>> {

@@ -1,11 +1,152 @@
 //! Plain-text URL linkification, URL-over-selection linking, and Markdown paste helpers.
 
-use blocksuite_playground_doc::{DocResult, read::BlockContent};
+use blocksuite_playground_doc::{
+    DocResult,
+    read::{BlockContent, BlockNode},
+};
 use serde_json::Value;
 use y_octo::{Any, TextAttributes};
 
 use super::*;
 use crate::block_flow::FlowKind;
+
+/// Resolve the paste destination and validate the nested block tree.
+/// Redirects non-callout slices out of `affine:transcription` and appends a trailing paragraph
+/// when needed. Returns `None` if the slice violates parent-child rules.
+pub(super) fn resolve_paste_dest(
+    snapshot: &PageSnapshot,
+    node: &BlockNode,
+    id: &str,
+    title: bool,
+    discard_empty: bool,
+    block_dest: Option<&(String, usize)>,
+    slice: &mut crate::clipboard::Slice,
+) -> Option<Option<(String, usize)>> {
+    let is_tr = |pid: &str| {
+        snapshot
+            .block(pid)
+            .is_some_and(|p| matches!(p.content, BlockContent::Transcription(_)))
+    };
+    let raw_dest: Option<(String, usize)> = if let Some((parent_id, slot)) = block_dest {
+        Some((parent_id.clone(), *slot + usize::from(!discard_empty)))
+    } else if title {
+        node.children
+            .iter()
+            .find(|n| n.is_page_visible_note())
+            .map(|n| (n.id.clone(), 0))
+    } else {
+        parent_of(snapshot, id).map(|(p, slot)| (p.id.clone(), slot + usize::from(!discard_empty)))
+    };
+    let dest = match raw_dest {
+        Some((pid, slot))
+            if is_tr(&pid) && slice.content.iter().any(|b| b.flavour != "affine:callout") =>
+        {
+            let (host, at) = paragraph_slot(snapshot, snapshot.block(&pid).unwrap(), slot);
+            Some((host.id.clone(), at))
+        }
+        other => other,
+    };
+    let dest_flavour = dest
+        .as_ref()
+        .and_then(|(pid, _)| snapshot.block(pid))
+        .map(|p| p.flavour.as_str());
+    if !slice
+        .content
+        .iter()
+        .all(|b| b.has_valid_hierarchy(dest_flavour))
+    {
+        return None;
+    }
+    if !dest.as_ref().is_some_and(|(pid, _)| is_tr(pid))
+        && !slice.content.last().is_some_and(|b| b.editable())
+    {
+        slice
+            .content
+            .push(crate::clipboard::SliceBlock::plain_block(
+                "",
+                slice.content.len(),
+            ));
+    }
+    Some(dest)
+}
+
+impl PlaygroundView {
+    /// Return the flow layout of the active editing surface for the current document snapshot.
+    /// In Edgeless mode, refreshes the scene cache so the active Note reflects the latest edit.
+    fn fresh_active_flow_layout(&mut self, w: &ui::Window) -> Option<std::rc::Rc<FlowLayout>> {
+        if self.mode == crate::PlaygroundMode::Page {
+            return self.current_flow_layout(w);
+        }
+        let snapshot = self.snapshot.clone()?;
+        let palette = crate::theme::Palette::new(self.theme);
+        let (_, vp_size) = self.canvas_rect(w);
+        let (_, preview_rev) = self.preview_revisions();
+        let offset_at = self.utc_offset_resolver();
+        let doc_dir = self
+            .custom_doc_directory
+            .as_deref()
+            .unwrap_or(&self.default_doc_directory);
+        let input = crate::edgeless::EdgelessRenderInput {
+            snapshot: &snapshot,
+            doc_rev: self.doc_rev,
+            env_rev: self.env_rev,
+            preview_rev,
+            preedit_nonce: 0,
+            theme: self.theme,
+            palette: &palette,
+            page_titles: &self.page_titles,
+            images: &self.images,
+            pdf_previews: Some(&self.pdf_previews),
+            doc_directory: Some(doc_dir),
+            viewport_width: f32::from(vp_size.width).max(1.0),
+            viewport_height: f32::from(vp_size.height).max(1.0),
+            direction: w.layout_direction(),
+            locale: self.locale,
+            form_factor: self.form_factor,
+            utc_offset_minutes: 0,
+            utc_offset_at: Some(&offset_at),
+            editing_selection: None,
+            local_collapsed: Some(&self.flow.local_collapsed),
+            default_code_line_numbers: self.default_code_line_numbers,
+        };
+        let _ = crate::edgeless::prepare_edgeless_scene(&mut self.edgeless, &input, w);
+        self.flow_layout()
+    }
+
+    /// Place the caret at the end of the last visible editable block in `pasted_ids`.
+    /// Falls back to a block selection on `fallback_id` when no visible editable child exists.
+    pub(super) fn select_pasted_container_caret(
+        &mut self,
+        pasted_ids: &std::collections::HashSet<String>,
+        fallback_id: String,
+        w: &mut ui::Window,
+        cx: &mut ui::Context<Self>,
+    ) {
+        let caret = self.fresh_active_flow_layout(w).and_then(|layout| {
+            layout
+                .blocks
+                .iter()
+                .rev()
+                .find(|b| pasted_ids.contains(&b.block_id) && b.editable())
+                .map(|b| {
+                    let len = b.body.text.as_ref().map_or(0, |t| t.plain_utf16_len as u64);
+                    (b.block_id.clone(), len)
+                })
+        });
+        self.clear_block_selection_fields();
+        if let Some((caret_id, caret_pos)) = caret {
+            self.editor.selection =
+                Some(DocumentSelection::caret(DocPoint::new(caret_id, caret_pos)));
+        } else {
+            self.editor.selection = None;
+            self.editor.block_selection = vec![fallback_id.clone()];
+            self.editor.block_selection_anchor = Some(fallback_id.clone());
+            self.editor.block_selection_focus = Some(fallback_id);
+        }
+        self.announce_selection(cx);
+        w.notify_text_selection_changed(&self.editor_focus);
+    }
+}
 
 /// Return a sanitized `http://` or `https://` URL when `raw` is a single URL with no whitespace.
 pub(crate) fn single_http_url(raw: &str) -> Option<String> {

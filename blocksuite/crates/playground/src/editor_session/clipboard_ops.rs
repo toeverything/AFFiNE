@@ -497,24 +497,16 @@ impl PlaygroundView {
             && first.editable()
             && (!rich || !empty || first.flavour == node.flavour || title);
         let discard_empty = !use_existing && empty && !title;
-        if !slice.content.last().is_some_and(|b| b.editable()) {
-            slice
-                .content
-                .push(crate::clipboard::SliceBlock::plain_block(
-                    "",
-                    slice.content.len(),
-                ));
-        }
-        let dest = if let Some((ref parent_id, slot)) = block_dest {
-            Some((parent_id.clone(), slot + usize::from(!discard_empty)))
-        } else if title {
-            node.children
-                .iter()
-                .find(|n| n.is_page_visible_note())
-                .map(|n| (n.id.clone(), 0))
-        } else {
-            parent_of(&snapshot, &id)
-                .map(|(p, slot)| (p.id.clone(), slot + usize::from(!discard_empty)))
+        let Some(dest) = super::paste_markdown::resolve_paste_dest(
+            &snapshot,
+            node,
+            &id,
+            title,
+            discard_empty,
+            block_dest.as_ref(),
+            &mut slice,
+        ) else {
+            return Ok(());
         };
         if dest.is_none()
             && (slice.content.len() > 1 || !use_existing || !slice.content[0].children.is_empty())
@@ -624,6 +616,12 @@ impl PlaygroundView {
             last.plain().encode_utf16().count() as u64
         };
         let last_pos = last_len + if last_id == id { from } else { 0 };
+        let pasted_container_ids = (!last.editable()).then(|| {
+            entries
+                .iter()
+                .map(|(_, target, _, _, _)| target.clone())
+                .collect::<std::collections::HashSet<_>>()
+        });
         let page = self.page_mut()?;
         let before = match text_sel {
             Some(ref sel) => Some(sel.snapshot(page)?),
@@ -768,12 +766,20 @@ impl PlaygroundView {
                 }
             }
         }
-        if is_block_paste {
-            self.clear_block_selection_fields();
+        if let Some(pasted_ids) = pasted_container_ids {
+            self.editor.selection = None;
+            self.editor.last_typing = None;
+            self.did_edit(commit, None, w, cx);
+            self.select_pasted_container_caret(&pasted_ids, last_id, w, cx);
+        } else {
+            if is_block_paste {
+                self.clear_block_selection_fields();
+            }
+            self.editor.selection =
+                Some(DocumentSelection::caret(DocPoint::new(last_id, last_pos)));
+            self.editor.last_typing = None;
+            self.did_edit(commit, None, w, cx);
         }
-        self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(last_id, last_pos)));
-        self.editor.last_typing = None;
-        self.did_edit(commit, None, w, cx);
         Ok(())
     }
 }
@@ -1188,6 +1194,673 @@ mod tests {
                     let spoof_blobs = BTreeMap::from([(spoof_id.clone(), bogus)]);
                     view.store_clipboard_slice_blobs(&spoof_slice, spoof_blobs, cx);
                     assert!(!view.state.blobs.contains_key(&spoof_id));
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn page_paste_under_transcription_keeps_callouts_and_redirects_paragraphs() {
+        let session = crate::tests::open(900, 600, crate::PlaygroundOptions::default());
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    let page = view.page_mut().unwrap();
+                    page.add_block(
+                        "audio-1",
+                        blocksuite_playground_doc::schema::BlockSpec::Attachment {
+                            name: "rec.opus".into(),
+                            size: 12,
+                            mime_type: "audio/opus".into(),
+                            source_id: "b1".into(),
+                            caption: String::new(),
+                            embed: true,
+                        },
+                        Some("showcase-note"),
+                        None,
+                        10,
+                    )
+                    .unwrap();
+                    page.add_raw_block(
+                        "tr-1",
+                        "affine:transcription",
+                        1,
+                        vec![],
+                        Some("audio-1"),
+                        None,
+                        11,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "co-1",
+                        blocksuite_playground_doc::schema::BlockSpec::Callout {
+                            icon: "💬".into(),
+                            background_color: None,
+                        },
+                        Some("tr-1"),
+                        None,
+                        12,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "co-p1",
+                        blocksuite_playground_doc::schema::BlockSpec::Paragraph {
+                            paragraph_type: blocksuite_playground_doc::schema::ParagraphType::Text,
+                            text: "Original".into(),
+                        },
+                        Some("co-1"),
+                        None,
+                        13,
+                    )
+                    .unwrap();
+                    view.refresh_document();
+
+                    // 1. Paste a callout with an editable child onto a transcription callout.
+                    // The transcription keeps only callouts, and the caret lands at `"Summary"` end.
+                    // Typing then edits `"Summary"` directly and Undo restores it.
+                    view.editor.block_selection = vec!["co-1".into()];
+                    let callout_slice = Slice::new(
+                        "ws",
+                        "page",
+                        vec![crate::clipboard::SliceBlock {
+                            kind: "block".into(),
+                            id: "co-new".into(),
+                            flavour: "affine:callout".into(),
+                            version: Some(1),
+                            props: serde_json::from_value(serde_json::json!({
+                                "icon": { "type": "emoji", "unicode": "📑" }
+                            }))
+                            .unwrap(),
+                            children: vec![crate::clipboard::SliceBlock::plain_block("Summary", 0)],
+                        }],
+                    );
+                    let callout_item = ui::ClipboardItem::new_string_with_json_metadata(
+                        "Summary".into(),
+                        serde_json::json!({
+                            "blocksuite/x-c+w": serde_json::json!({ "snapshot": callout_slice })
+                                .to_string()
+                        }),
+                    );
+                    view.paste_into_block_selection(&callout_item, window, cx)
+                        .unwrap();
+                    let snap = view.page_snapshot().unwrap();
+                    let tr = snap.block("tr-1").unwrap();
+                    assert!(
+                        tr.children.iter().all(|c| c.flavour == "affine:callout"),
+                        "transcription must only hold callouts: {:?}",
+                        tr.children.iter().map(|c| &c.flavour).collect::<Vec<_>>()
+                    );
+                    let new_co_id = tr.children[0].id.clone();
+                    let summary_id = tr.children[0].children[0].id.clone();
+                    assert_eq!(
+                        view.editor.selection,
+                        Some(DocumentSelection::caret(DocPoint::new(&summary_id, 7)))
+                    );
+                    assert!(view.editor.block_selection.is_empty());
+
+                    // Typing without resetting selection writes into `"Summary"` cleanly.
+                    ui::EntityInputHandler::replace_text_in_range(view, None, "!", window, cx);
+                    let snap = view.page_snapshot().unwrap();
+                    assert_eq!(
+                        text_content(snap.block(&summary_id).unwrap()),
+                        Some("Summary!")
+                    );
+                    view.history(false, window, cx).unwrap();
+                    let snap = view.page_snapshot().unwrap();
+                    assert_eq!(
+                        text_content(snap.block(&summary_id).unwrap()),
+                        Some("Summary")
+                    );
+
+                    // 2. Paste an empty callout with no editable child.
+                    // The editor clears the text caret and selects the pasted callout block.
+                    view.editor.block_selection = vec![new_co_id];
+                    let empty_callout_slice = Slice::new(
+                        "ws",
+                        "page",
+                        vec![crate::clipboard::SliceBlock {
+                            kind: "block".into(),
+                            id: "co-empty".into(),
+                            flavour: "affine:callout".into(),
+                            version: Some(1),
+                            props: serde_json::from_value(serde_json::json!({
+                                "icon": { "type": "emoji", "unicode": "💬" }
+                            }))
+                            .unwrap(),
+                            children: Vec::new(),
+                        }],
+                    );
+                    let empty_callout_item = ui::ClipboardItem::new_string_with_json_metadata(
+                        String::new(),
+                        serde_json::json!({
+                            "blocksuite/x-c+w": serde_json::json!({ "snapshot": empty_callout_slice })
+                                .to_string()
+                        }),
+                    );
+                    view.paste_into_block_selection(&empty_callout_item, window, cx)
+                        .unwrap();
+                    let snap = view.page_snapshot().unwrap();
+                    let tr = snap.block("tr-1").unwrap();
+                    assert_eq!(tr.children.len(), 1);
+                    let empty_co_id = tr.children[0].id.clone();
+                    assert!(view.editor.selection.is_none());
+                    assert_eq!(view.editor.block_selection, vec![empty_co_id.clone()]);
+                    assert_eq!(view.editor.block_selection_anchor.as_deref(), Some(empty_co_id.as_str()));
+                    assert_eq!(view.editor.block_selection_focus.as_deref(), Some(empty_co_id.as_str()));
+
+                    // 3. Collapsed vs expanded heading inside a pasted transcription callout.
+                    // The caret always lands on the last visible editable block in layout order.
+                    for (collapsed, want_heading, want_seg) in [
+                        (true, "Transcript!", "Hidden segment"),
+                        (false, "Transcript", "Hidden segment!"),
+                    ] {
+                        let cur_co_id = view.page_snapshot().unwrap().block("tr-1").unwrap().children[0]
+                            .id
+                            .clone();
+                        view.editor.block_selection = vec![cur_co_id];
+                        let h6_callout = Slice::new(
+                            "ws",
+                            "page",
+                            vec![crate::clipboard::SliceBlock {
+                                kind: "block".into(),
+                                id: "co-h6".into(),
+                                flavour: "affine:callout".into(),
+                                version: Some(1),
+                                props: serde_json::from_value(serde_json::json!({
+                                    "icon": { "type": "emoji", "unicode": "💬" }
+                                }))
+                                .unwrap(),
+                                children: vec![
+                                    crate::clipboard::SliceBlock {
+                                        kind: "block".into(),
+                                        id: "co-h6-title".into(),
+                                        flavour: "affine:paragraph".into(),
+                                        version: Some(1),
+                                        props: serde_json::from_value(serde_json::json!({
+                                            "type": "h6",
+                                            "collapsed": collapsed,
+                                            "text": {
+                                                "$blocksuite:internal:text$": true,
+                                                "delta": [{ "insert": "Transcript" }]
+                                            }
+                                        }))
+                                        .unwrap(),
+                                        children: Vec::new(),
+                                    },
+                                    crate::clipboard::SliceBlock::plain_block("Hidden segment", 1),
+                                ],
+                            }],
+                        );
+                        let h6_item = ui::ClipboardItem::new_string_with_json_metadata(
+                            "Transcript".into(),
+                            serde_json::json!({
+                                "blocksuite/x-c+w": serde_json::json!({ "snapshot": h6_callout })
+                                    .to_string()
+                            }),
+                        );
+                        view.paste_into_block_selection(&h6_item, window, cx)
+                            .unwrap();
+                        let snap = view.page_snapshot().unwrap();
+                        let co = &snap.block("tr-1").unwrap().children[0];
+                        let h6_id = co.children[0].id.clone();
+                        let seg_id = co.children[1].id.clone();
+                        let expected_caret = if collapsed {
+                            DocPoint::new(&h6_id, "Transcript".len() as u64)
+                        } else {
+                            DocPoint::new(&seg_id, "Hidden segment".len() as u64)
+                        };
+                        assert_eq!(
+                            view.editor.selection,
+                            Some(DocumentSelection::caret(expected_caret)),
+                            "collapsed={collapsed}"
+                        );
+                        ui::EntityInputHandler::replace_text_in_range(view, None, "!", window, cx);
+                        let snap = view.page_snapshot().unwrap();
+                        assert_eq!(
+                            text_content(snap.block(&h6_id).unwrap()),
+                            Some(want_heading),
+                            "collapsed={collapsed}"
+                        );
+                        assert_eq!(
+                            text_content(snap.block(&seg_id).unwrap()),
+                            Some(want_seg),
+                            "collapsed={collapsed}"
+                        );
+                        view.history(false, window, cx).unwrap();
+                        let snap = view.page_snapshot().unwrap();
+                        assert_eq!(
+                            text_content(snap.block(&h6_id).unwrap()),
+                            Some("Transcript"),
+                            "collapsed={collapsed} undo heading"
+                        );
+                        assert_eq!(
+                            text_content(snap.block(&seg_id).unwrap()),
+                            Some("Hidden segment"),
+                            "collapsed={collapsed} undo segment"
+                        );
+                    }
+                    let final_co_id = view.page_snapshot().unwrap().block("tr-1").unwrap().children[0]
+                        .id
+                        .clone();
+
+                    // 4. Pasting a plain paragraph onto a selected transcription callout redirects
+                    // the paragraph after the owning `affine:attachment` instead of into `tr-1`.
+                    view.editor.block_selection = vec![final_co_id];
+                    let para_item = ui::ClipboardItem::new_string("Redirected note".into());
+                    view.paste_into_block_selection(&para_item, window, cx)
+                        .unwrap();
+                    let snap = view.page_snapshot().unwrap();
+                    let tr = snap.block("tr-1").unwrap();
+                    assert!(tr.children.is_empty());
+                    let note = snap.block("showcase-note").unwrap();
+                    let audio_idx = note
+                        .children
+                        .iter()
+                        .position(|c| c.id == "audio-1")
+                        .unwrap();
+                    assert_eq!(
+                        text_content(&note.children[audio_idx + 1]),
+                        Some("Redirected note")
+                    );
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn page_paste_validates_nested_transcription_hierarchy() {
+        use blocksuite_playground_doc::read::{BlockContent, BlockNode};
+
+        let wrap_slice = |blocks: Vec<crate::clipboard::SliceBlock>| {
+            let slice = Slice::new("ws", "page", blocks);
+            ui::ClipboardItem::new_string_with_json_metadata(
+                String::new(),
+                serde_json::json!({
+                    "blocksuite/x-c+w": serde_json::json!({ "snapshot": slice }).to_string()
+                }),
+            )
+        };
+        let block = |id: &str, flavour: &str, props: serde_json::Value, children| {
+            crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: id.into(),
+                flavour: flavour.into(),
+                version: Some(1),
+                props: serde_json::from_value(props).unwrap(),
+                children,
+            }
+        };
+
+        let invalid_cases = [
+            (
+                "attachment -> transcription -> paragraph",
+                wrap_slice(vec![block(
+                    "a1",
+                    "affine:attachment",
+                    serde_json::json!({"name": "a.opus", "type": "audio/opus", "embed": true}),
+                    vec![block(
+                        "t1",
+                        "affine:transcription",
+                        serde_json::json!({}),
+                        vec![crate::clipboard::SliceBlock::plain_block("bad", 0)],
+                    )],
+                )]),
+            ),
+            (
+                "bare transcription directly into note",
+                wrap_slice(vec![block(
+                    "t2",
+                    "affine:transcription",
+                    serde_json::json!({}),
+                    Vec::new(),
+                )]),
+            ),
+            (
+                "attachment -> paragraph",
+                wrap_slice(vec![block(
+                    "a3",
+                    "affine:attachment",
+                    serde_json::json!({"name": "a.opus", "type": "audio/opus", "embed": true}),
+                    vec![crate::clipboard::SliceBlock::plain_block("bad", 0)],
+                )]),
+            ),
+        ];
+
+        for (label, item) in invalid_cases {
+            let session = open(900, 600, PlaygroundOptions::default());
+            session.frame();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |view, window, cx| {
+                        let before_snap = view.page_snapshot().unwrap();
+                        let before_count =
+                            before_snap.root.iter().flat_map(BlockNode::walk).count();
+                        let before_intro =
+                            text_content(before_snap.block("showcase-intro").unwrap())
+                                .unwrap()
+                                .to_owned();
+                        view.select_document_range(
+                            DocumentSelection::caret(DocPoint::new("showcase-intro", 0)),
+                            window,
+                            cx,
+                        );
+                        ui::EntityInputHandler::paste(view, item, window, cx);
+                        let after_snap = view.page_snapshot().unwrap();
+                        assert_eq!(
+                            after_snap.root.iter().flat_map(BlockNode::walk).count(),
+                            before_count,
+                            "{label}: block count must not change"
+                        );
+                        assert_eq!(
+                            text_content(after_snap.block("showcase-intro").unwrap()),
+                            Some(before_intro.as_str()),
+                            "{label}: target text must stay untouched"
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+
+        // Valid full audio attachment -> transcription -> callout -> paragraph tree preserves all fields.
+        let valid_item = wrap_slice(vec![block(
+            "a-ok",
+            "affine:attachment",
+            serde_json::json!({
+                "name": "Voice.opus",
+                "size": 2048,
+                "type": "audio/opus",
+                "sourceId": "blob-ok",
+                "embed": true
+            }),
+            vec![block(
+                "tr-ok",
+                "affine:transcription",
+                serde_json::json!({
+                    "jobId": "job-99",
+                    "createdBy": "u-9",
+                    "transcription": { "sourceAudio": { "channels": 1, "durationMs": 5000 } }
+                }),
+                vec![block(
+                    "co-ok",
+                    "affine:callout",
+                    serde_json::json!({ "icon": { "type": "emoji", "unicode": "💬" } }),
+                    vec![crate::clipboard::SliceBlock::plain_block("Spoken line", 0)],
+                )],
+            )],
+        )]);
+        let session = open(900, 600, PlaygroundOptions::default());
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.select_document_range(
+                        DocumentSelection::caret(DocPoint::new("showcase-intro", 0)),
+                        window,
+                        cx,
+                    );
+                    ui::EntityInputHandler::paste(view, valid_item, window, cx);
+                    let snap = view.page_snapshot().unwrap();
+                    let tr = snap
+                        .root
+                        .iter()
+                        .flat_map(BlockNode::walk)
+                        .find(|b| matches!(b.content, BlockContent::Transcription(_)))
+                        .expect("valid transcription must be pasted");
+                    if let BlockContent::Transcription(data) = &tr.content {
+                        assert_eq!(data.job_id.as_deref(), Some("job-99"));
+                        assert_eq!(data.created_by.as_deref(), Some("u-9"));
+                    }
+                    assert_eq!(tr.children.len(), 1);
+                    assert_eq!(tr.children[0].flavour, "affine:callout");
+                    assert_eq!(
+                        text_content(&tr.children[0].children[0]),
+                        Some("Spoken line")
+                    );
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn edgeless_active_note_paste_under_transcription_uses_fresh_layout() {
+        let opts = PlaygroundOptions {
+            mode: crate::PlaygroundMode::Edgeless,
+            ..Default::default()
+        };
+        let session = open(1000, 700, opts);
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, _, _| {
+                    let page = view.page_mut().unwrap();
+                    page.add_block(
+                        "audio-1",
+                        blocksuite_playground_doc::schema::BlockSpec::Attachment {
+                            name: "rec.opus".into(),
+                            size: 12,
+                            mime_type: "audio/opus".into(),
+                            source_id: "b1".into(),
+                            caption: String::new(),
+                            embed: true,
+                        },
+                        Some("showcase-note"),
+                        None,
+                        10,
+                    )
+                    .unwrap();
+                    page.add_raw_block(
+                        "tr-1",
+                        "affine:transcription",
+                        1,
+                        vec![],
+                        Some("audio-1"),
+                        None,
+                        11,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "co-1",
+                        blocksuite_playground_doc::schema::BlockSpec::Callout {
+                            icon: "💬".into(),
+                            background_color: None,
+                        },
+                        Some("tr-1"),
+                        None,
+                        12,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "co-p1",
+                        blocksuite_playground_doc::schema::BlockSpec::Paragraph {
+                            paragraph_type: blocksuite_playground_doc::schema::ParagraphType::Text,
+                            text: "Original".into(),
+                        },
+                        Some("co-1"),
+                        None,
+                        13,
+                    )
+                    .unwrap();
+                    view.refresh_document();
+                })
+                .unwrap();
+        });
+        // Render one warm frame to populate `edgeless.note_flows` before pasting.
+        session.frame();
+
+        let make_item = |callout: crate::clipboard::SliceBlock| {
+            let slice = Slice::new("ws", "page", vec![callout]);
+            ui::ClipboardItem::new_string_with_json_metadata(
+                String::new(),
+                serde_json::json!({
+                    "blocksuite/x-c+w": serde_json::json!({ "snapshot": slice }).to_string()
+                }),
+            )
+        };
+        let callout =
+            |id: &str, children: Vec<crate::clipboard::SliceBlock>| crate::clipboard::SliceBlock {
+                kind: "block".into(),
+                id: id.into(),
+                flavour: "affine:callout".into(),
+                version: Some(1),
+                props: serde_json::from_value(serde_json::json!({
+                    "icon": { "type": "emoji", "unicode": "💬" }
+                }))
+                .unwrap(),
+                children,
+            };
+
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    view.edgeless.authoring.inline_edit =
+                        Some(crate::edgeless::EdgelessInlineEdit::SpatialBlock {
+                            block_id: "showcase-note".into(),
+                            is_note: true,
+                            created_new: false,
+                        });
+                    assert!(view.edgeless.cached_note_layout("showcase-note").is_some());
+
+                    // 1. Paste a plain Summary callout without an intermediate frame.
+                    // The caret lands at `"Summary"` end and immediate typing edits it.
+                    view.editor.block_selection = vec!["co-1".into()];
+                    let sum_item = make_item(callout(
+                        "co-sum",
+                        vec![crate::clipboard::SliceBlock::plain_block("Summary", 0)],
+                    ));
+                    view.paste_into_block_selection(&sum_item, window, cx)
+                        .unwrap();
+                    let snap = view.page_snapshot().unwrap();
+                    let sum_id = snap.block("tr-1").unwrap().children[0].children[0]
+                        .id
+                        .clone();
+                    assert_eq!(
+                        view.editor.selection,
+                        Some(DocumentSelection::caret(DocPoint::new(&sum_id, 7)))
+                    );
+                    assert!(view.editor.block_selection.is_empty());
+                    ui::EntityInputHandler::replace_text_in_range(view, None, "!", window, cx);
+                    assert_eq!(
+                        text_content(view.page_snapshot().unwrap().block(&sum_id).unwrap()),
+                        Some("Summary!")
+                    );
+                    view.history(false, window, cx).unwrap();
+                    assert_eq!(
+                        text_content(view.page_snapshot().unwrap().block(&sum_id).unwrap()),
+                        Some("Summary")
+                    );
+
+                    // 2. Paste collapsed and expanded h6 callouts without an intermediate frame.
+                    for (collapsed, want_h6, want_seg) in [
+                        (true, "Transcript!", "Hidden segment"),
+                        (false, "Transcript", "Hidden segment!"),
+                    ] {
+                        let cur_co = view
+                            .page_snapshot()
+                            .unwrap()
+                            .block("tr-1")
+                            .unwrap()
+                            .children[0]
+                            .id
+                            .clone();
+                        view.editor.block_selection = vec![cur_co];
+                        let h6_item = make_item(callout(
+                            "co-h6",
+                            vec![
+                                crate::clipboard::SliceBlock {
+                                    kind: "block".into(),
+                                    id: "h6-1".into(),
+                                    flavour: "affine:paragraph".into(),
+                                    version: Some(1),
+                                    props: serde_json::from_value(serde_json::json!({
+                                        "type": "h6",
+                                        "collapsed": collapsed,
+                                        "text": {
+                                            "$blocksuite:internal:text$": true,
+                                            "delta": [{ "insert": "Transcript" }]
+                                        }
+                                    }))
+                                    .unwrap(),
+                                    children: Vec::new(),
+                                },
+                                crate::clipboard::SliceBlock::plain_block("Hidden segment", 1),
+                            ],
+                        ));
+                        view.paste_into_block_selection(&h6_item, window, cx)
+                            .unwrap();
+                        let snap = view.page_snapshot().unwrap();
+                        let co = &snap.block("tr-1").unwrap().children[0];
+                        let h6_id = co.children[0].id.clone();
+                        let seg_id = co.children[1].id.clone();
+                        let want_caret = if collapsed {
+                            DocPoint::new(&h6_id, "Transcript".len() as u64)
+                        } else {
+                            DocPoint::new(&seg_id, "Hidden segment".len() as u64)
+                        };
+                        assert_eq!(
+                            view.editor.selection,
+                            Some(DocumentSelection::caret(want_caret)),
+                            "edgeless collapsed={collapsed}"
+                        );
+                        ui::EntityInputHandler::replace_text_in_range(view, None, "!", window, cx);
+                        let snap = view.page_snapshot().unwrap();
+                        assert_eq!(
+                            text_content(snap.block(&h6_id).unwrap()),
+                            Some(want_h6),
+                            "edgeless collapsed={collapsed}"
+                        );
+                        assert_eq!(
+                            text_content(snap.block(&seg_id).unwrap()),
+                            Some(want_seg),
+                            "edgeless collapsed={collapsed}"
+                        );
+                        view.history(false, window, cx).unwrap();
+                        let snap = view.page_snapshot().unwrap();
+                        assert_eq!(
+                            text_content(snap.block(&h6_id).unwrap()),
+                            Some("Transcript")
+                        );
+                        assert_eq!(
+                            text_content(snap.block(&seg_id).unwrap()),
+                            Some("Hidden segment")
+                        );
+                    }
+
+                    // 3. Paste an empty callout without an intermediate frame.
+                    let cur_co = view
+                        .page_snapshot()
+                        .unwrap()
+                        .block("tr-1")
+                        .unwrap()
+                        .children[0]
+                        .id
+                        .clone();
+                    view.editor.block_selection = vec![cur_co];
+                    let empty_item = make_item(callout("co-empty", Vec::new()));
+                    view.paste_into_block_selection(&empty_item, window, cx)
+                        .unwrap();
+                    let empty_id = view
+                        .page_snapshot()
+                        .unwrap()
+                        .block("tr-1")
+                        .unwrap()
+                        .children[0]
+                        .id
+                        .clone();
+                    assert!(view.editor.selection.is_none());
+                    assert_eq!(view.editor.block_selection, vec![empty_id.clone()]);
+                    assert_eq!(
+                        view.editor.block_selection_anchor.as_deref(),
+                        Some(empty_id.as_str())
+                    );
+                    assert_eq!(
+                        view.editor.block_selection_focus.as_deref(),
+                        Some(empty_id.as_str())
+                    );
                 })
                 .unwrap();
         });

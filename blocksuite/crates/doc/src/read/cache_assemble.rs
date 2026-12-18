@@ -698,6 +698,9 @@ fn visit_searchable_cached<'a>(
             }
         }
     }
+    if matches!(content, BlockContent::Attachment { .. }) {
+        super::transcription::retain_active_transcription(&content, &mut children);
+    }
     keep.then(|| BlockNode {
         id: stored_id.clone(),
         flavour: leaf.flavour.clone(),

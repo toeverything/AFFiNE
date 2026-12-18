@@ -236,6 +236,15 @@ fn is_allowed_note_child_flavour(flavour: &str) -> bool {
 }
 
 fn validate_note_block_tree(obj: &Map<String, Value>, is_top_spatial: bool, depth: usize) -> bool {
+    validate_block_tree(obj, is_top_spatial, None, depth)
+}
+
+fn validate_block_tree(
+    obj: &Map<String, Value>,
+    is_top_spatial: bool,
+    parent_flavour: Option<&str>,
+    depth: usize,
+) -> bool {
     if depth > 128 {
         return false;
     }
@@ -260,8 +269,16 @@ fn validate_note_block_tree(obj: &Map<String, Value>, is_top_spatial: bool, dept
         {
             return false;
         }
-    } else if !is_allowed_note_child_flavour(flavour) {
-        return false;
+    } else {
+        if !blocksuite_playground_doc::schema::is_valid_pasted_child_flavour(
+            parent_flavour,
+            flavour,
+        ) {
+            return false;
+        }
+        if parent_flavour != Some("affine:attachment") && !is_allowed_note_child_flavour(flavour) {
+            return false;
+        }
     }
     if let Some(props) = obj.get("props")
         && !props.is_object()
@@ -273,17 +290,18 @@ fn validate_note_block_tree(obj: &Map<String, Value>, is_top_spatial: bool, dept
         let Some(arr) = children_val.as_array() else {
             return false;
         };
-        if (flavour == "affine:frame"
-            || (!is_top_spatial && blocksuite_playground_doc::schema::is_leaf_flavour(flavour)))
-            && !arr.is_empty()
-        {
+        let leaf_disallows_children = flavour == "affine:frame"
+            || (!is_top_spatial
+                && flavour != "affine:attachment"
+                && blocksuite_playground_doc::schema::is_leaf_flavour(flavour));
+        if leaf_disallows_children && !arr.is_empty() {
             return false;
         }
         for child in arr {
             let Some(child_obj) = child.as_object() else {
                 return false;
             };
-            if !validate_note_block_tree(child_obj, false, depth + 1) {
+            if !validate_block_tree(child_obj, false, Some(flavour), depth + 1) {
                 return false;
             }
         }
@@ -740,6 +758,14 @@ pub(super) fn materialize_pasted_block_tree_with_offset(
                 entries.push(("prop:cells".to_string(), SessionValue::Map(Vec::new())));
             }
         }
+        "affine:transcription" => {
+            if !has_key(&entries, "prop:transcription") {
+                entries.push((
+                    "prop:transcription".to_string(),
+                    SessionValue::Map(Vec::new()),
+                ));
+            }
+        }
         _ => {}
     }
 
@@ -882,5 +908,252 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    #[test]
+    fn edgeless_paste_preserves_audio_transcription_and_rejects_invalid_hierarchy() {
+        use blocksuite_playground_doc::read::{
+            BlockContent, BlockNode, TranscriptionQuality, TranscriptionSourceAudio,
+        };
+
+        let make_audio_attachment = || {
+            serde_json::json!({
+                "type": "block",
+                "id": "att-1",
+                "flavour": "affine:attachment",
+                "version": 1,
+                "props": {
+                    "name": "Meeting.opus",
+                    "size": 4096,
+                    "type": "audio/opus",
+                    "sourceId": "blob-audio-1",
+                    "caption": "Recording",
+                    "embed": true
+                },
+                "children": [{
+                    "type": "block",
+                    "id": "tr-1",
+                    "flavour": "affine:transcription",
+                    "version": 1,
+                    "props": {
+                        "jobId": "job-42",
+                        "createdBy": "user-1",
+                        "transcription": {
+                            "sourceAudio": {
+                                "channels": 2,
+                                "durationMs": 12000,
+                                "mimeType": "audio/opus",
+                                "sampleRate": 48000
+                            },
+                            "quality": {
+                                "degraded": false,
+                                "overflowCount": 0
+                            }
+                        }
+                    },
+                    "children": [{
+                        "type": "block",
+                        "id": "co-1",
+                        "flavour": "affine:callout",
+                        "version": 1,
+                        "props": {
+                            "icon": { "type": "emoji", "unicode": "💬" },
+                            "backgroundColorName": "grey"
+                        },
+                        "children": [
+                            {
+                                "type": "block",
+                                "id": "h6-1",
+                                "flavour": "affine:paragraph",
+                                "version": 1,
+                                "props": { "type": "h6", "text": "Transcript", "collapsed": true },
+                                "children": []
+                            },
+                            {
+                                "type": "block",
+                                "id": "seg-1",
+                                "flavour": "affine:paragraph",
+                                "version": 1,
+                                "props": { "type": "text", "text": "00:00:01 Speaker 1: hi" },
+                                "children": []
+                            }
+                        ]
+                    }]
+                }]
+            })
+        };
+
+        let opts = crate::PlaygroundOptions {
+            mode: crate::PlaygroundMode::Edgeless,
+            ..Default::default()
+        };
+
+        // 1. Valid paste paths: inside a pasted Edgeless Note, and as a loose audio attachment.
+        let note_payload = serde_json::json!({
+            "blocks": [{
+                "type": "block",
+                "id": "note-1",
+                "flavour": "affine:note",
+                "version": 1,
+                "props": { "xywh": "[100,100,448,160]", "displayMode": "both" },
+                "children": [make_audio_attachment()]
+            }]
+        });
+        let loose_payload = serde_json::json!({
+            "blocks": [make_audio_attachment()]
+        });
+        for (label, payload) in [
+            ("edgeless note with audio transcription", note_payload),
+            ("loose audio attachment with transcription", loose_payload),
+        ] {
+            let item = ui::ClipboardItem::new_string_with_json_metadata(
+                "Recording".into(),
+                serde_json::json!({ "BLOCKSUITE/SNAPSHOT": payload }),
+            );
+            let session = crate::tests::open(1000, 700, opts.clone());
+            session.frame();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |view, window, cx| {
+                        assert!(
+                            view.paste_edgeless_clipboard_item(&item, window, cx),
+                            "{label} must paste"
+                        );
+                        let snap = view.page_snapshot().unwrap();
+                        let tr = snap
+                            .root
+                            .iter()
+                            .flat_map(BlockNode::walk)
+                            .find(|b| matches!(b.content, BlockContent::Transcription(_)))
+                            .expect("pasted transcription block must exist");
+                        assert!(
+                            !matches!(tr.content, BlockContent::Unknown(_)),
+                            "{label} must not degrade to Unknown"
+                        );
+                        if let BlockContent::Transcription(data) = &tr.content {
+                            assert_eq!(data.job_id.as_deref(), Some("job-42"), "{label}");
+                            assert_eq!(data.created_by.as_deref(), Some("user-1"), "{label}");
+                            assert_eq!(
+                                data.source_audio,
+                                Some(TranscriptionSourceAudio {
+                                    channels: Some(2),
+                                    duration_ms: Some(12_000),
+                                    mime_type: Some("audio/opus".into()),
+                                    sample_rate: Some(48_000),
+                                }),
+                                "{label}"
+                            );
+                            assert_eq!(
+                                data.quality,
+                                Some(TranscriptionQuality {
+                                    degraded: Some(false),
+                                    overflow_count: Some(0),
+                                }),
+                                "{label}"
+                            );
+                        }
+                        assert_eq!(tr.children.len(), 1, "{label}");
+                        assert_eq!(tr.children[0].flavour, "affine:callout", "{label}");
+                        assert_eq!(tr.children[0].children.len(), 2, "{label}");
+                    })
+                    .unwrap();
+            });
+        }
+
+        // 2. Reject invalid hierarchies without changing the document.
+        let invalid_cases = [
+            (
+                "bare transcription directly under note",
+                serde_json::json!({
+                    "blocks": [{
+                        "type": "block",
+                        "id": "n1",
+                        "flavour": "affine:note",
+                        "props": { "xywh": "[0,0,448,120]" },
+                        "children": [{
+                            "type": "block",
+                            "id": "tr-bare",
+                            "flavour": "affine:transcription",
+                            "props": {},
+                            "children": []
+                        }]
+                    }]
+                }),
+            ),
+            (
+                "paragraph child directly under transcription",
+                serde_json::json!({
+                    "blocks": [{
+                        "type": "block",
+                        "id": "n2",
+                        "flavour": "affine:note",
+                        "props": { "xywh": "[0,0,448,120]" },
+                        "children": [{
+                            "type": "block",
+                            "id": "a2",
+                            "flavour": "affine:attachment",
+                            "props": { "name": "a.opus", "type": "audio/opus", "embed": true },
+                            "children": [{
+                                "type": "block",
+                                "id": "tr2",
+                                "flavour": "affine:transcription",
+                                "props": {},
+                                "children": [{
+                                    "type": "block",
+                                    "id": "p2",
+                                    "flavour": "affine:paragraph",
+                                    "props": { "type": "text", "text": "illegal" },
+                                    "children": []
+                                }]
+                            }]
+                        }]
+                    }]
+                }),
+            ),
+            (
+                "paragraph child directly under attachment",
+                serde_json::json!({
+                    "blocks": [{
+                        "type": "block",
+                        "id": "n3",
+                        "flavour": "affine:note",
+                        "props": { "xywh": "[0,0,448,120]" },
+                        "children": [{
+                            "type": "block",
+                            "id": "a3",
+                            "flavour": "affine:attachment",
+                            "props": { "name": "a.opus", "type": "audio/opus", "embed": true },
+                            "children": [{
+                                "type": "block",
+                                "id": "p3",
+                                "flavour": "affine:paragraph",
+                                "props": { "type": "text", "text": "illegal" },
+                                "children": []
+                            }]
+                        }]
+                    }]
+                }),
+            ),
+        ];
+        for (label, payload) in invalid_cases {
+            let item = ui::ClipboardItem::new_string_with_json_metadata(
+                String::new(),
+                serde_json::json!({ "BLOCKSUITE/SNAPSHOT": payload }),
+            );
+            let session = crate::tests::open(1000, 700, opts.clone());
+            session.frame();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |view, window, cx| {
+                        assert!(
+                            !view.paste_edgeless_clipboard_item(&item, window, cx),
+                            "{label} must be rejected"
+                        );
+                    })
+                    .unwrap();
+            });
+        }
     }
 }

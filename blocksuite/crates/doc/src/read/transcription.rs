@@ -7,7 +7,7 @@
 
 use serde_json::Value as JsonValue;
 
-use super::BlockContent;
+use super::{BlockContent, BlockNode};
 
 /// `prop:transcription.sourceAudio` (`TranscriptionSourceAudioInput`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -73,6 +73,45 @@ impl TranscriptionData {
 /// search share this rule, so search finds no block that the page hides.
 pub fn shows_attachment_children(embed: bool, mime_type: &str) -> bool {
     embed && mime_type.starts_with("audio/")
+}
+
+/// Return the active `affine:transcription` child of an `affine:attachment` in Page mode.
+///
+/// Matches AFFiNE `0.27.5` `AudioAttachmentBlock.transcriptionBlock$`
+/// (`audio-attachment-block.ts:74-85`) and `TranscriptionBlock` (`transcription-block.tsx:27-29`).
+/// Only an embedded `audio/` attachment exposes a transcription.
+/// When several `affine:transcription` children exist, Page mode selects the last child.
+/// An empty trailing transcription never falls back to an earlier one.
+pub fn active_transcription_child(attachment: &BlockNode) -> Option<&BlockNode> {
+    let idx = active_transcription_index(&attachment.content, &attachment.children)?;
+    attachment.children.get(idx)
+}
+
+fn active_transcription_index(content: &BlockContent, children: &[BlockNode]) -> Option<usize> {
+    let BlockContent::Attachment {
+        embed, mime_type, ..
+    } = content
+    else {
+        return None;
+    };
+    if !shows_attachment_children(*embed, mime_type) {
+        return None;
+    }
+    children
+        .iter()
+        .rposition(|child| matches!(child.content, BlockContent::Transcription(_)))
+}
+
+/// Keep only the active `affine:transcription` child of an `affine:attachment`.
+pub(super) fn retain_active_transcription(content: &BlockContent, children: &mut Vec<BlockNode>) {
+    match active_transcription_index(content, children) {
+        Some(idx) => {
+            let active = children.swap_remove(idx);
+            children.clear();
+            children.push(active);
+        }
+        None => children.clear(),
+    }
 }
 
 impl BlockContent {
@@ -174,6 +213,112 @@ mod tests {
             assert_eq!(data.job_id.as_deref(), Some("job-1"), "{transcription}");
             assert_eq!(data.source_audio, source_audio, "{transcription}");
             assert_eq!(data.quality, quality, "{transcription}");
+        }
+    }
+
+    #[test]
+    fn active_transcription_child_returns_only_last_transcription_of_embedded_audio() {
+        let node =
+            |id: &str, flavour: &str, content: BlockContent, children: Vec<BlockNode>| BlockNode {
+                id: id.into(),
+                flavour: flavour.into(),
+                version: Some(1),
+                content,
+                props: Default::default(),
+                children,
+            };
+        let tr = |id: &str, children: Vec<BlockNode>| {
+            node(
+                id,
+                "affine:transcription",
+                BlockContent::Transcription(TranscriptionData::default()),
+                children,
+            )
+        };
+        let callout = |id: &str| {
+            node(
+                id,
+                "affine:callout",
+                BlockContent::Callout {
+                    icon: "💬".into(),
+                    text: Default::default(),
+                    background_color: None,
+                },
+                Vec::new(),
+            )
+        };
+        let attachment = |embed: bool, mime_type: &str, children: Vec<BlockNode>| {
+            node(
+                "audio",
+                "affine:attachment",
+                BlockContent::Attachment {
+                    name: "rec.opus".into(),
+                    size: 1,
+                    mime_type: mime_type.into(),
+                    source_id: "blob".into(),
+                    caption: String::new(),
+                    embed,
+                },
+                children,
+            )
+        };
+
+        let cases = [
+            (
+                "two non-empty transcriptions pick the last",
+                attachment(
+                    true,
+                    "audio/opus",
+                    vec![
+                        tr("tr-1", vec![callout("c1")]),
+                        tr("tr-2", vec![callout("c2")]),
+                    ],
+                ),
+                Some("tr-2"),
+            ),
+            (
+                "empty trailing transcription does not fall back to earlier one",
+                attachment(
+                    true,
+                    "audio/opus",
+                    vec![tr("tr-1", vec![callout("c1")]), tr("tr-2", Vec::new())],
+                ),
+                Some("tr-2"),
+            ),
+            (
+                "non-transcription sibling after transcription is ignored",
+                attachment(
+                    true,
+                    "audio/mpeg",
+                    vec![
+                        tr("tr-1", vec![callout("c1")]),
+                        node("extra", "affine:divider", BlockContent::Divider, Vec::new()),
+                    ],
+                ),
+                Some("tr-1"),
+            ),
+            (
+                "card view attachment hides transcriptions",
+                attachment(false, "audio/opus", vec![tr("tr-1", vec![callout("c1")])]),
+                None,
+            ),
+            (
+                "non-audio attachment hides transcriptions",
+                attachment(
+                    true,
+                    "application/pdf",
+                    vec![tr("tr-1", vec![callout("c1")])],
+                ),
+                None,
+            ),
+        ];
+
+        for (label, att, want) in cases {
+            assert_eq!(
+                active_transcription_child(&att).map(|n| n.id.as_str()),
+                want,
+                "{label}"
+            );
         }
     }
 }

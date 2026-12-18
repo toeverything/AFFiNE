@@ -15,7 +15,7 @@ use crate::{BLOCK_SEARCH_LIMIT, BlockSearchHit, snippet_from_highlights};
 
 /// The revision of `searchable_blocks`. It is part of the text field name, so an index file
 /// that an earlier revision wrote does not match the schema and does not load.
-pub const EXTRACT_REVISION: u32 = 4;
+pub const EXTRACT_REVISION: u32 = 5;
 
 /// The unused terms that an index keeps before a checkpoint removes them.
 const DEAD_TERMS_BEFORE_OPTIMIZE: usize = 4_096;
@@ -315,9 +315,10 @@ mod tests {
         assert!(BlockIndex::from_checkpoint(options, &good).is_ok());
 
         // Revision 2 skipped database, bookmark, embed, attachment, equation, and caption text,
-        // and revision 3 skipped the child blocks of `affine:transcription`. The index rejects
-        // their files, so it reads each page again.
-        assert_eq!(EXTRACT_REVISION, 4);
+        // revision 3 skipped the child blocks of `affine:transcription`, and revision 4 indexed
+        // every `affine:transcription` child instead of only the last one. The index rejects their
+        // files, so it reads each page again.
+        assert_eq!(EXTRACT_REVISION, 5);
         let revision_checkpoint = |revision: u32| {
             let mut index = BlockIndex::with_revision(options, revision).unwrap();
             index
@@ -332,6 +333,7 @@ mod tests {
         let cases: Vec<(&str, BlockIndexOptions, Vec<u8>)> = vec![
             ("extract revision 2", options, revision_checkpoint(2)),
             ("extract revision 3", options, revision_checkpoint(3)),
+            ("extract revision 4", options, revision_checkpoint(4)),
             (
                 "next extract revision",
                 options,

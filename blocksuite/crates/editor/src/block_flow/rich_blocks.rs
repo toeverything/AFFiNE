@@ -69,6 +69,9 @@ pub(super) const CALLOUT_PAD_X: f32 = 10.0;
 pub(super) const CALLOUT_PAD_Y: f32 = 5.0;
 pub(super) const CALLOUT_ICON_SLOT: f32 = 24.0;
 pub(super) const CALLOUT_CONTENT_GAP: f32 = 10.0;
+/// Gutter between the callout icon slot and its children when a direct child shows a chevron.
+/// Equals `CONTROL_HIT_SIZE` (24 px), so the 16 px chevron and its hit target clear the icon.
+pub(super) const CALLOUT_CHEVRON_GUTTER: f32 = 24.0;
 pub(super) const CALLOUT_MIN_HEIGHT: f32 = 34.0;
 
 /// Resolves BlockSuite callout background color names directly to the 9 semantic

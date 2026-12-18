@@ -1,7 +1,10 @@
 //! The searchable text of a page.
 
 use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, DatabaseCellValue, DatabaseData, PageSnapshot},
+    read::{
+        BlockContent, BlockNode, DatabaseCellValue, DatabaseData, PageSnapshot,
+        active_transcription_child,
+    },
     session::PageDocSession,
 };
 
@@ -27,7 +30,11 @@ fn extract_searchable_blocks(snapshot: &PageSnapshot) -> Vec<(String, String)> {
         {
             continue;
         }
-        if !matches!(
+        if matches!(block.content, BlockContent::Attachment { .. }) {
+            if let Some(tr) = active_transcription_child(block) {
+                stack.push(tr);
+            }
+        } else if !matches!(
             block.content,
             BlockContent::Database(_) | BlockContent::Unknown(_)
         ) {
@@ -439,6 +446,174 @@ mod tests {
                 searchable_blocks(&page).unwrap(),
                 want,
                 "warm {embed} {mime_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_transcriptions_extract_only_the_last_child_cold_warm_and_full() {
+        let build = |second_has_callout: bool, duplicate_old_tail: bool| {
+            let mut page = PageDocSession::new("doc:multi-tr", 1).unwrap();
+            page.add_block("page", BlockSpec::Page { title: "T".into() }, None, None, 1)
+                .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("page"),
+                None,
+                2,
+            )
+            .unwrap();
+            page.add_block(
+                "audio",
+                BlockSpec::Attachment {
+                    name: "Meeting.opus".into(),
+                    size: 1,
+                    mime_type: "audio/opus".into(),
+                    source_id: "blob".into(),
+                    caption: String::new(),
+                    embed: true,
+                },
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+            page.add_raw_block(
+                "tr-old",
+                "affine:transcription",
+                1,
+                Vec::new(),
+                Some("audio"),
+                None,
+                4,
+            )
+            .unwrap();
+            page.add_block(
+                "c-old",
+                BlockSpec::Callout {
+                    icon: "💬".into(),
+                    background_color: None,
+                },
+                Some("tr-old"),
+                None,
+                5,
+            )
+            .unwrap();
+            page.add_block(
+                "p-old",
+                paragraph("Stale transcript"),
+                Some("c-old"),
+                None,
+                6,
+            )
+            .unwrap();
+            page.add_raw_block(
+                "tr-new",
+                "affine:transcription",
+                1,
+                Vec::new(),
+                Some("audio"),
+                None,
+                7,
+            )
+            .unwrap();
+            if second_has_callout {
+                page.add_block(
+                    "c-new",
+                    BlockSpec::Callout {
+                        icon: "💬".into(),
+                        background_color: None,
+                    },
+                    Some("tr-new"),
+                    None,
+                    8,
+                )
+                .unwrap();
+                page.add_block(
+                    "p-new",
+                    paragraph("Fresh transcript"),
+                    Some("c-new"),
+                    None,
+                    9,
+                )
+                .unwrap();
+            }
+            page.add_block("after", paragraph("After"), Some("note"), None, 10)
+                .unwrap();
+            if duplicate_old_tail {
+                let mut peer = PageDocSession::new("doc:multi-tr", 2).unwrap();
+                peer.apply_remote_update_v1(&page.encode_update_v1().unwrap())
+                    .unwrap();
+                let sv = page.encode_state_vector_v1().unwrap();
+                page.reparent_block("tr-old", "audio", "audio", 0, 11)
+                    .unwrap();
+                peer.reparent_block("tr-old", "audio", "audio", 1, 12)
+                    .unwrap();
+                let peer_diff = peer.encode_diff_v1(&sv).unwrap();
+                page.apply_remote_update_v1(&peer_diff).unwrap();
+                assert_eq!(
+                    page.read_unknown_block("audio").unwrap().children,
+                    vec!["tr-old", "tr-new", "tr-old"]
+                );
+            }
+            page
+        };
+
+        let cases: [(bool, bool, &[(&str, &str)]); 4] = [
+            (
+                true,
+                false,
+                &[
+                    ("audio", "Meeting.opus"),
+                    ("p-new", "Fresh transcript"),
+                    ("after", "After"),
+                ],
+            ),
+            // Empty trailing transcription never falls back to the earlier transcription.
+            (
+                false,
+                false,
+                &[("audio", "Meeting.opus"), ("after", "After")],
+            ),
+            // Concurrent merge leaving raw `[tr-old, tr-new, tr-old]` keeps first-seen order
+            // `[tr-old, tr-new]` and selects `tr-new`.
+            (
+                true,
+                true,
+                &[
+                    ("audio", "Meeting.opus"),
+                    ("p-new", "Fresh transcript"),
+                    ("after", "After"),
+                ],
+            ),
+            (
+                false,
+                true,
+                &[("audio", "Meeting.opus"), ("after", "After")],
+            ),
+        ];
+        for (second_has_callout, duplicate_old_tail, want) in cases {
+            let want: Vec<(String, String)> = want
+                .iter()
+                .map(|(id, text)| (id.to_string(), text.to_string()))
+                .collect();
+            let page = build(second_has_callout, duplicate_old_tail);
+            assert_eq!(
+                searchable_blocks(&page).unwrap(),
+                want,
+                "cold second={second_has_callout} dup={duplicate_old_tail}"
+            );
+            let full = page.read_page_snapshot().unwrap();
+            assert_eq!(
+                extract_searchable_blocks(&full),
+                want,
+                "full second={second_has_callout} dup={duplicate_old_tail}"
+            );
+            assert_eq!(
+                searchable_blocks(&page).unwrap(),
+                want,
+                "warm second={second_has_callout} dup={duplicate_old_tail}"
             );
         }
     }

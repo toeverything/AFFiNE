@@ -564,6 +564,32 @@ pub(super) fn node_has_gutter_chevron(
             ))
 }
 
+/// Report whether any visible direct child of a callout shows a gutter disclosure chevron.
+/// When true, the callout reserves `CALLOUT_CHEVRON_GUTTER` between its icon and children.
+pub(super) fn callout_has_child_gutter_chevron(
+    children: &[blocksuite_playground_doc::read::BlockNode],
+) -> bool {
+    let mut visible = children
+        .iter()
+        .filter(|child| !child.is_edgeless_only())
+        .peekable();
+    while let Some(child) = visible.next() {
+        let kind = match &child.content {
+            blocksuite_playground_doc::read::BlockContent::Paragraph { kind, .. } => {
+                FlowKind::Paragraph(*kind)
+            }
+            blocksuite_playground_doc::read::BlockContent::List { kind, .. } => {
+                FlowKind::List(*kind)
+            }
+            _ => continue,
+        };
+        if node_has_gutter_chevron(kind, child, visible.peek().copied()) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::{bookmark_block::host_name, inline::inline_segments, *};

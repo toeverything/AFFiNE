@@ -199,6 +199,18 @@ pub fn is_leaf_flavour(flavour: &str) -> bool {
     )
 }
 
+/// Report whether `child_flavour` fits directly under `parent_flavour` in a pasted block tree.
+///
+/// `TranscriptionBlockSchema` (`transcription-block/model.ts:25-26`) allows `affine:transcription`
+/// only under `affine:attachment` and allows only `affine:callout` under `affine:transcription`.
+pub fn is_valid_pasted_child_flavour(parent_flavour: Option<&str>, child_flavour: &str) -> bool {
+    match parent_flavour {
+        Some("affine:attachment") => child_flavour == "affine:transcription",
+        Some("affine:transcription") => child_flavour == "affine:callout",
+        _ => child_flavour != "affine:transcription",
+    }
+}
+
 /// Construct the canonical BlockSuite `0.27.5` `prop:icon` CRDT value (`IconData` Map
 /// `{"type": "emoji", "unicode": ...}`), or `Any::Null` when the icon is removed.
 pub fn callout_icon_value(unicode: &str) -> SessionValue {
