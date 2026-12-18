@@ -599,9 +599,9 @@ mod tests {
                 view.state.split.focus_pane(0);
                 cx.notify();
                 if cx.platform_info().is_mac() {
-                    ["cmd-n", "cmd-k"]
+                    ["cmd-n", "cmd-k", "cmd-t"]
                 } else {
-                    ["ctrl-n", "ctrl-k"]
+                    ["ctrl-n", "ctrl-k", "ctrl-t"]
                 }
             });
             shell.window.request_frame();
@@ -611,6 +611,7 @@ mod tests {
                 shell.update(|view, _, _| {
                     (
                         view.state.store.visible_docs().len(),
+                        view.state.split.panes[0].tabs.len(),
                         view.state.split.panes[0].active_route().clone(),
                         view.state.split.panes[1].active_route().clone(),
                     )

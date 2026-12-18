@@ -14,7 +14,10 @@ use crate::{
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::{
         popover::{measure_trigger, menu_popover},
-        template_menu::template_doc_icon,
+        template_menu::{
+            HOW_TO_USE_TEMPLATE_URL, TemplateEmptyLinkFocus, template_doc_icon, template_empty_row,
+            trap_template_empty_tab,
+        },
     },
     widgets::menu_item::{apply_menu_row_hover, menu_divider, menu_row_icon},
     workbench::DesktopShellView,
@@ -173,7 +176,8 @@ pub(super) fn render_journal_template_setting(
         menu.style().overflow.y = Some(ui::Overflow::Scroll);
         if templates.is_empty() {
             let link_menu = menu_state.clone();
-            menu = menu.child(crate::sidebar::template_menu::template_empty_row(
+            let link_focus = TemplateEmptyLinkFocus::default();
+            menu = menu.child(template_empty_row(
                 "journal-template-empty".into(),
                 ui::snap_id!("desktop.inspector.journal.template.empty"),
                 "journal-template-empty-link".into(),
@@ -181,14 +185,16 @@ pub(super) fn render_journal_template_setting(
                 Some(ui::snap_id!("desktop.inspector.journal.template_menu")),
                 Key::ShellMenuNoTemplates.t(locale).into(),
                 (view.state.theme, palette),
+                link_focus.clone(),
                 move |_, app| {
                     link_menu.update(app, |state, cx| {
                         state.open = false;
                         cx.notify();
                     });
-                    app.open_url(crate::sidebar::template_menu::HOW_TO_USE_TEMPLATE_URL);
+                    app.open_url(HOW_TO_USE_TEMPLATE_URL);
                 },
             ));
+            menu = trap_template_empty_tab(menu, focus.clone(), link_focus);
         } else {
             for tpl in templates {
                 let candidate_id = tpl.id.clone();

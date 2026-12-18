@@ -3,8 +3,8 @@
 use affine_i18n::Key;
 use affine_store::directory::DocMode;
 use ui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Stateful, StatefulInteractiveElement,
-    Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
+    Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_i18n::Locale;
 use ui_tokens::{ThemeMode, icons};
@@ -26,7 +26,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) enum Popup {
     NewDoc,
-    NewDocTemplate,
+    NewDocTemplate(FocusHandle),
     UserMenu,
     Tree(TreeMenu),
     LinkPicker(super::link_picker::LinkPicker),
@@ -157,8 +157,13 @@ pub(super) fn quick_actions(
     palette: DesktopPalette,
     cx: &ShellRenderCx<'_>,
 ) -> impl IntoElement + use<> {
-    let templates = matches!(sidebar.popup, Some(Popup::NewDocTemplate));
-    let menu_open = ask && !readonly && (templates || matches!(sidebar.popup, Some(Popup::NewDoc)));
+    let template_focus = match &sidebar.popup {
+        Some(Popup::NewDocTemplate(focus)) => Some(focus.clone()),
+        _ => None,
+    };
+    let menu_open = ask
+        && !readonly
+        && (template_focus.is_some() || matches!(sidebar.popup, Some(Popup::NewDoc)));
     let trigger_bounds = menu_open.then(PopupTriggerBounds::default);
     let id = if ask {
         (
@@ -196,7 +201,7 @@ pub(super) fn quick_actions(
                 shell.cloud.notifications.close();
                 let open = !matches!(
                     shell.state.sidebar.popup,
-                    Some(Popup::NewDoc | Popup::NewDocTemplate)
+                    Some(Popup::NewDoc | Popup::NewDocTemplate(_))
                 );
                 shell.state.sidebar.dismiss_popups();
                 shell.state.sidebar.popup = open.then_some(Popup::NewDoc);
@@ -228,7 +233,7 @@ pub(super) fn quick_actions(
                 new_doc_menu(
                     store,
                     (language, today, theme),
-                    templates,
+                    template_focus,
                     palette,
                     trigger_bounds,
                     cx,
@@ -271,15 +276,20 @@ pub(super) fn quick_actions(
 fn new_doc_menu(
     store: &DesktopDocStore,
     (language, today, theme): (&str, &str, ui_tokens::ThemeMode),
-    templates: bool,
+    template_focus: Option<FocusHandle>,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &ShellRenderCx<'_>,
 ) -> Stateful<ui::Div> {
-    use super::template_menu::{
-        HOW_TO_USE_TEMPLATE_URL, template_doc_icon, template_empty_row, template_row,
+    use super::{
+        popover::menu_panel,
+        template_menu::{
+            HOW_TO_USE_TEMPLATE_URL, TemplateEmptyLinkFocus, template_doc_icon, template_empty_row,
+            template_row, trap_template_empty_tab,
+        },
     };
 
+    let templates = template_focus.is_some();
     let id = "desktop.sidebar.new_doc_menu";
     let locale = Locale::parse(language);
     let menu_palette = DesktopPalette {
@@ -298,7 +308,8 @@ fn new_doc_menu(
     submenu.style().max_size.height = Some(px(256.0).into());
     submenu.style().overflow.y = Some(ui::Overflow::Scroll);
     let docs = store.template_docs();
-    if docs.is_empty() {
+    let empty_link_focus = docs.is_empty().then(TemplateEmptyLinkFocus::default);
+    if let Some(link_focus) = empty_link_focus.clone() {
         let shell = cx.entity();
         submenu = submenu.child(template_empty_row(
             "new-doc-template-empty".into(),
@@ -308,6 +319,7 @@ fn new_doc_menu(
             Some(ui::snap_id!("desktop.sidebar.new_doc_templates")),
             Key::ShellMenuNoTemplates.t(locale).into(),
             (theme, menu_palette),
+            link_focus,
             move |_, app| {
                 let _ = shell.update(app, |view, cx| {
                     view.state.sidebar.dismiss_popups();
@@ -407,37 +419,53 @@ fn new_doc_menu(
                     .text_color(palette.text_secondary),
             )
             .child(trigger_hit_area(template_bounds.clone()))
-            .on_click(cx.listener(move |shell, _, _, cx| {
+            .on_click(cx.listener(move |shell, _, window, cx| {
                 shell.state.sidebar.popup = Some(if templates {
                     Popup::NewDoc
                 } else {
-                    Popup::NewDocTemplate
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    Popup::NewDocTemplate(focus)
                 });
                 cx.notify();
             }))
-            .children(templates.then(|| {
-                AnchoredOverlay::for_trigger(template_bounds, OverlayPlacement::RightEnd, submenu)
-                    .priority(1)
-                    .gap(px(2.0))
-                    .on_dismiss({
-                        let shell = cx.entity();
-                        move |window, app| {
-                            let pointer = window.mouse_position();
-                            let over_parent = [
-                                panel_bounds.get(),
-                                trigger_bounds.as_ref().and_then(|bounds| bounds.get()),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .any(|bounds| bounds.contains(&pointer));
-                            if !over_parent {
-                                shell.update(app, |shell, cx| {
-                                    shell.state.sidebar.dismiss_popups();
-                                    cx.notify();
-                                });
-                            }
+            .children(template_focus.map(|focus| {
+                let submenu = match empty_link_focus {
+                    Some(link_focus) => trap_template_empty_tab(submenu, focus.clone(), link_focus),
+                    None => submenu,
+                };
+                let escape_shell = cx.entity();
+                AnchoredOverlay::for_trigger(
+                    template_bounds,
+                    OverlayPlacement::RightEnd,
+                    menu_panel(submenu, focus, move |_, app| {
+                        escape_shell.update(app, |shell, cx| {
+                            shell.state.sidebar.dismiss_popups();
+                            cx.notify();
+                        });
+                    }),
+                )
+                .priority(1)
+                .gap(px(2.0))
+                .on_dismiss({
+                    let shell = cx.entity();
+                    move |window, app| {
+                        let pointer = window.mouse_position();
+                        let over_parent = [
+                            panel_bounds.get(),
+                            trigger_bounds.as_ref().and_then(|bounds| bounds.get()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|bounds| bounds.contains(&pointer));
+                        if !over_parent {
+                            shell.update(app, |shell, cx| {
+                                shell.state.sidebar.dismiss_popups();
+                                cx.notify();
+                            });
                         }
-                    })
+                    }
+                })
             })),
         )
 }

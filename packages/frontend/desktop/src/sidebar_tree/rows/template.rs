@@ -17,8 +17,8 @@ use crate::{
         Popup, ShellRenderCx, SidebarState, close_drawer,
         popover::menu_panel,
         template_menu::{
-            HOW_TO_USE_TEMPLATE_URL, TemplatePopup, create_template, template_doc_icon,
-            template_empty_row, template_row,
+            HOW_TO_USE_TEMPLATE_URL, TemplateEmptyLinkFocus, TemplatePopup, create_template,
+            template_doc_icon, template_empty_row, template_row, trap_template_empty_tab,
         },
     },
     split_view::DesktopRoute,
@@ -112,6 +112,7 @@ pub(crate) fn render_template_menu(
     if templates.is_empty() {
         let source = popup.bounds.clone();
         let shell = cx.entity();
+        let link_focus = TemplateEmptyLinkFocus::default();
         panel = panel.child(template_empty_row(
             "sidebar-template-empty".into(),
             ui::snap_id!("desktop.sidebar.template.empty"),
@@ -120,6 +121,7 @@ pub(crate) fn render_template_menu(
             Some(ui::snap_id!("desktop.sidebar.template_menu")),
             Key::ShellMenuNoTemplates.t(locale).into(),
             (theme, palette),
+            link_focus.clone(),
             move |_, app| {
                 let _ = shell.update(app, |view, cx| {
                     close(view, &source, cx);
@@ -127,6 +129,7 @@ pub(crate) fn render_template_menu(
                 app.open_url(HOW_TO_USE_TEMPLATE_URL);
             },
         ));
+        panel = trap_template_empty_tab(panel, popup.focus.clone(), link_focus);
     }
     for template in templates {
         let id = template.id.clone();

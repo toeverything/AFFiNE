@@ -286,6 +286,13 @@ impl DesktopShellView {
         })
     }
 
+    fn blocks_app_tab_change(&self, cx: &mut Context<Self>) -> bool {
+        self.blocks_tab_commands()
+            || has_active_trash_confirm(self, cx)
+            || has_active_explorer_modal(self, cx)
+            || self.tab_input_needs_protection(cx)
+    }
+
     pub(in crate::workbench) fn handle_app_tab_shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -306,7 +313,7 @@ impl DesktopShellView {
             cx.notify();
             return true;
         }
-        if self.tab_input_needs_protection(cx) {
+        if self.blocks_app_tab_change(cx) {
             return true;
         }
         if !self.can_apply_app_tab_shortcut(action) {
@@ -358,10 +365,7 @@ impl DesktopShellView {
     ) -> bool {
         if cfg!(target_arch = "wasm32")
             || self.state.web_chrome
-            || self.blocks_tab_commands()
-            || has_active_trash_confirm(self, cx)
-            || has_active_explorer_modal(self, cx)
-            || self.tab_input_needs_protection(cx)
+            || self.blocks_app_tab_change(cx)
             || self.title_is_composing(cx)
             || self.editor_host.edgeless_capture_stage().is_some()
             || self
@@ -413,8 +417,12 @@ impl DesktopShellView {
     pub fn close_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let split = &self.state.split;
         if self.state.peek_view.is_open() {
-            self.state.peek_view.close();
-        } else if self.tab_input_needs_protection(cx) {
+            if !self.state.peek_view.info_open {
+                self.state.peek_view.close();
+                cx.notify();
+            }
+            return true;
+        } else if self.blocks_app_tab_change(cx) || self.title_is_composing(cx) {
             return true;
         } else if split.is_split()
             || split.panes[0].tabs.len() > 1
@@ -738,6 +746,104 @@ mod tests {
             assert!(view.open_app_tab_from_menu(window, cx));
             assert_eq!(view.state.split.panes[0].tabs.len(), 2);
             assert!(!view.state.quick_search.open);
+        });
+    }
+
+    #[test]
+    fn app_tab_shortcut_blocks_invite_modal_and_keeps_search_settings_and_peek_rules() {
+        use affine_client::remote::InviteToken;
+        use affine_store::CanonicalOrigin;
+
+        let app = crate::workbench::interaction_tests::Workbench::new(1280, 800);
+        let (new_tab_key, close_key) = app.shell(|_, _, cx| {
+            if cx.platform_info().is_mac() {
+                ("cmd-t", "cmd-w")
+            } else {
+                ("ctrl-t", "ctrl-w")
+            }
+        });
+
+        let origin: CanonicalOrigin = "https://example.com".parse().expect("origin");
+        app.shell(|view, _, cx| {
+            view.open_invite(origin.clone(), InviteToken::new("invite"), cx);
+        });
+        app.window.request_frame();
+        let tabs_before = app.shell(|view, _, _| view.state.split.panes[0].tabs.len());
+        app.key(new_tab_key);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), tabs_before);
+            assert!(view.collab.invite.is_some());
+            view.collab.invite = None;
+        });
+        app.window.request_frame();
+
+        for open_search in [true, false] {
+            app.shell(|view, window, cx| {
+                if open_search {
+                    view.open_search(window, cx);
+                } else {
+                    view.open_settings(window, cx);
+                }
+            });
+            app.window.request_frame();
+            let before = app.shell(|view, _, _| view.state.split.panes[0].tabs.len());
+            app.key(new_tab_key);
+            app.shell(|view, _, _| {
+                assert_eq!(view.state.split.panes[0].tabs.len(), before + 1);
+                assert!(!view.state.quick_search.open);
+                assert!(view.state.modal.is_none());
+            });
+        }
+
+        app.shell(|view, _, cx| {
+            let doc = view.state.store.visible_docs()[0].id.clone();
+            view.state.open_peek_view(&doc);
+            cx.notify();
+        });
+        app.window.request_frame();
+        let before = app.shell(|view, _, _| view.state.split.panes[0].tabs.len());
+        app.key(new_tab_key);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), before);
+            assert!(view.state.peek_view.is_open());
+        });
+        app.key(close_key);
+        app.shell(|view, _, _| {
+            assert_eq!(view.state.split.panes[0].tabs.len(), before);
+            assert!(!view.state.peek_view.is_open());
+        });
+    }
+
+    #[test]
+    fn close_view_guards_invite_and_peek_doc_info_modal() {
+        use affine_client::remote::InviteToken;
+        use affine_store::CanonicalOrigin;
+
+        let app = crate::workbench::interaction_tests::Workbench::new(1280, 800);
+        let origin: CanonicalOrigin = "https://example.com".parse().expect("origin");
+        app.shell(|view, window, cx| {
+            assert!(view.open_app_tab_from_menu(window, cx));
+            assert_eq!(view.state.split.panes[0].tabs.len(), 2);
+            view.open_invite(origin, InviteToken::new("invite"), cx);
+        });
+        app.window.request_frame();
+        app.shell(|view, window, cx| {
+            assert!(view.close_view(window, cx));
+            assert_eq!(view.state.split.panes[0].tabs.len(), 2);
+            assert!(view.collab.invite.is_some());
+            view.collab.invite = None;
+
+            let doc = view.state.store.visible_docs()[0].id.clone();
+            view.state.open_peek_view(&doc);
+            view.state.peek_view.info_open = true;
+            assert!(view.close_view(window, cx));
+            assert!(view.state.peek_view.is_open());
+            assert!(view.state.peek_view.info_open);
+
+            view.state.peek_view.info_open = false;
+            assert!(view.close_view(window, cx));
+            assert!(!view.state.peek_view.is_open());
+            assert_eq!(view.state.split.panes[0].tabs.len(), 2);
         });
     }
 }

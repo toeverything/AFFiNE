@@ -20,7 +20,8 @@ use crate::{
     sidebar::{
         popover::{measure_trigger, menu_popover},
         template_menu::{
-            HOW_TO_USE_TEMPLATE_URL, create_template, template_empty_row, template_row,
+            HOW_TO_USE_TEMPLATE_URL, TemplateEmptyLinkFocus, create_template, template_empty_row,
+            template_row, trap_template_empty_tab,
         },
     },
     split_view::{DocViewMode, PaneId},
@@ -505,6 +506,7 @@ pub(super) fn render_starter_bar(
         if snapshot.templates.is_empty() {
             let link_shell = shell.clone();
             let link_key = (pane_idx, ws_id.to_owned(), doc_id.to_owned());
+            let link_focus = TemplateEmptyLinkFocus::default();
             menu = menu.child(template_empty_row(
                 starter_id(pane_idx, "starter-bar-template-empty"),
                 starter_snap(pane_idx, ".template_empty"),
@@ -513,6 +515,7 @@ pub(super) fn render_starter_bar(
                 Some(starter_snap(pane_idx, ".template_menu")),
                 snapshot.no_templates.into(),
                 (snapshot.theme, palette),
+                link_focus.clone(),
                 move |_, app| {
                     let _ = link_shell.update(app, |view, cx| {
                         view.page_footer_cache
@@ -524,6 +527,7 @@ pub(super) fn render_starter_bar(
                     app.open_url(HOW_TO_USE_TEMPLATE_URL);
                 },
             ));
+            menu = trap_template_empty_tab(menu, menu_focus.clone(), link_focus);
         } else {
             for tpl in snapshot.templates.iter() {
                 let tpl_id = tpl.id.clone();

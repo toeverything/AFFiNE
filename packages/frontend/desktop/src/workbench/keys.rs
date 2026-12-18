@@ -315,6 +315,7 @@ mod tests {
                 cx.notify();
                 assert!(!view.has_open_shell_overlay());
                 assert!(DismissStack::has_blocking_modal(window, cx));
+                assert!(view.workbench_input_blocked(window, cx));
             });
 
             app.window.request_frame();
@@ -412,6 +413,171 @@ mod tests {
             assert!(!menu_open(&app), "{menu} {dialog:?}");
             assert_eq!(selection(&app), selected, "{menu} {dialog:?}");
             app.shell(|view, _, _| assert!(view.state.sidebar.open));
+        }
+    }
+
+    #[test]
+    fn empty_template_menus_trap_tab_and_activate_link_without_editing_paragraph() {
+        use affine_store::directory::DocMode;
+        use blocksuite_playground_doc::read::BlockContent;
+
+        use crate::{DocInspectorTab, sidebar::SidebarSection};
+
+        let app = Workbench::new(1400, 860);
+        app.shell(|view, _, cx| {
+            let template_ids: Vec<String> = view
+                .state
+                .store
+                .template_docs()
+                .into_iter()
+                .map(|doc| doc.id.clone())
+                .collect();
+            for id in template_ids {
+                view.state.store.set_doc_is_template(&id, false);
+            }
+            view.state.sidebar.expanded_sections.clear();
+            view.state
+                .sidebar
+                .expanded_sections
+                .insert(SidebarSection::Others);
+            view.state.editor_settings.ask_new_doc_mode = true;
+            view.state.inspector_tab = Some(DocInspectorTab::Journal);
+            cx.notify();
+        });
+        app.window.request_frame();
+
+        let paragraph_text = |app: &Workbench| {
+            app.shell(|view, _, cx| {
+                let pane = view.state.split.active();
+                let editor = view.editor_host.pane_entity(pane.id).expect("page editor");
+                let snap = editor.read(cx).page_snapshot().expect("page snapshot");
+                snap.root
+                    .as_ref()
+                    .expect("page root")
+                    .walk()
+                    .find_map(|block| match &block.content {
+                        BlockContent::Paragraph { text, .. } if text.plain.len() >= 5 => {
+                            Some(text.plain.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        let has_snapshot = |app: &Workbench, id: &str| {
+            app.shell(|_, window, _| window.frame_snapshot().elements.contains_key(id))
+        };
+
+        type OpenMenu = fn(&Workbench);
+        let entries: [(&str, OpenMenu, &str, &'static str, bool); 4] = [
+            (
+                "sidebar_tree_template",
+                |app| app.click("desktop.sidebar.templates"),
+                "desktop.sidebar.template.empty.link",
+                "enter",
+                true,
+            ),
+            (
+                "sidebar_new_doc_template",
+                |app| {
+                    app.click("desktop.sidebar.new_doc_options");
+                    app.click("desktop.sidebar.new_doc_template");
+                },
+                "desktop.sidebar.new_doc_templates.empty.link",
+                "space",
+                true,
+            ),
+            (
+                "journal_template_setting",
+                |app| app.click("desktop.inspector.journal.template_setting"),
+                "desktop.inspector.journal.template.empty.link",
+                "space",
+                true,
+            ),
+            (
+                "starter_bar_template",
+                |app| app.click("desktop.page_footer.starter_bar.template"),
+                "desktop.page_footer.starter_bar.template_empty.link",
+                "enter",
+                false,
+            ),
+        ];
+
+        for (name, open, link_snap, activate_key, with_paragraph) in entries {
+            let before_text = if with_paragraph {
+                app.focus_paragraph(false);
+                paragraph_text(&app)
+            } else {
+                app.shell(|view, _, cx| {
+                    let id = view.state.create_new_doc(DocMode::Page);
+                    assert!(!id.is_empty());
+                    cx.notify();
+                });
+                app.window.request_frame();
+                String::new()
+            };
+            let editor_focus = app.shell(|_, window, cx| window.focused(cx));
+
+            open(&app);
+            assert!(has_snapshot(&app, link_snap), "{name}: menu opens");
+            let panel_focus = app.shell(|_, window, cx| window.focused(cx));
+            assert!(panel_focus.is_some(), "{name}: panel takes focus");
+            assert_ne!(panel_focus, editor_focus, "{name}: moves off editor");
+
+            app.key("tab");
+            let link_focus = app.shell(|_, window, cx| window.focused(cx));
+            assert!(link_focus.is_some(), "{name}: Tab focuses link");
+            assert_ne!(link_focus, panel_focus, "{name}: leaves panel for link");
+            assert_ne!(link_focus, editor_focus, "{name}: stays off editor");
+
+            // Repeated Tab and Shift+Tab stay trapped inside the menu.
+            app.key("tab");
+            assert_eq!(
+                app.shell(|_, window, cx| window.focused(cx)),
+                panel_focus,
+                "{name}: second Tab returns to panel"
+            );
+            app.key("shift-tab");
+            assert_eq!(
+                app.shell(|_, window, cx| window.focused(cx)),
+                link_focus,
+                "{name}: Shift+Tab returns to link"
+            );
+
+            for modified in ["cmd-enter", "ctrl-space"] {
+                app.key(modified);
+                assert!(
+                    has_snapshot(&app, link_snap),
+                    "{name}: {modified} keeps menu open"
+                );
+            }
+
+            app.key("escape");
+            assert!(!has_snapshot(&app, link_snap), "{name}: Escape closes menu");
+            if with_paragraph {
+                assert_eq!(
+                    paragraph_text(&app),
+                    before_text,
+                    "{name}: Tab did not indent paragraph"
+                );
+            }
+
+            // Re-open, focus the link with Tab, and activate with Enter or Space.
+            open(&app);
+            assert!(has_snapshot(&app, link_snap), "{name}: menu re-opens");
+            app.key("tab");
+            app.key(activate_key);
+            assert!(
+                !has_snapshot(&app, link_snap),
+                "{name}: {activate_key} activates link and closes menu"
+            );
+            if with_paragraph {
+                assert_eq!(
+                    paragraph_text(&app),
+                    before_text,
+                    "{name}: paragraph stays unchanged after activation"
+                );
+            }
         }
     }
 }

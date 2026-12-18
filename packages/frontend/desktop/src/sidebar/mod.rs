@@ -201,9 +201,9 @@ impl SidebarState {
         match &self.popup {
             Some(Popup::Tree(tree)) => tree.confirm.is_none() && !tree.composing(cx),
             Some(Popup::Icon(_) | Popup::LinkPicker(_)) => false,
-            Some(Popup::NewDoc | Popup::NewDocTemplate | Popup::UserMenu | Popup::Template(_)) => {
-                true
-            }
+            Some(
+                Popup::NewDoc | Popup::NewDocTemplate(_) | Popup::UserMenu | Popup::Template(_),
+            ) => true,
             None => self.workspace_menu_open,
         }
     }
