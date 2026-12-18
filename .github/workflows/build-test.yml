@@ -734,7 +734,19 @@ jobs:
           path: ./packages/frontend/native
 
       - name: Unit Test
-        run: yarn test:coverage --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        id: unit
+        run: >-
+          yarn test:coverage --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          --reporter=default --reporter=github-actions --reporter=json
+          --outputFile.json=.vitest-unit.json
+
+      - name: Show failed assertions for this shard
+        if: ${{ !cancelled() && steps.unit.outcome == 'failure' && hashFiles('.vitest-unit.json') != '' }}
+        continue-on-error: true
+        uses: Mattbusel/throng/actions/test-summary@5fc62f88f474d9072680c1f35a4ecf9566f3611a
+        with:
+          report: .vitest-unit.json
+          token: ''
 
       - name: Upload unit test coverage results
         uses: codecov/codecov-action@v5
