@@ -39,6 +39,7 @@ impl PlaygroundView {
         local_collapsed: &'a std::collections::BTreeSet<String>,
     ) -> OverlayScene<'a> {
         let focused_code_block = self.focused_code_block_id(layout);
+        let selected_code_block = self.selected_code_block_id(layout);
         let selected_image_block = self.selected_image_block_id(layout);
         let selected_attachment_block = self.selected_attachment_block_id(layout);
         let selected_bookmark_block = self.selected_bookmark_block_id(layout);
@@ -81,6 +82,7 @@ impl PlaygroundView {
             default_code_line_numbers: self.default_code_line_numbers,
             is_touch: self.is_touch_host(),
             focused_code_block,
+            selected_code_block,
             selected_image_block,
             can_download_blobs: self
                 .toolbar_can_download(selected_attachment_block.and_then(|id| snapshot.block(id))),

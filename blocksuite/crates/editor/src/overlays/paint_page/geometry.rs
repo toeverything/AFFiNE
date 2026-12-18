@@ -844,6 +844,7 @@ mod tests {
                 default_code_line_numbers: None,
                 is_touch: false,
                 focused_code_block: None,
+                selected_code_block: None,
                 selected_image_block: None,
                 can_download_blobs: false,
                 can_reload_attachment: false,

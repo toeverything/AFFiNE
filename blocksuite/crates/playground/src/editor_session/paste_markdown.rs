@@ -73,7 +73,11 @@ pub(super) fn resolve_paste_dest(
 impl PlaygroundView {
     /// Return the flow layout of the active editing surface for the current document snapshot.
     /// In Edgeless mode, refreshes the scene cache so the active Note reflects the latest edit.
-    fn fresh_active_flow_layout(&mut self, w: &ui::Window) -> Option<std::rc::Rc<FlowLayout>> {
+    fn fresh_active_flow_layout(
+        &mut self,
+        w: &ui::Window,
+        cx: &ui::Context<Self>,
+    ) -> Option<std::rc::Rc<FlowLayout>> {
         if self.mode == crate::PlaygroundMode::Page {
             return self.current_flow_layout(w);
         }
@@ -103,7 +107,7 @@ impl PlaygroundView {
             direction: w.layout_direction(),
             locale: self.locale,
             form_factor: self.form_factor,
-            utc_offset_minutes: 0,
+            utc_offset_minutes: self.local_calendar_now(cx).1,
             utc_offset_at: Some(&offset_at),
             editing_selection: None,
             local_collapsed: Some(&self.flow.local_collapsed),
@@ -122,7 +126,7 @@ impl PlaygroundView {
         w: &mut ui::Window,
         cx: &mut ui::Context<Self>,
     ) {
-        let caret = self.fresh_active_flow_layout(w).and_then(|layout| {
+        let caret = self.fresh_active_flow_layout(w, cx).and_then(|layout| {
             layout
                 .blocks
                 .iter()
@@ -137,6 +141,7 @@ impl PlaygroundView {
         if let Some((caret_id, caret_pos)) = caret {
             self.editor.selection =
                 Some(DocumentSelection::caret(DocPoint::new(caret_id, caret_pos)));
+            self.reset_caret_blink(cx);
         } else {
             self.editor.selection = None;
             self.editor.block_selection = vec![fallback_id.clone()];
@@ -459,5 +464,75 @@ mod tests {
                 slice.content[0].plain()
             );
         }
+    }
+
+    #[test]
+    fn select_pasted_container_caret_resets_caret_blink_and_fresh_layout_matches_local_tz() {
+        let session = crate::tests::open(1280, 800, crate::PlaygroundOptions::default());
+        session.headless.request_frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, w, cx| {
+                    view.caret_focus = CaretFocus::Focused;
+                    let mut pasted_ids = std::collections::HashSet::new();
+                    pasted_ids.insert("showcase-intro".to_string());
+                    view.editor.selection = None;
+                    view.caret_blink_task = None;
+                    view.select_pasted_container_caret(
+                        &pasted_ids,
+                        "showcase-intro".to_string(),
+                        w,
+                        cx,
+                    );
+
+                    assert!(view.caret_blink_running());
+                    assert_eq!(view.caret_blink_alpha(view.now_ms(cx)), 1.0);
+                })
+                .unwrap();
+        });
+
+        let edgeless_session = crate::tests::open(
+            1280,
+            800,
+            crate::PlaygroundOptions {
+                mode: crate::PlaygroundMode::Edgeless,
+                ..Default::default()
+            },
+        );
+        let note_id = edgeless_session.view(|view, _| {
+            view.page_snapshot()
+                .unwrap()
+                .root
+                .as_ref()
+                .unwrap()
+                .children
+                .iter()
+                .find(|n| n.is_page_visible_note())
+                .unwrap()
+                .id
+                .clone()
+        });
+        edgeless_session.headless.request_frame();
+        edgeless_session.app.update(|cx| {
+            edgeless_session
+                .window
+                .update(cx, |view, w, cx| {
+                    view.set_calendar_clock(Some(std::rc::Rc::new(|| (1_700_000_000_000, 540))));
+                    assert!(view.edgeless_begin_inline_edit(&note_id, w, cx));
+                })
+                .unwrap();
+        });
+        edgeless_session.headless.request_frame();
+        edgeless_session.app.update(|cx| {
+            edgeless_session
+                .window
+                .update(cx, |view, w, cx| {
+                    let cached = view.edgeless.cached_note_layout(&note_id).unwrap();
+                    let fresh = view.fresh_active_flow_layout(w, cx).unwrap();
+                    assert!(std::rc::Rc::ptr_eq(&cached, &fresh));
+                })
+                .unwrap();
+        });
     }
 }

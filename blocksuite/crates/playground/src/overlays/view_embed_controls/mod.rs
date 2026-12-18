@@ -100,6 +100,17 @@ impl PlaygroundView {
             .map(|b| b.block_id.as_str())
     }
 
+    /// Block id of a singly selected `affine:code` block in Page mode, if any.
+    pub(crate) fn selected_code_block_id<'a>(&self, layout: &'a FlowLayout) -> Option<&'a str> {
+        if self.editor.selection.is_some() || self.editor.block_selection.len() != 1 {
+            return None;
+        }
+        layout
+            .block(&self.editor.block_selection[0])
+            .filter(|b| matches!(b.body.kind, FlowKind::Code))
+            .map(|b| b.block_id.as_str())
+    }
+
     /// Block id of a singly selected `affine:image` block in Page mode, if any.
     pub(crate) fn selected_image_block_id<'a>(&self, layout: &'a FlowLayout) -> Option<&'a str> {
         if self.editor.selection.is_some() || self.editor.block_selection.len() != 1 {

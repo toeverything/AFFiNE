@@ -338,6 +338,8 @@ pub struct OverlayScene<'a> {
     pub is_touch: bool,
     /// Code block currently holding the caret or included in whole-block selection.
     pub focused_code_block: Option<&'a str>,
+    /// Single `affine:code` block currently selected in whole-block selection, if any.
+    pub selected_code_block: Option<&'a str>,
     pub selected_image_block: Option<&'a str>,
     /// Whether the host saves blob bytes as a file (the Web, or a registered download callback).
     pub can_download_blobs: bool,
@@ -881,6 +883,7 @@ mod pane_dismissal_tests {
                 default_code_line_numbers: None,
                 is_touch: false,
                 focused_code_block: None,
+                selected_code_block: None,
                 selected_image_block: None,
                 can_download_blobs: false,
                 can_reload_attachment: false,

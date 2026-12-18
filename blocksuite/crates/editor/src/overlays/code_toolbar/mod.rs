@@ -206,7 +206,8 @@ impl Overlays {
             .code_lang_picker()
             .map(|p| p.block_id.as_str())
             .or_else(|| self.code_more_menu().map(|m| m.block_id.as_str()))
-            .or_else(|| self.copied_block());
+            .or_else(|| self.copied_block())
+            .or(scene.selected_code_block);
 
         let hovered_code = (!suppressed)
             .then(|| self.hovered.as_deref())

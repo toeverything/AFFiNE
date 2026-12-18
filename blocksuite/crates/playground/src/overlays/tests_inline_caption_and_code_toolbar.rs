@@ -2161,4 +2161,117 @@ mod code_more_menu_measured_anchor {
             "read-only page must not render host code toolbar actions"
         );
     }
+
+    #[test]
+    fn code_toolbar_pins_on_single_code_block_selection_and_ignores_multi_or_non_code_selection() {
+        let session = open(1280, 1400, PlaygroundTheme::Light);
+        let code_id = "showcase-code";
+        let idle = session.frame();
+        assert!(
+            !idle
+                .elements
+                .contains_key(&format!("page.block.{code_id}.toolbar")),
+            "code block at rest must not show toolbar"
+        );
+
+        // Hover code block to reveal its drag handle, then click the drag handle to select it.
+        let code_bounds = element(&idle, &format!("page.block.{code_id}")).bounds;
+        session.pointer(code_bounds.x + 20.0, code_bounds.y + 20.0, false);
+        let hovered = session.settle();
+        assert!(hovered.elements.contains_key("overlay.drag_handle"));
+        session.click(&hovered, "overlay.drag_handle");
+
+        // Move the pointer away. The toolbar must stay visible after the leave delay and fade.
+        session.pointer(4.0, 4.0, false);
+        session.platform.advance_clock(Duration::from_millis(
+            (CODE_TOOLBAR_LEAVE_DELAY_MS + CODE_TOOLBAR_FADE_MS) as u64 + 50,
+        ));
+        let pinned = session.settle();
+        for suffix in [
+            "toolbar",
+            "language",
+            "copy",
+            "collapse",
+            "caption_btn",
+            "more",
+        ] {
+            assert!(
+                pinned
+                    .elements
+                    .contains_key(&format!("page.block.{code_id}.{suffix}")),
+                "selected desktop code block must pin .{suffix}"
+            );
+        }
+
+        // Clicking More while pinned still opens the menu cleanly.
+        session.click(&pinned, &format!("page.block.{code_id}.more"));
+        let menu_open = session.settle();
+        assert!(menu_open.elements.contains_key("overlay.code_more_menu"));
+        session.overlay(OverlayEvent::CloseCodeMoreMenu);
+        let _ = session.settle();
+
+        // Multi-block selection including the code block must NOT pin the code toolbar.
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, w, cx| {
+                    view.set_block_selection(
+                        vec![code_id.to_string(), "showcase-intro".to_string()],
+                        false,
+                        w,
+                        cx,
+                    );
+                })
+                .unwrap();
+        });
+        let _ = session.settle();
+        session.platform.advance_clock(Duration::from_millis(
+            (CODE_TOOLBAR_LEAVE_DELAY_MS + CODE_TOOLBAR_FADE_MS) as u64 + 50,
+        ));
+        let multi = session.settle();
+        assert!(
+            !multi
+                .elements
+                .contains_key(&format!("page.block.{code_id}.toolbar")),
+            "multi-block selection must not pin code toolbar"
+        );
+
+        // Non-code single block selection must NOT pin the code toolbar.
+        session.overlay(OverlayEvent::SelectBlock("showcase-intro".into()));
+        let _ = session.settle();
+        session.platform.advance_clock(Duration::from_millis(
+            (CODE_TOOLBAR_LEAVE_DELAY_MS + CODE_TOOLBAR_FADE_MS) as u64 + 50,
+        ));
+        let non_code = session.settle();
+        assert!(
+            !non_code
+                .elements
+                .contains_key(&format!("page.block.{code_id}.toolbar")),
+            "non-code block selection must not pin code toolbar"
+        );
+
+        // Re-selecting the code block pins it again, and a second drag-handle click clears it.
+        session.overlay(OverlayEvent::SelectBlock(code_id.into()));
+        let repinned = session.settle();
+        assert!(
+            repinned
+                .elements
+                .contains_key(&format!("page.block.{code_id}.toolbar"))
+        );
+        session.pointer(code_bounds.x + 20.0, code_bounds.y + 20.0, false);
+        let with_handle = session.settle();
+        session.click(&with_handle, "overlay.drag_handle");
+        session.pointer(4.0, 4.0, false);
+        let _ = session.settle();
+        session.platform.advance_clock(Duration::from_millis(
+            (CODE_TOOLBAR_LEAVE_DELAY_MS + CODE_TOOLBAR_FADE_MS) as u64 + 50,
+        ));
+        let cleared = session.settle();
+        assert!(
+            !cleared
+                .elements
+                .contains_key(&format!("page.block.{code_id}.toolbar")),
+            "second drag-handle click must clear selection and unpin code toolbar"
+        );
+    }
 }
