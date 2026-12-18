@@ -1,3 +1,8 @@
+import {
+  fetchTrackedFont,
+  fetchTrackedWasm,
+  lookupManifestRawBytes,
+} from '../src/boot-progress.js';
 import { createWebHttpTransport } from '../src/cloud-transport.js';
 import { createLanguagePoolLoader } from '../src/i18n-pools.js';
 import {
@@ -980,7 +985,8 @@ export async function startDesktop(
   preview,
   openStoreWithEnv = openDesktopStore,
   locks = globalThis.navigator?.locks,
-  env = globalThis
+  env = globalThis,
+  bootOptions
 ) {
   const loadLanguagePools = createLanguagePoolLoader({
     baseUrl: new URL(
@@ -1053,11 +1059,50 @@ export async function startDesktop(
         clearTimeout(timer);
       });
   };
+  const fetchImpl =
+    typeof env.fetch === 'function' ? env.fetch.bind(env) : globalThis.fetch;
+  const tracker = bootOptions?.tracker ?? null;
+  const wasmUrl =
+    typeof bootOptions?.wasmUrl === 'string' && bootOptions.wasmUrl.length > 0
+      ? bootOptions.wasmUrl
+      : null;
+  const wasmResourceId =
+    typeof bootOptions?.wasmResourceId === 'string' &&
+    bootOptions.wasmResourceId.length > 0
+      ? bootOptions.wasmResourceId
+      : wasmUrl
+        ? `wasm:${wasmUrl}`
+        : 'wasm:glue';
+  const initWasm = async () => {
+    if (wasmUrl && typeof fetchImpl === 'function') {
+      const fetched = await fetchTrackedWasm(wasmUrl, {
+        fetchImpl,
+        tracker,
+        expectedRawBytes: bootOptions?.wasmRawBytes ?? null,
+        resourceId: wasmResourceId,
+      });
+      await wasm.default({ module_or_path: fetched.input });
+      return;
+    }
+    tracker?.markIndeterminate(wasmResourceId);
+    await wasm.default();
+    tracker?.finish(wasmResourceId);
+  };
+  const loadFont = url =>
+    tracker
+      ? fetchTrackedFont(url, {
+          fetchImpl,
+          tracker,
+          expectedRawBytes: lookupManifestRawBytes(
+            bootOptions?.fontRawBytes,
+            url
+          ),
+          resourceId: `font:${url}`,
+        })
+      : fetchFont(url);
   const [, fonts] = await Promise.all([
-    Promise.resolve(wasm.default()).then(() =>
-      loadLanguagePools(storedDesktopLanguage(env))
-    ),
-    Promise.all(fontUrls.map(fetchFont)),
+    initWasm().then(() => loadLanguagePools(storedDesktopLanguage(env))),
+    Promise.all(fontUrls.map(loadFont)),
   ]);
   for (const bytes of fonts) {
     wasm.register_web_desktop_font(bytes);

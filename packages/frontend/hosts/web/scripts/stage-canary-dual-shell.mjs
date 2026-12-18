@@ -1568,9 +1568,115 @@ export function stageCanaryDualShell(options) {
     const match = desktopHtml.match(manifestRe);
     if (match) {
       const existing = JSON.parse(match[1].trim() || '{}');
+      const desktopAssetRoot =
+        desktopSrcDir && existsSync(desktopSrcDir) ? desktopSrcDir : null;
+      const resolveFileSize = (rootDir, relUrl) => {
+        if (!rootDir || typeof relUrl !== 'string' || !relUrl) return null;
+        const diskPath = join(rootDir, relUrl.replace(/^\/+/, ''));
+        if (!existsSync(diskPath)) return null;
+        const st = statSync(diskPath, { throwIfNoEntry: false });
+        return st?.isFile() && st.size > 0 ? st.size : null;
+      };
+      const findDesktopWasmAsset = (manifestPath, baseName) => {
+        if (typeof manifestPath === 'string' && manifestPath.length > 0) {
+          const bytes =
+            resolveFileSize(desktopAssetRoot, manifestPath) ??
+            resolveFileSize(outDir, manifestPath);
+          return bytes !== null
+            ? { url: manifestPath, bytes, explicit: true }
+            : null;
+        }
+        if (!desktopAssetRoot) {
+          return null;
+        }
+        /** @type {Array<{ url: string, bytes: number }>} */
+        const candidates = [];
+        const defaultUrl = `/pkg/${baseName}_bg.wasm`;
+        const defaultSize = resolveFileSize(desktopAssetRoot, defaultUrl);
+        if (defaultSize !== null) {
+          candidates.push({ url: defaultUrl, bytes: defaultSize });
+        }
+        const pkgDesktopDir = join(desktopAssetRoot, 'pkg/desktop');
+        if (existsSync(pkgDesktopDir)) {
+          const prefix = `${baseName}_bg.`;
+          for (const entry of readdirSync(pkgDesktopDir)) {
+            if (entry.startsWith(prefix) && entry.endsWith('.wasm')) {
+              const hashedUrl = `/pkg/desktop/${entry}`;
+              const size = resolveFileSize(desktopAssetRoot, hashedUrl);
+              if (size !== null) {
+                candidates.push({ url: hashedUrl, bytes: size });
+              }
+            }
+          }
+        }
+        return candidates.length === 1 ? candidates[0] : null;
+      };
+      const webgpuAsset = findDesktopWasmAsset(
+        existing?.wasm?.webgpu,
+        'affine_desktop'
+      );
+      const webglAsset = findDesktopWasmAsset(
+        existing?.wasm?.webgl,
+        'affine_desktop_webgl'
+      );
+      /** @type {Record<string, string>} */
+      const wasmUrls = {
+        ...(existing?.wasm && typeof existing.wasm === 'object'
+          ? existing.wasm
+          : {}),
+      };
+      if (webgpuAsset && !wasmUrls.webgpu) wasmUrls.webgpu = webgpuAsset.url;
+      if (webglAsset && !wasmUrls.webgl) wasmUrls.webgl = webglAsset.url;
+
+      /** @type {Record<string, number>} */
+      const wasmRawBytes = {
+        ...(existing?.wasmRawBytes && typeof existing.wasmRawBytes === 'object'
+          ? existing.wasmRawBytes
+          : {}),
+      };
+      if (webgpuAsset !== null) wasmRawBytes.webgpu = webgpuAsset.bytes;
+      if (webglAsset !== null) wasmRawBytes.webgl = webglAsset.bytes;
+
+      /** @type {Record<string, number>} */
+      const fontRawBytes = {
+        ...(existing?.fontRawBytes && typeof existing.fontRawBytes === 'object'
+          ? existing.fontRawBytes
+          : {}),
+      };
+      if (desktopAssetRoot) {
+        const candidateFontUrls = new Set();
+        if (existing?.fonts && typeof existing.fonts === 'object') {
+          for (const url of Object.values(existing.fonts)) {
+            if (typeof url === 'string' && url) candidateFontUrls.add(url);
+          }
+        }
+        for (const defaultFont of [
+          '/assets/fonts/Inter-VariableFont_slnt,wght.ttf',
+          '/assets/fonts/IBMPlexMono-Regular.ttf',
+          '/assets/fonts/IBMPlexMono-Bold.ttf',
+          '/assets/fonts/IBMPlexMono-Italic.ttf',
+          '/assets/fonts/IBMPlexMono-BoldItalic.ttf',
+          '/assets/fonts/NotoSansArabic-Regular.ttf',
+          '/assets/fonts/NotoSansHebrew-Regular.ttf',
+          '/assets/fonts/SourceSerif4-VariableFont_opsz,wght.ttf',
+          '/assets/fonts/SourceSerif4-Italic-VariableFont_opsz,wght.ttf',
+        ]) {
+          candidateFontUrls.add(defaultFont);
+        }
+        for (const fontUrl of candidateFontUrls) {
+          const size = resolveFileSize(desktopAssetRoot, fontUrl);
+          if (size !== null) {
+            fontRawBytes[fontUrl] = size;
+          }
+        }
+      }
+
       const nextManifest = {
         ...existing,
         illustrations: htmlIllustrations,
+        ...(Object.keys(wasmUrls).length > 0 ? { wasm: wasmUrls } : {}),
+        ...(Object.keys(wasmRawBytes).length > 0 ? { wasmRawBytes } : {}),
+        ...(Object.keys(fontRawBytes).length > 0 ? { fontRawBytes } : {}),
       };
       writeFileSync(
         stagedDesktopHtmlPath,

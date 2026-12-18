@@ -25,7 +25,11 @@ import {
   watchSessionChecks,
 } from '../desktop/start.js';
 import { stageCanaryDualShell } from '../scripts/stage-canary-dual-shell.mjs';
-import { verifyZeroThirdPartyJs } from '../scripts/verify-zero-third-party-js.mjs';
+import {
+  DESKTOP_THEME_INIT_HASH,
+  DESKTOP_THEME_INIT_SCRIPT,
+  verifyZeroThirdPartyJs,
+} from '../scripts/verify-zero-third-party-js.mjs';
 import {
   createIdbWorkspaceStorage,
   formatIdbName,
@@ -38,18 +42,20 @@ globalThis.BroadcastChannel = createBroadcastBus();
 const desktopHtml = new URL('../desktop/index.html', import.meta.url);
 const desktopBoot = new URL('../desktop/boot.js', import.meta.url);
 
-void test('the desktop CSP permits the boot module, Wasm, the preview wheel bridge, and blob workers', async () => {
+void test('the desktop CSP permits the boot module, Wasm, the preview wheel bridge, the inline theme init script, and blob workers', async () => {
   const html = await readFile(desktopHtml, 'utf8');
   assert.match(
     html,
-    /script-src 'self' 'wasm-unsafe-eval' 'sha256-[\w+/]{43}=';/
+    /script-src 'self' 'wasm-unsafe-eval' 'sha256-[\w+/]{43}=' 'sha256-[\w+/]{43}=';/
   );
+  assert.ok(html.includes(DESKTOP_THEME_INIT_HASH));
   assert.match(html, /worker-src 'self' blob:;/);
   assert.deepEqual(
     [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].map(
       ([, attributes, body]) => [attributes.trim(), body.trim()]
     ),
     [
+      ['', DESKTOP_THEME_INIT_SCRIPT.trim()],
       ['id="affine-desktop-manifest" type="application/json"', '{}'],
       ['type="module" src="/desktop/boot.js"', ''],
     ]
@@ -72,6 +78,7 @@ void test('both desktop URLs load the same boot module and imports', async () =>
       [
         '/preview-workers.js',
         '/src/auth-host.js',
+        '/src/boot-progress.js',
         '/desktop/start.js',
         '/pkg/affine_desktop.js',
         '/pkg/affine_desktop_webgl.js',
@@ -292,6 +299,12 @@ void test('desktop boot loads the configured fonts and workers before mount', as
             "'../src/auth-host.js'",
             JSON.stringify(new URL('../src/auth-host.js', import.meta.url).href)
           )
+          .replace(
+            "'../src/boot-progress.js'",
+            JSON.stringify(
+              new URL('../src/boot-progress.js', import.meta.url).href
+            )
+          )
           .replace("'../preview-workers.js'", JSON.stringify(fixtures))
           .replace("'./start.js'", JSON.stringify(fixtures))
           .replace("'/pkg/affine_desktop.js'", JSON.stringify(fixtures))
@@ -424,6 +437,12 @@ void test('Desktop boot selects a backend and retries after a failed WebGPU star
         `import { window, document, location, matchMedia } from ${JSON.stringify(fixtures)};\n` +
         boot
           .replace("'../src/auth-host.js'", JSON.stringify(fixtures))
+          .replace(
+            "'../src/boot-progress.js'",
+            JSON.stringify(
+              new URL('../src/boot-progress.js', import.meta.url).href
+            )
+          )
           .replace("'../preview-workers.js'", JSON.stringify(fixtures))
           .replace("'./start.js'", JSON.stringify(fixtures))
           .replace(
@@ -749,7 +768,7 @@ void test('desktop restores saved preferences after a cold mount and forwards li
   assert.equal(first.host.themePreference, 'system');
   assert.equal(first.systemDark, false);
   first.host.savePreferences(undefined, 'light');
-  first.host.savePreferences('edgeless', undefined);
+  first.host.savePreferences('edgeless');
 
   media.matches = true;
   const second = await mount('?theme=dark');

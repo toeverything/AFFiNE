@@ -13,6 +13,14 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { DESKTOP_THEME_INIT_SCRIPT } from '../src/boot-progress.js';
+
+export { DESKTOP_THEME_INIT_SCRIPT };
+
+export const DESKTOP_THEME_INIT_HASH = `'sha256-${createHash('sha256')
+  .update(DESKTOP_THEME_INIT_SCRIPT, 'utf8')
+  .digest('base64')}'`;
+
 const DEFAULT_WEB_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_HOSTS_ROOT = resolve(DEFAULT_WEB_ROOT, '..');
 const PREVIEW_BRIDGE = new URL(
@@ -221,7 +229,7 @@ export function verifyZeroThirdPartyJs(options = {}) {
   }
 
   // 4. Verify script policies and the mobile visual DOM allowlist.
-  const allowedScriptTokens = new Set(["'self'", "'wasm-unsafe-eval'"]);
+  const baseAllowedScriptTokens = new Set(["'self'", "'wasm-unsafe-eval'"]);
   // The blob preview inherits the host CSP. Hash the literal script body.
   const bridge = readFileSync(PREVIEW_BRIDGE, 'utf8').match(
     /^\s*const EMBED_WHEEL_BRIDGE =\s*"<script>([^"\\\r\n]+)<\/script>";$/m
@@ -229,19 +237,60 @@ export function verifyZeroThirdPartyJs(options = {}) {
   let wheelHash;
   if (bridge) {
     wheelHash = `'sha256-${createHash('sha256').update(bridge[1], 'utf8').digest('base64')}'`;
-    allowedScriptTokens.add(wheelHash);
+    baseAllowedScriptTokens.add(wheelHash);
   } else {
     violations.push(
       'preview-workers.js: missing the literal EMBED_WHEEL_BRIDGE script'
     );
   }
-  for (const page of ['index.html', 'desktop/index.html']) {
-    const file = join(webRoot, page);
+
+  /** @type {Array<{ page: string, file: string, isDesktop: boolean, required: boolean }>} */
+  const htmlPagesToCheck = [
+    {
+      page: 'index.html',
+      file: join(webRoot, 'index.html'),
+      isDesktop: false,
+      required: true,
+    },
+    {
+      page: 'desktop/index.html',
+      file: join(webRoot, 'desktop/index.html'),
+      isDesktop: true,
+      required: webRoot === DEFAULT_WEB_ROOT,
+    },
+  ];
+  if (stageDir && existsSync(stageDir)) {
+    const stagedDesktop = join(stageDir, 'desktop/index.html');
+    if (existsSync(stagedDesktop)) {
+      htmlPagesToCheck.push({
+        page: 'staged:desktop/index.html',
+        file: stagedDesktop,
+        isDesktop: true,
+        required: true,
+      });
+    }
+    const stagedMobile = join(stageDir, 'mobile/index.html');
+    if (existsSync(stagedMobile)) {
+      htmlPagesToCheck.push({
+        page: 'staged:mobile/index.html',
+        file: stagedMobile,
+        isDesktop: false,
+        required: true,
+      });
+    }
+  }
+
+  for (const { page, file, isDesktop, required } of htmlPagesToCheck) {
     if (!existsSync(file)) {
-      if (page === 'index.html' || webRoot === DEFAULT_WEB_ROOT) {
+      if (required) {
         violations.push(`Missing ${page}`);
       }
       continue;
+    }
+
+    const allowedScriptTokens = new Set(baseAllowedScriptTokens);
+    if (isDesktop) {
+      allowedScriptTokens.add(DESKTOP_THEME_INIT_HASH);
     }
 
     const html = readFileSync(file, 'utf8').replace(/<!--[\s\S]*?-->/g, '');
@@ -263,6 +312,11 @@ export function verifyZeroThirdPartyJs(options = {}) {
             `${page}: CSP script-src must include ${wheelHash} for EMBED_WHEEL_BRIDGE`
           );
         }
+        if (isDesktop && !tokens.includes(DESKTOP_THEME_INIT_HASH)) {
+          violations.push(
+            `${page}: CSP script-src must include ${DESKTOP_THEME_INIT_HASH} for DESKTOP_THEME_INIT_SCRIPT`
+          );
+        }
         for (const token of tokens) {
           if (!allowedScriptTokens.has(token)) {
             violations.push(
@@ -276,6 +330,7 @@ export function verifyZeroThirdPartyJs(options = {}) {
       }
     }
 
+    let matchedThemeInitCount = 0;
     for (const [, attrs, content] of html.matchAll(
       /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
     )) {
@@ -287,10 +342,26 @@ export function verifyZeroThirdPartyJs(options = {}) {
         attrs
       );
       if (!isJson && (!hasSource || content.trim())) {
-        violations.push(`${page}: inline executable script is forbidden`);
+        const isExactThemeInit =
+          isDesktop &&
+          attrs.trim() === '' &&
+          content === DESKTOP_THEME_INIT_SCRIPT;
+        if (isExactThemeInit) {
+          matchedThemeInitCount += 1;
+          if (matchedThemeInitCount > 1) {
+            violations.push(`${page}: duplicate inline theme init script`);
+          }
+        } else {
+          violations.push(`${page}: inline executable script is forbidden`);
+        }
       }
     }
-    if (page === 'desktop/index.html') continue;
+    if (isDesktop && matchedThemeInitCount !== 1) {
+      violations.push(
+        `${page}: missing exact DESKTOP_THEME_INIT_SCRIPT inline script`
+      );
+    }
+    if (isDesktop) continue;
 
     const bodyMatch = html.match(/<body>([\s\S]*?)<\/body>/i);
     if (!bodyMatch) {
