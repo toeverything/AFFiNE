@@ -186,7 +186,33 @@ fn gather<T: Clone>(items: &mut Vec<T>, order: &[u32], gathered: &mut Vec<T>) {
     gathered.clear();
 }
 
-impl Scene {}
+fn shrink_vec<T>(vec: &mut Vec<T>, min: usize, peak: usize, clear: bool) {
+    if vec.capacity() > min.max(peak.saturating_mul(4)) {
+        let _ = clear.then(|| vec.clear());
+        vec.shrink_to(min.max(peak.saturating_mul(2)));
+    }
+}
+
+/// Shrinks root double-buffered scenes and sort scratch after two low-usage frames.
+pub(crate) fn shrink_root(a: &mut Scene, b: &mut Scene) {
+    let (mut prim, ops) = (0, a.paint_operations.len().max(b.paint_operations.len()));
+    macro_rules! prim {
+        ($($f:ident: $m:expr),*) => {$({
+            let p = a.$f.len().max(b.$f.len());
+            prim = prim.max(p);
+            for s in [&mut *a, &mut *b] { shrink_vec(&mut s.$f, $m, p, false); shrink_vec(&mut s.sort_scratch.$f, $m, p, false); }
+        })*};
+    }
+    prim!(shadows: 128, quads: 512, paths: 128, underlines: 128, monochrome_sprites: 2048, subpixel_sprites: 2048, polychrome_sprites: 128, surfaces: 16);
+    for s in [a, b] {
+        shrink_vec(&mut s.paint_operations, 2048, ops, false);
+        let p = &mut s.sort_scratch.permutation;
+        shrink_vec(&mut p.order, 2048, prim, true);
+        shrink_vec(&mut p.counts, 8192, prim * MAX_ORDERS_PER_PRIMITIVE, true);
+        shrink_vec(&mut p.keys, 2048, prim, true);
+        shrink_vec(&mut p.wide_keys, 2048, prim, true);
+    }
+}
 
 /// What [`Scene::finish`] does: puts every primitive in drawing order.
 /// Sprites of one order are grouped by the atlas texture they come from,
@@ -399,5 +425,190 @@ mod tests {
         let path_orders = |s: &Scene| -> Vec<_> { s.paths.iter().map(|p| p.order).collect() };
         assert_eq!(quad_keys(&source), quad_keys(&replayed));
         assert_eq!(path_orders(&source), path_orders(&replayed));
+    }
+
+    fn make_mono_sprite(order: DrawOrder, texture_index: u32, x: f32) -> MonochromeSprite {
+        MonochromeSprite {
+            order,
+            pad: 0,
+            tile: crate::AtlasTile {
+                texture_id: crate::AtlasTextureId {
+                    index: texture_index,
+                    kind: crate::AtlasTextureKind::Monochrome,
+                },
+                tile_id: crate::TileId(0),
+                padding: 0,
+                bounds: Default::default(),
+            },
+            bounds: test_bounds(x),
+            content_mask: crate::scene::unbounded_scaled_content_mask(),
+            color: Default::default(),
+            transformation: TransformationMatrix::unit(),
+            local_content_mask: crate::scene::unbounded_scaled_content_mask(),
+        }
+    }
+
+    fn paint_and_finish_frame(scene: &mut Scene, quads: usize, sprites: usize, wide_tex: bool) {
+        let mask = crate::scene::unbounded_scaled_content_mask();
+        for i in 0..quads {
+            scene.insert_primitive(Quad {
+                bounds: test_bounds(i as f32 * 0.1),
+                content_mask: mask,
+                ..Default::default()
+            });
+        }
+        // Reverse order on quads so sort_by_draw_order populates counts + order + sort_scratch.quads.
+        let n_quads = scene.quads.len();
+        for (i, q) in scene.quads.iter_mut().enumerate() {
+            q.order = (n_quads - 1 - i) as DrawOrder;
+        }
+        for i in 0..sprites {
+            let tex = if wide_tex && i == 0 { 16 } else { 0 };
+            scene.insert_primitive(make_mono_sprite(0, tex, i as f32 * 0.05));
+        }
+        let n_sprites = scene.monochrome_sprites.len();
+        for (i, s) in scene.monochrome_sprites.iter_mut().enumerate() {
+            s.order = (n_sprites - 1 - i) as DrawOrder;
+        }
+        scene.finish();
+    }
+
+    fn swap_shrink_clear(rendered: &mut Scene, next: &mut Scene) {
+        mem::swap(rendered, next);
+        shrink_root(rendered, next);
+        next.clear();
+    }
+
+    #[test]
+    fn shrink_root_releases_both_scenes_and_sort_scratch_after_two_small_frames_preserving_replay()
+    {
+        let (mut rendered, mut next) = (Scene::default(), Scene::default());
+        for _ in 0..2 {
+            paint_and_finish_frame(&mut next, 2500, 9000, true);
+            next.surfaces.reserve(128);
+            next.sort_scratch.surfaces.reserve(128);
+            next.shadows.reserve(1024);
+            next.sort_scratch.shadows.reserve(1024);
+            // Also populate 64-bit keys on a non-wide sort pass.
+            next.monochrome_sprites.clear();
+            paint_and_finish_frame(&mut next, 0, 9000, false);
+            swap_shrink_clear(&mut rendered, &mut next);
+        }
+        assert!(rendered.paint_operations.capacity() > 2048);
+        assert!(next.paint_operations.capacity() > 2048);
+        assert!(rendered.sort_scratch.monochrome_sprites.capacity() > 2048);
+        assert!(next.sort_scratch.monochrome_sprites.capacity() > 2048);
+        assert!(rendered.sort_scratch.permutation.order.capacity() > 2048);
+        assert!(rendered.sort_scratch.permutation.keys.capacity() > 2048);
+        assert!(rendered.sort_scratch.permutation.wide_keys.capacity() > 2048);
+        assert_eq!(rendered.subpixel_sprites.capacity(), 0);
+        assert_eq!(next.subpixel_sprites.capacity(), 0);
+
+        // First small frame: previous frame was still giant, so neither buffer shrinks yet.
+        let prev_rendered_ops_cap = rendered.paint_operations.capacity();
+        paint_and_finish_frame(&mut next, 20, 10, false);
+        swap_shrink_clear(&mut rendered, &mut next);
+        assert_eq!(next.paint_operations.capacity(), prev_rendered_ops_cap);
+
+        // Second consecutive small frame: both scenes, sort_scratch, and permutation shrink.
+        paint_and_finish_frame(&mut next, 20, 10, false);
+        swap_shrink_clear(&mut rendered, &mut next);
+        for scene in [&rendered, &next] {
+            assert!(scene.paint_operations.capacity() <= 2048);
+            assert!(scene.quads.capacity() <= 512);
+            assert!(scene.sort_scratch.quads.capacity() <= 512);
+            assert!(scene.monochrome_sprites.capacity() <= 2048);
+            assert!(scene.sort_scratch.monochrome_sprites.capacity() <= 2048);
+            assert!(scene.shadows.capacity() <= 128);
+            assert!(scene.sort_scratch.shadows.capacity() <= 128);
+            assert!(scene.surfaces.capacity() <= 16);
+            assert!(scene.sort_scratch.surfaces.capacity() <= 16);
+            assert_eq!(scene.subpixel_sprites.capacity(), 0);
+            assert_eq!(scene.sort_scratch.subpixel_sprites.capacity(), 0);
+            let p = &scene.sort_scratch.permutation;
+            assert!(p.order.capacity() <= 2048);
+            assert!(p.counts.capacity() <= 8192);
+            assert!(p.keys.capacity() <= 2048);
+            assert!(p.wide_keys.capacity() <= 2048);
+        }
+
+        // Rendered frame content and replay remain 100% intact after shrinking.
+        assert_eq!(
+            (rendered.quads.len(), rendered.monochrome_sprites.len()),
+            (20, 10)
+        );
+        let mut replayed = Scene::default();
+        replayed.replay(0..rendered.len(), &rendered);
+        replayed.finish();
+        assert_eq!(replayed.quads.len(), rendered.quads.len());
+        assert_eq!(
+            replayed.monochrome_sprites.len(),
+            rendered.monochrome_sprites.len()
+        );
+    }
+
+    fn buffer_ptrs(rendered: &Scene, next: &Scene) -> ([usize; 2], [usize; 4], [usize; 4]) {
+        let mut ops = [
+            rendered.paint_operations.as_ptr() as usize,
+            next.paint_operations.as_ptr() as usize,
+        ];
+        let mut quads = [
+            rendered.quads.as_ptr() as usize,
+            next.quads.as_ptr() as usize,
+            rendered.sort_scratch.quads.as_ptr() as usize,
+            next.sort_scratch.quads.as_ptr() as usize,
+        ];
+        let mut sprites = [
+            rendered.monochrome_sprites.as_ptr() as usize,
+            next.monochrome_sprites.as_ptr() as usize,
+            rendered.sort_scratch.monochrome_sprites.as_ptr() as usize,
+            next.sort_scratch.monochrome_sprites.as_ptr() as usize,
+        ];
+        ops.sort_unstable();
+        quads.sort_unstable();
+        sprites.sort_unstable();
+        (ops, quads, sprites)
+    }
+
+    #[test]
+    fn shrink_root_avoids_reallocation_in_steady_state_and_alternating_frames() {
+        // Steady-state ~2048-op frames (D2-scroll tier): zero reallocations after warmup.
+        let (mut rendered, mut next) = (Scene::default(), Scene::default());
+        for _ in 0..4 {
+            paint_and_finish_frame(&mut next, 400, 1600, false);
+            swap_shrink_clear(&mut rendered, &mut next);
+        }
+        assert_eq!(rendered.paint_operations.len(), 2000);
+        let steady_ptrs = buffer_ptrs(&rendered, &next);
+        for _ in 0..6 {
+            paint_and_finish_frame(&mut next, 400, 1600, false);
+            swap_shrink_clear(&mut rendered, &mut next);
+            assert_eq!(buffer_ptrs(&rendered, &next), steady_ptrs);
+        }
+
+        // Alternating big (1000 quads, 3000 sprites) <-> small (100 quads, 100 sprites):
+        // hysteresis peak = max(current, prev) keeps buffers stable with zero reallocations.
+        let (mut rendered, mut next) = (Scene::default(), Scene::default());
+        for _ in 0..4 {
+            paint_and_finish_frame(&mut next, 1000, 3000, false);
+            swap_shrink_clear(&mut rendered, &mut next);
+        }
+        let alt_ptrs = buffer_ptrs(&rendered, &next);
+        for i in 0..8 {
+            let (q, s) = if i % 2 == 0 { (100, 100) } else { (1000, 3000) };
+            paint_and_finish_frame(&mut next, q, s, false);
+            swap_shrink_clear(&mut rendered, &mut next);
+            assert_eq!(buffer_ptrs(&rendered, &next), alt_ptrs);
+        }
+
+        // skip_paint_operations scene stays at zero paint_operations capacity.
+        let (mut a, mut b) = (Scene::default(), Scene::default());
+        a.skip_paint_operations = true;
+        b.skip_paint_operations = true;
+        shrink_root(&mut a, &mut b);
+        assert_eq!(
+            (a.paint_operations.capacity(), b.paint_operations.capacity()),
+            (0, 0)
+        );
     }
 }
