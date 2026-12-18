@@ -87,6 +87,71 @@ void test('both desktop URLs load the same boot module and imports', async () =>
   }
 });
 
+void test('desktop index.html preloads the exact static ESM module closure of boot.js', async () => {
+  const html = await readFile(desktopHtml, 'utf8');
+  const preloads = [];
+  for (const [tag] of html.matchAll(/<link\b[^>]*>/gi)) {
+    if (!/\brel\s*=\s*["']modulepreload["']/i.test(tag)) continue;
+    const hrefMatch = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+    assert.ok(hrefMatch, `modulepreload link is missing href: ${tag}`);
+    preloads.push(hrefMatch[1]);
+  }
+
+  assert.equal(
+    preloads.length,
+    new Set(preloads).size,
+    'modulepreload links must not contain duplicates'
+  );
+  for (const href of preloads) {
+    assert.ok(
+      href.startsWith('/'),
+      `modulepreload href must be root-relative: ${href}`
+    );
+    assert.notEqual(
+      href,
+      '/desktop/boot.js',
+      'modulepreload must not list /desktop/boot.js because release staging hashes it'
+    );
+  }
+
+  const resolveModuleUrl = pathname =>
+    pathname === '/preview-workers.js'
+      ? new URL(
+          '../../../../../blocksuite/crates/playground/web/preview-workers.js',
+          import.meta.url
+        )
+      : new URL('..' + pathname, import.meta.url);
+
+  const staticImportRe =
+    /(?:^|[;\n])\s*(?:import\s+(?:[^'";]*?\s+from\s+)?|export\s+[^'";]*?\s+from\s+)['"]([^'"]+)['"]/g;
+  const visited = new Set(['/desktop/boot.js']);
+  const queue = ['/desktop/boot.js'];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    const fileUrl = resolveModuleUrl(current);
+    assert.ok(existsSync(fileUrl), `missing static module file for ${current}`);
+    const source = (await readFile(fileUrl, 'utf8'))
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    for (const match of source.matchAll(staticImportRe)) {
+      const next = new URL(match[1], 'https://example.org' + current).pathname;
+      if (!visited.has(next)) {
+        visited.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  visited.delete('/desktop/boot.js');
+
+  assert.deepEqual([...preloads].sort(), [...visited].sort());
+  for (const href of preloads) {
+    assert.ok(
+      existsSync(resolveModuleUrl(href)),
+      `missing physical file for modulepreload href ${href}`
+    );
+  }
+});
+
 void test('the static gate rejects Desktop inline scripts, extra CSP sources, and third-party boot imports', async t => {
   const webRoot = await mkdtemp(join(tmpdir(), 'affine-desktop-csp-'));
   t.after(() => rm(webRoot, { recursive: true, force: true }));
