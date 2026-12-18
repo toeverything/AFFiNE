@@ -97,6 +97,7 @@ impl TextAlign {
 mod block_lookup;
 mod cache;
 mod cache_assemble;
+mod cache_searchable;
 mod database;
 mod database_views;
 mod heading;
@@ -390,8 +391,10 @@ impl PageDocSession {
     pub fn read_searchable_page_snapshot(&self) -> DocResult<PageSnapshot> {
         if self.tx_depth() == 0 {
             let mut cache = self.snapshot_cache_mut();
-            if let Some(project) = cache.searchable_projector() {
-                return project(self, &mut cache);
+            if let Some(project) = cache.searchable_projector()
+                && let Some(snap) = project(self, &mut cache)?
+            {
+                return Ok(snap);
             }
         }
         let mut blocks: Vec<_> = self

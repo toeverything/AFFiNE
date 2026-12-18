@@ -1,5 +1,5 @@
-//! Tree assembly, in-place snapshot patching, surface leaf patching, and
-//! searchable snapshot projection for [`super::cache::SnapshotReadCache`].
+//! Tree assembly, in-place snapshot patching, reclaim, and surface leaf patching
+//! for [`super::cache::SnapshotReadCache`].
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -7,18 +7,13 @@ use std::{
 };
 
 use serde_json::Value as JsonValue;
-use y_octo::{TypeIdentity, TypeTarget};
+use y_octo::{SessionReadValue, TypeIdentity, TypeTarget};
 
-use crate::{
-    DocResult,
-    schema::{ListType, ParagraphType, UnknownBlock},
-    session::PageDocSession,
-};
+use crate::{DocResult, schema::ListType, session::PageDocSession};
 
 use super::{
-    BlockContent, BlockNode, DatabaseCellValue, DatabaseData, DatabaseRow, MAX_BLOCK_DEPTH,
-    NoteDisplayMode, PageSnapshot, RichText, SurfaceRefRegistration, TableCell, TableData,
-    cache::{decode_surface_element, snapshot_reader, try_patch_surface_node_elements},
+    BlockContent, BlockNode, DatabaseRow, MAX_BLOCK_DEPTH, PageSnapshot, RichText, SnapshotReader,
+    SurfaceElement, SurfaceElementKind, SurfaceRefRegistration, cache::snapshot_reader,
 };
 
 #[derive(Default)]
@@ -32,13 +27,20 @@ pub(super) struct CachedSurfaceElements {
     pub(super) order: Vec<String>,
 }
 
+pub(super) enum LeafPayload {
+    Owned {
+        props: BTreeMap<String, JsonValue>,
+        content: BlockContent,
+    },
+    InAssembled,
+}
+
 pub(super) struct CachedLeafBlock {
     pub(super) flavour: String,
     pub(super) version: Option<i64>,
     pub(super) children: Vec<String>,
     pub(super) sys_created_at: Option<i64>,
-    pub(super) props: BTreeMap<String, JsonValue>,
-    pub(super) content: BlockContent,
+    pub(super) payload: LeafPayload,
     pub(super) surface: Option<CachedSurfaceElements>,
 }
 
@@ -81,10 +83,126 @@ enum ResolvedTarget<'a> {
     },
 }
 
-pub(super) fn patch_surface_leaf(
+pub(super) fn surface_has_mindmap(content: &BlockContent) -> bool {
+    matches!(
+        content,
+        BlockContent::Surface { elements, .. }
+            if elements
+                .iter()
+                .any(|el| matches!(el.kind, SurfaceElementKind::Mindmap(_)))
+    )
+}
+
+pub(super) fn resolve_node_ref<'a>(
+    snap: &'a PageSnapshot,
+    path: &NodePath,
+) -> Option<&'a BlockNode> {
+    let (mut current, steps) = match path {
+        NodePath::Root(steps) => (snap.root.as_ref()?, steps.as_slice()),
+        NodePath::Detached(idx, steps) => (snap.detached.get(*idx)?, steps.as_slice()),
+    };
+    for &step in steps {
+        current = current.children.get(step)?;
+    }
+    Some(current)
+}
+
+pub(super) fn resolve_node_mut<'a>(
+    snap: &'a mut PageSnapshot,
+    path: &NodePath,
+) -> Option<&'a mut BlockNode> {
+    let (mut current, steps) = match path {
+        NodePath::Root(steps) => (snap.root.as_mut()?, steps.as_slice()),
+        NodePath::Detached(idx, steps) => (snap.detached.get_mut(*idx)?, steps.as_slice()),
+    };
+    for &step in steps {
+        current = current.children.get_mut(step)?;
+    }
+    Some(current)
+}
+
+pub(super) fn leaf_content<'a>(
+    leaves: &'a BTreeMap<String, CachedLeafBlock>,
+    assembled: Option<&'a PageSnapshot>,
+    assembled_paths: &HashMap<String, NodePath>,
+    id: &str,
+) -> Option<&'a BlockContent> {
+    let leaf = leaves.get(id)?;
+    match &leaf.payload {
+        LeafPayload::Owned { content, .. } => Some(content),
+        LeafPayload::InAssembled => {
+            let snap = assembled?;
+            let path = assembled_paths.get(id)?;
+            let node = resolve_node_ref(snap, path)?;
+            (node.id == id).then_some(&node.content)
+        }
+    }
+}
+
+pub(super) fn decode_surface_element(
+    reader: &SnapshotReader<'_>,
+    id: &str,
+    value: &SessionReadValue,
+) -> DocResult<(JsonValue, SurfaceElement)> {
+    let page = reader.page;
+    let SessionReadValue::Map(identity) = value else {
+        let el_json = page.export_y_value(value)?;
+        let wrapped = serde_json::json!({ "value": el_json.clone() });
+        let el = SurfaceElement::from_properties(id.to_owned(), wrapped, RichText::default());
+        return Ok((el_json, el));
+    };
+    let entries = page
+        .inner()
+        .read_map(&TypeTarget::Identity(identity.clone()))?;
+    let mut map = serde_json::Map::with_capacity(entries.len());
+    let (mut text_field, mut title_field) = (None, None);
+    for (k, v) in entries {
+        match k.as_str() {
+            "text" => {
+                text_field = Some(v);
+                map.insert(k, JsonValue::Null);
+            }
+            "title" => {
+                title_field = Some(v);
+                map.insert(k, JsonValue::Null);
+            }
+            _ => {
+                map.insert(k, page.export_y_value(&v)?);
+            }
+        }
+    }
+    let is_group = map.get("type").and_then(JsonValue::as_str) == Some("group");
+    let (primary_key, primary, secondary_key, secondary) = if is_group {
+        ("title", title_field, "text", text_field)
+    } else {
+        ("text", text_field, "title", title_field)
+    };
+    if let Some(v) = secondary {
+        map.insert(secondary_key.to_owned(), page.export_y_value(&v)?);
+    }
+    let text = match primary {
+        Some(SessionReadValue::Text(text_id)) => {
+            let (rich, json) = reader.read_y_text_with_json(&text_id)?;
+            map.insert(primary_key.to_owned(), json);
+            rich
+        }
+        Some(v) => {
+            map.insert(primary_key.to_owned(), page.export_y_value(&v)?);
+            reader.rich_text(Some(&v))?
+        }
+        None => RichText::default(),
+    };
+    let el_json = JsonValue::Object(map);
+    let el = SurfaceElement::from_properties(id.to_owned(), el_json.clone(), text);
+    Ok((el_json, el))
+}
+
+pub(super) fn patch_surface_leaf_parts(
     page: &PageDocSession,
     sid: &str,
-    leaf: &mut CachedLeafBlock,
+    surface: Option<&mut CachedSurfaceElements>,
+    content: &mut BlockContent,
+    props: &mut BTreeMap<String, JsonValue>,
     patch: &SurfaceElementDirtyPatch,
 ) -> DocResult<bool> {
     let (
@@ -95,9 +213,9 @@ pub(super) fn patch_surface_leaf(
         },
         Some(value_json),
     ) = (
-        leaf.surface.as_mut(),
-        &mut leaf.content,
-        leaf.props
+        surface,
+        content,
+        props
             .get_mut("prop:elements")
             .and_then(|v| v.as_object_mut()?.get_mut("value")?.as_object_mut()),
     )
@@ -161,9 +279,77 @@ pub(super) fn patch_surface_leaf(
     Ok(true)
 }
 
+fn reset_derived_content_fields(content: &mut BlockContent) {
+    match content {
+        BlockContent::List { numbered_index, .. } => *numbered_index = None,
+        BlockContent::Database(db) => db.rows.clear(),
+        _ => {}
+    }
+}
+
+fn reclaim_owned_tree(root: BlockNode, leaves: &mut BTreeMap<String, CachedLeafBlock>) {
+    let mut stack = vec![root];
+    while let Some(mut node) = stack.pop() {
+        stack.append(&mut node.children);
+        if let Some(leaf) = leaves.get_mut(&node.id)
+            && matches!(leaf.payload, LeafPayload::InAssembled)
+        {
+            reset_derived_content_fields(&mut node.content);
+            leaf.payload = LeafPayload::Owned {
+                props: node.props,
+                content: node.content,
+            };
+        }
+    }
+}
+
+fn reclaim_shared_tree(root: &BlockNode, leaves: &mut BTreeMap<String, CachedLeafBlock>) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        stack.extend(node.children.iter());
+        if let Some(leaf) = leaves.get_mut(&node.id)
+            && matches!(leaf.payload, LeafPayload::InAssembled)
+        {
+            let mut content = node.content.clone();
+            reset_derived_content_fields(&mut content);
+            leaf.payload = LeafPayload::Owned {
+                props: node.props.clone(),
+                content,
+            };
+        }
+    }
+}
+
+/// Reclaim unmodified `InAssembled` payloads from `prev_arc` back into `leaves`
+/// before full reassembly. Moves payloads with zero clones when exclusively owned,
+/// and clones read-only when external holders share `prev_arc`.
+pub(super) fn reclaim_from_prev(
+    prev_arc: Arc<PageSnapshot>,
+    leaves: &mut BTreeMap<String, CachedLeafBlock>,
+) {
+    match Arc::try_unwrap(prev_arc) {
+        Ok(owned) => {
+            if let Some(root) = owned.root {
+                reclaim_owned_tree(root, leaves);
+            }
+            for node in owned.detached {
+                reclaim_owned_tree(node, leaves);
+            }
+        }
+        Err(shared) => {
+            if let Some(root) = &shared.root {
+                reclaim_shared_tree(root, leaves);
+            }
+            for node in &shared.detached {
+                reclaim_shared_tree(node, leaves);
+            }
+        }
+    }
+}
+
 pub(super) fn assemble_snapshot(
     page: &PageDocSession,
-    leaves: &BTreeMap<String, CachedLeafBlock>,
+    leaves: &mut BTreeMap<String, CachedLeafBlock>,
     surface_ref_registration: Arc<SurfaceRefRegistration>,
     mut paths: Option<&mut HashMap<String, NodePath>>,
 ) -> PageSnapshot {
@@ -171,34 +357,39 @@ pub(super) fn assemble_snapshot(
         map.clear();
         map.reserve(leaves.len());
     }
-    let mut visited: HashSet<&str> = HashSet::with_capacity(leaves.len());
+    let mut visited: HashSet<String> = HashSet::with_capacity(leaves.len());
     let mut cursor: Vec<usize> = Vec::new();
-    let root = leaves
+    let root_id = leaves
         .iter()
         .find(|(_, leaf)| leaf.flavour == "affine:page")
-        .and_then(|(id, _)| {
-            build_cached_node(
-                leaves,
-                id,
-                0,
-                &mut visited,
-                None,
-                &mut cursor,
-                paths.as_deref_mut(),
-            )
-        });
+        .map(|(id, _)| id.clone());
+    let root = root_id.and_then(|id| {
+        build_cached_node(
+            leaves,
+            &id,
+            0,
+            &mut visited,
+            None,
+            &mut cursor,
+            paths.as_deref_mut(),
+        )
+    });
 
     let mut detached = Vec::new();
     if visited.len() < leaves.len() {
-        let referenced: HashSet<&str> = leaves
+        let referenced: HashSet<String> = leaves
             .values()
-            .flat_map(|leaf| leaf.children.iter().map(String::as_str))
+            .flat_map(|leaf| leaf.children.iter().cloned())
             .collect();
-        for id in leaves
-            .keys()
+        let all_ids: Vec<String> = leaves.keys().cloned().collect();
+        for id in all_ids
+            .iter()
             .filter(|id| !referenced.contains(id.as_str()))
-            .chain(leaves.keys())
+            .chain(&all_ids)
         {
+            if visited.contains(id.as_str()) {
+                continue;
+            }
             let detached_idx = detached.len();
             cursor.clear();
             if let Some(node) = build_cached_node(
@@ -224,20 +415,16 @@ pub(super) fn assemble_snapshot(
     }
 }
 
-fn build_cached_node<'a>(
-    leaves: &'a BTreeMap<String, CachedLeafBlock>,
-    id: &'a str,
+fn build_cached_node(
+    leaves: &mut BTreeMap<String, CachedLeafBlock>,
+    id: &str,
     depth: usize,
-    visited: &mut HashSet<&'a str>,
+    visited: &mut HashSet<String>,
     detached_root: Option<usize>,
     cursor: &mut Vec<usize>,
     mut paths: Option<&mut HashMap<String, NodePath>>,
 ) -> Option<BlockNode> {
-    if depth > MAX_BLOCK_DEPTH {
-        return None;
-    }
-    let (stored_id, leaf) = leaves.get_key_value(id)?;
-    if !visited.insert(stored_id.as_str()) {
+    if depth > MAX_BLOCK_DEPTH || !leaves.contains_key(id) || !visited.insert(id.to_owned()) {
         return None;
     }
     if let Some(map) = paths.as_deref_mut() {
@@ -246,10 +433,14 @@ fn build_cached_node<'a>(
             None => NodePath::Root(steps),
             Some(idx) => NodePath::Detached(idx, steps),
         };
-        map.insert(stored_id.clone(), path);
+        map.insert(id.to_owned(), path);
     }
-    let mut children = Vec::with_capacity(leaf.children.len());
-    for child_id in &leaf.children {
+    let child_ids = {
+        let leaf = leaves.get_mut(id)?;
+        std::mem::take(&mut leaf.children)
+    };
+    let mut children = Vec::with_capacity(child_ids.len());
+    for child_id in &child_ids {
         cursor.push(children.len());
         if let Some(child) = build_cached_node(
             leaves,
@@ -266,17 +457,43 @@ fn build_cached_node<'a>(
     }
     assign_numbered_indices(&mut children);
 
-    let mut content = leaf.content.clone();
-    super::mindmap_conflicts::project_mindmap_owners(&mut content);
-    if let BlockContent::Database(db) = &mut content {
-        db.rows = build_database_rows(leaves, &children);
+    let db_rows = leaves
+        .get(id)
+        .is_some_and(|leaf| {
+            matches!(
+                leaf.payload,
+                LeafPayload::Owned {
+                    content: BlockContent::Database(_),
+                    ..
+                }
+            )
+        })
+        .then(|| build_database_rows(leaves, &children));
+
+    let leaf = leaves.get_mut(id)?;
+    leaf.children = child_ids;
+    let flavour = leaf.flavour.clone();
+    let version = leaf.version;
+    let (props, mut content) = match &mut leaf.payload {
+        LeafPayload::Owned { props, content } if surface_has_mindmap(content) => {
+            let mut projected = content.clone();
+            super::mindmap_conflicts::project_mindmap_owners(&mut projected);
+            (props.clone(), projected)
+        }
+        payload => match std::mem::replace(payload, LeafPayload::InAssembled) {
+            LeafPayload::Owned { props, content } => (props, content),
+            LeafPayload::InAssembled => return None,
+        },
+    };
+    if let (BlockContent::Database(db), Some(rows)) = (&mut content, db_rows) {
+        db.rows = rows;
     }
     Some(BlockNode {
-        id: stored_id.clone(),
-        flavour: leaf.flavour.clone(),
-        version: leaf.version,
+        id: id.to_owned(),
+        flavour,
+        version,
         content,
-        props: leaf.props.clone(),
+        props,
         children,
     })
 }
@@ -298,7 +515,14 @@ fn resolve_target<'a>(snap: &'a mut PageSnapshot, path: &NodePath) -> Option<Res
     })
 }
 
-fn patch_node_from_leaf(node: &mut BlockNode, id: &str, leaf: &CachedLeafBlock) -> bool {
+fn can_patch_node_from_leaf(node: &BlockNode, id: &str, leaf: &CachedLeafBlock) -> bool {
+    let LeafPayload::Owned {
+        content: new_content,
+        ..
+    } = &leaf.payload
+    else {
+        return false;
+    };
     if node.id != id
         || node.flavour != leaf.flavour
         || node.children.len() != leaf.children.len()
@@ -310,67 +534,78 @@ fn patch_node_from_leaf(node: &mut BlockNode, id: &str, leaf: &CachedLeafBlock) 
     {
         return false;
     }
-
-    let mut next_content = leaf.content.clone();
-    super::mindmap_conflicts::project_mindmap_owners(&mut next_content);
-    match (&mut node.content, &mut next_content) {
+    match (&node.content, new_content) {
         (
             BlockContent::List {
                 kind: old_kind,
                 order: old_order,
-                numbered_index: old_index,
                 ..
             },
             BlockContent::List {
                 kind: new_kind,
                 order: new_order,
-                numbered_index: new_index,
                 ..
             },
         ) => {
             let old_numbered = *old_kind == ListType::Numbered;
             let new_numbered = *new_kind == ListType::Numbered;
-            if old_numbered != new_numbered || (new_numbered && *old_order != *new_order) {
-                return false;
-            }
-            if new_numbered {
-                *new_index = *old_index;
-            }
+            old_numbered == new_numbered && (!new_numbered || *old_order == *new_order)
         }
-        (BlockContent::List { .. }, _) | (_, BlockContent::List { .. }) => return false,
+        (BlockContent::List { .. }, _) | (_, BlockContent::List { .. }) => false,
+        (BlockContent::Database(old_db), BlockContent::Database(_)) => {
+            old_db.rows.len() == node.children.len()
+        }
+        (BlockContent::Database(_), _) | (_, BlockContent::Database(_)) => false,
+        _ => true,
+    }
+}
+
+fn apply_patch_node_from_leaf(node: &mut BlockNode, leaf: &mut CachedLeafBlock) {
+    let (next_props, mut next_content) = match &mut leaf.payload {
+        LeafPayload::Owned { props, content } if surface_has_mindmap(content) => {
+            let mut projected = content.clone();
+            super::mindmap_conflicts::project_mindmap_owners(&mut projected);
+            (props.clone(), projected)
+        }
+        payload => match std::mem::replace(payload, LeafPayload::InAssembled) {
+            LeafPayload::Owned { props, content } => (props, content),
+            LeafPayload::InAssembled => return,
+        },
+    };
+    match (&mut node.content, &mut next_content) {
+        (
+            BlockContent::List {
+                numbered_index: old_index,
+                ..
+            },
+            BlockContent::List {
+                kind: ListType::Numbered,
+                numbered_index: new_index,
+                ..
+            },
+        ) => {
+            *new_index = *old_index;
+        }
         (BlockContent::Database(old_db), BlockContent::Database(new_db)) => {
-            if old_db.rows.len() != node.children.len() {
-                return false;
-            }
             new_db.rows = std::mem::take(&mut old_db.rows);
         }
-        (BlockContent::Database(_), _) | (_, BlockContent::Database(_)) => return false,
         _ => {}
     }
-
     node.version = leaf.version;
     node.content = next_content;
-    node.props = leaf.props.clone();
-    true
+    node.props = next_props;
 }
 
 /// Patch `dirty_ids` in place inside an exclusively owned [`PageSnapshot`].
 /// Returns `false` (fail-closed) whenever topology or cross-block invariants cannot be kept.
 pub(super) fn try_patch_assembled(
     snap: &mut PageSnapshot,
-    leaves: &BTreeMap<String, CachedLeafBlock>,
+    leaves: &mut BTreeMap<String, CachedLeafBlock>,
     paths: &HashMap<String, NodePath>,
     dirty_ids: &BTreeSet<String>,
-    dirty_surface_elements: &BTreeMap<String, SurfaceElementDirtyPatch>,
 ) -> bool {
-    let patch_node = |node: &mut BlockNode, id: &str, leaf: &CachedLeafBlock| {
-        dirty_surface_elements
-            .get(id)
-            .is_some_and(|patch| try_patch_surface_node_elements(node, id, leaf, patch))
-            || patch_node_from_leaf(node, id, leaf)
-    };
     for id in dirty_ids {
-        let (Some(leaf), Some(path)) = (leaves.get(id), paths.get(id)) else {
+        let (Some(leaf), Some(path)) = (leaves.get_mut(id), paths.get(id)) else {
             return false;
         };
         let Some(target) = resolve_target(snap, path) else {
@@ -378,29 +613,33 @@ pub(super) fn try_patch_assembled(
         };
         match target {
             ResolvedTarget::Top(node) => {
-                if !patch_node(node, id, leaf) {
+                if !can_patch_node_from_leaf(node, id, leaf) {
                     return false;
                 }
+                apply_patch_node_from_leaf(node, leaf);
             }
             ResolvedTarget::Child { parent, slot } => {
-                let Some(node) = parent.children.get_mut(slot) else {
+                let Some(node) = parent.children.get(slot) else {
                     return false;
                 };
-                if !patch_node(node, id, leaf) {
+                if !can_patch_node_from_leaf(node, id, leaf) {
                     return false;
                 }
-                if let BlockContent::Database(db) = &mut parent.content {
-                    let Some(row) = db.rows.get_mut(slot) else {
-                        return false;
-                    };
-                    if row.row_id != *id {
-                        return false;
-                    }
-                    let Some(child) = parent.children.get(slot) else {
-                        return false;
-                    };
+                if let BlockContent::Database(db) = &parent.content
+                    && !db.rows.get(slot).is_some_and(|row| row.row_id == *id)
+                {
+                    return false;
+                }
+                let sys_created_at = leaf.sys_created_at;
+                if let Some(node) = parent.children.get_mut(slot) {
+                    apply_patch_node_from_leaf(node, leaf);
+                }
+                if let BlockContent::Database(db) = &mut parent.content
+                    && let Some(row) = db.rows.get_mut(slot)
+                    && let Some(child) = parent.children.get(slot)
+                {
                     row.title = row_title_from_content(&child.content);
-                    row.created_at = row_created_at(child, leaf.sys_created_at);
+                    row.created_at = row_created_at(child, sys_created_at);
                 }
             }
         }
@@ -464,274 +703,5 @@ pub(super) fn assign_numbered_indices(children: &mut [BlockNode]) {
             }
             _ => None,
         };
-    }
-}
-
-fn plain_rich_text(rich: &RichText) -> RichText {
-    RichText {
-        plain: rich.plain.clone(),
-        delta: Vec::new(),
-    }
-}
-
-fn project_database_searchable<'a>(
-    leaves: &'a BTreeMap<String, CachedLeafBlock>,
-    leaf: &'a CachedLeafBlock,
-    depth: usize,
-    visited: &mut HashSet<&'a str>,
-) -> DatabaseData {
-    let mut rows = Vec::new();
-    if depth < MAX_BLOCK_DEPTH {
-        for cid in &leaf.children {
-            let Some((child_id, child_leaf)) = leaves.get_key_value(cid.as_str()) else {
-                continue;
-            };
-            if !visited.insert(child_id.as_str()) {
-                continue;
-            }
-            if depth + 1 < MAX_BLOCK_DEPTH {
-                for gid in &child_leaf.children {
-                    visit_searchable_cached(leaves, gid, depth + 2, false, visited);
-                }
-            }
-            let title = match &child_leaf.content {
-                BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
-                    plain_rich_text(text)
-                }
-                _ => RichText::default(),
-            };
-            rows.push(DatabaseRow {
-                row_id: child_id.clone(),
-                title,
-                created_at: None,
-            });
-        }
-    }
-    let BlockContent::Database(db) = &leaf.content else {
-        return DatabaseData {
-            rows,
-            ..DatabaseData::default()
-        };
-    };
-    let cells = db
-        .cells
-        .iter()
-        .map(|(key, value)| {
-            let projected = match value {
-                DatabaseCellValue::RichText(rt) => DatabaseCellValue::RichText(plain_rich_text(rt)),
-                other => other.clone(),
-            };
-            (key.clone(), projected)
-        })
-        .collect();
-    DatabaseData {
-        title: plain_rich_text(&db.title),
-        columns: db.columns.clone(),
-        rows,
-        cells,
-        views: Vec::new(),
-    }
-}
-
-fn project_content_searchable(content: &BlockContent) -> BlockContent {
-    match content {
-        BlockContent::Divider | BlockContent::Bookmark { .. } | BlockContent::Latex { .. } => {
-            content.clone()
-        }
-        BlockContent::Table(table) => BlockContent::Table(TableData {
-            rows: table.rows.clone(),
-            columns: table.columns.clone(),
-            cells: table
-                .cells
-                .iter()
-                .map(|(key, cell)| {
-                    (
-                        key.clone(),
-                        TableCell {
-                            text: plain_rich_text(&cell.text),
-                        },
-                    )
-                })
-                .collect(),
-        }),
-        BlockContent::Page { title } => BlockContent::Page {
-            title: plain_rich_text(title),
-        },
-        BlockContent::Note {
-            display_mode,
-            hidden,
-            ..
-        } => BlockContent::Note {
-            display_mode: *display_mode,
-            xywh: String::new(),
-            background: JsonValue::Null,
-            hidden: *hidden,
-        },
-        BlockContent::Paragraph { text, .. } => BlockContent::Paragraph {
-            kind: ParagraphType::Text,
-            text: plain_rich_text(text),
-            collapsed: false,
-            text_align: None,
-        },
-        BlockContent::List { text, .. } => BlockContent::List {
-            kind: ListType::Bulleted,
-            checked: false,
-            collapsed: false,
-            text: plain_rich_text(text),
-            order: None,
-            numbered_index: None,
-            text_align: None,
-        },
-        BlockContent::Code { text, caption, .. } => BlockContent::Code {
-            language: String::new(),
-            wrap: false,
-            text: text.clone(),
-            caption: caption.clone(),
-        },
-        BlockContent::Image { caption, .. } => BlockContent::Image {
-            source_id: String::new(),
-            width: None,
-            height: None,
-            caption: caption.clone(),
-            text_align: None,
-        },
-        BlockContent::Callout { text, .. } => BlockContent::Callout {
-            icon: String::new(),
-            text: plain_rich_text(text),
-            background_color: None,
-        },
-        BlockContent::Attachment {
-            name,
-            mime_type,
-            caption,
-            embed,
-            ..
-        } => BlockContent::Attachment {
-            name: name.clone(),
-            size: 0,
-            mime_type: mime_type.clone(),
-            source_id: String::new(),
-            caption: caption.clone(),
-            embed: *embed,
-        },
-        BlockContent::EmbedLinkedDoc { caption, .. } => BlockContent::EmbedLinkedDoc {
-            page_id: String::new(),
-            style: "horizontal".into(),
-            caption: caption.clone(),
-        },
-        BlockContent::EmbedSyncedDoc { caption, .. } => BlockContent::EmbedSyncedDoc {
-            page_id: String::new(),
-            caption: caption.clone(),
-        },
-        BlockContent::SurfaceRef { caption, .. } => BlockContent::SurfaceRef {
-            reference: String::new(),
-            ref_flavour: "affine:frame".into(),
-            caption: caption.clone(),
-        },
-        BlockContent::ExternalEmbed {
-            kind,
-            url,
-            title,
-            description,
-            caption,
-            ..
-        } => BlockContent::ExternalEmbed {
-            kind: *kind,
-            url: url.clone(),
-            title: title.clone(),
-            description: description.clone(),
-            html: None,
-            caption: caption.clone(),
-        },
-        BlockContent::Surface { .. }
-        | BlockContent::Frame { .. }
-        | BlockContent::EdgelessText { .. }
-        | BlockContent::Database(_) => BlockContent::Divider,
-        BlockContent::Transcription(_) => BlockContent::Transcription(Default::default()),
-        BlockContent::Unknown(unknown) => BlockContent::Unknown(UnknownBlock {
-            id: unknown.id.clone(),
-            flavour: unknown.flavour.clone(),
-            version: None,
-            children: Vec::new(),
-            prop_keys: Vec::new(),
-        }),
-    }
-}
-
-fn visit_searchable_cached<'a>(
-    leaves: &'a BTreeMap<String, CachedLeafBlock>,
-    id: &'a str,
-    depth: usize,
-    mut keep: bool,
-    visited: &mut HashSet<&'a str>,
-) -> Option<BlockNode> {
-    let (stored_id, leaf) = leaves.get_key_value(id)?;
-    if depth > MAX_BLOCK_DEPTH || !visited.insert(stored_id.as_str()) {
-        return None;
-    }
-    let mut content = BlockContent::Divider;
-    let mut walk = true;
-    if keep {
-        match leaf.flavour.as_str() {
-            "affine:surface" | "affine:frame" | "affine:edgeless-text" => keep = false,
-            "affine:database" => {
-                content = BlockContent::Database(project_database_searchable(
-                    leaves, leaf, depth, visited,
-                ));
-                walk = false;
-            }
-            _ => {
-                content = project_content_searchable(&leaf.content);
-                keep = !matches!(
-                    content,
-                    BlockContent::Unknown(_)
-                        | BlockContent::Note { hidden: true, .. }
-                        | BlockContent::Note {
-                            display_mode: NoteDisplayMode::EdgelessOnly,
-                            ..
-                        }
-                );
-            }
-        }
-    }
-    let keep_children = keep && !content.attachment_hides_children();
-    let mut children = Vec::new();
-    if walk && depth < MAX_BLOCK_DEPTH {
-        for cid in &leaf.children {
-            if let Some(child) =
-                visit_searchable_cached(leaves, cid, depth + 1, keep_children, visited)
-            {
-                children.push(child);
-            }
-        }
-    }
-    if matches!(content, BlockContent::Attachment { .. }) {
-        super::transcription::retain_active_transcription(&content, &mut children);
-    }
-    keep.then(|| BlockNode {
-        id: stored_id.clone(),
-        flavour: leaf.flavour.clone(),
-        version: None,
-        content,
-        props: BTreeMap::new(),
-        children,
-    })
-}
-
-pub(super) fn assemble_searchable_snapshot(
-    page: &PageDocSession,
-    leaves: &BTreeMap<String, CachedLeafBlock>,
-) -> PageSnapshot {
-    let mut visited: HashSet<&str> = HashSet::with_capacity(leaves.len());
-    let root = leaves
-        .iter()
-        .find(|(_, leaf)| leaf.flavour == "affine:page")
-        .and_then(|(id, _)| visit_searchable_cached(leaves, id, 0, true, &mut visited));
-    PageSnapshot {
-        doc_id: page.guid().to_string(),
-        root,
-        detached: Vec::new(),
-        surface_ref_registration: Arc::default(),
-        lookup: Default::default(),
     }
 }

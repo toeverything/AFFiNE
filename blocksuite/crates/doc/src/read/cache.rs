@@ -21,15 +21,18 @@ use crate::{
 
 use super::{
     BlockContent, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock, RichText, SnapshotReadMode,
-    SnapshotReader, SurfaceElement, SurfaceElementKind, any_as_f64,
+    SnapshotReader, SurfaceElement, any_as_f64,
     cache_assemble::{
-        CachedLeafBlock, CachedSurfaceElements, NodePath, SurfaceElementDirtyPatch,
-        assemble_searchable_snapshot, assemble_snapshot, assign_numbered_indices,
-        patch_surface_leaf, try_patch_assembled,
+        CachedLeafBlock, CachedSurfaceElements, LeafPayload, NodePath, SurfaceElementDirtyPatch,
+        assemble_snapshot, assign_numbered_indices, decode_surface_element, leaf_content,
+        patch_surface_leaf_parts, reclaim_from_prev, resolve_node_mut, resolve_node_ref,
+        surface_has_mindmap, try_patch_assembled,
     },
+    cache_searchable::assemble_searchable_snapshot,
 };
 
-type SearchableProjector = fn(&PageDocSession, &mut SnapshotReadCache) -> DocResult<PageSnapshot>;
+type SearchableProjector =
+    fn(&PageDocSession, &mut SnapshotReadCache) -> DocResult<Option<PageSnapshot>>;
 
 /// Per-session L2 leaf cache for [`PageDocSession::read_page_snapshot`].
 ///
@@ -45,7 +48,6 @@ pub(crate) struct SnapshotReadCache {
     assembled: Option<Arc<PageSnapshot>>,
     assembled_paths: HashMap<String, NodePath>,
     assembled_dirty_blocks: BTreeSet<String>,
-    assembled_dirty_surface_elements: BTreeMap<String, SurfaceElementDirtyPatch>,
     assembled_full_rebuild: bool,
     searchable_projector: Option<SearchableProjector>,
 }
@@ -69,7 +71,6 @@ impl SnapshotReadCache {
         self.assembled = None;
         self.assembled_paths.clear();
         self.assembled_dirty_blocks.clear();
-        self.assembled_dirty_surface_elements.clear();
         self.assembled_full_rebuild = false;
         self.searchable_projector = None;
     }
@@ -87,7 +88,6 @@ impl SnapshotReadCache {
         }
         self.surface_ids.remove(block_id);
         self.dirty_surface_elements.remove(block_id);
-        self.assembled_dirty_surface_elements.remove(block_id);
         if !self.dirty_blocks.contains(block_id) {
             self.dirty_blocks.insert(block_id.to_owned());
         }
@@ -108,18 +108,8 @@ impl SnapshotReadCache {
             .or_default();
         patch.membership_changed |= membership_changed;
         patch.dirty_ids.extend(el_ids.iter().cloned());
-        let whole_block_dirty = self.assembled_dirty_blocks.contains(sid)
-            && !self.assembled_dirty_surface_elements.contains_key(sid);
-        if !whole_block_dirty {
-            let assembled_patch = self
-                .assembled_dirty_surface_elements
-                .entry(sid.to_owned())
-                .or_default();
-            assembled_patch.membership_changed |= membership_changed;
-            assembled_patch.dirty_ids.extend(el_ids.iter().cloned());
-            if !self.assembled_dirty_blocks.contains(sid) {
-                self.assembled_dirty_blocks.insert(sid.to_owned());
-            }
+        if !self.assembled_dirty_blocks.contains(sid) {
+            self.assembled_dirty_blocks.insert(sid.to_owned());
         }
     }
 
@@ -200,19 +190,28 @@ impl PageDocSession {
         if self.tx_depth() == 0 {
             let mut cache = self.snapshot_cache_mut();
             if cache.is_initialized() {
-                if let Err(err) = self.refresh_snapshot_cache(&mut cache) {
+                if let Err(err) = self.refresh_block_leaves(&mut cache) {
                     cache.clear();
                     return Err(err);
                 }
-                return Ok(cache.leaves.values().find_map(|leaf| {
-                    if leaf.flavour == "affine:page"
-                        && let BlockContent::Page { title } = &leaf.content
-                    {
-                        Some(title.plain.clone())
-                    } else {
-                        None
+                let page_id = cache
+                    .leaves
+                    .iter()
+                    .find(|(_, leaf)| leaf.flavour == "affine:page")
+                    .map(|(id, _)| id.as_str());
+                match page_id {
+                    None => return Ok(None),
+                    Some(id) => {
+                        if let Some(BlockContent::Page { title }) = leaf_content(
+                            &cache.leaves,
+                            cache.assembled.as_deref(),
+                            &cache.assembled_paths,
+                            id,
+                        ) {
+                            return Ok(Some(title.plain.clone()));
+                        }
                     }
-                }));
+                }
             }
         }
         let mut blocks: Vec<_> = self
@@ -244,7 +243,10 @@ impl PageDocSession {
         &self,
         cache: &'a mut SnapshotReadCache,
     ) -> DocResult<&'a Arc<PageSnapshot>> {
-        if let Err(err) = self.refresh_snapshot_cache(cache) {
+        if let Err(err) = self
+            .refresh_block_leaves(cache)
+            .and_then(|()| self.refresh_surface_elements(cache))
+        {
             cache.clear();
             return Err(err);
         }
@@ -259,14 +261,12 @@ impl PageDocSession {
                 && let Some(snap) = Arc::get_mut(prev)
                 && try_patch_assembled(
                     snap,
-                    &cache.leaves,
+                    &mut cache.leaves,
                     &cache.assembled_paths,
                     &cache.assembled_dirty_blocks,
-                    &cache.assembled_dirty_surface_elements,
                 )
             {
                 cache.assembled_dirty_blocks.clear();
-                cache.assembled_dirty_surface_elements.clear();
                 false
             } else {
                 true
@@ -275,22 +275,28 @@ impl PageDocSession {
             true
         };
         if needs_rebuild {
-            let rebuild_paths = cache.assembled_full_rebuild
-                || cache.assembled.is_none()
-                || cache.assembled_paths.is_empty();
+            let had_assembled = cache.assembled.is_some();
+            let prev_arc = cache.assembled.take();
+            if let Some(prev_arc) = prev_arc {
+                reclaim_from_prev(prev_arc, &mut cache.leaves);
+            }
+            if let Err(err) = self.redecode_residual_in_assembled(cache) {
+                cache.clear();
+                return Err(err);
+            }
+            let rebuild_paths =
+                cache.assembled_full_rebuild || !had_assembled || cache.assembled_paths.is_empty();
             let snap = if rebuild_paths {
-                assemble_snapshot(
-                    self,
-                    &cache.leaves,
-                    registration,
-                    Some(&mut cache.assembled_paths),
-                )
+                let mut new_paths = HashMap::with_capacity(cache.leaves.len());
+                let snap =
+                    assemble_snapshot(self, &mut cache.leaves, registration, Some(&mut new_paths));
+                cache.assembled_paths = new_paths;
+                snap
             } else {
-                assemble_snapshot(self, &cache.leaves, registration, None)
+                assemble_snapshot(self, &mut cache.leaves, registration, None)
             };
             cache.assembled = Some(Arc::new(snap));
             cache.assembled_dirty_blocks.clear();
-            cache.assembled_dirty_surface_elements.clear();
             cache.assembled_full_rebuild = false;
         }
         cache
@@ -299,7 +305,7 @@ impl PageDocSession {
             .ok_or_else(|| DocError::InvalidState("assembled snapshot missing".into()))
     }
 
-    fn refresh_snapshot_cache(&self, cache: &mut SnapshotReadCache) -> DocResult {
+    fn refresh_block_leaves(&self, cache: &mut SnapshotReadCache) -> DocResult {
         if !cache.initialized {
             cache.clear();
             for (id, value) in self.inner().read_map(self.blocks_target())? {
@@ -312,32 +318,6 @@ impl PageDocSession {
             cache.assembled_full_rebuild = true;
             return Ok(());
         }
-        for (sid, patch) in std::mem::take(&mut cache.dirty_surface_elements) {
-            let patched = cache.dirty_blocks.contains(&sid)
-                || cache
-                    .leaves
-                    .get_mut(&sid)
-                    .map(|l| patch_surface_leaf(self, &sid, l, &patch))
-                    .transpose()?
-                    .unwrap_or(false);
-            if !patched {
-                cache.mark_dirty(&sid);
-            }
-        }
-        // Re-decode any surface block whose canvas tie-break order changed out of band.
-        let drifted: Vec<String> = cache
-            .surface_ids
-            .iter()
-            .filter(|sid| {
-                cache
-                    .leaves
-                    .get(*sid)
-                    .and_then(|l| l.surface.as_ref())
-                    .is_some_and(|s| !self.surface_element_order_matches(sid, &s.order))
-            })
-            .cloned()
-            .collect();
-        drifted.iter().for_each(|sid| cache.mark_dirty(sid));
         let mut evicted = std::mem::take(&mut cache.evicted_topology);
         for id in std::mem::take(&mut cache.dirty_blocks) {
             let old_topology = evicted.remove(&id);
@@ -354,6 +334,121 @@ impl PageDocSession {
                 cache.store_leaf(id, leaf);
             } else {
                 cache.assembled_full_rebuild = true;
+                cache.leaves.remove(&id);
+                cache.surface_ids.remove(&id);
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh_surface_elements(&self, cache: &mut SnapshotReadCache) -> DocResult {
+        for (sid, patch) in std::mem::take(&mut cache.dirty_surface_elements) {
+            if cache.dirty_blocks.contains(&sid) {
+                continue;
+            }
+            let Some(leaf) = cache.leaves.get_mut(&sid) else {
+                cache.mark_dirty(&sid);
+                continue;
+            };
+            match &mut leaf.payload {
+                LeafPayload::Owned { props, content } => {
+                    if !patch_surface_leaf_parts(
+                        self,
+                        &sid,
+                        leaf.surface.as_mut(),
+                        content,
+                        props,
+                        &patch,
+                    )? {
+                        cache.mark_dirty(&sid);
+                    }
+                }
+                LeafPayload::InAssembled => {
+                    let mut applied_in_place = false;
+                    let mut promoted_to_owned = false;
+                    if !cache.assembled_full_rebuild
+                        && let Some(snap) = cache.assembled.as_mut().and_then(Arc::get_mut)
+                        && let Some(path) = cache.assembled_paths.get(&sid)
+                        && let Some(node) = resolve_node_mut(snap, path)
+                        && node.id == sid
+                        && node.flavour == "affine:surface"
+                        && leaf.flavour == "affine:surface"
+                    {
+                        let ok = patch_surface_leaf_parts(
+                            self,
+                            &sid,
+                            leaf.surface.as_mut(),
+                            &mut node.content,
+                            &mut node.props,
+                            &patch,
+                        )?;
+                        if ok && !surface_has_mindmap(&node.content) {
+                            applied_in_place = true;
+                        }
+                    } else if let Some(snap) = cache.assembled.as_deref()
+                        && let Some(path) = cache.assembled_paths.get(&sid)
+                        && let Some(node) = resolve_node_ref(snap, path)
+                        && node.id == sid
+                        && node.flavour == "affine:surface"
+                        && leaf.flavour == "affine:surface"
+                        && !surface_has_mindmap(&node.content)
+                    {
+                        let mut props = node.props.clone();
+                        let mut content = node.content.clone();
+                        if patch_surface_leaf_parts(
+                            self,
+                            &sid,
+                            leaf.surface.as_mut(),
+                            &mut content,
+                            &mut props,
+                            &patch,
+                        )? {
+                            leaf.payload = LeafPayload::Owned { props, content };
+                            promoted_to_owned = true;
+                        }
+                    }
+                    if applied_in_place {
+                        cache.assembled_dirty_blocks.remove(&sid);
+                    } else if !promoted_to_owned {
+                        cache.mark_dirty(&sid);
+                    }
+                }
+            }
+        }
+        // Re-decode any surface block whose canvas tie-break order changed out of band.
+        let drifted: Vec<String> = cache
+            .surface_ids
+            .iter()
+            .filter(|sid| {
+                cache
+                    .leaves
+                    .get(*sid)
+                    .and_then(|l| l.surface.as_ref())
+                    .is_some_and(|s| !self.surface_element_order_matches(sid, &s.order))
+            })
+            .cloned()
+            .collect();
+        drifted.iter().for_each(|sid| cache.mark_dirty(sid));
+        if !cache.dirty_blocks.is_empty() {
+            self.refresh_block_leaves(cache)?;
+        }
+        Ok(())
+    }
+
+    fn redecode_residual_in_assembled(&self, cache: &mut SnapshotReadCache) -> DocResult {
+        let residual: Vec<String> = cache
+            .leaves
+            .iter()
+            .filter(|(_, leaf)| matches!(leaf.payload, LeafPayload::InAssembled))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in residual {
+            if let Some(SessionReadValue::Map(ident)) =
+                self.inner().get_map_value(self.blocks_target(), &id)?
+            {
+                let leaf = decode_leaf_block(self, &id, ident)?;
+                cache.store_leaf(id, leaf);
+            } else {
                 cache.leaves.remove(&id);
                 cache.surface_ids.remove(&id);
             }
@@ -504,12 +599,17 @@ impl SnapshotReader<'_> {
 fn refresh_and_assemble_searchable(
     page: &PageDocSession,
     cache: &mut SnapshotReadCache,
-) -> DocResult<PageSnapshot> {
-    if let Err(err) = page.refresh_snapshot_cache(cache) {
+) -> DocResult<Option<PageSnapshot>> {
+    if let Err(err) = page.refresh_block_leaves(cache) {
         cache.clear();
         return Err(err);
     }
-    Ok(assemble_searchable_snapshot(page, &cache.leaves))
+    Ok(assemble_searchable_snapshot(
+        page,
+        &cache.leaves,
+        cache.assembled.as_deref(),
+        &cache.assembled_paths,
+    ))
 }
 
 pub(super) fn snapshot_reader(page: &PageDocSession) -> SnapshotReader<'_> {
@@ -584,8 +684,7 @@ fn decode_leaf_block(
         version: raw.version,
         children: raw.children,
         sys_created_at,
-        props,
-        content,
+        payload: LeafPayload::Owned { props, content },
         surface,
     })
 }
@@ -637,152 +736,6 @@ fn decode_surface_prop_elements(
         elements,
     };
     Ok((content, surface))
-}
-
-pub(super) fn decode_surface_element(
-    reader: &SnapshotReader<'_>,
-    id: &str,
-    value: &SessionReadValue,
-) -> DocResult<(JsonValue, SurfaceElement)> {
-    let page = reader.page;
-    let SessionReadValue::Map(identity) = value else {
-        let el_json = page.export_y_value(value)?;
-        let wrapped = serde_json::json!({ "value": el_json.clone() });
-        let el = SurfaceElement::from_properties(id.to_owned(), wrapped, RichText::default());
-        return Ok((el_json, el));
-    };
-    let entries = page
-        .inner()
-        .read_map(&TypeTarget::Identity(identity.clone()))?;
-    let mut map = serde_json::Map::with_capacity(entries.len());
-    let (mut text_field, mut title_field) = (None, None);
-    for (k, v) in entries {
-        match k.as_str() {
-            "text" => {
-                text_field = Some(v);
-                map.insert(k, JsonValue::Null);
-            }
-            "title" => {
-                title_field = Some(v);
-                map.insert(k, JsonValue::Null);
-            }
-            _ => {
-                map.insert(k, page.export_y_value(&v)?);
-            }
-        }
-    }
-    let is_group = map.get("type").and_then(JsonValue::as_str) == Some("group");
-    let (primary_key, primary, secondary_key, secondary) = if is_group {
-        ("title", title_field, "text", text_field)
-    } else {
-        ("text", text_field, "title", title_field)
-    };
-    if let Some(v) = secondary {
-        map.insert(secondary_key.to_owned(), page.export_y_value(&v)?);
-    }
-    let text = match primary {
-        Some(SessionReadValue::Text(text_id)) => {
-            let (rich, json) = reader.read_y_text_with_json(&text_id)?;
-            map.insert(primary_key.to_owned(), json);
-            rich
-        }
-        Some(v) => {
-            map.insert(primary_key.to_owned(), page.export_y_value(&v)?);
-            reader.rich_text(Some(&v))?
-        }
-        None => RichText::default(),
-    };
-    let el_json = JsonValue::Object(map);
-    let el = SurfaceElement::from_properties(id.to_owned(), el_json.clone(), text);
-    Ok((el_json, el))
-}
-
-/// Incrementally patch changed surface elements in place inside `node`. Returns `false`
-/// (fail-closed) when any invariant cannot be proven so the caller falls back to
-/// single-block patching.
-pub(super) fn try_patch_surface_node_elements(
-    node: &mut BlockNode,
-    sid: &str,
-    leaf: &CachedLeafBlock,
-    patch: &SurfaceElementDirtyPatch,
-) -> bool {
-    if node.id != sid
-        || node.flavour != "affine:surface"
-        || leaf.flavour != "affine:surface"
-        || !node.children.is_empty()
-        || !leaf.children.is_empty()
-        || patch.membership_changed
-    {
-        return false;
-    }
-    let (
-        BlockContent::Surface {
-            element_count: nc,
-            elements: node_els,
-        },
-        BlockContent::Surface {
-            element_count: lc,
-            elements: leaf_els,
-        },
-        Some(node_vals),
-        Some(leaf_vals),
-    ) = (
-        &mut node.content,
-        &leaf.content,
-        node.props
-            .get_mut("prop:elements")
-            .and_then(|v| v.as_object_mut()?.get_mut("value")?.as_object_mut()),
-        leaf.props
-            .get("prop:elements")
-            .and_then(|v| v.as_object()?.get("value")?.as_object()),
-    )
-    else {
-        return false;
-    };
-    let has_mindmap = |els: &[SurfaceElement]| {
-        els.iter()
-            .any(|el| matches!(el.kind, SurfaceElementKind::Mindmap(_)))
-    };
-    if node_els.len() != leaf_els.len()
-        || *nc != *lc
-        || node_vals.len() != leaf_vals.len()
-        || has_mindmap(node_els)
-        || has_mindmap(leaf_els)
-    {
-        return false;
-    }
-    let slots: Option<HashMap<&str, usize>> = (patch.dirty_ids.len() > 1).then(|| {
-        node_els
-            .iter()
-            .enumerate()
-            .filter(|(_, el)| patch.dirty_ids.contains(&el.id))
-            .map(|(i, el)| (el.id.as_str(), i))
-            .collect()
-    });
-    let mut updates = Vec::with_capacity(patch.dirty_ids.len());
-    for el_id in &patch.dirty_ids {
-        let idx = match &slots {
-            Some(map) => map.get(el_id.as_str()).copied(),
-            None => node_els.iter().position(|el| el.id == *el_id),
-        };
-        let Some(idx) = idx else {
-            return false;
-        };
-        if !leaf_els
-            .get(idx)
-            .is_some_and(|le| le.id == *el_id && le.index == node_els[idx].index)
-            || !leaf_vals.contains_key(el_id)
-        {
-            return false;
-        }
-        updates.push((idx, el_id));
-    }
-    for (idx, el_id) in updates {
-        node_els[idx] = leaf_els[idx].clone();
-        node_vals.insert(el_id.clone(), leaf_vals[el_id].clone());
-    }
-    node.version = leaf.version;
-    true
 }
 
 #[cfg(test)]
@@ -2088,39 +2041,34 @@ mod tests {
             _ => panic!("expected paragraph"),
         }
         drop(held);
-        let ptr_after_shared = Arc::as_ptr(&updated) as usize;
         drop(updated);
 
         // 9. Fail-closed full rebuild on numbered list prop:order and prop:type changes.
         page.set_block_prop("l2", "prop:order", SessionValue::Any(Any::Integer(5)), 190)?;
-        let ptr_after_order = {
+        {
             let arc = page.read_page_snapshot_arc()?;
-            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_shared);
             let BlockContent::List { numbered_index, .. } = &arc.block("l3").unwrap().content
             else {
                 panic!("expected list");
             };
             assert_eq!(*numbered_index, Some(6));
             assert_eq!(*arc, page.read_page_snapshot_uncached()?);
-            Arc::as_ptr(&arc) as usize
-        };
+        }
         page.set_block_prop(
             "l2",
             "prop:type",
             SessionValue::Any(Any::String("bulleted".into())),
             200,
         )?;
-        let ptr_after_type = {
+        {
             let arc = page.read_page_snapshot_arc()?;
-            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_order);
             let BlockContent::List { numbered_index, .. } = &arc.block("l3").unwrap().content
             else {
                 panic!("expected list");
             };
             assert_eq!(*numbered_index, Some(1));
             assert_eq!(*arc, page.read_page_snapshot_uncached()?);
-            Arc::as_ptr(&arc) as usize
-        };
+        }
 
         // 10. Fail-closed full rebuild on block addition and deletion.
         page.add_block(
@@ -2133,16 +2081,15 @@ mod tests {
             None,
             210,
         )?;
-        let ptr_after_add = {
+        {
             let arc = page.read_page_snapshot_arc()?;
-            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_type);
+            assert!(arc.block("p-new").is_some());
             assert_eq!(*arc, page.read_page_snapshot_uncached()?);
-            Arc::as_ptr(&arc) as usize
-        };
+        }
         page.delete_block_subtree("note", "p-new", 220)?;
         {
             let arc = page.read_page_snapshot_arc()?;
-            assert_ne!(Arc::as_ptr(&arc) as usize, ptr_after_add);
+            assert!(arc.block("p-new").is_none());
             assert_eq!(*arc, page.read_page_snapshot_uncached()?);
         }
         Ok(())
@@ -2717,7 +2664,7 @@ mod tests {
         assert!(
             !page
                 .snapshot_cache_mut()
-                .assembled_dirty_surface_elements
+                .dirty_surface_elements
                 .contains_key("surf"),
             "whole-block dirty surface must not downgrade to element-only patch"
         );
@@ -2740,14 +2687,14 @@ mod tests {
         )?;
         assert!(
             page.snapshot_cache_mut()
-                .assembled_dirty_surface_elements
+                .dirty_surface_elements
                 .contains_key("surf")
         );
         page.set_block_prop("surf", "prop:customFlag", SessionValue::Any(Any::False), 41)?;
         assert!(
             !page
                 .snapshot_cache_mut()
-                .assembled_dirty_surface_elements
+                .dirty_surface_elements
                 .contains_key("surf")
         );
         let snap4 = page.read_page_snapshot_arc()?;
@@ -2844,6 +2791,410 @@ mod tests {
         assert_eq!(
             *page.read_page_snapshot_arc()?,
             page.read_page_snapshot_uncached()?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn multi_dirty_partial_patch_fallback_preserves_all_updates() -> DocResult {
+        let mut page = seed_rich_page(61)?;
+        page.add_block(
+            "a-first-para",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Original".into(),
+            },
+            Some("note"),
+            Some(0),
+            20,
+        )?;
+        let _ = page.read_page_snapshot_arc()?;
+
+        // In one transaction, edit "a-first-para" (sorts before "l2" in BTreeSet, succeeds in
+        // try_patch_assembled and moves into prev_snap) and change "l2" prop:order (returns false
+        // in try_patch_assembled, forcing needs_rebuild + reclaim_from_prev).
+        page.structural_edit(30, |tx| {
+            tx.insert_text("a-first-para", "prop:text", 8, " updated", 30)?;
+            tx.set_block_prop("l2", "prop:order", SessionValue::Any(Any::Integer(9)), 30)?;
+            Ok(())
+        })?;
+
+        let snap = assert_matches_uncached(&page, "multi-dirty partial patch fallback")?;
+        match &snap.block("a-first-para").unwrap().content {
+            BlockContent::Paragraph { text, .. } => assert_eq!(text.plain, "Original updated"),
+            _ => panic!("expected paragraph"),
+        }
+        match &snap.block("l2").unwrap().content {
+            BlockContent::List { numbered_index, .. } => assert_eq!(*numbered_index, Some(9)),
+            _ => panic!("expected list"),
+        }
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["a-first-para"].payload,
+            LeafPayload::InAssembled
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn detached_numbered_list_clears_numbered_index_on_exclusive_and_shared_rebuild() -> DocResult {
+        for hold_shared_arc in [false, true] {
+            let mut page = seed_rich_page(62)?;
+            let mut peer = PageDocSession::new(page.guid(), 162)?;
+            peer.apply_remote_update_v1(&page.encode_update_v1()?)?;
+            let sv = page.encode_state_vector_v1()?;
+
+            let initial = page.read_page_snapshot_arc()?;
+            match &initial.block("l2").unwrap().content {
+                BlockContent::List { numbered_index, .. } => assert_eq!(*numbered_index, Some(2)),
+                _ => panic!("expected list"),
+            }
+            let held = hold_shared_arc.then(|| Arc::clone(&initial));
+            drop(initial);
+
+            // Detach "l2" from "note"'s sys:children on peer without deleting "l2" from blocks.
+            let note_children =
+                TypeTarget::Path(TypePath::root("blocks").key("note").key("sys:children"));
+            let children = peer.inner().read_array(&note_children)?;
+            let l2_pos = children
+                .iter()
+                .position(|v| matches!(v, SessionReadValue::Any(Any::String(s)) if s == "l2"))
+                .expect("l2 in note children");
+            peer.inner_mut()
+                .array_remove(&note_children, l2_pos as u64, 1)?;
+            let diff = peer.encode_diff_v1(&sv)?;
+            page.apply_remote_update_v1(&diff)?;
+
+            // Cache must remain warm with "l2" still InAssembled before rebuild.
+            assert!(page.snapshot_cache_mut().is_initialized());
+            assert!(matches!(
+                page.snapshot_cache_mut().leaves["l2"].payload,
+                LeafPayload::InAssembled
+            ));
+
+            let rebuilt = page.read_page_snapshot_arc()?;
+            assert_eq!(*rebuilt, page.read_page_snapshot_uncached()?);
+            let detached_l2 = rebuilt
+                .detached
+                .iter()
+                .find(|n| n.id == "l2")
+                .expect("l2 must be detached");
+            match &detached_l2.content {
+                BlockContent::List { numbered_index, .. } => assert_eq!(*numbered_index, None),
+                _ => panic!("expected list"),
+            }
+            if let Some(old) = held {
+                match &old.block("l2").unwrap().content {
+                    BlockContent::List { numbered_index, .. } => {
+                        assert_eq!(*numbered_index, Some(2));
+                    }
+                    _ => panic!("expected list"),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_arc_add_delete_and_max_depth_cutoff_roundtrip_preserve_all_blocks() -> DocResult {
+        let mut page = PageDocSession::new("doc:deep-shared", 63)?;
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Deep".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        let mut parent = "root".to_string();
+        for depth in 1..=MAX_BLOCK_DEPTH {
+            let id = format!("d-{depth:03}");
+            page.add_block(
+                &id,
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!("node {depth}"),
+                },
+                Some(&parent),
+                None,
+                (depth + 1) as u64,
+            )?;
+            parent = id;
+        }
+        let held0 = page.read_page_snapshot_arc()?;
+        let held0_copy = (*held0).clone();
+        assert_eq!(*held0, page.read_page_snapshot_uncached()?);
+
+        // Push a child beyond MAX_BLOCK_DEPTH under held Arc, plus add/delete sibling.
+        let deep_leaf = format!("d-{MAX_BLOCK_DEPTH:03}");
+        page.add_block(
+            "d-overflow",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "beyond max depth".into(),
+            },
+            Some(&deep_leaf),
+            None,
+            500,
+        )?;
+        page.add_block(
+            "temp-sib",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "temp".into(),
+            },
+            Some("root"),
+            None,
+            501,
+        )?;
+        let held1 = page.read_page_snapshot_arc()?;
+        assert_eq!(*held0, held0_copy, "held Arc 0 must stay immutable");
+        assert_eq!(*held1, page.read_page_snapshot_uncached()?);
+        assert!(held1.detached.iter().any(|n| n.id == "d-overflow"));
+        let held1_copy = (*held1).clone();
+
+        // Pull "d-overflow" back under root and delete "temp-sib" while both old Arcs are held.
+        page.reparent_block("d-overflow", &deep_leaf, "root", 0, 502)?;
+        page.delete_block_subtree("root", "temp-sib", 503)?;
+        let snap2 = page.read_page_snapshot_arc()?;
+        assert_eq!(*held0, held0_copy, "held Arc 0 must stay immutable");
+        assert_eq!(*held1, held1_copy, "held Arc 1 must stay immutable");
+        assert_eq!(*snap2, page.read_page_snapshot_uncached()?);
+        assert!(snap2.detached.is_empty());
+        assert!(snap2.block("d-overflow").is_some());
+        assert!(snap2.block("temp-sib").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn interleaved_whole_block_title_surface_element_and_searchable_avoid_drifted_redecode()
+    -> DocResult {
+        let mut page = seed_rich_page(64)?;
+        let _ = page.read_page_snapshot_arc()?;
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::InAssembled
+        ));
+
+        // 1. Whole-block property edit on surface.
+        page.set_block_prop(
+            "surface",
+            "prop:customFlag",
+            SessionValue::Any(Any::String("kept".into())),
+            100,
+        )?;
+        // 2. read_page_title refreshes dirty_blocks -> surface re-decoded as Owned.
+        assert_eq!(page.read_page_title()?, Some("Cache Parity".into()));
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::Owned { .. }
+        ));
+        assert!(page.snapshot_cache_mut().dirty_blocks.is_empty());
+
+        // 3. Add a new surface element (membership_changed = true) and edit existing element.
+        page.add_surface_element(
+            "surface",
+            "s-added",
+            "b5",
+            SurfaceElementSpec::Shape {
+                shape_type: "ellipse".into(),
+                xywh: "[30,30,50,50]".into(),
+                seed: 9,
+                filled: true,
+                text: Some("New shape".into()),
+            },
+            110,
+        )?;
+        // 4. Interleaved read_searchable_page_snapshot must NOT consume dirty_surface_elements
+        //    or trigger a false `drifted` whole-block re-decode.
+        let searchable = page.read_searchable_page_snapshot()?;
+        let mut cold = PageDocSession::new(page.guid(), 164)?;
+        cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        assert_eq!(searchable, cold.read_searchable_page_snapshot()?);
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(
+                cache.dirty_blocks.is_empty(),
+                "searchable read must not trigger drifted whole-block dirty on surface"
+            );
+            assert!(cache.dirty_surface_elements.contains_key("surface"));
+            assert!(matches!(
+                cache.leaves["surface"].payload,
+                LeafPayload::Owned { .. }
+            ));
+        }
+
+        // 5. Full read preserves both the whole-block prop and the new surface element.
+        let full = assert_matches_uncached(&page, "interleaved surface sequence")?;
+        let surf = full.block("surface").unwrap();
+        assert_eq!(surf.props.get("prop:customFlag"), Some(&json!("kept")));
+        match &surf.content {
+            BlockContent::Surface { elements, .. } => {
+                assert!(elements.iter().any(|el| el.id == "s-added"));
+            }
+            _ => panic!("expected surface"),
+        }
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::InAssembled
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn mindmap_full_lifecycle_transitions_between_in_assembled_and_owned() -> DocResult {
+        use crate::schema::MindmapNodeSpec;
+
+        let mut page = seed_rich_page(65)?;
+        let initial = page.read_page_snapshot_arc()?;
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::InAssembled
+        ));
+        drop(initial);
+
+        let mm_spec = |root_id: &str| SurfaceElementSpec::Mindmap {
+            seed: 1,
+            style: 1,
+            layout_type: 0,
+            children: vec![
+                (
+                    root_id.into(),
+                    MindmapNodeSpec {
+                        index: "a0".into(),
+                        parent: None,
+                        collapsed: false,
+                    },
+                ),
+                (
+                    "s1".into(),
+                    MindmapNodeSpec {
+                        index: "a1".into(),
+                        parent: Some(root_id.into()),
+                        collapsed: false,
+                    },
+                ),
+            ],
+        };
+
+        // 0 -> 2 conflicting mindmaps in one transaction.
+        page.stop_capturing()?;
+        page.structural_edit(100, |tx| {
+            tx.add_surface_element("surface", "mm-a", "c0", mm_spec("root-a"), 100)?;
+            tx.add_surface_element("surface", "mm-b", "c1", mm_spec("root-b"), 100)?;
+            Ok(())
+        })?;
+        let snap_two = page.read_page_snapshot_arc()?;
+        assert_eq!(*snap_two, page.read_page_snapshot_uncached()?);
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::Owned { .. }
+        ));
+        let _ = page.read_searchable_page_snapshot()?;
+
+        // Delete winner "mm-a" while holding external Arc -> loser "mm-b" recovers "s1".
+        page.stop_capturing()?;
+        page.remove_surface_element("surface", "mm-a", 200)?;
+        let snap_one = page.read_page_snapshot_arc()?;
+        assert_eq!(*snap_one, page.read_page_snapshot_uncached()?);
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::Owned { .. }
+        ));
+        let has_s1 = |snap: &PageSnapshot, mm_id: &str| {
+            match &snap.block("surface").unwrap().content
+        {
+            BlockContent::Surface { elements, .. } => elements.iter().any(|el| {
+                el.id == mm_id
+                    && matches!(&el.kind, crate::read::SurfaceElementKind::Mindmap(m) if m.nodes.contains_key("s1"))
+            }),
+            _ => false,
+        }
+        };
+        assert!(has_s1(&snap_two, "mm-a") && !has_s1(&snap_two, "mm-b"));
+        assert!(has_s1(&snap_one, "mm-b"));
+        drop(snap_two);
+        drop(snap_one);
+
+        // Undo restores "mm-a" as winner; redo deletes it again.
+        assert!(page.undo()?.is_some());
+        let after_undo = assert_matches_uncached(&page, "mindmap undo winner delete")?;
+        assert!(has_s1(&after_undo, "mm-a") && !has_s1(&after_undo, "mm-b"));
+        assert!(page.redo()?.is_some());
+        let after_redo = assert_matches_uncached(&page, "mindmap redo winner delete")?;
+        assert!(has_s1(&after_redo, "mm-b"));
+
+        // Delete last mindmap -> back to 0 mindmaps -> returns to InAssembled!
+        page.stop_capturing()?;
+        page.remove_surface_element("surface", "mm-b", 300)?;
+        let _ = assert_matches_uncached(&page, "mindmap back to zero")?;
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::InAssembled
+        ));
+
+        // Undo brings "mm-b" back -> back to Owned.
+        assert!(page.undo()?.is_some());
+        let _ = assert_matches_uncached(&page, "mindmap undo back to one")?;
+        assert!(matches!(
+            page.snapshot_cache_mut().leaves["surface"].payload,
+            LeafPayload::Owned { .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn read_only_bypasses_read_in_assembled_payloads_and_fail_closed_when_missing() -> DocResult {
+        let mut page = seed_rich_page(66)?;
+        // Add a lexicographically smaller detached affine:page block.
+        page.add_block(
+            "a-detached-page",
+            BlockSpec::Page {
+                title: "Detached Lex First".into(),
+            },
+            None,
+            None,
+            20,
+        )?;
+        let _ = page.read_page_snapshot_arc()?;
+        {
+            let cache = page.snapshot_cache_mut();
+            assert!(matches!(
+                cache.leaves["a-detached-page"].payload,
+                LeafPayload::InAssembled
+            ));
+            assert!(matches!(
+                cache.leaves["root"].payload,
+                LeafPayload::InAssembled
+            ));
+            assert!(matches!(
+                cache.leaves["db"].payload,
+                LeafPayload::InAssembled
+            ));
+            assert!(matches!(
+                cache.leaves["r1"].payload,
+                LeafPayload::InAssembled
+            ));
+        }
+
+        let mut cold = PageDocSession::new(page.guid(), 166)?;
+        cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+
+        // Hot InAssembled reads match cold reads.
+        assert_eq!(page.read_page_title()?, Some("Detached Lex First".into()));
+        assert_eq!(page.read_page_title()?, cold.read_page_title()?);
+        assert_eq!(
+            page.read_searchable_page_snapshot()?,
+            cold.read_searchable_page_snapshot()?
+        );
+
+        // Remove assembled snapshot while leaves remain InAssembled -> both bypasses fail closed
+        // to direct y-octo reads instead of returning wrong or empty data.
+        page.snapshot_cache_mut().assembled = None;
+        assert_eq!(page.read_page_title()?, Some("Detached Lex First".into()));
+        assert_eq!(
+            page.read_searchable_page_snapshot()?,
+            cold.read_searchable_page_snapshot()?
         );
         Ok(())
     }
