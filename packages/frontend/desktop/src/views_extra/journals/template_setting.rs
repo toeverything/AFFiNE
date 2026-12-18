@@ -172,14 +172,23 @@ pub(super) fn render_journal_template_setting(
         menu.style().max_size.height = Some(px(300.0).into());
         menu.style().overflow.y = Some(ui::Overflow::Scroll);
         if templates.is_empty() {
-            menu = menu.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .text_size(px(12.0))
-                    .text_color(palette.text_muted)
-                    .child(Key::ShellMenuNoTemplates.t(locale)),
-            );
+            let link_menu = menu_state.clone();
+            menu = menu.child(crate::sidebar::template_menu::template_empty_row(
+                "journal-template-empty".into(),
+                ui::snap_id!("desktop.inspector.journal.template.empty"),
+                "journal-template-empty-link".into(),
+                ui::snap_id!("desktop.inspector.journal.template.empty.link"),
+                Some(ui::snap_id!("desktop.inspector.journal.template_menu")),
+                Key::ShellMenuNoTemplates.t(locale).into(),
+                (view.state.theme, palette),
+                move |_, app| {
+                    link_menu.update(app, |state, cx| {
+                        state.open = false;
+                        cx.notify();
+                    });
+                    app.open_url(crate::sidebar::template_menu::HOW_TO_USE_TEMPLATE_URL);
+                },
+            ));
         } else {
             for tpl in templates {
                 let candidate_id = tpl.id.clone();

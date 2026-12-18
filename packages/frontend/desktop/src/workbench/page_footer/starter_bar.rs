@@ -19,7 +19,9 @@ use crate::{
     motion::anchored_overlay::{OverlayPlacement, TriggerBounds},
     sidebar::{
         popover::{measure_trigger, menu_popover},
-        template_menu::{create_template, template_row},
+        template_menu::{
+            HOW_TO_USE_TEMPLATE_URL, create_template, template_empty_row, template_row,
+        },
     },
     split_view::{DocViewMode, PaneId},
     workbench::page_header::doc_icon::{DocFallbackIcon, doc_icon_or_palette},
@@ -499,14 +501,27 @@ pub(super) fn render_starter_bar(
         menu.style().max_size.height = Some(px(300.0).into());
         menu.style().overflow.y = Some(ui::Overflow::Scroll);
         if snapshot.templates.is_empty() {
-            menu = menu.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .text_size(px(12.0))
-                    .text_color(palette.text_muted)
-                    .child(snapshot.no_templates),
-            );
+            let link_shell = shell.clone();
+            let link_key = (pane_idx, ws_id.to_owned(), doc_id.to_owned());
+            menu = menu.child(template_empty_row(
+                starter_id(pane_idx, "starter-bar-template-empty"),
+                starter_snap(pane_idx, ".template_empty"),
+                starter_id(pane_idx, "starter-bar-template-empty-link"),
+                starter_snap(pane_idx, ".template_empty.link"),
+                Some(starter_snap(pane_idx, ".template_menu")),
+                snapshot.no_templates.into(),
+                (snapshot.theme, palette),
+                move |_, app| {
+                    let _ = link_shell.update(app, |view, cx| {
+                        view.page_footer_cache
+                            .borrow_mut()
+                            .starter_template_menu_open
+                            .remove(&link_key);
+                        cx.notify();
+                    });
+                    app.open_url(HOW_TO_USE_TEMPLATE_URL);
+                },
+            ));
         } else {
             for tpl in snapshot.templates.iter() {
                 let tpl_id = tpl.id.clone();

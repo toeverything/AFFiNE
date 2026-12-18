@@ -22,6 +22,7 @@ pub(super) struct ResizeDrag {
     start: f32,
     original: f32,
     direction: ui::Direction,
+    dragged: bool,
 }
 
 impl ResizeDrag {
@@ -72,7 +73,7 @@ impl ResizeDrag {
                         .set_split_ratio(self.start + delta / width);
                 }
             }
-        } else {
+        } else if self.dragged {
             match self.target {
                 ResizeTarget::Sidebar { .. } | ResizeTarget::FloatingSidebar => {
                     if (shell.state.sidebar.width - self.start).abs() > 0.01 {
@@ -98,6 +99,28 @@ impl ResizeDrag {
                 }
                 ResizeTarget::Split(_) => {}
             }
+        }
+    }
+
+    fn collapse_panel(self, shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>) {
+        match self.target {
+            ResizeTarget::Sidebar { .. } => {
+                if shell.state.sidebar.open {
+                    shell.cloud.notifications.close();
+                    shell.toggle_sidebar(cx);
+                }
+            }
+            ResizeTarget::FloatingSidebar => {
+                shell.cloud.notifications.close();
+                shell.state.sidebar.hover_floating = false;
+                shell.state.sidebar.dismiss_popups();
+            }
+            ResizeTarget::RightSidebar { .. } => {
+                if shell.state.inspector_tab.is_some() {
+                    shell.state.toggle_inspector();
+                }
+            }
+            ResizeTarget::Split(_) => {}
         }
     }
 }
@@ -128,9 +151,19 @@ impl DesktopShellView {
             start,
             original,
             direction: window.layout_direction(),
+            dragged: false,
         });
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub(super) fn check_resize_active(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        if (!window_active || self.has_blocking_modal())
+            && let Some(drag) = self.resize.take()
+        {
+            drag.finish(None, self);
+            cx.notify();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -191,9 +224,15 @@ pub(super) fn pointer_capture(
     cx: &Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
     let on_move = cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-        if let Some(drag) = this.resize {
-            if event.pressed_button == Some(MouseButton::Left) {
-                drag.finish(Some(event.position.x.into()), this);
+        if let Some(mut drag) = this.resize {
+            if event.pressed_button == Some(MouseButton::Left)
+                && window.is_window_active()
+                && !this.has_blocking_modal()
+            {
+                let pos: f32 = event.position.x.into();
+                drag.dragged = true;
+                this.resize = Some(drag);
+                drag.finish(Some(pos), this);
             } else {
                 this.resize = None;
                 drag.finish(None, this);
@@ -207,9 +246,21 @@ pub(super) fn pointer_capture(
         }
     });
     let on_up = cx.listener(|this, event: &MouseUpEvent, window, cx| {
-        if let Some(drag) = this.resize.take() {
-            drag.finish(Some(event.position.x.into()), this);
-            drag.finish(None, this);
+        if let Some(mut drag) = this.resize.take() {
+            if !window.is_window_active() || this.has_blocking_modal() {
+                drag.finish(None, this);
+            } else {
+                let pos: f32 = event.position.x.into();
+                if (pos - drag.pointer_x).abs() > 0.01 {
+                    drag.dragged = true;
+                }
+                if drag.dragged {
+                    drag.finish(Some(pos), this);
+                    drag.finish(None, this);
+                } else {
+                    drag.collapse_panel(this, cx);
+                }
+            }
             cx.stop_propagation();
             cx.notify();
         } else if this.drop_drag_pointer(event, window, cx) {
@@ -232,7 +283,10 @@ pub(super) fn pointer_capture(
                 |_, _, _| (),
                 move |_, (), window, app| {
                     let active = window.is_window_active();
-                    shell.update(app, |shell, cx| shell.refresh_drag_target(active, cx));
+                    shell.update(app, |shell, cx| {
+                        shell.refresh_drag_target(active, cx);
+                        shell.check_resize_active(active, cx);
+                    });
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                         if phase == DispatchPhase::Capture {
                             on_move(e, w, cx);
@@ -281,6 +335,7 @@ mod tests {
                     start: 248.0,
                     original: 248.0,
                     direction: window.layout_direction(),
+                    dragged: false,
                 });
                 shell.resize_handle(self.target, 40.0, 8.0, bottom, self.palette, window, cx)
             });

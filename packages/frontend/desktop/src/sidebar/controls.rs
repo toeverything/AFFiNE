@@ -153,7 +153,7 @@ pub(super) fn quick_actions(
     sidebar: &SidebarState,
     store: &DesktopDocStore,
     (readonly, ask): (bool, bool),
-    (locale, language, today): (Locale, &str, &str),
+    (locale, language, today, theme): (Locale, &str, &str, ui_tokens::ThemeMode),
     palette: DesktopPalette,
     cx: &ShellRenderCx<'_>,
 ) -> impl IntoElement + use<> {
@@ -227,7 +227,7 @@ pub(super) fn quick_actions(
                 164.0,
                 new_doc_menu(
                     store,
-                    (language, today),
+                    (language, today, theme),
                     templates,
                     palette,
                     trigger_bounds,
@@ -270,13 +270,15 @@ pub(super) fn quick_actions(
 
 fn new_doc_menu(
     store: &DesktopDocStore,
-    (language, today): (&str, &str),
+    (language, today, theme): (&str, &str, ui_tokens::ThemeMode),
     templates: bool,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
     cx: &ShellRenderCx<'_>,
 ) -> Stateful<ui::Div> {
-    use super::template_menu::{template_doc_icon, template_row};
+    use super::template_menu::{
+        HOW_TO_USE_TEMPLATE_URL, template_doc_icon, template_empty_row, template_row,
+    };
 
     let id = "desktop.sidebar.new_doc_menu";
     let locale = Locale::parse(language);
@@ -290,19 +292,30 @@ fn new_doc_menu(
             "desktop.sidebar.new_doc_templates",
             ui::snap_id!("desktop.sidebar.new_doc_templates"),
         ),
-        240.0,
+        280.0,
         palette,
     );
     submenu.style().max_size.height = Some(px(256.0).into());
     submenu.style().overflow.y = Some(ui::Overflow::Scroll);
     let docs = store.template_docs();
     if docs.is_empty() {
-        submenu = submenu.child(
-            div()
-                .px(px(8.0))
-                .py(px(6.0))
-                .child(Key::ShellMenuNoTemplates.t(locale)),
-        );
+        let shell = cx.entity();
+        submenu = submenu.child(template_empty_row(
+            "new-doc-template-empty".into(),
+            ui::snap_id!("desktop.sidebar.new_doc_templates.empty"),
+            "new-doc-template-empty-link".into(),
+            ui::snap_id!("desktop.sidebar.new_doc_templates.empty.link"),
+            Some(ui::snap_id!("desktop.sidebar.new_doc_templates")),
+            Key::ShellMenuNoTemplates.t(locale).into(),
+            (theme, menu_palette),
+            move |_, app| {
+                let _ = shell.update(app, |view, cx| {
+                    view.state.sidebar.dismiss_popups();
+                    cx.notify();
+                });
+                app.open_url(HOW_TO_USE_TEMPLATE_URL);
+            },
+        ));
     }
     for doc in docs {
         let doc_id = doc.id.clone();

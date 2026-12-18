@@ -16,7 +16,10 @@ use crate::{
     sidebar::{
         Popup, ShellRenderCx, SidebarState, close_drawer,
         popover::menu_panel,
-        template_menu::{TemplatePopup, create_template, template_doc_icon, template_row},
+        template_menu::{
+            HOW_TO_USE_TEMPLATE_URL, TemplatePopup, create_template, template_doc_icon,
+            template_empty_row, template_row,
+        },
     },
     split_view::DesktopRoute,
     workbench::DesktopShellView,
@@ -107,14 +110,23 @@ pub(crate) fn render_template_menu(
     panel.style().overflow.y = Some(ui::Overflow::Scroll);
     let templates = store.template_docs();
     if templates.is_empty() {
-        panel = panel.child(
-            div()
-                .px(px(8.0))
-                .py(px(6.0))
-                .text_size(px(12.0))
-                .text_color(palette.text_muted)
-                .child(Key::ShellMenuNoTemplates.t(locale)),
-        );
+        let source = popup.bounds.clone();
+        let shell = cx.entity();
+        panel = panel.child(template_empty_row(
+            "sidebar-template-empty".into(),
+            ui::snap_id!("desktop.sidebar.template.empty"),
+            "sidebar-template-empty-link".into(),
+            ui::snap_id!("desktop.sidebar.template.empty.link"),
+            Some(ui::snap_id!("desktop.sidebar.template_menu")),
+            Key::ShellMenuNoTemplates.t(locale).into(),
+            (theme, palette),
+            move |_, app| {
+                let _ = shell.update(app, |view, cx| {
+                    close(view, &source, cx);
+                });
+                app.open_url(HOW_TO_USE_TEMPLATE_URL);
+            },
+        ));
     }
     for template in templates {
         let id = template.id.clone();

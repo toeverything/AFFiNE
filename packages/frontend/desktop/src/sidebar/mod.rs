@@ -560,7 +560,7 @@ fn render_sidebar_div(
             sidebar,
             store,
             (readonly, ask),
-            (locale, language, today_date),
+            (locale, language, today_date, theme),
             palette,
             cx,
         ))

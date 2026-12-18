@@ -237,6 +237,7 @@ fn narrow_window_click_preserves_stored_sidebar_and_inspector_widths() {
     app.click("desktop.inspector.resize");
     app.shell(|view, _, _| {
         assert_eq!(view.state.inspector_width, 520.0);
+        assert!(view.state.inspector_tab.is_none());
     });
 
     let mut narrow_left_state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
@@ -246,8 +247,14 @@ fn narrow_window_click_preserves_stored_sidebar_and_inspector_widths() {
     narrow_left.click("desktop.sidebar.resize");
     narrow_left.shell(|view, _, _| {
         assert_eq!(view.state.sidebar.width, 480.0);
+        assert!(!view.state.sidebar.open);
     });
-    assert!(!prefs_path.exists());
+    let prefs_text = std::fs::read_to_string(&prefs_path).unwrap_or_default();
+    assert!(!prefs_text.contains("sidebar_width"));
+    assert!(!prefs_text.contains("inspector_width"));
+
+    narrow_left.shell(|view, _, cx| view.toggle_sidebar(cx));
+    narrow_left.window.request_frame();
 
     // Dragging outward past the 410 px narrow cap keeps 480 px without writing prefs.
     let left_center_x: f32 = narrow_left
@@ -259,14 +266,16 @@ fn narrow_window_click_preserves_stored_sidebar_and_inspector_widths() {
     narrow_left.shell(|view, _, _| {
         assert_eq!(view.state.sidebar.width, 480.0);
     });
-    assert!(!prefs_path.exists());
+    let prefs_text = std::fs::read_to_string(&prefs_path).unwrap_or_default();
+    assert!(!prefs_text.contains("sidebar_width"));
 
     // Dragging inward saves the new 390 px width.
     narrow_left.drag("desktop.sidebar.resize", left_center_x - 20.0);
     narrow_left.shell(|view, _, _| {
         assert_eq!(view.state.sidebar.width, 390.0);
     });
-    assert!(prefs_path.exists());
+    let prefs_text = std::fs::read_to_string(&prefs_path).unwrap_or_default();
+    assert!(prefs_text.contains("sidebar_width"));
 
     let _ = std::fs::remove_file(&prefs_path);
 }
@@ -513,4 +522,274 @@ fn right_sidebar_resize_keeps_retained_pixel_parity() {
     let direct = render_resized(false);
     assert_eq!(retained.dimensions(), direct.dimensions());
     assert_eq!(retained.as_raw(), direct.as_raw());
+}
+
+fn dispatch_pointer(app: &Workbench, input: PlatformInput) {
+    app.window.dispatch_input(input);
+    app.window.request_frame();
+}
+
+#[test]
+fn resize_handle_click_collapses_sidebars_and_preserves_split_and_rtl() {
+    #[derive(Clone, Copy)]
+    enum Case {
+        DockedSidebar,
+        FloatingSidebar,
+        RightSidebar,
+        SplitDivider,
+    }
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for case in [
+            Case::DockedSidebar,
+            Case::FloatingSidebar,
+            Case::RightSidebar,
+            Case::SplitDivider,
+        ] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state.sidebar.set_width(300.0);
+            state.set_inspector_width(360.0);
+            match case {
+                Case::DockedSidebar => {}
+                Case::FloatingSidebar => {
+                    state.sidebar.open = false;
+                    state.sidebar.hover_floating = true;
+                }
+                Case::RightSidebar => {
+                    state.inspector_tab = Some(DocInspectorTab::Info);
+                }
+                Case::SplitDivider => {
+                    state.open_doc_in_split("doc-sync");
+                }
+            }
+            let app = Workbench::with_state(state, 1280, 900);
+            app.shell(|_, window, _| {
+                window.set_root_layout_direction(direction);
+            });
+            app.window.request_frame();
+
+            let handle_id = match case {
+                Case::DockedSidebar | Case::FloatingSidebar => "desktop.sidebar.resize",
+                Case::RightSidebar => "desktop.inspector.resize",
+                Case::SplitDivider => "desktop.split.resize",
+            };
+            app.click(handle_id);
+            app.shell(|view, _, _| match case {
+                Case::DockedSidebar => {
+                    assert!(!view.state.sidebar.open, "docked sidebar should collapse");
+                    assert_eq!(view.state.sidebar.width, 300.0);
+                }
+                Case::FloatingSidebar => {
+                    assert!(
+                        !view.state.sidebar.hover_floating,
+                        "floating sidebar should collapse"
+                    );
+                    assert!(!view.state.sidebar.open);
+                    assert_eq!(view.state.sidebar.width, 300.0);
+                }
+                Case::RightSidebar => {
+                    assert!(
+                        view.state.inspector_tab.is_none(),
+                        "right sidebar should collapse"
+                    );
+                    assert_eq!(view.state.inspector_width, 360.0);
+                }
+                Case::SplitDivider => {
+                    assert!(view.state.split.is_split(), "split divider must stay split");
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn resize_drag_and_drag_back_to_origin_do_not_collapse_panels() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for (handle_id, is_right, drag_back_to_origin) in [
+            ("desktop.sidebar.resize", false, false),
+            ("desktop.sidebar.resize", false, true),
+            ("desktop.inspector.resize", true, false),
+            ("desktop.inspector.resize", true, true),
+        ] {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            state.inspector_tab = Some(DocInspectorTab::Info);
+            let app = Workbench::with_state(state, 1280, 900);
+            app.shell(|_, window, _| {
+                window.set_root_layout_direction(direction);
+            });
+            app.window.request_frame();
+
+            let center = app.bounds(handle_id).center();
+            let start_x: f32 = center.x.into();
+            let y: f32 = center.y.into();
+            let delta = match (direction, is_right) {
+                (Direction::Ltr, false) | (Direction::Rtl, true) => 40.0,
+                (Direction::Ltr, true) | (Direction::Rtl, false) => -40.0,
+            };
+
+            dispatch_pointer(
+                &app,
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(start_x), px(y)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+            );
+            move_pointer(&app, start_x + delta, y, Some(MouseButton::Left));
+            let release_x = if drag_back_to_origin {
+                move_pointer(&app, start_x, y, Some(MouseButton::Left));
+                start_x
+            } else {
+                start_x + delta
+            };
+            dispatch_pointer(
+                &app,
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(release_x), px(y)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+            );
+
+            app.shell(|view, _, _| {
+                assert!(view.state.sidebar.open);
+                assert!(view.state.inspector_tab.is_some());
+            });
+        }
+    }
+}
+
+#[test]
+fn resize_cancelled_by_modal_or_window_focus_loss_does_not_collapse() {
+    #[derive(Clone, Copy)]
+    enum Interrupt {
+        BlockingModal,
+        WindowFocusLoss,
+    }
+
+    for interrupt in [Interrupt::BlockingModal, Interrupt::WindowFocusLoss] {
+        let app = LiveWorkbench::new(1280, 900);
+        app.shell(|view, _, cx| {
+            view.state.inspector_tab = Some(DocInspectorTab::Info);
+            cx.notify();
+        });
+        app.window.request_frame();
+        let center = app.bounds("desktop.sidebar.resize").center();
+
+        app.window
+            .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: center,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+        app.window.request_frame();
+
+        match interrupt {
+            Interrupt::BlockingModal => {
+                app.shell(|view, _, cx| {
+                    view.state.quick_search.open = true;
+                    cx.notify();
+                });
+            }
+            Interrupt::WindowFocusLoss => {
+                app.shell(|view, _, cx| {
+                    view.check_resize_active(false, cx);
+                });
+            }
+        }
+        app.window.request_frame();
+
+        app.window
+            .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: center,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        app.window.request_frame();
+
+        app.shell(|view, _, _| {
+            assert!(
+                view.state.sidebar.open,
+                "interrupted resize must not collapse sidebar"
+            );
+            assert!(view.resize.is_none());
+        });
+    }
+}
+
+#[test]
+fn narrow_window_vertical_drag_preserves_width_and_stays_open() {
+    for (is_right, focus_loss) in [(false, false), (false, true), (true, false), (true, true)] {
+        let prefs_path = std::env::temp_dir().join(format!(
+            "affine-desktop-vertical-resize-prefs-{}-{is_right}-{focus_loss}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&prefs_path);
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        state.prefs_path = Some(prefs_path.clone());
+        let win_w = if is_right {
+            state.set_inspector_width(520.0);
+            state.inspector_tab = Some(DocInspectorTab::Info);
+            960
+        } else {
+            state.sidebar.set_width(480.0);
+            800
+        };
+
+        let (platform, app, handle, window) =
+            crate::editor_host::tests::open_test_shell(state, win_w, 800);
+        window.request_frame();
+        let live = LiveWorkbench {
+            app,
+            handle,
+            platform,
+            window,
+        };
+        let handle_id = if is_right {
+            "desktop.inspector.resize"
+        } else {
+            "desktop.sidebar.resize"
+        };
+        let center = live.bounds(handle_id).center();
+        let x: f32 = center.x.into();
+        let y: f32 = center.y.into();
+
+        live.down(center);
+        live.window.request_frame();
+        live.move_pointer(x, y + 40.0, Some(MouseButton::Left));
+        live.window.request_frame();
+        if focus_loss {
+            live.shell(|view, _, cx| view.check_resize_active(false, cx));
+            live.window.request_frame();
+        }
+        live.window
+            .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(x), px(y + 40.0)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        live.window.request_frame();
+
+        live.shell(|view, _, _| {
+            assert!(view.state.sidebar.open);
+            if is_right {
+                assert!(view.state.inspector_tab.is_some());
+                assert_eq!(view.state.inspector_width, 520.0);
+            } else {
+                assert_eq!(view.state.sidebar.width, 480.0);
+            }
+        });
+        let prefs_text = std::fs::read_to_string(&prefs_path).unwrap_or_default();
+        assert!(!prefs_text.contains("sidebar_width"));
+        assert!(!prefs_text.contains("inspector_width"));
+        let _ = std::fs::remove_file(&prefs_path);
+    }
 }
