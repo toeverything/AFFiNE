@@ -23,6 +23,7 @@ import type { TemplateResult } from 'lit';
 import { html } from 'lit';
 import { styleMap } from 'lit/directives/style-map.js';
 
+import { isDrawioAttachment } from './drawio/utils';
 import { getAttachmentBlob, readVideoSize } from './utils';
 
 export type AttachmentEmbedConfig = {
@@ -71,6 +72,53 @@ export function AttachmentEmbedConfigExtension(
       configs.forEach(option => {
         di.addImpl(AttachmentEmbedConfigIdentifier(option.name), () => option);
       });
+    },
+  };
+}
+
+/**
+ * Embed config for draw.io attachments. `embedUrl` is the draw.io server
+ * that renders the diagram.
+ */
+function createDrawioEmbedConfig(embedUrl: string): AttachmentEmbedConfig {
+  return {
+    name: 'drawio',
+    shouldShowStatus: true,
+    check: (model, maxFileSize) =>
+      isDrawioAttachment(model) && model.props.size <= maxFileSize,
+    action: model => {
+      // Same size as other iframe embeds.
+      const bound = Bound.deserialize(model.props.xywh);
+      bound.w = EMBED_CARD_WIDTH.figma;
+      bound.h = EMBED_CARD_HEIGHT.figma;
+      model.store.updateBlock(model, {
+        embed: true,
+        style: 'figma',
+        xywh: bound.serialize(),
+      });
+    },
+    render: (model, blobUrl) =>
+      html`<affine-attachment-drawio-viewer
+        .blobUrl=${blobUrl}
+        .embedUrl=${embedUrl}
+        .name=${model.props.name}
+      ></affine-attachment-drawio-viewer>`,
+  };
+}
+
+/**
+ * Enables the embed view for draw.io attachments, rendered by the draw.io
+ * server at `embedUrl` (see https://www.drawio.com/doc/faq/embed-mode).
+ * The diagram is sent to that server, so draw.io attachments have no embed
+ * view unless this extension is registered.
+ */
+export function AttachmentDrawioEmbedExtension(
+  embedUrl: string
+): ExtensionType {
+  const config = createDrawioEmbedConfig(embedUrl);
+  return {
+    setup: di => {
+      di.addImpl(AttachmentEmbedConfigIdentifier(config.name), () => config);
     },
   };
 }

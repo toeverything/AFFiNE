@@ -1,3 +1,4 @@
+import { AttachmentDrawioEmbedExtension } from '@blocksuite/affine/blocks/attachment';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import {
   CommunityCanvasTextFonts,
@@ -28,6 +29,7 @@ export function getTestCommonExtensions(
       setting$: mockEditorSetting(),
     }),
     ParseDocUrlExtension(mockParseDocUrlService(editor.doc.workspace)),
+    AttachmentDrawioEmbedExtension('https://embed.diagrams.net/'),
     {
       setup: di => {
         di.override(DocModeProvider, mockDocModeService(editor));
