@@ -45,8 +45,9 @@ export function basicDateFilter(
       'last-30-days': now.subtract(30, 'day'),
       'this-week': now.startOf('week'),
       'this-month': now.startOf('month'),
-      // @ts-expect-error 'quarter' is not in type, but it's supported by dayjs
-      'this-quarter': now.startOf('quarter'),
+      'this-quarter': now
+        .month(Math.floor(now.month() / 3) * 3)
+        .startOf('month'),
       'this-year': now.startOf('year'),
     };
 
