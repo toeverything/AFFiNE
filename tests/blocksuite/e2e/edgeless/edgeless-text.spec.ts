@@ -164,19 +164,32 @@ test.describe('edgeless text block', () => {
     await waitNextFrame(page);
     await assertEdgelessTextModelRect(page, '4', new Bound(-25, -25, 220, 26));
 
-    await type(page, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
-    await waitNextFrame(page, 1000);
-    // just width changed
-    await assertEdgelessTextModelRect(page, '4', new Bound(-25, -25, 323, 26));
+    const container = page.locator('.edgeless-text-block-container');
+    const measureWidth = () =>
+      container.evaluate(el => el.getBoundingClientRect().width);
+    await type(page, 'a'.repeat(40));
+    await expect.poll(measureWidth).toBeGreaterThan(220);
+    const width = await measureWidth();
+    await assertEdgelessTextModelRect(
+      page,
+      '4',
+      new Bound(-25, -25, width, 26)
+    );
 
     await type(page, '\nbbb');
-    // width not changed, height changed
-    await assertEdgelessTextModelRect(page, '4', new Bound(-25, -25, 323, 50));
-    await type(page, '\nccccccccccccccccccccccccccccccccccccccccccccccccc');
-    await waitNextFrame(page, 1000);
-
-    // width and height changed
-    await assertEdgelessTextModelRect(page, '4', new Bound(-25, -25, 395, 74));
+    await assertEdgelessTextModelRect(
+      page,
+      '4',
+      new Bound(-25, -25, width, 50)
+    );
+    await type(page, '\n' + 'a'.repeat(50));
+    await expect.poll(measureWidth).toBeGreaterThan(width);
+    const maxWidth = await measureWidth();
+    await assertEdgelessTextModelRect(
+      page,
+      '4',
+      new Bound(-25, -25, maxWidth, 74)
+    );
 
     // blur, max width set to true
     await page.mouse.click(point[0] - 50, point[1], {
@@ -190,7 +203,33 @@ test.describe('edgeless text block', () => {
     await type(page, 'dddddddddddddddddddd');
     await waitNextFrame(page, 1000);
     // width not changed, height changed
-    await assertEdgelessTextModelRect(page, '4', new Bound(-25, -25, 395, 98));
+    await assertEdgelessTextModelRect(
+      page,
+      '4',
+      new Bound(-25, -25, maxWidth, 98)
+    );
+  });
+
+  test('offscreen text keeps its size when remounted at 10% zoom', async ({
+    page,
+  }) => {
+    const point = await toViewCoord(page, [0, 0]);
+    await page.mouse.dblclick(...point);
+    await type(page, 'first\nsecond');
+    await pressEscape(page);
+    const bound = new Bound(-25, -25, 220, 50);
+    await assertEdgelessTextModelRect(page, '4', bound);
+
+    await page.evaluate(() => {
+      const root = document.querySelector('affine-edgeless-root')!;
+      root.gfx.viewport.setViewport(0.1, [10000, 10000]);
+    });
+    await switchEditorMode(page);
+    await switchEditorMode(page);
+    await expect(page.locator('affine-edgeless-text')).toHaveClass(
+      /block-idle/
+    );
+    await assertEdgelessTextModelRect(page, '4', bound);
   });
 
   test('edgeless text width fixed when drag moving', async ({ page }) => {

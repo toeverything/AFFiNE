@@ -50,40 +50,24 @@ export class EdgelessTextBlockComponent extends GfxBlockComponent<EdgelessTextBl
     }
   `;
 
-  private readonly _resizeObserver = new ResizeObserver(() => {
-    if (this.store.readonly) {
-      return;
+  private readonly _resizeObserver = new ResizeObserver(([entry]) => {
+    if (this.store.readonly) return;
+
+    const { inlineSize, blockSize } = entry.borderBoxSize[0];
+    if (!blockSize) return;
+
+    const { hasMaxWidth, scale } = this.model.props;
+    const bound = Bound.deserialize(this.model.xywh);
+    bound.h = blockSize * scale;
+    if (!hasMaxWidth) {
+      bound.w = Math.max(inlineSize * scale, EDGELESS_TEXT_BLOCK_MIN_WIDTH);
     }
 
-    if (!this.model.props.hasMaxWidth) {
-      this._updateW();
+    const xywh = bound.serialize();
+    if (xywh !== this.model.xywh) {
+      this.store.updateBlock(this.model, { xywh });
     }
-
-    this._updateH();
   });
-
-  private _updateH() {
-    const bound = Bound.deserialize(this.model.xywh);
-    const rect = this._textContainer.getBoundingClientRect();
-    bound.h = rect.height / this.gfx.viewport.zoom;
-
-    this.store.updateBlock(this.model, {
-      xywh: bound.serialize(),
-    });
-  }
-
-  private _updateW() {
-    const bound = Bound.deserialize(this.model.xywh);
-    const rect = this._textContainer.getBoundingClientRect();
-    bound.w = Math.max(
-      rect.width / this.gfx.viewport.zoom,
-      EDGELESS_TEXT_BLOCK_MIN_WIDTH * this.gfx.viewport.zoom
-    );
-
-    this.store.updateBlock(this.model, {
-      xywh: bound.serialize(),
-    });
-  }
 
   private readonly _style$ = computed(() => {
     const {
@@ -175,7 +159,7 @@ export class EdgelessTextBlockComponent extends GfxBlockComponent<EdgelessTextBl
       })
     );
 
-    this._resizeObserver.observe(this._textContainer);
+    this._resizeObserver.observe(this._textContainer, { box: 'border-box' });
     disposables.add(() => {
       this._resizeObserver.disconnect();
     });
