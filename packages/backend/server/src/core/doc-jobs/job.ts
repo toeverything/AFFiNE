@@ -163,10 +163,10 @@ export class DocJobRunner {
     const groups = await this.models.doc.groupedUpdatesCount(DOC_BATCH_SIZE);
     let merged = 0;
     for (const group of groups) {
-      const historyMaxAgeMs = await this.options.historyMaxAge(
-        group.workspaceId
-      );
       try {
+        const historyMaxAgeMs = await this.options.historyMaxAge(
+          group.workspaceId
+        );
         const result = await this.runtime.compactPendingDocUpdates(
           group.workspaceId,
           group.id,

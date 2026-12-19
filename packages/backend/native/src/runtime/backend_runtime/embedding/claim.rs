@@ -17,32 +17,92 @@ async fn begin_claim(pool: &PgPool) -> RuntimeResult<Transaction<'_, Postgres>> 
 pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResult<Option<ProjectionClaim>> {
   let mut transaction = begin_claim(pool).await?;
   let claim = sqlx::query_as(
-    r#"WITH candidate AS(
-      SELECT projection.source_id,projection.index_id
-      FROM embedding_projections projection
-      JOIN embedding_sources source ON source.id=projection.source_id
-      JOIN embedding_workspace_states state ON state.workspace_id=source.workspace_id
-        AND state.active_index_id=projection.index_id
-      JOIN embedding_indexes index_fact ON index_fact.id=projection.index_id AND index_fact.health_status='ready'
-      WHERE state.runtime_state='active' AND source.deleted_at IS NULL
-      AND NOT (
-        source.source_kind='document' AND EXISTS(
-          SELECT 1 FROM ai_workspace_ignored_docs ignored
-          WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
-        )
+    r#"WITH RECURSIVE busy_workspaces AS MATERIALIZED (
+      SELECT DISTINCT idx.workspace_id
+      FROM embedding_projections r
+      JOIN embedding_indexes idx ON idx.id=r.index_id
+      WHERE r.status='running' AND r.lease_until>statement_timestamp()
+    ),
+    buckets(priority,index_id) AS (
+      (
+        SELECT p.priority,p.index_id
+        FROM embedding_projections p
+        WHERE p.status IN ('pending','retry_wait','running')
+        ORDER BY p.priority DESC,p.index_id ASC
+        LIMIT 1
       )
-      AND projection.status IN ('pending','retry_wait','running') AND(
-        projection.status='pending'
-        OR projection.status='retry_wait' AND projection.next_attempt_at<=statement_timestamp()
-        OR projection.status='running' AND projection.lease_until<=statement_timestamp())
-      AND NOT EXISTS(
-        SELECT 1 FROM embedding_projections running
-        JOIN embedding_sources running_source ON running_source.id=running.source_id
-        WHERE running.status='running' AND running.lease_until>statement_timestamp()
-          AND running_source.workspace_id=source.workspace_id)
-      ORDER BY projection.priority DESC,projection.next_attempt_at NULLS FIRST,projection.updated_at
-      FOR UPDATE OF projection SKIP LOCKED LIMIT 1
-    ),claimed AS(
+      UNION ALL
+      SELECT next_bucket.priority,next_bucket.index_id
+      FROM buckets prev
+      CROSS JOIN LATERAL (
+        SELECT candidate_bucket.priority,candidate_bucket.index_id
+        FROM (
+          (
+            SELECT p.priority,p.index_id
+            FROM embedding_projections p
+            WHERE p.status IN ('pending','retry_wait','running')
+              AND p.priority=prev.priority
+              AND p.index_id>prev.index_id
+            ORDER BY p.priority DESC,p.index_id ASC
+            LIMIT 1
+          )
+          UNION ALL
+          (
+            SELECT p.priority,p.index_id
+            FROM embedding_projections p
+            WHERE p.status IN ('pending','retry_wait','running')
+              AND p.priority<prev.priority
+            ORDER BY p.priority DESC,p.index_id ASC
+            LIMIT 1
+          )
+        ) candidate_bucket
+        ORDER BY candidate_bucket.priority DESC,candidate_bucket.index_id ASC
+        LIMIT 1
+      ) next_bucket
+    ),
+    candidate AS (
+      SELECT picked.source_id,picked.index_id
+      FROM buckets bucket
+      CROSS JOIN LATERAL (
+        SELECT index_fact.workspace_id
+        FROM embedding_indexes index_fact
+        JOIN embedding_workspace_states state
+          ON state.workspace_id=index_fact.workspace_id
+          AND state.active_index_id=index_fact.id
+          AND state.runtime_state='active'
+        WHERE index_fact.id=bucket.index_id AND index_fact.health_status='ready'
+          AND NOT EXISTS (
+            SELECT 1 FROM busy_workspaces busy
+            WHERE busy.workspace_id=index_fact.workspace_id
+          )
+        LIMIT 1
+      ) eligible
+      CROSS JOIN LATERAL (
+        SELECT projection.source_id,projection.index_id
+        FROM embedding_projections projection
+        JOIN embedding_sources source ON source.id=projection.source_id
+        WHERE projection.priority=bucket.priority
+          AND projection.index_id=bucket.index_id
+          AND projection.status IN ('pending','retry_wait','running')
+          AND source.deleted_at IS NULL
+          AND NOT (
+            source.source_kind='document' AND EXISTS (
+              SELECT 1 FROM ai_workspace_ignored_docs ignored
+              WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
+            )
+          )
+          AND (
+            projection.status='pending'
+            OR (projection.status='retry_wait' AND projection.next_attempt_at<=statement_timestamp())
+            OR (projection.status='running' AND projection.lease_until<=statement_timestamp())
+          )
+        ORDER BY projection.priority DESC,projection.index_id ASC,
+          projection.next_attempt_at NULLS FIRST,projection.updated_at
+        FOR UPDATE OF projection SKIP LOCKED LIMIT 1
+      ) picked
+      LIMIT 1
+    ),
+    claimed AS (
       UPDATE embedding_projections projection SET
         status='running',lease_owner=$1,lease_token=projection.lease_token+1,
         lease_until=clock_timestamp()+interval '5 minutes',updated_at=now()

@@ -764,6 +764,7 @@ export class DocModel extends BaseModel {
       where: {
         workspaceId,
         summary: null,
+        lifecycleState: null,
       },
       select: {
         docId: true,

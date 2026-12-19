@@ -104,7 +104,7 @@ fn search_operation_output(result: RuntimeResult<serde_json::Value>) -> SearchOp
           RuntimeError::SearchPermissionUnavailable => "permission_syncing",
           RuntimeError::SearchIndexNotReady => "index_not_ready",
           RuntimeError::SearchPermissionSyncing => "permission_syncing",
-          RuntimeError::SearchIndexFailed(_) => "index_failed",
+          RuntimeError::SearchIndexFailed(_) | RuntimeError::SearchSourceInvalid(_) => "index_failed",
           RuntimeError::SearchProviderUnavailable => "provider_unavailable",
           RuntimeError::SearchUnsupportedQuery => "unsupported_query",
           RuntimeError::InvalidInput(_) | RuntimeError::Json { .. } => "invalid_request",
@@ -351,3 +351,18 @@ pub(super) async fn try_lock_current_doc_read(
 }
 
 pub(super) use super::{CurrentDoc, CurrentDocUpdate};
+
+#[cfg(test)]
+mod search_output_tests {
+  use super::*;
+
+  #[test]
+  fn search_operation_output_maps_source_invalid_to_index_failed() {
+    let output = search_operation_output(Err(RuntimeError::SearchSourceInvalid(
+      "corrupt root snapshot".to_string(),
+    )));
+    assert!(!output.ok);
+    assert!(output.value.is_none());
+    assert_eq!(output.error_code.as_deref(), Some("index_failed"));
+  }
+}

@@ -106,9 +106,9 @@ export class WorkspacesController {
     @Query('timestampMs') timestampMs: string | undefined,
     @Res() res: Response
   ) {
+    res.setHeader('cache-control', 'private, no-store');
     const source = this.blobSource(workspaceId, sourceType, docId, timestampMs);
     const manifest = await this.runtime.getDocBlobManifestV1(user?.id, source);
-    res.setHeader('cache-control', 'private, no-store');
     return res.json(manifest);
   }
 
@@ -120,6 +120,7 @@ export class WorkspacesController {
     @Query('limit') rawLimit: string | undefined,
     @Res() res: Response
   ) {
+    res.setHeader('cache-control', 'private, no-store');
     const limit = rawLimit === undefined ? undefined : Number(rawLimit);
     const manifest = await this.runtime.getReadableWorkspaceBlobManifestV1({
       actorUserId: user.id,
@@ -127,7 +128,6 @@ export class WorkspacesController {
       cursor,
       limit: Number.isInteger(limit) ? limit : undefined,
     });
-    res.setHeader('cache-control', 'private, no-store');
     return res.json(manifest);
   }
 
@@ -143,12 +143,12 @@ export class WorkspacesController {
     @Query('timestampMs') timestampMs: string | undefined,
     @Res() res: Response
   ) {
+    res.setHeader('cache-control', 'private, no-store');
     const source = this.blobSource(workspaceId, sourceType, docId, timestampMs);
     const blob = await this.runtime.openBlobV1(user?.id, source, name);
     res.setHeader('content-type', blob.mime);
     res.setHeader('content-length', blob.size);
     res.setHeader('last-modified', new Date(blob.lastModifiedMs).toUTCString());
-    res.setHeader('cache-control', 'private, no-store');
     applyAttachHeaders(res, { contentType: blob.mime, filename: name });
     const body = Readable.from(
       (async function* (runtime: BackendRuntimeProvider) {

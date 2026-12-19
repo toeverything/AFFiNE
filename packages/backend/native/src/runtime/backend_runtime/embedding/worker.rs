@@ -70,7 +70,7 @@ pub(super) fn start(service: Arc<EmbeddingService>) -> WorkerHandle {
   let (stop, mut stopping) = watch::channel(false);
   let owner = format!("{}:{}", std::process::id(), Uuid::new_v4());
   let task = tokio::spawn(async move {
-    let mut next_gc = Instant::now();
+    let mut next_gc = Instant::now() + Duration::from_secs(300);
     let mut retry_secs = 0;
     let mut probe = None;
     let mut claim = None;
@@ -115,10 +115,40 @@ pub(super) fn start(service: Arc<EmbeddingService>) -> WorkerHandle {
   WorkerHandle { stop, task }
 }
 
+async fn maybe_gc(service: &EmbeddingService, next_gc: &mut Instant) {
+  if Instant::now() < *next_gc {
+    return;
+  }
+  *next_gc = Instant::now() + Duration::from_secs(300);
+  match service.gc().await {
+    Ok(result) if result.indexes > 0 || result.chunks > 0 => {
+      eprintln!(
+        "embedding garbage collection removed {} indexes and {} chunks",
+        result.indexes, result.chunks
+      );
+    }
+    Ok(_) => {}
+    Err(error) => eprintln!("embedding garbage collection failed: {error}"),
+  }
+}
+
 async fn process_next(
   service: &EmbeddingService,
   owner: &str,
   next_gc: &mut Instant,
+  active_probe: &mut Option<IndexProbeClaim>,
+  active_claim: &mut Option<ProjectionClaim>,
+) -> RuntimeResult<()> {
+  let outcome = process_work(service, owner, active_probe, active_claim).await;
+  if outcome.is_ok() {
+    maybe_gc(service, next_gc).await;
+  }
+  outcome
+}
+
+async fn process_work(
+  service: &EmbeddingService,
+  owner: &str,
   active_probe: &mut Option<IndexProbeClaim>,
   active_claim: &mut Option<ProjectionClaim>,
 ) -> RuntimeResult<()> {
@@ -141,16 +171,6 @@ async fn process_next(
   }
   *active_claim = service.claim(owner).await?;
   let Some(claim) = active_claim.as_ref() else {
-    if Instant::now() >= *next_gc {
-      *next_gc = Instant::now() + Duration::from_secs(300);
-      let result = service.gc().await?;
-      if result.indexes > 0 || result.chunks > 0 {
-        eprintln!(
-          "embedding garbage collection removed {} indexes and {} chunks",
-          result.indexes, result.chunks
-        );
-      }
-    }
     return Ok(());
   };
   match materialize(service, claim).await {

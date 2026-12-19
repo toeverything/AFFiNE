@@ -169,15 +169,13 @@ export class CopilotTranscriptionService {
     workspaceId: string,
     blobId: string,
     blobs: FileUpload[],
-    input?: TranscriptionSubmitInput,
-    personal?: boolean
+    input?: TranscriptionSubmitInput
   ): Promise<TranscriptionJob> {
     const existingTask = await this.models.copilotTranscriptTask.getWithUser(
       userId,
       workspaceId,
       undefined,
-      blobId,
-      personal
+      blobId
     );
     if (
       existingTask &&
@@ -208,11 +206,10 @@ export class CopilotTranscriptionService {
       dispatchGeneration: generation,
       inputSnapshot: {
         ...payload,
-        scopeMode: personal ? 'personal' : 'canonical',
+        scopeMode: 'canonical',
       },
       publicMeta: this.buildTaskPublicMeta(payload),
       protectedResult: payload,
-      personal,
     });
 
     this.publishTaskChanged(workspaceId, task.id, AiJobStatus.pending);

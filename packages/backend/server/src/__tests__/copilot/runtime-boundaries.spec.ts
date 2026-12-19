@@ -62,10 +62,7 @@ import {
 } from '../../plugins/copilot/runtime/tool/footnotes';
 import { NativeProviderAdapter } from '../../plugins/copilot/runtime/tool/native-adapter';
 import { TurnOrchestrator } from '../../plugins/copilot/runtime/turn-orchestrator';
-import {
-  ChatSession,
-  type ChatSessionService,
-} from '../../plugins/copilot/session';
+import { ChatSession, ChatSessionService } from '../../plugins/copilot/session';
 import { CopilotStorage } from '../../plugins/copilot/storage';
 import {
   createArtifactReadTool,
@@ -1561,6 +1558,71 @@ test('title policy and cron retain background-work invariants', async t => {
   t.deepEqual(calls, []);
   await cron.generateMissingTitles();
   t.snapshot(calls);
+});
+
+test('generateSessionTitle uses stored conversation and turns without resolving original prompt', async t => {
+  const setTitleCalls: unknown[] = [];
+  const promptsGetCalls: string[] = [];
+  const service = new ChatSessionService(
+    {
+      copilotSession: {
+        setTitleIfAbsent: async (input: unknown) => {
+          setTitleCalls.push(input);
+          return true;
+        },
+      },
+    } as unknown as Models,
+    {
+      getForBackground: async () => ({
+        promptName: 'Retired Prompt Name',
+        conversation: {
+          sessionId: 'session-retired',
+          userId: 'user-1',
+          workspaceId: 'workspace-1',
+          title: null,
+        },
+        turns: [
+          { id: 't1', role: 'user', content: 'Hello world' },
+          { id: 't2', role: 'assistant', content: 'Hi there' },
+        ],
+        focus: { docId: null },
+      }),
+    } as never,
+    {
+      shouldGenerateTitle: () => true,
+      buildTitlePromptContent: () => 'User: Hello world\nAssistant: Hi there',
+    } as never,
+    {
+      get: async (name: string) => {
+        promptsGetCalls.push(name);
+        throw new Error(`unexpected prompt lookup: ${name}`);
+      },
+    } as never,
+    {
+      runText: async () => '  Greeting Title  ',
+    } as never,
+    {
+      acquire: async () => ({
+        [Symbol.asyncDispose]: async () => {},
+      }),
+    } as never
+  );
+
+  await service.generateSessionTitle({
+    sessionId: 'session-retired',
+    userId: 'user-1',
+    workspaceId: 'workspace-1',
+  });
+
+  t.deepEqual(promptsGetCalls, []);
+  t.deepEqual(setTitleCalls, [
+    {
+      userId: 'user-1',
+      sessionId: 'session-retired',
+      workspaceId: 'workspace-1',
+      title: 'Greeting Title',
+    },
+  ]);
 });
 
 test.serial(

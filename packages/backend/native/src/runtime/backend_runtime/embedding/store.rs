@@ -329,25 +329,48 @@ pub(super) async fn fail_projection(
 }
 
 pub(super) async fn gc(pool: &PgPool) -> RuntimeResult<EmbeddingGcResult> {
+  let mut transaction = pool
+    .begin()
+    .await
+    .map_err(|error| RuntimeError::database("begin embedding gc failed", error))?;
+  sqlx::query("SET LOCAL statement_timeout = '5s'")
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| RuntimeError::database("set embedding gc timeout failed", error))?;
   let chunks = sqlx::query(
-    r#"DELETE FROM embedding_chunks chunk WHERE chunk.created_at<clock_timestamp()-interval '1 hour'
-    AND NOT EXISTS(SELECT 1 FROM embedding_projections projection
-      WHERE projection.source_id=chunk.source_id AND projection.index_id=chunk.index_id
-        AND projection.active_generation_token=chunk.generation_token)"#,
+    r#"DELETE FROM embedding_chunks
+    WHERE ctid IN (
+      SELECT chunk.ctid
+      FROM embedding_chunks chunk
+      WHERE chunk.created_at<clock_timestamp()-interval '1 hour'
+        AND NOT EXISTS(SELECT 1 FROM embedding_projections projection
+          WHERE projection.source_id=chunk.source_id AND projection.index_id=chunk.index_id
+            AND projection.active_generation_token=chunk.generation_token)
+      LIMIT 5000
+    )"#,
   )
-  .execute(pool)
+  .execute(&mut *transaction)
   .await
   .map_err(|error| RuntimeError::database("delete inactive embedding chunks failed", error))?
   .rows_affected();
   let indexes = sqlx::query(
-    r#"DELETE FROM embedding_indexes index_fact
-    WHERE index_fact.inactive_at<clock_timestamp()-interval '7 days'
-      AND NOT EXISTS(SELECT 1 FROM embedding_workspace_states state WHERE state.active_index_id=index_fact.id)"#,
+    r#"DELETE FROM embedding_indexes
+    WHERE id IN (
+      SELECT index_fact.id
+      FROM embedding_indexes index_fact
+      WHERE index_fact.inactive_at<clock_timestamp()-interval '7 days'
+        AND NOT EXISTS(SELECT 1 FROM embedding_workspace_states state WHERE state.active_index_id=index_fact.id)
+      LIMIT 10
+    )"#,
   )
-  .execute(pool)
+  .execute(&mut *transaction)
   .await
   .map_err(|error| RuntimeError::database("delete inactive embedding indexes failed", error))?
   .rows_affected();
+  transaction
+    .commit()
+    .await
+    .map_err(|error| RuntimeError::database("commit embedding gc failed", error))?;
   Ok(EmbeddingGcResult { indexes, chunks })
 }
 
@@ -1000,5 +1023,313 @@ mod tests {
     .execute(&pool)
     .await
     .unwrap();
+  }
+
+  #[tokio::test]
+  async fn claim_projection_preserves_priority_order_and_skips_ineligible_buckets_at_scale() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return;
+    };
+    let _guard = crate::runtime::migrations::EMBEDDING_TEST_LOCK.lock().await;
+    let pool = PgPool::connect(&database_url).await.unwrap();
+    assert!(
+      crate::runtime::migrations::migrate_embedding_tables(&pool)
+        .await
+        .enabled
+    );
+    let prefix = format!("claim-scale-{}", Uuid::new_v4().simple());
+
+    // Bulk-insert 2,050 low-priority workspaces/indexes so PG planner sees
+    // >=2000 buckets.
+    sqlx::query(
+      r#"WITH ws AS (
+        SELECT $1 || '-lo-' || lpad(g::text, 4, '0') AS workspace_id, g
+        FROM generate_series(1, 2050) g
+      ),
+      ins_ws AS (
+        INSERT INTO workspaces(id) SELECT workspace_id FROM ws
+      ),
+      ins_idx AS (
+        INSERT INTO embedding_indexes(
+          id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,contract_version,health_status
+        )
+        SELECT gen_random_uuid(),workspace_id,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready'
+        FROM ws
+        RETURNING id, workspace_id
+      ),
+      ins_state AS (
+        INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id)
+        SELECT workspace_id,'active',id FROM ins_idx
+      ),
+      ins_src AS (
+        INSERT INTO embedding_sources(
+          id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,recipe_revision,document_projection
+        )
+        SELECT gen_random_uuid(),workspace_id,'document','doc-lo','1','1','1','{}'::jsonb FROM ins_idx
+        RETURNING id, workspace_id
+      )
+      INSERT INTO embedding_projections(source_id,index_id,status,priority)
+      SELECT s.id, i.id, 'pending', 0
+      FROM ins_src s JOIN ins_idx i ON i.workspace_id = s.workspace_id"#,
+    )
+    .bind(&prefix)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Create high-priority ineligible head buckets: disabled, inactive index,
+    // busy workspace.
+    let ws_disabled = format!("{prefix}-hi-disabled");
+    let ws_inactive = format!("{prefix}-hi-inactive");
+    let ws_busy = format!("{prefix}-hi-busy");
+    let ws_target = format!("{prefix}-hi-target");
+    for ws in [&ws_disabled, &ws_inactive, &ws_busy, &ws_target] {
+      sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
+        .bind(ws)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Disabled workspace at priority 2000.
+    let disabled_idx: Uuid = sqlx::query_scalar(
+      "INSERT INTO \
+       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
+       contract_version,health_status) \
+       VALUES(gen_random_uuid(),$1,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready') RETURNING id",
+    )
+    .bind(&ws_disabled)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'disabled',$2)",
+    )
+    .bind(&ws_disabled)
+    .bind(disabled_idx)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let disabled_src: Uuid = sqlx::query_scalar(
+      "INSERT INTO \
+       embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,recipe_revision,\
+       document_projection) VALUES(gen_random_uuid(),$1,'document','doc-disabled','1','1','1','{}'::jsonb) RETURNING \
+       id",
+    )
+    .bind(&ws_disabled)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO embedding_projections(source_id,index_id,status,priority) VALUES($1,$2,'pending',2000)")
+      .bind(disabled_src)
+      .bind(disabled_idx)
+      .execute(&pool)
+      .await
+      .unwrap();
+
+    // Non-active index at priority 1800.
+    let inactive_idx: Uuid = sqlx::query_scalar(
+      "INSERT INTO \
+       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
+       contract_version,health_status) \
+       VALUES(gen_random_uuid(),$1,'fp-old','managed','openai','text-embedding-3-small','ep',1024,1,'ready') \
+       RETURNING id",
+    )
+    .bind(&ws_inactive)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let active_other_idx: Uuid = sqlx::query_scalar(
+      "INSERT INTO \
+       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
+       contract_version,health_status) \
+       VALUES(gen_random_uuid(),$1,'fp-new','managed','openai','text-embedding-3-small','ep',1024,1,'ready') \
+       RETURNING id",
+    )
+    .bind(&ws_inactive)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'active',$2)",
+    )
+    .bind(&ws_inactive)
+    .bind(active_other_idx)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let inactive_src: Uuid = sqlx::query_scalar(
+      "INSERT INTO \
+       embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,recipe_revision,\
+       document_projection) VALUES(gen_random_uuid(),$1,'document','doc-inactive','1','1','1','{}'::jsonb) RETURNING \
+       id",
+    )
+    .bind(&ws_inactive)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO embedding_projections(source_id,index_id,status,priority) VALUES($1,$2,'pending',1800)")
+      .bind(inactive_src)
+      .bind(inactive_idx)
+      .execute(&pool)
+      .await
+      .unwrap();
+
+    // Busy workspace (active running lease) at priority 1500.
+    let busy_idx: Uuid = sqlx::query_scalar(
+      "INSERT INTO \
+       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
+       contract_version,health_status) \
+       VALUES(gen_random_uuid(),$1,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready') RETURNING id",
+    )
+    .bind(&ws_busy)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'active',$2)",
+    )
+    .bind(&ws_busy)
+    .bind(busy_idx)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (doc_key, status, lease_live) in [
+      ("doc-busy-running", "running", true),
+      ("doc-busy-pending", "pending", false),
+    ] {
+      let src_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO \
+         embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,\
+         recipe_revision,document_projection) VALUES(gen_random_uuid(),$1,'document',$2,'1','1','1','{}'::jsonb) \
+         RETURNING id",
+      )
+      .bind(&ws_busy)
+      .bind(doc_key)
+      .fetch_one(&pool)
+      .await
+      .unwrap();
+      sqlx::query(
+        "INSERT INTO embedding_projections(source_id,index_id,status,priority,lease_owner,lease_until) \
+         VALUES($1,$2,$3,1500,CASE WHEN $4 THEN 'other-worker' ELSE NULL END,CASE WHEN $4 THEN \
+         clock_timestamp()+interval '5 minutes' ELSE NULL END)",
+      )
+      .bind(src_id)
+      .bind(busy_idx)
+      .bind(status)
+      .bind(lease_live)
+      .execute(&pool)
+      .await
+      .unwrap();
+    }
+
+    // Target high-priority bucket (priority 1000) containing 3 blocked rows + 1
+    // claimable row.
+    let target_idx: Uuid = sqlx::query_scalar(
+      "INSERT INTO \
+       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
+       contract_version,health_status) \
+       VALUES(gen_random_uuid(),$1,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready') RETURNING id",
+    )
+    .bind(&ws_target)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'active',$2)",
+    )
+    .bind(&ws_target)
+    .bind(target_idx)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (doc_key, deleted, ignored, retry_future) in [
+      ("doc-deleted", true, false, false),
+      ("doc-ignored", false, true, false),
+      ("doc-retry-future", false, false, true),
+      ("doc-claimable", false, false, false),
+    ] {
+      let src_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO \
+         embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,\
+         recipe_revision,document_projection,deleted_at) \
+         VALUES(gen_random_uuid(),$1,'document',$2,'1','1','1','{}'::jsonb,CASE WHEN $3 THEN now() ELSE NULL END) \
+         RETURNING id",
+      )
+      .bind(&ws_target)
+      .bind(doc_key)
+      .bind(deleted)
+      .fetch_one(&pool)
+      .await
+      .unwrap();
+      if ignored {
+        sqlx::query("INSERT INTO ai_workspace_ignored_docs(workspace_id,doc_id) VALUES($1,$2)")
+          .bind(&ws_target)
+          .bind(doc_key)
+          .execute(&pool)
+          .await
+          .unwrap();
+      }
+      sqlx::query(
+        "INSERT INTO embedding_projections(source_id,index_id,status,priority,next_attempt_at) VALUES($1,$2,CASE WHEN \
+         $3 THEN 'retry_wait' ELSE 'pending' END,1000,CASE WHEN $3 THEN clock_timestamp()+interval '1 hour' ELSE NULL \
+         END)",
+      )
+      .bind(src_id)
+      .bind(target_idx)
+      .bind(retry_future)
+      .execute(&pool)
+      .await
+      .unwrap();
+    }
+
+    sqlx::query("ANALYZE embedding_indexes, embedding_workspace_states, embedding_sources, embedding_projections")
+      .execute(&pool)
+      .await
+      .unwrap();
+
+    let claimed = claim_projection(&pool, "scale-worker")
+      .await
+      .unwrap()
+      .expect("high-priority claimable row must be claimed");
+    assert_eq!(claimed.workspace_id, ws_target);
+    assert_eq!(claimed.source_key, "doc-claimable");
+
+    // Next claim must skip ws_target (now busy) and claim one of the priority-0
+    // workspaces.
+    let next = claim_projection(&pool, "scale-worker")
+      .await
+      .unwrap()
+      .expect("next claim must fall through to low-priority bucket");
+    assert!(next.workspace_id.starts_with(&format!("{prefix}-lo-")));
+
+    // Clean up all test rows.
+    let pattern = format!("{prefix}-%");
+    sqlx::query("DELETE FROM ai_workspace_ignored_docs WHERE workspace_id LIKE $1")
+      .bind(&pattern)
+      .execute(&pool)
+      .await
+      .unwrap();
+    sqlx::query("DELETE FROM embedding_sources WHERE workspace_id LIKE $1")
+      .bind(&pattern)
+      .execute(&pool)
+      .await
+      .unwrap();
+    sqlx::query("DELETE FROM embedding_workspace_states WHERE workspace_id LIKE $1")
+      .bind(&pattern)
+      .execute(&pool)
+      .await
+      .unwrap();
+    sqlx::query("DELETE FROM embedding_indexes WHERE workspace_id LIKE $1")
+      .bind(&pattern)
+      .execute(&pool)
+      .await
+      .unwrap();
+    sqlx::query("DELETE FROM workspaces WHERE id LIKE $1")
+      .bind(&pattern)
+      .execute(&pool)
+      .await
+      .unwrap();
   }
 }

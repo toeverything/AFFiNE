@@ -26,8 +26,8 @@ use self::{
   cache::BlobRefCache,
   store::BlobAccessStore,
   types::{
-    BlobReadRequestV1, DocManifestOutputV1, DocManifestRequestV1, LoadedSource, ManifestEntry,
-    WorkspaceManifestOutputV1, WorkspaceManifestRequestV1,
+    BlobReadRequestV1, DocManifestOutputV1, DocManifestRequestV1, ManifestEntry, WorkspaceManifestOutputV1,
+    WorkspaceManifestRequestV1,
   },
 };
 use super::{
@@ -45,6 +45,18 @@ const SOURCE_PAGE_LIMIT: i64 = 32;
 const KEY_BATCH_LIMIT: usize = 256;
 const STREAM_CHUNK_BYTES: usize = 256 * 1024;
 const MAX_ACTIVE_STREAMS: usize = 512;
+const MAX_CURRENT_DOC_RETRIES: usize = 2;
+
+pub(super) fn is_blob_source_changed(error: &RuntimeError) -> bool {
+  matches!(error, RuntimeError::InvalidState(message) if message == "blob_source_changed")
+}
+
+pub(super) fn max_source_change_retries(source: &SourceIdentity) -> usize {
+  match source {
+    SourceIdentity::CurrentDoc { .. } => MAX_CURRENT_DOC_RETRIES,
+    SourceIdentity::History { .. } => 0,
+  }
+}
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,12 +85,19 @@ fn encode_manifest_cursor(entry: &ManifestEntry) -> String {
     .expect("manifest cursor is serializable"),
   )
 }
+#[cfg(test)]
+type BeforeConfirmHook = Box<dyn FnMut(usize) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
 pub(super) struct BlobAccessService {
   store: BlobAccessStore,
   authorizer: PermissionAuthorizer,
   cache: BlobRefCache,
   storage: Arc<ObjectStorageService>,
   streams: Mutex<HashMap<Uuid, Arc<Mutex<BlobStream>>>>,
+  #[cfg(test)]
+  source_loads: std::sync::atomic::AtomicUsize,
+  #[cfg(test)]
+  before_confirm: Mutex<Option<BeforeConfirmHook>>,
 }
 
 impl BlobAccessService {
@@ -94,24 +113,92 @@ impl BlobAccessService {
       cache: BlobRefCache::new(telemetry),
       storage,
       streams: Mutex::new(HashMap::new()),
+      #[cfg(test)]
+      source_loads: std::sync::atomic::AtomicUsize::new(0),
+      #[cfg(test)]
+      before_confirm: Mutex::new(None),
+    }
+  }
+
+  #[cfg(test)]
+  pub(super) fn source_loads(&self) -> usize {
+    self.source_loads.load(std::sync::atomic::Ordering::Relaxed)
+  }
+
+  #[cfg(test)]
+  pub(super) async fn set_before_confirm_hook(&self, hook: Option<BeforeConfirmHook>) {
+    *self.before_confirm.lock().await = hook;
+  }
+
+  #[cfg(test)]
+  pub(super) async fn run_before_confirm_hook(&self, attempt: usize) {
+    let future = {
+      let mut guard = self.before_confirm.lock().await;
+      guard.as_mut().map(|hook| hook(attempt))
+    };
+    if let Some(future) = future {
+      future.await;
     }
   }
 
   async fn manifest(&self, actor_user_id: Option<&str>, source: SourceIdentity) -> RuntimeResult<DocManifestOutputV1> {
-    let loaded = self.authorize_and_load(actor_user_id, source).await?;
-    let refs = self
-      .cache
-      .refs(loaded.clone(), || {
-        self.confirm_source(actor_user_id, &loaded.identity, &loaded.stamp)
-      })
-      .await?;
     let entries = self
-      .verify_and_metadata(actor_user_id, &loaded.identity, &loaded.stamp, &refs, None, None)
+      .resolve_manifest_entries(actor_user_id, &source, None, None)
       .await?;
     Ok(DocManifestOutputV1 {
       version: MANIFEST_VERSION,
       entries,
     })
+  }
+
+  async fn resolve_manifest_entries(
+    &self,
+    actor_user_id: Option<&str>,
+    source: &SourceIdentity,
+    after_key: Option<&str>,
+    limit: Option<i64>,
+  ) -> RuntimeResult<Vec<ManifestEntry>> {
+    let max_retries = max_source_change_retries(source);
+    let mut attempt = 0;
+    loop {
+      let mut transaction = self.store.begin_snapshot().await?;
+      self.authorize_source(&mut transaction, actor_user_id, source).await?;
+      let stamp = BlobAccessStore::load_stamp(&mut transaction, source).await?;
+      if let Some(refs) = self.cache.lookup(source, &stamp).await {
+        let entries = Self::live_metadata_in(&mut transaction, source, &refs, after_key, limit).await?;
+        transaction
+          .commit()
+          .await
+          .map_err(|error| RuntimeError::database("commit blob manifest cache hit", error))?;
+        return Ok(entries);
+      }
+      #[cfg(test)]
+      self.source_loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      let loaded = BlobAccessStore::load_source(&mut transaction, source).await?;
+      transaction
+        .commit()
+        .await
+        .map_err(|error| RuntimeError::database("commit blob source snapshot", error))?;
+      let expected_stamp = loaded.stamp.clone();
+      #[cfg(test)]
+      self.run_before_confirm_hook(attempt).await;
+      let result = self
+        .cache
+        .parse_and_confirm(loaded, |refs| async move {
+          self
+            .verify_and_metadata(actor_user_id, source, &expected_stamp, &refs, after_key, limit)
+            .await
+        })
+        .await;
+      match result {
+        Ok((_, entries)) => return Ok(entries),
+        Err(error) if is_blob_source_changed(&error) && attempt < max_retries => {
+          attempt += 1;
+          continue;
+        }
+        Err(error) => return Err(error),
+      }
+    }
   }
 
   async fn workspace_manifest(&self, request: WorkspaceManifestRequestV1) -> RuntimeResult<WorkspaceManifestOutputV1> {
@@ -188,32 +275,19 @@ impl BlobAccessService {
         .map_err(|error| RuntimeError::database("commit workspace blob source snapshot", error))?;
 
       for doc_id in readable_source_ids {
-        let source = self
-          .authorize_and_load(
-            Some(&request.actor_user_id),
-            SourceIdentity::CurrentDoc {
-              workspace_id: request.workspace_id.clone(),
-              doc_id,
-            },
-          )
-          .await?;
-        let refs = self
-          .cache
-          .refs(source.clone(), || {
-            self.confirm_source(Some(&request.actor_user_id), &source.identity, &source.stamp)
-          })
-          .await?;
+        let source = SourceIdentity::CurrentDoc {
+          workspace_id: request.workspace_id.clone(),
+          doc_id,
+        };
         let remaining = usize::try_from(limit).expect("manifest limit fits usize") + 1 - entries.len();
         let after_key = cursor
           .as_ref()
-          .filter(|cursor| cursor.doc_id == source.identity.doc_id())
+          .filter(|cursor| cursor.doc_id == source.doc_id())
           .map(|cursor| cursor.key.as_str());
         let source_entries = self
-          .verify_and_metadata(
+          .resolve_manifest_entries(
             Some(&request.actor_user_id),
-            &source.identity,
-            &source.stamp,
-            &refs,
+            &source,
             after_key,
             Some(i64::try_from(remaining).expect("manifest page size fits i64")),
           )
@@ -236,19 +310,23 @@ impl BlobAccessService {
     })
   }
 
-  async fn authorize_and_load(
-    &self,
-    actor_user_id: Option<&str>,
-    source: SourceIdentity,
-  ) -> RuntimeResult<LoadedSource> {
-    let mut transaction = self.store.begin_snapshot().await?;
-    self.authorize_source(&mut transaction, actor_user_id, &source).await?;
-    let loaded = BlobAccessStore::load_source(&mut transaction, &source).await?;
-    transaction
-      .commit()
-      .await
-      .map_err(|error| RuntimeError::database("commit blob source snapshot", error))?;
-    Ok(loaded)
+  async fn live_metadata_in(
+    transaction: &mut Transaction<'_, Postgres>,
+    source: &SourceIdentity,
+    keys: &[Box<str>],
+    after_key: Option<&str>,
+    limit: Option<i64>,
+  ) -> RuntimeResult<Vec<ManifestEntry>> {
+    let mut metadata = Vec::new();
+    for keys in keys.chunks(KEY_BATCH_LIMIT) {
+      let remaining = limit.map(|limit| limit.saturating_sub(i64::try_from(metadata.len()).unwrap_or(limit)));
+      if remaining == Some(0) {
+        break;
+      }
+      let keys = keys.iter().map(ToString::to_string).collect::<Vec<_>>();
+      metadata.extend(BlobAccessStore::live_metadata(transaction, source, &keys, after_key, remaining).await?);
+    }
+    Ok(metadata)
   }
 
   async fn verify_and_metadata(
@@ -267,39 +345,12 @@ impl BlobAccessService {
       self.cache.invalidate(source).await;
       return Err(RuntimeError::invalid_state("blob_source_changed"));
     }
-    let mut metadata = Vec::new();
-    for keys in keys.chunks(KEY_BATCH_LIMIT) {
-      let remaining = limit.map(|limit| limit.saturating_sub(i64::try_from(metadata.len()).unwrap_or(limit)));
-      if remaining == Some(0) {
-        break;
-      }
-      let keys = keys.iter().map(ToString::to_string).collect::<Vec<_>>();
-      metadata.extend(BlobAccessStore::live_metadata(&mut transaction, source, &keys, after_key, remaining).await?);
-    }
+    let metadata = Self::live_metadata_in(&mut transaction, source, keys, after_key, limit).await?;
     transaction
       .commit()
       .await
       .map_err(|error| RuntimeError::database("commit blob authorization verification", error))?;
     Ok(metadata)
-  }
-
-  async fn confirm_source(
-    &self,
-    actor_user_id: Option<&str>,
-    source: &SourceIdentity,
-    expected_stamp: &str,
-  ) -> RuntimeResult<()> {
-    let mut transaction = self.store.begin_snapshot().await?;
-    self.authorize_source(&mut transaction, actor_user_id, source).await?;
-    if BlobAccessStore::load_stamp(&mut transaction, source).await? != expected_stamp {
-      self.cache.invalidate(source).await;
-      return Err(RuntimeError::invalid_state("blob_source_changed"));
-    }
-    transaction
-      .commit()
-      .await
-      .map_err(|error| RuntimeError::database("commit blob source confirmation", error))?;
-    Ok(())
   }
 
   async fn authorize_source(
