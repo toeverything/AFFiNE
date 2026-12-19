@@ -192,36 +192,42 @@ export class DocsService extends Service {
   async addLinkedDoc(targetDocId: string, linkedDocId: string) {
     const { doc, release } = this.open(targetDocId);
     const disposePriorityLoad = doc.addPriorityLoad(10);
-    await doc.waitForSyncReady();
-    disposePriorityLoad();
-    const text = new Text([
-      {
-        insert: ' ',
-        attributes: {
-          reference: {
-            type: 'LinkedPage',
-            pageId: linkedDocId,
+    try {
+      await doc.waitForSyncReady();
+      const text = new Text([
+        {
+          insert: ' ',
+          attributes: {
+            reference: {
+              type: 'LinkedPage',
+              pageId: linkedDocId,
+            },
           },
         },
-      },
-    ] as DeltaInsert<AffineTextAttributes>[]);
-    const [frame] = doc.blockSuiteDoc.getBlocksByFlavour('affine:note');
-    frame &&
-      doc.blockSuiteDoc.addBlock(
-        'affine:paragraph' as never, // TODO(eyhn): fix type
-        { text },
-        frame.id
-      );
-    release();
+      ] as DeltaInsert<AffineTextAttributes>[]);
+      const [frame] = doc.blockSuiteDoc.getBlocksByFlavour('affine:note');
+      frame &&
+        doc.blockSuiteDoc.addBlock(
+          'affine:paragraph' as never, // TODO(eyhn): fix type
+          { text },
+          frame.id
+        );
+    } finally {
+      disposePriorityLoad();
+      release();
+    }
   }
 
   async changeDocTitle(docId: string, newTitle: string) {
     const { doc, release } = this.open(docId);
     const disposePriorityLoad = doc.addPriorityLoad(10);
-    await doc.waitForSyncReady();
-    disposePriorityLoad();
-    doc.changeDocTitle(newTitle);
-    release();
+    try {
+      await doc.waitForSyncReady();
+      doc.changeDocTitle(newTitle);
+    } finally {
+      disposePriorityLoad();
+      release();
+    }
   }
 
   async duplicate(sourceDocId: string, _targetDocId?: string) {
@@ -237,79 +243,84 @@ export class DocsService extends Service {
 
     const { release: sourceRelease, doc: sourceDoc } = this.open(sourceDocId);
     const { release: targetRelease, doc: targetDoc } = this.open(targetDocId);
-    await sourceDoc.waitForSyncReady();
-
-    // duplicate doc content
+    // waitForSyncReady() rejects when the doc is removed before it
+    // finishes loading, so the references are released in a `finally`
     try {
-      const sourceBsDoc = this.store.getBlockSuiteDoc(sourceDocId);
-      const targetBsDoc = this.store.getBlockSuiteDoc(targetDocId);
-      if (!sourceBsDoc) throw new Error('Source doc not found');
-      if (!targetBsDoc) throw new Error('Target doc not found');
+      await sourceDoc.waitForSyncReady();
 
-      // clear the target doc (both surface and note)
-      targetBsDoc.root?.children.forEach(child =>
-        targetBsDoc.deleteBlock(child)
-      );
+      // duplicate doc content
+      try {
+        const sourceBsDoc = this.store.getBlockSuiteDoc(sourceDocId);
+        const targetBsDoc = this.store.getBlockSuiteDoc(targetDocId);
+        if (!sourceBsDoc) throw new Error('Source doc not found');
+        if (!targetBsDoc) throw new Error('Target doc not found');
 
-      const collection = this.store.getBlocksuiteCollection();
-      const transformer = new Transformer({
-        schema: getAFFiNEWorkspaceSchema(),
-        blobCRUD: collection.blobSync,
-        docCRUD: {
-          create: (id: string) => {
-            this.createDoc({ id });
-            const store = collection.getDoc(id)?.getStore({ id });
-            if (!store) {
-              throw new Error('Failed to create doc');
-            }
-            return store;
+        // clear the target doc (both surface and note)
+        targetBsDoc.root?.children.forEach(child =>
+          targetBsDoc.deleteBlock(child)
+        );
+
+        const collection = this.store.getBlocksuiteCollection();
+        const transformer = new Transformer({
+          schema: getAFFiNEWorkspaceSchema(),
+          blobCRUD: collection.blobSync,
+          docCRUD: {
+            create: (id: string) => {
+              this.createDoc({ id });
+              const store = collection.getDoc(id)?.getStore({ id });
+              if (!store) {
+                throw new Error('Failed to create doc');
+              }
+              return store;
+            },
+            get: (id: string) =>
+              collection.getDoc(id)?.getStore({ id }) ?? null,
+            delete: (id: string) => collection.removeDoc(id),
           },
-          get: (id: string) => collection.getDoc(id)?.getStore({ id }) ?? null,
-          delete: (id: string) => collection.removeDoc(id),
-        },
-        middlewares: [replaceIdMiddleware(collection.idGenerator)],
-      });
-      const slice = Slice.fromModels(sourceBsDoc, [
-        ...(sourceBsDoc.root?.children ?? []),
-      ]);
-      const snapshot = transformer.sliceToSnapshot(slice);
-      if (!snapshot) {
-        throw new Error('Failed to create snapshot');
+          middlewares: [replaceIdMiddleware(collection.idGenerator)],
+        });
+        const slice = Slice.fromModels(sourceBsDoc, [
+          ...(sourceBsDoc.root?.children ?? []),
+        ]);
+        const snapshot = transformer.sliceToSnapshot(slice);
+        if (!snapshot) {
+          throw new Error('Failed to create snapshot');
+        }
+        await transformer.snapshotToSlice(
+          snapshot,
+          targetBsDoc,
+          targetBsDoc.root?.id
+        );
+      } catch (e) {
+        logger.error('Failed to duplicate doc', {
+          sourceDocId,
+          targetDocId,
+          originalTargetDocId: _targetDocId,
+          error: e,
+        });
       }
-      await transformer.snapshotToSlice(
-        snapshot,
-        targetBsDoc,
-        targetBsDoc.root?.id
-      );
-    } catch (e) {
-      logger.error('Failed to duplicate doc', {
-        sourceDocId,
-        targetDocId,
-        originalTargetDocId: _targetDocId,
-        error: e,
+
+      // duplicate doc meta
+      targetDoc.record.setMeta({
+        tags: sourceDoc.meta$.value.tags,
       });
+
+      // duplicate doc title
+      targetDoc.changeDocTitle(getDuplicatedDocTitle(sourceDoc.title$.value));
+
+      // duplicate doc properties
+      const properties = sourceDoc.getProperties();
+      const removedProperties = ['id', 'isTemplate', 'journal'];
+      removedProperties.forEach(key => {
+        delete properties[key];
+      });
+      targetDoc.updateProperties(properties);
+
+      return targetDocId;
     } finally {
       sourceRelease();
       targetRelease();
     }
-
-    // duplicate doc meta
-    targetDoc.record.setMeta({
-      tags: sourceDoc.meta$.value.tags,
-    });
-
-    // duplicate doc title
-    targetDoc.changeDocTitle(getDuplicatedDocTitle(sourceDoc.title$.value));
-
-    // duplicate doc properties
-    const properties = sourceDoc.getProperties();
-    const removedProperties = ['id', 'isTemplate', 'journal'];
-    removedProperties.forEach(key => {
-      delete properties[key];
-    });
-    targetDoc.updateProperties(properties);
-
-    return targetDocId;
   }
 
   /**
@@ -331,70 +342,75 @@ export class DocsService extends Service {
 
     const { release: sourceRelease, doc: sourceDoc } = this.open(sourceDocId);
     const { release: targetRelease, doc: targetDoc } = this.open(targetDocId);
-    await sourceDoc.waitForSyncReady();
-
-    // duplicate doc content
+    // waitForSyncReady() rejects when the doc is removed before it
+    // finishes loading, so the references are released in a `finally`
     try {
-      const sourceBsDoc = this.store.getBlockSuiteDoc(sourceDocId);
-      const targetBsDoc = this.store.getBlockSuiteDoc(targetDocId);
-      if (!sourceBsDoc) throw new Error('Source doc not found');
-      if (!targetBsDoc) throw new Error('Target doc not found');
+      await sourceDoc.waitForSyncReady();
 
-      // clear the target doc (both surface and note)
-      targetBsDoc.root?.children.forEach(child =>
-        targetBsDoc.deleteBlock(child)
-      );
+      // duplicate doc content
+      try {
+        const sourceBsDoc = this.store.getBlockSuiteDoc(sourceDocId);
+        const targetBsDoc = this.store.getBlockSuiteDoc(targetDocId);
+        if (!sourceBsDoc) throw new Error('Source doc not found');
+        if (!targetBsDoc) throw new Error('Target doc not found');
 
-      const collection = this.store.getBlocksuiteCollection();
-      const transformer = new Transformer({
-        schema: getAFFiNEWorkspaceSchema(),
-        blobCRUD: collection.blobSync,
-        docCRUD: {
-          create: (id: string) => {
-            this.createDoc({ id });
-            const store = collection.getDoc(id)?.getStore({ id });
-            if (!store) {
-              throw new Error('Failed to create doc');
-            }
-            return store;
+        // clear the target doc (both surface and note)
+        targetBsDoc.root?.children.forEach(child =>
+          targetBsDoc.deleteBlock(child)
+        );
+
+        const collection = this.store.getBlocksuiteCollection();
+        const transformer = new Transformer({
+          schema: getAFFiNEWorkspaceSchema(),
+          blobCRUD: collection.blobSync,
+          docCRUD: {
+            create: (id: string) => {
+              this.createDoc({ id });
+              const store = collection.getDoc(id)?.getStore({ id });
+              if (!store) {
+                throw new Error('Failed to create doc');
+              }
+              return store;
+            },
+            get: (id: string) =>
+              collection.getDoc(id)?.getStore({ id }) ?? null,
+            delete: (id: string) => collection.removeDoc(id),
           },
-          get: (id: string) => collection.getDoc(id)?.getStore({ id }) ?? null,
-          delete: (id: string) => collection.removeDoc(id),
-        },
-        middlewares: [replaceIdMiddleware(collection.idGenerator)],
-      });
-      const slice = Slice.fromModels(sourceBsDoc, [
-        ...(sourceBsDoc.root?.children ?? []),
-      ]);
-      const snapshot = transformer.sliceToSnapshot(slice);
-      if (!snapshot) {
-        throw new Error('Failed to create snapshot');
+          middlewares: [replaceIdMiddleware(collection.idGenerator)],
+        });
+        const slice = Slice.fromModels(sourceBsDoc, [
+          ...(sourceBsDoc.root?.children ?? []),
+        ]);
+        const snapshot = transformer.sliceToSnapshot(slice);
+        if (!snapshot) {
+          throw new Error('Failed to create snapshot');
+        }
+        await transformer.snapshotToSlice(
+          snapshot,
+          targetBsDoc,
+          targetBsDoc.root?.id
+        );
+      } catch (e) {
+        logger.error('Failed to duplicate doc', {
+          sourceDocId,
+          targetDocId,
+          originalTargetDocId: _targetDocId,
+          error: e,
+        });
       }
-      await transformer.snapshotToSlice(
-        snapshot,
-        targetBsDoc,
-        targetBsDoc.root?.id
-      );
-    } catch (e) {
-      logger.error('Failed to duplicate doc', {
-        sourceDocId,
-        targetDocId,
-        originalTargetDocId: _targetDocId,
-        error: e,
+
+      // duplicate doc properties
+      const properties = sourceDoc.getProperties();
+      const removedProperties = ['id', 'isTemplate', 'journal'];
+      removedProperties.forEach(key => {
+        delete properties[key];
       });
+      targetDoc.updateProperties(properties);
+
+      return targetDocId;
     } finally {
       sourceRelease();
       targetRelease();
     }
-
-    // duplicate doc properties
-    const properties = sourceDoc.getProperties();
-    const removedProperties = ['id', 'isTemplate', 'journal'];
-    removedProperties.forEach(key => {
-      delete properties[key];
-    });
-    targetDoc.updateProperties(properties);
-
-    return targetDocId;
   }
 }
