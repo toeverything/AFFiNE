@@ -45,3 +45,31 @@ test('should ignore summary is not null', async t => {
   const docIds = await models.doc.findEmptySummaryDocIds(workspace.id);
   t.is(docIds.length, 0);
 });
+
+test('should ignore trashed and deleted docs when finding empty summary doc ids', async t => {
+  const workspace = await module.create(Mockers.Workspace, {
+    owner,
+  });
+
+  const activeDocId = randomUUID();
+  const trashedDocId = randomUUID();
+  const deletedDocId = randomUUID();
+
+  await module.create(Mockers.DocMeta, {
+    workspaceId: workspace.id,
+    docId: activeDocId,
+  });
+  await module.create(Mockers.DocMeta, {
+    workspaceId: workspace.id,
+    docId: trashedDocId,
+    lifecycleState: 'trashed',
+  });
+  await module.create(Mockers.DocMeta, {
+    workspaceId: workspace.id,
+    docId: deletedDocId,
+    lifecycleState: 'deleted',
+  });
+
+  const docIds = await models.doc.findEmptySummaryDocIds(workspace.id);
+  t.deepEqual(docIds, [activeDocId]);
+});

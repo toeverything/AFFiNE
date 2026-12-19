@@ -113,28 +113,26 @@ async fn exact_candidates(
   limit: i64,
   allowed: Option<&[String]>,
 ) -> RuntimeResult<Vec<CandidateRow>> {
-  let mut transaction = pool
-    .begin()
-    .await
-    .map_err(|error| RuntimeError::database("start exact embedding search failed", error))?;
-  sqlx::query("SELECT set_config('enable_indexscan','off',true), set_config('enable_bitmapscan','off',true)")
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| RuntimeError::database("configure exact embedding search failed", error))?;
-  let rows = sqlx::query_as(
-    r#"SELECT source.source_kind,source.source_key,chunk.content,
-      (chunk.embedding <=> $5::vector)::float8 AS distance,chunk.doc_id,chunk.artifact_id,
-      chunk.unit_id,chunk.visibility,chunk.block_id,chunk.element_id,chunk.frame_id,chunk.chunk_index AS chunk
-    FROM embedding_chunks chunk
-    JOIN embedding_sources source ON source.id=chunk.source_id
-    JOIN embedding_projections projection ON projection.source_id=chunk.source_id
-      AND projection.index_id=chunk.index_id
-      AND projection.active_generation_token=chunk.generation_token
-      AND projection.status='ready'
-    WHERE chunk.workspace_id=$1 AND chunk.index_id=$2 AND chunk.source_kind=$3
-      AND source.source_key=ANY($4::text[]) AND source.deleted_at IS NULL
-      AND ($7::text[] IS NULL OR source.source_key=ANY($7::text[]))
-    ORDER BY chunk.embedding <=> $5::vector,source.source_key,chunk.chunk_index LIMIT $6"#,
+  sqlx::query_as(
+    r#"WITH scoped AS MATERIALIZED (
+      SELECT source.source_kind,source.source_key,chunk.content,
+        (chunk.embedding <=> $5::vector)::float8 AS distance,chunk.doc_id,chunk.artifact_id,
+        chunk.unit_id,chunk.visibility,chunk.block_id,chunk.element_id,chunk.frame_id,chunk.chunk_index AS chunk
+      FROM embedding_chunks chunk
+      JOIN embedding_sources source ON source.id=chunk.source_id
+      JOIN embedding_projections projection ON projection.source_id=chunk.source_id
+        AND projection.index_id=chunk.index_id
+        AND projection.active_generation_token=chunk.generation_token
+        AND projection.status='ready'
+      WHERE chunk.workspace_id=$1 AND chunk.index_id=$2 AND chunk.source_kind=$3
+        AND source.workspace_id=$1 AND source.source_kind=$3
+        AND source.source_key=ANY($4::text[]) AND source.deleted_at IS NULL
+        AND ($7::text[] IS NULL OR source.source_key=ANY($7::text[]))
+    )
+    SELECT source_kind,source_key,content,distance,doc_id,artifact_id,
+      unit_id,visibility,block_id,element_id,frame_id,chunk
+    FROM scoped
+    ORDER BY distance,source_key,chunk LIMIT $6"#,
   )
   .bind(&input.workspace_id)
   .bind(index_id)
@@ -143,14 +141,9 @@ async fn exact_candidates(
   .bind(vector)
   .bind(limit)
   .bind(allowed)
-  .fetch_all(&mut *transaction)
+  .fetch_all(pool)
   .await
-  .map_err(|error| RuntimeError::database("search exact embedding scope failed", error))?;
-  transaction
-    .commit()
-    .await
-    .map_err(|error| RuntimeError::database("commit exact embedding search failed", error))?;
-  Ok(rows)
+  .map_err(|error| RuntimeError::database("search exact embedding scope failed", error))
 }
 
 async fn large_required_candidates(
@@ -173,6 +166,7 @@ async fn large_required_candidates(
       AND projection.active_generation_token=chunk.generation_token
       AND projection.status='ready'
     WHERE chunk.workspace_id=$1 AND chunk.index_id=$2 AND chunk.source_kind=$3
+      AND source.workspace_id=$1 AND source.source_kind=$3
       AND source.source_key=ANY($4::text[]) AND source.deleted_at IS NULL
       AND ($7::text[] IS NULL OR source.source_key=ANY($7::text[]))
     ORDER BY chunk.embedding <=> $5::vector,source.source_key,chunk.chunk_index LIMIT $6"#,

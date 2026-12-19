@@ -531,15 +531,14 @@ export class ChatSessionService {
         userId,
         workspaceId
       );
-      const state = stored ? await this.toConversationState(stored) : undefined;
-      if (!state) {
+      if (!stored) {
         this.logger.warn(
           `Session ${sessionId} not found when generating title`
         );
         return;
       }
-      const { conversation } = state;
-      const turns = state.turns.map(turn => ({
+      const { conversation } = stored;
+      const turns = stored.turns.map(turn => ({
         ...turn,
         content: this.stripNullBytes(turn.content),
       }));

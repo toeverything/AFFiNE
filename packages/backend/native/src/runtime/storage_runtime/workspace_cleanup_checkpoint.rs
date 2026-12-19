@@ -171,9 +171,16 @@ pub(super) async fn reconcile_orphan_storage_rows(
   .map_err(|error| RuntimeError::database("list orphan storage rows", error))?;
   for workspace_id in &ids {
     let mut operation = StorageOperation::acquire(pool, workspace_id, None).await?;
-    result.deleted_orphan_rows = result
-      .deleted_orphan_rows
-      .saturating_add(delete_orphan_storage_rows(operation.connection(), workspace_id, embedding_tables).await?);
+    let workspace_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspaces WHERE id = $1)")
+      .bind(workspace_id)
+      .fetch_one(operation.connection())
+      .await
+      .map_err(|error| RuntimeError::database("recheck workspace before orphan storage deletion", error))?;
+    if !workspace_exists {
+      result.deleted_orphan_rows = result
+        .deleted_orphan_rows
+        .saturating_add(delete_orphan_storage_rows(operation.connection(), workspace_id, embedding_tables).await?);
+    }
     operation.release().await?;
   }
   let completed = ids.len() < limit as usize;

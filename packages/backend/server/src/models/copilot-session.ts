@@ -1208,22 +1208,33 @@ export class CopilotSessionModel extends BaseModel {
     return { removed, cleaned };
   }
 
-  async toBeGenerateTitle(limit = 100) {
-    return await this.db.aiSession.findMany({
-      where: {
-        title: null,
-        deletedAt: null,
-        ...this.noActionPromptCondition(),
-        messages: { some: { role: AiSessionMessageRole.assistant } },
-      },
-      select: {
-        id: true,
-        userId: true,
-        workspaceId: true,
-        _count: { select: { messages: { where: { role: 'assistant' } } } },
-      },
-      orderBy: { updatedAt: 'asc' },
-      take: limit,
-    });
+  async toBeGenerateTitle(limit = 20) {
+    return this.db.$queryRaw<
+      {
+        id: string;
+        userId: string;
+        workspaceId: string;
+      }[]
+    >`
+      SELECT
+        s."id",
+        s."user_id" AS "userId",
+        s."workspace_id" AS "workspaceId"
+      FROM "ai_sessions_metadata" s
+      WHERE s."title" IS NULL
+        AND s."deleted_at" IS NULL
+        AND COALESCE(s."prompt_action", '') = ''
+        AND s."updated_at" >= now() - interval '24 hours'
+        AND EXISTS (
+          SELECT 1 FROM "ai_sessions_messages" m
+          WHERE m."session_id" = s."id" AND m."role" = 'user'
+        )
+        AND EXISTS (
+          SELECT 1 FROM "ai_sessions_messages" m
+          WHERE m."session_id" = s."id" AND m."role" = 'assistant'
+        )
+      ORDER BY s."updated_at" DESC
+      LIMIT ${limit}
+    `;
   }
 }

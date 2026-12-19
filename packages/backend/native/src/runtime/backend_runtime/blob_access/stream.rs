@@ -7,7 +7,10 @@ use napi::bindgen_prelude::Buffer;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use super::{BlobAccessService, STREAM_CHUNK_BYTES, SourceIdentity};
+use super::{
+  BlobAccessService, STREAM_CHUNK_BYTES, SourceIdentity, is_blob_source_changed, max_source_change_retries,
+  store::BlobAccessStore,
+};
 use crate::runtime::{
   RuntimeError, RuntimeResult,
   object_storage::types::{ObjectKey, ObjectLocator, StorageScope},
@@ -72,33 +75,87 @@ impl BlobAccessService {
     source: SourceIdentity,
     key: String,
   ) -> RuntimeResult<RuntimeAuthorizedBlobV1> {
-    let loaded = self.authorize_and_load(actor_user_id, source).await?;
-    let refs = self
-      .cache
-      .refs(loaded.clone(), || {
-        self.confirm_source(actor_user_id, &loaded.identity, &loaded.stamp)
-      })
-      .await?;
-    if refs.binary_search_by(|candidate| candidate.as_ref().cmp(&key)).is_err() {
-      return Err(RuntimeError::invalid_input("blob_not_referenced"));
+    let max_retries = max_source_change_retries(&source);
+    let mut attempt = 0;
+    loop {
+      match self.open_read_once(actor_user_id, &source, &key, attempt).await {
+        Ok(opened) => return Ok(opened),
+        Err(error) if is_blob_source_changed(&error) && attempt < max_retries => {
+          attempt += 1;
+          continue;
+        }
+        Err(error) => return Err(error),
+      }
     }
-    let verified_key = [key.clone().into_boxed_str()];
-    let metadata = self
-      .verify_and_metadata(
-        actor_user_id,
-        &loaded.identity,
-        &loaded.stamp,
-        &verified_key,
-        None,
-        None,
-      )
-      .await?;
+  }
+
+  async fn open_read_once(
+    &self,
+    actor_user_id: Option<&str>,
+    source: &SourceIdentity,
+    key: &str,
+    _attempt: usize,
+  ) -> RuntimeResult<RuntimeAuthorizedBlobV1> {
+    let verified_key = [key.to_string().into_boxed_str()];
+    let mut transaction = self.store.begin_snapshot().await?;
+    self.authorize_source(&mut transaction, actor_user_id, source).await?;
+    let stamp = BlobAccessStore::load_stamp(&mut transaction, source).await?;
+    let (stamp, metadata) = if let Some(refs) = self.cache.lookup(source, &stamp).await {
+      let referenced = refs.binary_search_by(|candidate| candidate.as_ref().cmp(key)).is_ok();
+      let metadata = if referenced {
+        Self::live_metadata_in(&mut transaction, source, &verified_key, None, None).await?
+      } else {
+        Vec::new()
+      };
+      transaction
+        .commit()
+        .await
+        .map_err(|error| RuntimeError::database("commit blob open cache hit", error))?;
+      if !referenced {
+        return Err(RuntimeError::invalid_input("blob_not_referenced"));
+      }
+      (stamp, metadata)
+    } else {
+      #[cfg(test)]
+      self.source_loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      let loaded = BlobAccessStore::load_source(&mut transaction, source).await?;
+      transaction
+        .commit()
+        .await
+        .map_err(|error| RuntimeError::database("commit blob source snapshot", error))?;
+      let expected_stamp = loaded.stamp.clone();
+      let confirm_stamp = expected_stamp.clone();
+      let confirm_key = &verified_key;
+      #[cfg(test)]
+      self.run_before_confirm_hook(_attempt).await;
+      let (_, resolved) = self
+        .cache
+        .parse_and_confirm(loaded, |refs| async move {
+          let referenced = refs.binary_search_by(|candidate| candidate.as_ref().cmp(key)).is_ok();
+          let metadata = self
+            .verify_and_metadata(
+              actor_user_id,
+              source,
+              &confirm_stamp,
+              if referenced { &confirm_key[..] } else { &[] },
+              None,
+              None,
+            )
+            .await?;
+          Ok(referenced.then_some(metadata))
+        })
+        .await?;
+      let Some(metadata) = resolved else {
+        return Err(RuntimeError::invalid_input("blob_not_referenced"));
+      };
+      (expected_stamp, metadata)
+    };
     if metadata.len() != 1 {
       return Err(RuntimeError::invalid_input("blob_not_completed"));
     }
     let locator = ObjectLocator::new(
       StorageScope::Blob,
-      ObjectKey::new(format!("{}/{key}", loaded.identity.workspace_id()))?,
+      ObjectKey::new(format!("{}/{key}", source.workspace_id()))?,
     );
     let object = self
       .storage
@@ -106,14 +163,7 @@ impl BlobAccessService {
       .await?
       .ok_or_else(|| RuntimeError::invalid_input("blob_object_not_found"))?;
     let final_metadata = self
-      .verify_and_metadata(
-        actor_user_id,
-        &loaded.identity,
-        &loaded.stamp,
-        &verified_key,
-        None,
-        None,
-      )
+      .verify_and_metadata(actor_user_id, source, &stamp, &verified_key, None, None)
       .await?;
     if final_metadata.len() != 1 {
       return Err(RuntimeError::invalid_input("blob_not_completed"));
@@ -131,9 +181,9 @@ impl BlobAccessService {
       stream_id,
       Arc::new(Mutex::new(BlobStream {
         actor_user_id: actor_user_id.map(str::to_string),
-        source: loaded.identity,
-        stamp: loaded.stamp,
-        key,
+        source: source.clone(),
+        stamp,
+        key: key.to_string(),
         locator,
         offset: 0,
         size,

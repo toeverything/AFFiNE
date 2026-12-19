@@ -28,7 +28,15 @@ pub(in crate::runtime) async fn load_legacy_workspace_in(
   connection: &mut PgConnection,
   workspace_id: &str,
 ) -> RuntimeResult<LegacyWorkspace> {
-  let (doc, revision) = match load_current_doc_in(connection, workspace_id, workspace_id).await? {
+  let root = load_current_doc_in(connection, workspace_id, workspace_id)
+    .await
+    .map_err(|error| match error {
+      RuntimeError::InvalidState(message) => {
+        RuntimeError::SearchSourceInvalid(format!("legacy workspace root merge failed: {message}"))
+      }
+      other => other,
+    })?;
+  let (doc, revision) = match root {
     Some(root) => {
       let mut doc = Doc::new();
       doc
