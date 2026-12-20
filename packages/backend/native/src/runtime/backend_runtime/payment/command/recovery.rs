@@ -49,6 +49,7 @@ pub(in crate::runtime::backend_runtime::payment) async fn recover_one_stripe_ope
       let OperationExecution::Sent { operation_id, response } = execution else {
         return Ok(None);
       };
+      let mut changes = super::super::PaymentApplyResult::default();
       let snapshot = match operation_type.as_str() {
         "create_customer" => recover_customer(
           stripe.namespace().clone(),
@@ -66,13 +67,28 @@ pub(in crate::runtime::backend_runtime::payment) async fn recover_one_stripe_ope
           reserves_trial,
         )?,
         "cancel" | "resume" | "update_recurring" | "update_quantity" => {
-          recover_subscription(runtime, operation_id, target_type, target_id).await?
+          match recover_subscription(
+            runtime,
+            connection,
+            &mut changes,
+            operation_id,
+            target_type,
+            target_id,
+            operation_type == "update_quantity",
+          )
+          .await
+          {
+            Ok(snapshot) => snapshot,
+            Err(_) if !changes.targets.is_empty() || !changes.owner_ids.is_empty() => return Ok(Some(changes)),
+            Err(error) => return Err(error),
+          }
         }
         "account_delete_cancel" => recover_account_delete(stripe.namespace().clone(), operation_id, response)?,
         "provision_price" => recover_price(stripe.namespace().clone(), operation_id, response)?,
         _ => return Err(RuntimeError::invalid_state("unsupported pending Stripe operation")),
       };
-      runtime.apply_in_connection(connection, snapshot).await.map(Some)
+      changes.extend(runtime.apply_in_connection(connection, snapshot).await?);
+      Ok(Some(changes))
     })
     .await
 }
@@ -177,9 +193,12 @@ pub(super) fn recover_checkout(
 
 async fn recover_subscription(
   runtime: &PaymentRuntime,
+  connection: &mut PaymentConnection,
+  changes: &mut super::super::PaymentApplyResult,
   operation_id: String,
   target_type: Option<String>,
   target_id: Option<String>,
+  quantity_change: bool,
 ) -> RuntimeResult<PaymentSnapshot> {
   let target_type = target_type.ok_or_else(|| RuntimeError::invalid_state("pending Stripe target is missing"))?;
   let target_id = target_id.ok_or_else(|| RuntimeError::invalid_state("pending Stripe target is missing"))?;
@@ -192,7 +211,7 @@ async fn recover_subscription(
   .bind(canonical_namespace(runtime.stripe()?.namespace())?)
   .bind(&target_type)
   .bind(&target_id)
-  .fetch_optional(&runtime.pool)
+  .fetch_optional(connection.connection())
   .await
   .map_err(|error| RuntimeError::database("load pending Stripe subscription", error))?
   .ok_or_else(|| RuntimeError::invalid_state("pending Stripe subscription is missing"))?;
@@ -203,6 +222,12 @@ async fn recover_subscription(
     .subscription(&subscription_id)
     .await
     .map_err(provider_runtime_error)?;
+  if quantity_change {
+    return runtime
+      .quantity_snapshot(connection, &operation_id, subscription, plan, changes)
+      .await
+      .map(|(_, snapshot)| snapshot);
+  }
   let result = subscription_result(&subscription, plan);
   super::super::snapshot::stripe_subscription_snapshot(
     &runtime.pool,

@@ -208,22 +208,22 @@ test('embedding skips a broken legacy workspace before the batch limit and retri
     });
     t.is(sync.lastCall.args[0], healthy);
 
-    await db.$executeRaw`UPDATE snapshots SET blob=${root.bin},updated_at=to_timestamp(3)
-      WHERE workspace_id=${broken} AND guid=${broken}`;
-    t.deepEqual(await runner.syncEmbeddingDocuments(), {
-      scannedDocuments: 0,
-      syncedDocuments: 0,
-    });
     const retryTime = Date.now() + 5 * 60_000 + 1;
     const now = Sinon.stub(Date, 'now').returns(retryTime);
     try {
       t.deepEqual(await runner.syncEmbeddingDocuments(), {
-        scannedDocuments: 100,
-        syncedDocuments: 100,
+        scannedDocuments: 0,
+        syncedDocuments: 0,
       });
     } finally {
       now.restore();
     }
+    await db.$executeRaw`UPDATE snapshots SET blob=${root.bin},updated_at=to_timestamp(3)
+      WHERE workspace_id=${broken} AND guid=${broken}`;
+    t.deepEqual(await runner.syncEmbeddingDocuments(), {
+      scannedDocuments: 100,
+      syncedDocuments: 100,
+    });
     const rows = await db.$queryRaw<{ reason: string | null }[]>`
       SELECT document_projection->>'skipReason' AS reason FROM embedding_sources
       WHERE workspace_id IN (${broken},${healthy}) AND source_key='doc-1'`;
@@ -372,6 +372,12 @@ test('backend-runtime jobs ingest documents and clean runtime state', async t =>
   );
   const viewOnly = new Doc();
   viewOnly.getMap('view').set('mode', 'page');
+  const cyclic = new Doc();
+  const block = new YMap<unknown>();
+  cyclic.getMap('blocks').set('loop', block);
+  block.set('sys:id', 'loop');
+  block.set('sys:flavour', 'affine:page');
+  block.set('sys:children', YArray.from(['loop']));
   const nulDoc = new Doc();
   applyUpdate(nulDoc, healthySnapshot.bin);
   const text = [...nulDoc.getMap<YMap<unknown>>('blocks').values()]
@@ -380,6 +386,7 @@ test('backend-runtime jobs ingest documents and clean runtime state', async t =>
   text.insert(0, '\0');
   for (const [blob, reason] of [
     [Buffer.from([0, 0]), 'empty_document'],
+    [Buffer.from(encodeStateAsUpdate(cyclic)), 'invalid_document'],
     [Buffer.from(encodeStateAsUpdate(viewOnly)), 'document_blocks_missing'],
     [Buffer.from(encodeStateAsUpdate(nulDoc)), 'document_contains_nul'],
   ] as const) {
@@ -429,6 +436,7 @@ test('backend-runtime jobs ingest documents and clean runtime state', async t =>
   );
   viewOnly.destroy();
   nulDoc.destroy();
+  cyclic.destroy();
   t.context.getCurrentWorkspaceDocV1
     .withArgs('workspace-1', 'doc-1')
     .resolves(healthySnapshot);

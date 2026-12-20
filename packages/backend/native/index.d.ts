@@ -4,6 +4,7 @@
 declare const _default: typeof import('./index')
 export default _default
 
+export const AFFINE_PRO_PUBLIC_KEY: string | undefined | null
 export declare class BackendRuntime {
   executeAuthSessionCommandV1(input: any): Promise<any>
   resolveAuthPrincipalV1(input: any): Promise<any>
@@ -75,7 +76,6 @@ export declare class BackendRuntime {
   removeTeamLicenseV1(workspaceId: string): Promise<RuntimeLicenseChange | null>
   updateTeamLicenseRecurringV1(key: string, recurring: string): Promise<void>
   createTeamLicensePortalV1(workspaceId: string): Promise<string>
-  updateTeamLicenseSeatsV1(workspaceId: string): Promise<RuntimeLicenseSeatUpdateResult>
   checkLicensesV1(): Promise<RuntimeLicenseHealthResult>
   upsertAdminGrantV1(input: RuntimeAdminGrantInput): Promise<void>
   revokeAdminGrantV1(targetType: string, targetId: string): Promise<void>
@@ -124,6 +124,7 @@ export declare class BackendRuntime {
   abortStorageReservationV1(input: RuntimeStorageReservationMutation): Promise<boolean>
   reserveWorkspaceReviewSeatV1(input: RuntimeSeatReviewInput): Promise<boolean>
   activateWorkspaceSeatV1(input: RuntimeSeatActivationInput): Promise<boolean>
+  syncWorkspaceSeatsAfterRemovalV1(workspaceId: string): Promise<void>
   reserveWorkspaceSeatsV1(input: RuntimeSeatReservationInput): Promise<RuntimeSeatReservationDecision>
   reserveStorageQuotaV1(input: RuntimeStorageReservationInput): Promise<RuntimeStorageReservationDecision>
   getWorkspaceLifecycleActiveV1(): Promise<boolean>
@@ -203,8 +204,6 @@ export declare class Tokenizer {
  * A Buffer containing the y-octo update binary to apply to the root doc
  */
 export declare function addDocToRootDoc(rootDocBin: Buffer, docId: string, title?: string | undefined | null): Buffer
-
-export const AFFINE_PRO_PUBLIC_KEY: string | undefined | null
 
 export interface AggregateHitsOptions {
   fields: Array<string>
@@ -1455,11 +1454,6 @@ export interface RuntimeLicenseChange {
 export interface RuntimeLicenseHealthResult {
   changes: Array<RuntimeLicenseChange>
   transientFailure: boolean
-}
-
-export interface RuntimeLicenseSeatUpdateResult {
-  status: string
-  license?: RuntimeInstalledLicense
 }
 
 export interface RuntimeMailDeliveryQuotaDecision {

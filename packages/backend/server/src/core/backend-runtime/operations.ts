@@ -1,9 +1,12 @@
+import { HttpStatus } from '@nestjs/common';
+
 import {
   AccessDenied,
   BadRequest,
   DocUpdateInvalid,
   DocUpdateTooLarge,
   DocValidationUnavailable,
+  HttpRequestError,
   NotFound,
   SpaceAccessDenied,
   UserFriendlyError,
@@ -235,14 +238,6 @@ export class BackendRuntimeCoreOperations {
   ) {
     return this.measured('createTeamLicensePortalV1', runtime =>
       runtime.createTeamLicensePortalV1(...args)
-    );
-  }
-
-  updateTeamLicenseSeatsV1(
-    ...args: Parameters<RuntimeInstance['updateTeamLicenseSeatsV1']>
-  ) {
-    return this.measured('updateTeamLicenseSeatsV1', runtime =>
-      runtime.updateTeamLicenseSeatsV1(...args)
     );
   }
 
@@ -560,6 +555,12 @@ export class BackendRuntimeCoreOperations {
     );
   }
 
+  syncWorkspaceSeatsAfterRemovalV1(workspaceId: string) {
+    return this.measured('syncWorkspaceSeatsAfterRemovalV1', runtime =>
+      runtime.syncWorkspaceSeatsAfterRemovalV1(workspaceId)
+    );
+  }
+
   async reserveWorkspaceSeatsV1(input: {
     workspaceId: string;
     actorUserId: string;
@@ -744,6 +745,20 @@ export class BackendRuntimeCoreOperations {
         case 'blob_source_invalid':
         case 'blob_source_type_invalid':
           throw new BadRequest('Invalid blob source');
+        case 'blob_source_changed': {
+          const conflict = new HttpRequestError({
+            message: 'Blob source changed',
+          });
+          conflict.status = HttpStatus.CONFLICT;
+          throw conflict;
+        }
+        case 'blob_access_unavailable':
+        case 'blob_ref_parse_overloaded':
+        case 'blob_ref_parse_unavailable':
+        case 'blob_stream_limit':
+          throw new WorkspaceSyncUnavailable(
+            'Blob access is temporarily unavailable.'
+          );
       }
       throw new BackendRuntimeError(
         match[1],

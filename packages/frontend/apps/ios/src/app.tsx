@@ -52,6 +52,10 @@ import {
 } from '@affine/graphql';
 import { I18n } from '@affine/i18n';
 import { serveAuthRequests } from '@affine/mobile-shared/auth/channel';
+import {
+  FileSaver,
+  saveBlobWithFileSaver,
+} from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
 import { Container } from '@blocksuite/affine/global/di';
@@ -60,7 +64,10 @@ import {
   MarkdownAdapter,
   titleMiddleware,
 } from '@blocksuite/affine/shared/adapters';
-import { registerNativeImageFilesPicker } from '@blocksuite/affine/shared/utils';
+import {
+  registerNativeFileSaver,
+  registerNativeImageFilesPicker,
+} from '@blocksuite/affine/shared/utils';
 import { MarkdownTransformer } from '@blocksuite/affine/widgets/linked-doc';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
@@ -299,6 +306,9 @@ registerNativePreviewHandlers({
   renderMermaidSvg: request => Preview.renderMermaidSvg(request),
   renderTypstSvg: request => Preview.renderTypstSvg(request),
 });
+registerNativeFileSaver((blob, name) =>
+  saveBlobWithFileSaver(FileSaver, blob, name)
+);
 registerNativeImageFilesPicker(async () => {
   const result = await ImagePicker.pickImages({ multiple: true });
   if (result.canceled || result.files.length === 0) {

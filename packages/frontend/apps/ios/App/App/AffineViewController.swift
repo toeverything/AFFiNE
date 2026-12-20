@@ -65,6 +65,7 @@ class AFFiNEViewController: CAPBridgeViewController, UIScrollViewDelegate, Affin
       AffineThemePlugin(associatedController: self),
       AuthPlugin(),
       CookiePlugin(),
+      FileSaverPlugin(),
       HashcashPlugin(),
       ImagePickerPlugin(associatedController: self),
       NavigationGesturePlugin(),

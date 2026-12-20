@@ -39,7 +39,11 @@ export function formatTable(rows: string[][]): string {
 }
 export const isDelta = (value: unknown): value is { delta: DeltaInsert[] } => {
   if (typeof value === 'object' && value !== null) {
-    return '$blocksuite:internal:text$' in value;
+    return (
+      '$blocksuite:internal:text$' in value &&
+      'delta' in value &&
+      Array.isArray((value as { delta?: unknown }).delta)
+    );
   }
   return false;
 };
@@ -83,7 +87,7 @@ export const processTable = (
       if (col.type === 'title') {
         return;
       }
-      if (!cell || !property) {
+      if (!cell || cell.value == null || !property) {
         row.cells.push({
           value: '',
         });
@@ -94,10 +98,11 @@ export const processTable = (
         if (isDelta(cell.value)) {
           value = cell.value;
         } else {
-          value = property.config.rawValue.toString({
+          const stringValue = property.config.rawValue.toString({
             value: cell.value,
             data: col.data,
           });
+          value = typeof stringValue === 'string' ? stringValue : '';
         }
       } catch {
         value = '';

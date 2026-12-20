@@ -6,6 +6,7 @@ use super::{RuntimeError, RuntimeResult, types::EmbeddingHealth};
 pub(crate) const RUNTIME_MIGRATIONS: &str = include_str!("sql/runtime_migrations.sql");
 const EMBEDDING_MIGRATION: &str = include_str!("sql/embedding.sql");
 const EMBEDDING_V2_MIGRATION: &str = include_str!("sql/embedding_v2.sql");
+const EMBEDDING_V3_MIGRATION: &str = include_str!("sql/embedding_v3.sql");
 const SEARCH_PROJECTION_MIGRATION: &str = include_str!("sql/search_projection.sql");
 const SEARCH_PROJECTION_V2_MIGRATION: &str = include_str!("sql/search_projection_v2.sql");
 const SEARCH_PROJECTION_V3_MIGRATION: &str = include_str!("sql/search_projection_v3.sql");
@@ -64,11 +65,12 @@ pub(crate) async fn embedding_schema_health(pool: &PgPool) -> RuntimeResult<Embe
     return Ok(EmbeddingHealth::disabled("schema_not_migrated", Some(version)));
   }
   let migrations_ready: bool = sqlx::query_scalar(
-    "SELECT count(*)=2 FROM native_schema_migrations WHERE component='embedding' AND ((version=1 AND checksum=$1) OR \
-     (version=2 AND checksum=$2))",
+    "SELECT count(*)=3 FROM native_schema_migrations WHERE component='embedding' AND ((version=1 AND checksum=$1) OR \
+     (version=2 AND checksum=$2) OR (version=3 AND checksum=$3))",
   )
   .bind(migration_checksum(&[EMBEDDING_MIGRATION]))
   .bind(migration_checksum(&[EMBEDDING_V2_MIGRATION]))
+  .bind(migration_checksum(&[EMBEDDING_V3_MIGRATION]))
   .fetch_one(pool)
   .await
   .map_err(|error| RuntimeError::database("Embedding migration health check failed", error))?;
@@ -81,7 +83,7 @@ pub(crate) async fn embedding_schema_health(pool: &PgPool) -> RuntimeResult<Embe
     state: "ready".to_string(),
     reason: None,
     pgvector_version: Some(version),
-    schema_version: Some(2),
+    schema_version: Some(3),
     worker_running: false,
   })
 }
@@ -115,7 +117,11 @@ async fn migrate_embedding_tables_inner(pool: &PgPool) -> RuntimeResult<Embeddin
     pool,
     "embedding",
     EMBEDDING_ADVISORY_LOCK,
-    &[(1, &[EMBEDDING_MIGRATION]), (2, &[EMBEDDING_V2_MIGRATION])],
+    &[
+      (1, &[EMBEDDING_MIGRATION]),
+      (2, &[EMBEDDING_V2_MIGRATION]),
+      (3, &[EMBEDDING_V3_MIGRATION]),
+    ],
   )
   .await?;
 
@@ -124,7 +130,7 @@ async fn migrate_embedding_tables_inner(pool: &PgPool) -> RuntimeResult<Embeddin
     state: "ready".to_string(),
     reason: None,
     pgvector_version: Some(version),
-    schema_version: Some(2),
+    schema_version: Some(3),
     worker_running: false,
   })
 }
@@ -404,9 +410,13 @@ mod tests {
     .unwrap();
     writer.commit().await.unwrap();
     let health = migration.await.unwrap().unwrap();
-    assert_eq!(health.schema_version, Some(2));
-    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(2));
-    for version in [1, 2] {
+    assert_eq!(health.schema_version, Some(3));
+    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(3));
+    for (version, sql) in [
+      (1, EMBEDDING_MIGRATION),
+      (2, EMBEDDING_V2_MIGRATION),
+      (3, EMBEDDING_V3_MIGRATION),
+    ] {
       sqlx::query(
         "UPDATE native_schema_migrations SET checksum=repeat('0',64) WHERE component='embedding' AND version=$1",
       )
@@ -418,11 +428,6 @@ mod tests {
       assert!(!health.enabled);
       assert_eq!(health.reason.as_deref(), Some("schema_not_migrated"));
       assert_eq!(health.schema_version, None);
-      let sql = if version == 1 {
-        EMBEDDING_MIGRATION
-      } else {
-        EMBEDDING_V2_MIGRATION
-      };
       sqlx::query("UPDATE native_schema_migrations SET checksum=$2 WHERE component='embedding' AND version=$1")
         .bind(version)
         .bind(migration_checksum(&[sql]))
@@ -430,18 +435,19 @@ mod tests {
         .await
         .unwrap();
     }
-    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(2));
+    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(3));
     let applied: Vec<(i32, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
       "SELECT version,checksum,applied_at FROM native_schema_migrations WHERE component='embedding' ORDER BY version",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(applied.len(), 2);
-    for (row, (version, sql)) in applied
-      .iter()
-      .zip([(1, EMBEDDING_MIGRATION), (2, EMBEDDING_V2_MIGRATION)])
-    {
+    assert_eq!(applied.len(), 3);
+    for (row, (version, sql)) in applied.iter().zip([
+      (1, EMBEDDING_MIGRATION),
+      (2, EMBEDDING_V2_MIGRATION),
+      (3, EMBEDDING_V3_MIGRATION),
+    ]) {
       assert_eq!(row.0, version);
       assert_eq!(row.1, migration_checksum(&[sql]));
     }
@@ -487,13 +493,29 @@ mod tests {
     .unwrap();
     assert_eq!(dimensions, 1024);
     let claim_index: String = sqlx::query_scalar(
-      "SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='embedding_projection_claim_idx'",
+      "SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='embedding_projection_index_claim_idx'",
     )
     .bind(&schema)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(claim_index.contains("next_attempt_at NULLS FIRST"));
+    assert!(claim_index.contains("priority DESC, index_id, next_attempt_at NULLS FIRST"));
+    let running_index: Option<String> = sqlx::query_scalar(
+      "SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='embedding_projections_running_idx'",
+    )
+    .bind(&schema)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert!(running_index.is_some());
+    let legacy_claim_index: Option<String> = sqlx::query_scalar(
+      "SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='embedding_projection_claim_idx'",
+    )
+    .bind(&schema)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert!(legacy_claim_index.is_none());
 
     sqlx::query("UPDATE embedding_sources SET content_revision=content_revision WHERE id=$1")
       .bind(source_id)

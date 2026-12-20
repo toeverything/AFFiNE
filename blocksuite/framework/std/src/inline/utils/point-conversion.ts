@@ -135,7 +135,8 @@ function getVNodesFromNode(node: Node): VElement[] | VLine[] | null {
   const vLine = node.parentElement?.closest('v-line');
 
   if (vLine) {
-    return Array.from(vLine.querySelectorAll('v-element'));
+    const elements = Array.from(vLine.querySelectorAll('v-element'));
+    return elements.length > 0 ? elements : [vLine];
   }
 
   const container =

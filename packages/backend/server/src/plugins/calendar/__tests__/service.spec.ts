@@ -122,6 +122,21 @@ const createAccount = async (
   });
 };
 
+function createEvent(subscriptionId: string, day = '2024-01-02') {
+  const externalEventId = randomUUID();
+  return db.calendarEvent.create({
+    data: {
+      subscriptionId,
+      externalEventId,
+      recurrenceId: externalEventId,
+      title: 'existing',
+      startAtUtc: new Date(`${day}T05:00:00.000Z`),
+      endAtUtc: new Date(`${day}T06:00:00.000Z`),
+      raw: {},
+    },
+  });
+}
+
 const createSubscription = async (
   accountId: string,
   overrides: Partial<UpsertCalendarSubscriptionInput> & {
@@ -271,25 +286,14 @@ test('syncSubscription resets invalid sync token and maps events', async t => {
     timezone: 'UTC',
   });
 
-  const cancelledId = randomUUID();
-  const allDayId = randomUUID();
-
-  await models.calendarEvent.upsert({
-    subscriptionId: subscription.id,
-    externalEventId: cancelledId,
-    recurrenceId: null,
-    etag: null,
-    status: 'confirmed',
-    title: 'to cancel',
-    description: null,
-    location: null,
-    startAtUtc: new Date('2024-01-10T05:00:00.000Z'),
-    endAtUtc: new Date('2024-01-10T06:00:00.000Z'),
-    originalTimezone: 'UTC',
-    allDay: false,
-    providerUpdatedAt: null,
-    raw: {},
-  });
+  const { externalEventId: cancelledId } = await createEvent(
+    subscription.id,
+    '2024-01-10'
+  );
+  const { id, externalEventId: allDayId } = await createEvent(
+    subscription.id,
+    '2024-01-10'
+  );
 
   const provider = new MockCalendarProvider();
   let callCount = 0;
@@ -308,6 +312,18 @@ test('syncSubscription resets invalid sync token and maps events', async t => {
           end: { dateTime: '2024-01-10T06:00:00.000Z' },
           raw: {},
         },
+        {
+          id: allDayId,
+          start: { date: '2024-01-10' },
+          end: { date: '2024-01-11' },
+          raw: { source: 'earlier' },
+        },
+        ...Array.from({ length: 501 }, (_, i) => ({
+          id: `batch-${i}`,
+          start: { dateTime: '2024-01-10T05:00:00.000Z' },
+          end: { dateTime: '2024-01-10T06:00:00.000Z' },
+          raw: { i },
+        })),
         {
           id: allDayId,
           status: 'confirmed',
@@ -343,7 +359,10 @@ test('syncSubscription resets invalid sync token and maps events', async t => {
     new Date('2024-01-12T00:00:00.000Z')
   );
   const allDayEvent = events.find(event => event.externalEventId === allDayId);
-  t.truthy(allDayEvent);
+  t.is(events.length, 502);
+  t.is(allDayEvent?.id, id);
+  t.is(allDayEvent?.title, null);
+  t.deepEqual(allDayEvent?.raw, { source: 'test' });
   t.is(allDayEvent?.allDay, true);
   t.is(allDayEvent?.originalTimezone, 'UTC');
   t.is(allDayEvent?.startAtUtc.toISOString(), '2024-01-10T00:00:00.000Z');
@@ -361,22 +380,7 @@ test('syncSubscription invalidates account on invalid grant', async t => {
     syncToken: 'sync-token',
   });
 
-  await models.calendarEvent.upsert({
-    subscriptionId: subscription.id,
-    externalEventId: randomUUID(),
-    recurrenceId: null,
-    etag: null,
-    status: 'confirmed',
-    title: 'existing',
-    description: null,
-    location: null,
-    startAtUtc: new Date('2024-01-02T00:00:00.000Z'),
-    endAtUtc: new Date('2024-01-02T01:00:00.000Z'),
-    originalTimezone: 'UTC',
-    allDay: false,
-    providerUpdatedAt: null,
-    raw: {},
-  });
+  await createEvent(subscription.id);
 
   const provider = new MockCalendarProvider();
   mock.method(provider, 'listEvents', async () => {
@@ -413,22 +417,7 @@ test('syncSubscription invalidates account when refresh token is invalid', async
     syncToken: 'sync-token',
   });
 
-  await models.calendarEvent.upsert({
-    subscriptionId: subscription.id,
-    externalEventId: randomUUID(),
-    recurrenceId: null,
-    etag: null,
-    status: 'confirmed',
-    title: 'existing',
-    description: null,
-    location: null,
-    startAtUtc: new Date('2024-01-02T00:00:00.000Z'),
-    endAtUtc: new Date('2024-01-02T01:00:00.000Z'),
-    originalTimezone: 'UTC',
-    allDay: false,
-    providerUpdatedAt: null,
-    raw: {},
-  });
+  await createEvent(subscription.id);
 
   const provider = new MockCalendarProvider();
   const refreshMock = mock.method(provider, 'refreshTokens', async () => {
@@ -494,22 +483,7 @@ test('syncSubscription disables subscription on provider 404', async t => {
     syncToken: 'sync-token',
   });
 
-  await models.calendarEvent.upsert({
-    subscriptionId: subscription.id,
-    externalEventId: randomUUID(),
-    recurrenceId: null,
-    etag: null,
-    status: 'confirmed',
-    title: 'to remove',
-    description: null,
-    location: null,
-    startAtUtc: new Date('2026-01-02T00:00:00.000Z'),
-    endAtUtc: new Date('2026-01-02T01:00:00.000Z'),
-    originalTimezone: 'UTC',
-    allDay: false,
-    providerUpdatedAt: null,
-    raw: {},
-  });
+  await createEvent(subscription.id);
 
   const provider = new MockCalendarProvider();
   const listEventsMock = mock.method(provider, 'listEvents', async () => {

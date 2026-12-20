@@ -182,7 +182,7 @@ impl BackendRuntime {
     let actor = load_actor(&pool, &actor_user_id, &workspace_id, runtime_config.deployment, now).await?;
     let quota = load_quota(&pool, &workspace_id, runtime_config.deployment, now).await?;
     let workspace = load_workspace(&pool, &workspace_id).await?;
-    let activity = load_invite_activity(&pool, &actor_user_id, &workspace_id).await?;
+    let activity = load_invite_activity(&pool, &workspace_id).await?;
     let abuse = load_active_abuse_subjects(&pool).await?;
     let plan = plan_invite(
       match runtime_config.deployment {
@@ -253,7 +253,7 @@ impl BackendRuntime {
     let policy_input = invite_input(&input);
     let quota = load_quota(&pool, &input.workspace_id, runtime_config.deployment, now).await?;
     let workspace = load_workspace(&pool, &input.workspace_id).await?;
-    let activity = load_invite_activity(&pool, &input.actor_user_id, &input.workspace_id).await?;
+    let activity = load_invite_activity(&pool, &input.workspace_id).await?;
     let abuse = load_active_abuse_subjects(&pool).await?;
     let plan = plan_invite(
       match runtime_config.deployment {
@@ -272,10 +272,10 @@ impl BackendRuntime {
     .map_err(|err| napi_error(err.to_string()))?;
     match plan.decision {
       InvitePolicyDecision::Allow => Ok(RuntimeWorkspaceInviteQuotaDecision {
-        allowed: false,
+        allowed: true,
         reservation_id: None,
         retry_after_seconds: None,
-        reason: Some(RateLimitDenialReason::PolicyStateInvalid.as_str().to_string()),
+        reason: None,
         scope_key: None,
         window_seconds: None,
         limit: None,

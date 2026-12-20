@@ -14,6 +14,7 @@ import {
   convertToPng,
   formatSize,
   getBlockProps,
+  getNativeFileSaver,
   isInsidePageEditor,
   readImageSize,
   transformModel,
@@ -30,6 +31,7 @@ import {
 } from './components/image-block-fallback';
 import type { ImageBlockComponent } from './image-block';
 import type { ImageEdgelessBlockComponent } from './image-edgeless-block';
+import { normalizeImageFiles } from './image-files';
 
 const DEFAULT_ATTACHMENT_NAME = 'affine-attachment';
 
@@ -41,7 +43,8 @@ async function getImageBlob(model: ImageBlockModel) {
   let blob = await doc.blobSync.get(sourceId);
   if (!blob) return null;
 
-  if (!blob.type) {
+  // Blobs uploaded without a type come back from the server as octet-stream.
+  if (!blob.type || blob.type === 'application/octet-stream') {
     const buffer = await blob.arrayBuffer();
     const FileType = await import('file-type');
     const fileType = await FileType.fileTypeFromBuffer(buffer);
@@ -58,6 +61,12 @@ export async function refreshData(
   block: ImageBlockComponent | ImageEdgelessBlockComponent
 ) {
   await block.resourceController.refreshUrlWith();
+}
+
+// Native save dialogs need an extension to recognise the file.
+function imageFileName(mime: string) {
+  const subtype = mime.split('/')[1]?.split(/[+;]/)[0]?.trim();
+  return subtype ? `image.${subtype === 'jpeg' ? 'jpg' : subtype}` : 'image';
 }
 
 export async function downloadImageBlob(
@@ -78,6 +87,22 @@ export async function downloadImageBlob(
   resourceController.updateState({ downloading: true });
 
   toast(host, 'Downloading image...');
+
+  const nativeFileSaver = getNativeFileSaver();
+  if (nativeFileSaver) {
+    // The mobile webviews ignore `<a download>`, so the app saves the file.
+    try {
+      const blob = await getImageBlob(block.model);
+      if (!blob) throw new Error('Image blob not found');
+      await nativeFileSaver(blob, imageFileName(blob.type));
+    } catch (error) {
+      console.error(error);
+      toast(host, 'Failed to download image!');
+    } finally {
+      resourceController.updateState({ downloading: false });
+    }
+    return;
+  }
 
   const tmpLink = document.createElement('a');
   const event = new MouseEvent('click');
@@ -248,7 +273,7 @@ export async function addSiblingImageBlocks(
   targetModel: BlockModel,
   placement: 'after' | 'before' = 'after'
 ) {
-  files = files.filter(file => file.type.startsWith('image/'));
+  files = await normalizeImageFiles(files);
   if (!files.length) return [];
 
   if (hasExceeded(std, files)) return [];
@@ -274,7 +299,7 @@ export async function addImageBlocks(
   parent?: BlockModel | string | null,
   parentIndex?: number
 ) {
-  files = files.filter(file => file.type.startsWith('image/'));
+  files = await normalizeImageFiles(files);
   if (!files.length) return [];
 
   if (hasExceeded(std, files)) return [];
@@ -301,7 +326,7 @@ export async function addImages(
     shouldTransformPoint?: boolean; // determines whether we should use `toModelCoord` to convert the point
   }
 ): Promise<string[]> {
-  files = files.filter(file => file.type.startsWith('image/'));
+  files = await normalizeImageFiles(files);
   if (!files.length) return [];
 
   if (hasExceeded(std, files)) return [];

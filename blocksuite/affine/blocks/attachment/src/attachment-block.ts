@@ -116,7 +116,7 @@ export class AttachmentBlockComponent extends CaptionedBlockComponent<Attachment
   };
 
   download = () => {
-    downloadAttachmentBlob(this);
+    downloadAttachmentBlob(this).catch(console.error);
   };
 
   embedded = () => {

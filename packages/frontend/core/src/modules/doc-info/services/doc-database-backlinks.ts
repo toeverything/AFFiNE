@@ -23,13 +23,19 @@ export class DocDatabaseBacklinksService extends Service {
 
   private async ensureDocLoaded(docId: string) {
     const docRef = this.docsService.open(docId);
-    if (!docRef.doc.blockSuiteDoc.ready) {
-      docRef.doc.blockSuiteDoc.load();
+    try {
+      if (!docRef.doc.blockSuiteDoc.ready) {
+        docRef.doc.blockSuiteDoc.load();
+      }
+      const disposePriorityLoad = docRef.doc.addPriorityLoad(10);
+      await docRef.doc.waitForSyncReady();
+      disposePriorityLoad();
+    } finally {
+      // Release the transient reference taken to load the doc. Callers keep
+      // their own reference for the subscription lifetime, so this only
+      // brings the pooled doc's refcount back to what the caller holds.
+      docRef.release();
     }
-    const disposePriorityLoad = docRef.doc.addPriorityLoad(10);
-    await docRef.doc.waitForSyncReady();
-    disposePriorityLoad();
-    return docRef;
   }
 
   private adaptRowCells(dbModel: DatabaseBlockModel, rowId: string) {

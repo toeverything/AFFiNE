@@ -380,19 +380,12 @@ pub(super) fn snapshot_scopes(snapshot: &PaymentSnapshot, namespace: &str) -> Ru
   }
   for subscription in &snapshot.subscriptions {
     scopes.push(PaymentScope::source(namespace, &subscription.source_id)?);
-    if subscription.plan == affine_core::access_control::Plan::SelfHostedTeam {
-      scopes.push(PaymentScope::billing_target(
-        namespace,
-        &subscription.target_type,
-        &subscription.target_id,
-      )?);
-    } else {
-      scopes.push(PaymentScope::cloud_target(
-        &subscription.target_type,
-        &subscription.target_id,
-        subscription.plan,
-      )?);
-    }
+    scopes.push(PaymentScope::subscription_target(
+      namespace,
+      &subscription.target_type,
+      &subscription.target_id,
+      subscription.plan,
+    )?);
   }
   for fact in &snapshot.financial_facts {
     if let Some(source_id) = fact.source_id.as_deref() {

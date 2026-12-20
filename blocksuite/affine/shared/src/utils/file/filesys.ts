@@ -16,12 +16,22 @@ interface OpenFilePickerOptions {
 
 export type NativeImageFilesPicker = () => Promise<File[] | null>;
 
+/**
+ * Hands a file to the host app, for webviews that ignore `<a download>`
+ * (the iOS and Android apps). Resolves when the native UI is done, whether
+ * the user saved the file or dismissed it.
+ */
+export type NativeFileSaver = (blob: Blob, name: string) => Promise<void>;
+
 const NATIVE_IMAGE_FILES_PICKER_KEY =
   '__AFFINE_NATIVE_IMAGE_FILES_PICKER__' as const;
+
+const NATIVE_FILE_SAVER_KEY = '__AFFINE_NATIVE_FILE_SAVER__' as const;
 
 declare global {
   interface Window {
     [NATIVE_IMAGE_FILES_PICKER_KEY]?: NativeImageFilesPicker;
+    [NATIVE_FILE_SAVER_KEY]?: NativeFileSaver;
     // Window API: showOpenFilePicker
     showOpenFilePicker?: (
       options?: OpenFilePickerOptions
@@ -44,6 +54,19 @@ export function registerNativeImageFilesPicker(
   }
 
   delete window[NATIVE_IMAGE_FILES_PICKER_KEY];
+}
+
+export function registerNativeFileSaver(saver: NativeFileSaver | null) {
+  if (saver) {
+    window[NATIVE_FILE_SAVER_KEY] = saver;
+    return;
+  }
+
+  delete window[NATIVE_FILE_SAVER_KEY];
+}
+
+export function getNativeFileSaver(): NativeFileSaver | null {
+  return window[NATIVE_FILE_SAVER_KEY] ?? null;
 }
 
 // Minimal polyfill for FileSystemDirectoryHandle to iterate over files
@@ -396,14 +419,20 @@ export async function getImageFilesFromLocal() {
   return files ?? [];
 }
 
-export function downloadBlob(blob: Blob, name: string) {
+export async function downloadBlob(blob: Blob, name: string) {
+  // The mobile webviews ignore `<a download>`, so the app saves the file.
+  const nativeFileSaver = getNativeFileSaver();
+  if (nativeFileSaver) {
+    await nativeFileSaver(blob, name);
+    return;
+  }
+
   const dataURL = URL.createObjectURL(blob);
   const tmpLink = document.createElement('a');
-  const event = new MouseEvent('click');
-  tmpLink.download = name;
   tmpLink.href = dataURL;
-  tmpLink.dispatchEvent(event);
-
+  tmpLink.download = name;
+  document.body.append(tmpLink);
+  tmpLink.click();
   tmpLink.remove();
   URL.revokeObjectURL(dataURL);
 }

@@ -138,6 +138,7 @@ fn signed_protocol_serializes_requests_and_classifies_responses() {
           license_key: key.into(),
           validate_key: generation.clone(),
           seats: 12,
+          direction: SeatQuantityDirection::Expand,
         })
         .unwrap();
       }

@@ -11,7 +11,7 @@ import {
   GraphqlBadRequest,
   URLHelper,
 } from '../../base';
-import { Models } from '../../models';
+import { Models, type UpsertCalendarEventInput } from '../../models';
 import type { CalendarCalDAVProviderPreset } from './config';
 import {
   CalendarProvider,
@@ -703,32 +703,33 @@ export class CalendarService {
       timeMax: params.timeMax,
     });
 
+    const events: UpsertCalendarEventInput[] = [];
+    const cancelledEventIds: string[] = [];
+    const failedEventIds: string[] = [];
+    for (const event of response.events) {
+      if (event.status === 'cancelled') {
+        cancelledEventIds.push(event.id);
+        continue;
+      }
+
+      try {
+        events.push(
+          this.mapProviderEvent(
+            params.subscriptionId,
+            event,
+            params.subscriptionTimezone
+          )
+        );
+      } catch {
+        failedEventIds.push(event.id);
+      }
+    }
+
     return await this.models.calendarSubscription.withSyncClaim(
       params.subscriptionId,
       params.claimedUntil,
       async () => {
-        const cancelledEventIds: string[] = [];
-        const failedEventIds: string[] = [];
-        for (const event of response.events) {
-          if (event.status === 'cancelled') {
-            cancelledEventIds.push(event.id);
-            continue;
-          }
-
-          let mapped;
-          try {
-            mapped = this.mapProviderEvent(
-              params.subscriptionId,
-              event,
-              params.subscriptionTimezone
-            );
-          } catch {
-            failedEventIds.push(event.id);
-            continue;
-          }
-          await this.models.calendarEvent.upsert(mapped);
-        }
-
+        await this.models.calendarEvent.upsertMany(events);
         if (cancelledEventIds.length > 0) {
           await this.models.calendarEvent.deleteByExternalIds(
             params.subscriptionId,

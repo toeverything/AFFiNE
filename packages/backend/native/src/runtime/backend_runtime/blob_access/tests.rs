@@ -487,10 +487,11 @@ async fn doc_append_invalidation_fences_inflight_refresh_and_stamp_covers_redis_
       .unwrap();
   }
   let pod_b = Arc::new(service(&fixture));
-  let loaded = pod_b
-    .authorize_and_load(Some(&fixture.member_user_id), current(&fixture))
+  let mut transaction = pod_b.store.begin_snapshot().await.unwrap();
+  let loaded = BlobAccessStore::load_source(&mut transaction, &current(&fixture))
     .await
     .unwrap();
+  transaction.commit().await.unwrap();
   let initial_blob = loaded.blob.clone();
   let confirmation_started = Arc::new(tokio::sync::Notify::new());
   let release_confirmation = Arc::new(tokio::sync::Notify::new());
@@ -501,13 +502,15 @@ async fn doc_append_invalidation_fences_inflight_refresh_and_stamp_covers_redis_
     let release_confirmation = Arc::clone(&release_confirmation);
     tokio::spawn(async move {
       let confirmer = Arc::clone(&pod_b);
+      let identity = loaded.identity.clone();
+      let stamp = loaded.stamp.clone();
       pod_b
         .cache
-        .refs(loaded.clone(), || async {
+        .parse_and_confirm(loaded, |refs| async move {
           confirmation_started.notify_one();
           release_confirmation.notified().await;
           confirmer
-            .confirm_source(Some(&actor_user_id), &loaded.identity, &loaded.stamp)
+            .verify_and_metadata(Some(&actor_user_id), &identity, &stamp, &refs, None, None)
             .await
         })
         .await
@@ -556,10 +559,11 @@ async fn doc_append_invalidation_fences_inflight_refresh_and_stamp_covers_redis_
   assert!(after_hint.entries.iter().any(|entry| entry.key == "redis-key"));
 
   subscriber.stop().await;
-  let current_source = pod_b
-    .authorize_and_load(Some(&fixture.member_user_id), current(&fixture))
+  let mut transaction = pod_b.store.begin_snapshot().await.unwrap();
+  let current_source = BlobAccessStore::load_source(&mut transaction, &current(&fixture))
     .await
     .unwrap();
+  transaction.commit().await.unwrap();
   let current_markdown = affine_doc_loader::export_markdown_source(&current_source.blob, &fixture.doc_id, None)
     .unwrap()
     .markdown;
@@ -1022,5 +1026,225 @@ async fn blob_stream_is_chunked_and_rechecks_acl_before_first_response_bytes() {
     panic!("expired stream remained readable");
   };
   assert_eq!(error.to_string(), "blob_stream_not_found");
+  teardown(&fixture).await;
+}
+
+#[tokio::test]
+async fn manifest_and_open_read_cache_hit_and_current_doc_retry_on_conflict() {
+  use crate::runtime::object_storage::types::ObjectPutMetadata;
+
+  let _guard = BLOB_ACCESS_TEST_LOCK.lock().await;
+  let Some(fixture) = setup().await else {
+    return;
+  };
+  let temp = tempfile::tempdir().unwrap();
+  let storage_config = serde_json::json!({
+    "storages": {
+      "blob.storage": {
+        "provider": "fs",
+        "bucket": "blobs",
+        "config": { "path": temp.path() }
+      }
+    }
+  });
+  let storage = Arc::new(ObjectStorageService::from_config_json(&storage_config.to_string()).unwrap());
+  for key in ["completed-key", "retry-key", "open-retry-key"] {
+    let body = b"1234567".to_vec();
+    let locator = ObjectLocator::new(
+      StorageScope::Blob,
+      ObjectKey::new(format!("{}/{key}", fixture.workspace_id)).unwrap(),
+    );
+    storage
+      .put(
+        &locator,
+        body,
+        ObjectPutMetadata {
+          content_type: Some("image/png".to_string()),
+          content_length: Some(7),
+          checksum_crc32: None,
+        },
+      )
+      .await
+      .unwrap();
+  }
+  let service = BlobAccessService::new(
+    fixture.pool.clone(),
+    storage,
+    Deployment::Cloud,
+    PermissionTelemetry::default(),
+  );
+  let source = current(&fixture);
+
+  let first = service
+    .manifest(Some(&fixture.member_user_id), source.clone())
+    .await
+    .unwrap();
+  assert_eq!(first.entries.len(), 1);
+  assert_eq!(first.entries[0].key, "completed-key");
+  assert_eq!(service.source_loads(), 1);
+
+  let second = service
+    .manifest(Some(&fixture.member_user_id), source.clone())
+    .await
+    .unwrap();
+  assert_eq!(second.entries.len(), 1);
+  assert_eq!(second.entries[0].key, "completed-key");
+  assert_eq!(service.source_loads(), 1);
+
+  let opened_hit = service
+    .open_read(
+      Some(&fixture.member_user_id),
+      source.clone(),
+      "completed-key".to_string(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(opened_hit.size, 7);
+  assert_eq!(service.source_loads(), 1);
+
+  service.cache.invalidate(&source).await;
+  for key in ["retry-key", "open-retry-key"] {
+    sqlx::query(
+      "INSERT INTO blobs(workspace_id,key,size,mime,status) VALUES($1,$2,7,'image/png','completed'::\"BlobStatus\")",
+    )
+    .bind(&fixture.workspace_id)
+    .bind(key)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+  }
+  let updated_doc = affine_doc_loader::build_full_doc(
+    "Blob doc",
+    "![completed](blob://completed-key) ![retry](blob://retry-key)",
+    &fixture.doc_id,
+  )
+  .unwrap();
+  {
+    let pool = fixture.pool.clone();
+    let workspace_id = fixture.workspace_id.clone();
+    let doc_id = fixture.doc_id.clone();
+    let updated_doc = updated_doc.clone();
+    service
+      .set_before_confirm_hook(Some(Box::new(move |attempt| {
+        let pool = pool.clone();
+        let workspace_id = workspace_id.clone();
+        let doc_id = doc_id.clone();
+        let updated_doc = updated_doc.clone();
+        Box::pin(async move {
+          if attempt == 0 {
+            sqlx::query(
+              "UPDATE snapshots SET blob=$3, updated_at=updated_at + interval '10 milliseconds' WHERE workspace_id=$1 \
+               AND guid=$2",
+            )
+            .bind(&workspace_id)
+            .bind(&doc_id)
+            .bind(&updated_doc)
+            .execute(&pool)
+            .await
+            .unwrap();
+          }
+        })
+      })))
+      .await;
+  }
+  let manifest_after_retry = service
+    .manifest(Some(&fixture.member_user_id), source.clone())
+    .await
+    .unwrap();
+  let keys: Vec<&str> = manifest_after_retry
+    .entries
+    .iter()
+    .map(|entry| entry.key.as_str())
+    .collect();
+  assert_eq!(keys, vec!["completed-key", "retry-key"]);
+
+  service.cache.invalidate(&source).await;
+  let open_updated_doc = affine_doc_loader::build_full_doc(
+    "Blob doc",
+    "![completed](blob://completed-key) ![open](blob://open-retry-key)",
+    &fixture.doc_id,
+  )
+  .unwrap();
+  {
+    let pool = fixture.pool.clone();
+    let workspace_id = fixture.workspace_id.clone();
+    let doc_id = fixture.doc_id.clone();
+    let open_updated_doc = open_updated_doc.clone();
+    service
+      .set_before_confirm_hook(Some(Box::new(move |attempt| {
+        let pool = pool.clone();
+        let workspace_id = workspace_id.clone();
+        let doc_id = doc_id.clone();
+        let open_updated_doc = open_updated_doc.clone();
+        Box::pin(async move {
+          if attempt == 0 {
+            sqlx::query(
+              "UPDATE snapshots SET blob=$3, updated_at=updated_at + interval '10 milliseconds' WHERE workspace_id=$1 \
+               AND guid=$2",
+            )
+            .bind(&workspace_id)
+            .bind(&doc_id)
+            .bind(&open_updated_doc)
+            .execute(&pool)
+            .await
+            .unwrap();
+          }
+        })
+      })))
+      .await;
+  }
+  let opened_after_retry = service
+    .open_read(
+      Some(&fixture.member_user_id),
+      source.clone(),
+      "open-retry-key".to_string(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(opened_after_retry.size, 7);
+
+  service.cache.invalidate(&source).await;
+  {
+    let pool = fixture.pool.clone();
+    let workspace_id = fixture.workspace_id.clone();
+    let doc_id = fixture.doc_id.clone();
+    service
+      .set_before_confirm_hook(Some(Box::new(move |_attempt| {
+        let pool = pool.clone();
+        let workspace_id = workspace_id.clone();
+        let doc_id = doc_id.clone();
+        Box::pin(async move {
+          sqlx::query(
+            "UPDATE snapshots SET updated_at=updated_at + interval '10 milliseconds' WHERE workspace_id=$1 AND guid=$2",
+          )
+          .bind(&workspace_id)
+          .bind(&doc_id)
+          .execute(&pool)
+          .await
+          .unwrap();
+        })
+      })))
+      .await;
+  }
+  let manifest_error = match service.manifest(Some(&fixture.member_user_id), source.clone()).await {
+    Ok(_) => panic!("exhausted manifest retries must return blob_source_changed"),
+    Err(error) => error,
+  };
+  assert_eq!(manifest_error.to_string(), "blob_source_changed");
+
+  let open_error = match service
+    .open_read(
+      Some(&fixture.member_user_id),
+      source.clone(),
+      "open-retry-key".to_string(),
+    )
+    .await
+  {
+    Ok(_) => panic!("exhausted open_read retries must return blob_source_changed"),
+    Err(error) => error,
+  };
+  assert_eq!(open_error.to_string(), "blob_source_changed");
+
+  service.set_before_confirm_hook(None).await;
   teardown(&fixture).await;
 }

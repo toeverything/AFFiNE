@@ -36,18 +36,24 @@ pub(super) async fn load_workspace_root_in(
   connection: &mut PgConnection,
   workspace_id: &str,
 ) -> RuntimeResult<(Doc, String)> {
-  Ok(
-    match load_current_doc_in(connection, workspace_id, workspace_id).await? {
-      Some(root) => {
-        let mut doc = Doc::new();
-        doc.apply_update_from_binary_v1(&root.blob).map_err(|error| {
-          RuntimeError::SearchSourceInvalid(format!("legacy workspace root decode failed: {error}"))
-        })?;
-        (doc, root.updated_at.timestamp_millis().to_string())
+  let root = load_current_doc_in(connection, workspace_id, workspace_id)
+    .await
+    .map_err(|error| match error {
+      RuntimeError::InvalidState(message) => {
+        RuntimeError::SearchSourceInvalid(format!("legacy workspace root merge failed: {message}"))
       }
-      None => (Doc::new(), "0".to_string()),
-    },
-  )
+      other => other,
+    })?;
+  Ok(match root {
+    Some(root) => {
+      let mut doc = Doc::new();
+      doc
+        .apply_update_from_binary_v1(&root.blob)
+        .map_err(|error| RuntimeError::SearchSourceInvalid(format!("legacy workspace root decode failed: {error}")))?;
+      (doc, root.updated_at.timestamp_millis().to_string())
+    }
+    None => (Doc::new(), "0".to_string()),
+  })
 }
 
 pub(super) fn workspace_spaces(doc: &Doc) -> RuntimeResult<Option<Map>> {

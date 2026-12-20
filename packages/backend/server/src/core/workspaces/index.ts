@@ -22,6 +22,7 @@ import {
   DocResolver,
   WorkspaceBlobResolver,
   WorkspaceDocResolver,
+  WorkspaceInvitationResolver,
   WorkspaceMemberResolver,
   WorkspaceResolver,
 } from './resolvers';
@@ -53,6 +54,7 @@ class WorkspaceAbuseModule {}
   providers: [
     WorkspaceResolver,
     WorkspaceMemberResolver,
+    WorkspaceInvitationResolver,
     WorkspaceDocResolver,
     DocResolver,
     DocHistoryResolver,

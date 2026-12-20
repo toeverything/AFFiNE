@@ -155,6 +155,7 @@ impl BackendRuntime {
           target: &targets[0], source: "selfhost_license", subject_id: claims.license_id(), plan: claims.plan_name(),
           status: "active", quantity: Some(claims.seat_quantity()), payload: Some(&normalized),
           metadata: serde_json::json!({ "recurring": license.recurring, "validateKey": license.validate_key, "variant": "onetime" }),
+          issued_at: Some(claims.issued_at()),
           starts_at: None, expires_at: claims.expires_at(), grace_until: None,
         }, now).await?;
         apply_transitions(&mut tx, &before, Deployment::SelfHosted, now).await?;

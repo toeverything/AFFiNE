@@ -126,6 +126,7 @@ internal class AffineInputConnection(
             return true
         }
         replay.clearExternalRegion()
+        if (dispatchSurroundingDeleteAtBoundary(beforeLength, afterLength)) return true
         if (isComposingTextActive && beforeLength > 0) {
             trimComposingTail(beforeLength, codePoints = false)
         }
@@ -143,10 +144,29 @@ internal class AffineInputConnection(
             return true
         }
         replay.clearExternalRegion()
+        if (dispatchSurroundingDeleteAtBoundary(beforeLength, afterLength)) return true
         if (isComposingTextActive && beforeLength > 0) {
             trimComposingTail(beforeLength, codePoints = true)
         }
         return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+    }
+
+    private fun dispatchSurroundingDeleteAtBoundary(beforeLength: Int, afterLength: Int): Boolean {
+        val inputType = surroundingDeleteAtBoundary(
+            beforeLength,
+            afterLength,
+            editorFocused = state.editorFocused,
+            composing = isComposingTextActive,
+            textBeforeCursor = { super.getTextBeforeCursor(1, 0) },
+            textAfterCursor = { super.getTextAfterCursor(1, 0) },
+            hasSelection = { super.getSelectedText(0)?.isNotEmpty() == true },
+        )
+        when (inputType) {
+            AndroidImeInputType.BACKWARD_DELETE -> dispatchDeleteBackward()
+            AndroidImeInputType.FORWARD_DELETE -> dispatchDeleteForward()
+            null -> return false
+        }
+        return true
     }
 
     override fun setSelection(start: Int, end: Int): Boolean {

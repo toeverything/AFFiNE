@@ -9,6 +9,7 @@
     "./auth/channel": "./src/auth/channel.ts",
     "./auth/endpoint": "./src/auth/endpoint.ts",
     "./auth/request": "./src/auth/request.ts",
+    "./file-saver": "./src/file-saver/index.ts",
     "./nbstore/optional": "./src/nbstore/optional.ts",
     "./nbstore/payload": "./src/nbstore/payload.ts"
   },

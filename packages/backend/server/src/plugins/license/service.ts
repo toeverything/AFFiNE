@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import { CryptoHelper, EventBus, LicenseNotFound, OnEvent } from '../../base';
+import { CryptoHelper, EventBus, LicenseNotFound } from '../../base';
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { SubscriptionPlan, SubscriptionRecurring } from '../payment/types';
 import {
@@ -84,20 +84,5 @@ export class LicenseService {
       .createTeamLicensePortalV1(workspaceId)
       .catch(throwNativeLicenseError);
     return { url };
-  }
-
-  @OnEvent('workspace.members.updated')
-  async updateTeamSeats(payload: Events['workspace.members.updated']) {
-    const result = await this.runtime
-      .updateTeamLicenseSeatsV1(payload.workspaceId)
-      .catch(throwNativeLicenseError);
-    const installed = result.license;
-    if (!installed) return;
-    this.event.emit('workspace.subscription.activated', {
-      workspaceId: installed.workspaceId,
-      plan: SubscriptionPlan.SelfHostedTeam,
-      recurring: installed.recurring as SubscriptionRecurring,
-      quantity: installed.quantity,
-    });
   }
 }

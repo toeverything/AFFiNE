@@ -4,37 +4,50 @@ use affine_core::access_control::{
   SeatReviewRequest, WorkspaceAction, plan_seat_activation, plan_seat_review_reservation,
 };
 use napi::Result;
+use sqlx::{Connection, PgConnection, PgPool, Postgres, Row, Transaction, pool::PoolConnection};
 use uuid::Uuid;
 
 use super::{
-  super::{BackendRuntime, RuntimeError, napi_error, permission::PermissionAuthorizer},
-  chargeable_invitation_statuses, invalidate_seat_usage,
+  super::{BackendRuntime, RuntimeError, RuntimeResult, napi_error, permission::PermissionAuthorizer},
+  invalidate_seat_usage, load_decision_time, occupied_seats, resolve_quota_charge,
 };
 
-async fn lock_users_in_order(
-  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-  user_ids: impl IntoIterator<Item = String>,
-  context: &'static str,
-) -> Result<()> {
-  let mut user_ids = user_ids.into_iter().collect::<Vec<_>>();
-  user_ids.sort();
-  user_ids.dedup();
-  for user_id in user_ids {
-    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
-      .bind(user_id)
-      .fetch_one(&mut **tx)
-      .await
-      .map_err(|error| RuntimeError::database(context, error))?;
-  }
-  Ok(())
+async fn workspace_owner(tx: &mut Transaction<'_, Postgres>, workspace_id: &str) -> Result<String> {
+  sqlx::query_scalar(
+    "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND state='active' LIMIT 1",
+  )
+  .bind(workspace_id)
+  .fetch_one(&mut **tx)
+  .await
+  .map_err(|error| RuntimeError::database("find workspace seat owner", error).into())
 }
-use super::{load_decision_time, resolve_quota_charge};
-use crate::runtime::types::{
-  RuntimeSeatActivationInput, RuntimeSeatReservation, RuntimeSeatReservationDecision, RuntimeSeatReservationInput,
-  RuntimeSeatReviewInput,
-};
 
-fn seat_denial(reason: SeatDenialReason) -> napi::Error {
+pub(super) async fn lock_seat_rows(
+  tx: &mut Transaction<'_, Postgres>,
+  workspace_id: &str,
+  user_ids: impl Iterator<Item = String>,
+) -> Result<String> {
+  let owner_id = workspace_owner(tx, workspace_id).await?;
+  let users = user_ids.chain(std::iter::once(owner_id.clone())).collect::<Vec<_>>();
+  sqlx::query("SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR UPDATE")
+    .bind(users)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| RuntimeError::database("lock workspace seat users", error))?;
+  sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+    .bind(workspace_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| RuntimeError::database("lock workspace seat rows", error))?;
+  if workspace_owner(tx, workspace_id).await? != owner_id {
+    return Err(napi_error("seat quota subject changed"));
+  }
+  Ok(owner_id)
+}
+
+use crate::runtime::types::{RuntimeSeatActivationInput, RuntimeSeatReviewInput};
+
+pub(super) fn seat_denial(reason: SeatDenialReason) -> napi::Error {
   napi_error(match reason {
     SeatDenialReason::Forbidden => "workspace_users_manage_forbidden",
     SeatDenialReason::AccountMismatch => "workspace_invitation_account_mismatch",
@@ -57,35 +70,14 @@ impl BackendRuntime {
       .begin()
       .await
       .map_err(|error| RuntimeError::database("start strict review seat transaction", error))?;
-    let owner_id: String = sqlx::query_scalar(
-      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND state='active' LIMIT 1",
-    )
-    .bind(&input.workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("locate strict review seat owner", error))?;
-    lock_users_in_order(
+    lock_seat_transaction(&mut tx, &input.workspace_id).await?;
+    let owner_id = lock_seat_rows(
       &mut tx,
-      [owner_id.clone(), input.target_user_id.clone()],
-      "lock strict review seat users",
+      &input.workspace_id,
+      std::iter::once(input.target_user_id.clone()),
     )
     .await?;
-    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
-      .bind(&input.workspace_id)
-      .fetch_one(&mut *tx)
-      .await
-      .map_err(|error| RuntimeError::database("lock strict review seat workspace", error))?;
-    let locked_owner_id: String = sqlx::query_scalar(
-      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND state='active' LIMIT 1",
-    )
-    .bind(&input.workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("verify strict review seat owner", error))?;
-    if locked_owner_id != owner_id {
-      return Err(napi_error("seat quota subject changed"));
-    }
-    let chargeable_statuses = chargeable_invitation_statuses();
+    let open_statuses = InvitationStatus::OPEN.map(InvitationStatus::as_str);
     let occupied: bool = sqlx::query_scalar(
       r#"SELECT EXISTS(
         SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND state='active'
@@ -95,24 +87,23 @@ impl BackendRuntime {
     )
     .bind(&input.workspace_id)
     .bind(&input.target_user_id)
-    .bind(chargeable_statuses.as_slice())
+    .bind(open_statuses.as_slice())
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| RuntimeError::database("check strict review seat collision", error))?;
     let now = load_decision_time(&mut tx, "load strict review seat decision clock").await?;
     let subject = resolve_quota_charge(&mut tx, deployment, &input.workspace_id, owner_id, now).await?;
     let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
-    let charged: i64 = sqlx::query_scalar(
-      r#"SELECT
-        (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
-        + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
-          AND status::text = ANY($2))"#,
+    let pending_reviews: i64 = sqlx::query_scalar(
+      "SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1 AND status='waiting_review'",
     )
     .bind(&input.workspace_id)
-    .bind(chargeable_statuses.as_slice())
     .fetch_one(&mut *tx)
     .await
-    .map_err(|error| RuntimeError::database("count strict review seats", error))?;
+    .map_err(|error| RuntimeError::database("count workspace invitation reviews", error))?;
+    if pending_reviews >= (2 * i64::from(effective_grant.limits.seat_limit)).max(6) {
+      return Ok(false);
+    }
     let (status, kind, role) = match plan_seat_review_reservation(
       SeatReviewRequest {
         reservation: SeatReservationKind::ReviewLink,
@@ -124,22 +115,16 @@ impl BackendRuntime {
         grant: effective_grant,
         usage: QuotaUsage {
           storage_bytes: 0,
-          charged_seats: charged,
+          charged_seats: 0,
         },
       },
     ) {
       SeatOperationPlan::Mutate(SeatMutationIntent::Reserve {
-        seat_delta: 1,
+        seat_delta: 0,
         status,
         kind,
         role,
       }) => (status, kind, role),
-      SeatOperationPlan::Deny(SeatDenialReason::SeatLimitExceeded { .. }) => {
-        self
-          .permission_telemetry
-          .quota_guard("seat", "reserve", "deny", "seat_limit");
-        return Ok(false);
-      }
       SeatOperationPlan::Deny(reason) => return Err(seat_denial(reason)),
       SeatOperationPlan::Mutate(_) => return Err(napi_error("invalid seat review plan")),
     };
@@ -161,7 +146,6 @@ impl BackendRuntime {
     tx.commit()
       .await
       .map_err(|error| RuntimeError::database("commit strict review seat", error))?;
-    invalidate_seat_usage(self, &input.workspace_id).await;
     self
       .permission_telemetry
       .quota_guard("seat", "reserve", "allow", "review_pending");
@@ -171,40 +155,73 @@ impl BackendRuntime {
   #[napi]
   pub async fn activate_workspace_seat_v1(&self, input: RuntimeSeatActivationInput) -> Result<bool> {
     let pool = self.pool().await?;
+    let authorizer = PermissionAuthorizer::with_telemetry(
+      pool.clone(),
+      self.config()?.deployment,
+      self.permission_telemetry.clone(),
+    );
+    if input.require_manage_permission {
+      let mut connection = lock_seat_changes(&pool, &input.workspace_id).await?;
+      self
+        .refresh_seat_admission_license(&mut connection, &input.workspace_id)
+        .await?;
+      if self
+        .activate_workspace_seat(&mut connection, &input, &authorizer)
+        .await?
+      {
+        return Ok(true);
+      }
+      if self
+        .sync_workspace_seats(&mut connection, &input.workspace_id, 1)
+        .await?
+        && self
+          .activate_workspace_seat(&mut connection, &input, &authorizer)
+          .await?
+      {
+        return Ok(true);
+      }
+    } else if self
+      .activate_workspace_seat(
+        &mut *pool
+          .acquire()
+          .await
+          .map_err(|error| RuntimeError::database("acquire workspace seat connection", error))?,
+        &input,
+        &authorizer,
+      )
+      .await?
+    {
+      return Ok(true);
+    }
+    Err(napi_error("seat_limit"))
+  }
+
+  #[napi]
+  pub async fn sync_workspace_seats_after_removal_v1(&self, workspace_id: String) -> Result<()> {
+    let mut connection = lock_seat_changes(&self.pool().await?, &workspace_id).await?;
+    self.sync_workspace_seats(&mut connection, &workspace_id, 0).await?;
+    Ok(())
+  }
+}
+
+impl BackendRuntime {
+  async fn activate_workspace_seat(
+    &self,
+    connection: &mut PgConnection,
+    input: &RuntimeSeatActivationInput,
+    authorizer: &PermissionAuthorizer,
+  ) -> Result<bool> {
     let deployment = self.config()?.deployment;
-    let authorizer = PermissionAuthorizer::with_telemetry(pool.clone(), deployment, self.permission_telemetry.clone());
-    let mut tx = pool
+    let mut tx = connection
       .begin()
       .await
-      .map_err(|error| RuntimeError::database("start strict seat activation", error))?;
-    let owner_id: String = sqlx::query_scalar(
-      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND state='active' LIMIT 1",
-    )
-    .bind(&input.workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("locate strict seat activation owner", error))?;
-    lock_users_in_order(
+      .map_err(|error| RuntimeError::database("start workspace seat activation", error))?;
+    let owner_id = lock_seat_rows(
       &mut tx,
-      [owner_id.clone(), input.target_user_id.clone()],
-      "lock strict seat activation users",
+      &input.workspace_id,
+      std::iter::once(input.target_user_id.clone()),
     )
     .await?;
-    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
-      .bind(&input.workspace_id)
-      .fetch_one(&mut *tx)
-      .await
-      .map_err(|error| RuntimeError::database("lock strict seat activation workspace", error))?;
-    let locked_owner_id: String = sqlx::query_scalar(
-      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND state='active' LIMIT 1",
-    )
-    .bind(&input.workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("verify strict seat activation owner", error))?;
-    if locked_owner_id != owner_id {
-      return Err(napi_error("seat quota subject changed"));
-    }
     let manage_allowed = if input.require_manage_permission {
       authorizer
         .authorize_workspace_action_in(
@@ -228,25 +245,14 @@ impl BackendRuntime {
     .await
     .map_err(|error| RuntimeError::database("load strict seat activation invitation", error))?
     .ok_or_else(|| RuntimeError::invalid_input("workspace_invitation_not_found"))?;
-    let status: String = sqlx::Row::get(&invitation, "status");
+    let status: String = Row::get(&invitation, "status");
     let now = load_decision_time(&mut tx, "load strict seat activation decision clock").await?;
     let subject = resolve_quota_charge(&mut tx, deployment, &input.workspace_id, owner_id, now).await?;
     let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
-    let chargeable_statuses = chargeable_invitation_statuses();
-    let charged: i64 = sqlx::query_scalar(
-      r#"SELECT
-        (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
-        + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
-          AND status::text = ANY($2))"#,
-    )
-    .bind(&input.workspace_id)
-    .bind(chargeable_statuses.as_slice())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("count strict seat activation", error))?;
-    let invitation_id: String = sqlx::Row::get(&invitation, "id");
-    let requested_role: String = sqlx::Row::get(&invitation, "requested_role");
-    let source: String = sqlx::Row::get(&invitation, "kind");
+    let charged = occupied_seats(&mut *tx, &input.workspace_id).await?;
+    let invitation_id: String = Row::get(&invitation, "id");
+    let requested_role: String = Row::get(&invitation, "requested_role");
+    let source: String = Row::get(&invitation, "kind");
     let collision: bool = sqlx::query_scalar(
       "SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND state='active')",
     )
@@ -279,6 +285,12 @@ impl BackendRuntime {
       },
     ) {
       SeatOperationPlan::Mutate(SeatMutationIntent::Activate { kind, role, .. }) => (kind, role),
+      SeatOperationPlan::Deny(SeatDenialReason::SeatLimitExceeded { .. }) => {
+        tx.rollback()
+          .await
+          .map_err(|error| RuntimeError::database("release seat activation for expansion", error))?;
+        return Ok(false);
+      }
       SeatOperationPlan::Deny(reason) => return Err(seat_denial(reason)),
       SeatOperationPlan::Mutate(_) => return Err(napi_error("invalid seat activation plan")),
     };
@@ -315,211 +327,63 @@ impl BackendRuntime {
       .quota_guard("seat", "activate", "allow", "member_active");
     Ok(true)
   }
+}
 
-  #[napi]
-  pub async fn reserve_workspace_seats_v1(
+const SEAT_CHANGES_LOCK: i64 = 8302;
+
+pub(super) async fn lock_seat_changes(pool: &PgPool, workspace_id: &str) -> Result<PoolConnection<Postgres>> {
+  let mut connection = pool
+    .acquire()
+    .await
+    .map_err(|error| RuntimeError::database("acquire workspace seat connection", error))?;
+  connection.close_on_drop();
+  sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,$2))")
+    .bind(workspace_id)
+    .bind(SEAT_CHANGES_LOCK)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| RuntimeError::database("lock workspace seat changes", error))?;
+  Ok(connection)
+}
+
+pub(in crate::runtime::backend_runtime) async fn lock_seat_transaction(
+  tx: &mut Transaction<'_, Postgres>,
+  workspace_id: &str,
+) -> RuntimeResult<()> {
+  sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,$2))")
+    .bind(workspace_id)
+    .bind(SEAT_CHANGES_LOCK)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| RuntimeError::database("lock workspace seat mutation", error))?;
+  Ok(())
+}
+
+impl BackendRuntime {
+  pub(super) async fn refresh_seat_admission_license(
     &self,
-    input: RuntimeSeatReservationInput,
-  ) -> Result<RuntimeSeatReservationDecision> {
-    if input.targets.is_empty() || input.targets.len() > 512 {
-      return Err(napi_error("invalid seat reservation targets"));
+    connection: &mut PgConnection,
+    workspace_id: &str,
+  ) -> Result<()> {
+    if self.config()?.deployment == crate::runtime::Deployment::SelfHosted {
+      self
+        .refresh_stale_workspace_seat_license(connection, workspace_id)
+        .await?;
     }
-    let mut emails = input
-      .targets
-      .into_iter()
-      .map(|target| target.email.trim().to_ascii_lowercase())
-      .collect::<Vec<_>>();
-    emails.sort();
-    if emails.iter().any(|email| !email.contains('@')) || emails.windows(2).any(|pair| pair[0] == pair[1]) {
-      return Err(napi_error("invalid or duplicate seat reservation target"));
-    }
+    Ok(())
+  }
 
-    let pool = self.pool().await?;
-    let deployment = self.config()?.deployment;
-    let authorizer = PermissionAuthorizer::with_telemetry(pool.clone(), deployment, self.permission_telemetry.clone());
-    let mut tx = pool
-      .begin()
-      .await
-      .map_err(|error| RuntimeError::database("start strict seat transaction", error))?;
-    let owner_id: String = sqlx::query_scalar(
-      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND state='active' LIMIT 1",
-    )
-    .bind(&input.workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("locate strict seat owner", error))?;
-    let mut targets = Vec::with_capacity(emails.len());
-    for email in emails {
-      sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,8301))")
-        .bind(&email)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| RuntimeError::database("lock strict seat email", error))?;
-      let user_id = if let Some(user_id) = sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE lower(email)=$1")
-        .bind(&email)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| RuntimeError::database("resolve strict seat user", error))?
-      {
-        user_id
-      } else {
-        sqlx::query_scalar(
-          r#"INSERT INTO users (id,name,email,registered,created_at)
-            VALUES ($1,$2,$3,false,clock_timestamp()) RETURNING id"#,
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(email.split('@').next().unwrap_or("Invited user"))
-        .bind(&email)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|error| RuntimeError::database("insert strict seat user", error))?
-      };
-      targets.push((email, user_id));
-    }
-    lock_users_in_order(
-      &mut tx,
-      std::iter::once(owner_id.clone()).chain(targets.iter().map(|(_, user_id)| user_id.clone())),
-      "lock strict seat users",
-    )
-    .await?;
-    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
-      .bind(&input.workspace_id)
-      .fetch_one(&mut *tx)
-      .await
-      .map_err(|error| RuntimeError::database("lock strict seat workspace", error))?;
-    let locked_owner_id: String = sqlx::query_scalar(
-      "SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND state='active' LIMIT 1",
-    )
-    .bind(&input.workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("verify strict seat owner", error))?;
-    if locked_owner_id != owner_id {
-      return Err(napi_error("seat quota subject changed"));
-    }
-    let manage_allowed = authorizer
-      .authorize_workspace_action_in(
-        &mut tx,
-        &input.workspace_id,
-        Some(&input.actor_user_id),
-        WorkspaceAction::UsersManage,
-      )
-      .await?
-      .allowed;
-    let now = load_decision_time(&mut tx, "load strict seat decision clock").await?;
-    let subject = resolve_quota_charge(&mut tx, deployment, &input.workspace_id, owner_id, now).await?;
-    let effective_grant = crate::license_v2::clamp_selfhost_community_grant(deployment, subject.grant.clone());
-    let effective_seat_limit = effective_grant.limits.seat_limit;
-    let chargeable_statuses = chargeable_invitation_statuses();
-    let current: i64 = sqlx::query_scalar(
-      r#"SELECT
-        (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
-        + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
-          AND status::text = ANY($2))"#,
-    )
-    .bind(&input.workspace_id)
-    .bind(chargeable_statuses.as_slice())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("count strict seats", error))?;
-    let mut occupied = false;
-    for (email, user_id) in &targets {
-      occupied = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-          SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND state='active'
-          UNION ALL
-          SELECT 1 FROM workspace_invitations WHERE workspace_id=$1
-            AND (invitee_user_id=$2 OR normalized_email=$3)
-            AND status::text = ANY($4))"#,
-      )
-      .bind(&input.workspace_id)
-      .bind(user_id)
-      .bind(email)
-      .bind(chargeable_statuses.as_slice())
-      .fetch_one(&mut *tx)
-      .await
-      .map_err(|error| RuntimeError::database("check strict seat collision", error))?;
-      if occupied {
-        break;
+  pub(super) async fn sync_workspace_seats(
+    &self,
+    connection: &mut PgConnection,
+    workspace_id: &str,
+    extra: u32,
+  ) -> Result<bool> {
+    match self.config()?.deployment {
+      crate::runtime::Deployment::Cloud => self.sync_cloud_workspace_seats(workspace_id, extra).await,
+      crate::runtime::Deployment::SelfHosted => {
+        self.sync_license_workspace_seats(connection, workspace_id, extra).await
       }
     }
-    let requested = i64::try_from(targets.len()).unwrap_or(i64::MAX);
-    let (status, kind, role) = match plan_seat_review_reservation(
-      SeatReviewRequest {
-        reservation: SeatReservationKind::EmailInvite,
-        requested_seats: requested,
-        collision: occupied,
-        authority_allowed: manage_allowed,
-      },
-      SeatReviewFacts {
-        grant: effective_grant,
-        usage: QuotaUsage {
-          storage_bytes: 0,
-          charged_seats: current,
-        },
-      },
-    ) {
-      SeatOperationPlan::Mutate(SeatMutationIntent::Reserve {
-        seat_delta,
-        status,
-        kind,
-        role,
-      }) if seat_delta == requested => (status, kind, role),
-      SeatOperationPlan::Deny(SeatDenialReason::SeatLimitExceeded { .. }) => {
-        self
-          .permission_telemetry
-          .quota_guard("seat", "reserve", "deny", "seat_limit");
-        return Ok(RuntimeSeatReservationDecision {
-          allowed: false,
-          reason: Some("seat_limit".to_string()),
-          limit: effective_seat_limit,
-          current: i32::try_from(current).unwrap_or(i32::MAX),
-          reservations: Vec::new(),
-        });
-      }
-      SeatOperationPlan::Deny(reason) => return Err(seat_denial(reason)),
-      SeatOperationPlan::Mutate(_) => return Err(napi_error("invalid seat reservation plan")),
-    };
-
-    let mut reservations = Vec::with_capacity(targets.len());
-    for (email, user_id) in targets {
-      let invitation_id = Uuid::new_v4().to_string();
-      sqlx::query(
-        r#"INSERT INTO workspace_invitations
-          (id,workspace_id,invitee_user_id,normalized_email,inviter_user_id,requested_role,status,kind,created_at,updated_at)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp(),clock_timestamp())"#,
-      )
-      .bind(&invitation_id)
-      .bind(&input.workspace_id)
-      .bind(&user_id)
-      .bind(&email)
-      .bind(&input.actor_user_id)
-      .bind(role.as_str())
-      .bind(status.as_str())
-      .bind(kind.as_str())
-      .execute(&mut *tx)
-      .await
-      .map_err(|error| RuntimeError::database("insert strict seat reservation", error))?;
-      reservations.push(RuntimeSeatReservation {
-        invitation_id,
-        user_id,
-        email,
-        status: "pending".to_string(),
-      });
-    }
-    tx.commit()
-      .await
-      .map_err(|error| RuntimeError::database("commit strict seat reservation", error))?;
-    invalidate_seat_usage(self, &input.workspace_id).await;
-    self
-      .permission_telemetry
-      .quota_guard("seat", "reserve", "allow", "charged_pending");
-    Ok(RuntimeSeatReservationDecision {
-      allowed: true,
-      reason: None,
-      limit: effective_seat_limit,
-      current: i32::try_from(current).unwrap_or(i32::MAX),
-      reservations,
-    })
   }
 }

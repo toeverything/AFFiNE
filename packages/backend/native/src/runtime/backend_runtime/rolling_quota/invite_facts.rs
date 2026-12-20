@@ -8,7 +8,10 @@ use super::{
   PersistedInviteAbuseError, PersistedInviteAbuseRecord, QuotaFacts, RuntimeError, RuntimeResult, WorkspaceFacts,
   resolve_quota_charge, resolve_user_entitlement, validate_persisted_invite_abuse,
 };
-use crate::runtime::{Deployment, backend_runtime::strict_quota::chargeable_invitation_statuses};
+use crate::runtime::{
+  Deployment,
+  backend_runtime::{payment::elastic_cloud_subscription, strict_quota::occupied_seats},
+};
 
 pub(super) async fn load_actor(
   pool: &PgPool,
@@ -71,48 +74,15 @@ pub(super) async fn load_workspace(pool: &PgPool, workspace_id: &str) -> Runtime
   })
 }
 
-pub(super) async fn load_invite_activity(
-  pool: &PgPool,
-  actor_user_id: &str,
-  workspace_id: &str,
-) -> RuntimeResult<InviteActivityFacts> {
-  let chargeable_statuses = chargeable_invitation_statuses();
-  let row = sqlx::query(
-    r#"
-    SELECT
-      COUNT(*) FILTER (
-        WHERE inviter_user_id = $1 AND created_at >= clock_timestamp() - interval '7 days'
-      )::int AS actor_created_7d,
-      COUNT(*) FILTER (
-        WHERE inviter_user_id = $1 AND accepted_at >= clock_timestamp() - interval '7 days'
-      )::int AS actor_accepted_7d,
-      COUNT(*) FILTER (
-        WHERE workspace_id = $2 AND status::text = ANY($3)
-      )::int AS workspace_pending,
-      COUNT(*) FILTER (
-        WHERE workspace_id = $2 AND created_at >= clock_timestamp() - interval '7 days'
-      )::int AS workspace_created_7d,
-      COUNT(*) FILTER (
-        WHERE workspace_id = $2 AND accepted_at >= clock_timestamp() - interval '7 days'
-      )::int AS workspace_accepted_7d
-    FROM workspace_invitations
-    WHERE inviter_user_id = $1 OR workspace_id = $2
-    "#,
+pub(super) async fn load_invite_activity(pool: &PgPool, workspace_id: &str) -> RuntimeResult<InviteActivityFacts> {
+  let workspace_pending = sqlx::query_scalar(
+    "SELECT count(*)::int FROM workspace_invitations WHERE workspace_id=$1 AND kind='email' AND status='pending'",
   )
-  .bind(actor_user_id)
   .bind(workspace_id)
-  .bind(chargeable_statuses.as_slice())
   .fetch_one(pool)
   .await
-  .map_err(|err| RuntimeError::database("failed to load invite activity facts", err))?;
-
-  Ok(InviteActivityFacts {
-    actor_created_7d: row.get("actor_created_7d"),
-    actor_accepted_7d: row.get("actor_accepted_7d"),
-    workspace_pending: row.get("workspace_pending"),
-    workspace_created_7d: row.get("workspace_created_7d"),
-    workspace_accepted_7d: row.get("workspace_accepted_7d"),
-  })
+  .map_err(|error| RuntimeError::database("load workspace invite backlog", error))?;
+  Ok(InviteActivityFacts { workspace_pending })
 }
 
 pub(super) async fn load_quota(
@@ -136,24 +106,16 @@ pub(super) async fn load_quota(
     return Ok(None);
   };
   let subject: ChargeSubject = resolve_quota_charge(&mut tx, deployment, workspace_id, owner_id, now).await?;
-  let chargeable_statuses = chargeable_invitation_statuses();
-  let member_count: i64 = sqlx::query_scalar(
-    r#"SELECT
-      (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
-      + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
-        AND status::text = ANY($2))"#,
-  )
-  .bind(workspace_id)
-  .bind(chargeable_statuses.as_slice())
-  .fetch_one(&mut *tx)
-  .await
-  .map_err(|err| RuntimeError::database("failed to count invite quota seats", err))?;
+  let member_count = occupied_seats(&mut *tx, workspace_id).await?;
+  let elastic_seats = deployment == Deployment::Cloud
+    && subject.grant.plan == affine_core::access_control::Plan::Team
+    && elastic_cloud_subscription(&mut tx, workspace_id, now).await?.is_some();
   tx.commit()
     .await
     .map_err(|err| RuntimeError::database("commit invite quota facts", err))?;
 
   Ok(Some(QuotaFacts {
-    plan: InvitePlan::from(subject.grant.plan),
+    plan: InvitePlan::from(subject.grant.plan).with_elastic_seats(elastic_seats),
     owner_user_id: Some(subject.owner_id),
     uses_owner_quota: subject.subject == affine_core::access_control::QuotaSubject::Owner,
     seat_limit: subject.grant.limits.seat_limit,

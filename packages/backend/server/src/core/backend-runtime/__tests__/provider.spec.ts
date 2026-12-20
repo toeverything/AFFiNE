@@ -6,7 +6,14 @@ import { join } from 'node:path';
 import test from 'ava';
 import Sinon from 'sinon';
 
-import { AccessDenied, type EventBus, NotFound } from '../../../base';
+import {
+  AccessDenied,
+  type EventBus,
+  HttpRequestError,
+  NotFound,
+  type UserFriendlyError,
+  WorkspaceSyncUnavailable,
+} from '../../../base';
 import { ServerConfigHandle } from '../../../native';
 import { BackendRuntimeProvider } from '../provider';
 import { WorkspaceLifecycleMigration } from '../workspace-lifecycle';
@@ -149,10 +156,18 @@ test('blob authorization and missing sources retain HTTP error statuses', async 
     workspaceId: 'workspace',
     docId: 'doc',
   };
-  for (const [code, errorClass, status] of [
+  const cases: ReadonlyArray<
+    readonly [string, new (...args: any[]) => UserFriendlyError, number]
+  > = [
     ['blob_source_access_denied', AccessDenied, 403],
     ['blob_source_not_found', NotFound, 404],
-  ] as const) {
+    ['blob_source_changed', HttpRequestError, 409],
+    ['blob_access_unavailable', WorkspaceSyncUnavailable, 503],
+    ['blob_ref_parse_overloaded', WorkspaceSyncUnavailable, 503],
+    ['blob_ref_parse_unavailable', WorkspaceSyncUnavailable, 503],
+    ['blob_stream_limit', WorkspaceSyncUnavailable, 503],
+  ];
+  for (const [code, errorClass, status] of cases) {
     runtime.getDocBlobManifestV1.rejects(
       new Error(`[affine-runtime:${code}] ${code}`)
     );

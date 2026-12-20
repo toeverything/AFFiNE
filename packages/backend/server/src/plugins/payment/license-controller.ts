@@ -26,6 +26,9 @@ import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { SubscriptionRecurring } from './types';
 
 const UpdateSeatsParams = z.object({ seats: z.number().int().positive() });
+const UpdateDirectedSeatsParams = UpdateSeatsParams.extend({
+  direction: z.enum(['expand', 'shrink']).optional(),
+});
 const UpdateRecurringParams = z.object({
   recurring: z.enum([
     SubscriptionRecurring.Monthly,
@@ -124,7 +127,7 @@ export class LicenseController {
     @Headers('x-validate-key') validateKey: string,
     @Body() body: unknown
   ) {
-    const input = UpdateSeatsParams.safeParse(body);
+    const input = UpdateDirectedSeatsParams.safeParse(body);
     if (!input.success) {
       throw new InvalidLicenseUpdateParams({ reason: input.error.message });
     }
@@ -139,6 +142,7 @@ export class LicenseController {
         targetId: licenseKey,
         plan: 'selfhost_team',
         quantity: input.data.seats,
+        direction: input.data.direction,
         intentId: randomUUID(),
       });
     } catch (error) {
@@ -334,6 +338,7 @@ function licenseError(error: unknown) {
     [
       'cant_update_onetime_subscription',
       'subscription_already_canceled',
+      'subscription_is_not_renewable',
       'same_subscription_recurring',
     ].includes(message)
   ) {

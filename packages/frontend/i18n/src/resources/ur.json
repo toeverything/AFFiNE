@@ -1682,7 +1682,7 @@
   "com.affine.settings.meetings.setting.prompt": "مقامی آڈیو کیپچر، کسی بوٹس کی ضرورت نہیں - براہ راست آپ کے میک سے میٹنگ انٹیلی جنس تک۔",
   "com.affine.settings.meetings.setting.prompt.2": "بیٹا فیز میں میٹنگ کی خصوصیات <strong>مفت</strong> دستیاب ہیں۔",
   "com.affine.settings.meetings.setting.welcome": "ریکارڈنگ سے آگے\nآپ کا AI میٹنگ اسسٹنٹ حاضر ہے۔",
-  "com.affine.settings.meetings.setting.welcome.hints": "<strong>جہاں AI آپ کی میٹنگز سے ملتا ہے - آپ کے تعاون کو جوڑیں۔</strong>\n<ul><li>فوری طور پر ایکشن آئٹمز اور کلیدی بصیرتیں نکالیں</li><li>سمارٹ آٹو کیپچر آپ کی میٹنگ کے ساتھ شروع ہوتا ہے</li><li>تمام میٹنگ پلیٹ فارمز میں ہموار انٹیگریشن</li><li>آپ کی تمام میٹنگ کے سیاق و سباق کے لیے ایک متحد جگہ</li><li>آپ کی میٹنگ اسسٹنٹ کے ساتھ</li>",
+  "com.affine.settings.meetings.setting.welcome.hints": "<strong>جہاں AI آپ کی میٹنگز سے ملتا ہے - آپ کے تعاون کو جوڑیں۔</strong>\n<ul><li>فوری طور پر ایکشن آئٹمز اور کلیدی بصیرتیں نکالیں</li><li>سمارٹ آٹو کیپچر آپ کی میٹنگ کے ساتھ شروع ہوتا ہے</li><li>تمام میٹنگ پلیٹ فارمز میں ہموار انٹیگریشن</li><li>آپ کی تمام میٹنگ کے سیاق و سباق کے لیے ایک متحد جگہ</li><li>ہر میٹنگ کا سیاق و سباق محفوظ رکھنے والا آپ کا AI اسسٹنٹ</li></ul>",
   "com.affine.settings.meetings.setting.welcome.learn-more": "مزید جانیں",
   "com.affine.settings.meetings.transcription.auto-summary": "AI آٹو خلاصہ",
   "com.affine.settings.meetings.transcription.auto-summary.description": "میٹنگ کے نوٹس کا خلاصہ خود بخود تیار کریں۔",

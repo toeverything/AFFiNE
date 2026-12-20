@@ -121,6 +121,10 @@ export class LatexBlockComponent extends CaptionedBlockComponent<LatexBlockModel
         .std=${this.std}
         .latexSignal=${this.model.props.latex$}
         .abortController=${this._editorAbortController}
+        .onConfirm=${() => {
+          this.ownerDocument.getSelection()?.removeAllRanges();
+          this.selectBlock();
+        }}
       ></latex-editor-menu>`,
       container: this.host,
       computePosition: {

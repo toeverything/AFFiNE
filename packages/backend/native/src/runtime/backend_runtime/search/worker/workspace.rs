@@ -1210,4 +1210,137 @@ mod tests {
     .await
     .unwrap();
   }
+
+  #[tokio::test]
+  async fn corrupt_legacy_root_snapshot_fails_workspace_once_and_allows_next_workspace() {
+    let _guard = crate::runtime::backend_runtime::SEARCH_TEST_LOCK.lock().await;
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return;
+    };
+    let pool = PgPool::connect(&database_url).await.unwrap();
+    crate::runtime::migrations::migrate_runtime_tables(&pool).await.unwrap();
+    crate::runtime::migrations::migrate_search_tables(&pool).await.unwrap();
+    sqlx::query(
+      "DELETE FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' AND \
+       scope='global'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let suffix = Uuid::new_v4().simple().to_string();
+    let corrupt_ws = format!("corrupt-root-ws-{suffix}");
+    let healthy_ws = format!("healthy-root-ws-{suffix}");
+    let doc_id = format!("healthy-doc-{suffix}");
+    let generation_id = Uuid::new_v4();
+
+    for ws in [&corrupt_ws, &healthy_ws] {
+      sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
+        .bind(ws)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO snapshots(workspace_id,guid,blob,updated_at) VALUES($1,$1,$2,now())")
+      .bind(&corrupt_ws)
+      .bind(vec![0xff_u8])
+      .execute(&pool)
+      .await
+      .unwrap();
+    let healthy_root = affine_doc_loader::add_doc_to_root_doc(Vec::new(), &doc_id, None).unwrap();
+    sqlx::query("INSERT INTO snapshots(workspace_id,guid,blob,updated_at) VALUES($1,$1,$2,now())")
+      .bind(&healthy_ws)
+      .bind(healthy_root)
+      .execute(&pool)
+      .await
+      .unwrap();
+    let healthy_body = affine_doc_loader::build_full_doc("Healthy", "searchable text", &doc_id).unwrap();
+    sqlx::query("INSERT INTO snapshots(workspace_id,guid,blob,updated_at) VALUES($1,$2,$3,now())")
+      .bind(&healthy_ws)
+      .bind(&doc_id)
+      .bind(healthy_body)
+      .execute(&pool)
+      .await
+      .unwrap();
+
+    sqlx::query(
+      "INSERT INTO search_projection.generations(id,provider,state,config_hash,schema_version,manifest) \
+       VALUES($1,'embedded','building',decode(repeat('00',32),'hex'),1,'{}')",
+    )
+    .bind(generation_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for ws in [&corrupt_ws, &healthy_ws] {
+      sqlx::query(
+        "INSERT INTO search_projection.workspace_states(generation_id,workspace_id,pending_scope,progress) \
+         VALUES($1,$2,'workspace',$3)",
+      )
+      .bind(generation_id)
+      .bind(ws)
+      .bind(WorkspaceProgress::new(0, 0, WorkspacePhase::Documents { after_doc_id: None }).value())
+      .execute(&pool)
+      .await
+      .unwrap();
+    }
+
+    let embedded = EmbeddedSearchIndex::default();
+    embedded.prepare_generation(generation_id).await;
+    let generation = ActiveGeneration {
+      id: generation_id,
+      manifest: json!({}),
+    };
+
+    assert!(
+      reconcile_workspace(&pool, &embedded, None, &generation, &corrupt_ws)
+        .await
+        .unwrap()
+    );
+    let corrupt_state: (Option<String>, bool) = sqlx::query_as(
+      "SELECT last_error, available_at = 'infinity'::timestamptz FROM search_projection.workspace_states WHERE \
+       generation_id=$1 AND workspace_id=$2",
+    )
+    .bind(generation_id)
+    .bind(&corrupt_ws)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+      corrupt_state,
+      (
+        Some(crate::runtime::backend_runtime::search::WORKSPACE_RECONCILE_FAILED.to_string()),
+        true
+      )
+    );
+
+    for _ in 0..8 {
+      let _ = reconcile_workspace(&pool, &embedded, None, &generation, &healthy_ws)
+        .await
+        .unwrap();
+    }
+    let published: bool = sqlx::query_scalar(
+      "SELECT published_source_exists FROM search_projection.document_states WHERE generation_id=$1 AND \
+       workspace_id=$2 AND doc_id=$3",
+    )
+    .bind(generation_id)
+    .bind(&healthy_ws)
+    .bind(&doc_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(published);
+
+    sqlx::query("DELETE FROM search_projection.generations WHERE id=$1")
+      .bind(generation_id)
+      .execute(&pool)
+      .await
+      .unwrap();
+    for ws in [&corrupt_ws, &healthy_ws] {
+      sqlx::query("DELETE FROM workspaces WHERE id=$1")
+        .bind(ws)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+  }
 }

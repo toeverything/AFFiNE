@@ -3,12 +3,12 @@ use affine_core::{
   invalidation::{QuotaCacheKey, SubjectId},
 };
 use chrono::Utc;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::{QuotaReadCache, resolve_user_entitlement, resolve_workspace_entitlement};
 use crate::runtime::{
   RuntimeError, RuntimeResult,
-  backend_runtime::strict_quota::chargeable_invitation_statuses,
+  backend_runtime::strict_quota::occupied_seats,
   types::{RuntimeUserQuotaState, RuntimeWorkspaceQuotaState},
 };
 
@@ -159,20 +159,9 @@ async fn seat_usage(cache: &QuotaReadCache, workspace_id: &str) -> RuntimeResult
       QuotaCacheKey::SeatUsage(workspace_id.to_string()),
       32,
       || async {
-        let chargeable_statuses = chargeable_invitation_statuses();
-        let row = sqlx::query(
-          r#"SELECT
-            (SELECT COUNT(*)::int FROM workspace_members WHERE workspace_id=$1 AND state='active')
-            + (SELECT COUNT(*)::int FROM workspace_invitations WHERE workspace_id=$1
-                AND status::text = ANY($2)) AS member_count"#,
-        )
-        .bind(workspace_id)
-        .bind(chargeable_statuses.as_slice())
-        .fetch_one(&cache.pool)
-        .await
-        .map_err(|error| RuntimeError::database("load workspace seat quota usage", error))?;
+        let count = occupied_seats(&cache.pool, workspace_id).await?;
         Ok(SeatUsage {
-          member_count: row.get("member_count"),
+          member_count: i32::try_from(count).unwrap_or(i32::MAX),
         })
       },
     )

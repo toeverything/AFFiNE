@@ -22,13 +22,27 @@ export type TelemetryQueueItem = {
 };
 
 export class TelemetryQueue {
-  private readonly dbPromise = openDB<TelemetryQueueDB>('affine-telemetry', 1, {
-    upgrade(db) {
-      if (!db.objectStoreNames.contains('events')) {
-        db.createObjectStore('events', { keyPath: 'id', autoIncrement: true });
-      }
-    },
-  });
+  private memoryId = 0;
+  private readonly dbPromise = this.openDatabase();
+
+  private async openDatabase() {
+    // Lockdown Mode can remove IndexedDB. Telemetry must not prevent the
+    // storage worker from starting when persistence is unavailable.
+    try {
+      return await openDB<TelemetryQueueDB>('affine-telemetry', 1, {
+        upgrade(db) {
+          if (!db.objectStoreNames.contains('events')) {
+            db.createObjectStore('events', {
+              keyPath: 'id',
+              autoIncrement: true,
+            });
+          }
+        },
+      });
+    } catch {
+      return null;
+    }
+  }
 
   private readonly ready = this.load();
   private items: TelemetryQueueItem[] = [];
@@ -48,7 +62,9 @@ export class TelemetryQueue {
     const size = estimateSize(event);
     const addedAt = Date.now();
     const db = await this.dbPromise;
-    const id = await db.add('events', { event, size, addedAt });
+    const id = db
+      ? await db.add('events', { event, size, addedAt })
+      : ++this.memoryId;
     const item = { id: Number(id), event, size, addedAt };
     this.items.push(item);
     this.totalSize += size;
@@ -67,9 +83,11 @@ export class TelemetryQueue {
     }
 
     const db = await this.dbPromise;
-    const tx = db.transaction('events', 'readwrite');
-    await Promise.all(ids.map(id => tx.store.delete(id)));
-    await tx.done;
+    if (db) {
+      const tx = db.transaction('events', 'readwrite');
+      await Promise.all(ids.map(id => tx.store.delete(id)));
+      await tx.done;
+    }
 
     const removeSet = new Set(ids);
     this.items = this.items.filter(item => {
@@ -83,6 +101,7 @@ export class TelemetryQueue {
 
   private async load() {
     const db = await this.dbPromise;
+    if (!db) return;
     const all = await db.getAll('events');
     this.items = all
       .filter(item => typeof item.id === 'number')
@@ -105,7 +124,7 @@ export class TelemetryQueue {
     }
 
     const db = await this.dbPromise;
-    const tx = db.transaction('events', 'readwrite');
+    const tx = db?.transaction('events', 'readwrite');
     const deletions: Promise<unknown>[] = [];
     while (
       this.items.length > this.maxEntries ||
@@ -116,10 +135,10 @@ export class TelemetryQueue {
         break;
       }
       this.totalSize -= removed.size;
-      deletions.push(tx.store.delete(removed.id));
+      if (tx) deletions.push(tx.store.delete(removed.id));
     }
     await Promise.all(deletions);
-    await tx.done;
+    await tx?.done;
   }
 }
 
