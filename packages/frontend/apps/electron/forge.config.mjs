@@ -18,13 +18,22 @@ import {
   icoPath,
   platform,
   productName,
+  REPO_ROOT,
 } from './scripts/make-env.js';
+import {
+  buildPluginShiftHelper,
+  pluginShiftTarget,
+} from './scripts/plugin-shift.js';
 
 const fromBuildIdentifier = utils.fromBuildIdentifier;
 
 const linuxMimeTypes = [`x-scheme-handler/${productName.toLowerCase()}`];
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
+const pluginCatalog =
+  process.env.AFFINE_ENABLE_PLUGINS === 'true'
+    ? process.env.AFFINE_PLUGIN_CATALOG
+    : undefined;
 
 const DEFAULT_ELECTRON_LOCALES_KEEP = new Set([
   'en',
@@ -351,6 +360,7 @@ export default {
     // We need the following line for updater
     extraResource: [
       './resources/app-update.yml',
+      ...(pluginCatalog ? ['./bundled-plugins'] : []),
       ...(process.env.AFFINE_ENABLE_PLUGINS === 'true'
         ? [
             './dist/plugin-runner.js',
@@ -369,6 +379,8 @@ export default {
     ],
     executableName: productName,
     ignore: [
+      /^\/bundled-plugins(?:\.staging-[^/]+)?(?:\/|$)/,
+      /^\/e2e-ext-/,
       /^\/dist\/plugin-shift(?:\.exe)?$/,
       /^\/dist\/plugin-runner\.js$/,
       /\.map$/,
@@ -416,7 +428,25 @@ export default {
       // so stable and canary will not share the same app data
       packageJson.productName = productName;
     },
-    prePackage: async () => {
+    prePackage: async (_, targetPlatform, targetArch) => {
+      if (process.env.AFFINE_ENABLE_PLUGINS === 'true') {
+        // Forge can reuse assets built for a different architecture.
+        const target = pluginShiftTarget(
+          targetPlatform,
+          targetArch,
+          process.env.TARGET
+        );
+        buildPluginShiftHelper(REPO_ROOT, __dirname, target);
+      }
+      if (pluginCatalog) {
+        const { stageCatalog } =
+          await import('../../plugin-host/scripts/catalog.js');
+        await stageCatalog(
+          path.resolve(REPO_ROOT, pluginCatalog),
+          path.join(__dirname, 'bundled-plugins'),
+          true
+        );
+      }
       if (!process.env.HOIST_NODE_MODULES) {
         await rm(path.join(__dirname, 'node_modules'), {
           recursive: true,

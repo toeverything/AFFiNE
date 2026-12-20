@@ -862,6 +862,8 @@ __metadata:
   dependencies:
     "@affine/i18n": "workspace:*"
     "@blocksuite/affine": "workspace:*"
+    "@blocksuite/global": "workspace:*"
+    "@blocksuite/store": "workspace:*"
     "@playwright/test": "npm:=1.58.2"
     "@preact/signals-core": "npm:^1.8.0"
     "@toeverything/infra": "workspace:*"

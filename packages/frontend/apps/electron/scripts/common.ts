@@ -94,7 +94,9 @@ export const config = (): BuildOptions => {
     bundle: true,
     target: `node${NODE_MAJOR_VERSION}`,
     platform: 'node',
-    external: ['electron', 'electron-updater', 'semver'],
+    // The plugin manifest parser needs semver in the packaged main process.
+    // Forge prunes the app's development dependencies.
+    external: ['electron', 'electron-updater'],
     format: 'cjs',
     loader: {
       '.node': 'copy',

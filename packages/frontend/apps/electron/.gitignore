@@ -1,6 +1,9 @@
 *.autogen.*
 dist
 e2e-dist-*
+e2e-ext-*
+bundled-plugins
+bundled-plugins.staging-*
 
 resources/web-static
 

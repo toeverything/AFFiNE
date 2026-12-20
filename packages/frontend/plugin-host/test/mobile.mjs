@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 
 import { expect } from '@playwright/test';
 import { chromium, devices, webkit } from 'playwright';
@@ -69,7 +69,7 @@ try {
       return route.fulfill({ status: 404 });
     }
     const file = resolve(root, extname(p) ? '.' + p : 'index.html');
-    if (!file.startsWith(root + '/')) {
+    if (!file.startsWith(root + sep)) {
       return route.abort();
     }
     return route

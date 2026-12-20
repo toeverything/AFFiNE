@@ -3,22 +3,17 @@ import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
 
-// Keep packages external so the tests and the host use the same Yjs classes.
+// The tests and the host must use the same Yjs classes.
 const require = createRequire(import.meta.url);
 export const Y = require('yjs');
 
-export async function loadModule(path, globals = {}) {
+export async function loadModule(path, globals = {}, mocks = {}) {
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL(path, import.meta.url))],
     format: 'cjs',
     platform: 'node',
     bundle: true,
-    packages: 'external',
-    // Both workspace packages expose TypeScript sources to their consumers.
-    alias: {
-      '@affine/i18n': require.resolve('@affine/i18n'),
-      '@affine/debug': require.resolve('@affine/debug'),
-    },
+    external: ['yjs', ...Object.keys(mocks)],
     write: false,
   });
   const module = { exports: {} };
@@ -28,6 +23,8 @@ export async function loadModule(path, globals = {}) {
     ...Object.keys(globals),
     outputFiles[0].text
   );
-  evaluate(module, require, ...Object.values(globals));
+  const load = name =>
+    Object.hasOwn(mocks, name) ? mocks[name] : require(name);
+  evaluate(module, load, ...Object.values(globals));
   return module.exports;
 }

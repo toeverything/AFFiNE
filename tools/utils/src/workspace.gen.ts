@@ -1349,8 +1349,10 @@ export const PackageList = [
     name: '@affine/plugin-host',
     workspaceDependencies: [
       'packages/frontend/i18n',
-      'blocksuite/affine/all',
       'packages/common/infra',
+      'blocksuite/affine/all',
+      'blocksuite/framework/global',
+      'blocksuite/framework/store',
     ],
   },
   {

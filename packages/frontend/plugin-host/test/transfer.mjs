@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+
 const { outputFiles } = await build({
   entryPoints: [resolve(import.meta.dirname, 'fixtures/transfer.mjs')],
+  // Resolve the same Yjs peer for BlockSuite and the fixture with either
+  // workspace-local or hoisted node_modules.
+  alias: { yjs: fileURLToPath(import.meta.resolve('yjs')) },
   bundle: true,
   format: 'iife',
   write: false,
