@@ -132,11 +132,11 @@ export class TableRowView extends SignalWatcher(
    * The empty cell at the end of a row holds no content, so a press on it
    * leaves the table's selection, as a press outside the table does. The
    * browser must not move the caret: it would land elsewhere in the doc and
-   * scroll the page away from the table. A right press keeps the selection
-   * for the row menu.
+   * scroll the page away from the table. A right press, or Ctrl+click on
+   * macOS, keeps the selection for the row menu.
    */
   private readonly pressEmptyCell = (e: MouseEvent) => {
-    if (e.button !== 0) {
+    if (e.button !== 0 || e.ctrlKey) {
       return;
     }
     e.preventDefault();

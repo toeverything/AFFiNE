@@ -67,9 +67,10 @@ describe('TableRowView', () => {
     };
   };
 
-  const press = (cell: Element, button: number) => {
+  const press = (cell: Element, button: number, ctrlKey = false) => {
     const event = new MouseEvent('mousedown', {
       button,
+      ctrlKey,
       bubbles: true,
       cancelable: true,
     });
@@ -89,6 +90,14 @@ describe('TableRowView', () => {
     const { row, cell, selectionController } = await renderRow();
 
     expect(press(cell, 2).defaultPrevented).toBe(false);
+    expect(selectionController.selection).toBe('selected');
+    row.remove();
+  });
+
+  test('a Ctrl+click on the empty cell keeps the selection for the row menu', async () => {
+    const { row, cell, selectionController } = await renderRow();
+
+    expect(press(cell, 0, true).defaultPrevented).toBe(false);
     expect(selectionController.selection).toBe('selected');
     row.remove();
   });
