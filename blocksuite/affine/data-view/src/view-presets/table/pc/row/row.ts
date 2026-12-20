@@ -128,6 +128,17 @@ export class TableRowView extends SignalWatcher(
     this.selectionController?.toggleRow(this.rowId, this.groupKey);
   };
 
+  /**
+   * The empty cell at the end of a row holds no content, so a press on it
+   * leaves the table's selection, as a press outside the table does. The
+   * browser must not move the caret: it would land elsewhere in the doc and
+   * scroll the page away from the table.
+   */
+  private readonly pressEmptyCell = (e: MouseEvent) => {
+    e.preventDefault();
+    this.setSelection();
+  };
+
   contextMenu = (e: MouseEvent) => {
     if (this.view.readonly$.value) {
       return;
@@ -287,7 +298,10 @@ export class TableRowView extends SignalWatcher(
           `;
         }
       )}
-      <div class="database-cell add-column-button"></div>
+      <div
+        class="database-cell add-column-button"
+        @mousedown="${this.pressEmptyCell}"
+      ></div>
     `;
   }
 

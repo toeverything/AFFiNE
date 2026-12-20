@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import type { FilterGroup } from '../core/filter/types.js';
 import { numberFormats } from '../property-presets/number/utils/formats.js';
@@ -12,6 +12,7 @@ import { mobileEffects } from '../view-presets/table/mobile/effect.js';
 import type { MobileTableGroup } from '../view-presets/table/mobile/group.js';
 import { pcEffects } from '../view-presets/table/pc/effect.js';
 import type { TableGroup } from '../view-presets/table/pc/group.js';
+import type { TableRowView } from '../view-presets/table/pc/row/row.js';
 import {
   materializeTableColumns,
   TableSingleView,
@@ -44,6 +45,20 @@ describe('TableGroup', () => {
     expect(group.collapsed$.value).toBe(true);
     (group as any)._toggleCollapse();
     expect(group.collapsed$.value).toBe(false);
+  });
+});
+
+describe('TableRowView', () => {
+  test('pressing the empty cell at the end of a row clears the selection without moving the caret', () => {
+    const row = document.createElement('data-view-table-row') as TableRowView;
+    const setSelection = vi.fn();
+    row.setSelection = setSelection;
+
+    const event = new MouseEvent('mousedown', { cancelable: true });
+    (row as any).pressEmptyCell(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(setSelection).toHaveBeenCalledWith();
   });
 });
 
