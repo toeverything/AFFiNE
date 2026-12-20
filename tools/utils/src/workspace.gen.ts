@@ -1338,6 +1338,15 @@ export const PackageList = [
     workspaceDependencies: [],
   },
   {
+    location: 'packages/frontend/plugin-host',
+    name: '@affine/plugin-host',
+    workspaceDependencies: [
+      'packages/frontend/i18n',
+      'blocksuite/affine/all',
+      'packages/common/infra',
+    ],
+  },
+  {
     location: 'packages/frontend/routes',
     name: '@affine/routes',
     workspaceDependencies: ['tools/cli', 'tools/utils'],
@@ -1558,6 +1567,7 @@ export type PackageName =
   | '@affine/electron-api'
   | '@affine/i18n'
   | '@affine/native'
+  | '@affine/plugin-host'
   | '@affine/routes'
   | '@affine/templates'
   | '@affine/track'

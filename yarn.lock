@@ -850,6 +850,32 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@affine/plugin-host@workspace:packages/frontend/plugin-host":
+  version: 0.0.0-use.local
+  resolution: "@affine/plugin-host@workspace:packages/frontend/plugin-host"
+  dependencies:
+    "@affine/i18n": "workspace:*"
+    "@blocksuite/affine": "workspace:*"
+    "@playwright/test": "npm:=1.58.2"
+    "@preact/signals-core": "npm:^1.8.0"
+    "@toeverything/infra": "workspace:*"
+    "@types/semver": "npm:^7"
+    ajv: "npm:^8.18.0"
+    electron: "npm:^43.8.3"
+    esbuild: "npm:^0.28.1"
+    fake-indexeddb: "npm:^6.0.0"
+    fflate: "npm:^0.8.3"
+    lit: "npm:^3.2.0"
+    playwright: "npm:=1.58.2"
+    react: "npm:^19.2.1"
+    react-dom: "npm:^19.2.1"
+    rxjs: "npm:^7.8.2"
+    semver: "npm:^7.7.3"
+    yjs: "npm:^13.6.27"
+    zod: "npm:^3.25.76"
+  languageName: unknown
+  linkType: soft
+
 "@affine/reader@workspace:*, @affine/reader@workspace:packages/common/reader":
   version: 0.0.0-use.local
   resolution: "@affine/reader@workspace:packages/common/reader"
