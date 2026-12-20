@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 
 import type { FilterGroup } from '../core/filter/types.js';
 import { numberFormats } from '../property-presets/number/utils/formats.js';
@@ -12,7 +12,7 @@ import { mobileEffects } from '../view-presets/table/mobile/effect.js';
 import type { MobileTableGroup } from '../view-presets/table/mobile/group.js';
 import { pcEffects } from '../view-presets/table/pc/effect.js';
 import type { TableGroup } from '../view-presets/table/pc/group.js';
-import type { TableRowView } from '../view-presets/table/pc/row/row.js';
+import type { TableViewUILogic } from '../view-presets/table/pc/table-view-ui-logic.js';
 import {
   materializeTableColumns,
   TableSingleView,
@@ -49,16 +49,48 @@ describe('TableGroup', () => {
 });
 
 describe('TableRowView', () => {
-  test('pressing the empty cell at the end of a row clears the selection without moving the caret', () => {
-    const row = document.createElement('data-view-table-row') as TableRowView;
-    const setSelection = vi.fn();
-    row.setSelection = setSelection;
+  const renderRow = async () => {
+    const tableViewLogic = {
+      view: { readonly$: { value: true }, properties$: { value: [] } },
+      selectionController: { selection: 'selected' as unknown },
+    };
+    const row = document.createElement('data-view-table-row');
+    row.tableViewLogic = tableViewLogic as unknown as TableViewUILogic;
+    document.body.append(row);
+    await row.updateComplete;
+    const cell = row.querySelector('.add-column-button');
+    if (!cell) throw new Error('empty cell not rendered');
+    return {
+      row,
+      cell,
+      selectionController: tableViewLogic.selectionController,
+    };
+  };
 
-    const event = new MouseEvent('mousedown', { cancelable: true });
-    (row as any).pressEmptyCell(event);
+  const press = (cell: Element, button: number) => {
+    const event = new MouseEvent('mousedown', {
+      button,
+      bubbles: true,
+      cancelable: true,
+    });
+    cell.dispatchEvent(event);
+    return event;
+  };
 
-    expect(event.defaultPrevented).toBe(true);
-    expect(setSelection).toHaveBeenCalledWith();
+  test('pressing the empty cell at the end of a row clears the selection without moving the caret', async () => {
+    const { row, cell, selectionController } = await renderRow();
+
+    expect(press(cell, 0).defaultPrevented).toBe(true);
+    expect(selectionController.selection).toBeUndefined();
+    row.remove();
+  });
+
+  test('a right press on the empty cell keeps the selection for the row menu', async () => {
+    const { row, cell, selectionController } = await renderRow();
+
+    expect(press(cell, 2).defaultPrevented).toBe(false);
+    expect(selectionController.selection).toBe('selected');
+    row.remove();
   });
 });
 
