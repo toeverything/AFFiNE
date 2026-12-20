@@ -40,6 +40,7 @@ import {
   saveBlobWithFileSaver,
 } from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
+import { PluginStartup } from '@affine/plugin-host';
 import { setTelemetryTransport } from '@affine/track';
 import { Container } from '@blocksuite/affine/global/di';
 import {
@@ -488,6 +489,7 @@ export function App() {
             </AffineContext>
           </MobileModalConfigProvider>
         </I18nProvider>
+        <PluginStartup />
       </FrameworkRoot>
     </Suspense>
   );

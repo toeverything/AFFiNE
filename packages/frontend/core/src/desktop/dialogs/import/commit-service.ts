@@ -5,6 +5,7 @@ import type { TagService } from '@affine/core/modules/tag';
 import {
   type ExtensionType,
   type Schema,
+  transferHooks,
   Transformer,
   type Workspace,
 } from '@blocksuite/affine/store';
@@ -75,7 +76,7 @@ export class ImportCommitService {
           this.options.collection.getDoc(id)?.getStore({ id }) ?? null,
         delete: (id: string) => this.options.collection.removeDoc(id),
       },
-      middlewares: [],
+      middlewares: [...transferHooks.snapshots],
     });
 
     const docIds: string[] = [];

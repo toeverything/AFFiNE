@@ -7,6 +7,7 @@ import type {
 import { UrlService } from '@affine/core/modules/url';
 import { copyTextToClipboard } from '@affine/core/utils/clipboard';
 import { useI18n } from '@affine/i18n';
+import { PluginSettings } from '@affine/plugin-host';
 import { useLiveData, useService } from '@toeverything/infra';
 import { useCallback, useEffect } from 'react';
 
@@ -123,6 +124,7 @@ const MobileSetting = ({
       <PlansGroup />
       {status === 'authenticated' ? <DevicesGroup /> : null}
       <AppearanceGroup />
+      {BUILD_CONFIG.enablePlugins && <PluginSettings />}
       <AboutGroup />
       <ExperimentalFeatureSetting />
       <SupportGroup />

@@ -1,4 +1,6 @@
-import type { Lifetime } from './lifetime';
+import { I18n } from '@affine/i18n';
+
+import { assertSynchronous, type Lifetime } from './lifetime';
 import { panelStyle } from './panel-style';
 
 export function notify(message: string) {
@@ -74,8 +76,7 @@ export function ui(
     body.className = 'ext-content';
     heading.textContent = title;
     close.className = 'ext-close';
-    close.textContent = 'Close';
-    close.setAttribute('aria-label', 'Close');
+    close.textContent = I18n['com.affine.plugins.close']();
     header.append(heading, close);
     dialog.append(style, header, body);
     document.body.append(dialog);
@@ -131,7 +132,7 @@ export function ui(
         dialog.close();
       }
       dialog.remove();
-      content?.dispose();
+      return content?.dispose();
     });
     close.onclick = () => dialog.close();
     dialog.addEventListener('click', event => {
@@ -150,7 +151,9 @@ export function ui(
     });
     dialog.onclose = panel.dispose;
     try {
-      content = mount(body);
+      const mounted = mount(body);
+      assertSynchronous(mounted, 'Panel mount');
+      content = mounted;
       dialog.showModal();
       if (source) {
         observer = new ResizeObserver(layout);
@@ -167,7 +170,7 @@ export function ui(
   }
   const quickPick = (options: string[]) =>
     new Promise<string | undefined>(resolve => {
-      const panel = openPanel('Choose', el => {
+      const panel = openPanel(I18n['com.affine.plugins.choose'](), el => {
         const list = document.createElement('div');
         list.className = 'ext-options';
         list.onkeydown = event => {
@@ -202,15 +205,18 @@ export function ui(
         };
         const empty = document.createElement('div');
         empty.className = 'ext-empty';
-        empty.textContent = 'No matches';
+        empty.textContent = I18n['com.affine.plugins.no-matches']();
         empty.hidden = options.length > 0;
         if (options.length > 5) {
           const search = document.createElement('input');
           search.type = 'search';
           search.className = 'ext-field';
           search.autofocus = true;
-          search.placeholder = 'Search…';
-          search.setAttribute('aria-label', 'Filter options');
+          search.placeholder = I18n['com.affine.plugins.search-options']();
+          search.setAttribute(
+            'aria-label',
+            I18n['com.affine.plugins.filter-options']()
+          );
           search.oninput = () => {
             const term = search.value.trim().toLocaleLowerCase();
             let count = 0;
@@ -278,10 +284,10 @@ export function ui(
           field.setAttribute('aria-label', label);
           const submit = document.createElement('button');
           submit.className = 'ext-accept';
-          submit.textContent = 'OK';
+          submit.textContent = I18n['com.affine.plugins.ok']();
           const cancel = document.createElement('button');
           cancel.type = 'button';
-          cancel.textContent = 'Cancel';
+          cancel.textContent = I18n.Cancel();
           cancel.onclick = () => panel.dispose();
           form.onsubmit = event => {
             event.preventDefault();

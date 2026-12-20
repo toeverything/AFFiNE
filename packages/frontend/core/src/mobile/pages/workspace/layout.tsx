@@ -14,6 +14,7 @@ import type {
   WorkspaceMetadata,
 } from '@affine/core/modules/workspace';
 import { WorkspacesService } from '@affine/core/modules/workspace';
+import { usePluginWorkspace } from '@affine/plugin-host';
 import {
   FrameworkScope,
   LiveData,
@@ -65,6 +66,7 @@ export const WorkspaceLayout = ({
 
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const workspaceServer = workspace?.scope.get(WorkspaceServerService)?.server;
+  usePluginWorkspace(workspace);
 
   useLayoutEffect(() => {
     const ref = workspacesService.open({ metadata: meta });

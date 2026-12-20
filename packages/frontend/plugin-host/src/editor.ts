@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import {
   BlockSelection,
   type EditorHost,
@@ -79,6 +80,7 @@ export class EditorBridge {
           item.to &&
           item.to.blockId !== item.from.blockId
         ) {
+          targets.push(...this.intermediateBlocks(editor, item));
           const end = this.target(editor, item.to.blockId);
           if (end) {
             targets.push(end);
@@ -129,6 +131,36 @@ export class EditorBridge {
       this.refresh();
     });
     actions.redraw.subscribe(this.refresh);
+  }
+
+  private intermediateBlocks(editor: EditorHost, selection: TextSelection) {
+    const { range } = editor.std;
+    const selected = range.textSelectionToRange(selection);
+    if (!selected) {
+      return [];
+    }
+    const targets: Target[] = [];
+    const blocks = range.getSelectedBlockComponentsByRange(selected, {
+      mode: 'flat',
+    });
+    for (const { blockId, model } of blocks) {
+      if (
+        blockId === selection.from.blockId ||
+        blockId === selection.to?.blockId
+      ) {
+        continue;
+      }
+      const target = this.target(editor, blockId);
+      if (target) {
+        if (model.text) {
+          target.offset = 0;
+          target.length = model.text.length;
+          target.selected = model.text.toString();
+        }
+        targets.push(target);
+      }
+    }
+    return targets;
   }
 
   private current() {
@@ -202,11 +234,11 @@ export class EditorBridge {
     const editor = this.current();
     const now = editor && this.target(editor, at.id);
     if (!now || at.doc !== now.doc || at.workspace !== now.workspace) {
-      return notify('Document changed');
+      return notify(I18n['com.affine.plugins.doc-changed']());
     }
     const action = this.host.actions.list().find(c => c.id === id);
     if (!action || (action.editor?.write && !now.writable)) {
-      return notify('Action unavailable');
+      return notify(I18n['com.affine.plugins.action-unavailable']());
     }
     void this.host
       .execute(id, { ...at, writable: now.writable })
@@ -344,7 +376,7 @@ export class EditorBridge {
     this.frame = 0;
     const editor = this.current();
     const live = new Set<string>();
-    const positions = new Map<string, number>();
+    const positions = new Map<HTMLElement, number>();
     for (const { workspace, doc, ids, command } of this.host.actions.markers) {
       if (
         !editor ||
@@ -358,7 +390,7 @@ export class EditorBridge {
         if (!at || (!at.writable && command.editor?.write)) {
           continue;
         }
-        const outer = editor.querySelector(
+        const outer = editor.querySelector<HTMLElement>(
           `[data-block-id="${CSS.escape(id)}"] > .affine-block-component`
         );
         if (!outer) {
@@ -366,8 +398,8 @@ export class EditorBridge {
         }
         const key = JSON.stringify([command.id, workspace, doc, id]);
         live.add(key);
-        const position = positions.get(id) ?? 0;
-        positions.set(id, position + 1);
+        const position = positions.get(outer) ?? 0;
+        positions.set(outer, position + 1);
         let badge = this.badges.get(key);
         if (!badge) {
           badge = document.createElement('button');
@@ -413,9 +445,15 @@ export class EditorBridge {
     }
     for (const [key, badge] of this.badges) {
       if (!live.has(key)) {
+        if (badge.parentElement && !positions.has(badge.parentElement)) {
+          badge.parentElement.style.removeProperty('--affine-ext-marker-count');
+        }
         badge.remove();
         this.badges.delete(key);
       }
+    }
+    for (const [outer, count] of positions) {
+      outer.style.setProperty('--affine-ext-marker-count', String(count));
     }
   }
 }

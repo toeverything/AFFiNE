@@ -1,3 +1,4 @@
+import { useI18n } from '@affine/i18n';
 import { useMemo, useState } from 'react';
 
 import { desktop } from './desktop-bridge';
@@ -45,6 +46,7 @@ export function usePluginSettingsTabs() {
 }
 
 export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
+  const t = useI18n();
   usePluginRevision();
   const [filter, setFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -55,12 +57,12 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
   const runtime = host;
   const api = desktop();
   if (!runtime) {
-    return <p>Plugin host disabled</p>;
+    return <p>{t['com.affine.plugins.off']()}</p>;
   }
   if (pluginId) {
     const entry = runtime.entries.get(pluginId);
     if (!entry || !isEnabled(entry.status)) {
-      return <p>Plugin unavailable</p>;
+      return <p>{t['com.affine.plugins.unavailable']()}</p>;
     }
     return (
       <section className="ext-settings">
@@ -112,7 +114,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
     <section className="ext-settings">
       <style>{settingsStyle}</style>
       <div className="ext-head">
-        <h3>Plugins</h3>
+        <h3>{t['com.affine.plugins.title']()}</h3>
         {(api || runtime.mobile) && (
           <button
             aria-expanded={installing}
@@ -121,17 +123,23 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
             <Glyph
               path={installing ? 'M6 6l12 12M6 18 18 6' : 'M12 5v14M5 12h14'}
             />
-            {api ? 'Add plugin' : 'Server'}
+            {api
+              ? t['com.affine.plugins.add']()
+              : t['com.affine.plugins.server']()}
           </button>
         )}
       </div>
       <p>
-        {entries.filter(entry => isEnabled(entry.status)).length} of{' '}
-        {entries.length} enabled
+        {t['com.affine.plugins.enabled-count']({
+          enabled: String(
+            entries.filter(entry => isEnabled(entry.status)).length
+          ),
+          total: String(entries.length),
+        })}
       </p>
       {runtime.needsReload && (
         <button onClick={() => location.reload()}>
-          Reload to refresh open editors
+          {t['com.affine.plugins.reload-editors']()}
         </button>
       )}
 
@@ -143,20 +151,26 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         <div className="ext-line">
           <input
             type="search"
-            aria-label="Search plugins"
-            placeholder="Search plugins and commands…"
+            aria-label={t['com.affine.plugins.search']()}
+            placeholder={t['com.affine.plugins.search-placeholder']()}
             value={filter}
             onChange={event => setFilter(event.target.value)}
           />
           <select
-            aria-label="Filter plugins"
+            aria-label={t['com.affine.plugins.filter']()}
             value={statusFilter}
             onChange={event => setStatusFilter(event.target.value)}
           >
-            <option value="all">All</option>
-            <option value="enabled">Enabled</option>
-            <option value="disabled">Disabled</option>
-            <option value="issues">Needs attention</option>
+            <option value="all">{t['com.affine.plugins.filter.all']()}</option>
+            <option value="enabled">
+              {t['com.affine.plugins.filter.enabled']()}
+            </option>
+            <option value="disabled">
+              {t['com.affine.plugins.filter.disabled']()}
+            </option>
+            <option value="issues">
+              {t['com.affine.plugins.filter.issues']()}
+            </option>
           </select>
         </div>
       )}
@@ -169,10 +183,10 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       {!visible.length && (
         <p className="ext-empty">
           {entries.length
-            ? 'No matching plugins'
+            ? t['com.affine.plugins.no-match']()
             : api
-              ? 'Add a ZIP or folder to get started.'
-              : 'No plugins are available from this server.'}
+              ? t['com.affine.plugins.empty-desktop']()
+              : t['com.affine.plugins.empty-server']()}
         </p>
       )}
 
@@ -193,12 +207,8 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
         />
       ))}
       <div className="ext-help">
-        <small>
-          Open a plugin to see its commands, permissions and dependencies.
-        </small>
-        <small>
-          Only enable trusted plugins. They can access your documents.
-        </small>
+        <small>{t['com.affine.plugins.help']()}</small>
+        <small>{t['com.affine.plugins.trust']()}</small>
       </div>
     </section>
   );

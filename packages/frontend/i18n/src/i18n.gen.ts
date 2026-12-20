@@ -5087,6 +5087,346 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.peek-view-controls.copy-link"](): string;
     /**
+      * `Plugins`
+      */
+    ["com.affine.plugins.title"](): string;
+    /**
+      * `Plugin data was not imported`
+      */
+    ["com.affine.plugins.archive-title"](): string;
+    /**
+      * `This version of AFFiNE cannot restore plugin data on blocks. Keep the original ZIP and import it again in a version that supports plugin data. Updating AFFiNE alone will not restore the missing data.`
+      */
+    ["com.affine.plugins.archive-recovery"](): string;
+    /**
+      * `Plugin host disabled`
+      */
+    ["com.affine.plugins.off"](): string;
+    /**
+      * `Plugin unavailable`
+      */
+    ["com.affine.plugins.unavailable"](): string;
+    /**
+      * `Add plugin`
+      */
+    ["com.affine.plugins.add"](): string;
+    /**
+      * `Server`
+      */
+    ["com.affine.plugins.server"](): string;
+    /**
+      * `{{enabled}} of {{total}} enabled`
+      */
+    ["com.affine.plugins.enabled-count"](options: Readonly<{
+        enabled: string;
+        total: string;
+    }>): string;
+    /**
+      * `Reload to refresh open editors`
+      */
+    ["com.affine.plugins.reload-editors"](): string;
+    /**
+      * `Search plugins`
+      */
+    ["com.affine.plugins.search"](): string;
+    /**
+      * `Search plugins and commands…`
+      */
+    ["com.affine.plugins.search-placeholder"](): string;
+    /**
+      * `Filter plugins`
+      */
+    ["com.affine.plugins.filter"](): string;
+    /**
+      * `All`
+      */
+    ["com.affine.plugins.filter.all"](): string;
+    /**
+      * `Enabled`
+      */
+    ["com.affine.plugins.filter.enabled"](): string;
+    /**
+      * `Disabled`
+      */
+    ["com.affine.plugins.filter.disabled"](): string;
+    /**
+      * `Needs attention`
+      */
+    ["com.affine.plugins.filter.issues"](): string;
+    /**
+      * `No matching plugins`
+      */
+    ["com.affine.plugins.no-match"](): string;
+    /**
+      * `Add a ZIP or folder to get started.`
+      */
+    ["com.affine.plugins.empty-desktop"](): string;
+    /**
+      * `No plugins are available from this server.`
+      */
+    ["com.affine.plugins.empty-server"](): string;
+    /**
+      * `Open a plugin to see its commands, permissions and dependencies.`
+      */
+    ["com.affine.plugins.help"](): string;
+    /**
+      * `Only enable trusted plugins. They can access your documents.`
+      */
+    ["com.affine.plugins.trust"](): string;
+    /**
+      * `{{name}} details`
+      */
+    ["com.affine.plugins.details"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Details for {{name}}`
+      */
+    ["com.affine.plugins.details-toggle"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Disabling {{name}} also disables {{dependents}}. Continue?`
+      */
+    ["com.affine.plugins.disable-dependents"](options: Readonly<{
+        name: string;
+        dependents: string;
+    }>): string;
+    /**
+      * `Remove {{name}} and its device data?`
+      */
+    ["com.affine.plugins.remove-confirm"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `{{dependents}} will be unavailable.`
+      */
+    ["com.affine.plugins.remove-dependents"](options: {
+        readonly dependents: string;
+    }): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.plugins.remove"](): string;
+    /**
+      * `Reload`
+      */
+    ["com.affine.plugins.reload"](): string;
+    /**
+      * `Included`
+      */
+    ["com.affine.plugins.included"](): string;
+    /**
+      * `Installed`
+      */
+    ["com.affine.plugins.installed"](): string;
+    /**
+      * `Permissions:`
+      */
+    ["com.affine.plugins.permissions"](): string;
+    /**
+      * `none requested`
+      */
+    ["com.affine.plugins.none-requested"](): string;
+    /**
+      * `Requires:`
+      */
+    ["com.affine.plugins.requires"](): string;
+    /**
+      * `Used by:`
+      */
+    ["com.affine.plugins.used-by"](): string;
+    /**
+      * `Use an HTTPS origin without credentials`
+      */
+    ["com.affine.plugins.server-invalid"](): string;
+    /**
+      * `Allow {{origin}} to install and update code with access to all documents?`
+      */
+    ["com.affine.plugins.server-confirm"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `Trusted plugin server`
+      */
+    ["com.affine.plugins.server-title"](): string;
+    /**
+      * `HTTPS origin`
+      */
+    ["com.affine.plugins.origin"](): string;
+    /**
+      * `Save and reload`
+      */
+    ["com.affine.plugins.save-reload"](): string;
+    /**
+      * `Install a trusted plugin`
+      */
+    ["com.affine.plugins.install-title"](): string;
+    /**
+      * `Plugins can read your documents. Native plugins run with your computer account’s permissions.`
+      */
+    ["com.affine.plugins.install-warning"](): string;
+    /**
+      * `Choose folder`
+      */
+    ["com.affine.plugins.choose-folder"](): string;
+    /**
+      * `Choose ZIP`
+      */
+    ["com.affine.plugins.choose-zip"](): string;
+    /**
+      * `Plugin path or URL`
+      */
+    ["com.affine.plugins.source"](): string;
+    /**
+      * `Local path or HTTPS URL`
+      */
+    ["com.affine.plugins.source-placeholder"](): string;
+    /**
+      * `Expected SHA-256`
+      */
+    ["com.affine.plugins.digest"](): string;
+    /**
+      * `SHA-256 (required for URLs)`
+      */
+    ["com.affine.plugins.digest-placeholder"](): string;
+    /**
+      * `Install plugin`
+      */
+    ["com.affine.plugins.install"](): string;
+    /**
+      * `Choose a value`
+      */
+    ["com.affine.plugins.choose-value"](): string;
+    /**
+      * `Enter valid JSON`
+      */
+    ["com.affine.plugins.invalid-json"](): string;
+    /**
+      * `Settings saved`
+      */
+    ["com.affine.plugins.settings-saved"](): string;
+    /**
+      * `Workspace settings (shared)`
+      */
+    ["com.affine.plugins.workspace-settings"](): string;
+    /**
+      * `Save settings`
+      */
+    ["com.affine.plugins.save-settings"](): string;
+    /**
+      * `Selected text`
+      */
+    ["com.affine.plugins.selected-text"](): string;
+    /**
+      * `Block actions`
+      */
+    ["com.affine.plugins.block-actions"](): string;
+    /**
+      * `Close`
+      */
+    ["com.affine.plugins.close"](): string;
+    /**
+      * `Plugin commands`
+      */
+    ["com.affine.plugins.commands"](): string;
+    /**
+      * `Find a command`
+      */
+    ["com.affine.plugins.find-command"](): string;
+    /**
+      * `No matching commands`
+      */
+    ["com.affine.plugins.no-commands"](): string;
+    /**
+      * `Document changed`
+      */
+    ["com.affine.plugins.doc-changed"](): string;
+    /**
+      * `Action unavailable`
+      */
+    ["com.affine.plugins.action-unavailable"](): string;
+    /**
+      * `Editor extensions changed. Reload to update open editors.`
+      */
+    ["com.affine.plugins.reload-notice"](): string;
+    /**
+      * `Disabled after three failed starts`
+      */
+    ["com.affine.plugins.failed-starts"](): string;
+    /**
+      * `Choose`
+      */
+    ["com.affine.plugins.choose"](): string;
+    /**
+      * `No matches`
+      */
+    ["com.affine.plugins.no-matches"](): string;
+    /**
+      * `Search…`
+      */
+    ["com.affine.plugins.search-options"](): string;
+    /**
+      * `Filter options`
+      */
+    ["com.affine.plugins.filter-options"](): string;
+    /**
+      * `OK`
+      */
+    ["com.affine.plugins.ok"](): string;
+    /**
+      * `Trust {{name}} {{version}} ({{id}})?`
+      */
+    ["com.affine.plugins.trust-install"](options: Readonly<{
+        name: string;
+        version: string;
+        id: string;
+    }>): string;
+    /**
+      * `Install`
+      */
+    ["com.affine.plugins.install-confirm"](): string;
+    /**
+      * `Plugin ZIP`
+      */
+    ["com.affine.plugins.zip"](): string;
+    /**
+      * `This plugin is included with the app. Update the app to update it.`
+      */
+    ["com.affine.plugins.included-update"](): string;
+    /**
+      * `Included plugins can be disabled but cannot be removed.`
+      */
+    ["com.affine.plugins.included-remove"](): string;
+    /**
+      * `Discovered`
+      */
+    ["com.affine.plugins.status.discovered"](): string;
+    /**
+      * `Loaded`
+      */
+    ["com.affine.plugins.status.loaded"](): string;
+    /**
+      * `Ready`
+      */
+    ["com.affine.plugins.status.configured"](): string;
+    /**
+      * `Active`
+      */
+    ["com.affine.plugins.status.active"](): string;
+    /**
+      * `Failed`
+      */
+    ["com.affine.plugins.status.failed"](): string;
+    /**
+      * `Disabled`
+      */
+    ["com.affine.plugins.status.disabled"](): string;
+    /**
+      * `Reload required`
+      */
+    ["com.affine.plugins.status.pending"](): string;
+    /**
       * `Click or drag`
       */
     ["com.affine.split-view-drag-handle.tooltip"](): string;

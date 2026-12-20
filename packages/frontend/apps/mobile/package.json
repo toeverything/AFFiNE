@@ -13,6 +13,7 @@
     "@affine/core": "workspace:*",
     "@affine/env": "workspace:*",
     "@affine/nbstore": "workspace:*",
+    "@affine/plugin-host": "workspace:*",
     "@affine/track": "workspace:*",
     "@blocksuite/affine": "workspace:*",
     "@toeverything/infra": "workspace:*",

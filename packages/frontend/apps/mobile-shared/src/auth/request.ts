@@ -54,6 +54,11 @@ export function createAuthFetch(
 ) {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
+    // Public resources (including extension catalogs) can share the server
+    // origin. Honor the caller's opt-out before consulting native auth.
+    if (request.credentials === 'omit') {
+      return rawFetch(request);
+    }
     const retry = request.clone();
     const skipStoredAuth = shouldSkipStoredAuthToken(request.url);
     const endpoint = skipStoredAuth ? null : authEndpointForUrl(request.url);

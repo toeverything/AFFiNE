@@ -4,7 +4,12 @@ import {
 } from '@blocksuite/affine-shared/adapters';
 import { sha } from '@blocksuite/global/utils';
 import type { DocSnapshot, Schema, Store, Workspace } from '@blocksuite/store';
-import { extMimeMap, getAssetName, Transformer } from '@blocksuite/store';
+import {
+  extMimeMap,
+  getAssetName,
+  transferHooks,
+  Transformer,
+} from '@blocksuite/store';
 
 import { download, Unzip, Zip } from './utils.js';
 
@@ -23,23 +28,34 @@ async function exportDocs(
       delete: (id: string) => collection.removeDoc(id),
     },
     middlewares: [
+      ...transferHooks.snapshots,
       replaceIdMiddleware(collection.idGenerator),
       titleMiddleware(collection.meta.docMetas),
     ],
   });
 
+  const snapshots = docs
+    .map(job.docToSnapshot)
+    .filter((snapshot): snapshot is DocSnapshot => !!snapshot);
   await Promise.all(
-    docs
-      .map(job.docToSnapshot)
-      .filter((snapshot): snapshot is DocSnapshot => !!snapshot)
-      .map(async snapshot => {
-        // Use the title and id as the snapshot file name
-        const title = snapshot.meta.title || 'untitled';
-        const id = snapshot.meta.id;
-        const snapshotName = `${title}-${id}.snapshot.json`;
-        await zip.file(snapshotName, JSON.stringify(snapshot, null, 2));
-      })
+    snapshots.map(async snapshot => {
+      // Use the title and id as the snapshot file name
+      const title = snapshot.meta.title || 'untitled';
+      const id = snapshot.meta.id;
+      const snapshotName = `${title}-${id}.snapshot.json`;
+      await zip.file(snapshotName, JSON.stringify(snapshot, null, 2));
+    })
   );
+
+  for (const [name, create] of transferHooks.archiveNotices) {
+    const notice = create(snapshots, collection.idGenerator);
+    if (notice) {
+      await zip.file(
+        `compatibility/${name}.snapshot.json`,
+        JSON.stringify({ ...notice, compatibilityNotice: name })
+      );
+    }
+  }
 
   const assets = zip.folder('assets');
   const pathBlobIdMap = job.assetsManager.getPathBlobIdMap();
@@ -100,6 +116,14 @@ async function importDocs(
     }
 
     if (path.endsWith('.snapshot.json')) {
+      const notice = /^compatibility\/([^/]+)\.snapshot\.json$/.exec(path)?.[1];
+      if (
+        notice &&
+        transferHooks.archiveNotices.has(notice) &&
+        JSON.parse(await blob.text()).compatibilityNotice === notice
+      ) {
+        continue;
+      }
       snapshotsBlobs.push(blob);
       continue;
     }
@@ -114,6 +138,7 @@ async function importDocs(
       delete: (id: string) => collection.removeDoc(id),
     },
     middlewares: [
+      ...transferHooks.snapshots,
       replaceIdMiddleware(collection.idGenerator),
       titleMiddleware(collection.meta.docMetas),
     ],

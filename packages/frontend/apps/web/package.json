@@ -13,6 +13,7 @@
     "@affine/core": "workspace:*",
     "@affine/env": "workspace:*",
     "@affine/nbstore": "workspace:*",
+    "@affine/plugin-host": "workspace:*",
     "@affine/track": "workspace:*",
     "@emotion/react": "^11.14.0",
     "@toeverything/infra": "workspace:*",

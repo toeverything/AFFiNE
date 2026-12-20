@@ -96,6 +96,27 @@ describe('shouldRefreshAccessToken', () => {
 });
 
 describe('auth request fetch', () => {
+  test('an anonymous fetch never consults native auth, including on 401', async () => {
+    const provider = {
+      getValidAccessToken: vi.fn(async () => 'access'),
+      refreshAccessToken: vi.fn(async () => 'refreshed'),
+      clearSession: vi.fn(async () => {}),
+    };
+    const rawFetch = vi.fn(async (request: RequestInfo | URL) => {
+      expect(new Request(request).headers.has('Authorization')).toBe(false);
+      return Response.json({ code: 'ACCESS_TOKEN_EXPIRED' }, { status: 401 });
+    });
+    const response = await createAuthFetch(provider, rawFetch)(
+      'https://example.com/plugins/index.json',
+      { credentials: 'omit' }
+    );
+    expect(response.status).toBe(401);
+    expect(rawFetch).toHaveBeenCalledOnce();
+    expect(provider.getValidAccessToken).not.toHaveBeenCalled();
+    expect(provider.refreshAccessToken).not.toHaveBeenCalled();
+    expect(provider.clearSession).not.toHaveBeenCalled();
+  });
+
   test.each([
     ['/socket.io', true],
     ['/socket.io/', true],

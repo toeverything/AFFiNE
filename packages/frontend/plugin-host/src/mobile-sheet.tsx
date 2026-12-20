@@ -1,3 +1,4 @@
+import { useI18n } from '@affine/i18n';
 import { useRef, useState } from 'react';
 
 import type { Target } from './actions';
@@ -9,6 +10,7 @@ import { PluginSlot, usePluginSlot } from './slots';
 import { notify } from './ui';
 
 export function MobilePluginSheet() {
+  const t = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [at, setAt] = useState<Target>();
   const [filter, setFilter] = useState('');
@@ -40,7 +42,7 @@ export function MobilePluginSheet() {
       <style>{panelStyle}</style>
       <button
         className="ext-launcher"
-        aria-label="Plugins"
+        aria-label={t['com.affine.plugins.title']()}
         aria-haspopup="dialog"
         onPointerDown={event => {
           if (event.pointerType === 'mouse') {
@@ -67,7 +69,7 @@ export function MobilePluginSheet() {
       <dialog
         ref={dialog}
         className="affine-ext-panel affine-ext-sheet"
-        aria-label="Plugins"
+        aria-label={t['com.affine.plugins.title']()}
         onClick={event => {
           if (
             event.target === event.currentTarget &&
@@ -81,16 +83,16 @@ export function MobilePluginSheet() {
           <h3>
             {actions.length
               ? at?.selected
-                ? 'Selected text'
-                : 'Block actions'
-              : 'Plugins'}
+                ? t['com.affine.plugins.selected-text']()
+                : t['com.affine.plugins.block-actions']()
+              : t['com.affine.plugins.title']()}
           </h3>
           <button
             className="ext-close"
-            aria-label="Close"
+            aria-label={t['com.affine.plugins.close']()}
             onClick={() => dialog.current?.close()}
           >
-            Close
+            {t['com.affine.plugins.close']()}
           </button>
         </div>
         <div className="ext-content">
@@ -126,19 +128,21 @@ export function MobilePluginSheet() {
               open={expanded}
               onToggle={event => setExpanded(event.currentTarget.open)}
             >
-              <summary>Plugin commands</summary>
+              <summary>{t['com.affine.plugins.commands']()}</summary>
               {expanded && (
                 <input
                   type="search"
                   className="ext-field"
-                  aria-label="Find a command"
-                  placeholder="Find a command…"
+                  aria-label={t['com.affine.plugins.find-command']()}
+                  placeholder={t['com.affine.plugins.find-command']()}
                   value={filter}
                   onChange={event => setFilter(event.target.value)}
                 />
               )}
               {!visible.length && (
-                <div className="ext-empty">No matching commands</div>
+                <div className="ext-empty">
+                  {t['com.affine.plugins.no-commands']()}
+                </div>
               )}
               {visible.map(command => (
                 <button

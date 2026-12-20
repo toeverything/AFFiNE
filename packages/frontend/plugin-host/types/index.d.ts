@@ -18,6 +18,8 @@ export function bootPluginHost(
 
 export function PluginStartup(): ReactElement | null;
 
+export function usePluginWorkspace(workspace: unknown): void;
+
 export function PluginDocument(props: {
   workspace: unknown;
   id: string;

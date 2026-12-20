@@ -1,3 +1,4 @@
+import { useI18n } from '@affine/i18n';
 import { useState } from 'react';
 
 import type { Desktop } from './desktop-bridge';
@@ -7,6 +8,7 @@ import { notify } from './ui';
 export type Perform = (operation: () => Promise<void>) => void;
 
 export function TrustedServer() {
+  const t = useI18n();
   const [server, setServer] = useState(
     () => localStorage.getItem(trustedServerKey) ?? ''
   );
@@ -16,11 +18,11 @@ export function TrustedServer() {
       if (server) {
         const url = new URL(server);
         if (url.protocol !== 'https:' || url.username || url.password) {
-          throw new Error('Use an HTTPS origin without credentials');
+          throw new Error(t['com.affine.plugins.server-invalid']());
         }
         if (
           !confirm(
-            `Allow ${url.origin} to install and update code with access to all documents?`
+            t['com.affine.plugins.server-confirm']({ origin: url.origin })
           )
         ) {
           return;
@@ -36,16 +38,16 @@ export function TrustedServer() {
   }
   return (
     <fieldset className="ext-install">
-      <legend>Trusted plugin server</legend>
+      <legend>{t['com.affine.plugins.server-title']()}</legend>
       <label>
-        HTTPS origin{' '}
+        {t['com.affine.plugins.origin']()}{' '}
         <input
           type="url"
           value={server}
           onChange={event => setServer(event.target.value)}
         />
       </label>
-      <button onClick={save}>Save and reload</button>
+      <button onClick={save}>{t['com.affine.plugins.save-reload']()}</button>
     </fieldset>
   );
 }
@@ -59,16 +61,16 @@ export function DesktopInstall({
   busy: boolean;
   perform: Perform;
 }) {
+  const t = useI18n();
   const [source, setSource] = useState('');
   const [hash, setHash] = useState('');
+  const locationOrPath = source.trim();
+  const digest = hash.trim();
 
   return (
     <fieldset className="ext-install" disabled={busy}>
-      <legend>Install a trusted plugin</legend>
-      <p>
-        Plugins can read your documents. Native plugins run with your computer
-        account’s permissions.
-      </p>
+      <legend>{t['com.affine.plugins.install-title']()}</legend>
+      <p>{t['com.affine.plugins.install-warning']()}</p>
       <div className="ext-choices">
         {[false, true].map(folder => (
           <button
@@ -83,33 +85,37 @@ export function DesktopInstall({
               });
             }}
           >
-            {folder ? 'Choose folder' : 'Choose ZIP'}
+            {folder
+              ? t['com.affine.plugins.choose-folder']()
+              : t['com.affine.plugins.choose-zip']()}
           </button>
         ))}
       </div>
       <input
-        aria-label="Plugin path or URL"
-        placeholder="Local path or HTTPS URL"
+        aria-label={t['com.affine.plugins.source']()}
+        placeholder={t['com.affine.plugins.source-placeholder']()}
         value={source}
         onChange={event => setSource(event.target.value)}
       />
       <input
-        aria-label="Expected SHA-256"
-        placeholder="SHA-256 (required for URLs)"
+        aria-label={t['com.affine.plugins.digest']()}
+        placeholder={t['com.affine.plugins.digest-placeholder']()}
         value={hash}
         onChange={event => setHash(event.target.value)}
       />
       <button
         className="ext-color"
-        disabled={!source.trim() || (source.startsWith('https://') && !hash)}
+        disabled={
+          !locationOrPath || (/^https:\/\//i.test(locationOrPath) && !digest)
+        }
         onClick={() => {
           perform(async () => {
-            await api.install(source.trim(), hash.trim() || undefined);
+            await api.install(locationOrPath, digest || undefined);
             location.reload();
           });
         }}
       >
-        Install plugin
+        {t['com.affine.plugins.install']()}
       </button>
     </fieldset>
   );

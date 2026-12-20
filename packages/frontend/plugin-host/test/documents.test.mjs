@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createHost, dependencyId, fixture, id } from './host-fixture.mjs';
-import { Y } from './load-module.mjs';
+import { loadModule, Y } from './load-module.mjs';
 
 test('the first remote metadata update is observable and survives delete and undo', () => {
   const { binding } = createHost();
@@ -46,6 +46,12 @@ test('the first remote metadata update is observable and survives delete and und
   binding.set();
   doc.destroy();
   remote.destroy();
+});
+
+test('ordinary snapshots need no recovery note or extra IDs', async () => {
+  const { archiveNotice } = await loadModule('../src/archive-notice.ts');
+  const page = { blocks: { children: [{ children: [] }] } };
+  assert.equal(archiveNotice([page], assert.fail), undefined);
 });
 
 test('snapshot reads never open closed notes, invalidate on sync and reject stale results', async () => {

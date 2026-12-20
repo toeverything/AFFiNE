@@ -3,7 +3,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { expect } from '@playwright/test';
-import { strToU8, zipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+
+const notice = 'compatibility/plugins.snapshot.json';
 
 async function importSnapshot(page, buffer) {
   const [chooser] = await Promise.all([
@@ -157,7 +159,12 @@ export async function receiveDocument(page, dir) {
   const existing = await page.evaluate(() =>
     probe.docs.list(probe.workspaces.current)
   );
-  await importSnapshot(page, await readFile(await download.path()));
+  const buffer = await readFile(await download.path());
+  const files = unzipSync(buffer);
+  const recovery = JSON.parse(strFromU8(files[notice]));
+  assert.equal(recovery.meta.title, 'Plugin data was not imported');
+  assert.match(JSON.stringify(recovery.blocks), /Keep the original ZIP/);
+  await importSnapshot(page, buffer);
   await expect
     .poll(
       () =>
@@ -180,5 +187,12 @@ export async function receiveDocument(page, dir) {
       { timeout: 30000 }
     )
     .toEqual(metadata);
+  const after = await page.evaluate(() =>
+    probe.docs.list(probe.workspaces.current)
+  );
+  assert.equal(after.length, existing.length + 1);
+  console.log(
+    'Legacy ZIP readers get a recovery notice; current readers skip it'
+  );
   console.log('Workspace ZIP export and import retained metadata:', metadata);
 }

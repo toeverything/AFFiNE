@@ -1,4 +1,5 @@
 import { I18n } from '@affine/i18n';
+import { pluginHandlers } from '@affine/plugin-host/desktop';
 import { ipcMain } from 'electron';
 
 import { AFFINE_API_CHANNEL_NAME } from '../shared/type';
@@ -34,6 +35,7 @@ export const i18nHandlers = {
 
 // Note: all of these handlers will be the single-source-of-truth for the apis exposed to the renderer process
 export const allHandlers = {
+  ...(BUILD_CONFIG.enablePlugins ? { plugins: pluginHandlers } : {}),
   debug: debugHandlers,
   ui: uiHandlers,
   clipboard: clipboardHandlers,

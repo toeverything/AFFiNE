@@ -229,6 +229,7 @@ __metadata:
     "@affine/i18n": "workspace:*"
     "@affine/mobile-shared": "workspace:*"
     "@affine/nbstore": "workspace:*"
+    "@affine/plugin-host": "workspace:*"
     "@affine/track": "workspace:*"
     "@blocksuite/affine": "workspace:*"
     "@capacitor/android": "npm:^8.4.2"
@@ -378,6 +379,7 @@ __metadata:
     "@affine/graphql": "workspace:*"
     "@affine/i18n": "workspace:*"
     "@affine/nbstore": "workspace:*"
+    "@affine/plugin-host": "workspace:*"
     "@affine/reader": "workspace:*"
     "@affine/templates": "workspace:*"
     "@affine/track": "workspace:*"
@@ -523,6 +525,7 @@ __metadata:
     "@affine/electron-api": "workspace:*"
     "@affine/i18n": "workspace:*"
     "@affine/nbstore": "workspace:*"
+    "@affine/plugin-host": "workspace:*"
     "@affine/track": "workspace:*"
     "@blocksuite/affine": "workspace:*"
     "@emotion/react": "npm:^11.14.0"
@@ -551,6 +554,7 @@ __metadata:
     "@affine/i18n": "workspace:*"
     "@affine/native": "workspace:*"
     "@affine/nbstore": "workspace:*"
+    "@affine/plugin-host": "workspace:*"
     "@electron-forge/cli": "npm:^7.11.1"
     "@electron-forge/core": "patch:@electron-forge/core@npm%3A7.11.1#~/.yarn/patches/@electron-forge-core-npm-7.11.1-b6ae130da1.patch"
     "@electron-forge/maker-deb": "npm:^7.11.1"
@@ -711,6 +715,7 @@ __metadata:
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
     "@affine/nbstore": "workspace:*"
+    "@affine/plugin-host": "workspace:*"
     "@affine/track": "workspace:*"
     "@blocksuite/affine": "workspace:*"
     "@toeverything/infra": "workspace:*"
@@ -812,6 +817,7 @@ __metadata:
   dependencies:
     "@affine/error": "workspace:*"
     "@affine/graphql": "workspace:*"
+    "@affine/plugin-host": "workspace:*"
     "@affine/reader": "workspace:*"
     "@affine/realtime": "workspace:*"
     "@blocksuite/affine": "workspace:*"
@@ -850,7 +856,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@affine/plugin-host@workspace:packages/frontend/plugin-host":
+"@affine/plugin-host@workspace:*, @affine/plugin-host@workspace:packages/frontend/plugin-host":
   version: 0.0.0-use.local
   resolution: "@affine/plugin-host@workspace:packages/frontend/plugin-host"
   dependencies:
@@ -1097,6 +1103,7 @@ __metadata:
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
     "@affine/nbstore": "workspace:*"
+    "@affine/plugin-host": "workspace:*"
     "@affine/track": "workspace:*"
     "@emotion/react": "npm:^11.14.0"
     "@toeverything/infra": "workspace:*"

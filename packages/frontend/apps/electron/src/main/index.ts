@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { registerPluginProtocol } from '@affine/plugin-host/desktop';
 import * as Sentry from '@sentry/electron/main';
 import { IPCMode } from '@sentry/electron/main';
 import { app, protocol } from 'electron';
@@ -115,6 +116,7 @@ registerSecurityRestrictions();
 app
   .whenReady()
   .then(registerProtocol)
+  .then(BUILD_CONFIG.enablePlugins ? registerPluginProtocol : undefined)
   .then(registerHandlers)
   .then(registerEvents)
   .then(launch)
@@ -141,7 +143,7 @@ if (process.env.SENTRY_RELEASE) {
   });
 }
 
-protocol.registerSchemesAsPrivileged([
+const schemes: Electron.CustomScheme[] = [
   {
     scheme: 'assets',
     privileges: {
@@ -152,4 +154,18 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
     },
   },
-]);
+];
+
+if (BUILD_CONFIG.enablePlugins) {
+  schemes.push({
+    scheme: 'affine-plugin',
+    privileges: {
+      secure: true,
+      corsEnabled: true,
+      supportFetchAPI: true,
+      standard: true,
+    },
+  });
+}
+
+protocol.registerSchemesAsPrivileged(schemes);

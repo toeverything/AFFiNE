@@ -3,8 +3,10 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
 import { build } from 'esbuild';
-const require = createRequire(import.meta.url);
+
 import { createHost, dependencyId, fixture, id } from './host-fixture.mjs';
+
+const require = createRequire(import.meta.url);
 
 test('BlockSuite DI commits complete setups, rejects late schemas and ignores disposed hooks', async () => {
   const { outputFiles } = await build({

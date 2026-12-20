@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 
 import { readFileSync } from 'node:fs';
 
+import * as pluginSearch from '@affine/plugin-host/search';
 import * as reader from '@affine/reader';
 import { OpClient, OpConsumer } from '@toeverything/infra/op';
 import { BehaviorSubject, firstValueFrom, NEVER } from 'rxjs';
@@ -24,6 +25,7 @@ import {
   IndexedDBDocStorage,
   IndexedDBDocSyncStorage,
   IndexedDBIndexerStorage,
+  IndexedDBIndexerSyncStorage,
 } from '../impls/idb';
 import { IndexedDBV1DocStorage } from '../impls/idb/v1';
 import {
@@ -1369,6 +1371,169 @@ test.each([
       expect(setClockIndex).toBeGreaterThan(lastRefreshIndex);
     } finally {
       await sync.stop();
+    }
+  }
+);
+
+test('only replies received after enrichment need another crawl', async () => {
+  const docId = 'doc';
+  const root = new YDoc();
+  root.getMap('meta').set('pages', [{ id: docId, title: 'Document' }]);
+  const local = new TrackingIndexerStorage([], 30_000);
+  const clocks = new TrackingIndexerSyncStorage([]);
+  const replies = ['first'];
+  const applied: string[][] = [];
+  let schedule: (id: string) => void;
+  const docs = new TestDocStorage(
+    'workspace',
+    new Map([[docId, new Date()]]),
+    async () => {
+      if (replies.length === 2) {
+        // The follow-up has left the queue but hasn't consumed the batch yet.
+        replies.push('during crawl');
+        schedule(docId);
+      }
+      return {
+        title: 'Document',
+        summary: '',
+        blocks: [{ blockId: 'p', flavour: 'affine:paragraph', content: [] }],
+      };
+    }
+  );
+  vi.spyOn(docs, 'getDoc').mockResolvedValue({
+    docId: 'workspace',
+    bin: encodeStateAsUpdate(root),
+    timestamp: new Date(),
+  });
+  vi.spyOn(pluginSearch, 'createPluginIndex').mockImplementationOnce(
+    (_, enqueue) => {
+      schedule = enqueue;
+      return {
+        isCurrent: () => replies.length === 3,
+        async enrich(_, blocks) {
+          for (const text of replies) {
+            blocks[0].insert('content', text);
+          }
+          applied.push([...replies]);
+          return { complete: replies.length === 3, enriched: true };
+        },
+        forget: vi.fn(),
+        close: vi.fn(),
+      };
+    }
+  );
+  vi.spyOn(local, 'deleteByQuery').mockImplementationOnce(async () => {
+    // The first pass has already applied its text and is writing the index.
+    replies.push('during write');
+    schedule(docId);
+  });
+  const sync = new IndexerSyncImpl(docs, { local, remotes: {} }, clocks);
+  vi.stubGlobal('BUILD_CONFIG', { ...BUILD_CONFIG, enablePlugins: true });
+  try {
+    sync.start();
+    await sync.waitForCompleted();
+    expect(applied).toEqual([
+      ['first'],
+      ['first', 'during write', 'during crawl'],
+    ]);
+  } finally {
+    await sync.stop();
+    vi.unstubAllGlobals();
+    root.destroy();
+  }
+});
+
+test.each([true, false])(
+  'restarting without a provider removes persisted plugin text (plugins enabled: %s)',
+  async enabled => {
+    const options = {
+      id: `plugin-restart-${enabled}`,
+      flavour: 'local',
+      type: 'workspace' as const,
+    };
+    const local = new IndexedDBIndexerStorage(options);
+    const clocks = new IndexedDBIndexerSyncStorage(options);
+    const docId = 'unchanged';
+    const timestamp = new Date();
+    const docs = new TestDocStorage(
+      options.id,
+      new Map([[docId, timestamp]]),
+      async () => ({
+        title: 'Document',
+        summary: '',
+        blocks: [
+          { blockId: 'p', flavour: 'affine:paragraph', content: ['ordinary'] },
+        ],
+      })
+    );
+    const inventory = new BehaviorSubject<PeerWorkspaceState>({
+      ready: true,
+      cacheToken: 1,
+      clocks: {},
+      docs: [
+        {
+          docId,
+          timestamp: timestamp.getTime(),
+          lifecycle: null,
+          lifecycleChangedAt: null,
+        },
+      ],
+    });
+    const run = async (enablePlugins: boolean) => {
+      vi.stubGlobal('BUILD_CONFIG', { ...BUILD_CONFIG, enablePlugins });
+      const sync = new IndexerSyncImpl(
+        docs,
+        { local, remotes: {} },
+        clocks,
+        inventory
+      );
+      try {
+        sync.start();
+        await sync.waitForCompleted();
+      } finally {
+        await sync.stop();
+      }
+    };
+    const hits = async (match: string) =>
+      (await local.search('block', { type: 'match', field: 'content', match }))
+        .nodes;
+    local.connection.connect();
+    clocks.connection.connect();
+    try {
+      await run(false);
+      const original = await clocks.getDocIndexedClock(docId);
+      expect(original?.timestamp).toEqual(timestamp);
+      const clear = vi.spyOn(clocks, 'clearDocIndexedClock');
+      vi.spyOn(pluginSearch, 'createPluginIndex').mockReturnValueOnce({
+        isCurrent: () => false,
+        async enrich(_, blocks) {
+          blocks[0].insert('content', 'pluginonly');
+          return { complete: true, enriched: true };
+        },
+        forget: vi.fn(),
+        close: vi.fn(),
+      });
+      await run(true);
+      expect(clear).toHaveBeenCalledWith(docId);
+      expect(await hits('pluginonly')).toHaveLength(1);
+      expect(await clocks.getDocIndexedClock(docId)).toEqual({
+        docId,
+        timestamp,
+        indexerVersion: -1,
+      });
+
+      // The old worker never got a disconnect message. No document changed.
+      await run(enabled);
+      expect(await hits('pluginonly')).toHaveLength(0);
+      expect(await hits('ordinary')).toHaveLength(1);
+      expect(await clocks.getDocIndexedClock(docId)).toEqual(original);
+      const crawl = vi.spyOn(docs, 'crawlDocData');
+      await run(enabled);
+      expect(crawl).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      local.connection.disconnect();
+      clocks.connection.disconnect();
     }
   }
 );

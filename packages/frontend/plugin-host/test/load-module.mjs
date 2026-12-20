@@ -14,6 +14,11 @@ export async function loadModule(path, globals = {}) {
     platform: 'node',
     bundle: true,
     packages: 'external',
+    // Both workspace packages expose TypeScript sources to their consumers.
+    alias: {
+      '@affine/i18n': require.resolve('@affine/i18n'),
+      '@affine/debug': require.resolve('@affine/debug'),
+    },
     write: false,
   });
   const module = { exports: {} };

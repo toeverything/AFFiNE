@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { expect } from '@playwright/test';
+
 import { matrixId } from './install-fixtures.mjs';
 import { assertIndexed } from './search-proof.mjs';
 
@@ -168,6 +170,17 @@ export async function checkEditing(page) {
 }
 
 export async function checkQuickPick(page) {
+  await assert.rejects(
+    page.evaluate(() => {
+      probe.ui.openPanel('Invalid mount', async () => {
+        throw new Error('Rejected panel');
+      });
+    }),
+    /must be synchronous/
+  );
+  await expect(page.getByRole('dialog', { name: 'Invalid mount' })).toHaveCount(
+    0
+  );
   await page.evaluate(() => {
     const { ui } = window.probe;
     window.pickerResult = ui
@@ -384,6 +397,8 @@ export async function checkSettings(page, desktop) {
   await save.click();
   assert.deepEqual(await settings('quantity', 'ratio'), [0, 0.5]);
   await ratio.fill('1.5');
+  // The plugin can update an unrelated field while the form is open.
+  await page.evaluate(() => probe.settings.set('greeting', 'external'));
   await page.getByLabel('Optional subtitle').fill('Draft');
   await page.getByLabel('Optional subtitle').clear();
   await page.getByLabel('Show hints', { exact: true }).check();
@@ -401,7 +416,19 @@ export async function checkSettings(page, desktop) {
     false,
     '',
   ]);
+  assert.deepEqual(await settings('greeting'), ['external']);
+  assert.equal(await page.getByLabel('Greeting').inputValue(), 'external');
+  const limit = page.getByLabel('Optional limit');
+  await page.evaluate(() => probe.settings.set('limit', 8));
+  await expect(limit).toHaveValue('8');
+  await limit.fill('invalid');
+  await expect(limit).toHaveValue('invalid');
+  await save.click();
+  assert.deepEqual(await settings('limit'), [8]);
+  await limit.clear();
+  await save.click();
+  assert.deepEqual(await settings('limit'), [undefined]);
   console.log(
-    'Settings saved required empty text and false, omitted untouched options, rejected missing required numbers and cleared optional numbers'
+    'Settings preserved concurrent changes, rejected invalid input and distinguished omitted, null, empty, zero and false'
   );
 }

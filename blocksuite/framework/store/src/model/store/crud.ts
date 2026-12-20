@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 
 import { isPureObject, native2Y } from '../../reactive/index.js';
 import type { Schema } from '../../schema/index.js';
+import { transferHooks } from '../../transfer-hooks.js';
 import type { BlockModel } from '../block/block-model.js';
 import type { YBlock } from '../block/types.js';
 import { internalPrimitives } from '../block/zod.js';
@@ -216,6 +217,7 @@ export class DocCRUD {
           const yChildren = yBlock.get('sys:children') as Y.Array<string>;
           yChildren.forEach(id => deleteById(id));
 
+          transferHooks.beforeDelete.forEach(fn => fn(this._yBlocks.doc, id));
           this._yBlocks.delete(id);
         };
 
@@ -225,6 +227,7 @@ export class DocCRUD {
 
     apply();
 
+    transferHooks.beforeDelete.forEach(fn => fn(this._yBlocks.doc, id));
     this._yBlocks.delete(id);
   }
 

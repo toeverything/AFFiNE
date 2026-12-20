@@ -19,6 +19,7 @@
     "./frontend": "./src/frontend/index.ts"
   },
   "dependencies": {
+    "@affine/plugin-host": "workspace:*",
     "@affine/reader": "workspace:*",
     "@affine/realtime": "workspace:*",
     "@toeverything/infra": "workspace:*",

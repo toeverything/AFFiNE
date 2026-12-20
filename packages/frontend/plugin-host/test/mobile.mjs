@@ -77,14 +77,17 @@ try {
       .catch(() => route.fulfill({ status: 404 }));
   });
   await page.goto(origin);
-  await page.waitForFunction(
-    () => window.currentWorkspace?.docCollection.docs.size > 0
-  );
-  const ws = await page.evaluate(() => currentWorkspace.id);
-  await page.goto(`${origin}/workspace/${ws}/home`);
+  // Let first-run navigation finish before leaving the welcome document.
+  // Reloading the page here can interrupt workspace initialization in WebKit.
+  await page.getByTestId('detail-page-header-more-button').waitFor();
+  await page.getByTestId('page-header-back').tap();
   await page.getByTestId('settings-button').tap();
-  await page.getByText('Mobile fixture 1.0.0', { exact: true }).waitFor();
-  await page.goto(`${origin}/workspace/${ws}/home`);
+  const settings = page.getByRole('dialog').filter({
+    has: page.getByText('Mobile fixture 1.0.0', { exact: true }),
+  });
+  await settings.waitFor();
+  await settings.getByTestId('page-header-back').tap();
+  await settings.waitFor({ state: 'hidden' });
   await page.getByRole('tab', { name: 'New Page' }).tap();
   await page.waitForFunction(
     () =>

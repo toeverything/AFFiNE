@@ -2,10 +2,9 @@ import './setup';
 
 import { appConfigProxy } from '@affine/core/components/hooks/use-app-config-storage';
 import { Telemetry } from '@affine/core/components/telemetry';
+import { bootPluginHost } from '@affine/plugin-host';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-
-import { App } from './app';
 
 function main() {
   // load persistent config for electron
@@ -14,10 +13,12 @@ function main() {
     .getSync()
     .catch(() => console.error('failed to load app config'));
 
-  mountApp();
+  return mountApp();
 }
 
-function mountApp() {
+async function mountApp() {
+  await bootPluginHost('desktop');
+  const { App } = await import('./app');
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const root = document.getElementById('app')!;
   createRoot(root).render(
@@ -28,8 +29,6 @@ function mountApp() {
   );
 }
 
-try {
-  main();
-} catch (err) {
+main().catch(err => {
   console.error('Failed to bootstrap app', err);
-}
+});

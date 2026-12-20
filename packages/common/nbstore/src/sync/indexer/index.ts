@@ -1,3 +1,4 @@
+import { createPluginIndex } from '@affine/plugin-host/search';
 import { isEqual, omit } from 'lodash-es';
 import {
   BehaviorSubject,
@@ -39,6 +40,10 @@ import type { PeerStorageOptions } from '../types';
 import { crawlingDocData } from './crawler';
 
 export type IndexerPreferOptions = 'local' | 'remote';
+
+// Only built-in content is reusable across worker lifetimes. A negative
+// version also forces builds without plugin support to rebuild enriched rows.
+const TRANSIENT_INDEX_VERSION = -1;
 
 export interface IndexerSyncState {
   paused: boolean;
@@ -313,6 +318,22 @@ export class IndexerSyncImpl implements IndexerSync {
       }
     });
 
+    let readingDocId: string | undefined;
+    const plugins = BUILD_CONFIG.enablePlugins
+      ? createPluginIndex(this.rootDocId, docId => {
+          if (docId !== undefined) {
+            // The running crawl will consume replies for this document
+            // until it calls enrich. Later replies need a new pass.
+            if (docId !== readingDocId) {
+              this.status.scheduleJob(docId);
+            }
+            return;
+          }
+          for (const id of this.status.docsInWorkspace.keys()) {
+            this.status.scheduleJob(id);
+          }
+        })
+      : undefined;
     try {
       this.status.docsInIndexer = await this.getAllDocsFromIndexer();
       this.status.docsInWorkspace = this.inventory
@@ -428,6 +449,7 @@ export class IndexerSyncImpl implements IndexerSync {
                   match: docId,
                 });
                 this.pendingIndexedClocks.delete(docId);
+                plugins?.forget(docId);
                 this.status.docErrors.delete(docId);
                 await this.indexerSync.clearDocIndexedClock(docId);
                 this.status.docsInIndexer.delete(docId);
@@ -443,6 +465,7 @@ export class IndexerSyncImpl implements IndexerSync {
               continue;
             }
 
+            readingDocId = docId;
             let docClock = await this.doc.getDocTimestamp(docId);
             if (!docClock) {
               // doc is deleted, just skip
@@ -456,7 +479,8 @@ export class IndexerSyncImpl implements IndexerSync {
               docIndexedClock &&
               docIndexedClock.timestamp.getTime() ===
                 docClock.timestamp.getTime() &&
-              docIndexedClock.indexerVersion === indexVersion
+              docIndexedClock.indexerVersion === indexVersion &&
+              (!plugins || plugins.isCurrent(docId))
             ) {
               // doc is already indexed, just skip
               this.status.docErrors.delete(docId);
@@ -499,6 +523,21 @@ export class IndexerSyncImpl implements IndexerSync {
               }
             }
 
+            readingDocId = undefined;
+            const result = await plugins?.enrich(
+              docId,
+              blocks,
+              docClock.timestamp.getTime()
+            );
+            if (
+              result?.enriched &&
+              !this.indexerSync.commitsIndexAtomically &&
+              docIndexedClock?.indexerVersion === indexVersion
+            ) {
+              // IndexedDB flushes rows before clocks. A crash between those
+              // writes must not leave new plugin text under a reusable clock.
+              await this.indexerSync.clearDocIndexedClock(docId);
+            }
             await this.indexer.deleteByQuery('block', {
               type: 'match',
               field: 'docId',
@@ -530,7 +569,9 @@ export class IndexerSyncImpl implements IndexerSync {
             this.pendingIndexedClocks.set(docId, {
               docId,
               timestamp: docClock.timestamp,
-              indexerVersion: indexVersion,
+              indexerVersion: result?.enriched
+                ? TRANSIENT_INDEX_VERSION
+                : indexVersion,
             });
             // #endregion
           }
@@ -539,12 +580,14 @@ export class IndexerSyncImpl implements IndexerSync {
           await this.refreshIfNeed(docId === this.rootDocId);
           this.status.docErrors.delete(docId);
         } finally {
+          readingDocId = undefined;
           this.status.completeJob();
         }
       }
     } finally {
-      await this.refreshIfNeed(true);
+      plugins?.close();
       unsubscribe();
+      await this.refreshIfNeed(true);
     }
   }
 

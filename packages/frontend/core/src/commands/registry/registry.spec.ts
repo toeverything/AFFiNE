@@ -3,7 +3,30 @@
  */
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+import { commandInvoked$, createAffineCommand } from './command';
 import { registerAffineCommand } from './registry';
+
+test('direct command invocation announces the ID and preserves the result', async () => {
+  const calls: string[] = [];
+  const subscription = commandInvoked$.subscribe(id => calls.push(id));
+  const result = Promise.resolve();
+  const command = createAffineCommand({
+    id: 'test:direct',
+    label: 'Direct invocation',
+    icon: null,
+    run() {
+      calls.push('run');
+      return result;
+    },
+  });
+  try {
+    expect(command.run()).toBe(result);
+    await result;
+    expect(calls).toEqual(['test:direct', 'run']);
+  } finally {
+    subscription.unsubscribe();
+  }
+});
 
 const targets = {
   body: () => document.body,

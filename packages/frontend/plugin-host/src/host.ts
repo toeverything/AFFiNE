@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import Ajv from 'ajv';
 
 import { Actions } from './actions';
@@ -86,7 +87,7 @@ export class Host {
   refresh = (failed = false) => {
     if (this.mountedEditors && !failed) {
       if (!this.needsReload) {
-        notify('Editor extensions changed. Reload to update open editors.');
+        notify(I18n['com.affine.plugins.reload-notice']());
       }
       this.needsReload = true;
       this.update();
@@ -146,7 +147,7 @@ export class Host {
         if (source.enabled === false || failures >= 3) {
           entry.status = 'disabled';
           if (failures >= 3) {
-            entry.reason = 'Disabled after three failed starts';
+            entry.reason = I18n['com.affine.plugins.failed-starts']();
           }
         } else {
           candidates.set(manifest.id, manifest);

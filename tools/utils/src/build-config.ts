@@ -38,6 +38,10 @@ export function getBuildConfig(
           distribution === 'ios' ||
           distribution === 'android',
         isAdmin: distribution === 'admin',
+        enablePlugins:
+          process.env.AFFINE_ENABLE_PLUGINS === 'true' &&
+          distribution !== 'admin' &&
+          distribution !== 'ios',
 
         appBuildType: 'stable' as const,
         appVersion: pkg.version,

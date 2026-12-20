@@ -75,6 +75,13 @@ export const settingsStyle = `
   border-color: var(--accent);
   box-shadow: 0 0 0 2px #1e96eb22;
 }
+.ext-settings-form input[type='checkbox'] {
+  appearance: auto;
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+}
 .ext-settings :is(.ext-head, .ext-line, .ext-choices) {
   display: flex;
   gap: 10px;

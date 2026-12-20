@@ -4,6 +4,7 @@ import { AppContainer } from '@affine/core/desktop/components/app-container';
 import { router } from '@affine/core/desktop/router';
 import { I18nProvider } from '@affine/core/modules/i18n';
 import createEmotionCache from '@affine/core/utils/create-emotion-cache';
+import { PluginStartup } from '@affine/plugin-host';
 import { CacheProvider } from '@emotion/react';
 import { FrameworkRoot, getCurrentStore } from '@toeverything/infra';
 import { Suspense, useEffect } from 'react';
@@ -62,6 +63,7 @@ export function App() {
             </AffineContext>
           </I18nProvider>
         </CacheProvider>
+        <PluginStartup />
       </FrameworkRoot>
     </Suspense>
   );

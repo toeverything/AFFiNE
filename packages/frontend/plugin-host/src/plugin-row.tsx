@@ -1,3 +1,5 @@
+import { useI18n } from '@affine/i18n';
+
 import type { Desktop } from './desktop-bridge';
 import { Glyph } from './glyph';
 import type { Host } from './host';
@@ -25,10 +27,13 @@ export function PluginRow({
   toggle,
   perform,
 }: PluginRowProps) {
+  const t = useI18n();
   const { manifest, status, source, reason } = entry;
   const entries = [...runtime.entries.values()];
   const name = (id: string) => runtime.entries.get(id)?.manifest.name ?? id;
   const enabled = isEnabled(status);
+  const statusKey = status === 'pending reload' ? 'pending' : status;
+  const toggleLabel = enabled ? t.Disable() : t.Enable();
   const dependencies = Object.keys(manifest.dependencies);
   const dependents = runtime
     .dependents(manifest.id)
@@ -39,7 +44,10 @@ export function PluginRow({
       enabled &&
       dependents.length &&
       !confirm(
-        `Disabling ${manifest.name} also disables ${dependents.join(', ')}. Continue?`
+        t['com.affine.plugins.disable-dependents']({
+          name: manifest.name,
+          dependents: dependents.join(', '),
+        })
       )
     ) {
       return;
@@ -56,9 +64,15 @@ export function PluginRow({
     if (!api) {
       return;
     }
-    let message = `Remove ${manifest.name} and its device data?`;
+    let message = t['com.affine.plugins.remove-confirm']({
+      name: manifest.name,
+    });
     if (dependents.length) {
-      message += ` ${dependents.join(', ')} will be unavailable.`;
+      message +=
+        ' ' +
+        t['com.affine.plugins.remove-dependents']({
+          dependents: dependents.join(', '),
+        });
     }
     if (!confirm(message)) {
       return;
@@ -76,7 +90,7 @@ export function PluginRow({
         <button
           onClick={toggle}
           aria-expanded={open}
-          aria-label={`${manifest.name} details`}
+          aria-label={t['com.affine.plugins.details']({ name: manifest.name })}
         >
           <span className="ext-symbol">
             <Glyph path={manifest.icon} />
@@ -94,20 +108,24 @@ export function PluginRow({
         </button>
         <button
           className="ext-more"
-          aria-label={`Details for ${manifest.name}`}
+          aria-label={t['com.affine.plugins.details-toggle']({
+            name: manifest.name,
+          })}
           aria-expanded={open}
           onClick={toggle}
         >
           <Glyph path="m9 6 6 6-6 6" />
         </button>
         {status === 'pending reload' ? (
-          <button onClick={() => location.reload()}>Reload</button>
+          <button onClick={() => location.reload()}>
+            {t['com.affine.plugins.reload']()}
+          </button>
         ) : (
           <button
             className="ext-switch"
-            aria-label={enabled ? 'Disable' : 'Enable'}
+            aria-label={toggleLabel}
             aria-pressed={enabled}
-            title={`${enabled ? 'Disable' : 'Enable'} ${manifest.name}`}
+            title={`${toggleLabel} ${manifest.name}`}
             disabled={busy}
             onClick={changeEnabled}
           >
@@ -119,22 +137,30 @@ export function PluginRow({
       {open && (
         <div className="ext-details">
           <p>
-            <b>{source.bundled ? 'Included' : api ? 'Installed' : 'Server'}</b>{' '}
-            · {manifest.tier} · {status}
+            <b>
+              {source.bundled
+                ? t['com.affine.plugins.included']()
+                : api
+                  ? t['com.affine.plugins.installed']()
+                  : t['com.affine.plugins.server']()}
+            </b>{' '}
+            · {manifest.tier} · {t[`com.affine.plugins.status.${statusKey}`]()}
           </p>
           <code>{manifest.id}</code>
           <p>
-            <b>Permissions:</b>{' '}
-            {manifest.capabilities.join(', ') || 'none requested'}
+            <b>{t['com.affine.plugins.permissions']()}</b>{' '}
+            {manifest.capabilities.join(', ') ||
+              t['com.affine.plugins.none-requested']()}
           </p>
           {!!dependencies.length && (
             <p>
-              <b>Requires:</b> {dependencies.map(name).join(', ')}
+              <b>{t['com.affine.plugins.requires']()}</b>{' '}
+              {dependencies.map(name).join(', ')}
             </p>
           )}
           {!!dependents.length && (
             <p>
-              <b>Used by:</b> {dependents.join(', ')}
+              <b>{t['com.affine.plugins.used-by']()}</b> {dependents.join(', ')}
             </p>
           )}
           {manifest.contributes.commands.map(command => (
@@ -152,7 +178,7 @@ export function PluginRow({
           ))}
           {api && !source.bundled && (
             <button className="ext-danger" disabled={busy} onClick={remove}>
-              Remove
+              {t['com.affine.plugins.remove']()}
             </button>
           )}
           {enabled && source.schema && entry.validate && (

@@ -12,5 +12,6 @@ export {
   PluginStartup,
   useEditorRevision,
   usePluginRevision,
+  usePluginWorkspace,
 } from './runtime';
 export { PluginSlot, usePluginSlot } from './slots';

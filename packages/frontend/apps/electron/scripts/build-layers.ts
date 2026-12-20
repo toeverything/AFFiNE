@@ -4,6 +4,7 @@ import path from 'node:path';
 import * as esbuild from 'esbuild';
 
 import { config, electronDir, mode, rootDir } from './common';
+import { buildPluginShiftHelper } from './plugin-shift';
 
 async function assertNoRuntimeWorkspaceDependencies() {
   const packageJson = JSON.parse(
@@ -44,6 +45,9 @@ async function buildLayers() {
     define: define,
     metafile: !!metafile,
   });
+  if (process.env.AFFINE_ENABLE_PLUGINS === 'true') {
+    buildPluginShiftHelper(rootDir, electronDir, process.env.TARGET);
+  }
 
   if (metafile) {
     await fs.writeFile(

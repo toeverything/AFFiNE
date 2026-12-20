@@ -3,7 +3,12 @@ import { Unreachable } from '@affine/env/constant';
 import { replaceIdMiddleware } from '@blocksuite/affine/shared/adapters';
 import type { AffineTextAttributes } from '@blocksuite/affine/shared/types';
 import type { DeltaInsert } from '@blocksuite/affine/store';
-import { Slice, Text, Transformer } from '@blocksuite/affine/store';
+import {
+  Slice,
+  Text,
+  transferHooks,
+  Transformer,
+} from '@blocksuite/affine/store';
 import { ObjectPool, Service } from '@toeverything/infra';
 import { combineLatest, map } from 'rxjs';
 
@@ -267,7 +272,10 @@ export class DocsService extends Service {
           get: (id: string) => collection.getDoc(id)?.getStore({ id }) ?? null,
           delete: (id: string) => collection.removeDoc(id),
         },
-        middlewares: [replaceIdMiddleware(collection.idGenerator)],
+        middlewares: [
+          ...transferHooks.snapshots,
+          replaceIdMiddleware(collection.idGenerator),
+        ],
       });
       const slice = Slice.fromModels(sourceBsDoc, [
         ...(sourceBsDoc.root?.children ?? []),
@@ -361,7 +369,10 @@ export class DocsService extends Service {
           get: (id: string) => collection.getDoc(id)?.getStore({ id }) ?? null,
           delete: (id: string) => collection.removeDoc(id),
         },
-        middlewares: [replaceIdMiddleware(collection.idGenerator)],
+        middlewares: [
+          ...transferHooks.snapshots,
+          replaceIdMiddleware(collection.idGenerator),
+        ],
       });
       const slice = Slice.fromModels(sourceBsDoc, [
         ...(sourceBsDoc.root?.children ?? []),

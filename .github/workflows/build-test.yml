@@ -125,6 +125,10 @@ jobs:
           fi
       - name: Run Type Check
         run: yarn typecheck
+      - name: Check plugin host and its public declarations
+        run: |
+          yarn workspace @affine/plugin-host typecheck
+          yarn workspace @affine/plugin-host test
       - name: Run BS Docs Build
         run: |
           yarn affine bs-docs build

@@ -17,6 +17,7 @@
     "@affine/i18n": "workspace:*",
     "@affine/mobile-shared": "workspace:*",
     "@affine/nbstore": "workspace:*",
+    "@affine/plugin-host": "workspace:*",
     "@affine/track": "workspace:*",
     "@blocksuite/affine": "workspace:*",
     "@capacitor/android": "^8.4.2",

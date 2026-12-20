@@ -192,6 +192,7 @@ try {
   }
 
   await checkSettings(page, desktop);
+  assert.deepEqual(pageErrors, []);
   if (!desktop) {
     const confirmation = page.waitForEvent('dialog').then(async dialog => {
       assert.match(dialog.message(), /Disabling Matrix also disables/);

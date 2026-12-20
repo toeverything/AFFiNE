@@ -7,9 +7,10 @@
     "noEmit": true,
     "types": ["assets", "build-config", "affine__env", "node"]
   },
-  "include": ["src", "types"],
+  "include": ["src", "types", "test/contracts.ts"],
   "references": [
     { "path": "../core" },
+    { "path": "../i18n" },
     { "path": "../../common/infra" },
     { "path": "../../../blocksuite/affine/all" }
   ]

@@ -10,6 +10,7 @@ import {
 } from '@affine/core/modules/editor-setting';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { WorkspaceService } from '@affine/core/modules/workspace';
+import { useEditorRevision } from '@affine/plugin-host';
 import track from '@affine/track';
 import { appendParagraphCommand } from '@blocksuite/affine/blocks/paragraph';
 import type { DocTitle } from '@blocksuite/affine/fragments/doc-title';
@@ -278,6 +279,7 @@ const BlockSuiteEditorImpl = ({
 };
 
 export const BlockSuiteEditor = (props: EditorProps) => {
+  const revision = useEditorRevision();
   const [isLoading, setIsLoading] = useState(true);
   const [longerLoading, setLongerLoading] = useState(false);
   // oxlint-disable-next-line react-hooks-js/purity
@@ -370,7 +372,7 @@ export const BlockSuiteEditor = (props: EditorProps) => {
       {isLoading ? (
         <EditorLoading longerLoading={longerLoading} />
       ) : (
-        <BlockSuiteEditorImpl key={props.page.id} {...props} />
+        <BlockSuiteEditorImpl key={`${props.page.id}:${revision}`} {...props} />
       )}
     </Slot>
   );

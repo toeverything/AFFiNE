@@ -1,5 +1,6 @@
 import { AIStoreExtension } from '@affine/core/blocksuite/store-extensions/ai';
 import type { FeatureFlagService } from '@affine/core/modules/feature-flag';
+import { PluginStoreBridge } from '@affine/plugin-host';
 import { StoreExtensionManager } from '@blocksuite/affine/ext-loader';
 import { getInternalStoreExtensions } from '@blocksuite/affine/extensions/store';
 
@@ -29,6 +30,7 @@ class StoreProvider {
       ...getInternalStoreExtensions(),
       AIStoreExtension,
       FeatureFlagStoreExtension,
+      ...(BUILD_CONFIG.enablePlugins ? [PluginStoreBridge] : []),
     ]);
   }
 

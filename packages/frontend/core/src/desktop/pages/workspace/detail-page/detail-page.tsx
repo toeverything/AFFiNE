@@ -35,6 +35,7 @@ import {
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { isNewTabTrigger } from '@affine/core/utils';
 import { ServerFeature } from '@affine/graphql';
+import { PluginDocument, PluginSlot, usePluginSlot } from '@affine/plugin-host';
 import track from '@affine/track';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
@@ -46,6 +47,7 @@ import {
   CommentIcon,
   ExportIcon,
   FrameIcon,
+  PluginIcon,
   PropertyIcon,
   TocIcon,
   TodayIcon,
@@ -93,6 +95,7 @@ const DetailPageImpl = memo(function DetailPageImpl() {
   const editor = editorService.editor;
   const view = viewService.view;
   const workspace = workspaceService.workspace;
+  const showPlugins = usePluginSlot('doc.sidebar');
   const globalContext = globalContextService.globalContext;
   const doc = docService.doc;
 
@@ -336,6 +339,13 @@ const DetailPageImpl = memo(function DetailPageImpl() {
         />
       </ViewHeader>
       <ViewBody>
+        {isActiveView && (
+          <PluginDocument
+            workspace={workspace}
+            id={doc.id}
+            readonly={readonly}
+          />
+        )}
         <div
           className={styles.mainContainer}
           data-dynamic-top-border={BUILD_CONFIG.isElectron}
@@ -392,6 +402,15 @@ const DetailPageImpl = memo(function DetailPageImpl() {
           <Scrollable.Scrollbar />
         </Scrollable.Root>
       </ViewSidebarTab>
+      {showPlugins && (
+        <ViewSidebarTab tabId="plugins" icon={<PluginIcon />}>
+          <PluginSlot
+            id="doc.sidebar"
+            docId={doc.id}
+            workspaceId={workspace.id}
+          />
+        </ViewSidebarTab>
+      )}
 
       <ViewSidebarTab tabId="journal" icon={<TodayIcon />}>
         <Scrollable.Root className={styles.sidebarScrollArea}>

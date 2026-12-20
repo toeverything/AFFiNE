@@ -14,6 +14,7 @@ import { configureBrowserWorkspaceFlavours } from '@affine/core/modules/workspac
 import createEmotionCache from '@affine/core/utils/create-emotion-cache';
 import { getWorkerUrl } from '@affine/env/worker';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
+import { PluginStartup } from '@affine/plugin-host';
 import { setTelemetryTransport } from '@affine/track';
 import { CacheProvider } from '@emotion/react';
 import { Framework, FrameworkRoot, getCurrentStore } from '@toeverything/infra';
@@ -102,6 +103,7 @@ export function App() {
             </AffineContext>
           </I18nProvider>
         </CacheProvider>
+        <PluginStartup />
       </FrameworkRoot>
     </Suspense>
   );
