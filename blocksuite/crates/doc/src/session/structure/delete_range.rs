@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use y_octo::{Any, SessionReadValue, StateVector, TextDeltaOp, TextInsert, TypeTarget};
 
-use crate::{DocError, DocResult};
+use crate::{DocError, DocResult, read::DirectTopologyHint};
 
 use super::{
     ChildGraph, PageCommit, PageDocSession, TxChildGraph, child_values, children_target,
@@ -235,7 +235,12 @@ impl PageDocSession {
         };
 
         let removed_sorted: BTreeSet<&str> = removed.iter().map(String::as_str).collect();
-        let commit = self.run_direct_undo_step(now_ms, None, |session, blocks_target| {
+        let hint = DirectTopologyHint::DeleteRange {
+            parent_id: plan.parent_id.clone(),
+            edited_id: (!plan.delta.is_empty()).then(|| start.0.to_owned()),
+            removed_ids: removed.clone(),
+        };
+        let commit = self.run_direct_undo_step(now_ms, Some(hint), |session, blocks_target| {
             if !plan.delta.is_empty() {
                 session.text_apply_delta(&plan.start_text, &plan.delta)?;
             }

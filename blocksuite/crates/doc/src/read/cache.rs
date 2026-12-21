@@ -32,7 +32,7 @@ use super::{
         resolve_node_mut, resolve_node_ref, surface_has_mindmap,
     },
     cache_searchable::assemble_searchable_snapshot,
-    cache_splice::{AssembledUpdate, DirectTopologyPatch},
+    cache_splice::{AssembledUpdate, DirectTopologyHint},
 };
 
 type SearchableProjector =
@@ -55,8 +55,10 @@ pub(crate) struct SnapshotReadCache {
     pub(super) assembled_dirty_blocks: BTreeSet<String>,
     pub(super) assembled_full_rebuild: bool,
     pub(super) searchable_projector: Option<SearchableProjector>,
-    pub(super) incoming_topology_hint: Option<DirectTopologyPatch>,
-    pub(super) pending_topology_patch: Option<DirectTopologyPatch>,
+    pub(super) incoming_topology_hint: Option<DirectTopologyHint>,
+    pub(super) pending_topology_patch: Option<DirectTopologyHint>,
+    #[cfg(test)]
+    pub(super) delete_range_splice_hits: usize,
 }
 
 impl SnapshotReadCache {
@@ -268,6 +270,7 @@ impl PageDocSession {
         if let Err(err) = self
             .refresh_block_leaves(cache)
             .and_then(|()| self.refresh_surface_elements(cache))
+            .and_then(|()| cache.finish_pending_delete_range(self))
         {
             cache.clear();
             return Err(err);
@@ -317,7 +320,7 @@ impl PageDocSession {
             .ok_or_else(|| DocError::InvalidState("assembled snapshot missing".into()))
     }
 
-    fn refresh_block_leaves(&self, cache: &mut SnapshotReadCache) -> DocResult {
+    pub(super) fn refresh_block_leaves(&self, cache: &mut SnapshotReadCache) -> DocResult {
         if !cache.initialized {
             cache.clear();
             for (id, value) in self.inner().read_map(self.blocks_target())? {
@@ -337,10 +340,10 @@ impl PageDocSession {
                 self.inner().get_map_value(self.blocks_target(), &id)?
             {
                 let leaf = decode_leaf_block(self, &id, ident)?;
-                let expected_new_split = matches!(
-                    &cache.pending_topology_patch,
-                    Some(DirectTopologyPatch::Split { new_id, .. }) if *new_id == id
-                );
+                let expected_new_split = cache
+                    .pending_topology_patch
+                    .as_ref()
+                    .is_some_and(|hint| hint.expects_new_split(&id));
                 let topology_unchanged = if expected_new_split {
                     leaf.children.is_empty()
                 } else {
@@ -604,6 +607,7 @@ fn refresh_and_assemble_searchable(
     page: &PageDocSession,
     cache: &mut SnapshotReadCache,
 ) -> DocResult<Option<PageSnapshot>> {
+    cache.discard_pending_delete_range();
     if let Err(err) = page.refresh_block_leaves(cache) {
         cache.clear();
         return Err(err);
@@ -656,7 +660,7 @@ fn read_raw_block(page: &PageDocSession, identity: TypeIdentity) -> DocResult<Ra
     })
 }
 
-fn decode_leaf_block(
+pub(super) fn decode_leaf_block(
     page: &PageDocSession,
     block_id: &str,
     identity: TypeIdentity,

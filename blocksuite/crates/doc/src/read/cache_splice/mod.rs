@@ -1,9 +1,11 @@
-//! Narrow single-step in-place snapshot tree splice for direct split and merge commits.
+//! In-place snapshot tree updates for direct structural commits.
 //!
-//! When a direct text split or merge runs on a clean, warm [`SnapshotReadCache`], this module
+//! When a structural edit runs on a clean, warm [`SnapshotReadCache`], this module
 //! updates the parent's cached child list without re-reading its `sys:children` array and
 //! splices the exclusively owned [`PageSnapshot`] in place. Any ambiguity, second commit before
 //! read, shared `Arc<PageSnapshot>`, or invariant mismatch fails closed to full reassembly.
+
+mod batch;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -44,6 +46,22 @@ pub enum DirectTopologyPatch {
         source_slot: usize,
         source_id: String,
     },
+}
+
+// Only split and merge are returned to callers after undo or redo.
+pub(crate) enum DirectTopologyHint {
+    History(DirectTopologyPatch),
+    DeleteRange {
+        parent_id: String,
+        edited_id: Option<String>,
+        removed_ids: Vec<String>,
+    },
+}
+
+impl DirectTopologyHint {
+    pub(super) fn expects_new_split(&self, id: &str) -> bool {
+        matches!(self, Self::History(DirectTopologyPatch::Split { new_id, .. }) if new_id == id)
+    }
 }
 
 impl DirectTopologyPatch {
@@ -253,7 +271,7 @@ impl SnapshotReadCache {
         self.leaves.contains_key(block_id)
     }
 
-    pub(crate) fn arm_direct_topology_hint(&mut self, patch: DirectTopologyPatch) {
+    pub(crate) fn arm_direct_topology_hint(&mut self, patch: DirectTopologyHint) {
         if self.is_clean_warm_for_topology_splice() {
             self.incoming_topology_hint = Some(patch);
         }
@@ -264,10 +282,19 @@ impl SnapshotReadCache {
     }
 
     pub(super) fn discard_pending_topology_patch(&mut self) {
-        if let Some(prev) = self.pending_topology_patch.take() {
-            let parent_id = prev.parent_id().to_owned();
-            self.assembled_full_rebuild = true;
-            self.mark_dirty(&parent_id);
+        let Some(prev) = self.pending_topology_patch.take() else {
+            return;
+        };
+        self.assembled_full_rebuild = true;
+        match prev {
+            DirectTopologyHint::History(patch) => self.mark_dirty(patch.parent_id()),
+            DirectTopologyHint::DeleteRange {
+                parent_id,
+                edited_id,
+                removed_ids,
+            } => {
+                self.invalidate_delete_range(&parent_id, edited_id.as_deref(), &removed_ids);
+            }
         }
     }
 
@@ -275,7 +302,10 @@ impl SnapshotReadCache {
         &mut self,
         registration: &Arc<SurfaceRefRegistration>,
     ) -> AssembledUpdate {
-        let topology_patch = self.pending_topology_patch.take();
+        let topology_patch = match self.pending_topology_patch.take() {
+            Some(DirectTopologyHint::History(patch)) => Some(patch),
+            _ => None,
+        };
         let Some(prev) = self.assembled.as_mut() else {
             if topology_patch.is_some() {
                 self.assembled_full_rebuild = true;
@@ -330,8 +360,11 @@ impl SnapshotReadCache {
     pub(super) fn try_apply_direct_topology_invalidation(
         &mut self,
         commits: &[SessionCommit<SelectionSnapshot>],
-        patch: DirectTopologyPatch,
+        hint: DirectTopologyHint,
     ) -> bool {
+        let DirectTopologyHint::History(patch) = hint else {
+            return self.queue_delete_range(commits, hint);
+        };
         let Some(text_touched) = matches_direct_topology_patch(commits, &patch) else {
             return false;
         };
@@ -357,7 +390,7 @@ impl SnapshotReadCache {
                 }
                 self.dirty_blocks.insert(new_id.clone());
                 self.assembled_dirty_blocks.insert(new_id.clone());
-                self.pending_topology_patch = Some(patch);
+                self.pending_topology_patch = Some(DirectTopologyHint::History(patch));
                 true
             }
             DirectTopologyPatch::Merge {
@@ -389,7 +422,7 @@ impl SnapshotReadCache {
                 if text_touched {
                     self.mark_dirty(target_id);
                 }
-                self.pending_topology_patch = Some(patch);
+                self.pending_topology_patch = Some(DirectTopologyHint::History(patch));
                 true
             }
         }
@@ -746,14 +779,14 @@ mod tests {
         session::PageDocSession,
     };
 
-    fn para(text: &str) -> BlockSpec {
+    pub(super) fn para(text: &str) -> BlockSpec {
         BlockSpec::Paragraph {
             paragraph_type: ParagraphType::Text,
             text: text.into(),
         }
     }
 
-    fn verify_snapshot_and_paths(
+    pub(super) fn verify_snapshot_and_paths(
         page: &PageDocSession,
         label: &str,
     ) -> DocResult<Arc<PageSnapshot>> {
@@ -801,7 +834,7 @@ mod tests {
         Ok(cached)
     }
 
-    fn seed_multi_note_page(count: usize) -> DocResult<PageDocSession> {
+    pub(super) fn seed_multi_note_page(count: usize) -> DocResult<PageDocSession> {
         let mut page = PageDocSession::new("splice-test", 1)?;
         page.add_block(
             "root",

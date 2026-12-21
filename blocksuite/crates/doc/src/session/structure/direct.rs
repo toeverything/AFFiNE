@@ -7,7 +7,7 @@ use y_octo::{
 
 use crate::{
     DocError, DocResult,
-    read::DirectTopologyPatch,
+    read::{DirectTopologyHint, DirectTopologyPatch},
     schema::{BlockSpec, ListType},
     session::export::{DirectHistoryOp, HistorySpliceOrigin},
 };
@@ -144,7 +144,7 @@ impl PageDocSession {
     pub(super) fn run_direct_undo_step(
         &mut self,
         now_ms: u64,
-        topology_hint: Option<DirectTopologyPatch>,
+        topology_hint: Option<DirectTopologyHint>,
         write: impl FnOnce(&mut DocSession<SelectionSnapshot>, &TypeTarget) -> DocResult,
     ) -> DocResult<PageCommit> {
         self.stop_capturing()?;
@@ -163,10 +163,14 @@ impl PageDocSession {
         stop_result?;
         result?;
         let commit = commit?;
-        let preserve_history_origins = commit.is_some() && topology_hint.is_some();
+        let preserve_history_origins =
+            commit.is_some() && matches!(&topology_hint, Some(DirectTopologyHint::History(_)));
         if commit.is_some()
             && let Some(patch) = topology_hint
         {
+            if matches!(&patch, DirectTopologyHint::DeleteRange { .. }) {
+                self.history_splice_origins.borrow_mut().clear();
+            }
             self.snapshot_cache
                 .get_mut()
                 .arm_direct_topology_hint(patch);
@@ -283,22 +287,26 @@ impl PageDocSession {
             new_id: new_block_id.to_owned(),
         });
         let has_hint = hint.is_some();
-        let commit = self.run_direct_undo_step(now_ms, hint, |session, blocks_target| {
-            if length > split_utf16 {
-                session.text_remove(&target, split_utf16, length - split_utf16)?;
-            }
-            session.map_set(
-                blocks_target,
-                new_block_id.to_owned(),
-                SessionValue::Map(entries),
-            )?;
-            session.array_insert(
-                &parent_children_target,
-                insert_index,
-                vec![SessionValue::Any(Any::String(new_block_id.to_owned()))],
-            )?;
-            Ok(())
-        })?;
+        let commit = self.run_direct_undo_step(
+            now_ms,
+            hint.map(DirectTopologyHint::History),
+            |session, blocks_target| {
+                if length > split_utf16 {
+                    session.text_remove(&target, split_utf16, length - split_utf16)?;
+                }
+                session.map_set(
+                    blocks_target,
+                    new_block_id.to_owned(),
+                    SessionValue::Map(entries),
+                )?;
+                session.array_insert(
+                    &parent_children_target,
+                    insert_index,
+                    vec![SessionValue::Any(Any::String(new_block_id.to_owned()))],
+                )?;
+                Ok(())
+            },
+        )?;
         if commit.is_some() {
             if can_record_origin && has_hint {
                 self.history_splice_origins
@@ -417,14 +425,18 @@ impl PageDocSession {
             source_slot: slot as usize,
             source_id: source_id.to_owned(),
         };
-        let commit = self.run_direct_undo_step(now_ms, Some(hint), |session, blocks_target| {
-            if !append.is_empty() {
-                session.text_apply_delta(&target, &append)?;
-            }
-            session.array_remove(&parent_children_target, slot, 1)?;
-            session.map_remove(blocks_target, source_id)?;
-            Ok(())
-        })?;
+        let commit = self.run_direct_undo_step(
+            now_ms,
+            Some(DirectTopologyHint::History(hint)),
+            |session, blocks_target| {
+                if !append.is_empty() {
+                    session.text_apply_delta(&target, &append)?;
+                }
+                session.array_remove(&parent_children_target, slot, 1)?;
+                session.map_remove(blocks_target, source_id)?;
+                Ok(())
+            },
+        )?;
         if commit.is_some() {
             if can_record_origin {
                 self.history_splice_origins

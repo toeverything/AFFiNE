@@ -6,7 +6,11 @@ use y_octo::{
     SessionValue, TextDeltaOp, TextInsert, TypePath, TypeTarget,
 };
 
-use crate::{DocError, DocResult, read::DirectTopologyPatch, schema::UnknownBlock};
+use crate::{
+    DocError, DocResult,
+    read::{DirectTopologyHint, DirectTopologyPatch},
+    schema::UnknownBlock,
+};
 
 use super::{PageDocSession, ResolvedSelection, SelectionSnapshot, block_target, children_target};
 
@@ -415,7 +419,7 @@ impl PageDocSession {
         if let Some(patch) = matched_patch.as_ref() {
             self.snapshot_cache
                 .get_mut()
-                .arm_direct_topology_hint(patch.clone());
+                .arm_direct_topology_hint(DirectTopologyHint::History(patch.clone()));
             self.in_direct_topology_commit.set(true);
         }
         let commit = self.record_commit(res);
