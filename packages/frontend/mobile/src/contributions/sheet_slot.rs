@@ -4,7 +4,7 @@
 use std::{cell::RefCell, fmt, rc::Rc};
 
 use affine_client::PickedMediaInput;
-use ui::{AnyElement, AnyView, App, Context, WeakEntity};
+use ui::{AnyElement, AnyView, App, Context, InteractiveElement, IntoElement, Styled, WeakEntity};
 
 use super::{DocScope, LiveEditorState, SemanticsSlot, SheetSemantics};
 use crate::{Locale, MobileSheet, MobileShellView, views::ContribFocusSync};
@@ -299,8 +299,8 @@ impl SheetHandle {
     /// from [`ContributedPresentation::FullScreen`] to a non-capturing
     /// [`ContributedPresentation::BottomDock`]).
     ///
-    /// When switching from an input-capturing presentation to `captures_input: false`, clears
-    /// sub-overlay state. The next frame gives the focus back to the editor that had it.
+    /// When switching to a non-capturing dock, clears sub-overlay state. The shell takes focus
+    /// from the overlay and keeps the editor selection without restoring focus to the editor.
     /// Callers must apply any document edits before switching into `captures_input: false`, so
     /// the recorded `local_commits` baseline does not treat the caller's own edit as a user edit.
     pub fn set_presentation(&self, presentation: ContributedPresentation, cx: &mut App) -> bool {
@@ -528,10 +528,18 @@ impl MobileShellView {
             self.contrib_focus_origin = None;
             overlay_captures_input = false;
         }
-        // When no overlay that captures input is open at the end of the update, the editor that had
-        // the focus before gets it back with its selection if it still shows the same page.
-        // Otherwise no element keeps the focus, so the keyboard goes down.
         if !overlay_captures_input && let Some(origin) = self.contrib_focus_origin.take() {
+            if self.state.active_sheet == MobileSheet::Contributed {
+                // The editor takes focus if the window has none. Give the shell focus so the
+                // keyboard stays down and the passive dock can stay open.
+                if window.focused(cx).is_none()
+                    || self.contrib_sheet_focus.contains_focused(window, cx)
+                {
+                    window.focus(&self.passive_dock_focus, cx);
+                }
+                return;
+            }
+            // A closed input-capturing overlay returns focus to the same editor and page.
             match editor_entity.filter(|editor| {
                 origin == Some((editor.entity_id(), editor.read(cx).page_generation()))
             }) {
@@ -590,6 +598,19 @@ impl MobileShellView {
                 .active_sheet
                 .as_ref()
                 .is_some_and(|sheet| sheet.takes_text && sheet.presentation.captures_input())
+    }
+
+    /// Keep the shell focus target mounted until another element takes focus.
+    pub(crate) fn passive_dock_focus_target(
+        &self,
+        window: &ui::Window,
+    ) -> Option<impl IntoElement> {
+        self.passive_dock_focus.is_focused(window).then(|| {
+            ui::div()
+                .absolute()
+                .size(ui::px(0.0))
+                .track_focus(&self.passive_dock_focus)
+        })
     }
 
     /// View element of the active or closing contributed bottom sheet.
@@ -1468,6 +1489,7 @@ mod tests {
         "contrib.focus.dock",
     ];
     const PASSIVE_DOCK: &str = "contrib.focus.passive";
+    const OPEN_FOCUS_OVERLAY: &str = "contrib.focus.open";
 
     /// Opens the first document of the active workspace and registers the three overlays that
     /// capture input and one non-capturing dock.
@@ -1512,7 +1534,19 @@ mod tests {
                     }),
                 });
             }
-            let handles = (slots.sheets(), slots.navigation(), other_doc);
+            let sheets = slots.sheets();
+            let toolbar_sheets = sheets.clone();
+            slots.add_keyboard_toolbar_action(KeyboardToolbarAction {
+                id: OPEN_FOCUS_OVERLAY,
+                label: "Open sheet",
+                label_in: None,
+                icon: icons::INFORMATION,
+                visible: None,
+                run: Rc::new(move |_, cx| {
+                    assert!(toolbar_sheets.open_bottom_sheet(FOCUS_OVERLAYS[1], cx));
+                }),
+            });
+            let handles = (sheets, slots.navigation(), other_doc);
             cx.notify();
             handles
         });
@@ -1678,7 +1712,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_focus_returns_at_the_end_of_an_update_only_to_the_page_that_had_it() {
+    fn sheet_close_keeps_focus_clear_after_a_passive_dock_or_page_change() {
         let (host, sheets, nav, other_doc) = open_page_with_focus_overlays();
         let focus_paragraph = || {
             host.update(|shell, window, cx| {
@@ -1691,9 +1725,7 @@ mod tests {
             before
         };
 
-        // In one update, the overlay that captures input closes and a non-capturing dock opens,
-        // or the overlay stops capturing input. The next frame gives the editor its focus and
-        // selection back while the dock shows.
+        // Replace the input-capturing overlay with a passive dock in the same update.
         type Swap = fn(&SheetHandle, &mut ui::App);
         let close_and_open_dock: Swap = |sheets, cx| {
             assert!(sheets.close_bottom_sheet(cx));
@@ -1726,9 +1758,19 @@ mod tests {
                     false,
                     "{label} {id}: a non-capturing dock shows"
                 );
-                assert_eq!(editor_focus_state(&host), before, "{label} {id}");
+                assert_eq!(
+                    editor_focus_state(&host),
+                    (false, before.1.clone()),
+                    "{label} {id}: the dock leaves the editor unfocused"
+                );
+                assert!(host.update(|shell, window, _| {
+                    shell.passive_dock_focus.is_focused(window)
+                        && !shell.search_focus.is_focused(window)
+                        && shell.state.focused_a11y_id.is_none()
+                }));
                 assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
                 host.pump();
+                assert_eq!(editor_focus_state(&host), (false, before.1), "{label} {id}");
             }
         }
 
@@ -1762,6 +1804,73 @@ mod tests {
         assert_ne!(new_generation, generation);
         assert_eq!(selection, None);
         assert!(!keyboard);
+    }
+
+    #[test]
+    fn keyboard_toolbar_sheet_switches_to_passive_dock_until_editor_keyboard_rises() {
+        let (host, sheets, _, _) = open_page_with_focus_overlays();
+        let focus_editor = || {
+            host.update(|shell, window, cx| {
+                let editor = shell.page_editor_entity().expect("page editor").clone();
+                editor.update(cx, |view, cx| view.focus_first_text_block(window, cx));
+                cx.notify();
+            });
+        };
+        let ime_insets = WindowInsets {
+            ime: Edges {
+                bottom: px(260.0),
+                ..Edges::default()
+            },
+            ..WindowInsets::default()
+        };
+        host.headless.set_insets(ime_insets.clone());
+        focus_editor();
+        host.pump();
+        assert!(editor_focus_state(&host).0);
+        assert!(
+            host.frame_snapshot()
+                .elements
+                .contains_key(OPEN_FOCUS_OVERLAY)
+        );
+        host.update(|shell, _, cx| {
+            assert!(shell.perform_a11y_action(
+                OPEN_FOCUS_OVERLAY,
+                crate::MobileA11yAction::Activate,
+                cx,
+            ));
+        });
+        host.pump();
+        host.headless.set_insets(WindowInsets::default());
+        host.update(|_, _, cx| cx.notify());
+        host.pump();
+        host.update(|shell, window, _| {
+            assert!(shell.contrib_sheet_focus.is_focused(window));
+            assert_eq!(shell.last_safe_area.keyboard, 0.0);
+        });
+
+        let dock = ContributedPresentation::BottomDock {
+            captures_input: false,
+        };
+        assert!(host.app.update(|cx| sheets.set_presentation(dock, cx)));
+        host.pump();
+        assert!(
+            host.frame_snapshot()
+                .elements
+                .contains_key("mobile.sheet.dock")
+        );
+        assert!(
+            !editor_focus_state(&host).0,
+            "the dock must not refocus the editor"
+        );
+
+        // The user's next document focus can raise the keyboard and close the dock.
+        focus_editor();
+        host.headless.set_insets(ime_insets);
+        host.pump();
+        let resumed = host.frame_snapshot();
+        assert!(!resumed.elements.contains_key("mobile.sheet.dock"));
+        assert!(resumed.elements.contains_key(OPEN_FOCUS_OVERLAY));
+        assert!(editor_focus_state(&host).0);
     }
 
     #[test]

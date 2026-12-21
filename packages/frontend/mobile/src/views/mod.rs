@@ -157,6 +157,7 @@ pub struct MobileShellView {
     clock_origin: Option<ui::scheduler::Instant>,
     pub search_focus: FocusHandle,
     pub(crate) contrib_sheet_focus: FocusHandle,
+    pub(crate) passive_dock_focus: FocusHandle,
     pub published_a11y_tree: AccessibilityTree,
     a11y_sink: Arc<Mutex<dyn PlatformAccessibility + Send>>,
     settings_a11y_scroll_pending: bool,
@@ -231,6 +232,7 @@ impl MobileShellView {
             clock_origin: None,
             search_focus: cx.focus_handle(),
             contrib_sheet_focus: cx.focus_handle(),
+            passive_dock_focus: cx.focus_handle(),
             published_a11y_tree,
             a11y_sink,
             settings_a11y_scroll_pending: false,
@@ -700,7 +702,8 @@ impl Render for MobileShellView {
             .bg(app_tabs::route_background(&self.state.route, palette))
             .text_color(palette.text_primary)
             .font_family(FONT_SANS)
-            .overflow_hidden();
+            .overflow_hidden()
+            .children(self.passive_dock_focus_target(window));
         root = if dir.is_rtl() {
             root.dir_rtl()
         } else {
