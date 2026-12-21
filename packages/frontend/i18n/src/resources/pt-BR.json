@@ -2378,7 +2378,7 @@
   "com.affine.integration.calendar.no-calendar": "Nenhum calendário assinado ainda.",
   "com.affine.integration.mcp-server.name": "Servidor MCP",
   "com.affine.integration.mcp-server.desc": "Permita que outro cliente MCP pesquise e leia documentos do AFFiNE.",
-  "com.affine.integration.mcp-server.copy-json.disabled-hint": "O token MCP é exibido apenas uma vez. Delete e recrie para copiar a configuração JSON.",
+  "com.affine.integration.mcp-server.copy-json.disabled-hint": "O token MCP é exibido apenas uma vez. Exclua e recrie para copiar a configuração JSON.",
   "com.affine.integration.mcp-server.credentials.title": "Credenciais",
   "com.affine.integration.mcp-server.credentials.description": "Use uma credencial separada para cada cliente MCP para que ela possa ser revogada de forma independente.",
   "com.affine.integration.mcp-server.action.create": "Criar credencial",
