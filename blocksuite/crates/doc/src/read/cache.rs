@@ -59,6 +59,8 @@ pub(crate) struct SnapshotReadCache {
     pub(super) pending_topology_patch: Option<DirectTopologyHint>,
     #[cfg(test)]
     pub(super) delete_range_splice_hits: usize,
+    #[cfg(test)]
+    pub(super) reparent_splice_hits: usize,
 }
 
 impl SnapshotReadCache {
@@ -218,6 +220,7 @@ impl PageDocSession {
         if self.tx_depth() == 0 {
             let mut cache = self.snapshot_cache_mut();
             if cache.is_initialized() {
+                cache.discard_pending_reparent();
                 if let Err(err) = self.refresh_block_leaves(&mut cache) {
                     cache.clear();
                     return Err(err);
@@ -271,6 +274,7 @@ impl PageDocSession {
             .refresh_block_leaves(cache)
             .and_then(|()| self.refresh_surface_elements(cache))
             .and_then(|()| cache.finish_pending_delete_range(self))
+            .and_then(|()| cache.finish_pending_reparent(self))
         {
             cache.clear();
             return Err(err);
@@ -608,6 +612,7 @@ fn refresh_and_assemble_searchable(
     cache: &mut SnapshotReadCache,
 ) -> DocResult<Option<PageSnapshot>> {
     cache.discard_pending_delete_range();
+    cache.discard_pending_reparent();
     if let Err(err) = page.refresh_block_leaves(cache) {
         cache.clear();
         return Err(err);

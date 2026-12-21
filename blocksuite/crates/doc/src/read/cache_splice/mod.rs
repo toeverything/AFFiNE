@@ -6,6 +6,7 @@
 //! read, shared `Arc<PageSnapshot>`, or invariant mismatch fails closed to full reassembly.
 
 mod batch;
+mod reparent;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -55,6 +56,13 @@ pub(crate) enum DirectTopologyHint {
         parent_id: String,
         edited_id: Option<String>,
         removed_ids: Vec<String>,
+    },
+    Reparent {
+        old_parent_id: String,
+        new_parent_id: String,
+        moved_id: String,
+        old_slot: usize,
+        new_slot: usize,
     },
 }
 
@@ -295,6 +303,14 @@ impl SnapshotReadCache {
             } => {
                 self.invalidate_delete_range(&parent_id, edited_id.as_deref(), &removed_ids);
             }
+            DirectTopologyHint::Reparent {
+                old_parent_id,
+                new_parent_id,
+                ..
+            } => {
+                self.mark_dirty(&old_parent_id);
+                self.mark_dirty(&new_parent_id);
+            }
         }
     }
 
@@ -363,7 +379,10 @@ impl SnapshotReadCache {
         hint: DirectTopologyHint,
     ) -> bool {
         let DirectTopologyHint::History(patch) = hint else {
-            return self.queue_delete_range(commits, hint);
+            return match hint {
+                DirectTopologyHint::Reparent { .. } => self.queue_reparent(commits, hint),
+                _ => self.queue_delete_range(commits, hint),
+            };
         };
         let Some(text_touched) = matches_direct_topology_patch(commits, &patch) else {
             return false;

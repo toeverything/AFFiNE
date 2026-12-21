@@ -1,6 +1,6 @@
 use y_octo::{Any, SessionReadValue, SessionValue, StateVector, TypeTarget};
 
-use crate::{DocError, DocResult};
+use crate::{DocError, DocResult, read::DirectTopologyHint};
 
 use super::{
     PageCommit, PageDocSession, TxChildGraph, block_target, child_values, children_target,
@@ -174,7 +174,17 @@ impl PageDocSession {
             }
         };
 
-        let commit = self.run_direct_undo_step(now_ms, None, |session, _| {
+        let src = plan.index as usize;
+        let dst = new_index as usize;
+        let hint = (!plan.uncollapse && graph.children(block_id).is_some_and(<[_]>::is_empty))
+            .then(|| DirectTopologyHint::Reparent {
+                old_parent_id: old_parent.into(),
+                new_parent_id: new_parent.into(),
+                moved_id: block_id.into(),
+                old_slot: src,
+                new_slot: dst,
+            });
+        let commit = self.run_direct_undo_step(now_ms, hint, |session, _| {
             session.array_remove(&plan.old_children, plan.index, 1)?;
             session.array_insert(
                 &plan.new_children,

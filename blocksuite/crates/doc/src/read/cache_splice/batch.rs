@@ -73,7 +73,7 @@ fn is_body_leaf(node: &BlockNode) -> bool {
         }
 }
 
-fn under_collapsed_heading(preceding: &[BlockNode]) -> bool {
+pub(super) fn under_collapsed_heading(preceding: &[BlockNode]) -> bool {
     let mut next_level = u8::MAX;
     for node in preceding.iter().rev() {
         if let Some(level) = node.heading_level()

@@ -168,7 +168,10 @@ impl PageDocSession {
         if commit.is_some()
             && let Some(patch) = topology_hint
         {
-            if matches!(&patch, DirectTopologyHint::DeleteRange { .. }) {
+            if matches!(
+                &patch,
+                DirectTopologyHint::DeleteRange { .. } | DirectTopologyHint::Reparent { .. }
+            ) {
                 self.history_splice_origins.borrow_mut().clear();
             }
             self.snapshot_cache
