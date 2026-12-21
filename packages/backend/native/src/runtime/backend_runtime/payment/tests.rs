@@ -109,6 +109,71 @@ async fn pool() -> Option<PgPool> {
   )
 }
 
+#[tokio::test]
+async fn payment_connections_reuse_only_unlocked_sessions() -> anyhow::Result<()> {
+  let Ok(database_url) = std::env::var("DATABASE_URL") else {
+    return Ok(());
+  };
+  let pool = PgPoolOptions::new().max_connections(1).connect(&database_url).await?;
+  let scope = PaymentScope::source(namespace(), &uuid::Uuid::new_v4().to_string()).unwrap();
+  for release in [true, false] {
+    let mut payment = PaymentConnection::try_acquire(&pool, vec![scope.clone()])
+      .await?
+      .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+      .fetch_one(payment.connection())
+      .await?;
+    if release {
+      payment.release().await?;
+    } else {
+      drop(payment);
+    }
+    let (next_pid, advisory_locks): (i32, i64) = sqlx::query_as(
+      "SELECT pg_backend_pid(), (SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid())",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(advisory_locks, 0);
+    assert_eq!(next_pid == pid, release);
+  }
+  Ok(())
+}
+
+async fn check_and_expire_reconcile_cooldown(
+  runtime: &PaymentRuntime,
+  namespace: &str,
+  purpose: &str,
+  cooldown: chrono::TimeDelta,
+  reconcile: impl AsyncFnOnce(&PaymentRuntime) -> RuntimeResult<Option<PaymentApplyResult>>,
+) {
+  let read_cursor = || {
+    sqlx::query_as::<_, (Value, chrono::DateTime<Utc>)>(
+      "SELECT payload, updated_at FROM runtime_states WHERE purpose=$1 AND lookup_key=$2",
+    )
+    .bind(purpose)
+    .bind(namespace)
+    .fetch_one(&runtime.pool)
+  };
+  let (wrapped, updated_at) = read_cursor().await.unwrap();
+  let resume_at: chrono::DateTime<Utc> = serde_json::from_value(wrapped["resumeAt"].clone()).unwrap();
+  assert!(resume_at > updated_at);
+  // PostgreSQL stores updated_at with millisecond precision.
+  assert!(resume_at - updated_at <= cooldown + chrono::TimeDelta::milliseconds(1));
+  assert_eq!(wrapped["generation"], 1);
+  assert_eq!(wrapped["after"], Value::Null);
+  assert!(reconcile(runtime).await.unwrap().is_none());
+  assert_eq!(read_cursor().await.unwrap(), (wrapped, updated_at));
+  sqlx::query(
+    r#"UPDATE runtime_states SET payload=jsonb_set(payload,'{resumeAt}','"2000-01-01T00:00:00Z"'::jsonb)
+       WHERE purpose=$1 AND lookup_key=$2"#,
+  )
+  .bind(purpose)
+  .bind(namespace)
+  .execute(&runtime.pool)
+  .await
+  .unwrap();
+}
+
 fn namespace() -> &'static str {
   "payment:v1:stripe:test:4:acct"
 }
@@ -2014,6 +2079,14 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
       .unwrap()
       .is_none()
   );
+  check_and_expire_reconcile_cooldown(
+    &reconcile_runtime,
+    &namespace,
+    "payment_reconcile_cursor:source",
+    chrono::TimeDelta::minutes(30),
+    super::reconcile::reconcile_one_source,
+  )
+  .await;
   assert!(
     super::reconcile::reconcile_one_source(&reconcile_runtime)
       .await
@@ -2074,6 +2147,14 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
       .unwrap()
       .is_none()
   );
+  check_and_expire_reconcile_cooldown(
+    &reconcile_runtime,
+    &namespace,
+    "payment_reconcile_cursor:financial",
+    chrono::TimeDelta::minutes(5),
+    super::financial_reconcile::reconcile_one_financial,
+  )
+  .await;
   assert!(
     super::financial_reconcile::reconcile_one_financial(&reconcile_runtime)
       .await
@@ -4377,7 +4458,7 @@ async fn workspace_payment_freeze_rechecks_owner_after_transfer() {
 
 #[tokio::test]
 async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
-  use std::sync::atomic::{AtomicUsize, Ordering};
+  use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
   use tokio::sync::Notify;
 
@@ -4712,51 +4793,55 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
     .fetch_one(&pool)
   };
 
-  let reconnecting = Arc::new(Notify::new());
-  let resume_reconnect = Arc::new(Notify::new());
-  let release_observer = Arc::new(Notify::new());
+  #[derive(Default)]
+  struct CancelInterleave {
+    lock_pid: AtomicI32,
+    paused: AtomicBool,
+    reads: AtomicUsize,
+    lock_released: Notify,
+    resume_reacquire: Notify,
+    release_observer: Notify,
+  }
+  let interleave = Arc::new(CancelInterleave::default());
   let cancel_pool = PgPoolOptions::new()
     .max_connections(2)
     .acquire_timeout(Duration::from_secs(5))
-    .after_release({
-      let release_observer = Arc::clone(&release_observer);
-      let observation_reads = AtomicUsize::new(0);
-      move |_, _| {
-        // The first complete observation reads missing sources, the user, and
-        // the observed source's owner. Holding the second connection after the
-        // final read forces Cancel to replace its lock session.
-        let hold_observer = observation_reads.fetch_add(1, Ordering::Relaxed) == 2;
-        let release_observer = Arc::clone(&release_observer);
+    .after_connect({
+      let interleave = interleave.clone();
+      move |connection, _| {
+        let interleave = interleave.clone();
         Box::pin(async move {
-          if hold_observer {
-            release_observer.notified().await;
+          let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(connection)
+            .await?;
+          let _ = interleave
+            .lock_pid
+            .compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed);
+          Ok(())
+        })
+      }
+    })
+    .after_release({
+      let interleave = interleave.clone();
+      move |connection, _| {
+        let interleave = interleave.clone();
+        Box::pin(async move {
+          let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(connection)
+            .await?;
+          if pid == interleave.lock_pid.load(Ordering::Relaxed) {
+            if !interleave.paused.swap(true, Ordering::Relaxed) {
+              interleave.lock_released.notify_one();
+              interleave.resume_reacquire.notified().await;
+            }
+          } else if interleave.reads.fetch_add(1, Ordering::Relaxed) == 2 {
+            interleave.release_observer.notified().await;
           }
           Ok(true)
         })
       }
     })
-    .after_connect({
-      let reconnecting = Arc::clone(&reconnecting);
-      let resume_reconnect = Arc::clone(&resume_reconnect);
-      let connections = AtomicUsize::new(0);
-      move |_, _| {
-        // The observer still holds one connection, so the third connection
-        // replaces the original lock session.
-        let replacing_lock_session = connections.fetch_add(1, Ordering::Relaxed) == 2;
-        let reconnecting = Arc::clone(&reconnecting);
-        let resume_reconnect = Arc::clone(&resume_reconnect);
-        Box::pin(async move {
-          if replacing_lock_session {
-            reconnecting.notify_one();
-            resume_reconnect.notified().await;
-          }
-          Ok(())
-        })
-      }
-    })
-    .connect_with(pool.connect_options().as_ref().clone())
-    .await
-    .unwrap();
+    .connect_lazy_with(pool.connect_options().as_ref().clone());
   let cancel_runtime = PaymentRuntime {
     pool: cancel_pool,
     stripe: None,
@@ -4777,8 +4862,8 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
       .unwrap();
     tx.commit().await.unwrap();
   };
-  let submit_during_reconnect = async {
-    reconnecting.notified().await;
+  let submit_during_reacquire = async {
+    interleave.lock_released.notified().await;
     wait_for_family_release().await;
     let submit = app_store("submit", None, attempt_id, Some(transaction));
     assert_eq!(
@@ -4790,16 +4875,16 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
       ("waiting".into(), Some(transaction.into()))
     );
     wait_for_family_release().await;
-    release_observer.notify_one();
-    resume_reconnect.notify_one();
+    interleave.release_observer.notify_one();
+    interleave.resume_reacquire.notify_one();
   };
   let cancel = app_store("cancel", None, attempt_id, None);
   let (cancel_result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
     wait_for_family_release().await;
-    tokio::join!(cancel_runtime.execute_for_test(cancel), submit_during_reconnect)
+    tokio::join!(cancel_runtime.execute_for_test(cancel), submit_during_reacquire)
   })
   .await
-  .expect("Cancel reconnects after Submit records its transaction");
+  .expect("Cancel reacquires its locks after Submit records its transaction");
   assert_eq!(cancel_result.unwrap()["status"], "processing");
   assert_eq!(
     load_attempt(attempt_id.unwrap()).await.unwrap(),

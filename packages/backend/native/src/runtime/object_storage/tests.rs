@@ -572,3 +572,32 @@ fn object_storage_crc32_checksum_uses_s3_base64_format() {
   assert_eq!(checksum_crc32_base64(b"hello"), "NhCmhg==");
   assert_ne!(checksum_crc32_base64(b"hello"), "3610a686");
 }
+
+#[test]
+fn object_storage_config_reuses_client_across_clones_and_rebuilds_on_reload() {
+  let make_config = |secret: &str| {
+    ObjectStorageConfig::from_s3_config(storage_config(
+      "aws-s3",
+      serde_json::json!({
+        "region": "us-east-1",
+        "endpoint": "https://s3.us-east-1.amazonaws.com",
+        "credentials": {
+          "accessKeyId": "key",
+          "secretAccessKey": secret
+        }
+      }),
+    ))
+    .unwrap()
+    .unwrap()
+  };
+
+  let config = make_config("secret-1");
+  let cloned = config.clone();
+  let first = config.client().unwrap();
+  let second = cloned.client().unwrap();
+  assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+  let reloaded = make_config("secret-2");
+  let third = reloaded.client().unwrap();
+  assert!(!std::sync::Arc::ptr_eq(&first, &third));
+}

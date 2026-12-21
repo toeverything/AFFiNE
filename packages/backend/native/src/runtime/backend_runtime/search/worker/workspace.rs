@@ -694,6 +694,125 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn migrated_idle_workspace_checks_metadata_before_loading_document_bytes() -> anyhow::Result<()> {
+    let _guard = SEARCH_TEST_LOCK.lock().await;
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+      return Ok(());
+    };
+    let pool = PgPool::connect(&url).await?;
+    crate::runtime::migrations::migrate_runtime_tables(&pool).await?;
+    migrate_search_tables(&pool).await?;
+    let generation = ActiveGeneration {
+      id: Uuid::new_v4(),
+      manifest: json!({"doc":"doc","block":"block"}),
+    };
+    let workspace = format!("idle-projection-{}", generation.id);
+    let timestamp = 1_767_225_600_000_i64;
+    let lifecycle = "kind='workspace_doc_lifecycle_activation' AND scope='global'";
+    let activated = sqlx::query(
+      "INSERT INTO storage_reconciliation_checkpoints(kind,scope,status)
+      VALUES('workspace_doc_lifecycle_activation','global','active') ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await?
+    .rows_affected()
+      == 1;
+    sqlx::query(
+      "WITH workspace AS (INSERT INTO workspaces(id) VALUES($2) RETURNING id),
+      checkpoint AS (INSERT INTO storage_reconciliation_checkpoints(kind,scope,status)
+        SELECT 'workspace_doc_lifecycle',id,'completed' FROM workspace),
+      generation AS (INSERT INTO search_projection.generations(id,provider,state,config_hash,schema_version)
+        VALUES($1,'embedded','failed',decode(repeat('00',32),'hex'),1) RETURNING id),
+      snapshot AS (INSERT INTO snapshots(workspace_id,guid,blob,updated_at)
+        VALUES($2,'doc',decode('ff','hex'),to_timestamp($3::bigint / 1000.0))),
+      state AS (INSERT INTO search_projection.workspace_states(generation_id,workspace_id,covered,pending_scope)
+        SELECT generation.id,workspace.id,true,'none' FROM workspace,generation)
+      INSERT INTO search_projection.document_states(generation_id,workspace_id,doc_id,target_source_version,
+        target_source_exists,published_source_version,published_source_exists)
+      SELECT generation.id,workspace.id,'doc',7,true,7,true FROM workspace,generation",
+    )
+    .bind(generation.id)
+    .bind(&workspace)
+    .bind(timestamp)
+    .execute(&pool)
+    .await?;
+
+    let embedded = EmbeddedSearchIndex::new();
+    embedded.prepare_generation(generation.id).await;
+    let published = json!([{"generation_id":generation.id.to_string(),"workspace_id":workspace,"doc_id":"doc",
+      "source_version":7,"permission_version":0,"updated_at":timestamp,"title":"published"}]);
+    embedded
+      .write_for_generation(generation.id, "doc".into(), published.to_string())
+      .await?;
+    let reconcile = || reconcile_workspace(&pool, &embedded, None, &generation, &workspace);
+    let failure = || {
+      sqlx::query_scalar::<_, Option<String>>(
+        "SELECT last_error FROM search_projection.document_states WHERE generation_id=$1 AND doc_id='doc'",
+      )
+      .bind(generation.id)
+      .fetch_one(&pool)
+    };
+    let idle = || {
+      sqlx::query_scalar::<_, bool>(
+        "SELECT progress IS NULL AND available_at>=updated_at+interval '24 hours'
+        AND available_at<updated_at+interval '25 hours' FROM search_projection.workspace_states
+        WHERE generation_id=$1 AND workspace_id=$2",
+      )
+      .bind(generation.id)
+      .bind(&workspace)
+      .fetch_one(&pool)
+    };
+    for _ in 0..6 {
+      assert!(reconcile().await?);
+      if idle().await? {
+        break;
+      }
+    }
+    assert!(idle().await?);
+    assert_eq!(failure().await?, None);
+
+    sqlx::query(
+      "WITH update AS (INSERT INTO updates(workspace_id,guid,blob,created_at)
+         VALUES($2,'doc',decode('ff','hex'),to_timestamp($3::bigint / 1000.0)+interval '1 second'))
+       UPDATE search_projection.workspace_states SET available_at=now() WHERE generation_id=$1",
+    )
+    .bind(generation.id)
+    .bind(&workspace)
+    .bind(timestamp)
+    .execute(&pool)
+    .await?;
+    assert!(reconcile().await?);
+    assert_eq!(
+      failure().await?.as_deref(),
+      Some(super::super::DOCUMENT_PROJECTION_FAILED)
+    );
+
+    sqlx::query("DELETE FROM search_projection.generations WHERE id=$1")
+      .bind(generation.id)
+      .execute(&pool)
+      .await?;
+    for (table, key) in [
+      ("updates", "workspace_id"),
+      ("snapshots", "workspace_id"),
+      ("storage_reconciliation_checkpoints", "scope"),
+      ("workspaces", "id"),
+    ] {
+      sqlx::query(&format!("DELETE FROM {table} WHERE {key}=$1"))
+        .bind(&workspace)
+        .execute(&pool)
+        .await?;
+    }
+    if activated {
+      sqlx::query(&format!(
+        "DELETE FROM storage_reconciliation_checkpoints WHERE {lifecycle}"
+      ))
+      .execute(&pool)
+      .await?;
+    }
+    Ok(())
+  }
+
+  #[tokio::test]
   async fn permanent_document_failures_are_isolated_and_recover_after_source_mutation() {
     let _guard = SEARCH_TEST_LOCK.lock().await;
     let Ok(database_url) = std::env::var("DATABASE_URL") else {

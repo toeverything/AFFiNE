@@ -1,4 +1,4 @@
-use std::convert::TryFrom;
+use std::{convert::TryFrom, sync::OnceLock};
 
 use affine_common::hashcash::Stamp;
 use affine_core::auth::{AuthChallengePurpose, CAPTCHA_CHALLENGE_TTL_SECONDS, turnstile_allowed};
@@ -11,6 +11,11 @@ use super::{
 
 const PURPOSE: &str = AuthChallengePurpose::Captcha.as_str();
 const TURNSTILE_SITEVERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
+fn turnstile_http_client() -> &'static reqwest::Client {
+  static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+  CLIENT.get_or_init(reqwest::Client::new)
+}
 
 #[napi_derive::napi(object)]
 pub struct CaptchaChallenge {
@@ -143,7 +148,7 @@ async fn verify_turnstile_at(input: CaptchaVerificationInput, endpoint: &str) ->
     form.push(("remoteip", ip));
   }
   form.push(("idempotency_key", uuid::Uuid::new_v4().to_string()));
-  let response = reqwest::Client::new()
+  let response = turnstile_http_client()
     .post(endpoint)
     .timeout(std::time::Duration::from_secs(5))
     .form(&form)

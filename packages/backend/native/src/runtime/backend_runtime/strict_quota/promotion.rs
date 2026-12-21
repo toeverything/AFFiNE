@@ -25,7 +25,7 @@ pub(super) async fn promote_storage_object(
     reservation_id,
   )?;
   let temporary = storage.get(&temporary_locator).await?;
-  let object = match temporary {
+  let metadata = match temporary {
     Some(object) => {
       validate_promoted_object(input, &object.body, &object.metadata)?;
       if let Some(existing) = storage.get(&final_locator).await? {
@@ -33,32 +33,31 @@ pub(super) async fn promote_storage_object(
         if existing.body != object.body {
           return Err(RuntimeError::invalid_input("storage final object collision"));
         }
-        existing
+        existing.metadata
       } else {
-        let metadata = storage
+        storage
           .put(
             &final_locator,
-            object.body.clone(),
+            object.body,
             ObjectPutMetadata {
               content_type: Some(object.metadata.content_type),
               content_length: Some(object.metadata.content_length),
               checksum_crc32: object.metadata.checksum_crc32,
             },
           )
-          .await?;
-        crate::runtime::object_storage::types::ObjectGetResult {
-          body: object.body,
-          metadata,
-        }
+          .await?
       }
     }
-    None => storage
-      .get(&final_locator)
-      .await?
-      .ok_or_else(|| RuntimeError::invalid_input("storage object not found"))?,
+    None => {
+      let existing = storage
+        .get(&final_locator)
+        .await?
+        .ok_or_else(|| RuntimeError::invalid_input("storage object not found"))?;
+      validate_promoted_object(input, &existing.body, &existing.metadata)?;
+      existing.metadata
+    }
   };
-  validate_promoted_object(input, &object.body, &object.metadata)?;
-  Ok((object.metadata, temporary_locator))
+  Ok((metadata, temporary_locator))
 }
 
 fn validate_promoted_object(

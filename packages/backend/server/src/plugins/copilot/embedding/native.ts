@@ -157,38 +157,6 @@ export class NativeEmbeddingService implements OnApplicationBootstrap {
       routeContext
     );
   }
-
-  async recordQueueCounts() {
-    const counts = await this.runtime.embeddingQueueCounts();
-    for (const status of [
-      'pending',
-      'running',
-      'retryWait',
-      'ready',
-      'failed',
-    ] as const) {
-      metrics.ai
-        .gauge('embedding_queue_status')
-        .record(Number(counts[status]), { status });
-    }
-    metrics.ai
-      .gauge('embedding_vector_rows')
-      .record(Number(counts.activeVectorRows), { state: 'active' });
-    metrics.ai
-      .gauge('embedding_vector_rows')
-      .record(Number(counts.inactiveVectorRows), { state: 'inactive' });
-    metrics.ai
-      .gauge('embedding_index_size_bytes')
-      .record(Number(counts.indexBytes));
-    metrics.ai
-      .gauge('embedding_index_retry')
-      .record(Number(counts.retryingIndexes), { measure: 'indexes' });
-    metrics.ai
-      .gauge('embedding_index_retry')
-      .record(Number(counts.maxIndexRetrySeconds), {
-        measure: 'max_delay_seconds',
-      });
-  }
 }
 
 function embeddingErrorCode(error: unknown) {

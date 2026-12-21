@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 
+import { WorkspaceSyncUnavailable } from '../../base/error';
 import { extractWorkspaceLifecycleRootPages } from '../../native';
 import type { RuntimeInstance } from './contracts';
 
@@ -15,7 +16,8 @@ export class WorkspaceLifecycleMigration {
       | 'listWorkspaceLifecycleMigrationCandidatesV1'
       | 'prepareWorkspaceLifecycleMigrationV1'
       | 'migrateWorkspaceLifecycleV1'
-    >,
+    > &
+      Partial<Pick<RuntimeInstance, 'getWorkspaceLifecycleStatusV1'>>,
     private readonly options?: { maxStructs?: number }
   ) {}
 
@@ -32,7 +34,20 @@ export class WorkspaceLifecycleMigration {
     await Promise.allSettled(this.pending.values());
   }
 
-  async ensure(workspaceId: string): Promise<void> {
+  async ensure(workspaceId: string, protocolVersion?: 1 | 2): Promise<void> {
+    if (this.runtime.getWorkspaceLifecycleStatusV1) {
+      const status =
+        await this.runtime.getWorkspaceLifecycleStatusV1(workspaceId);
+      if (
+        protocolVersion !== undefined &&
+        status.active !== (protocolVersion === 2)
+      ) {
+        throw new WorkspaceSyncUnavailable();
+      }
+      if (!status.active || status.completed) {
+        return;
+      }
+    }
     const pending = this.pending.get(workspaceId);
     if (pending) return pending;
     const migration = this.migrate(workspaceId).finally(() => {

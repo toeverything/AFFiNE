@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 
 import { CRYPTO_KEY_SOURCE } from '../../base/helpers/crypto';
 import {
+  BackendRuntimeEmbeddingJob,
   BackendRuntimeEmbeddingService,
   BackendRuntimeHousekeepingJob,
   BackendRuntimeSearchJob,
@@ -25,7 +26,11 @@ export class BackendRuntimeModule {}
 
 @Module({
   imports: [BackendRuntimeModule],
-  providers: [BackendRuntimeHousekeepingJob, BackendRuntimeSearchJob],
+  providers: [
+    BackendRuntimeHousekeepingJob,
+    BackendRuntimeSearchJob,
+    BackendRuntimeEmbeddingJob,
+  ],
 })
 export class BackendRuntimeWorkerModule {}
 

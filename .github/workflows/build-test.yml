@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ['javascript', 'typescript']
+        language: ['javascript-typescript']
         project: ['affine', 'blocksuite']
 
     steps:
@@ -572,10 +572,36 @@ jobs:
           yarn set version "$yarn_version"
           git diff --exit-code
 
+  build-playground:
+    name: Build BlockSuite Playground
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node
+        with:
+          extra-flags: workspaces focus @affine/monorepo @affine-test/blocksuite @blocksuite/playground @blocksuite/integration-test
+          playwright-install: false
+          electron-install: false
+          full-cache: true
+
+      - name: Run playground build
+        run: yarn workspace @blocksuite/playground build
+
+      - name: Upload playground dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: blocksuite-playground-dist
+          path: ./blocksuite/playground/dist
+          if-no-files-found: error
+
   e2e-blocksuite-test:
     name: E2E BlockSuite Test
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    needs:
+      - build-playground
     strategy:
       fail-fast: false
       matrix:
@@ -591,8 +617,11 @@ jobs:
           electron-install: false
           full-cache: true
 
-      - name: Run playground build
-        run: yarn workspace @blocksuite/playground build
+      - name: Download playground dist
+        uses: actions/download-artifact@v4
+        with:
+          name: blocksuite-playground-dist
+          path: ./blocksuite/playground/dist
 
       - name: Run playwright tests
         run: yarn workspace @affine-test/blocksuite test --forbid-only --shard=${{ matrix.shard }}/${{ strategy.job-total }}
@@ -609,6 +638,8 @@ jobs:
     name: E2E BlockSuite Cross Browser Test
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    needs:
+      - build-playground
     steps:
       - uses: actions/checkout@v7
       - name: Setup Node.js
@@ -620,8 +651,11 @@ jobs:
           electron-install: false
           full-cache: true
 
-      - name: Run playground build
-        run: yarn workspace @blocksuite/playground build
+      - name: Download playground dist
+        uses: actions/download-artifact@v4
+        with:
+          name: blocksuite-playground-dist
+          path: ./blocksuite/playground/dist
 
       - name: Run integration browser tests
         timeout-minutes: 10
@@ -1793,6 +1827,7 @@ jobs:
       - check-git-status
       - check-yarn-binary
       - e2e-test
+      - build-playground
       - e2e-blocksuite-test
       - e2e-blocksuite-cross-browser-test
       - e2e-mobile-test

@@ -4,11 +4,14 @@ use affine_core::access_control::{
   SeatReviewRequest, WorkspaceAction, plan_seat_activation, plan_seat_review_reservation,
 };
 use napi::Result;
-use sqlx::{Connection, PgConnection, PgPool, Postgres, Row, Transaction, pool::PoolConnection};
+use sqlx::{Connection, PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{
-  super::{BackendRuntime, RuntimeError, RuntimeResult, napi_error, permission::PermissionAuthorizer},
+  super::{
+    BackendRuntime, RuntimeError, RuntimeResult, napi_error, permission::PermissionAuthorizer,
+    session_lock::SessionLockConnection,
+  },
   invalidate_seat_usage, load_decision_time, occupied_seats, resolve_quota_charge,
 };
 
@@ -160,37 +163,33 @@ impl BackendRuntime {
       self.config()?.deployment,
       self.permission_telemetry.clone(),
     );
-    if input.require_manage_permission {
-      let mut connection = lock_seat_changes(&pool, &input.workspace_id).await?;
-      self
-        .refresh_seat_admission_license(&mut connection, &input.workspace_id)
-        .await?;
-      if self
-        .activate_workspace_seat(&mut connection, &input, &authorizer)
-        .await?
-      {
-        return Ok(true);
-      }
-      if self
-        .sync_workspace_seats(&mut connection, &input.workspace_id, 1)
-        .await?
-        && self
-          .activate_workspace_seat(&mut connection, &input, &authorizer)
-          .await?
-      {
-        return Ok(true);
-      }
-    } else if self
-      .activate_workspace_seat(
-        &mut *pool
-          .acquire()
-          .await
-          .map_err(|error| RuntimeError::database("acquire workspace seat connection", error))?,
-        &input,
-        &authorizer,
-      )
+    let activated = if input.require_manage_permission {
+      with_seat_changes(&pool, &input.workspace_id, async |connection| {
+        self
+          .refresh_seat_admission_license(connection, &input.workspace_id)
+          .await?;
+        if self.activate_workspace_seat(connection, &input, &authorizer).await? {
+          return Ok(true);
+        }
+        if self.sync_workspace_seats(connection, &input.workspace_id, 1).await? {
+          return self.activate_workspace_seat(connection, &input, &authorizer).await;
+        }
+        Ok(false)
+      })
       .await?
-    {
+    } else {
+      self
+        .activate_workspace_seat(
+          &mut *pool
+            .acquire()
+            .await
+            .map_err(|error| RuntimeError::database("acquire workspace seat connection", error))?,
+          &input,
+          &authorizer,
+        )
+        .await?
+    };
+    if activated {
       return Ok(true);
     }
     Err(napi_error("seat_limit"))
@@ -198,9 +197,11 @@ impl BackendRuntime {
 
   #[napi]
   pub async fn sync_workspace_seats_after_removal_v1(&self, workspace_id: String) -> Result<()> {
-    let mut connection = lock_seat_changes(&self.pool().await?, &workspace_id).await?;
-    self.sync_workspace_seats(&mut connection, &workspace_id, 0).await?;
-    Ok(())
+    with_seat_changes(&self.pool().await?, &workspace_id, async |connection| {
+      self.sync_workspace_seats(connection, &workspace_id, 0).await?;
+      Ok(())
+    })
+    .await
   }
 }
 
@@ -331,19 +332,25 @@ impl BackendRuntime {
 
 const SEAT_CHANGES_LOCK: i64 = 8302;
 
-pub(super) async fn lock_seat_changes(pool: &PgPool, workspace_id: &str) -> Result<PoolConnection<Postgres>> {
-  let mut connection = pool
+pub(super) async fn with_seat_changes<T>(
+  pool: &PgPool,
+  workspace_id: &str,
+  work: impl AsyncFnOnce(&mut PgConnection) -> Result<T>,
+) -> Result<T> {
+  let connection = pool
     .acquire()
     .await
     .map_err(|error| RuntimeError::database("acquire workspace seat connection", error))?;
-  connection.close_on_drop();
+  let mut connection = SessionLockConnection::new(connection);
   sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,$2))")
     .bind(workspace_id)
     .bind(SEAT_CHANGES_LOCK)
-    .execute(&mut *connection)
+    .execute(connection.connection())
     .await
     .map_err(|error| RuntimeError::database("lock workspace seat changes", error))?;
-  Ok(connection)
+  let result = work(connection.connection()).await;
+  let _ = connection.release().await;
+  result
 }
 
 pub(in crate::runtime::backend_runtime) async fn lock_seat_transaction(
@@ -384,6 +391,52 @@ impl BackendRuntime {
       crate::runtime::Deployment::SelfHosted => {
         self.sync_license_workspace_seats(connection, workspace_id, extra).await
       }
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn seat_changes_return_unlocked_connection_after_work() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+      .max_connections(1)
+      .connect(&database_url)
+      .await
+      .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+      .fetch_one(&pool)
+      .await
+      .unwrap();
+    let workspace_id = Uuid::new_v4().to_string();
+    for work_succeeds in [true, false] {
+      let result = with_seat_changes(&pool, &workspace_id, async |connection| {
+        let held: i64 =
+          sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid()")
+            .fetch_one(connection)
+            .await
+            .unwrap();
+        assert_eq!(held, 1);
+        if work_succeeds {
+          Ok(())
+        } else {
+          Err(napi_error("seat_limit"))
+        }
+      })
+      .await;
+      assert_eq!(result.is_ok(), work_succeeds);
+      let session: (i32, i64) = sqlx::query_as(
+        "SELECT pg_backend_pid(), (SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid())",
+      )
+      .fetch_one(&pool)
+      .await
+      .unwrap();
+      assert_eq!(session, (pid, 0));
     }
   }
 }

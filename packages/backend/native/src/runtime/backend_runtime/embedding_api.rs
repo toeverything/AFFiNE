@@ -4,11 +4,45 @@ use super::*;
 impl BackendRuntime {
   #[napi]
   pub async fn embedding_health(&self) -> Result<EmbeddingHealth> {
-    self
+    let mut health = self
       .embedding_health
       .read()
       .map(|health| health.clone())
-      .map_err(|_| napi_error("embedding health lock poisoned"))
+      .map_err(|_| napi_error("embedding health lock poisoned"))?;
+    if health.enabled {
+      let paused = if health.worker_running {
+        self
+          .embedding_telemetry
+          .paused
+          .load(std::sync::atomic::Ordering::Relaxed)
+      } else {
+        let cold_pause = embedding::WorkerSettings::cold_pause_from_environment().map_err(to_napi_error)?;
+        cold_pause
+          || embedding::database_paused(&self.pool().await.map_err(to_napi_error)?)
+            .await
+            .map_err(to_napi_error)?
+      };
+      if paused {
+        health.state = "paused".to_string();
+        health.reason = Some("ops_paused".to_string());
+      }
+    }
+    Ok(health)
+  }
+
+  #[napi]
+  pub fn embedding_enabled(&self) -> bool {
+    self.embedding_health.read().is_ok_and(|health| health.enabled)
+  }
+
+  #[napi]
+  pub fn embedding_worker_metrics(&self) -> types::RuntimeEmbeddingWorkerMetrics {
+    self.embedding_telemetry.snapshot()
+  }
+
+  #[napi]
+  pub fn set_embedding_metrics_enabled(&self, enabled: bool) {
+    self.embedding_telemetry.set_enabled(enabled);
   }
 
   #[napi]
@@ -26,13 +60,7 @@ impl BackendRuntime {
     {
       return Err(napi_error("embedding_wait_timeout_invalid"));
     }
-    let embedding = self
-      .embedding
-      .lock()
-      .await
-      .as_ref()
-      .cloned()
-      .ok_or_else(|| napi_error("embedding_unavailable"))?;
+    let embedding = self.embedding_service().await?;
     let target = if input.enabled {
       match self.resolve_background_embedding_target(&input.workspace_id).await {
         Ok(target) => Some(embedding::EmbeddingTarget {
@@ -93,28 +121,12 @@ impl BackendRuntime {
   }
 
   #[napi]
-  pub async fn embedding_queue_counts(&self) -> Result<types::RuntimeEmbeddingQueueCounts> {
-    let embedding = self
-      .embedding
-      .lock()
-      .await
-      .as_ref()
-      .cloned()
-      .ok_or_else(|| napi_error("embedding_unavailable"))?;
-    let counts = embedding.health_counts().await.map_err(to_napi_error)?;
-    Ok(types::RuntimeEmbeddingQueueCounts {
-      pending: counts.pending,
-      running: counts.running,
-      retry_wait: counts.retry_wait,
-      ready: counts.ready,
-      failed: counts.failed,
-      expired_leases: counts.expired_leases,
-      oldest_pending_seconds: counts.oldest_pending_seconds,
-      active_vector_rows: counts.active_vector_rows,
-      inactive_vector_rows: counts.inactive_vector_rows,
-      index_bytes: counts.index_bytes,
-      retrying_indexes: counts.retrying_indexes,
-      max_index_retry_seconds: counts.max_index_retry_seconds,
+  pub async fn embedding_queue_sample(&self) -> Result<types::RuntimeEmbeddingQueueSample> {
+    let embedding = self.embedding_service().await?;
+    let (expired_leases, oldest_pending_seconds) = embedding.queue_sample().await.map_err(to_napi_error)?;
+    Ok(types::RuntimeEmbeddingQueueSample {
+      expired_leases,
+      oldest_pending_seconds,
     })
   }
 

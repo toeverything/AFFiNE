@@ -73,7 +73,7 @@ impl ObjectStorageService {
         assetpack::put(&config, locator.scope.as_str(), &locator.key, body, metadata).await
       }
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .put(&locator.key, body, metadata)
         .await
         .map_err(Into::into),
@@ -84,7 +84,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(config) => fs_head(&config, &locator.key),
       StorageBackendConfig::Assetpack(config) => assetpack::head(&config, locator.scope.as_str(), &locator.key).await,
-      StorageBackendConfig::S3(config) => config.build_client()?.head(&locator.key).await.map_err(Into::into),
+      StorageBackendConfig::S3(config) => config.client()?.head(&locator.key).await.map_err(Into::into),
     }
   }
 
@@ -92,7 +92,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(config) => fs_get(&config, &locator.key),
       StorageBackendConfig::Assetpack(config) => assetpack::get(&config, locator.scope.as_str(), &locator.key).await,
-      StorageBackendConfig::S3(config) => config.build_client()?.get(&locator.key).await.map_err(Into::into),
+      StorageBackendConfig::S3(config) => config.client()?.get(&locator.key).await.map_err(Into::into),
     }
   }
 
@@ -113,7 +113,7 @@ impl ObjectStorageService {
         Ok(Some(object.body[start..end].to_vec()))
       }
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .get_range(&locator.key, offset, length)
         .await
         .map_err(Into::into),
@@ -150,7 +150,7 @@ impl ObjectStorageService {
         Ok(result)
       }
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .get_limited(&locator.key, max_body_bytes)
         .await
         .map_err(Into::into),
@@ -161,7 +161,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(config) => fs_delete(&config, &locator.key),
       StorageBackendConfig::Assetpack(config) => assetpack::delete(&config, locator.scope.as_str(), &locator.key).await,
-      StorageBackendConfig::S3(config) => config.build_client()?.delete(&locator.key).await.map_err(Into::into),
+      StorageBackendConfig::S3(config) => config.client()?.delete(&locator.key).await.map_err(Into::into),
     }
   }
 
@@ -173,7 +173,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(_) | StorageBackendConfig::Assetpack(_) => Ok(None),
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .presign_put(&locator.key, metadata)
         .await
         .map(Some)
@@ -192,7 +192,7 @@ impl ObjectStorageService {
           return Ok(Some(request));
         }
         config
-          .build_client()?
+          .client()?
           .presign_get(&locator.key)
           .await
           .map(Some)
@@ -209,7 +209,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(_) | StorageBackendConfig::Assetpack(_) => Ok(None),
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .create_multipart_upload(&locator.key, metadata)
         .await
         .map_err(Into::into),
@@ -225,7 +225,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(_) | StorageBackendConfig::Assetpack(_) => Ok(None),
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .presign_upload_part(&locator.key, upload_id, part_number)
         .await
         .map(Some)
@@ -244,7 +244,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(_) | StorageBackendConfig::Assetpack(_) => Ok(None),
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .upload_part(&locator.key, upload_id, part_number, body, content_length)
         .await
         .map_err(Into::into),
@@ -259,7 +259,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(_) | StorageBackendConfig::Assetpack(_) => Ok(None),
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .list_multipart_upload_parts(&locator.key, upload_id)
         .await
         .map(Some)
@@ -277,7 +277,7 @@ impl ObjectStorageService {
       StorageBackendConfig::Fs(_) | StorageBackendConfig::Assetpack(_) => Ok(false),
       StorageBackendConfig::S3(config) => {
         config
-          .build_client()?
+          .client()?
           .complete_multipart_upload(&locator.key, upload_id, parts)
           .await?;
         Ok(true)
@@ -293,10 +293,7 @@ impl ObjectStorageService {
     match self.backend_for_scope(locator.scope)? {
       StorageBackendConfig::Fs(_) | StorageBackendConfig::Assetpack(_) => Ok(false),
       StorageBackendConfig::S3(config) => {
-        config
-          .build_client()?
-          .abort_multipart_upload(&locator.key, upload_id)
-          .await?;
+        config.client()?.abort_multipart_upload(&locator.key, upload_id).await?;
         Ok(true)
       }
     }
@@ -325,7 +322,7 @@ impl ObjectStorageService {
         Ok(outcomes)
       }
       StorageBackendConfig::S3(config) => {
-        let client = config.build_client()?;
+        let client = config.client()?;
         let mut chunks = keys
           .chunks(DELETE_MANY_CHUNK_SIZE)
           .map(|chunk| chunk.to_vec())
@@ -410,7 +407,7 @@ impl ObjectStorageService {
         .await
       }
       StorageBackendConfig::S3(config) => config
-        .build_client()?
+        .client()?
         .list_page(prefix, continuation_token, start_after, delimiter, max_keys)
         .await
         .map_err(Into::into),

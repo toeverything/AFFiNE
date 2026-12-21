@@ -88,31 +88,43 @@ pub struct SyncEmbeddingStateInput {
 }
 
 #[napi_derive::napi(object)]
-pub struct RuntimeEmbeddingQueueCounts {
-  #[napi(ts_type = "bigint | number")]
-  pub pending: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub running: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub retry_wait: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub ready: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub failed: i64,
+pub struct RuntimeEmbeddingStageMetrics {
+  pub count: f64,
+  pub micros: f64,
+}
+
+#[napi_derive::napi(object)]
+pub struct RuntimeEmbeddingStages {
+  pub probe: RuntimeEmbeddingStageMetrics,
+  pub claim: RuntimeEmbeddingStageMetrics,
+  pub materialize: RuntimeEmbeddingStageMetrics,
+  pub provider: RuntimeEmbeddingStageMetrics,
+  pub commit: RuntimeEmbeddingStageMetrics,
+  pub gc: RuntimeEmbeddingStageMetrics,
+}
+
+#[napi_derive::napi(object)]
+pub struct RuntimeEmbeddingWorkerMetrics {
+  pub stages: RuntimeEmbeddingStages,
+  pub enabled: bool,
+  pub paused: bool,
+  pub active_slots: f64,
+  pub documents: f64,
+  pub chunks: f64,
+  pub projection_failures: f64,
+  pub index_failures: f64,
+  pub terminal_failures: f64,
+  pub errors: f64,
+  pub timeouts: f64,
+  pub backpressure: f64,
+}
+
+#[napi_derive::napi(object)]
+pub struct RuntimeEmbeddingQueueSample {
   #[napi(ts_type = "bigint | number")]
   pub expired_leases: i64,
   #[napi(ts_type = "bigint | number")]
   pub oldest_pending_seconds: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub active_vector_rows: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub inactive_vector_rows: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub index_bytes: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub retrying_indexes: i64,
-  #[napi(ts_type = "bigint | number")]
-  pub max_index_retry_seconds: i64,
 }
 
 #[napi_derive::napi(object)]

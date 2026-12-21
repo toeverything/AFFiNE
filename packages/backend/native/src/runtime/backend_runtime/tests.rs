@@ -208,7 +208,14 @@ async fn migrations_enable_embedding_service_and_health_together() -> AnyResult<
     sqlx::query("LOCK TABLE embedding_indexes IN ACCESS EXCLUSIVE MODE")
       .execute(&mut **transaction)
       .await?;
-    worker = Some(embedding::EmbeddingWorker::start(runtime.embedding_service().await?));
+    worker = Some(embedding::start_worker(
+      runtime.embedding_service().await?,
+      embedding::WorkerSettings {
+        concurrency: 1,
+        cold_paused: false,
+      },
+      None,
+    ));
     tokio::time::timeout(Duration::from_secs(4), async {
       loop {
         let waiting: bool = sqlx::query_scalar(
@@ -414,6 +421,7 @@ pub(super) async fn runtime_from_database_url() -> AnyResult<Option<BackendRunti
     object_storage: Arc::new(RwLock::new(Arc::new(server_config.object_storage().clone()))),
     embedding: Arc::new(Mutex::new(None)),
     embedding_worker: Arc::new(Mutex::new(None)),
+    embedding_telemetry: Arc::new(embedding::Telemetry::default()),
     search: Arc::new(Mutex::new(None)),
     managed_token_providers: Arc::new(Default::default()),
     permission_telemetry: Default::default(),
@@ -695,6 +703,7 @@ async fn runtime_gate_sql_semantics_are_atomic_and_ttl_bound() {
       object_storage: Arc::new(RwLock::new(runtime.object_storage().unwrap())),
       embedding: Arc::new(Mutex::new(None)),
       embedding_worker: Arc::new(Mutex::new(None)),
+      embedding_telemetry: Arc::new(embedding::Telemetry::default()),
       search: Arc::new(Mutex::new(None)),
       managed_token_providers: Arc::new(Default::default()),
       permission_telemetry: Default::default(),
@@ -2742,6 +2751,63 @@ async fn strict_seat_crossed_owner_target_locks_do_not_deadlock() {
   .expect("crossed owner/target locks must complete");
   assert!(result.0.unwrap());
   assert!(result.1.unwrap());
+}
+
+#[tokio::test]
+async fn invite_abuse_point_checks_isolate_malformed_subjects() {
+  let _guard = pg_test_lock().lock().await;
+  let Some(runtime) = runtime_from_database_url().await.unwrap() else {
+    return;
+  };
+  let pool = runtime.pool().await.unwrap();
+  let marker = format!("rust-test:point:{}", uuid::Uuid::new_v4());
+  let subject = |name: &str| format!("{marker}:{name}");
+  let actor_hash = format!("actor_email_sha256:v1:{}", token_hash(&subject("banned")));
+  sqlx::query(
+    r#"WITH subject AS (
+      INSERT INTO runtime_invite_abuse_subjects(subject_key,kind,user_id,actor_email_hash,email_domain,
+        status,action,action_reason,first_seen_at,last_seen_at)
+      SELECT key,kind,$1 || actor,$2,'example.com',status,action,reason,now(),now() FROM (VALUES
+        ($1 || ':actor','actor_email',':bad','unknown','quarantine_actor','high_risk_domain_burst'),
+        ($1 || ':workspace','workspace',NULL,'unknown','quarantine_workspace','workspace_high_risk_domain_burst'),
+        ($2,'actor_email',':banned','banned','ban_actor','high_risk_domain_burst')
+      ) fixture(key,kind,actor,status,action,reason)
+      RETURNING subject_key,kind,user_id,action,action_reason
+    )
+    INSERT INTO runtime_invite_abuse_evidence(subject_key,workspace_id,user_id,actor_email_hash,
+      target_domains,counters,decision,reason)
+    SELECT subject_key,$1 || CASE kind WHEN 'workspace' THEN ':blocked' ELSE ':clean' END,
+      coalesce(user_id,$1 || ':bad'),$2,'[{"domain":"qq.com","count":1}]','{"requested":1}',action,action_reason
+    FROM subject"#,
+  )
+  .bind(&marker)
+  .bind(&actor_hash)
+  .execute(&pool)
+  .await
+  .unwrap();
+  for (actor, blocked) in [("clean", false), ("banned", true), ("bad", true)] {
+    let actual = runtime
+      .is_invite_abuse_user_quarantined_or_banned(subject(actor))
+      .await
+      .unwrap();
+    assert_eq!(actual, blocked, "{actor}");
+  }
+  for (workspace, blocked) in [("clean", false), ("blocked", true)] {
+    let actual = runtime
+      .is_invite_abuse_workspace_quarantined(subject(workspace))
+      .await
+      .unwrap();
+    assert_eq!(actual, blocked, "{workspace}");
+  }
+  sqlx::query(
+    "WITH evidence AS (DELETE FROM runtime_invite_abuse_evidence WHERE workspace_id LIKE $1)
+     DELETE FROM runtime_invite_abuse_subjects WHERE subject_key LIKE $1 OR subject_key=$2",
+  )
+  .bind(subject("%"))
+  .bind(actor_hash)
+  .execute(&pool)
+  .await
+  .unwrap();
 }
 
 #[tokio::test]
