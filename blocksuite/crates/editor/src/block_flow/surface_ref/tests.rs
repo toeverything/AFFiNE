@@ -521,3 +521,139 @@ fn relevant_surface_indices_preserve_cyclic_multi_parent_and_one_hop_connector_s
     assert!(std::rc::Rc::ptr_eq(&b_1, &b_2));
     assert!(!std::rc::Rc::ptr_eq(&b_1, &b_3));
 }
+
+#[test]
+fn for_each_surface_ref_preview_block_filters_non_edgeless_text_connector_endpoints() {
+    use super::for_each_surface_ref_preview_block;
+    use blocksuite_playground_doc::read::{
+        BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, SurfaceElement, SurfaceElementKind,
+    };
+    use std::collections::BTreeSet;
+
+    let elements = vec![
+        test_shape("s-in", [10.0, 10.0, 40.0, 40.0]),
+        test_connector("c-to-note", Some("s-in"), Some("note-out")),
+        test_connector("c-to-text", Some("s-in"), Some("et-out")),
+        SurfaceElement {
+            id: "g-1".into(),
+            index: "a2".into(),
+            hidden: false,
+            locked_by_self: false,
+            seed: 3,
+            rotate: 0.0,
+            props: BTreeMap::new(),
+            kind: SurfaceElementKind::Group {
+                children: vec!["s-in".into(), "c-to-note".into(), "c-to-text".into()],
+                title: RichText::default(),
+            },
+        },
+    ];
+
+    let snap = PageSnapshot {
+        doc_id: "doc-group-ep".into(),
+        root: Some(BlockNode {
+            id: "page".into(),
+            flavour: "affine:page".into(),
+            version: Some(1),
+            content: BlockContent::Page {
+                title: RichText::default(),
+            },
+            props: BTreeMap::new(),
+            children: vec![
+                BlockNode {
+                    id: "note-host".into(),
+                    flavour: "affine:note".into(),
+                    version: Some(1),
+                    content: BlockContent::Note {
+                        display_mode: NoteDisplayMode::DocOnly,
+                        xywh: "[0,0,100,100]".into(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    props: BTreeMap::new(),
+                    children: vec![BlockNode {
+                        id: "sr-group".into(),
+                        flavour: "affine:surface-ref".into(),
+                        version: Some(1),
+                        content: BlockContent::SurfaceRef {
+                            reference: "g-1".into(),
+                            ref_flavour: "group".into(),
+                            caption: String::new(),
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![],
+                    }],
+                },
+                BlockNode {
+                    id: "note-out".into(),
+                    flavour: "affine:note".into(),
+                    version: Some(1),
+                    content: BlockContent::Note {
+                        display_mode: NoteDisplayMode::EdgelessOnly,
+                        xywh: "[200,0,200,150]".into(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    props: BTreeMap::new(),
+                    children: vec![BlockNode {
+                        id: "img-out".into(),
+                        flavour: "affine:image".into(),
+                        version: Some(1),
+                        content: BlockContent::Image {
+                            source_id: "blob-out".into(),
+                            width: Some(100.0),
+                            height: Some(80.0),
+                            caption: String::new(),
+                            text_align: None,
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![],
+                    }],
+                },
+                BlockNode {
+                    id: "surface-1".into(),
+                    flavour: "affine:surface".into(),
+                    version: Some(1),
+                    content: BlockContent::Surface {
+                        element_count: elements.len(),
+                        elements,
+                    },
+                    props: BTreeMap::new(),
+                    children: vec![BlockNode {
+                        id: "et-out".into(),
+                        flavour: "affine:edgeless-text".into(),
+                        version: Some(1),
+                        content: BlockContent::EdgelessText {
+                            xywh: "[200,200,120,40]".into(),
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![],
+                    }],
+                },
+            ],
+        }),
+        detached: vec![],
+        surface_ref_registration: Default::default(),
+        lookup: Default::default(),
+    };
+
+    let mut visited = BTreeSet::new();
+    for_each_surface_ref_preview_block(&snap, None, "g-1", "sr-group", |_, block| {
+        for node in block.walk() {
+            visited.insert(node.id.clone());
+        }
+    });
+
+    assert!(
+        !visited.contains("note-out"),
+        "outside Note connector endpoint must not be visited: {visited:?}"
+    );
+    assert!(
+        !visited.contains("img-out"),
+        "children of outside Note connector endpoint must not be visited: {visited:?}"
+    );
+    assert!(
+        visited.contains("et-out"),
+        "outside EdgelessText connector endpoint must still be visited: {visited:?}"
+    );
+}

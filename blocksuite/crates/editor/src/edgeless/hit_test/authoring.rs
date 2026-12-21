@@ -206,6 +206,7 @@ impl Default for EdgelessAuthoringState {
             custom_color_hex: String::new(),
             custom_color_editing: false,
             hovered_note_slice: None,
+            active_note_hover: None,
             note_slicer: None,
             link_picker: None,
             image_ids: BTreeSet::new(),
@@ -240,6 +241,7 @@ impl EdgelessAuthoringState {
     pub fn reset_transient(&mut self) {
         self.gesture = None;
         self.auto_complete_panel = None;
+        self.active_note_hover = None;
         self.space_pan = false;
         self.hover_cursor = None;
     }

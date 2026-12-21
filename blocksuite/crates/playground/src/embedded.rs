@@ -219,6 +219,9 @@ impl PlaygroundView {
         self.dirty_text = None;
         self.context_paste_task = None;
         self.context_menu_target = None;
+        self.dismiss_desktop_link_hover(cx);
+        self.link_hover_pending = None;
+        self.link_hover_timer = None;
         self.overlays.reset();
         self.prune_dangling_selection(window, cx);
     }

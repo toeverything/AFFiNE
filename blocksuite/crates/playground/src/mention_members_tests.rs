@@ -612,10 +612,6 @@ mod tests {
         }
     }
 
-    // ============================================================================
-    // W14-G v2 Regression Tests (Items 1–6)
-    // ============================================================================
-
     struct CountingDirectory {
         inner: Arc<std::sync::RwLock<InMemoryDocDirectory>>,
         resolve_calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -1734,5 +1730,471 @@ mod tests {
             })
             .unwrap();
         });
+    }
+
+    #[test]
+    fn mention_hover_hits_table_cell_and_active_note() {
+        use blocksuite_editor::block_flow::FlowTextLayout;
+        use blocksuite_editor::rich_text::DecorationKind;
+        use ui::{Modifiers, MouseMoveEvent, PlatformInput, point, px};
+
+        fn region_bytes(img: &image::RgbaImage, x: f32, y: f32, w: f32, h: f32) -> Vec<u8> {
+            let iw = img.width() as usize;
+            let ih = img.height() as usize;
+            let bytes = img.as_raw();
+            let x0 = (x.floor().max(0.0) as usize).min(iw);
+            let y0 = (y.floor().max(0.0) as usize).min(ih);
+            let x1 = ((x + w).ceil().max(0.0) as usize).min(iw);
+            let y1 = ((y + h).ceil().max(0.0) as usize).min(ih);
+            let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+            for row in y0..y1 {
+                let start = (row * iw + x0) * 4;
+                let end = (row * iw + x1) * 4;
+                out.extend_from_slice(&bytes[start..end]);
+            }
+            assert!(!out.is_empty(), "empty region ({x},{y},{w},{h})");
+            out
+        }
+
+        setup_test_playground!(_platform, app, win, hw);
+        let dir = seed_fictitious_directory();
+
+        // 1. Table with two sibling cells each having a mention at UTF-16 offset 0..1.
+        let mut table_ids = None;
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                view.set_doc_directory(Box::new(dir.clone()));
+                reset_note_with_blocks(
+                    view,
+                    vec![(
+                        "tbl-m",
+                        BlockSpec::Table {
+                            rows: vec![vec!["@".into(), "@".into()]],
+                        },
+                    )],
+                    100,
+                );
+                let (rid, cid_a, cid_b) = {
+                    let page = view.page().unwrap();
+                    let snap = page.read_page_snapshot().unwrap();
+                    let tbl = snap.block("tbl-m").unwrap();
+                    let blocksuite_playground_doc::read::BlockContent::Table(td) = &tbl.content
+                    else {
+                        panic!("expected table");
+                    };
+                    (
+                        td.rows[0].row_id.clone(),
+                        td.columns[0].column_id.clone(),
+                        td.columns[1].column_id.clone(),
+                    )
+                };
+                sync_view_snapshot(view);
+                assert!(
+                    view.insert_table_cell_mention_chip(
+                        "tbl-m",
+                        &rid,
+                        &cid_a,
+                        0,
+                        1,
+                        "member-lin",
+                        w,
+                        cx
+                    )
+                    .expect("insert cell A mention")
+                );
+                assert!(
+                    view.insert_table_cell_mention_chip(
+                        "tbl-m",
+                        &rid,
+                        &cid_b,
+                        0,
+                        1,
+                        "member-alex",
+                        w,
+                        cx
+                    )
+                    .expect("insert cell B mention")
+                );
+                sync_view_snapshot(view);
+                let _ = view.ensure_layout(680.0, w).unwrap();
+                table_ids = Some((rid, cid_a, cid_b));
+            })
+            .unwrap();
+        });
+        hw.request_frame();
+
+        let (rid, cid_a, cid_b) = table_ids.unwrap();
+        let (box_a, box_b) = app.update(|cx| {
+            win.update(cx, |view, w, _cx| {
+                let layout = view.ensure_layout(680.0, w).unwrap();
+                let blk = layout.block("tbl-m").expect("table block");
+                let (origin, canvas_size) = view.canvas_rect(w);
+                let geom = view.current_page_geometry(f32::from(canvas_size.width));
+                let chip_box = |cid: &str| {
+                    let cell = blk
+                        .body
+                        .table_cells
+                        .find(&rid, cid)
+                        .expect("table cell hit");
+                    let FlowTextLayout::Rich(rich) = &cell.text else {
+                        panic!("expected rich table cell");
+                    };
+                    let deco = rich
+                        .inline_decorations()
+                        .iter()
+                        .find(|d| matches!(d.kind, DecorationKind::MentionChip(..)))
+                        .expect("mention chip in table cell");
+                    let wx = blk.x + cell.text_origin.0 + f32::from(deco.bounds.origin.x);
+                    let wy = blk.y + cell.text_origin.1 + f32::from(deco.bounds.origin.y);
+                    (
+                        f32::from(origin.x) + wx + geom.column_x,
+                        f32::from(origin.y) + wy - view.scroll_y,
+                        f32::from(deco.bounds.size.width),
+                        f32::from(deco.bounds.size.height),
+                    )
+                };
+                (chip_box(&cid_a), chip_box(&cid_b))
+            })
+            .unwrap()
+        });
+
+        let (base_a, base_b) = app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let img = window.render_to_image().expect("baseline table image");
+                (
+                    region_bytes(&img, box_a.0, box_a.1, box_a.2, box_a.3),
+                    region_bytes(&img, box_b.0, box_b.1, box_b.2, box_b.3),
+                )
+            })
+            .unwrap()
+        });
+
+        // Hover Cell A mention chip. Only Cell A must change pixels.
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(box_a.0 + box_a.2 * 0.5), px(box_a.1 + box_a.3 * 0.5)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        _platform.run_until_parked();
+        hw.request_frame();
+
+        let (hover_a, hover_b) = app.update(|cx| {
+            win.update(cx, |view, window, _cx| {
+                let mut paint = blocksuite_editor::block_flow::PagePaint::default();
+                view.paint_link_underline(&mut paint);
+                let bp = paint.blocks.get("tbl-m").expect("table block paint");
+                assert_eq!(
+                    bp.hovered_table_cell,
+                    Some((rid.clone(), cid_a.clone(), 0..1)),
+                    "hovering cell A mention chip must record its (row, col, range)"
+                );
+                assert_eq!(
+                    bp.hovered_link, None,
+                    "table cell mention hover must not populate top-level hovered_link"
+                );
+                let img = window.render_to_image().expect("hovered table image");
+                (
+                    region_bytes(&img, box_a.0, box_a.1, box_a.2, box_a.3),
+                    region_bytes(&img, box_b.0, box_b.1, box_b.2, box_b.3),
+                )
+            })
+            .unwrap()
+        });
+        assert_ne!(
+            hover_a, base_a,
+            "hovered table cell A mention chip pixels must change"
+        );
+        assert_eq!(
+            hover_b, base_b,
+            "sibling table cell B mention chip at same offset 0..1 must stay unchanged"
+        );
+
+        // Exiting the window must clear table mention hover and restore baseline pixels.
+        hw.dispatch_input(PlatformInput::MouseExited(ui::MouseExitEvent {
+            position: point(px(1300.0), px(800.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        _platform.run_until_parked();
+        hw.request_frame();
+        let exited_a = app.update(|cx| {
+            win.update(cx, |view, window, _cx| {
+                let mut paint = blocksuite_editor::block_flow::PagePaint::default();
+                view.paint_link_underline(&mut paint);
+                assert!(
+                    paint
+                        .blocks
+                        .get("tbl-m")
+                        .and_then(|b| b.hovered_table_cell.as_ref())
+                        .is_none(),
+                    "MouseExited must clear table cell hover"
+                );
+                let img = window.render_to_image().expect("table after mouse exit");
+                region_bytes(&img, box_a.0, box_a.1, box_a.2, box_a.3)
+            })
+            .unwrap()
+        });
+        assert_eq!(
+            exited_a, base_a,
+            "MouseExited must restore table cell A pixels to baseline"
+        );
+
+        // 2. Edgeless Active Note mention chip hover and selection pill rendering.
+        let note_id = app.update(|cx| {
+            win.update(cx, |view, _w, cx| {
+                let note_id = reset_note_with_blocks(
+                    view,
+                    vec![(
+                        "p-active-m",
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::Text,
+                            text: "Ping ".into(),
+                        },
+                    )],
+                    200,
+                );
+                view.page_mut()
+                    .unwrap()
+                    .apply_text_delta(
+                        "p-active-m",
+                        "prop:text",
+                        &[
+                            TextDeltaOp::Retain {
+                                retain: 5,
+                                format: None,
+                            },
+                            mention_delta_op("member-alex", None),
+                        ],
+                        201,
+                    )
+                    .unwrap();
+                sync_view_snapshot(view);
+                view.set_mode_immediate(PlaygroundMode::Edgeless, cx);
+                view.set_edgeless_camera(-200.0, -140.0, 0.75, cx);
+                note_id
+            })
+            .unwrap()
+        });
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                assert!(view.edgeless_begin_inline_edit(&note_id, w, cx));
+            })
+            .unwrap()
+        });
+        hw.request_frame();
+        hw.request_frame();
+
+        let active_box = app.update(|cx| {
+            win.update(cx, |view, _w, _cx| {
+                let (_, layout, transform) = view.active_overlay_target().expect("active note");
+                let blk = layout.block("p-active-m").expect("active note paragraph");
+                let text = blk.body.text.as_ref().expect("paragraph text");
+                let FlowTextLayout::Rich(rich) = &text.layout else {
+                    panic!("expected rich paragraph");
+                };
+                let deco = rich
+                    .inline_decorations()
+                    .iter()
+                    .find(|d| matches!(d.kind, DecorationKind::MentionChip(..)))
+                    .expect("mention chip in active note");
+                let rect = blocksuite_editor::block_flow::FlowRect::new(
+                    blk.x + text.x + f32::from(deco.bounds.origin.x),
+                    blk.y + text.y + f32::from(deco.bounds.origin.y),
+                    deco.bounds.size.width.into(),
+                    deco.bounds.size.height.into(),
+                );
+                let sr = transform.expect("edgeless transform").rect_to_screen(&rect);
+                (sr.x, sr.y, sr.w, sr.h)
+            })
+            .unwrap()
+        });
+
+        let active_base = app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let img = window.render_to_image().expect("active note baseline");
+                region_bytes(&img, active_box.0, active_box.1, active_box.2, active_box.3)
+            })
+            .unwrap()
+        });
+
+        // Hover mention chip inside Active Note.
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(
+                px(active_box.0 + active_box.2 * 0.5),
+                px(active_box.1 + active_box.3 * 0.5),
+            ),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        _platform.run_until_parked();
+        hw.request_frame();
+
+        let active_hovered = app.update(|cx| {
+            win.update(cx, |view, window, _cx| {
+                let mut paint = blocksuite_editor::block_flow::PagePaint::default();
+                view.paint_link_underline(&mut paint);
+                assert_eq!(
+                    paint
+                        .blocks
+                        .get("p-active-m")
+                        .and_then(|b| b.hovered_link.clone()),
+                    Some(5..6),
+                    "hovering a mention chip inside an Edgeless Active Note must record its hover range"
+                );
+                assert_eq!(
+                    view.edgeless.authoring.active_note_hover,
+                    Some((note_id.clone(), "p-active-m".into(), None, 5..6)),
+                    "Active Note hover state must be bound to note_id on EdgelessAuthoringState"
+                );
+                let img = window.render_to_image().expect("active note hovered");
+                region_bytes(&img, active_box.0, active_box.1, active_box.2, active_box.3)
+            })
+            .unwrap()
+        });
+        assert_ne!(
+            active_hovered, active_base,
+            "hovered mention chip pixels inside Edgeless Active Note must change"
+        );
+
+        // Exiting the window must clear Active Note mention hover and restore baseline pixels.
+        hw.dispatch_input(PlatformInput::MouseExited(ui::MouseExitEvent {
+            position: point(px(1300.0), px(800.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        _platform.run_until_parked();
+        hw.request_frame();
+        let active_exited = app.update(|cx| {
+            win.update(cx, |view, window, _cx| {
+                assert_eq!(view.edgeless.authoring.active_note_hover, None);
+                let img = window
+                    .render_to_image()
+                    .expect("active note after mouse exit");
+                region_bytes(&img, active_box.0, active_box.1, active_box.2, active_box.3)
+            })
+            .unwrap()
+        });
+        assert_eq!(
+            active_exited, active_base,
+            "MouseExited must restore Active Note mention pixels to baseline"
+        );
+
+        // Re-hover the Active Note mention chip, then verify mode switch clears hover.
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(
+                px(active_box.0 + active_box.2 * 0.5),
+                px(active_box.1 + active_box.3 * 0.5),
+            ),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        _platform.run_until_parked();
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, _w, cx| {
+                assert!(view.edgeless.authoring.active_note_hover.is_some());
+                view.set_mode_immediate(PlaygroundMode::Page, cx);
+                assert_eq!(view.edgeless.authoring.active_note_hover, None);
+                let mut paint = blocksuite_editor::block_flow::PagePaint::default();
+                view.paint_link_underline(&mut paint);
+                assert!(
+                    !paint.blocks.contains_key("p-active-m"),
+                    "mode switch must clear mention hover from paint_link_underline"
+                );
+                view.set_mode_immediate(PlaygroundMode::Edgeless, cx);
+                view.set_edgeless_camera(-200.0, -140.0, 0.75, cx);
+            })
+            .unwrap()
+        });
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                assert!(view.edgeless_begin_inline_edit(&note_id, w, cx));
+            })
+            .unwrap()
+        });
+        hw.request_frame();
+
+        // Re-hover before moving pointer off so the existing move-out assertion still runs.
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(
+                px(active_box.0 + active_box.2 * 0.5),
+                px(active_box.1 + active_box.3 * 0.5),
+            ),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        _platform.run_until_parked();
+        hw.request_frame();
+
+        // Move pointer off chip and select the mention range 5..6 to verify selection pill painting.
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(10.0), px(10.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        _platform.run_until_parked();
+        app.update(|cx| {
+            win.update(cx, |view, w, cx| {
+                assert_eq!(view.edgeless.authoring.active_note_hover, None);
+                view.change_selection(
+                    DocumentSelection {
+                        anchor: DocPoint::new("p-active-m", 5),
+                        focus: DocPoint::new("p-active-m", 6),
+                    },
+                    w,
+                    cx,
+                );
+            })
+            .unwrap()
+        });
+        hw.request_frame();
+
+        let active_selected = app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let img = window.render_to_image().expect("active note selected");
+                region_bytes(&img, active_box.0, active_box.1, active_box.2, active_box.3)
+            })
+            .unwrap()
+        });
+        let brand = app.update(|cx| {
+            win.update(cx, |view, _w, _cx| {
+                let c = ui::Rgba::from(view.theme.palette().brand);
+                (c.r * 255.0, c.g * 255.0, c.b * 255.0)
+            })
+            .unwrap()
+        });
+        let blend_sel = |p: &[u8]| -> [f32; 3] {
+            const A: f32 = 0.22;
+            [
+                p[0] as f32 * (1.0 - A) + brand.0 * A,
+                p[1] as f32 * (1.0 - A) + brand.1 * A,
+                p[2] as f32 * (1.0 - A) + brand.2 * A,
+            ]
+        };
+        let dist = |p: &[u8], q: [f32; 3]| -> f32 {
+            (p[0] as f32 - q[0]).abs() + (p[1] as f32 - q[1]).abs() + (p[2] as f32 - q[2]).abs()
+        };
+        let mut pill_changed = 0usize;
+        let mut closer_to_pill = 0usize;
+        for ((base_px, hover_px), sel_px) in active_base
+            .chunks_exact(4)
+            .zip(active_hovered.chunks_exact(4))
+            .zip(active_selected.chunks_exact(4))
+        {
+            if base_px != hover_px {
+                pill_changed += 1;
+                let err_with_pill = dist(sel_px, blend_sel(hover_px));
+                let err_without_pill = dist(sel_px, blend_sel(base_px));
+                if err_with_pill < err_without_pill {
+                    closer_to_pill += 1;
+                }
+            }
+        }
+        assert!(
+            pill_changed > 0 && closer_to_pill * 2 > pill_changed,
+            "Active Note selection must paint mention pill background via bp.text_selection, not only sel_rects (pill_changed={pill_changed}, closer_to_pill={closer_to_pill})"
+        );
     }
 }

@@ -166,6 +166,13 @@ pub struct EdgelessAuthoringState {
     pub selection: BTreeSet<String>,
     pub gesture: Option<EdgelessGesture>,
     pub inline_edit: Option<EdgelessInlineEdit>,
+    /// Hover target inside an Active Note: `(note_id, block_id, optional (row_id, column_id), utf16_range)`.
+    pub active_note_hover: Option<(
+        String,
+        String,
+        Option<(String, String)>,
+        std::ops::Range<u64>,
+    )>,
     pub space_pan: bool,
     pub hover_cursor: Option<CursorStyle>,
     pub next_id_seq: u64,

@@ -451,7 +451,7 @@ impl PlaygroundView {
         known: Option<&LinkPopupTarget>,
     ) -> (
         Option<(LinkPopupTarget, Option<usize>, bool)>,
-        Option<(String, std::ops::Range<u64>)>,
+        Option<(String, Option<(String, String)>, std::ops::Range<u64>)>,
     ) {
         self.with_overlay_world_at(x, y, window, |layout, wx, wy| {
             let mut mention = None;
@@ -462,19 +462,8 @@ impl PlaygroundView {
                 if let Some(hit) = self.link_or_ref_in_block(block, wx, wy, known) {
                     return Some((Some(hit), None));
                 }
-                if mention.is_none()
-                    && let Some(text) = block.body.text.as_ref()
-                    && let FlowTextLayout::Rich(rich) = &text.layout
-                {
-                    let pt = point(px(wx - block.x - text.x), px(wy - block.y - text.y));
-                    mention = rich
-                        .inline_decorations()
-                        .iter()
-                        .find(|d| {
-                            matches!(d.kind, DecorationKind::MentionChip(..))
-                                && d.bounds.contains(&pt)
-                        })
-                        .map(|d| (block.block_id.clone(), d.source_utf16.clone()));
+                if mention.is_none() {
+                    mention = self.mention_hover_in_block(block, wx, wy);
                 }
             }
             mention.map(|m| (None, Some(m)))
@@ -500,10 +489,12 @@ impl PlaygroundView {
             return;
         }
         if self.mode == PlaygroundMode::Edgeless && self.active_link_note_id().is_none() {
+            let cleared_active = self.edgeless.authoring.active_note_hover.take().is_some();
             if self
                 .link_hover_pending
                 .take()
                 .is_some_and(|s| s.underline.is_some())
+                || cleared_active
             {
                 cx.notify();
             }
@@ -620,7 +611,7 @@ impl PlaygroundView {
     fn underline_link(
         &mut self,
         target: Option<&LinkPopupTarget>,
-        mention_hover: Option<(String, std::ops::Range<u64>)>,
+        mention_hover: Option<(String, Option<(String, String)>, std::ops::Range<u64>)>,
         cx: &mut Context<Self>,
     ) {
         let underline = match target {
@@ -629,17 +620,40 @@ impl PlaygroundView {
                 start_utf16,
                 end_utf16,
                 ..
-            }) if self.mode == PlaygroundMode::Page => {
-                Some((block_id.clone(), *start_utf16 as u64..*end_utf16 as u64))
-            }
+            }) if self.mode == PlaygroundMode::Page => Some((
+                block_id.clone(),
+                None,
+                *start_utf16 as u64..*end_utf16 as u64,
+            )),
             _ => mention_hover,
+        };
+        let active_note_hover = if self.mode == PlaygroundMode::Edgeless
+            && self.overlays.active_text_field().is_none()
+            && let Some(note_id) = self.active_link_note_id()
+        {
+            underline.as_ref().map(|(block_id, cell, range)| {
+                (
+                    note_id.to_owned(),
+                    block_id.clone(),
+                    cell.clone(),
+                    range.clone(),
+                )
+            })
+        } else {
+            None
         };
         let current = self
             .link_hover_pending
             .as_ref()
             .and_then(|state| state.underline.as_ref());
-        if current != underline.as_ref() {
+        let active_changed = self.edgeless.authoring.active_note_hover != active_note_hover;
+        if current != underline.as_ref() || active_changed {
+            let was_watching = self.has_desktop_link_hover_watch();
             self.link_hover_state().underline = underline;
+            self.edgeless.authoring.active_note_hover = active_note_hover;
+            if !was_watching && self.has_desktop_link_hover_watch() {
+                self.link_hover_state().hitbox.set(None);
+            }
             cx.notify();
         }
     }
@@ -649,12 +663,17 @@ impl PlaygroundView {
         if self.overlays.active_text_field().is_some() {
             return;
         }
-        if let Some((block_id, range)) = self
+        if let Some((block_id, table_cell, range)) = self
             .link_hover_pending
             .as_ref()
             .and_then(|state| state.underline.clone())
         {
-            paint.blocks.entry(block_id).or_default().hovered_link = Some(range);
+            let entry = paint.blocks.entry(block_id).or_default();
+            if let Some((row_id, col_id)) = table_cell {
+                entry.hovered_table_cell = Some((row_id, col_id, range));
+            } else {
+                entry.hovered_link = Some(range);
+            }
         }
     }
 
@@ -662,6 +681,7 @@ impl PlaygroundView {
     pub(crate) fn sync_hover_link_popup(&mut self, now_ms: f64) {
         if self.mode == PlaygroundMode::Edgeless && self.active_link_note_id().is_none() {
             self.link_hover_pending = None;
+            self.edgeless.authoring.active_note_hover = None;
             self.link_hover_timer = None;
             self.overlays.close_link_popup(now_ms);
             return;

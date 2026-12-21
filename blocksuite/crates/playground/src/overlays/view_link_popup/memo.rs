@@ -11,13 +11,13 @@ use blocksuite_editor::i18n::Key;
 use blocksuite_playground_doc::{read::RichText, session::split_delta};
 use ui::{
     AnyElement, Context, DispatchPhase, HitboxBehavior, HitboxId, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, Pixels, Point, prelude::*,
+    MouseExitEvent, MouseMoveEvent, Pixels, Point, point, prelude::*, px,
 };
 use y_octo::{Any, TextDeltaOp, TextInsert};
 
 use crate::{
     FormFactor, PlaygroundMode, PlaygroundView,
-    block_flow::FlowLayout,
+    block_flow::{FlowBlock, FlowLayout, FlowTextLayout},
     directory::EditorDocId,
     editor_session::{DocPoint, RangeBlocks},
     rich_text::{DecorationKind, TextBiIndex},
@@ -43,8 +43,8 @@ pub(crate) struct LinkHoverPending {
     pub(super) hitbox: Rc<Cell<Option<HitboxId>>>,
     /// The last target found under the pointer from the start of its decoration.
     pub(super) hover: Option<(LinkReadKey, LinkPopupTarget)>,
-    /// The block and UTF-16 range of the link under the pointer, which the page underlines.
-    pub(super) underline: Option<(String, Range<u64>)>,
+    /// The block, optional table cell `(row_id, column_id)`, and UTF-16 range under the pointer.
+    pub(super) underline: Option<(String, Option<(String, String)>, Range<u64>)>,
     /// The last open hover popup target that the text confirmed.
     confirmed: Option<(LinkReadKey, LinkPopupTarget)>,
     confirmed_page_title: Option<String>,
@@ -420,15 +420,17 @@ impl PlaygroundView {
                 || self
                     .link_hover_pending
                     .as_ref()
-                    .is_some_and(|state| state.transition.is_some()))
+                    .is_some_and(|state| state.transition.is_some() || state.underline.is_some())
+                || self.edgeless.authoring.active_note_hover.is_some())
     }
 
-    fn dismiss_desktop_link_hover(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_desktop_link_hover(&mut self, cx: &mut Context<Self>) {
         let underlined = self
             .link_hover_pending
             .as_mut()
             .and_then(|state| state.underline.take())
             .is_some();
+        let active_hover_cleared = self.edgeless.authoring.active_note_hover.take().is_some();
         let pending = self
             .link_hover_pending
             .as_mut()
@@ -442,7 +444,7 @@ impl PlaygroundView {
             .link_popup()
             .is_some_and(|popup| popup.from_hover)
             && self.overlays.close_link_popup(self.now_ms(cx));
-        if underlined || pending || closed {
+        if underlined || active_hover_cleared || pending || closed {
             cx.notify();
         }
     }
@@ -671,5 +673,55 @@ impl PlaygroundView {
                 ..
             } => self.reference_popup_target(text, block_id, *utf16_offset, page_id),
         }
+    }
+
+    pub(super) fn mention_hover_in_block(
+        &self,
+        block: &FlowBlock,
+        wx: f32,
+        wy: f32,
+    ) -> Option<(String, Option<(String, String)>, Range<u64>)> {
+        if let Some(text) = block.body.text.as_ref()
+            && let FlowTextLayout::Rich(rich) = &text.layout
+        {
+            let pt = point(px(wx - block.x - text.x), px(wy - block.y - text.y));
+            return rich
+                .inline_decorations()
+                .iter()
+                .find(|d| {
+                    matches!(d.kind, DecorationKind::MentionChip(..)) && d.bounds.contains(&pt)
+                })
+                .map(|d| (block.block_id.clone(), None, d.source_utf16.clone()));
+        }
+        if !block.body.table_cells.is_empty() {
+            let local_x = wx - block.x + self.overlays.code_scroll_x(&block.block_id);
+            let local_y = wy - block.y;
+            let cells = &block.body.table_cells;
+            let pad = 1.0_f32.max(2.0 * f32::EPSILON * local_y.abs());
+            if let Some(cell) = cells[cells.in_band(local_y - pad, local_y + pad)]
+                .iter()
+                .find(|c| c.rect.contains(local_x, local_y))
+                && let FlowTextLayout::Rich(rich) = &cell.text
+            {
+                let pt = point(
+                    px(local_x - cell.text_origin.0),
+                    px(local_y - cell.text_origin.1),
+                );
+                return rich
+                    .inline_decorations()
+                    .iter()
+                    .find(|d| {
+                        matches!(d.kind, DecorationKind::MentionChip(..)) && d.bounds.contains(&pt)
+                    })
+                    .map(|d| {
+                        (
+                            block.block_id.clone(),
+                            Some((cell.row_id.clone(), cell.column_id.clone())),
+                            d.source_utf16.clone(),
+                        )
+                    });
+            }
+        }
+        None
     }
 }

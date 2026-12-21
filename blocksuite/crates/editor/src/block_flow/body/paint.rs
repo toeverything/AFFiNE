@@ -148,6 +148,36 @@ impl BlockBody {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some((row_id, col_id, range)) = state.hovered_table_cell.as_ref()
+            && self.prims.len() == 2 * self.table_cells.len()
+        {
+            let cells = match band {
+                Some((top, bottom)) => self.table_cells.in_band(top, bottom),
+                None => 0..self.table_cells.len(),
+            };
+            for idx in cells {
+                let cell = &self.table_cells[idx];
+                self.paint_single_prim(&self.prims[2 * idx], origin, state, window, cx);
+                let hovered =
+                    (*row_id == cell.row_id && *col_id == cell.column_id).then_some(range);
+                if let Prim::Rich { x, y, layout, clip } = &self.prims[2 * idx + 1] {
+                    let text_origin = point(origin.x + px(*x), origin.y + px(*y));
+                    layout.paint_block_at(
+                        text_origin,
+                        clip.map(|clip| clip.bounds(origin)),
+                        hovered,
+                        None,
+                        state.block_selected,
+                        state.focused_comment.as_deref(),
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.paint_single_prim(&self.prims[2 * idx + 1], origin, state, window, cx);
+                }
+            }
+            return;
+        }
         for prim in self.table_prims(band) {
             self.paint_single_prim(prim, origin, state, window, cx);
         }

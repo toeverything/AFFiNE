@@ -612,7 +612,17 @@ pub(super) fn for_each_surface_ref_preview_block(
         && let BlockContent::Surface { elements, .. } = &surf_node.content
     {
         let mut members = group_member_ids_from_indices(elements, &rel_indices);
-        members.extend(selected_connector_endpoints(elements, &rel_indices).map(str::to_owned));
+        members.extend(
+            selected_connector_endpoints(elements, &rel_indices)
+                .filter(|id| {
+                    owner_entry
+                        .descendant_to_spatial
+                        .get(*id)
+                        .and_then(|&sp_idx| owner_entry.spatial.get(sp_idx))
+                        .is_some_and(|sp| sp.is_edgeless_text && sp.id == *id)
+                })
+                .map(str::to_owned),
+        );
         members
     } else {
         return;

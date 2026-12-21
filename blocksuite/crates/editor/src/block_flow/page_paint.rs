@@ -23,6 +23,8 @@ pub struct BlockPaint {
     pub code_scroll_x: f32,
     /// UTF-16 range of the link or inline mention under the pointer in the block's text.
     pub hovered_link: Option<Range<u64>>,
+    /// Table cell `(row_id, column_id, utf16_range)` of the mention under the pointer.
+    pub hovered_table_cell: Option<(String, String, Range<u64>)>,
     /// UTF-16 range of active text selection inside this block (highlights covered mentions).
     pub text_selection: Option<Range<u64>>,
     /// Whether this block is part of a whole-block selection (highlights inline mentions).

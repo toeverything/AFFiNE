@@ -226,6 +226,8 @@ pub fn build_edgeless_layer_prepared(
         remote_presence_overlays,
         authoring_overlays,
         editing_overlay,
+        active_note_hover,
+        active_note_id,
         editing_label_id,
         connector_label_shift,
         mindmap_branch,
@@ -236,6 +238,8 @@ pub fn build_edgeless_layer_prepared(
             None,
             Vec::new(),
             Vec::new(),
+            None,
+            None,
             None,
             None,
             None,
@@ -275,7 +279,13 @@ pub fn build_edgeless_layer_prepared(
             window,
             editing_page_note_id.is_some(),
         );
-        let editing: Option<(String, bool, Vec<FlowRect>, Option<FlowRect>)> = input
+        let editing: Option<(
+            String,
+            bool,
+            Vec<FlowRect>,
+            Option<FlowRect>,
+            std::collections::HashMap<String, std::ops::Range<u64>>,
+        )> = input
             .editing_selection
             .as_ref()
             .and_then(|(editing_id, is_note, sel, focus)| {
@@ -285,6 +295,26 @@ pub fn build_edgeless_layer_prepared(
                     &layout,
                     crate::overlays::TextSelectionStyle::EDGELESS,
                 );
+                let mut text_selections = std::collections::HashMap::new();
+                if *is_note
+                    && !sel.empty()
+                    && let Some((start, end, start_idx, end_idx, _)) = sel.ordered(&layout)
+                {
+                    if start_idx == end_idx {
+                        if start.offset() < end.offset() {
+                            text_selections
+                                .insert(start.block_id.clone(), start.offset()..end.offset());
+                        }
+                    } else {
+                        text_selections.insert(start.block_id.clone(), start.offset()..u64::MAX);
+                        for block in &layout.blocks[start_idx + 1..end_idx] {
+                            text_selections.insert(block.block_id.clone(), 0..u64::MAX);
+                        }
+                        if end.offset() > 0 {
+                            text_selections.insert(end.block_id.clone(), 0..end.offset());
+                        }
+                    }
+                }
                 let caret = sel
                     .empty()
                     .then(|| {
@@ -293,8 +323,22 @@ pub fn build_edgeless_layer_prepared(
                             .and_then(|b| b.caret_rect(focus.caret))
                     })
                     .flatten();
-                Some((editing_id.clone(), *is_note, sel_rects, caret))
+                Some((
+                    editing_id.clone(),
+                    *is_note,
+                    sel_rects,
+                    caret,
+                    text_selections,
+                ))
             });
+        let active_note_hover = state.authoring.active_note_hover.clone();
+        let active_note_id = active_note_hover.as_ref().and_then(|_| {
+            state
+                .authoring
+                .editing_spatial_block()
+                .filter(|(_, is_note)| *is_note)
+                .map(|(id, _)| id.to_owned())
+        });
         let label_id = match &state.authoring.inline_edit {
             Some(EdgelessInlineEdit::Label(ed)) => Some(ed.target.item_id().to_string()),
             _ => None,
@@ -328,6 +372,8 @@ pub fn build_edgeless_layer_prepared(
             remote,
             authoring,
             editing,
+            active_note_hover,
+            active_note_id,
             label_id,
             label_shift,
             branch,
@@ -549,6 +595,19 @@ pub fn build_edgeless_layer_prepared(
                                             bounds: inner_bounds,
                                         },
                                         |window| {
+                                            let active_sel = match editing_overlay {
+                                                Some((ref eid, true, _, _, ref sels))
+                                                    if eid == &note.id =>
+                                                {
+                                                    Some(sels)
+                                                }
+                                                _ => None,
+                                            };
+                                            let note_hover = active_note_id
+                                                .as_deref()
+                                                .filter(|id| *id == note.id)
+                                                .and(active_note_hover.as_ref())
+                                                .filter(|(h_note, _, _, _)| h_note == &note.id);
                                             for block in &note.layout.blocks {
                                                 let origin = point(
                                                     px(note.rect.x + NOTE_CARD_PADDING + block.x),
@@ -559,9 +618,27 @@ pub fn build_edgeless_layer_prepared(
                                                     .as_ref()
                                                     .and_then(|m| m.get(&block.block_id))
                                                     .cloned();
+                                                if let Some(sels) = active_sel {
+                                                    bp.text_selection =
+                                                        sels.get(&block.block_id).cloned();
+                                                }
+                                                if let Some((_, h_block, h_cell, h_range)) =
+                                                    note_hover
+                                                    && h_block == &block.block_id
+                                                {
+                                                    if let Some((row_id, col_id)) = h_cell {
+                                                        bp.hovered_table_cell = Some((
+                                                            row_id.clone(),
+                                                            col_id.clone(),
+                                                            h_range.clone(),
+                                                        ));
+                                                    } else {
+                                                        bp.hovered_link = Some(h_range.clone());
+                                                    }
+                                                }
                                                 block.body.paint(origin, &bp, window, cx);
                                             }
-                                            if let Some((ref eid, true, ref sel_rects, caret)) =
+                                            if let Some((ref eid, true, ref sel_rects, caret, _)) =
                                                 editing_overlay
                                                 && eid == &note.id
                                             {
@@ -619,7 +696,7 @@ pub fn build_edgeless_layer_prepared(
                                     super::paint_edgeless_text_blocks(
                                         et.rect, &et.layout, window, cx,
                                     );
-                                    if let Some((ref eid, false, ref sel_rects, caret)) =
+                                    if let Some((ref eid, false, ref sel_rects, caret, _)) =
                                         editing_overlay
                                         && eid == &et.id
                                     {
