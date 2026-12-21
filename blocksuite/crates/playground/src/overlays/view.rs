@@ -266,7 +266,6 @@ impl PlaygroundView {
             return;
         }
         let now_ms = self.now_ms(cx);
-        let target = self.active_overlay_target();
         let direction = window.layout_direction();
         let capture_equation = matches!(
             event,
@@ -274,20 +273,23 @@ impl PlaygroundView {
                 | OverlayEvent::CloseEquationEditor
                 | OverlayEvent::EquationApply
         );
-        let effects = match &target {
-            Some((snapshot, layout, transform)) => {
-                let local_collapsed = self.flow.local_collapsed.clone();
-                let scene = self.overlay_scene_with_transform(
-                    snapshot,
-                    layout,
-                    direction,
-                    None,
-                    *transform,
-                    &local_collapsed,
-                );
-                self.overlays.handle(event, Some(&scene), now_ms)
+        let effects = {
+            let target = self.active_overlay_target();
+            match &target {
+                Some((snapshot, layout, transform)) => {
+                    let local_collapsed = self.flow.local_collapsed.clone();
+                    let scene = self.overlay_scene_with_transform(
+                        snapshot,
+                        layout,
+                        direction,
+                        None,
+                        *transform,
+                        &local_collapsed,
+                    );
+                    self.overlays.handle(event, Some(&scene), now_ms)
+                }
+                None => self.overlays.handle(event, None, now_ms),
             }
-            None => self.overlays.handle(event, None, now_ms),
         };
         if capture_equation {
             self.capture_equation_snapshot();

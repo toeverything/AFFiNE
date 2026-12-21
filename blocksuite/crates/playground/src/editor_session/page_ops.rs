@@ -153,13 +153,7 @@ impl PlaygroundView {
             ops.push((id.clone(), replacement, same));
         };
         if let [id] = target_ids {
-            if let Some(node) = snapshot
-                .root
-                .iter()
-                .chain(&snapshot.detached)
-                .flat_map(BlockNode::walk)
-                .find(|n| n.id == *id)
-            {
+            if let Some(node) = snapshot.block(id) {
                 push_node(id, &node.flavour);
             }
         } else {
@@ -173,6 +167,7 @@ impl PlaygroundView {
         if ops.is_empty() {
             return Ok(false);
         }
+        drop(snapshot);
         let now = self.now_ms(cx) as u64;
         let page = self.page_mut()?;
         let commit = if let [(old_id, new_id, true)] = ops.as_slice() {
@@ -2266,6 +2261,177 @@ mod tests {
                     .unwrap()
                 );
                 assert!(view.page_mut().unwrap().has_validation_shadow());
+            },
+        );
+    }
+
+    #[test]
+    fn overlay_format_turn_into_drops_target_for_in_place_reuse_and_undo_redo() {
+        with_seeded_view(
+            |page, note| {
+                page.add_block(
+                    "p1",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "hello world".into(),
+                    },
+                    Some(note),
+                    None,
+                    3,
+                )
+                .unwrap();
+            },
+            |view, w, cx| {
+                // Drop any shadow created while `with_seeded_view` cleared the showcase doc,
+                // then re-warm the snapshot cache before capturing `ptr_before`.
+                let _ = view.page_mut().unwrap().inner_mut();
+                view.refresh_document();
+                assert!(!view.page().unwrap().has_validation_shadow());
+                assert!(view.active_overlay_target().is_some());
+
+                let sel = DocumentSelection {
+                    anchor: DocPoint::new("p1", 1),
+                    focus: DocPoint::new("p1", 5),
+                };
+                view.change_selection(sel.clone(), w, cx);
+                let ptr_before = std::sync::Arc::as_ptr(&view.shared_page_snapshot().unwrap());
+
+                view.dispatch_overlay(
+                    crate::overlays::OverlayEvent::FormatTurnInto(SlashCommand::Paragraph(
+                        ParagraphType::H2,
+                    )),
+                    w,
+                    cx,
+                );
+
+                assert!(!view.page().unwrap().has_validation_shadow());
+                let snap_after = view.shared_page_snapshot().unwrap();
+                assert_eq!(ptr_before, std::sync::Arc::as_ptr(&snap_after));
+                assert_eq!(snap_after.block("p1").unwrap().heading_level(), Some(2));
+                // `run_slash_command` collapses the selection to a caret at `focus.offset()`.
+                let caret_after = DocumentSelection::caret(DocPoint::new("p1", 5));
+                assert_eq!(view.editor.selection, Some(caret_after));
+                drop(snap_after);
+
+                view.history(false, w, cx).unwrap();
+                assert_eq!(
+                    view.page_snapshot()
+                        .unwrap()
+                        .block("p1")
+                        .unwrap()
+                        .heading_level(),
+                    None
+                );
+                assert_eq!(view.editor.selection, Some(sel));
+
+                view.history(true, w, cx).unwrap();
+                assert_eq!(
+                    view.page_snapshot()
+                        .unwrap()
+                        .block("p1")
+                        .unwrap()
+                        .heading_level(),
+                    Some(2)
+                );
+                assert!(view.editor.selection.is_some());
+            },
+        );
+    }
+
+    #[test]
+    fn overlay_format_turn_into_preserves_externally_held_snapshot() {
+        with_seeded_view(
+            |page, note| {
+                page.add_block(
+                    "p1",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "hello world".into(),
+                    },
+                    Some(note),
+                    None,
+                    3,
+                )
+                .unwrap();
+            },
+            |view, w, cx| {
+                let _ = view.page_mut().unwrap().inner_mut();
+                assert!(view.active_overlay_target().is_some());
+                view.change_selection(
+                    DocumentSelection {
+                        anchor: DocPoint::new("p1", 0),
+                        focus: DocPoint::new("p1", 5),
+                    },
+                    w,
+                    cx,
+                );
+                let held = view.shared_page_snapshot().unwrap();
+                fn para_text(snap: &PageSnapshot) -> (ParagraphType, &str) {
+                    match &snap.block("p1").unwrap().content {
+                        BlockContent::Paragraph { kind, text, .. } => (*kind, text.plain.as_str()),
+                        other => panic!("expected paragraph, got {other:?}"),
+                    }
+                }
+                assert_eq!(para_text(&held), (ParagraphType::Text, "hello world"));
+
+                view.dispatch_overlay(
+                    crate::overlays::OverlayEvent::FormatTurnInto(SlashCommand::Paragraph(
+                        ParagraphType::H2,
+                    )),
+                    w,
+                    cx,
+                );
+
+                assert_eq!(para_text(&held), (ParagraphType::Text, "hello world"));
+                let snap_after = view.shared_page_snapshot().unwrap();
+                assert_eq!(para_text(&snap_after), (ParagraphType::H2, "hello world"));
+                assert_ne!(
+                    std::sync::Arc::as_ptr(&held),
+                    std::sync::Arc::as_ptr(&snap_after)
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn overlay_format_turn_into_single_block_selection_reuses_snapshot_without_shadow() {
+        with_seeded_view(
+            |page, note| {
+                page.add_block(
+                    "p1",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "hello world".into(),
+                    },
+                    Some(note),
+                    None,
+                    3,
+                )
+                .unwrap();
+            },
+            |view, w, cx| {
+                let _ = view.page_mut().unwrap().inner_mut();
+                view.refresh_document();
+                assert!(!view.page().unwrap().has_validation_shadow());
+                assert!(view.active_overlay_target().is_some());
+                view.editor.selection = None;
+                view.editor.block_selection = vec!["p1".to_string()];
+                view.editor.block_selection_anchor = Some("p1".to_string());
+                view.editor.block_selection_focus = Some("p1".to_string());
+                let ptr_before = std::sync::Arc::as_ptr(&view.shared_page_snapshot().unwrap());
+
+                view.dispatch_overlay(
+                    crate::overlays::OverlayEvent::FormatTurnInto(SlashCommand::Paragraph(
+                        ParagraphType::H2,
+                    )),
+                    w,
+                    cx,
+                );
+
+                assert!(!view.page().unwrap().has_validation_shadow());
+                let snap_after = view.shared_page_snapshot().unwrap();
+                assert_eq!(ptr_before, std::sync::Arc::as_ptr(&snap_after));
+                assert_eq!(snap_after.block("p1").unwrap().heading_level(), Some(2));
             },
         );
     }
