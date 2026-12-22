@@ -6,9 +6,9 @@ use llm_adapter::{
     AttachmentKind, AttachmentSource, ModelFeature, ModelInput, ModelOutput, ModelRequirements, declared_model_matches,
   },
   core::{
-    CoreContent, CoreMessage, CoreRequest, CoreRole, CoreToolChoice, CoreToolDefinition, EmbeddingRequest,
-    ImageOptions, ImageProviderOptions, ImageRequest, ReasoningConfig, RerankCandidate, RerankRequest,
-    StructuredRequest,
+    CoreContent, CoreMessage, CoreRequest, CoreRole, CoreToolChoice, CoreToolChoiceMode, CoreToolDefinition,
+    EmbeddingRequest, ImageOptions, ImageProviderOptions, ImageRequest, ReasoningConfig, RerankCandidate,
+    RerankRequest, StructuredRequest,
   },
   router::{ExecutableRequest, ExecutableResponse, dispatch_prepared_route},
   target::{BackendCredential, BackendOperation, EgressPolicy, prepare_backend_target},
@@ -242,9 +242,7 @@ fn probe_request_for_operation(operation: &str) -> ExecutableRequest {
       } else {
         vec![]
       },
-      tool_choice: (operation == "tool_calling").then_some(CoreToolChoice::Specific {
-        name: "byok_probe".to_string(),
-      }),
+      tool_choice: (operation == "tool_calling").then_some(CoreToolChoice::Mode(CoreToolChoiceMode::Auto)),
       include: None,
       reasoning,
       response_schema: None,
@@ -608,7 +606,7 @@ mod tests {
   }
 
   #[test]
-  fn openai_compatible_probe_smoke_uses_the_selected_dialect() {
+  fn openai_compatible_probes_use_the_selected_dialect_and_auto_tool_choice() {
     let operations = ["chat", "structured", "tool_calling", "embedding", "rerank", "image"];
     let (endpoint, requests, server) = serve_openai_compatible(operations.len() * 2);
 
@@ -665,10 +663,16 @@ mod tests {
       2
     );
     assert!(requests.iter().all(|request| !request.contains("/models")));
-    assert_eq!(
-      requests.iter().filter(|request| request.contains("byok_probe")).count(),
-      2
-    );
+    let tool_requests: Vec<_> = requests
+      .iter()
+      .filter(|request| request.contains("byok_probe"))
+      .collect();
+    assert_eq!(tool_requests.len(), 2);
+    for request in tool_requests {
+      let (_, body) = request.split_once("\r\n\r\n").unwrap();
+      let body: Value = serde_json::from_str(body).unwrap();
+      assert_eq!(body["tool_choice"], "auto");
+    }
     assert!(
       requests
         .iter()
@@ -682,11 +686,20 @@ mod tests {
     responder: F,
   }
 
-  impl<F> RecordingClient<F>
-  where
-    F: Fn(&HttpRequest) -> Value + Send + Sync,
-  {
-    fn new(responder: F) -> Self {
+  impl<F> RecordingClient<F> {
+    fn new(responder: F) -> RecordingClient<impl Fn(&HttpRequest) -> Result<HttpResponse, BackendError>>
+    where
+      F: Fn(&HttpRequest) -> Value + Send + Sync,
+    {
+      RecordingClient::with_responder(move |request: &HttpRequest| {
+        Ok(HttpResponse {
+          status: 200,
+          body: responder(request),
+        })
+      })
+    }
+
+    fn with_responder(responder: F) -> Self {
       Self {
         requests: Mutex::new(Vec::new()),
         responder,
@@ -700,12 +713,12 @@ mod tests {
 
   impl<F> BackendHttpClient for RecordingClient<F>
   where
-    F: Fn(&HttpRequest) -> Value + Send + Sync,
+    F: Fn(&HttpRequest) -> Result<HttpResponse, BackendError> + Send + Sync,
   {
     fn post_json(&self, request: HttpRequest) -> Result<HttpResponse, BackendError> {
-      let body = (self.responder)(&request);
+      let response = (self.responder)(&request);
       self.requests.lock().unwrap().push(request);
-      Ok(HttpResponse { status: 200, body })
+      response
     }
 
     fn post_sse(
@@ -718,7 +731,68 @@ mod tests {
   }
 
   #[test]
-  fn gemini_probes_configure_minimal_thinking_budget_and_decode_thought_signatures() {
+  fn anthropic_tool_probe_uses_auto_and_requires_the_probe_tool_call() {
+    let cases = [
+      ("claude-sonnet-5-5", Some("byok_probe"), "verified", None),
+      ("claude-sonnet-5", Some("byok_probe"), "verified", None),
+      ("claude-sonnet-5-5", None, "failed", Some("invalid_response")),
+      (
+        "claude-sonnet-5-5",
+        Some("other_tool"),
+        "failed",
+        Some("invalid_response"),
+      ),
+    ];
+    for (model, tool, expected_kind, expected_error) in cases {
+      let client = RecordingClient::with_responder(|request: &HttpRequest| {
+        let body = request.body.as_json().unwrap();
+        if model == "claude-sonnet-5-5" && matches!(body["tool_choice"]["type"].as_str(), Some("tool" | "any")) {
+          return Err(BackendError::UpstreamStatus {
+            status: 400,
+            body: "tool_choice: type \"tool\" and \"any\" are not supported for this model.".to_string(),
+          });
+        }
+        let (content, stop_reason) = match tool {
+          Some(name) => (
+            json!({ "type": "tool_use", "id": "call_1", "name": name, "input": {} }),
+            "tool_use",
+          ),
+          None => (json!({ "type": "text", "text": "OK." }), "end_turn"),
+        };
+        Ok(HttpResponse {
+          status: 200,
+          body: json!({
+            "id": "msg_probe",
+            "model": model,
+            "role": "assistant",
+            "content": [content],
+            "stop_reason": stop_reason
+          }),
+        })
+      });
+      let status = dispatch_check(
+        &client,
+        "anthropic",
+        &ByokEndpoint::ProviderDefault,
+        model,
+        "smoke-key".to_string(),
+        "tool_calling",
+        EgressPolicy::PublicOnly,
+      );
+      assert_eq!(status.kind, expected_kind, "{model}/{tool:?}: {:?}", status.error_kind);
+      assert_eq!(status.error_kind.as_deref(), expected_error, "{model}/{tool:?}");
+
+      let requests = client.take_requests();
+      assert_eq!(requests.len(), 1);
+      let body = requests[0].body.as_json().unwrap();
+      assert_eq!(body["tool_choice"], json!({ "type": "auto" }));
+      assert_eq!(body["tools"][0]["name"], "byok_probe");
+      assert_eq!(body["messages"][0]["content"][0]["text"], "Call the byok_probe tool.");
+    }
+  }
+
+  #[test]
+  fn gemini_probes_use_auto_tools_and_decode_responses_with_minimal_thinking() {
     let client = RecordingClient::new(|request| {
       let body = request.body.as_json().unwrap();
       let config = &body["generationConfig"];
@@ -834,6 +908,12 @@ mod tests {
           expected_thinking,
           "{model_id}/{operation}"
         );
+        if operation == "tool_calling" {
+          assert_eq!(
+            body["toolConfig"]["functionCallingConfig"]["mode"], "AUTO",
+            "{model_id}"
+          );
+        }
       }
     }
   }
