@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 
 import {
+  Config,
   CopilotSelectedSourcesFailed,
   CopilotSelectedSourcesLimitExceeded,
   CopilotSelectedSourcesProcessing,
@@ -10,7 +11,10 @@ import {
   metrics,
 } from '../../base';
 import { Models } from '../../models';
-import { type DocumentEmbeddingProjectionInput } from '../../native';
+import type {
+  DocumentEmbeddingProjectionInput,
+  RuntimeEmbeddingWorkerMetrics,
+} from '../../native';
 import { projectDocSearch } from '../utils/blocksuite';
 import { BackendRuntimeProvider } from './provider';
 
@@ -239,7 +243,10 @@ export class BackendRuntimeHousekeepingJob {
 
 @Injectable()
 export class BackendRuntimeSearchJob {
-  constructor(private readonly rt: BackendRuntimeProvider) {}
+  constructor(
+    private readonly rt: BackendRuntimeProvider,
+    private readonly config: Config
+  ) {}
 
   @Cron(CronExpression.EVERY_30_SECONDS, { waitForCompletion: true })
   async reconcileProjection(limit = 100) {
@@ -247,6 +254,7 @@ export class BackendRuntimeSearchJob {
     const startedAt = performance.now();
     try {
       const reconciled = await this.rt.reconcileSearchProjection(limit);
+      if (!this.config.metrics.enabled) return reconciled;
       const status = (await this.rt.searchStatus()) as {
         ready?: boolean;
         state?: string;
@@ -312,6 +320,79 @@ export class BackendRuntimeSearchJob {
     } catch (error) {
       metrics.search.counter('reconcile_failures').add(1);
       throw error;
+    }
+  }
+}
+
+@Injectable()
+export class BackendRuntimeEmbeddingJob {
+  private lastMetrics?: RuntimeEmbeddingWorkerMetrics;
+
+  constructor(
+    private readonly config: Config,
+    private readonly rt: BackendRuntimeProvider
+  ) {}
+
+  @Cron(CronExpression.EVERY_30_SECONDS, { waitForCompletion: true })
+  async sampleQueue() {
+    if (!this.rt.embeddingEnabled()) return;
+    const enabled = this.config.metrics.enabled;
+    this.rt.setEmbeddingMetricsEnabled(enabled);
+    if (!enabled) return;
+
+    this.reportWorkerMetrics(this.rt.embeddingWorkerMetrics());
+    if (
+      !(await this.rt.putRuntimeGateIfAbsent(
+        'embedding:metrics:queue_counts',
+        25_000
+      ))
+    ) {
+      return;
+    }
+    const counts = await this.rt.embeddingQueueSample();
+    metrics.embedding
+      .gauge('oldest_pending_seconds')
+      .record(Number(counts.oldestPendingSeconds));
+    metrics.embedding
+      .gauge('expired_leases')
+      .record(Number(counts.expiredLeases));
+  }
+
+  private reportWorkerMetrics(snap: RuntimeEmbeddingWorkerMetrics) {
+    const previous = this.lastMetrics;
+    this.lastMetrics = snap;
+    const delta = (value: number, before = 0) => Math.max(0, value - before);
+    metrics.embedding.gauge('worker_paused').record(snap.paused ? 1 : 0);
+    metrics.embedding.gauge('worker_active_slots').record(snap.activeSlots);
+
+    for (const [name, key, kind] of [
+      ['documents_processed', 'documents'],
+      ['chunks_committed', 'chunks'],
+      ['worker_errors', 'errors'],
+      ['worker_timeouts', 'timeouts'],
+      ['worker_backpressure', 'backpressure'],
+      ['failures', 'projectionFailures', 'projection'],
+      ['failures', 'indexFailures', 'index'],
+      ['failures', 'terminalFailures', 'terminal'],
+    ] as const) {
+      metrics.embedding
+        .counter(name)
+        .add(delta(snap[key], previous?.[key]), kind ? { kind } : undefined);
+    }
+    for (const stage of Object.keys(
+      snap.stages
+    ) as (keyof typeof snap.stages)[]) {
+      const current = snap.stages[stage];
+      const last = previous?.stages[stage];
+      const runs = delta(current.count, last?.count);
+      const durationMs = delta(current.micros, last?.micros) / 1000;
+      metrics.embedding.counter('stage_runs').add(runs, { stage });
+      metrics.embedding.counter('stage_duration_ms').add(durationMs, { stage });
+      if (runs > 0) {
+        metrics.embedding
+          .gauge('stage_latency_avg_ms')
+          .record(durationMs / runs, { stage });
+      }
     }
   }
 }

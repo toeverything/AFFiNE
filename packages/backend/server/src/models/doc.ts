@@ -45,6 +45,11 @@ export type DocMetaUpsertInput = Pick<
   defaultRole?: DocRole;
 };
 
+type EmptySummaryDoc = Pick<
+  WorkspaceDoc,
+  'workspaceId' | 'docId' | 'lifecycleChangedAt'
+>;
+
 /**
  * Workspace Doc Model
  *
@@ -302,6 +307,34 @@ export class DocModel extends BaseModel {
   }
 
   /**
+   * Batch-check whether root docs (`(workspace_id, guid) = (id, id)`) exist
+   * in either `snapshots` or `updates`.
+   */
+  async existsRootDocs(workspaceIds: string[]): Promise<Set<string>> {
+    const uniqueIds = Array.from(new Set(workspaceIds));
+    if (uniqueIds.length === 0) {
+      return new Set();
+    }
+
+    const rows = await this.db.$queryRaw<{ workspaceId: string }[]>`
+      SELECT input.id AS "workspaceId"
+      FROM unnest(${uniqueIds}::text[]) AS input(id)
+      WHERE EXISTS (
+        SELECT 1
+        FROM "snapshots" s
+        WHERE s."workspace_id" = input.id AND s."guid" = input.id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM "updates" u
+        WHERE u."workspace_id" = input.id AND u."guid" = input.id
+      )
+    `;
+
+    return new Set(rows.map(row => row.workspaceId));
+  }
+
+  /**
    * Delete a doc and it's updates and snapshots.
    */
   @Transactional()
@@ -401,18 +434,7 @@ export class DocModel extends BaseModel {
     docId: string,
     data?: DocMetaUpsertInput
   ) {
-    for (const [key, shared] of [
-      [`storage-workspace:${workspaceId}`, true],
-      [`workspace-doc-update:${workspaceId}/${docId}`, false],
-    ] as const) {
-      for (;;) {
-        const [lock] = await this.db.$queryRaw<
-          { locked: boolean }[]
-        >`SELECT CASE WHEN ${shared} THEN pg_try_advisory_xact_lock_shared(hashtextextended(${key},0)) ELSE pg_try_advisory_xact_lock(hashtextextended(${key},0)) END AS locked`;
-        if (lock.locked) break;
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
-    }
+    await this.lockDocMeta(workspaceId, docId);
     const current = await this.db.workspaceDoc.findUnique({
       where: { workspaceId_docId: { workspaceId, docId } },
       select: { lifecycleState: true },
@@ -759,18 +781,52 @@ export class DocModel extends BaseModel {
       .filter(docId => isOrdinaryWorkspaceDoc(workspaceId, docId));
   }
 
-  async findEmptySummaryDocIds(workspaceId: string) {
-    const rows = await this.db.workspaceDoc.findMany({
+  async findEmptySummaryDocs(workspaceIds: string[]) {
+    if (!workspaceIds.length) return [];
+    return await this.db.$queryRaw<EmptySummaryDoc[]>`
+      SELECT workspace_id AS "workspaceId", page_id AS "docId",
+             lifecycle_changed_at AS "lifecycleChangedAt"
+      FROM workspace_pages
+      WHERE workspace_id IN (${Prisma.join(workspaceIds)})
+        AND page_id <> workspace_id
+        AND summary IS NULL
+        AND lifecycle_state IS NULL
+    `;
+  }
+
+  @Transactional()
+  async fillEmptySummary(
+    { workspaceId, docId, lifecycleChangedAt }: EmptySummaryDoc,
+    { title, summary }: { title: string; summary: string }
+  ) {
+    await this.lockDocMeta(workspaceId, docId);
+    const { count } = await this.db.workspaceDoc.updateMany({
       where: {
         workspaceId,
+        docId,
+        lifecycleChangedAt,
         summary: null,
         lifecycleState: null,
       },
-      select: {
-        docId: true,
-      },
+      data: { title, summary },
     });
-    return rows.map(row => row.docId);
+    if (count) this.event.emit('doc.updated', { workspaceId, docId });
+    return count > 0;
+  }
+
+  private async lockDocMeta(workspaceId: string, docId: string) {
+    for (const [key, shared] of [
+      [`storage-workspace:${workspaceId}`, true],
+      [`workspace-doc-update:${workspaceId}/${docId}`, false],
+    ] as const) {
+      for (;;) {
+        const [lock] = await this.db.$queryRaw<
+          { locked: boolean }[]
+        >`SELECT CASE WHEN ${shared} THEN pg_try_advisory_xact_lock_shared(hashtextextended(${key},0)) ELSE pg_try_advisory_xact_lock(hashtextextended(${key},0)) END AS locked`;
+        if (lock.locked) break;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
   }
 
   // #endregion

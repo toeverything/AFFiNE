@@ -7,11 +7,13 @@ pub(crate) const RUNTIME_MIGRATIONS: &str = include_str!("sql/runtime_migrations
 const EMBEDDING_MIGRATION: &str = include_str!("sql/embedding.sql");
 const EMBEDDING_V2_MIGRATION: &str = include_str!("sql/embedding_v2.sql");
 const EMBEDDING_V3_MIGRATION: &str = include_str!("sql/embedding_v3.sql");
+const EMBEDDING_V4_MIGRATION: &str = include_str!("sql/embedding_v4.sql");
 const SEARCH_PROJECTION_MIGRATION: &str = include_str!("sql/search_projection.sql");
 const SEARCH_PROJECTION_V2_MIGRATION: &str = include_str!("sql/search_projection_v2.sql");
 const SEARCH_PROJECTION_V3_MIGRATION: &str = include_str!("sql/search_projection_v3.sql");
 const SEARCH_PROJECTION_V4_MIGRATION: &str = include_str!("sql/search_projection_v4.sql");
 const SEARCH_PROJECTION_V5_MIGRATION: &str = include_str!("sql/search_projection_v5.sql");
+const SEARCH_PROJECTION_V6_MIGRATION: &str = include_str!("sql/search_projection_v6.sql");
 const EMBEDDING_ADVISORY_LOCK: i64 = 0x4146_4649_4e45_0046;
 const SEARCH_ADVISORY_LOCK: i64 = 0x4146_4649_4e45_0053;
 #[cfg(test)]
@@ -65,12 +67,13 @@ pub(crate) async fn embedding_schema_health(pool: &PgPool) -> RuntimeResult<Embe
     return Ok(EmbeddingHealth::disabled("schema_not_migrated", Some(version)));
   }
   let migrations_ready: bool = sqlx::query_scalar(
-    "SELECT count(*)=3 FROM native_schema_migrations WHERE component='embedding' AND ((version=1 AND checksum=$1) OR \
-     (version=2 AND checksum=$2) OR (version=3 AND checksum=$3))",
+    "SELECT count(*)=4 FROM native_schema_migrations WHERE component='embedding' AND ((version=1 AND checksum=$1) OR \
+     (version=2 AND checksum=$2) OR (version=3 AND checksum=$3) OR (version=4 AND checksum=$4))",
   )
   .bind(migration_checksum(&[EMBEDDING_MIGRATION]))
   .bind(migration_checksum(&[EMBEDDING_V2_MIGRATION]))
   .bind(migration_checksum(&[EMBEDDING_V3_MIGRATION]))
+  .bind(migration_checksum(&[EMBEDDING_V4_MIGRATION]))
   .fetch_one(pool)
   .await
   .map_err(|error| RuntimeError::database("Embedding migration health check failed", error))?;
@@ -83,7 +86,7 @@ pub(crate) async fn embedding_schema_health(pool: &PgPool) -> RuntimeResult<Embe
     state: "ready".to_string(),
     reason: None,
     pgvector_version: Some(version),
-    schema_version: Some(3),
+    schema_version: Some(4),
     worker_running: false,
   })
 }
@@ -99,6 +102,7 @@ pub(crate) async fn migrate_search_tables(pool: &PgPool) -> RuntimeResult<()> {
       (3, &[SEARCH_PROJECTION_V3_MIGRATION]),
       (4, &[SEARCH_PROJECTION_V4_MIGRATION]),
       (5, &[SEARCH_PROJECTION_V5_MIGRATION]),
+      (6, &[SEARCH_PROJECTION_V6_MIGRATION]),
     ],
   )
   .await?;
@@ -121,6 +125,7 @@ async fn migrate_embedding_tables_inner(pool: &PgPool) -> RuntimeResult<Embeddin
       (1, &[EMBEDDING_MIGRATION]),
       (2, &[EMBEDDING_V2_MIGRATION]),
       (3, &[EMBEDDING_V3_MIGRATION]),
+      (4, &[EMBEDDING_V4_MIGRATION]),
     ],
   )
   .await?;
@@ -130,7 +135,7 @@ async fn migrate_embedding_tables_inner(pool: &PgPool) -> RuntimeResult<Embeddin
     state: "ready".to_string(),
     reason: None,
     pgvector_version: Some(version),
-    schema_version: Some(3),
+    schema_version: Some(4),
     worker_running: false,
   })
 }
@@ -239,6 +244,20 @@ fn pgvector_at_least_0_8(version: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(super) async fn embedding_test_schema(url: &str) -> Result<(PgPool, PgPool, String), sqlx::Error> {
+  let admin = PgPool::connect(url).await?;
+  let schema = format!("embedding_test_{}", uuid::Uuid::new_v4().simple());
+  admin.execute(format!("CREATE SCHEMA {schema}").as_str()).await?;
+  let pool = PgPool::connect_with(
+    url
+      .parse::<sqlx::postgres::PgConnectOptions>()?
+      .options([("search_path", format!("{schema},public"))]),
+  )
+  .await?;
+  Ok((admin, pool, schema))
+}
+
+#[cfg(test)]
 mod tests {
   use super::*;
 
@@ -267,6 +286,102 @@ mod tests {
       assert!(EMBEDDING_MIGRATION.contains(&format!("CREATE TABLE {table}")));
     }
     assert!(EMBEDDING_MIGRATION.contains("source_kind IN ('document', 'artifact')"));
+  }
+
+  #[tokio::test]
+  async fn embedding_v4_reuses_prebuilt_indexes_and_replaces_invalid_index() -> anyhow::Result<()> {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return Ok(());
+    };
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let (admin, pool, schema) = embedding_test_schema(&database_url).await?;
+    migrate_component(
+      &pool,
+      "embedding",
+      EMBEDDING_ADVISORY_LOCK,
+      &[
+        (1, &[EMBEDDING_MIGRATION]),
+        (2, &[EMBEDDING_V2_MIGRATION]),
+        (3, &[EMBEDDING_V3_MIGRATION]),
+      ],
+    )
+    .await?;
+    sqlx::query(
+      "INSERT INTO embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,
+         contract_version,health_status)
+       SELECT gen_random_uuid(),n::text,'test','managed','openai','test','test',1,'ready' FROM generate_series(1,2) n",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("CREATE UNIQUE INDEX CONCURRENTLY embedding_indexes_probe_idx ON embedding_indexes ((1))")
+      .execute(&pool)
+      .await
+      .unwrap_err();
+    let valid = "SELECT indisvalid FROM pg_index WHERE indexrelid='embedding_indexes_probe_idx'::regclass";
+    assert!(!sqlx::query_scalar::<_, bool>(valid).fetch_one(&pool).await?);
+    sqlx::raw_sql(EMBEDDING_V4_MIGRATION).execute(&pool).await?;
+    assert!(sqlx::query_scalar::<_, bool>(valid).fetch_one(&pool).await?);
+
+    let identities = "SELECT indexrelid::int8 FROM pg_index WHERE indexrelid IN (
+      'embedding_indexes_probe_idx'::regclass,'embedding_workspace_states_active_index_idx'::regclass,
+      'embedding_projections_index_id_idx'::regclass,'embedding_projections_active_updated_idx'::regclass,
+      'embedding_indexes_inactive_idx'::regclass,'embedding_sources_artifact_active_idx'::regclass) ORDER BY indexrelid";
+    let prebuilt: Vec<i64> = sqlx::query_scalar(identities).fetch_all(&pool).await?;
+    assert_eq!(prebuilt.len(), 6);
+    let mut blocker = pool.begin().await?;
+    sqlx::query(
+      "LOCK TABLE embedding_indexes,embedding_workspace_states,embedding_projections,embedding_sources IN ACCESS \
+       EXCLUSIVE MODE",
+    )
+    .execute(&mut *blocker)
+    .await?;
+    tokio::time::timeout(std::time::Duration::from_secs(2), migrate_embedding_tables_inner(&pool))
+      .await
+      .expect("valid prebuilt indexes must not lock their tables")?;
+    blocker.rollback().await?;
+    let preserved: Vec<i64> = sqlx::query_scalar(identities).fetch_all(&pool).await?;
+    assert_eq!(prebuilt, preserved);
+    pool.close().await;
+    admin.execute(format!("DROP SCHEMA {schema} CASCADE").as_str()).await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn index_migrations_reject_names_used_by_other_tables() -> anyhow::Result<()> {
+    use sqlx::Acquire;
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+      return Ok(());
+    };
+    let _guard = DATABASE_TEST_LOCK.lock().await;
+    let pool = PgPool::connect(&url).await?;
+    migrate_search_tables(&pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql(
+      "CREATE SCHEMA migration_conflict_test;
+       SET LOCAL search_path=migration_conflict_test,public;
+       CREATE TABLE embedding_indexes (id int);
+       CREATE TABLE unrelated (id int);
+       CREATE INDEX embedding_indexes_probe_idx ON unrelated (id);
+       ALTER INDEX search_projection.workspace_states_dirty_schedule RENAME TO wave2_existing_schedule;
+       CREATE TABLE search_projection.migration_conflict_test (id int);
+       CREATE INDEX workspace_states_dirty_schedule ON search_projection.migration_conflict_test (id);",
+    )
+    .execute(&mut *tx)
+    .await?;
+    for (sql, name) in [
+      (EMBEDDING_V4_MIGRATION, "embedding_indexes_probe_idx"),
+      (SEARCH_PROJECTION_V6_MIGRATION, "workspace_states_dirty_schedule"),
+    ] {
+      let mut attempt = tx.begin().await?;
+      let error = sqlx::raw_sql(sql).execute(&mut *attempt).await.unwrap_err();
+      assert!(
+        error.to_string().contains(&format!("Index name {name} is occupied")),
+        "{error}"
+      );
+      attempt.rollback().await?;
+    }
+    tx.rollback().await?;
+    Ok(())
   }
 
   #[tokio::test]
@@ -410,12 +525,13 @@ mod tests {
     .unwrap();
     writer.commit().await.unwrap();
     let health = migration.await.unwrap().unwrap();
-    assert_eq!(health.schema_version, Some(3));
-    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(3));
+    assert_eq!(health.schema_version, Some(4));
+    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(4));
     for (version, sql) in [
       (1, EMBEDDING_MIGRATION),
       (2, EMBEDDING_V2_MIGRATION),
       (3, EMBEDDING_V3_MIGRATION),
+      (4, EMBEDDING_V4_MIGRATION),
     ] {
       sqlx::query(
         "UPDATE native_schema_migrations SET checksum=repeat('0',64) WHERE component='embedding' AND version=$1",
@@ -435,18 +551,19 @@ mod tests {
         .await
         .unwrap();
     }
-    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(3));
+    assert_eq!(embedding_schema_health(&pool).await.unwrap().schema_version, Some(4));
     let applied: Vec<(i32, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
       "SELECT version,checksum,applied_at FROM native_schema_migrations WHERE component='embedding' ORDER BY version",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(applied.len(), 3);
+    assert_eq!(applied.len(), 4);
     for (row, (version, sql)) in applied.iter().zip([
       (1, EMBEDDING_MIGRATION),
       (2, EMBEDDING_V2_MIGRATION),
       (3, EMBEDDING_V3_MIGRATION),
+      (4, EMBEDDING_V4_MIGRATION),
     ]) {
       assert_eq!(row.0, version);
       assert_eq!(row.1, migration_checksum(&[sql]));
@@ -636,7 +753,7 @@ mod tests {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
   }
 
   #[tokio::test]

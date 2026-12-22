@@ -293,6 +293,9 @@ impl SearchRuntime {
       }
     };
     self.observe_provider_request(started);
+    if matches!(&result, Err(RuntimeError::SearchProviderUnavailable)) {
+      self.provider_needs_recheck.store(true, Ordering::Relaxed);
+    }
     result
   }
 
@@ -323,6 +326,9 @@ impl SearchRuntime {
       }
     };
     self.observe_provider_request(started);
+    if matches!(&result, Err(RuntimeError::SearchProviderUnavailable)) {
+      self.provider_needs_recheck.store(true, Ordering::Relaxed);
+    }
     let mut value: serde_json::Value = result?;
     if let Some(buckets) = value.get_mut("buckets").and_then(serde_json::Value::as_array_mut) {
       for bucket in buckets {

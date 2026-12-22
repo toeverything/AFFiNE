@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use sqlx::Row;
 
 use super::{
@@ -28,6 +30,7 @@ struct DocumentTarget {
   source_exists: bool,
   permission_version: i64,
   failed: bool,
+  published: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +48,10 @@ impl DocumentReconcilePhase {
   }
 }
 
-async fn active_document_ids(connection: &mut sqlx::PgConnection, workspace_id: &str) -> RuntimeResult<Vec<String>> {
+async fn active_documents(
+  connection: &mut sqlx::PgConnection,
+  workspace_id: &str,
+) -> RuntimeResult<BTreeMap<String, Option<i64>>> {
   if !workspace_lifecycle_active_in(connection).await? {
     let legacy = load_legacy_workspace_in(connection, workspace_id).await?;
     return Ok(
@@ -53,6 +59,7 @@ async fn active_document_ids(connection: &mut sqlx::PgConnection, workspace_id: 
         .active_doc_ids()
         .into_iter()
         .filter(|id| is_ordinary_workspace_doc(workspace_id, id))
+        .map(|id| (id, None))
         .collect(),
     );
   }
@@ -61,7 +68,7 @@ async fn active_document_ids(connection: &mut sqlx::PgConnection, workspace_id: 
       .await?
       .into_iter()
       .filter(|doc| doc.lifecycle.is_none() && is_ordinary_workspace_doc(workspace_id, &doc.doc_id))
-      .map(|doc| doc.doc_id)
+      .map(|doc| (doc.doc_id, Some(doc.timestamp.timestamp_millis())))
       .collect(),
   )
 }
@@ -73,76 +80,69 @@ async fn converge_document_membership(
   doc_id: &str,
   active_member: bool,
 ) -> RuntimeResult<DocumentTarget> {
-  if active_member {
-    let row = sqlx::query(
-      r#"INSERT INTO search_projection.document_states(
+  let updated = if active_member {
+    sqlx::query(
+      r#"INSERT INTO search_projection.document_states AS state (
            generation_id,workspace_id,doc_id,target_source_version,target_source_exists,target_permission_version
          )
          SELECT $1,$2,$3,nextval('search_projection.source_mutation_version'),true,required_permission_version
          FROM search_projection.workspace_states
          WHERE generation_id=$1 AND workspace_id=$2
          ON CONFLICT(generation_id,workspace_id,doc_id) DO UPDATE SET
-           target_source_version=CASE
-             WHEN NOT search_projection.document_states.target_source_exists
-             THEN EXCLUDED.target_source_version
-             ELSE search_projection.document_states.target_source_version END,
+           target_source_version=CASE WHEN NOT state.target_source_exists
+             THEN EXCLUDED.target_source_version ELSE state.target_source_version END,
            target_source_exists=true,
-           target_permission_version=GREATEST(
-             search_projection.document_states.target_permission_version,
-             EXCLUDED.target_permission_version
-           ),
-           claim_fence=CASE
-             WHEN NOT search_projection.document_states.target_source_exists
-               OR search_projection.document_states.target_permission_version < EXCLUDED.target_permission_version
-             THEN NULL ELSE search_projection.document_states.claim_fence END,
-           lease_owner=CASE
-             WHEN NOT search_projection.document_states.target_source_exists
-               OR search_projection.document_states.target_permission_version < EXCLUDED.target_permission_version
-             THEN NULL ELSE search_projection.document_states.lease_owner END,
-           lease_expires_at=CASE
-             WHEN NOT search_projection.document_states.target_source_exists
-               OR search_projection.document_states.target_permission_version < EXCLUDED.target_permission_version
-             THEN NULL ELSE search_projection.document_states.lease_expires_at END,
-           last_error=CASE
-             WHEN NOT search_projection.document_states.target_source_exists
-             THEN NULL ELSE search_projection.document_states.last_error END,
-           available_at=CASE
-             WHEN NOT search_projection.document_states.target_source_exists
-               OR (search_projection.document_states.last_error IS NULL
-                 AND search_projection.document_states.target_permission_version < EXCLUDED.target_permission_version)
-             THEN now() ELSE search_projection.document_states.available_at END,
+           target_permission_version=GREATEST(state.target_permission_version,EXCLUDED.target_permission_version),
+           claim_fence=NULL, lease_owner=NULL, lease_expires_at=NULL,
+           last_error=CASE WHEN NOT state.target_source_exists THEN NULL ELSE state.last_error END,
+           available_at=CASE WHEN NOT state.target_source_exists OR state.last_error IS NULL
+             THEN now() ELSE state.available_at END,
            updated_at=now()
-         RETURNING target_source_version,target_source_exists,target_permission_version,last_error"#,
+         WHERE NOT state.target_source_exists OR state.target_permission_version < EXCLUDED.target_permission_version
+         RETURNING target_source_version,target_source_exists,target_permission_version,last_error,
+           target_source_version=published_source_version AND target_source_exists=published_source_exists
+             AND target_permission_version=published_permission_version AS published"#,
     )
     .bind(generation_id)
     .bind(workspace_id)
     .bind(doc_id)
-    .fetch_one(&mut *connection)
+    .fetch_optional(&mut *connection)
     .await
-    .map_err(|error| RuntimeError::database("converge live search document membership", error))?;
-    return decode_target(row);
-  }
-
-  let row = sqlx::query(
-    r#"UPDATE search_projection.document_states
-       SET target_source_version=CASE WHEN target_source_exists
-             THEN nextval('search_projection.source_mutation_version') ELSE target_source_version END,
-           target_source_exists=false,
-           claim_fence=CASE WHEN target_source_exists THEN NULL ELSE claim_fence END,
-           lease_owner=CASE WHEN target_source_exists THEN NULL ELSE lease_owner END,
-           lease_expires_at=CASE WHEN target_source_exists THEN NULL ELSE lease_expires_at END,
-           last_error=CASE WHEN target_source_exists THEN NULL ELSE last_error END,
-           available_at=CASE WHEN target_source_exists THEN now() ELSE available_at END,
-           updated_at=now()
-       WHERE generation_id=$1 AND workspace_id=$2 AND doc_id=$3
-       RETURNING target_source_version,target_source_exists,target_permission_version,last_error"#,
-  )
-  .bind(generation_id)
-  .bind(workspace_id)
-  .bind(doc_id)
-  .fetch_one(&mut *connection)
-  .await
-  .map_err(|error| RuntimeError::database("converge removed search document membership", error))?;
+    .map_err(|error| RuntimeError::database("converge live search document membership", error))?
+  } else {
+    sqlx::query(
+      r#"UPDATE search_projection.document_states
+         SET target_source_version=nextval('search_projection.source_mutation_version'),
+             target_source_exists=false,
+             claim_fence=NULL, lease_owner=NULL, lease_expires_at=NULL,
+             last_error=NULL, available_at=now(), updated_at=now()
+         WHERE generation_id=$1 AND workspace_id=$2 AND doc_id=$3 AND target_source_exists
+         RETURNING target_source_version,target_source_exists,target_permission_version,last_error,
+           target_source_version=published_source_version AND target_source_exists=published_source_exists
+             AND target_permission_version=published_permission_version AS published"#,
+    )
+    .bind(generation_id)
+    .bind(workspace_id)
+    .bind(doc_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| RuntimeError::database("converge removed search document membership", error))?
+  };
+  let row = match updated {
+    Some(row) => row,
+    None => sqlx::query(
+      r#"SELECT target_source_version,target_source_exists,target_permission_version,last_error,
+                target_source_version=published_source_version AND target_source_exists=published_source_exists
+                  AND target_permission_version=published_permission_version AS published
+         FROM search_projection.document_states WHERE generation_id=$1 AND workspace_id=$2 AND doc_id=$3"#,
+    )
+    .bind(generation_id)
+    .bind(workspace_id)
+    .bind(doc_id)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| RuntimeError::database("load unchanged search document membership", error))?,
+  };
   decode_target(row)
 }
 
@@ -161,6 +161,9 @@ fn decode_target(row: sqlx::postgres::PgRow) -> RuntimeResult<DocumentTarget> {
       .try_get("target_permission_version")
       .map_err(|error| RuntimeError::database("decode search document permission version", error))?,
     failed: last_error.as_deref() == Some(DOCUMENT_PROJECTION_FAILED),
+    published: row
+      .try_get("published")
+      .map_err(|error| RuntimeError::database("decode search document publication status", error))?,
   })
 }
 
@@ -189,7 +192,8 @@ pub(super) async fn reconcile_documents(
   if claimed.rows_affected() == 0 {
     return Ok(WorkspaceStep::Continue(phase.progress(after_doc_id)));
   }
-  let active_doc_ids = active_document_ids(&mut transaction, context.workspace_id).await?;
+  let active_documents = active_documents(&mut transaction, context.workspace_id).await?;
+  let active_doc_ids = active_documents.keys().cloned().collect::<Vec<_>>();
   let rows = sqlx::query(DOCUMENT_BATCH_SQL)
     .bind(context.workspace_id)
     .bind(context.generation.id)
@@ -227,11 +231,12 @@ pub(super) async fn reconcile_documents(
     if !renew_workspace_lease(context.pool, context.generation.id, context.workspace_id, context.fence).await? {
       return Ok(WorkspaceStep::Continue(phase.progress(after_doc_id)));
     }
-    if target.failed {
+    if target.failed || (target.published && !target.source_exists) {
       after_doc_id = Some(doc_id);
       continue;
     }
-    let matches = if target.source_exists {
+    let matches = if target.published {
+      let source_updated_at = active_documents.get(&doc_id).copied().flatten();
       match provider_projection_matches(
         context.pool,
         context.embedded,
@@ -243,6 +248,8 @@ pub(super) async fn reconcile_documents(
           source_version: target.source_version,
           permission_version: target.permission_version.max(permission_version),
         },
+        source_updated_at,
+        matches!(phase, DocumentReconcilePhase::Source) && source_updated_at.is_some(),
       )
       .await
       {
@@ -270,5 +277,68 @@ pub(super) async fn reconcile_documents(
     Ok(WorkspaceStep::Complete)
   } else {
     Ok(WorkspaceStep::Continue(phase.progress(after_doc_id)))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use sqlx::PgPool;
+  use uuid::Uuid;
+
+  use super::converge_document_membership;
+  use crate::runtime::{backend_runtime::search::SEARCH_TEST_LOCK, migrations::migrate_search_tables};
+
+  #[tokio::test]
+  async fn unchanged_membership_preserves_document_row() {
+    let _guard = SEARCH_TEST_LOCK.lock().await;
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return;
+    };
+    let pool = PgPool::connect(&database_url).await.unwrap();
+    migrate_search_tables(&pool).await.unwrap();
+    let mut transaction = pool.begin().await.unwrap();
+    let generation = Uuid::new_v4();
+    sqlx::query(
+      r#"INSERT INTO search_projection.generations(id,provider,state,config_hash,schema_version)
+         VALUES($1,'embedded','failed',decode(repeat('00',32),'hex'),1)"#,
+    )
+    .bind(generation)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::query(
+      "INSERT INTO search_projection.workspace_states(generation_id,workspace_id,required_permission_version) \
+       VALUES($1,'workspace',4)",
+    )
+    .bind(generation)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    for active in [true, false] {
+      let first = converge_document_membership(&mut transaction, generation, "workspace", "doc", active)
+        .await
+        .unwrap();
+      assert_eq!(first.source_exists, active);
+      sqlx::query("UPDATE search_projection.document_states SET updated_at='2026-01-01 UTC' WHERE generation_id=$1")
+        .bind(generation)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+      let second = converge_document_membership(&mut transaction, generation, "workspace", "doc", active)
+        .await
+        .unwrap();
+      assert_eq!(second.source_version, first.source_version);
+      assert_eq!(second.permission_version, 4);
+      assert!(
+        sqlx::query_scalar::<_, bool>(
+          "SELECT updated_at='2026-01-01 UTC' FROM search_projection.document_states WHERE generation_id=$1",
+        )
+        .bind(generation)
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap()
+      );
+    }
+    transaction.rollback().await.unwrap();
   }
 }

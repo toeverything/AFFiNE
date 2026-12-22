@@ -104,8 +104,8 @@ export class WorkspaceInvitationResolver {
   ) {}
 
   private async assertWorkspaceNameCanInvite(workspaceId: string) {
-    const workspace = await this.workspaceService.getWorkspaceInfo(workspaceId);
-    if (containsUrlOrDomain(workspace.name)) {
+    const name = await this.workspaceService.getWorkspaceName(workspaceId);
+    if (containsUrlOrDomain(name)) {
       throw new ActionForbidden(
         'Workspace names containing links or domains cannot be used to invite members.'
       );

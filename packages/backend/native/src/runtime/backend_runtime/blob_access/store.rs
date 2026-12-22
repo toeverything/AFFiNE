@@ -106,6 +106,22 @@ impl BlobAccessStore {
       .collect()
   }
 
+  pub(super) async fn live_blob_size(
+    transaction: &mut Transaction<'_, Postgres>,
+    workspace_id: &str,
+    key: &str,
+  ) -> RuntimeResult<Option<i64>> {
+    sqlx::query_scalar::<_, i32>(
+      "SELECT size FROM blobs WHERE workspace_id=$1 AND key=$2 AND status='completed' AND deleted_at IS NULL",
+    )
+    .bind(workspace_id)
+    .bind(key)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map(|size| size.map(i64::from))
+    .map_err(|error| RuntimeError::database("load live blob size", error))
+  }
+
   pub(super) async fn page_doc_ids(
     transaction: &mut Transaction<'_, Postgres>,
     workspace_id: &str,

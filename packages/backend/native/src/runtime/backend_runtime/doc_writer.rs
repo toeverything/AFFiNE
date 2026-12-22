@@ -450,6 +450,29 @@ mod tests {
       .bind(&workspace_id)
       .execute(&pool)
       .await?;
+    let pre_generation_rows: i64 =
+      sqlx::query_scalar("SELECT count(*) FROM workspace_sync_permission_generations WHERE workspace_id=$1")
+        .bind(&workspace_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(pre_generation_rows, 0);
+    let initial_generation = runtime
+      .get_sync_permission_generation_v1(workspace_id.clone())
+      .await
+      .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    assert_eq!(initial_generation, 0);
+    let post_generation_rows: i64 =
+      sqlx::query_scalar("SELECT count(*) FROM workspace_sync_permission_generations WHERE workspace_id=$1")
+        .bind(&workspace_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(post_generation_rows, 0);
+    assert!(
+      runtime
+        .get_sync_permission_generation_v1(format!("missing-workspace-{suffix}"))
+        .await
+        .is_err()
+    );
     let user_id = format!("doc-writer-user-{suffix}");
     sqlx::query(
       "INSERT INTO users(id,name,email,registered,email_verified,disabled) VALUES($1,'Doc Writer',$2,true,now(),false)",
@@ -1027,6 +1050,9 @@ mod tests {
         .await?
         .is_empty()
     );
+    let inactive_status = runtime.get_workspace_lifecycle_status_v1(workspace_id.clone()).await?;
+    assert!(!inactive_status.active);
+    assert!(!inactive_status.completed);
     assert!(
       runtime
         .prepare_workspace_lifecycle_migration_v1(workspace_id.clone())
@@ -1066,6 +1092,9 @@ mod tests {
     assert_eq!(changed, 0);
     assert!(runtime.activate_workspace_lifecycle_v1().await?);
     assert!(!runtime.activate_workspace_lifecycle_v1().await?);
+    let active_unmigrated = runtime.get_workspace_lifecycle_status_v1(workspace_id.clone()).await?;
+    assert!(active_unmigrated.active);
+    assert!(!active_unmigrated.completed);
 
     let root_source = y_octo::Doc::with_client(7);
     root_source.get_or_create_text("text")?.insert(0, "ab")?;
@@ -1163,12 +1192,29 @@ mod tests {
         })
         .await?
     );
+    let completed_status = runtime
+      .get_workspace_lifecycle_status_v1(second_workspace.clone())
+      .await?;
+    assert!(completed_status.active);
+    assert!(completed_status.completed);
     assert!(
       runtime
         .prepare_workspace_lifecycle_migration_v1(second_workspace.clone())
         .await?
         .completed
     );
+    sqlx::query(
+      "DELETE FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' AND \
+       scope='global'",
+    )
+    .execute(&pool)
+    .await?;
+    let deactivated_status = runtime
+      .get_workspace_lifecycle_status_v1(second_workspace.clone())
+      .await?;
+    assert!(!deactivated_status.active);
+    assert!(deactivated_status.completed);
+    assert!(runtime.activate_workspace_lifecycle_v1().await?);
     sqlx::query("DELETE FROM workspaces WHERE id=$1")
       .bind(&second_workspace)
       .execute(&pool)

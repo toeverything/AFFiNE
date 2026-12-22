@@ -17,6 +17,7 @@ use crate::runtime::{
 };
 
 const STREAM_TTL: Duration = Duration::from_secs(60);
+const STREAM_REVERIFY_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(not(test))]
 const STREAM_CLEANUP_INTERVAL: Duration = Duration::from_secs(15);
 #[cfg(test)]
@@ -46,12 +47,12 @@ pub struct RuntimeBlobChunkV1 {
 pub(super) struct BlobStream {
   actor_user_id: Option<String>,
   source: SourceIdentity,
-  stamp: String,
   key: String,
   locator: ObjectLocator,
   offset: u64,
   size: u64,
   last_access: Instant,
+  last_verified_at: Instant,
 }
 
 impl BlobAccessService {
@@ -100,7 +101,7 @@ impl BlobAccessService {
     let mut transaction = self.store.begin_snapshot().await?;
     self.authorize_source(&mut transaction, actor_user_id, source).await?;
     let stamp = BlobAccessStore::load_stamp(&mut transaction, source).await?;
-    let (stamp, metadata) = if let Some(refs) = self.cache.lookup(source, &stamp).await {
+    let metadata = if let Some(refs) = self.cache.lookup(source, &stamp).await {
       let referenced = refs.binary_search_by(|candidate| candidate.as_ref().cmp(key)).is_ok();
       let metadata = if referenced {
         Self::live_metadata_in(&mut transaction, source, &verified_key, None, None).await?
@@ -114,7 +115,7 @@ impl BlobAccessService {
       if !referenced {
         return Err(RuntimeError::invalid_input("blob_not_referenced"));
       }
-      (stamp, metadata)
+      metadata
     } else {
       #[cfg(test)]
       self.source_loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -123,8 +124,7 @@ impl BlobAccessService {
         .commit()
         .await
         .map_err(|error| RuntimeError::database("commit blob source snapshot", error))?;
-      let expected_stamp = loaded.stamp.clone();
-      let confirm_stamp = expected_stamp.clone();
+      let confirm_stamp = loaded.stamp.clone();
       let confirm_key = &verified_key;
       #[cfg(test)]
       self.run_before_confirm_hook(_attempt).await;
@@ -148,7 +148,7 @@ impl BlobAccessService {
       let Some(metadata) = resolved else {
         return Err(RuntimeError::invalid_input("blob_not_referenced"));
       };
-      (expected_stamp, metadata)
+      metadata
     };
     if metadata.len() != 1 {
       return Err(RuntimeError::invalid_input("blob_not_completed"));
@@ -162,18 +162,12 @@ impl BlobAccessService {
       .head(&locator)
       .await?
       .ok_or_else(|| RuntimeError::invalid_input("blob_object_not_found"))?;
-    let final_metadata = self
-      .verify_and_metadata(actor_user_id, source, &stamp, &verified_key, None, None)
-      .await?;
-    if final_metadata.len() != 1 {
-      return Err(RuntimeError::invalid_input("blob_not_completed"));
-    }
-    if object.content_length != final_metadata[0].size {
+    if object.content_length != metadata[0].size {
       return Err(RuntimeError::invalid_state("blob_object_size_mismatch"));
     }
-    let size =
-      u64::try_from(final_metadata[0].size).map_err(|_| RuntimeError::invalid_state("blob_object_size_invalid"))?;
+    let size = u64::try_from(metadata[0].size).map_err(|_| RuntimeError::invalid_state("blob_object_size_invalid"))?;
     let stream_id = Uuid::new_v4();
+    let now = Instant::now();
     self.expire_streams().await;
     let mut streams = self.streams.lock().await;
     ensure_stream_capacity(streams.len())?;
@@ -182,19 +176,19 @@ impl BlobAccessService {
       Arc::new(Mutex::new(BlobStream {
         actor_user_id: actor_user_id.map(str::to_string),
         source: source.clone(),
-        stamp,
         key: key.to_string(),
         locator,
         offset: 0,
         size,
-        last_access: Instant::now(),
+        last_access: now,
+        last_verified_at: now,
       })),
     );
     drop(streams);
     Ok(RuntimeAuthorizedBlobV1 {
       stream_id: stream_id.to_string(),
-      mime: final_metadata[0].mime.clone(),
-      size: final_metadata[0].size,
+      mime: metadata[0].mime.clone(),
+      size: metadata[0].size,
       last_modified_ms: object.last_modified_ms,
     })
   }
@@ -223,19 +217,16 @@ impl BlobAccessService {
     }
     let remaining = usize::try_from(stream.size - stream.offset).unwrap_or(usize::MAX);
     let length = remaining.min(STREAM_CHUNK_BYTES);
-    let verified_key = [stream.key.clone().into_boxed_str()];
-    let metadata = self
-      .verify_and_metadata(
-        stream.actor_user_id.as_deref(),
-        &stream.source,
-        &stream.stamp,
-        &verified_key,
-        None,
-        None,
-      )
-      .await?;
-    if metadata.len() != 1 || metadata[0].size != stream.size as i64 {
-      return Err(RuntimeError::invalid_input("blob_not_completed"));
+    if stream.offset == 0 || stream.last_verified_at.elapsed() >= STREAM_REVERIFY_INTERVAL {
+      self
+        .verify_stream_live(
+          stream.actor_user_id.as_deref(),
+          &stream.source,
+          &stream.key,
+          stream.size as i64,
+        )
+        .await?;
+      stream.last_verified_at = Instant::now();
     }
     let body = self
       .storage
@@ -244,19 +235,6 @@ impl BlobAccessService {
       .ok_or_else(|| RuntimeError::invalid_input("blob_object_not_found"))?;
     if body.is_empty() || body.len() > length {
       return Err(RuntimeError::invalid_state("blob_stream_range_invalid"));
-    }
-    let metadata = self
-      .verify_and_metadata(
-        stream.actor_user_id.as_deref(),
-        &stream.source,
-        &stream.stamp,
-        &verified_key,
-        None,
-        None,
-      )
-      .await?;
-    if metadata.len() != 1 || metadata[0].size != stream.size as i64 {
-      return Err(RuntimeError::invalid_input("blob_not_completed"));
     }
     stream.offset += body.len() as u64;
     stream.last_access = Instant::now();
@@ -297,6 +275,13 @@ impl BlobAccessService {
   pub(super) async fn age_stream(&self, stream_id: Uuid, age: Duration) {
     if let Some(stream) = self.streams.lock().await.get(&stream_id).cloned() {
       stream.lock().await.last_access = Instant::now() - age;
+    }
+  }
+
+  #[cfg(test)]
+  pub(super) async fn age_stream_verification(&self, stream_id: Uuid, age: Duration) {
+    if let Some(stream) = self.streams.lock().await.get(&stream_id).cloned() {
+      stream.lock().await.last_verified_at = Instant::now() - age;
     }
   }
 }

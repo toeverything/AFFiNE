@@ -6,7 +6,9 @@ use uuid::Uuid;
 use super::{ActiveGeneration, LEASE_SECONDS, SearchTable, WORKSPACE_RECONCILE_FAILED};
 use crate::runtime::{RuntimeError, RuntimeResult};
 
-const ANTI_ENTROPY_INTERVAL_SECONDS: i64 = 3600;
+const LEGACY_ANTI_ENTROPY_INTERVAL_SECONDS: i64 = 3600;
+const ANTI_ENTROPY_INTERVAL_SECONDS: i64 = 24 * 3600;
+const ANTI_ENTROPY_JITTER_SECONDS: i64 = 3600;
 
 pub(super) struct WorkspaceClaim {
   pub(super) fence: i64,
@@ -330,7 +332,13 @@ pub(super) async fn complete_workspace(
                     OR document.target_source_exists <> document.published_source_exists
                     OR document.target_permission_version <> document.published_permission_version)
               )
-             THEN now()+make_interval(secs=>$5) ELSE now() END,
+             THEN now()+make_interval(secs=>CASE
+               WHEN EXISTS (SELECT 1 FROM storage_reconciliation_checkpoints
+                 WHERE kind='workspace_doc_lifecycle_activation' AND scope='global' AND status='active')
+                 AND EXISTS (SELECT 1 FROM storage_reconciliation_checkpoints
+                   WHERE kind='workspace_doc_lifecycle' AND scope=state.workspace_id AND status='completed')
+               THEN $7::bigint + floor(random() * $8::bigint)::bigint ELSE $5::bigint END)
+             ELSE now() END,
            lease_owner=NULL, lease_expires_at=NULL, last_error=NULL, updated_at=now()
        WHERE state.generation_id=$1 AND state.workspace_id=$2 AND state.claim_fence=$6"#,
   )
@@ -338,8 +346,10 @@ pub(super) async fn complete_workspace(
   .bind(workspace_id)
   .bind(root_revision)
   .bind(permission_version)
-  .bind(ANTI_ENTROPY_INTERVAL_SECONDS)
+  .bind(LEGACY_ANTI_ENTROPY_INTERVAL_SECONDS)
   .bind(fence)
+  .bind(ANTI_ENTROPY_INTERVAL_SECONDS)
+  .bind(ANTI_ENTROPY_JITTER_SECONDS)
   .execute(pool)
   .await
   .map_err(|error| RuntimeError::database("complete search workspace reconcile", error))?;

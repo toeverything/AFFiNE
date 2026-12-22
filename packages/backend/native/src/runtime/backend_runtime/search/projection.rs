@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use tokio::sync::Semaphore;
@@ -18,7 +20,13 @@ pub(super) struct ProjectionInput {
   pub(super) payload: Value,
 }
 
-static SEARCH_PROJECTION_SLOT: Semaphore = Semaphore::const_new(1);
+static SEARCH_PROJECTION_SLOT: LazyLock<Semaphore> = LazyLock::new(|| {
+  Semaphore::new(
+    std::thread::available_parallelism()
+      .map(|n| n.get().clamp(2, 8))
+      .unwrap_or(4),
+  )
+});
 
 pub(in crate::runtime::backend_runtime) async fn project_current_doc<T: Send + 'static>(
   pool: &PgPool,
@@ -243,6 +251,7 @@ mod tests {
       .await
       .unwrap();
 
+    let permits = SEARCH_PROJECTION_SLOT.available_permits();
     let (started, started_rx) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
     let first_pool = pool.clone();
@@ -259,27 +268,16 @@ mod tests {
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
 
-    let (next_started, mut next_started_rx) = tokio::sync::oneshot::channel();
-    let next_pool = pool.clone();
-    let next_id = id.clone();
-    let next = tokio::spawn(async move {
-      project_current_doc(&next_pool, &next_id, &next_id, move |_| {
-        next_started.send(()).unwrap();
-        Ok(())
-      })
-      .await
-    });
-    assert!(
-      tokio::time::timeout(std::time::Duration::from_millis(200), &mut next_started_rx)
-        .await
-        .is_err()
-    );
+    assert_eq!(SEARCH_PROJECTION_SLOT.available_permits(), permits - 1);
     release.send(()).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), next_started_rx)
-      .await
-      .unwrap()
-      .unwrap();
-    assert_eq!(next.await.unwrap().unwrap(), Some(()));
+    let all_permits = tokio::time::timeout(
+      std::time::Duration::from_secs(5),
+      SEARCH_PROJECTION_SLOT.acquire_many(u32::try_from(permits).unwrap()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(all_permits);
     sqlx::query("DELETE FROM snapshots WHERE workspace_id=$1 AND guid=$1")
       .bind(&id)
       .execute(&pool)

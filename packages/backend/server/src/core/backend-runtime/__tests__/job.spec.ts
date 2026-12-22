@@ -22,15 +22,21 @@ import {
   type TestingModule,
 } from '../../../__tests__/utils';
 import {
+  Config,
+  ConfigFactory,
   CopilotSelectedSourcesFailed,
   CopilotSelectedSourcesLimitExceeded,
   CopilotSelectedSourcesProcessing,
   CopilotSelectedSourcesUnavailable,
   DocUpdateInvalid,
   EventBus,
+  metrics,
 } from '../../../base';
 import { Models } from '../../../models';
-import { ServerConfigHandle } from '../../../native';
+import {
+  type RuntimeEmbeddingWorkerMetrics,
+  ServerConfigHandle,
+} from '../../../native';
 import {
   DatabaseDocReader,
   DocStorageModule,
@@ -44,6 +50,7 @@ import {
   BackendRuntimeWorkerModule,
 } from '../index';
 import {
+  BackendRuntimeEmbeddingJob,
   BackendRuntimeEmbeddingService,
   BackendRuntimeHousekeepingJob,
   BackendRuntimeSearchJob,
@@ -64,6 +71,7 @@ interface Context {
     cleanupExpiredRuntimeGates: Sinon.SinonStub;
     cleanupExpiredRollingQuota: Sinon.SinonStub;
     cleanupUnreferencedArtifacts: Sinon.SinonStub;
+    embeddingEnabled: Sinon.SinonStub;
     embeddingHealth: Sinon.SinonStub;
     syncEmbeddingState: Sinon.SinonStub;
     executeAuthSessionCommandV1: Sinon.SinonStub;
@@ -74,6 +82,85 @@ interface Context {
 }
 
 const test = ava.serial as TestFn<Context>;
+
+test('embedding reports per-Pod deltas and gates only the database sample', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const add = sandbox.stub();
+  const record = sandbox.stub();
+  sandbox.stub(metrics.embedding, 'counter').returns({ add });
+  sandbox.stub(metrics.embedding, 'gauge').returns({ record });
+  const stage = { count: 2, micros: 12000 };
+  const snap: RuntimeEmbeddingWorkerMetrics = {
+    enabled: true,
+    stages: {
+      probe: stage,
+      claim: stage,
+      materialize: stage,
+      provider: stage,
+      commit: stage,
+      gc: stage,
+    },
+    paused: false,
+    activeSlots: 2,
+    documents: 4,
+    chunks: 8,
+    projectionFailures: 0,
+    indexFailures: 1,
+    terminalFailures: 0,
+    errors: 0,
+    timeouts: 0,
+    backpressure: 1,
+  };
+  const rt = {
+    embeddingEnabled: sandbox.stub().returns(true),
+    setEmbeddingMetricsEnabled: sandbox.stub(),
+    embeddingWorkerMetrics: sandbox.stub().returns(snap),
+    putRuntimeGateIfAbsent: sandbox.stub().resolves(false),
+    embeddingQueueSample: sandbox
+      .stub()
+      .resolves({ oldestPendingSeconds: 19n, expiredLeases: 3n }),
+  };
+  const flags = { enabled: false };
+  const pod = () =>
+    new BackendRuntimeEmbeddingJob(
+      { metrics: flags } as Config,
+      rt as unknown as BackendRuntimeProvider
+    );
+  const first = pod();
+  await first.sampleQueue();
+  t.true(rt.setEmbeddingMetricsEnabled.calledOnceWithExactly(false));
+  t.true(
+    rt.embeddingWorkerMetrics.notCalled &&
+      rt.putRuntimeGateIfAbsent.notCalled &&
+      rt.embeddingQueueSample.notCalled
+  );
+
+  flags.enabled = true;
+  await first.sampleQueue();
+  t.true(add.calledWithExactly(2, { stage: 'probe' }));
+  t.true(record.calledWithExactly(6, { stage: 'gc' }));
+  t.true(rt.embeddingQueueSample.notCalled);
+  rt.embeddingWorkerMetrics.returns({
+    ...snap,
+    stages: { ...snap.stages, probe: { ...stage, count: 3, micros: 28000 } },
+  });
+  rt.putRuntimeGateIfAbsent.onSecondCall().resolves(true);
+  await first.sampleQueue();
+  t.true(add.calledWithExactly(1, { stage: 'probe' }));
+  t.true(record.calledWithExactly(16, { stage: 'probe' }));
+  t.true(record.calledWithExactly(19) && record.calledWithExactly(3));
+  add.resetHistory();
+  await pod().sampleQueue();
+  t.true(add.calledWithExactly(3, { stage: 'probe' }));
+  t.true(
+    rt.putRuntimeGateIfAbsent.alwaysCalledWithExactly(
+      'embedding:metrics:queue_counts',
+      25000
+    )
+  );
+  t.true(rt.embeddingQueueSample.calledOnce);
+});
 
 test.before(async t => {
   const snapshot = readFileSync(
@@ -87,6 +174,7 @@ test.before(async t => {
     cleanupExpiredRuntimeGates: Sinon.stub(),
     cleanupExpiredRollingQuota: Sinon.stub(),
     cleanupUnreferencedArtifacts: Sinon.stub(),
+    embeddingEnabled: Sinon.stub().returns(false),
     embeddingHealth: Sinon.stub().resolves({ enabled: true }),
     syncEmbeddingState: Sinon.stub(),
     executeAuthSessionCommandV1: Sinon.stub().resolves({}),
@@ -169,10 +257,101 @@ function createDocRunner(
     service,
     module.get(StorageRuntimeProvider),
     module.get(DocStorageOptions),
-    module.get(EventBus)
+    module.get(EventBus),
+    module.get(Config)
   );
   return { runner, service };
 }
+
+test('document and search jobs sample only when metrics are enabled', async t => {
+  const { module, runtime, searchJob } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { runner } = createDocRunner(module, backend);
+  const sandbox = Sinon.createSandbox();
+  const factory = module.get(ConfigFactory);
+  const previous = factory.config.metrics.enabled;
+  t.teardown(() => {
+    factory.override({ metrics: { enabled: previous } });
+    runtime.searchEnabled.returns(false);
+    sandbox.restore();
+  });
+  const work = [
+    sandbox.stub(backend, 'runWorkspaceLifecycleMigrationsV1'),
+    sandbox.stub(runner, 'compactPendingDocUpdates'),
+    sandbox.stub(runner, 'syncEmbeddingDocuments'),
+    sandbox.stub(runner, 'fixEmptySummaries'),
+  ];
+  const count = sandbox.stub(runner, 'recordPendingDocUpdatesCount');
+  runtime.searchEnabled.returns(true);
+  for (const [step, enabled] of [false, true, false].entries()) {
+    factory.override({ metrics: { enabled } });
+    await runner.run();
+    t.true(work.every(stub => stub.callCount === step + 1));
+    t.is(await searchJob.reconcileProjection(7), 2);
+    t.true(runtime.reconcileSearchProjection.alwaysCalledWithExactly(7));
+    t.is(count.callCount, Number(step > 0));
+    t.is(runtime.searchStatus.callCount, Number(step > 0));
+  }
+});
+
+test('summary repair batches each sid page and continues after a document error', async t => {
+  const { module } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { runner } = createDocRunner(module, backend);
+  const { workspace, doc } = module.get(Models);
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const page = Array.from({ length: 100 }, (_, i) => ({
+    id: `workspace-${i + 1}`,
+    sid: i + 1,
+  }));
+  const last = { id: 'workspace-101', sid: 101 };
+  const list = sandbox.stub(workspace, 'list');
+  const pages = [page, [last]] as Awaited<ReturnType<typeof workspace.list>>[];
+  list.resolves(pages[0]).onSecondCall().resolves(pages[1]);
+  const sources = [
+    [page[1].id, 'second'],
+    [page[0].id, 'first'],
+    [last.id, 'last'],
+  ].map(([workspaceId, docId]) => ({
+    workspaceId,
+    docId,
+    lifecycleChangedAt: null,
+  }));
+  const find = sandbox.stub(doc, 'findEmptySummaryDocs').resolves([]);
+  find.onFirstCall().resolves(sources.slice(0, 2));
+  find.onSecondCall().resolves(sources.slice(2));
+  const read = sandbox
+    .stub(module.get(DatabaseDocReader), 'getDocContent')
+    .resolves({ title: 'Title', summary: 'Summary' });
+  read.withArgs(page[0].id, 'first').rejects();
+  sandbox
+    .stub(doc, 'fillEmptySummary')
+    .resolves(false)
+    .onFirstCall()
+    .resolves(true);
+  for (const [cursor, workspaces, fixed] of [
+    [0, page, 1],
+    [100, [last], 0],
+    [0, page, 0],
+  ] as const) {
+    t.deepEqual(await runner.fixEmptySummaries(), {
+      scanned: workspaces.length,
+      fixed,
+    });
+    t.deepEqual(list.lastCall.args[0], { sid: { gt: cursor } });
+    t.deepEqual(
+      find.lastCall.args[0],
+      workspaces.map(({ id }) => id)
+    );
+  }
+  t.is(find.callCount, 3);
+  t.deepEqual(read.args, [
+    [page[0].id, 'first'],
+    [page[1].id, 'second'],
+    [last.id, 'last'],
+  ]);
+});
 
 test('embedding skips a broken legacy workspace before the batch limit and retries it after repair', async t => {
   const { module } = t.context;

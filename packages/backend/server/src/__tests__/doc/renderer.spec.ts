@@ -82,5 +82,3 @@ test.skip('should render correct mobile html', async t => {
     )
   );
 });
-
-test.todo('should render correct page preview');

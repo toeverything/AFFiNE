@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{
   BackendRuntime, PermissionAuthorizer, RuntimeError, invalidate_seat_usage, load_decision_time, lock_seat_rows,
-  occupied_seats, resolve_quota_charge, seat::lock_seat_changes, seat_denial,
+  occupied_seats, resolve_quota_charge, seat::with_seat_changes, seat_denial,
 };
 use crate::runtime::{
   napi_error,
@@ -42,24 +42,26 @@ impl BackendRuntime {
       self.config()?.deployment,
       self.permission_telemetry.clone(),
     );
-    let mut connection = lock_seat_changes(&pool, &input.workspace_id).await?;
-    self
-      .refresh_seat_admission_license(&mut connection, &input.workspace_id)
-      .await?;
-    let (decision, requested) = self
-      .reserve_workspace_seats(&mut connection, &input, &emails, &authorizer)
-      .await?;
-    if !decision.allowed
-      && self
-        .sync_workspace_seats(&mut connection, &input.workspace_id, requested)
-        .await?
-    {
-      return self
-        .reserve_workspace_seats(&mut connection, &input, &emails, &authorizer)
-        .await
-        .map(|(decision, _)| decision);
-    }
-    Ok(decision)
+    with_seat_changes(&pool, &input.workspace_id, async |connection| {
+      self
+        .refresh_seat_admission_license(connection, &input.workspace_id)
+        .await?;
+      let (decision, requested) = self
+        .reserve_workspace_seats(connection, &input, &emails, &authorizer)
+        .await?;
+      if !decision.allowed
+        && self
+          .sync_workspace_seats(connection, &input.workspace_id, requested)
+          .await?
+      {
+        return self
+          .reserve_workspace_seats(connection, &input, &emails, &authorizer)
+          .await
+          .map(|(decision, _)| decision);
+      }
+      Ok(decision)
+    })
+    .await
   }
 }
 

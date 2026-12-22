@@ -1,57 +1,46 @@
-use chrono::Utc;
-use sqlx::{PgPool, Row};
+use std::fmt::Write;
+
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-  ChunkLocator, EmbeddingFailure, EmbeddingGcResult, EmbeddingQueueCounts, FailureClass, IndexProbeClaim,
-  MaterializedChunk, ProjectionClaim, RuntimeError, RuntimeResult, validate_vectors,
+  ChunkLocator, EmbeddingFailure, EmbeddingGcResult, FailureClass, IndexProbeClaim, MaterializedChunk, ProjectionClaim,
+  RuntimeError, RuntimeResult,
+  claim::{SQL_NOT_PAUSED, with_pause_gate},
+  validate_vectors,
 };
 
-pub(super) async fn queue_counts(pool: &PgPool) -> RuntimeResult<EmbeddingQueueCounts> {
-  sqlx::query_as(
+pub(super) async fn queue_sample(pool: &PgPool) -> RuntimeResult<(i64, i64)> {
+  let mut transaction = pool
+    .begin()
+    .await
+    .map_err(|error| RuntimeError::database("begin embedding queue sample failed", error))?;
+  sqlx::query("SET LOCAL statement_timeout = '3s'")
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| RuntimeError::database("set embedding queue sample timeout failed", error))?;
+  let sample = sqlx::query_as(
     r#"SELECT
-      count(*) FILTER (
-        WHERE projection.status='pending' AND source.deleted_at IS NULL AND NOT (
-          source.source_kind='document' AND EXISTS(
+      (SELECT count(*)::bigint FROM embedding_projections
+        WHERE status='running' AND lease_until<=(SELECT clock_timestamp())),
+      coalesce((
+        SELECT extract(epoch FROM clock_timestamp()-projection.updated_at)::bigint
+        FROM embedding_projections projection JOIN embedding_sources source ON source.id=projection.source_id
+        WHERE projection.status IN ('pending','retry_wait','running') AND source.deleted_at IS NULL
+          AND NOT (source.source_kind='document' AND EXISTS(
             SELECT 1 FROM ai_workspace_ignored_docs ignored
-            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
-          )))::bigint AS pending,
-      count(*) FILTER (WHERE projection.status='running')::bigint AS running,
-      count(*) FILTER (
-        WHERE projection.status='retry_wait' AND source.deleted_at IS NULL AND NOT (
-          source.source_kind='document' AND EXISTS(
-            SELECT 1 FROM ai_workspace_ignored_docs ignored
-            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
-          )))::bigint AS retry_wait,
-      count(*) FILTER (WHERE projection.status='ready' AND source.deleted_at IS NULL)::bigint AS ready,
-      count(*) FILTER (WHERE projection.status='failed' AND source.deleted_at IS NULL)::bigint AS failed,
-      count(*) FILTER (WHERE projection.status='running' AND projection.lease_until<=clock_timestamp())::bigint AS expired_leases,
-      coalesce(extract(epoch FROM clock_timestamp()-min(projection.updated_at) FILTER(
-        WHERE projection.status IN('pending','retry_wait','running') AND source.deleted_at IS NULL AND NOT (
-          source.source_kind='document' AND EXISTS(
-            SELECT 1 FROM ai_workspace_ignored_docs ignored
-            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key
-          )))),0)::bigint AS oldest_pending_seconds,
-      (SELECT count(*)::bigint FROM embedding_chunks chunk
-        JOIN embedding_workspace_states state ON state.workspace_id=chunk.workspace_id
-          AND state.active_index_id=chunk.index_id AND state.runtime_state='active'
-        JOIN embedding_projections projection ON projection.source_id=chunk.source_id
-          AND projection.index_id=chunk.index_id
-          AND projection.active_generation_token=chunk.generation_token) AS active_vector_rows,
-      (SELECT count(*)::bigint FROM embedding_chunks chunk
-        LEFT JOIN embedding_workspace_states state ON state.workspace_id=chunk.workspace_id
-          AND state.active_index_id=chunk.index_id AND state.runtime_state='active'
-        WHERE state.workspace_id IS NULL) AS inactive_vector_rows,
-      pg_total_relation_size('embedding_chunks_hnsw')::bigint AS index_bytes,
-      (SELECT count(*)::bigint FROM embedding_indexes WHERE health_status='retry_wait') AS retrying_indexes,
-      (SELECT coalesce(max(extract(epoch FROM next_probe_at-clock_timestamp())),0)::bigint
-        FROM embedding_indexes WHERE health_status='retry_wait') AS max_index_retry_seconds
-    FROM embedding_projections projection
-    JOIN embedding_sources source ON source.id=projection.source_id"#,
+            WHERE ignored.workspace_id=source.workspace_id AND ignored.doc_id=source.source_key))
+        ORDER BY projection.updated_at ASC LIMIT 1
+      ),0)::bigint"#,
   )
-  .fetch_one(pool)
+  .fetch_one(&mut *transaction)
   .await
-  .map_err(|error| RuntimeError::database("load embedding queue counts failed", error))
+  .map_err(|error| RuntimeError::database("sample embedding queue failed", error))?;
+  transaction
+    .commit()
+    .await
+    .map_err(|error| RuntimeError::database("commit embedding queue sample failed", error))?;
+  Ok(sample)
 }
 
 pub(super) async fn workspace_progress(pool: &PgPool, workspace_id: &str) -> RuntimeResult<(i64, i64)> {
@@ -85,35 +74,90 @@ pub(super) async fn workspace_progress(pool: &PgPool, workspace_id: &str) -> Run
   .map_err(|error| RuntimeError::database("load embedding workspace progress failed", error))
 }
 
+async fn begin_probe_update(pool: &PgPool) -> RuntimeResult<Transaction<'_, Postgres>> {
+  let mut transaction = pool
+    .begin()
+    .await
+    .map_err(|error| RuntimeError::database("begin embedding probe update failed", error))?;
+  sqlx::query("SET LOCAL statement_timeout = '5s'")
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| RuntimeError::database("set embedding probe update timeout failed", error))?;
+  Ok(transaction)
+}
+
 pub(super) async fn complete_index_probe(pool: &PgPool, claim: &IndexProbeClaim) -> RuntimeResult<()> {
+  let mut transaction = begin_probe_update(pool).await?;
   sqlx::query(
-    "UPDATE embedding_indexes SET \
-     health_status='ready',failure_count=0,next_probe_at=NULL,probe_lease_owner=NULL,probe_lease_until=NULL,\
-     last_error_code=NULL,updated_at=now() WHERE id=$1 AND probe_lease_owner=$2",
+    r#"WITH completed AS (
+      UPDATE embedding_indexes SET health_status='ready',failure_count=0,next_probe_at=NULL,
+        probe_lease_owner=NULL,probe_lease_until=NULL,last_error_code=NULL,updated_at=now()
+      WHERE id=$1 AND probe_lease_owner=$2 AND probe_lease_until>statement_timestamp()
+      RETURNING id,route_source,fingerprint
+    ), peers AS MATERIALIZED (
+      SELECT peer.id FROM embedding_indexes peer JOIN completed
+        ON peer.fingerprint=completed.fingerprint AND peer.id<>completed.id
+      WHERE $3 AND completed.route_source='managed' AND peer.route_source='managed'
+        AND peer.health_status='retry_wait'
+        AND (peer.probe_lease_until IS NULL OR peer.probe_lease_until<=statement_timestamp())
+      FOR UPDATE OF peer SKIP LOCKED LIMIT 5000
+    )
+    UPDATE embedding_indexes peer SET health_status='ready',failure_count=0,next_probe_at=NULL,
+      probe_lease_owner=NULL,probe_lease_until=NULL,last_error_code=NULL,updated_at=now()
+    FROM peers WHERE peer.id=peers.id"#,
   )
   .bind(claim.id)
   .bind(&claim.probe_lease_owner)
-  .execute(pool)
+  .bind(claim.route_source == "managed")
+  .execute(&mut *transaction)
   .await
   .map_err(|error| RuntimeError::database("complete embedding index probe failed", error))?;
-  Ok(())
+  transaction
+    .commit()
+    .await
+    .map_err(|error| RuntimeError::database("commit embedding probe completion failed", error))
 }
 
-pub(super) async fn fail_index_probe(pool: &PgPool, claim: &IndexProbeClaim, code: &str) -> RuntimeResult<()> {
+pub(super) async fn fail_index_probe(
+  pool: &PgPool,
+  claim: &IndexProbeClaim,
+  code: &str,
+  fanout_peers: bool,
+) -> RuntimeResult<()> {
+  let mut transaction = begin_probe_update(pool).await?;
   sqlx::query(
-    r#"UPDATE embedding_indexes SET health_status='retry_wait',failure_count=failure_count+1,
-    next_probe_at=clock_timestamp()+least(interval '6 hours',interval '5 seconds'*
-      power(2,least(failure_count,12))*(0.8+(abs(hashtext(id::text))%41)/100.0)),
-    probe_lease_owner=NULL,probe_lease_until=NULL,last_error_code=$3,updated_at=now()
-    WHERE id=$1 AND probe_lease_owner=$2"#,
+    r#"WITH failed AS (
+      UPDATE embedding_indexes SET health_status='retry_wait',failure_count=failure_count+1,
+        next_probe_at=clock_timestamp()+least(interval '6 hours',interval '5 seconds'*
+          power(2,least(failure_count,12))*(0.8+(abs(hashtext(id::text)::bigint)%41)/100.0))
+          +CASE WHEN $4 AND route_source='managed' THEN interval '1 millisecond' ELSE interval '0' END,
+        probe_lease_owner=NULL,probe_lease_until=NULL,last_error_code=$3,updated_at=now()
+      WHERE id=$1 AND probe_lease_owner=$2 AND probe_lease_until>statement_timestamp()
+      RETURNING id,route_source,fingerprint,next_probe_at
+    ), peers AS MATERIALIZED (
+      SELECT peer.id,failed.next_probe_at FROM embedding_indexes peer JOIN failed
+        ON peer.fingerprint=failed.fingerprint AND peer.id<>failed.id
+      WHERE $4 AND failed.route_source='managed' AND peer.route_source='managed'
+        AND peer.health_status='retry_wait'
+        AND (peer.next_probe_at IS NULL OR peer.next_probe_at<failed.next_probe_at)
+        AND (peer.probe_lease_until IS NULL OR peer.probe_lease_until<=statement_timestamp())
+      FOR UPDATE OF peer SKIP LOCKED LIMIT 5000
+    )
+    UPDATE embedding_indexes peer SET next_probe_at=peers.next_probe_at-interval '1 millisecond',
+      probe_lease_owner=NULL,probe_lease_until=NULL,last_error_code=$3,updated_at=now()
+    FROM peers WHERE peer.id=peers.id"#,
   )
   .bind(claim.id)
   .bind(&claim.probe_lease_owner)
   .bind(code)
-  .execute(pool)
+  .bind(fanout_peers && claim.route_source == "managed")
+  .execute(&mut *transaction)
   .await
   .map_err(|error| RuntimeError::database("fail embedding index probe failed", error))?;
-  Ok(())
+  transaction
+    .commit()
+    .await
+    .map_err(|error| RuntimeError::database("commit embedding probe failure failed", error))
 }
 
 pub(super) async fn commit_token(
@@ -134,51 +178,75 @@ pub(super) async fn commit_token(
     .begin()
     .await
     .map_err(|error| RuntimeError::database("embedding token transaction failed", error))?;
-  for chunk in chunks {
-    insert_chunk(&mut transaction, token, claim, chunk).await?;
-  }
-  let state =
-    sqlx::query("SELECT active_index_id,index_epoch FROM embedding_workspace_states WHERE workspace_id=$1 FOR UPDATE")
-      .bind(&claim.workspace_id)
-      .fetch_one(&mut *transaction)
-      .await
-      .map_err(|error| RuntimeError::database("lock embedding workspace commit fence failed", error))?;
-  let source = sqlx::query(
-    "SELECT content_revision,descriptor_revision,recipe_revision,deleted_at FROM embedding_sources WHERE id=$1 FOR \
-     UPDATE",
+  let current: bool = sqlx::query_scalar(
+    r#"SELECT EXISTS (
+      SELECT 1 FROM embedding_workspace_states state
+      JOIN embedding_sources source ON source.id=$4 AND source.workspace_id=state.workspace_id
+      JOIN embedding_projections projection ON projection.source_id=source.id AND projection.index_id=$2
+      WHERE state.workspace_id=$1 AND state.active_index_id=$2 AND state.index_epoch=$3
+        AND state.runtime_state='active' AND source.deleted_at IS NULL
+        AND source.content_revision=$5 AND source.descriptor_revision=$6 AND source.recipe_revision=$7
+        AND projection.status='running' AND projection.lease_token=$8 AND projection.lease_until>clock_timestamp()
+    )"#,
   )
+  .bind(&claim.workspace_id)
+  .bind(claim.index_id)
+  .bind(claim.index_epoch)
   .bind(claim.source_id)
+  .bind(&claim.content_revision)
+  .bind(&claim.descriptor_revision)
+  .bind(&claim.recipe_revision)
+  .bind(claim.lease_token)
   .fetch_one(&mut *transaction)
   .await
+  .map_err(|error| RuntimeError::database("precheck embedding commit failed", error))?;
+  if !current {
+    return Err(RuntimeError::invalid_state("stale_embedding_commit"));
+  }
+  for batch in chunks.chunks(64) {
+    insert_chunk_batch(&mut transaction, token, claim, batch).await?;
+  }
+  let state = sqlx::query_scalar::<_, bool>(
+    "SELECT true FROM embedding_workspace_states WHERE workspace_id=$1 AND active_index_id=$2
+     AND index_epoch=$3 AND runtime_state='active' FOR UPDATE",
+  )
+  .bind(&claim.workspace_id)
+  .bind(claim.index_id)
+  .bind(claim.index_epoch)
+  .fetch_optional(&mut *transaction)
+  .await
+  .map_err(|error| RuntimeError::database("lock embedding workspace commit fence failed", error))?;
+  if state.is_none() {
+    return Err(RuntimeError::invalid_state("stale_embedding_commit"));
+  }
+  let source = sqlx::query_scalar::<_, bool>(
+    "SELECT true FROM embedding_sources WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL
+     AND content_revision=$3 AND descriptor_revision=$4 AND recipe_revision=$5 FOR UPDATE",
+  )
+  .bind(claim.source_id)
+  .bind(&claim.workspace_id)
+  .bind(&claim.content_revision)
+  .bind(&claim.descriptor_revision)
+  .bind(&claim.recipe_revision)
+  .fetch_optional(&mut *transaction)
+  .await
   .map_err(|error| RuntimeError::database("lock embedding source commit fence failed", error))?;
-  let projection = sqlx::query(
-    "SELECT lease_token,lease_until FROM embedding_projections WHERE source_id=$1 AND index_id=$2 FOR UPDATE",
+  if source.is_none() {
+    return Err(RuntimeError::invalid_state("stale_embedding_commit"));
+  }
+  let previous = sqlx::query_scalar::<_, Option<Uuid>>(
+    "SELECT active_generation_token FROM embedding_projections WHERE source_id=$1 AND index_id=$2
+     AND status='running' AND lease_token=$3 AND lease_until>clock_timestamp() FOR UPDATE",
   )
   .bind(claim.source_id)
   .bind(claim.index_id)
-  .fetch_one(&mut *transaction)
+  .bind(claim.lease_token)
+  .fetch_optional(&mut *transaction)
   .await
   .map_err(|error| RuntimeError::database("lock embedding projection commit fence failed", error))?;
-  let state_matches = state.try_get::<Option<Uuid>, _>("active_index_id").ok().flatten() == Some(claim.index_id)
-    && state.try_get::<i64, _>("index_epoch").ok() == Some(claim.index_epoch);
-  let source_matches = source.try_get::<String, _>("content_revision").ok().as_deref()
-    == Some(claim.content_revision.as_str())
-    && source.try_get::<String, _>("descriptor_revision").ok().as_deref() == Some(claim.descriptor_revision.as_str())
-    && source.try_get::<String, _>("recipe_revision").ok().as_deref() == Some(claim.recipe_revision.as_str())
-    && source
-      .try_get::<Option<chrono::DateTime<Utc>>, _>("deleted_at")
-      .ok()
-      .flatten()
-      .is_none();
-  let lease_matches = projection.try_get::<i64, _>("lease_token").ok() == Some(claim.lease_token)
-    && projection
-      .try_get::<Option<chrono::DateTime<Utc>>, _>("lease_until")
-      .ok()
-      .flatten()
-      .is_some_and(|until| until > Utc::now());
-  if !state_matches || !source_matches || !lease_matches {
+  let Some(previous) = previous else {
     return Err(RuntimeError::invalid_state("stale_embedding_commit"));
-  }
+  };
   sqlx::query(
     r#"UPDATE embedding_projections SET status='ready',applied_content_revision=$3,
       applied_descriptor_revision=$4,applied_recipe_revision=$5,active_generation_token=$6,
@@ -199,59 +267,98 @@ pub(super) async fn commit_token(
     .commit()
     .await
     .map_err(|error| RuntimeError::database("embedding token commit failed", error))?;
+  if let Some(previous) = previous
+    && std::env::var("AFFINE_EMBEDDING_IMMEDIATE_CHUNK_CLEANUP").as_deref() == Ok("1")
+    && let Err(error) =
+      sqlx::query("DELETE FROM embedding_chunks WHERE generation_token=$1 AND source_id=$2 AND index_id=$3")
+        .bind(previous)
+        .bind(claim.source_id)
+        .bind(claim.index_id)
+        .execute(pool)
+        .await
+  {
+    eprintln!("embedding previous generation cleanup failed: {error}");
+  }
   Ok(token.to_string())
 }
 
-async fn insert_chunk(
-  transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+async fn insert_chunk_batch(
+  transaction: &mut Transaction<'_, Postgres>,
   token: Uuid,
   claim: &ProjectionClaim,
-  chunk: &MaterializedChunk,
+  batch: &[MaterializedChunk],
 ) -> RuntimeResult<()> {
-  let vector = vector_literal(&chunk.embedding);
-  let (doc_id, artifact_id, unit_id, visibility, block_id, element_id, frame_id) = match &chunk.locator {
-    ChunkLocator::Document {
-      doc_id,
-      unit_id,
-      visibility,
-      block_id,
-      element_id,
-      frame_id,
-    } => (
-      Some(doc_id.as_str()),
-      None,
-      Some(unit_id.as_str()),
-      Some(visibility.as_str()),
-      block_id.as_deref(),
-      element_id.as_deref(),
-      frame_id.as_deref(),
-    ),
-    ChunkLocator::Artifact { artifact_id } => (None, Some(*artifact_id), None, None, None, None, None),
-  };
+  let mut indexes = Vec::with_capacity(batch.len());
+  let mut contents = Vec::with_capacity(batch.len());
+  let mut vectors = Vec::with_capacity(batch.len());
+  let mut doc_ids = Vec::with_capacity(batch.len());
+  let mut artifact_ids = Vec::with_capacity(batch.len());
+  let mut unit_ids = Vec::with_capacity(batch.len());
+  let mut visibilities = Vec::with_capacity(batch.len());
+  let mut block_ids = Vec::with_capacity(batch.len());
+  let mut element_ids = Vec::with_capacity(batch.len());
+  let mut frame_ids = Vec::with_capacity(batch.len());
+  for chunk in batch {
+    indexes.push(chunk.index);
+    contents.push(chunk.content.as_str());
+    vectors.push(vector_literal(&chunk.embedding));
+    let (doc, artifact, unit, visibility, block, element, frame) = match &chunk.locator {
+      ChunkLocator::Document {
+        doc_id,
+        unit_id,
+        visibility,
+        block_id,
+        element_id,
+        frame_id,
+      } => (
+        Some(doc_id.as_str()),
+        None,
+        Some(unit_id.as_str()),
+        Some(visibility.as_str()),
+        block_id.as_deref(),
+        element_id.as_deref(),
+        frame_id.as_deref(),
+      ),
+      ChunkLocator::Artifact { artifact_id } => (None, Some(*artifact_id), None, None, None, None, None),
+    };
+    doc_ids.push(doc);
+    artifact_ids.push(artifact);
+    unit_ids.push(unit);
+    visibilities.push(visibility);
+    block_ids.push(block);
+    element_ids.push(element);
+    frame_ids.push(frame);
+  }
   sqlx::query(
     r#"INSERT INTO embedding_chunks(
-      generation_token,workspace_id,index_id,source_id,chunk_index,content,embedding,
-      source_kind,doc_id,artifact_id,unit_id,visibility,block_id,element_id,frame_id
-    ) VALUES($1,$2,$3,$4,$5,$6,$7::vector,$8,$9,$10,$11,$12,$13,$14,$15)"#,
+      generation_token,workspace_id,index_id,source_id,source_kind,chunk_index,content,embedding,
+      doc_id,artifact_id,unit_id,visibility,block_id,element_id,frame_id
+    )
+    SELECT $1,$2,$3,$4,$5,chunk_index,content,embedding::vector,doc_id,artifact_id,
+      unit_id,visibility,block_id,element_id,frame_id
+    FROM unnest($6::int[],$7::text[],$8::text[],$9::text[],$10::uuid[],$11::text[],$12::text[],
+      $13::text[],$14::text[],$15::text[]) AS batch(
+      chunk_index,content,embedding,doc_id,artifact_id,unit_id,visibility,block_id,element_id,frame_id
+    )"#,
   )
   .bind(token)
   .bind(&claim.workspace_id)
   .bind(claim.index_id)
   .bind(claim.source_id)
-  .bind(chunk.index)
-  .bind(&chunk.content)
-  .bind(vector)
   .bind(&claim.source_kind)
-  .bind(doc_id)
-  .bind(artifact_id)
-  .bind(unit_id)
-  .bind(visibility)
-  .bind(block_id)
-  .bind(element_id)
-  .bind(frame_id)
+  .bind(indexes)
+  .bind(contents)
+  .bind(vectors)
+  .bind(doc_ids)
+  .bind(artifact_ids)
+  .bind(unit_ids)
+  .bind(visibilities)
+  .bind(block_ids)
+  .bind(element_ids)
+  .bind(frame_ids)
   .execute(&mut **transaction)
   .await
-  .map_err(|error| RuntimeError::database("insert embedding chunk failed", error))?;
+  .map_err(|error| RuntimeError::database("insert embedding chunk batch failed", error))?;
   Ok(())
 }
 
@@ -260,6 +367,9 @@ pub(super) async fn fail_projection(
   claim: &ProjectionClaim,
   failure: EmbeddingFailure,
 ) -> RuntimeResult<()> {
+  if failure.code == "lease_expired" {
+    return super::release_projection(pool, claim).await;
+  }
   if failure.class == FailureClass::RetryableIndex {
     let mut transaction = pool
       .begin()
@@ -292,7 +402,10 @@ pub(super) async fn fail_projection(
       sqlx::query(
         r#"UPDATE embedding_indexes SET health_status='retry_wait',failure_count=failure_count+1,
         next_probe_at=clock_timestamp()+least(interval '6 hours',interval '5 seconds'*
-          power(2,least(failure_count,12))),last_error_code=$2,updated_at=now() WHERE id=$1"#,
+          power(2,least(failure_count,12))),
+        probe_lease_owner=CASE WHEN probe_lease_until>statement_timestamp() THEN probe_lease_owner END,
+        probe_lease_until=CASE WHEN probe_lease_until>statement_timestamp() THEN probe_lease_until END,
+        last_error_code=$2,updated_at=now() WHERE id=$1"#,
       )
       .bind(claim.index_id)
       .bind(failure.code)
@@ -328,7 +441,15 @@ pub(super) async fn fail_projection(
   Ok(())
 }
 
-pub(super) async fn gc(pool: &PgPool) -> RuntimeResult<EmbeddingGcResult> {
+pub(in crate::runtime::backend_runtime) async fn database_paused(pool: &PgPool) -> RuntimeResult<bool> {
+  sqlx::query_scalar::<_, bool>(SQL_NOT_PAUSED)
+    .fetch_one(pool)
+    .await
+    .map(|not_paused| !not_paused)
+    .map_err(|error| RuntimeError::database("load embedding pause failed", error))
+}
+
+pub(super) async fn gc(pool: &PgPool, reconcile: bool, normalize_managed: bool) -> RuntimeResult<EmbeddingGcResult> {
   let mut transaction = pool
     .begin()
     .await
@@ -337,41 +458,177 @@ pub(super) async fn gc(pool: &PgPool) -> RuntimeResult<EmbeddingGcResult> {
     .execute(&mut *transaction)
     .await
     .map_err(|error| RuntimeError::database("set embedding gc timeout failed", error))?;
-  let chunks = sqlx::query(
-    r#"DELETE FROM embedding_chunks
-    WHERE ctid IN (
-      SELECT chunk.ctid
-      FROM embedding_chunks chunk
-      WHERE chunk.created_at<clock_timestamp()-interval '1 hour'
-        AND NOT EXISTS(SELECT 1 FROM embedding_projections projection
-          WHERE projection.source_id=chunk.source_id AND projection.index_id=chunk.index_id
-            AND projection.active_generation_token=chunk.generation_token)
-      LIMIT 5000
-    )"#,
-  )
-  .execute(&mut *transaction)
-  .await
-  .map_err(|error| RuntimeError::database("delete inactive embedding chunks failed", error))?
-  .rows_affected();
-  let indexes = sqlx::query(
-    r#"DELETE FROM embedding_indexes
-    WHERE id IN (
-      SELECT index_fact.id
-      FROM embedding_indexes index_fact
-      WHERE index_fact.inactive_at<clock_timestamp()-interval '7 days'
-        AND NOT EXISTS(SELECT 1 FROM embedding_workspace_states state WHERE state.active_index_id=index_fact.id)
-      LIMIT 10
-    )"#,
-  )
-  .execute(&mut *transaction)
-  .await
-  .map_err(|error| RuntimeError::database("delete inactive embedding indexes failed", error))?
-  .rows_affected();
+  let acquired: bool = sqlx::query_scalar(with_pause_gate!("SELECT pg_try_advisory_xact_lock($1) AND ", ""))
+    .bind(0x4146_4649_4e45_0047i64)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| RuntimeError::database("acquire embedding gc lock failed", error))?;
+  if !acquired {
+    return Ok(EmbeddingGcResult::default());
+  }
+
+  let (chunks, more) = gc_chunk_generations(&mut transaction).await?;
+  let (indexes, inactive_chunks, inactive_backlog) = gc_inactive_indexes(&mut transaction).await?;
+  let normalized = if normalize_managed {
+    Some(
+      sqlx::query(
+        r#"WITH pending AS (
+      SELECT id FROM embedding_indexes
+      WHERE route_source='managed' AND health_status='pending'
+      FOR UPDATE SKIP LOCKED LIMIT 5000
+    )
+    UPDATE embedding_indexes index_fact SET health_status='ready',failure_count=0,next_probe_at=NULL,
+      probe_lease_owner=NULL,probe_lease_until=NULL,last_error_code=NULL,updated_at=now()
+    FROM pending WHERE index_fact.id=pending.id"#,
+      )
+      .execute(&mut *transaction)
+      .await
+      .map_err(|error| RuntimeError::database("normalize pending managed embedding indexes failed", error))?
+      .rows_affected(),
+    )
+  } else {
+    None
+  };
+  if reconcile {
+    super::source::reconcile_artifacts(&mut transaction).await?;
+  }
   transaction
     .commit()
     .await
     .map_err(|error| RuntimeError::database("commit embedding gc failed", error))?;
-  Ok(EmbeddingGcResult { indexes, chunks })
+  Ok(EmbeddingGcResult {
+    indexes,
+    chunks: chunks + inactive_chunks,
+    normalized,
+    backlog: more || inactive_backlog || normalized == Some(5000),
+  })
+}
+
+async fn gc_chunk_generations(transaction: &mut Transaction<'_, Postgres>) -> RuntimeResult<(u64, bool)> {
+  let (cursor, deleted): (Option<Uuid>, i64) = sqlx::query_as(
+    r#"WITH RECURSIVE position AS (
+      SELECT (
+        SELECT (payload->>'token')::uuid FROM runtime_states WHERE purpose='embedding:gc' AND token_hash='chunk_cursor'
+      ) AS cursor
+    ), tokens(generation_token, visited) AS (
+      SELECT first.generation_token, 1 FROM position
+      CROSS JOIN LATERAL (
+        (
+          SELECT generation_token FROM embedding_chunks
+          WHERE position.cursor IS NULL ORDER BY generation_token LIMIT 1
+        ) UNION ALL (
+          SELECT generation_token FROM embedding_chunks WHERE generation_token>position.cursor
+          ORDER BY generation_token LIMIT 1
+        )
+      ) first
+      UNION ALL
+      SELECT next.generation_token, tokens.visited+1 FROM tokens
+      CROSS JOIN LATERAL (
+        SELECT generation_token FROM embedding_chunks WHERE generation_token>tokens.generation_token
+        ORDER BY generation_token LIMIT 1
+      ) next
+      WHERE tokens.visited<256
+    ), victims AS MATERIALIZED (
+      SELECT chunk.ctid, tokens.generation_token FROM (SELECT * FROM tokens ORDER BY visited) tokens
+      CROSS JOIN LATERAL (
+        SELECT chunk.ctid FROM embedding_chunks chunk
+        WHERE chunk.generation_token=tokens.generation_token
+          AND chunk.created_at<statement_timestamp()-interval '1 hour'
+          AND NOT EXISTS(
+            SELECT 1 FROM embedding_projections projection WHERE projection.source_id=chunk.source_id
+              AND projection.index_id=chunk.index_id AND projection.active_generation_token=chunk.generation_token)
+        FOR UPDATE OF chunk SKIP LOCKED LIMIT 1000
+      ) chunk
+      ORDER BY tokens.visited LIMIT 1000
+    ), removed AS (
+      DELETE FROM embedding_chunks WHERE ctid=ANY(ARRAY(SELECT ctid FROM victims))
+      RETURNING 1
+    ), summary AS (
+      SELECT (SELECT count(*) FROM removed) AS deleted,
+        (SELECT generation_token FROM victims ORDER BY generation_token DESC LIMIT 1) AS last_victim,
+        (SELECT count(*) FROM tokens) AS scanned
+    )
+    SELECT CASE
+        WHEN deleted=1000 THEN coalesce(
+          (SELECT generation_token FROM tokens WHERE generation_token<last_victim
+            ORDER BY generation_token DESC LIMIT 1),
+          (SELECT cursor FROM position))
+        WHEN scanned=256 THEN (SELECT generation_token FROM tokens ORDER BY visited DESC LIMIT 1)
+      END, deleted
+    FROM summary"#,
+  )
+  .fetch_one(&mut **transaction)
+  .await
+  .map_err(|error| RuntimeError::database("delete orphan embedding chunks failed", error))?;
+  let more = deleted > 0;
+  sqlx::query(
+    r#"INSERT INTO runtime_states(purpose,token_hash,payload,expires_at)
+       SELECT 'embedding:gc','chunk_cursor',jsonb_build_object('token',$1::uuid),'infinity'::timestamptz
+       ON CONFLICT(purpose,token_hash) DO UPDATE SET payload=excluded.payload,updated_at=now()"#,
+  )
+  .bind(cursor)
+  .execute(&mut **transaction)
+  .await
+  .map_err(|error| RuntimeError::database("save embedding gc cursor failed", error))?;
+  Ok((deleted as u64, more))
+}
+
+async fn gc_inactive_indexes(transaction: &mut Transaction<'_, Postgres>) -> RuntimeResult<(u64, u64, bool)> {
+  let batches: Vec<(Uuid, String)> = sqlx::query_as(
+    r#"SELECT id,workspace_id FROM embedding_indexes index_fact
+      WHERE inactive_at<statement_timestamp()-interval '7 days'
+        AND NOT EXISTS(SELECT 1 FROM embedding_workspace_states state WHERE state.active_index_id=index_fact.id)
+      ORDER BY inactive_at LIMIT 2 FOR UPDATE OF index_fact SKIP LOCKED"#,
+  )
+  .fetch_all(&mut **transaction)
+  .await
+  .map_err(|error| RuntimeError::database("claim inactive embedding indexes failed", error))?;
+  let mut index_count = 0;
+  let mut chunk_count = 0;
+  for (index, workspace) in &batches {
+    chunk_count += sqlx::query(
+      r#"DELETE FROM embedding_chunks WHERE ctid=ANY(ARRAY(
+        SELECT chunk.ctid FROM embedding_chunks chunk
+        WHERE chunk.workspace_id=$1 AND chunk.index_id=$2
+          AND chunk.created_at<statement_timestamp()-interval '1 hour'
+        FOR UPDATE OF chunk SKIP LOCKED LIMIT 1000
+      ))"#,
+    )
+    .bind(workspace)
+    .bind(index)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| RuntimeError::database("drain inactive embedding chunks failed", error))?
+    .rows_affected();
+    sqlx::query(
+      r#"DELETE FROM embedding_projections WHERE ctid=ANY(ARRAY(
+        SELECT p.ctid FROM embedding_projections p WHERE p.index_id=$2
+          AND NOT EXISTS(SELECT 1 FROM embedding_chunks chunk WHERE chunk.workspace_id=$1 AND chunk.index_id=$2)
+        FOR UPDATE OF p SKIP LOCKED LIMIT 2000
+      ))"#,
+    )
+    .bind(workspace)
+    .bind(index)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| RuntimeError::database("drain inactive embedding projections failed", error))?;
+    index_count += sqlx::query(
+      r#"DELETE FROM embedding_indexes WHERE id=$2
+        AND NOT EXISTS(SELECT 1 FROM embedding_chunks chunk WHERE chunk.workspace_id=$1 AND chunk.index_id=$2)
+        AND NOT EXISTS(SELECT 1 FROM embedding_projections projection WHERE projection.index_id=$2)"#,
+    )
+    .bind(workspace)
+    .bind(index)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| RuntimeError::database("delete drained embedding index failed", error))?
+    .rows_affected();
+  }
+  Ok((
+    index_count,
+    chunk_count,
+    batches.len() == 2 || index_count < batches.len() as u64,
+  ))
 }
 
 fn locator_matches_claim(locator: &ChunkLocator, claim: &ProjectionClaim) -> bool {
@@ -382,15 +639,95 @@ fn locator_matches_claim(locator: &ChunkLocator, claim: &ProjectionClaim) -> boo
 }
 
 fn vector_literal(vector: &[f32]) -> String {
-  format!(
-    "[{}]",
-    vector.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
-  )
+  let mut literal = String::with_capacity(vector.len() * 8 + 2);
+  literal.push('[');
+  for (index, value) in vector.iter().enumerate() {
+    if index > 0 {
+      literal.push(',');
+    }
+    write!(literal, "{value}").expect("write vector literal to a string");
+  }
+  literal.push(']');
+  literal
 }
 
 #[cfg(test)]
 mod tests {
   use super::{super::claim_projection, *};
+
+  #[tokio::test]
+  async fn embedding_gc_resumes_capped_generations_and_slows_after_active_only_windows() -> anyhow::Result<()> {
+    use crate::runtime::migrations::{
+      EMBEDDING_TEST_LOCK, embedding_test_schema, migrate_embedding_tables, migrate_runtime_tables,
+    };
+
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+      return Ok(());
+    };
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let (admin, pool, schema) = embedding_test_schema(&url).await?;
+    migrate_runtime_tables(&pool).await?;
+    assert!(migrate_embedding_tables(&pool).await.enabled);
+    sqlx::raw_sql(
+      "INSERT INTO embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,
+        contract_version,health_status) \
+       VALUES(lpad('1',32,'0')::uuid,'gc','gc','managed','openai','test','test',1,'ready');
+      INSERT INTO embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,
+        recipe_revision,document_projection)
+        SELECT lpad(to_hex(n),32,'0')::uuid,'gc','document',n::text,'1','1','1','{}' FROM generate_series(1,257) n;
+      INSERT INTO embedding_projections(source_id,index_id,status,active_generation_token)
+        SELECT id,lpad('1',32,'0')::uuid,'ready',lpad(to_hex(3+source_key::int),32,'0')::uuid FROM embedding_sources;
+      INSERT INTO embedding_chunks(generation_token,workspace_id,index_id,source_id,chunk_index,content,embedding,
+        source_kind,doc_id,created_at)
+        SELECT token,'gc',index_id,source_id,chunk,'content',array_fill(0.1::real,ARRAY[1024])::vector,
+          'document','doc',now()-interval '2 hours' FROM (
+          SELECT active_generation_token token,index_id,source_id,0 chunk FROM embedding_projections
+          UNION ALL SELECT lpad('3',32,'0')::uuid,lpad('1',32,'0')::uuid,lpad('1',32,'0')::uuid,n
+            FROM generate_series(1,1001) n
+        ) fixture;
+      INSERT INTO runtime_states(purpose,token_hash,payload,expires_at)
+        VALUES('embedding:gc','chunk_cursor',jsonb_build_object('token',lpad('2',32,'0')::uuid),'infinity');",
+    )
+    .execute(&pool)
+    .await?;
+    let cursor = || {
+      sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT (payload->>'token')::uuid FROM runtime_states WHERE purpose='embedding:gc' AND \
+         token_hash='chunk_cursor'",
+      )
+      .fetch_one(&pool)
+    };
+    let first = gc(&pool, false, false).await?;
+    assert_eq!((first.chunks, first.backlog, first.normalized), (1000, true, None));
+    assert_eq!(cursor().await?, Some(Uuid::from_u128(2)));
+    sqlx::raw_sql(
+      "CREATE FUNCTION pause_after_chunk_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN
+         INSERT INTO runtime_states(purpose,token_hash,payload,expires_at)
+         VALUES('embedding:control','pause','{}','infinity') ON CONFLICT DO NOTHING;
+         RETURN NULL;
+       END $$;
+       CREATE TRIGGER pause_after_chunk_delete AFTER DELETE ON embedding_chunks
+       FOR EACH ROW EXECUTE FUNCTION pause_after_chunk_delete();",
+    )
+    .execute(&pool)
+    .await?;
+    let second = gc(&pool, false, false).await?;
+    assert_eq!((second.chunks, second.backlog), (1, true));
+    assert!(cursor().await?.is_some_and(|token| token > Uuid::from_u128(2)));
+    assert!(database_paused(&pool).await?);
+    sqlx::query("DELETE FROM runtime_states WHERE purpose IN ('embedding:gc','embedding:control')")
+      .execute(&pool)
+      .await?;
+    let active_only = gc(&pool, false, false).await?;
+    assert_eq!((active_only.chunks, active_only.backlog), (0, false));
+    assert!(cursor().await?.is_some());
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+      .execute(&admin)
+      .await?;
+    Ok(())
+  }
 
   #[tokio::test]
   async fn source_reconciliation_fences_leases_and_gc_preserves_current_facts() {
@@ -679,7 +1016,7 @@ mod tests {
     .execute(&pool)
     .await
     .unwrap();
-    let result = gc(&pool).await.unwrap();
+    let result = gc(&pool, false, true).await.unwrap();
     assert_eq!(result.chunks, 1);
     assert_eq!(result.indexes, 1);
 
@@ -1039,249 +1376,67 @@ mod tests {
     );
     let prefix = format!("claim-scale-{}", Uuid::new_v4().simple());
 
-    // Bulk-insert 2,050 low-priority workspaces/indexes so PG planner sees
-    // >=2000 buckets.
-    sqlx::query(
-      r#"WITH ws AS (
-        SELECT $1 || '-lo-' || lpad(g::text, 4, '0') AS workspace_id, g
-        FROM generate_series(1, 2050) g
-      ),
-      ins_ws AS (
-        INSERT INTO workspaces(id) SELECT workspace_id FROM ws
-      ),
-      ins_idx AS (
-        INSERT INTO embedding_indexes(
-          id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,contract_version,health_status
+    async fn seed_bucket(pool: &PgPool, prefix: &str, kind: &str, count: i32, priority: i32) -> sqlx::Result<()> {
+      sqlx::query(
+        "WITH ws AS (
+          SELECT $1 || '-' || $2 || CASE WHEN $3=1 THEN '' ELSE '-' || lpad(n::text,4,'0') END AS id
+          FROM generate_series(1,$3) n
+        ), ins_ws AS (
+          INSERT INTO workspaces(id) SELECT id FROM ws
+        ), indexes AS (
+          INSERT INTO embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,
+            endpoint_fingerprint,dimensions,contract_version,health_status)
+          SELECT gen_random_uuid(),id,fingerprint,'managed','openai','text-embedding-3-small','ep',1024,1,'ready'
+          FROM ws CROSS JOIN unnest(CASE WHEN $2='inactive' THEN ARRAY['active','old'] ELSE ARRAY['active'] END) \
+         fingerprint
+          RETURNING id,workspace_id,fingerprint
+        ), state AS (
+          INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id)
+          SELECT workspace_id,CASE WHEN $2='disabled' THEN 'disabled' ELSE 'active' END,id
+          FROM indexes WHERE fingerprint='active'
+        ), documents AS (
+          SELECT * FROM (VALUES
+            ('regular','doc-lo','pending',false), ('busy','doc-busy-running','running',false),
+            ('busy','doc-busy-pending','pending',false), ('target','doc-deleted','pending',true),
+            ('target','doc-ignored','pending',false), ('target','doc-retry-future','retry_wait',false),
+            ('target','doc-claimable','pending',false)
+          ) fixture(bucket,doc_id,status,deleted)
+          WHERE bucket=CASE WHEN $2 IN ('busy','target') THEN $2 ELSE 'regular' END
+        ), sources AS (
+          INSERT INTO embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,
+            recipe_revision,document_projection,deleted_at)
+          SELECT gen_random_uuid(),ws.id,'document',doc_id,'1','1','1','{}',CASE WHEN deleted THEN now() END
+          FROM ws CROSS JOIN documents
+          RETURNING id,workspace_id,source_key
+        ), ignored AS (
+          INSERT INTO ai_workspace_ignored_docs(workspace_id,doc_id)
+          SELECT workspace_id,source_key FROM sources WHERE source_key='doc-ignored'
         )
-        SELECT gen_random_uuid(),workspace_id,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready'
-        FROM ws
-        RETURNING id, workspace_id
-      ),
-      ins_state AS (
-        INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id)
-        SELECT workspace_id,'active',id FROM ins_idx
-      ),
-      ins_src AS (
-        INSERT INTO embedding_sources(
-          id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,recipe_revision,document_projection
-        )
-        SELECT gen_random_uuid(),workspace_id,'document','doc-lo','1','1','1','{}'::jsonb FROM ins_idx
-        RETURNING id, workspace_id
+        INSERT INTO embedding_projections(source_id,index_id,status,priority,lease_owner,lease_until,next_attempt_at)
+        SELECT sources.id,indexes.id,status,$4,
+          CASE WHEN status='running' THEN 'other-worker' END,
+          CASE WHEN status='running' THEN clock_timestamp()+interval '5 minutes' END,
+          CASE WHEN status='retry_wait' THEN clock_timestamp()+interval '1 hour' END
+        FROM sources JOIN indexes USING(workspace_id) JOIN documents ON documents.doc_id=sources.source_key
+        WHERE fingerprint=CASE WHEN $2='inactive' THEN 'old' ELSE 'active' END",
       )
-      INSERT INTO embedding_projections(source_id,index_id,status,priority)
-      SELECT s.id, i.id, 'pending', 0
-      FROM ins_src s JOIN ins_idx i ON i.workspace_id = s.workspace_id"#,
-    )
-    .bind(&prefix)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    // Create high-priority ineligible head buckets: disabled, inactive index,
-    // busy workspace.
-    let ws_disabled = format!("{prefix}-hi-disabled");
-    let ws_inactive = format!("{prefix}-hi-inactive");
-    let ws_busy = format!("{prefix}-hi-busy");
-    let ws_target = format!("{prefix}-hi-target");
-    for ws in [&ws_disabled, &ws_inactive, &ws_busy, &ws_target] {
-      sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
-        .bind(ws)
-        .execute(&pool)
-        .await
-        .unwrap();
+      .bind(prefix)
+      .bind(kind)
+      .bind(count)
+      .bind(priority)
+      .execute(pool)
+      .await?;
+      Ok(())
     }
 
-    // Disabled workspace at priority 2000.
-    let disabled_idx: Uuid = sqlx::query_scalar(
-      "INSERT INTO \
-       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
-       contract_version,health_status) \
-       VALUES(gen_random_uuid(),$1,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready') RETURNING id",
-    )
-    .bind(&ws_disabled)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'disabled',$2)",
-    )
-    .bind(&ws_disabled)
-    .bind(disabled_idx)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let disabled_src: Uuid = sqlx::query_scalar(
-      "INSERT INTO \
-       embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,recipe_revision,\
-       document_projection) VALUES(gen_random_uuid(),$1,'document','doc-disabled','1','1','1','{}'::jsonb) RETURNING \
-       id",
-    )
-    .bind(&ws_disabled)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO embedding_projections(source_id,index_id,status,priority) VALUES($1,$2,'pending',2000)")
-      .bind(disabled_src)
-      .bind(disabled_idx)
-      .execute(&pool)
-      .await
-      .unwrap();
-
-    // Non-active index at priority 1800.
-    let inactive_idx: Uuid = sqlx::query_scalar(
-      "INSERT INTO \
-       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
-       contract_version,health_status) \
-       VALUES(gen_random_uuid(),$1,'fp-old','managed','openai','text-embedding-3-small','ep',1024,1,'ready') \
-       RETURNING id",
-    )
-    .bind(&ws_inactive)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let active_other_idx: Uuid = sqlx::query_scalar(
-      "INSERT INTO \
-       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
-       contract_version,health_status) \
-       VALUES(gen_random_uuid(),$1,'fp-new','managed','openai','text-embedding-3-small','ep',1024,1,'ready') \
-       RETURNING id",
-    )
-    .bind(&ws_inactive)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'active',$2)",
-    )
-    .bind(&ws_inactive)
-    .bind(active_other_idx)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let inactive_src: Uuid = sqlx::query_scalar(
-      "INSERT INTO \
-       embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,recipe_revision,\
-       document_projection) VALUES(gen_random_uuid(),$1,'document','doc-inactive','1','1','1','{}'::jsonb) RETURNING \
-       id",
-    )
-    .bind(&ws_inactive)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO embedding_projections(source_id,index_id,status,priority) VALUES($1,$2,'pending',1800)")
-      .bind(inactive_src)
-      .bind(inactive_idx)
-      .execute(&pool)
-      .await
-      .unwrap();
-
-    // Busy workspace (active running lease) at priority 1500.
-    let busy_idx: Uuid = sqlx::query_scalar(
-      "INSERT INTO \
-       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
-       contract_version,health_status) \
-       VALUES(gen_random_uuid(),$1,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready') RETURNING id",
-    )
-    .bind(&ws_busy)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'active',$2)",
-    )
-    .bind(&ws_busy)
-    .bind(busy_idx)
-    .execute(&pool)
-    .await
-    .unwrap();
-    for (doc_key, status, lease_live) in [
-      ("doc-busy-running", "running", true),
-      ("doc-busy-pending", "pending", false),
+    for (kind, count, priority) in [
+      ("lo", 2050, 0),
+      ("disabled", 1, 2000),
+      ("inactive", 1, 1800),
+      ("busy", 1, 1500),
+      ("target", 1, 1000),
     ] {
-      let src_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO \
-         embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,\
-         recipe_revision,document_projection) VALUES(gen_random_uuid(),$1,'document',$2,'1','1','1','{}'::jsonb) \
-         RETURNING id",
-      )
-      .bind(&ws_busy)
-      .bind(doc_key)
-      .fetch_one(&pool)
-      .await
-      .unwrap();
-      sqlx::query(
-        "INSERT INTO embedding_projections(source_id,index_id,status,priority,lease_owner,lease_until) \
-         VALUES($1,$2,$3,1500,CASE WHEN $4 THEN 'other-worker' ELSE NULL END,CASE WHEN $4 THEN \
-         clock_timestamp()+interval '5 minutes' ELSE NULL END)",
-      )
-      .bind(src_id)
-      .bind(busy_idx)
-      .bind(status)
-      .bind(lease_live)
-      .execute(&pool)
-      .await
-      .unwrap();
-    }
-
-    // Target high-priority bucket (priority 1000) containing 3 blocked rows + 1
-    // claimable row.
-    let target_idx: Uuid = sqlx::query_scalar(
-      "INSERT INTO \
-       embedding_indexes(id,workspace_id,fingerprint,route_source,provider,model_id,endpoint_fingerprint,dimensions,\
-       contract_version,health_status) \
-       VALUES(gen_random_uuid(),$1,'fp','managed','openai','text-embedding-3-small','ep',1024,1,'ready') RETURNING id",
-    )
-    .bind(&ws_target)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-      "INSERT INTO embedding_workspace_states(workspace_id,runtime_state,active_index_id) VALUES($1,'active',$2)",
-    )
-    .bind(&ws_target)
-    .bind(target_idx)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    for (doc_key, deleted, ignored, retry_future) in [
-      ("doc-deleted", true, false, false),
-      ("doc-ignored", false, true, false),
-      ("doc-retry-future", false, false, true),
-      ("doc-claimable", false, false, false),
-    ] {
-      let src_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO \
-         embedding_sources(id,workspace_id,source_kind,source_key,content_revision,descriptor_revision,\
-         recipe_revision,document_projection,deleted_at) \
-         VALUES(gen_random_uuid(),$1,'document',$2,'1','1','1','{}'::jsonb,CASE WHEN $3 THEN now() ELSE NULL END) \
-         RETURNING id",
-      )
-      .bind(&ws_target)
-      .bind(doc_key)
-      .bind(deleted)
-      .fetch_one(&pool)
-      .await
-      .unwrap();
-      if ignored {
-        sqlx::query("INSERT INTO ai_workspace_ignored_docs(workspace_id,doc_id) VALUES($1,$2)")
-          .bind(&ws_target)
-          .bind(doc_key)
-          .execute(&pool)
-          .await
-          .unwrap();
-      }
-      sqlx::query(
-        "INSERT INTO embedding_projections(source_id,index_id,status,priority,next_attempt_at) VALUES($1,$2,CASE WHEN \
-         $3 THEN 'retry_wait' ELSE 'pending' END,1000,CASE WHEN $3 THEN clock_timestamp()+interval '1 hour' ELSE NULL \
-         END)",
-      )
-      .bind(src_id)
-      .bind(target_idx)
-      .bind(retry_future)
-      .execute(&pool)
-      .await
-      .unwrap();
+      seed_bucket(&pool, &prefix, kind, count, priority).await.unwrap();
     }
 
     sqlx::query("ANALYZE embedding_indexes, embedding_workspace_states, embedding_sources, embedding_projections")
@@ -1293,7 +1448,7 @@ mod tests {
       .await
       .unwrap()
       .expect("high-priority claimable row must be claimed");
-    assert_eq!(claimed.workspace_id, ws_target);
+    assert_eq!(claimed.workspace_id, format!("{prefix}-target"));
     assert_eq!(claimed.source_key, "doc-claimable");
 
     // Next claim must skip ws_target (now busy) and claim one of the priority-0
@@ -1304,32 +1459,19 @@ mod tests {
       .expect("next claim must fall through to low-priority bucket");
     assert!(next.workspace_id.starts_with(&format!("{prefix}-lo-")));
 
-    // Clean up all test rows.
     let pattern = format!("{prefix}-%");
-    sqlx::query("DELETE FROM ai_workspace_ignored_docs WHERE workspace_id LIKE $1")
-      .bind(&pattern)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_sources WHERE workspace_id LIKE $1")
-      .bind(&pattern)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_workspace_states WHERE workspace_id LIKE $1")
-      .bind(&pattern)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_indexes WHERE workspace_id LIKE $1")
-      .bind(&pattern)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM workspaces WHERE id LIKE $1")
-      .bind(&pattern)
-      .execute(&pool)
-      .await
-      .unwrap();
+    for (table, key) in [
+      ("ai_workspace_ignored_docs", "workspace_id"),
+      ("embedding_sources", "workspace_id"),
+      ("embedding_workspace_states", "workspace_id"),
+      ("embedding_indexes", "workspace_id"),
+      ("workspaces", "id"),
+    ] {
+      sqlx::query(&format!("DELETE FROM {table} WHERE {key} LIKE $1"))
+        .bind(&pattern)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
   }
 }

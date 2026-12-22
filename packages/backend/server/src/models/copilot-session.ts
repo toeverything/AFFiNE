@@ -1142,20 +1142,22 @@ export class CopilotSessionModel extends BaseModel {
 
   @Transactional()
   async countUserMessages(userId: string): Promise<number> {
-    const sessions = await this.db.aiSession.findMany({
-      where: { userId },
-      select: { messageCost: true, promptAction: true },
-    });
-    const regularMessageCost = sessions
-      .filter(({ promptAction }) => !promptAction)
-      .map(({ messageCost }) => messageCost)
-      .reduce((prev, cost) => prev + cost, 0);
     const [
+      regularSessionAggregate,
       actionRunCost,
       legacyActionSessionCost,
       transcriptSettlementCost,
       byokQuotaExemptCost,
     ] = await Promise.all([
+      this.db.aiSession.aggregate({
+        where: {
+          userId,
+          OR: [{ promptAction: null }, { promptAction: '' }],
+        },
+        _sum: {
+          messageCost: true,
+        },
+      }),
       this.models.copilotActionRun.countSucceededByUser(userId),
       this.models.copilotActionRun.countLegacyPromptActionSessionsWithoutRun(
         userId
@@ -1163,6 +1165,7 @@ export class CopilotSessionModel extends BaseModel {
       this.models.copilotTranscriptTask.countSettledByUser(userId),
       this.models.copilotUsage.countQuotaExemptByokUsage(userId),
     ]);
+    const regularMessageCost = regularSessionAggregate._sum.messageCost ?? 0;
     const quotaBackedCost =
       regularMessageCost +
       actionRunCost +

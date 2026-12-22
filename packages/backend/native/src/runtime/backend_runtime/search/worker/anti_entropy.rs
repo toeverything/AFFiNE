@@ -384,6 +384,8 @@ pub(super) async fn provider_projection_matches(
   remote: Option<&SearchProvider>,
   generation: &ActiveGeneration,
   expected: ProjectionExpectation<'_>,
+  source_updated_at: Option<i64>,
+  metadata_only: bool,
 ) -> RuntimeResult<bool> {
   let ProjectionExpectation {
     workspace_id,
@@ -392,8 +394,8 @@ pub(super) async fn provider_projection_matches(
     permission_version,
   } = expected;
   let dsl = json!({
-    "_source":["source_version","permission_version"],
-    "fields":["source_version","permission_version"],
+    "_source":["source_version","permission_version","updated_at"],
+    "fields":["source_version","permission_version","updated_at"],
     "query":{"bool":{"must":[
       {"term":{"workspace_id":{"value":workspace_id}}},
       {"term":{"doc_id":{"value":doc_id}}},
@@ -416,8 +418,14 @@ pub(super) async fn provider_projection_matches(
   let Some(provider_permission_version) = provider_field_i64(node, "permission_version") else {
     return Ok(false);
   };
-  if provider_source_version != source_version || provider_permission_version != permission_version {
+  if provider_source_version != source_version
+    || provider_permission_version != permission_version
+    || source_updated_at.is_some_and(|timestamp| provider_field_i64(node, "updated_at") != Some(timestamp))
+  {
     return Ok(false);
+  }
+  if metadata_only {
+    return Ok(true);
   }
 
   let Some((_, blocks)) = project_document(pool, workspace_id, doc_id).await? else {

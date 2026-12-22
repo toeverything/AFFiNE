@@ -8,7 +8,7 @@ const DELETE_BATCH_BUDGET: StdDuration = StdDuration::from_millis(200);
 
 use super::{
   RuntimeBlobCleanupResult, RuntimeError, RuntimeResult, StorageOperation, StorageRuntime,
-  doc_blob_refs::{DOC_BLOB_SOURCES_SQL, PARSER_VERSION, SOURCE_FINGERPRINT_SQL, retained_doc_ids},
+  doc_blob_refs::{DOC_BLOB_SOURCES_META_SQL, PARSER_VERSION, SOURCE_FINGERPRINT_SQL, retained_doc_ids},
   napi_error,
 };
 
@@ -51,7 +51,7 @@ async fn projection_is_stale(connection: &mut PgConnection, workspace_id: &str) 
   let current_doc_ids = retained_doc_ids(connection, workspace_id).await?;
   let query = format!(
     r#"
-    WITH sources AS ({DOC_BLOB_SOURCES_SQL})
+    WITH sources AS ({DOC_BLOB_SOURCES_META_SQL})
     SELECT EXISTS(
       SELECT ids.doc_id
       FROM unnest($3::text[]) AS ids(doc_id)
@@ -212,19 +212,39 @@ async fn load_live(
 ) -> RuntimeResult<Vec<BlobRow>> {
   sqlx::query_as::<_, BlobRow>(
     r#"
-    SELECT workspace_id, key, size, reservation_id, deleted_at
-    FROM blobs
-    WHERE workspace_id = $1
-      AND status = 'completed'
-      AND deleted_at IS NULL
-      AND ($2::text IS NULL OR key > $2)
-    ORDER BY key
+    SELECT b.workspace_id, b.key, b.size, b.reservation_id, b.deleted_at
+    FROM blobs b
+    WHERE b.workspace_id = $1
+      AND b.status = 'completed'
+      AND b.deleted_at IS NULL
+      AND ($2::text IS NULL OR b.key > $2)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM doc_blob_refs r
+        JOIN doc_blob_ref_projections p
+          ON p.workspace_id = r.workspace_id AND p.doc_id = r.doc_id
+        WHERE r.workspace_id = b.workspace_id
+          AND r.blob_key = b.key
+          AND r.status = 'fresh'
+          AND p.status = 'fresh'
+          AND p.parser_version = $4
+          AND r.parser_version = p.parser_version
+          AND r.snapshot_updated_at = p.source_revision
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM workspaces w
+        WHERE w.id = b.workspace_id
+          AND w.avatar_key = b.key
+      )
+    ORDER BY b.key
     LIMIT $3
     "#,
   )
   .bind(workspace_id)
   .bind(after_key)
   .bind(limit)
+  .bind(PARSER_VERSION)
   .fetch_all(connection)
   .await
   .map_err(|error| RuntimeError::database("Blob cleanup live row load failed", error))
@@ -721,7 +741,7 @@ mod tests {
       .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
       .await
       .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    assert_eq!((referenced.deleted_objects, referenced.protected_by_doc_refs), (0, 1));
+    assert_eq!((referenced.deleted_objects, referenced.scanned_blobs), (0, 0));
     assert!(
       fixture
         .runtime
@@ -810,9 +830,9 @@ mod tests {
     assert_eq!(
       (
         retained_after_failure.deleted_objects,
-        retained_after_failure.protected_by_doc_refs
+        retained_after_failure.scanned_blobs
       ),
-      (0, 1)
+      (0, 0)
     );
     sqlx::query(
       "INSERT INTO snapshot_histories (workspace_id,guid,blob,timestamp,expired_at) SELECT \
@@ -834,7 +854,7 @@ mod tests {
       .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
       .await
       .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    assert_eq!((stale.deleted_objects, stale.protected_by_metadata), (0, 1));
+    assert_eq!((stale.deleted_objects, stale.scanned_blobs), (0, 0));
 
     fixture
       .runtime
@@ -847,7 +867,7 @@ mod tests {
       .runtime
       .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
       .await?;
-    assert_eq!((history.deleted_objects, history.protected_by_doc_refs), (0, 1));
+    assert_eq!((history.deleted_objects, history.scanned_blobs), (0, 0));
     sqlx::query("UPDATE snapshot_histories SET expired_at=clock_timestamp()-interval '1 day' WHERE workspace_id=$1")
       .bind(&fixture.workspace_id)
       .execute(&fixture.pool)
@@ -901,7 +921,7 @@ mod tests {
       .runtime
       .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
       .await?;
-    assert_eq!((retained.deleted_objects, retained.protected_by_doc_refs), (0, 1));
+    assert_eq!((retained.deleted_objects, retained.scanned_blobs), (0, 0));
     sqlx::query("DELETE FROM doc_blob_refs WHERE workspace_id=$1 AND doc_id=$2")
       .bind(&fixture.workspace_id)
       .bind(&fixture.doc_id)
@@ -978,7 +998,7 @@ mod tests {
         .runtime
         .cleanup_unreferenced_workspace_blobs(fixture.workspace_id.clone(), 0, 100)
         .await?;
-      assert_eq!((retained.deleted_objects, retained.protected_by_doc_refs), (0, 1));
+      assert_eq!((retained.deleted_objects, retained.scanned_blobs), (0, 0));
       sqlx::query("UPDATE snapshots SET blob=$3,updated_at=clock_timestamp() WHERE workspace_id=$1 AND guid=$2")
         .bind(&fixture.workspace_id)
         .bind(&source_id)
@@ -1019,20 +1039,10 @@ mod tests {
       .await?;
     complete_cleanup_checkpoints(&fixture.pool, &fixture.workspace_id).await?;
     sqlx::query(
-      "INSERT INTO blobs(workspace_id,key,size,mime,status) SELECT $1,'retained-'||i,10,'image/png','completed' FROM \
-       generate_series(1,1000) i",
+      "INSERT INTO blobs(workspace_id,key,size,mime,status) SELECT \
+       $1,'unreferenced-missing-'||i,10,'image/png','completed' FROM generate_series(1,1000) i",
     )
     .bind(&fixture.workspace_id)
-    .execute(&fixture.pool)
-    .await?;
-    sqlx::query(
-      "INSERT INTO \
-       doc_blob_refs(workspace_id,doc_id,blob_key,block_id,flavour,snapshot_updated_at,parser_version,status) SELECT \
-       workspace_id,doc_id,'retained-'||i,'block-'||i,flavour,snapshot_updated_at,parser_version,status FROM \
-       doc_blob_refs CROSS JOIN generate_series(1,1000) i WHERE workspace_id=$1 AND blob_key=$2",
-    )
-    .bind(&fixture.workspace_id)
-    .bind(&fixture.blob_key)
     .execute(&fixture.pool)
     .await?;
     let finished = std::sync::atomic::AtomicBool::new(false);
@@ -1081,7 +1091,7 @@ mod tests {
       Ok::<_, anyhow::Error>(())
     };
     let (cleaned, ()) = tokio::try_join!(cleaning, writing)?;
-    assert_eq!((cleaned.protected_by_doc_refs, cleaned.failed), (1001, 0));
+    assert_eq!((cleaned.protected_by_metadata, cleaned.failed), (1000, 0));
     cleanup_blob_fixture(&fixture).await?;
     Ok(())
   }
@@ -1294,5 +1304,110 @@ mod tests {
 
     cleanup_blob_fixture(&fixture).await?;
     Ok(())
+  }
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a migrated PostgreSQL database"]
+  async fn blob_cleanup_projection_fences_fingerprints_batches_refs_and_skips_empty_exclusive_lock() -> AnyResult<()> {
+    use super::super::doc_blob_refs::replace_doc_refs;
+
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let fixture = blob_cleanup_fixture(true).await?;
+    let (pool, workspace, doc) = (&fixture.pool, &fixture.workspace_id, &fixture.doc_id);
+    let rebuild = || fixture.runtime.rebuild_workspace_doc_blob_refs(workspace.clone(), 100);
+    let projection = || {
+      sqlx::query_as::<_, (DateTime<Utc>, String)>(
+        "SELECT source_revision,source_fingerprint FROM doc_blob_ref_projections WHERE workspace_id=$1 AND doc_id=$2",
+      )
+      .bind(workspace)
+      .bind(doc)
+      .fetch_one(pool)
+    };
+    rebuild().await?;
+    complete_cleanup_checkpoints(pool, workspace).await?;
+    let mut shared = pool.begin().await?;
+    crate::runtime::storage_lifecycle::lock_workspace_storage_shared_transaction(&mut shared, workspace).await?;
+    let result = tokio::time::timeout(
+      StdDuration::from_secs(2),
+      fixture
+        .runtime
+        .cleanup_unreferenced_workspace_blobs(workspace.clone(), 0, 100),
+    )
+    .await
+    .context("zero orphans must not wait for an exclusive workspace lock")??;
+    shared.rollback().await?;
+    assert_eq!((result.scanned_blobs, result.deleted_objects, result.failed), (0, 0, 0));
+    assert!(
+      fixture
+        .runtime
+        .head_object("blob".into(), format!("{workspace}/{}", fixture.blob_key))
+        .await?
+        .is_some()
+    );
+
+    let (revision, fingerprint) = projection().await?;
+    for timezone in ["UTC", "Asia/Shanghai", "America/New_York"] {
+      let mut transaction = pool.begin().await?;
+      sqlx::raw_sql(&format!("SET LOCAL TIME ZONE '{timezone}'"))
+        .execute(&mut *transaction)
+        .await?;
+      assert!(!projection_is_stale(&mut transaction, workspace).await?, "{timezone}");
+      transaction.rollback().await?;
+    }
+    sqlx::query(
+      "UPDATE doc_blob_ref_projections SET source_fingerprint=repeat('a',64)
+      WHERE workspace_id=$1 AND doc_id=$2",
+    )
+    .bind(workspace)
+    .bind(doc)
+    .execute(pool)
+    .await?;
+    let mut connection = pool.acquire().await?;
+    assert!(projection_is_stale(&mut connection, workspace).await?);
+    rebuild().await?;
+    assert_eq!(projection().await?, (revision, fingerprint.clone()));
+    assert!(!projection_is_stale(&mut connection, workspace).await?);
+
+    let refs = |indices: Vec<usize>| {
+      indices
+        .into_iter()
+        .map(|i| affine_doc_loader::BlobRef {
+          blob_key: format!("blob-{i}"),
+          block_id: format!("block-{i}"),
+          flavour: "affine:attachment".into(),
+        })
+        .collect()
+    };
+    let count = || {
+      sqlx::query_scalar::<_, i64>("SELECT count(*) FROM doc_blob_refs WHERE workspace_id=$1 AND doc_id=$2")
+        .bind(workspace)
+        .bind(doc)
+        .fetch_one(pool)
+    };
+    for (batch, stats) in [
+      (refs((0..1250).chain([0]).collect()), (1250, 1)),
+      (refs((1250..1850).collect()), (600, 1250)),
+    ] {
+      assert_eq!(
+        replace_doc_refs(&mut connection, workspace, doc, revision, &fingerprint, batch).await?,
+        Some(stats)
+      );
+      assert_eq!(count().await?, stats.0);
+    }
+    assert!(
+      replace_doc_refs(&mut connection, workspace, doc, revision, "stale", vec![])
+        .await?
+        .is_none()
+    );
+    assert_eq!(count().await?, 600);
+
+    sqlx::query("UPDATE snapshots SET blob=blob||decode('00','hex') WHERE workspace_id=$1 AND guid=$2")
+      .bind(workspace)
+      .bind(doc)
+      .execute(pool)
+      .await?;
+    assert!(projection_is_stale(&mut connection, workspace).await?);
+    drop(connection);
+    cleanup_blob_fixture(&fixture).await
   }
 }

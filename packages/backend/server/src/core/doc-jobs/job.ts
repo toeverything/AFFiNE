@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, PrismaClient } from '@prisma/client';
 
-import { EventBus, metrics } from '../../base';
+import { Config, EventBus, metrics } from '../../base';
 import { Models } from '../../models';
 import {
   BackendRuntimeEmbeddingService,
@@ -33,7 +33,8 @@ export class DocJobRunner {
     private readonly embedding: BackendRuntimeEmbeddingService,
     private readonly storageRuntime: StorageRuntimeProvider,
     private readonly options: DocStorageOptions,
-    private readonly event: EventBus
+    private readonly event: EventBus,
+    private readonly config: Config
   ) {}
 
   @Cron(CronExpression.EVERY_30_SECONDS, { waitForCompletion: true })
@@ -42,7 +43,7 @@ export class DocJobRunner {
       this.runtime.runWorkspaceLifecycleMigrationsV1(),
       this.compactPendingDocUpdates(),
       this.syncEmbeddingDocuments(),
-      this.recordPendingDocUpdatesCount(),
+      this.config.metrics.enabled && this.recordPendingDocUpdatesCount(),
       this.fixEmptySummaries(),
     ]).then(results => {
       for (const result of results) {
@@ -224,19 +225,29 @@ export class DocJobRunner {
         WORKSPACE_BATCH_SIZE
       );
     }
+    const docs = await this.models.doc.findEmptySummaryDocs(
+      workspaces.map(({ id }) => id)
+    );
+    const docsByWorkspace = new Map<string, typeof docs>();
+    for (const doc of docs) {
+      const workspaceDocs = docsByWorkspace.get(doc.workspaceId);
+      if (workspaceDocs) workspaceDocs.push(doc);
+      else docsByWorkspace.set(doc.workspaceId, [doc]);
+    }
+
     let fixed = 0;
     for (const workspace of workspaces) {
-      const docIds = await this.models.doc.findEmptySummaryDocIds(workspace.id);
-      for (const docId of docIds) {
-        if (docId === workspace.id) continue;
+      for (const doc of docsByWorkspace.get(workspace.id) ?? []) {
+        const { docId } = doc;
         try {
           const content = await this.docReader.getDocContent(
             workspace.id,
             docId
           );
           if (!content) continue;
-          await this.models.doc.upsertMeta(workspace.id, docId, content);
-          fixed++;
+          if (await this.models.doc.fillEmptySummary(doc, content)) {
+            fixed++;
+          }
         } catch (error) {
           this.logger.error('document summary repair failed', {
             workspaceId: workspace.id,

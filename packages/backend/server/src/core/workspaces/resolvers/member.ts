@@ -59,7 +59,18 @@ export class WorkspaceMemberResolver {
     description: 'Owner of workspace',
     complexity: 2,
   })
-  async owner(@Parent() workspace: WorkspaceType) {
+  async owner(
+    @Parent()
+    workspace: WorkspaceType & {
+      owner?: Awaited<ReturnType<Models['workspaceUser']['findOwner']>>;
+    }
+  ) {
+    if ('owner' in workspace) {
+      if (!workspace.owner) {
+        throw new Error('Workspace owner not found');
+      }
+      return workspace.owner;
+    }
     return this.models.workspaceUser.getOwner(workspace.id);
   }
 

@@ -54,7 +54,7 @@ export class StorageBlobJob {
   }
 
   async backfillBlobMetadata() {
-    if (!(await this.hasObjectStorage('blob metadata backfill'))) {
+    if (!this.hasObjectStorage('blob metadata backfill')) {
       return;
     }
     await this.runWorkspaceSweep('metadata', async (workspaceId, sid) => {
@@ -104,7 +104,7 @@ export class StorageBlobJob {
           `rebuilt doc blob refs workspace=${workspaceId} sid=${sid} parsed=${refs.parsedDocs} failed=${refs.failedDocs}`,
           Boolean(refs.failedDocs)
         );
-        if (!(await this.hasObjectStorage('blob cleanup'))) {
+        if (!this.hasObjectStorage('blob cleanup')) {
           return;
         }
         const cleanup = await this.rt.cleanupUnreferencedWorkspaceBlobs(
@@ -246,9 +246,8 @@ export class StorageBlobJob {
     else this.logger.verbose(message);
   }
 
-  private async hasObjectStorage(operation: string) {
-    const health = await this.rt.health();
-    if (health.provider) return true;
+  private hasObjectStorage(operation: string) {
+    if (this.rt.blobProvider()) return true;
     this.logger.warn(
       `skip ${operation}: StorageRuntime provider is not configured`
     );
