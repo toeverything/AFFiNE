@@ -6,6 +6,7 @@ import {
 } from '@affine/graphql';
 import { PrismaClient } from '@prisma/client';
 
+import { BackendRuntimeProvider } from '../../../core/backend-runtime';
 import { ServerService } from '../../../core/config';
 import { createDocWithMarkdown } from '../../../native';
 import { Mockers } from '../../mocks';
@@ -18,10 +19,18 @@ import {
 
 const indexer = (await app.get(ServerService).getEffectiveAdminConfig())
   .indexer;
-const remoteE2e =
-  indexer?.enabled && indexer.provider?.type === 'elasticsearch'
-    ? e2e.serial
-    : e2e.skip;
+const elasticsearchEnabled =
+  indexer?.enabled && indexer.provider?.type === 'elasticsearch';
+if (process.env.AFFINE_REQUIRE_ELASTICSEARCH === '1') {
+  e2e('uses Elasticsearch for remote provider tests', t => {
+    if (!elasticsearchEnabled) {
+      t.fail('The remote provider tests require the Elasticsearch provider');
+    } else {
+      t.pass();
+    }
+  });
+}
+const remoteE2e = elasticsearchEnabled ? e2e.serial : e2e.skip;
 
 async function indexDocument(
   workspaceId: string,
@@ -127,7 +136,29 @@ remoteE2e(
       query: deleteWorkspaceMutation,
       variables: { id: workspace.id },
     });
-    await reconcileSearchProjection();
+    const runtime = app.get(BackendRuntimeProvider);
+    const db = app.get(PrismaClient);
+    let projectionRemoved = false;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      // Advance this workspace's quiet period so the test can verify final cleanup.
+      await db.$executeRaw`
+        UPDATE search_projection.workspace_states SET available_at = now()
+        WHERE workspace_id = ${workspace.id}
+          AND progress @> '{"kind":"deleted","quiet":true}'::jsonb
+      `;
+      await runtime.reconcileSearchProjection(1000);
+      const [state] = await db.$queryRaw<{ pending: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM search_projection.workspace_states
+          WHERE workspace_id = ${workspace.id}
+        ) AS pending
+      `;
+      if (!state.pending) {
+        projectionRemoved = true;
+        break;
+      }
+    }
+    t.true(projectionRemoved);
     t.deepEqual(await countWorkspaceRows(), [0, 0]);
   }
 );

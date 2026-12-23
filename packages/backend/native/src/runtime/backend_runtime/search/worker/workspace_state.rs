@@ -103,7 +103,7 @@ pub(super) async fn claim_workspace(
        FROM search_projection.workspace_states state
        WHERE generation_id=$1 AND workspace_id=$2
          AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
-         AND (available_at <= now() OR EXISTS(
+         AND (available_at <= now() OR (COALESCE(state.progress->>'kind','') <> 'deleted' AND EXISTS(
            SELECT 1 FROM search_projection.document_states document
            WHERE document.generation_id=state.generation_id
              AND document.workspace_id=state.workspace_id
@@ -112,7 +112,7 @@ pub(super) async fn claim_workspace(
              AND (document.target_source_version <> document.published_source_version
                OR document.target_source_exists <> document.published_source_exists
                OR document.target_permission_version <> document.published_permission_version)
-         ))
+         )))
          AND (lease_expires_at IS NULL OR lease_expires_at <= now())
        FOR UPDATE SKIP LOCKED"#,
   )
@@ -223,7 +223,7 @@ pub(super) async fn checkpoint_workspace_after(
 ) -> RuntimeResult<()> {
   sqlx::query(
     r#"UPDATE search_projection.workspace_states
-       SET progress=$4, available_at=now()+make_interval(secs=>$5),
+       SET progress=$4, pending_scope='workspace', available_at=now()+make_interval(secs=>$5),
            lease_owner=NULL, lease_expires_at=NULL, updated_at=now()
        WHERE generation_id=$1 AND workspace_id=$2 AND claim_fence=$3"#,
   )
@@ -255,6 +255,26 @@ pub(super) async fn delete_workspace_state(
   .execute(pool)
   .await
   .map_err(|error| RuntimeError::database("delete completed search workspace state", error))?;
+  Ok(())
+}
+
+pub(super) async fn release_workspace_lease(
+  pool: &PgPool,
+  generation_id: Uuid,
+  workspace_id: &str,
+  fence: i64,
+) -> RuntimeResult<()> {
+  sqlx::query(
+    r#"UPDATE search_projection.workspace_states
+       SET lease_owner=NULL,lease_expires_at=NULL,updated_at=now()
+       WHERE generation_id=$1 AND workspace_id=$2 AND claim_fence=$3"#,
+  )
+  .bind(generation_id)
+  .bind(workspace_id)
+  .bind(fence)
+  .execute(pool)
+  .await
+  .map_err(|error| RuntimeError::database("release search workspace lease", error))?;
   Ok(())
 }
 

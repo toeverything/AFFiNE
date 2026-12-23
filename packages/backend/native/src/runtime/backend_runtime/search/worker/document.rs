@@ -101,11 +101,17 @@ pub(super) async fn upsert_document(
         source_exists,
         permission_version,
       };
-      let Some(changes) = projection_changes_or_fail(pool, generation, workspace_id, doc_id, &projection_tuple).await?
-      else {
-        return Ok(());
-      };
-      apply_changes(embedded, remote, generation, changes).await?;
+      publish_document(
+        pool,
+        embedded,
+        remote,
+        generation,
+        workspace_id,
+        doc_id,
+        &projection_tuple,
+        None,
+      )
+      .await?;
     }
     return Ok(());
   };
@@ -114,14 +120,65 @@ pub(super) async fn upsert_document(
     source_exists: claim.target_source_exists,
     permission_version: claim.target_permission_version,
   };
-  let Some(changes) = projection_changes_or_fail(pool, generation, workspace_id, doc_id, &projection_tuple).await?
-  else {
-    return Ok(());
-  };
-  renew_document_claim(pool, generation.id, workspace_id, doc_id, claim.fence).await?;
-  apply_changes(embedded, remote, generation, changes).await?;
-  complete_document(pool, generation.id, workspace_id, doc_id, &claim).await?;
-  Ok(())
+  match publish_document(
+    pool,
+    embedded,
+    remote,
+    generation,
+    workspace_id,
+    doc_id,
+    &projection_tuple,
+    Some(&claim),
+  )
+  .await
+  {
+    Ok(()) => Ok(()),
+    Err(error) => {
+      let _ = release_document_claim(pool, generation.id, workspace_id, doc_id, claim.fence).await;
+      Err(error)
+    }
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publish_document(
+  pool: &PgPool,
+  embedded: &EmbeddedSearchIndex,
+  remote: Option<&SearchProvider>,
+  generation: &ActiveGeneration,
+  workspace_id: &str,
+  doc_id: &str,
+  projection_tuple: &ProjectionTuple,
+  claim: Option<&DocumentClaim>,
+) -> RuntimeResult<()> {
+  let result = async {
+    let changes = projection_changes(pool, generation, workspace_id, doc_id, projection_tuple).await?;
+    if let Some(claim) = claim {
+      renew_document_claim(pool, generation.id, workspace_id, doc_id, claim.fence).await?;
+    }
+    apply_changes(embedded, remote, generation, changes).await
+  }
+  .await;
+  match result {
+    Err(error) if error.is_permanent_search_source() => {
+      mark_document_failed(
+        pool,
+        generation.id,
+        workspace_id,
+        doc_id,
+        projection_tuple,
+        claim.map(|claim| claim.fence),
+      )
+      .await
+    }
+    Err(error) => Err(error),
+    Ok(()) => {
+      if let Some(claim) = claim {
+        complete_document(pool, generation.id, workspace_id, doc_id, claim).await?;
+      }
+      Ok(())
+    }
+  }
 }
 
 async fn projection_changes(
@@ -129,7 +186,7 @@ async fn projection_changes(
   generation: &ActiveGeneration,
   workspace_id: &str,
   doc_id: &str,
-  projection_tuple: ProjectionTuple,
+  projection_tuple: &ProjectionTuple,
 ) -> RuntimeResult<Vec<SearchChange>> {
   if !projection_tuple.source_exists {
     return Ok(Vec::new());
@@ -164,49 +221,22 @@ async fn projection_changes(
   Ok(changes)
 }
 
-async fn projection_changes_or_fail(
-  pool: &PgPool,
-  generation: &ActiveGeneration,
-  workspace_id: &str,
-  doc_id: &str,
-  projection_tuple: &ProjectionTuple,
-) -> RuntimeResult<Option<Vec<SearchChange>>> {
-  match projection_changes(
-    pool,
-    generation,
-    workspace_id,
-    doc_id,
-    ProjectionTuple {
-      source_version: projection_tuple.source_version,
-      source_exists: projection_tuple.source_exists,
-      permission_version: projection_tuple.permission_version,
-    },
-  )
-  .await
-  {
-    Ok(changes) => Ok(Some(changes)),
-    Err(error) if error.is_permanent_search_source() => {
-      mark_document_failed(pool, generation.id, workspace_id, doc_id, projection_tuple).await?;
-      Ok(None)
-    }
-    Err(error) => Err(error),
-  }
-}
-
 async fn mark_document_failed(
   pool: &PgPool,
   generation_id: Uuid,
   workspace_id: &str,
   doc_id: &str,
   projection_tuple: &ProjectionTuple,
+  fence: Option<i64>,
 ) -> RuntimeResult<()> {
-  sqlx::query(
+  let updated = sqlx::query(
     r#"UPDATE search_projection.document_states
        SET last_error=$7, available_at='infinity'::timestamptz,
            claim_fence=NULL, lease_owner=NULL, lease_expires_at=NULL, updated_at=now()
        WHERE generation_id=$1 AND workspace_id=$2 AND doc_id=$3
          AND target_source_version=$4 AND target_source_exists=$5
-         AND target_permission_version=$6"#,
+         AND target_permission_version=$6
+         AND (claim_fence=$8 OR ($8::bigint IS NULL AND (lease_expires_at IS NULL OR lease_expires_at<=now())))"#,
   )
   .bind(generation_id)
   .bind(workspace_id)
@@ -215,9 +245,37 @@ async fn mark_document_failed(
   .bind(projection_tuple.source_exists)
   .bind(projection_tuple.permission_version)
   .bind(DOCUMENT_PROJECTION_FAILED)
+  .bind(fence)
   .execute(pool)
   .await
   .map_err(|error| RuntimeError::database("mark search document projection failed", error))?;
+  if updated.rows_affected() == 0
+    && let Some(fence) = fence
+  {
+    release_document_claim(pool, generation_id, workspace_id, doc_id, fence).await?;
+  }
+  Ok(())
+}
+
+async fn release_document_claim(
+  pool: &PgPool,
+  generation_id: Uuid,
+  workspace_id: &str,
+  doc_id: &str,
+  fence: i64,
+) -> RuntimeResult<()> {
+  sqlx::query(
+    r#"UPDATE search_projection.document_states
+       SET lease_owner=NULL,lease_expires_at=NULL,updated_at=now()
+       WHERE generation_id=$1 AND workspace_id=$2 AND doc_id=$3 AND claim_fence=$4"#,
+  )
+  .bind(generation_id)
+  .bind(workspace_id)
+  .bind(doc_id)
+  .bind(fence)
+  .execute(pool)
+  .await
+  .map_err(|error| RuntimeError::database("release search document claim", error))?;
   Ok(())
 }
 

@@ -1,6 +1,7 @@
 import { indexerSearchDocsQuery } from '@affine/graphql';
 
 import { BackendRuntimeProvider } from '../../../core/backend-runtime';
+import { ServerService } from '../../../core/config';
 import { createDocWithMarkdown } from '../../../native';
 import { Mockers } from '../../mocks';
 import {
@@ -10,9 +11,20 @@ import {
   reconcileSearchProjection,
 } from '../test';
 
-const indexerE2e = app.get(BackendRuntimeProvider).searchEnabled()
-  ? e2e.serial
-  : e2e.skip;
+const enabled = app.get(BackendRuntimeProvider).searchEnabled();
+if (process.env.AFFINE_REQUIRE_ELASTICSEARCH === '1') {
+  e2e('uses Elasticsearch for document search', async t => {
+    const { indexer } = await app.get(ServerService).getEffectiveAdminConfig();
+    if (!enabled || indexer?.provider?.type !== 'elasticsearch') {
+      t.fail(
+        'The Elasticsearch document search tests require the Elasticsearch provider'
+      );
+    } else {
+      t.pass();
+    }
+  });
+}
+const indexerE2e = enabled ? e2e.serial : e2e.skip;
 
 indexerE2e('should search docs by keyword', async t => {
   const owner = await app.signup();

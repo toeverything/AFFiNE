@@ -10,9 +10,31 @@ use crate::runtime::{RuntimeError, RuntimeResult, SearchRuntimeConfig};
 
 fn provider_write_error(status: u16) -> RuntimeError {
   match status {
-    408 | 429 | 500..=599 => RuntimeError::SearchProviderUnavailable,
-    400..=499 => RuntimeError::SearchGenerationInvalid("search provider rejected projection".to_string()),
+    300..=399 | 401 | 403 | 404 | 408 | 409 | 425 | 429 | 500..=599 => RuntimeError::SearchProviderUnavailable,
     _ => RuntimeError::invalid_state("provider_apply_failed"),
+  }
+}
+
+fn is_transient_index_error(error_type: Option<&str>) -> bool {
+  matches!(
+    error_type,
+    Some("cluster_block_exception" | "index_not_found_exception" | "index_closed_exception")
+  )
+}
+
+fn provider_item_write_error(status: u16, error_type: Option<&str>) -> RuntimeError {
+  match (status, error_type) {
+    (_, error_type) if is_transient_index_error(error_type) => RuntimeError::SearchProviderUnavailable,
+    (400 | 413 | 422, _) => RuntimeError::SearchSourceInvalid("search provider rejected document".to_string()),
+    _ => provider_write_error(status),
+  }
+}
+
+fn provider_bulk_status_error(status: u16) -> RuntimeError {
+  if status == 413 {
+    provider_item_write_error(status, None)
+  } else {
+    provider_write_error(status)
   }
 }
 
