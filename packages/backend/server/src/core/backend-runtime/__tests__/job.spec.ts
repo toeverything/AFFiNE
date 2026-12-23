@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { Logger } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PrismaClient } from '@prisma/client';
 import ava, { TestFn } from 'ava';
@@ -292,6 +293,73 @@ test('document and search jobs sample only when metrics are enabled', async t =>
     t.is(count.callCount, Number(step > 0));
     t.is(runtime.searchStatus.callCount, Number(step > 0));
   }
+});
+
+test('search reconciliation logs failure changes and recovery around shared backoff', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const warn = sandbox.stub(Logger.prototype, 'warn');
+  const log = sandbox.stub(Logger.prototype, 'log');
+  const add = sandbox.stub();
+  const record = sandbox.stub();
+  sandbox.stub(metrics.search, 'counter').returns({ add });
+  sandbox.stub(metrics.search, 'gauge').returns({ record });
+  sandbox.stub(metrics.search, 'histogram').returns({ record });
+  const runtime = {
+    searchEnabled: sandbox.stub().returns(true),
+    reconcileSearchProjection: sandbox
+      .stub()
+      .rejects(new Error('temporary\noutage')),
+    searchStatus: sandbox
+      .stub()
+      .resolves({ ready: true, state: 'active', retrying: true }),
+  };
+  const metricFlags = { enabled: true };
+  const job = new BackendRuntimeSearchJob(
+    runtime as unknown as BackendRuntimeProvider,
+    { metrics: metricFlags } as Config
+  );
+
+  t.is(await job.reconcileProjection(), 0);
+  t.true(
+    warn.calledOnceWithExactly(
+      'Search projection reconciliation failed: temporary outage'
+    )
+  );
+  t.true(record.calledWithExactly(1, { state: 'active' }));
+  runtime.searchStatus.rejects(new Error('status failed'));
+  t.is(await job.reconcileProjection(), 0);
+  t.true(warn.calledOnce);
+  t.true(add.alwaysCalledWithExactly(1));
+  t.is(add.callCount, 2);
+
+  runtime.reconcileSearchProjection.rejects(new Error('other error'));
+  t.is(await job.reconcileProjection(), 0);
+  t.true(warn.calledTwice);
+  runtime.reconcileSearchProjection.resolves(0);
+  runtime.searchStatus.resolves({
+    ready: true,
+    state: 'active',
+    retrying: true,
+  });
+  t.is(await job.reconcileProjection(), 0);
+  t.true(log.notCalled);
+  metricFlags.enabled = false;
+  for (const state of ['failed', 'missing']) {
+    runtime.searchStatus.resolves({ ready: false, state, retrying: false });
+    t.is(await job.reconcileProjection(), 0);
+    t.true(log.notCalled);
+  }
+  runtime.searchStatus.resolves({
+    ready: true,
+    state: 'active',
+    retrying: false,
+  });
+  runtime.reconcileSearchProjection.resolves(2);
+  t.is(await job.reconcileProjection(), 2);
+  t.true(
+    log.calledOnceWithExactly('Backend runtime search projection recovered')
+  );
 });
 
 test('summary repair batches each sid page and continues after a document error', async t => {

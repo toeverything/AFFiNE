@@ -20,7 +20,7 @@ pub(in crate::runtime::backend_runtime::search) async fn sweep_generation_orphan
   embedded: &EmbeddedSearchIndex,
   remote: Option<&SearchProvider>,
   generation: &ActiveGeneration,
-) -> RuntimeResult<()> {
+) -> RuntimeResult<u64> {
   let (table, cursor): (String, Option<String>) =
     sqlx::query_as("SELECT gc_table,gc_cursor FROM search_projection.generations WHERE id=$1")
       .bind(generation.id)
@@ -56,11 +56,12 @@ pub(in crate::runtime::backend_runtime::search) async fn sweep_generation_orphan
     .map_err(|error| RuntimeError::database("load canonical workspaces for generation GC", error))?
     .into_iter()
     .collect::<HashSet<_>>();
+  let mut failures = 0;
   for workspace_id in workspace_ids.difference(&existing) {
     let Some(source_version_high_water) = capture_orphan_gc_high_water(pool, workspace_id).await? else {
       continue;
     };
-    match remote {
+    let delete = match remote {
       Some(provider) => {
         provider
           .gc_workspace(
@@ -69,21 +70,25 @@ pub(in crate::runtime::backend_runtime::search) async fn sweep_generation_orphan
             source_version_high_water,
             WORKSPACE_GC_BATCH,
           )
-          .await?;
-      }
-      None => {
-        embedded
-          .gc_workspace_for_generation(
-            generation.id,
-            table.as_str(),
-            workspace_id,
-            source_version_high_water,
-            WORKSPACE_GC_BATCH,
-          )
           .await
-          .map_err(|error| RuntimeError::invalid_state(format!("embedded generation GC failed: {error}")))?;
       }
+      None => embedded
+        .gc_workspace_for_generation(
+          generation.id,
+          table.as_str(),
+          workspace_id,
+          source_version_high_water,
+          WORKSPACE_GC_BATCH,
+        )
+        .await
+        .map_err(|error| RuntimeError::invalid_state(format!("embedded generation GC failed: {error}"))),
+    };
+    if delete.is_err() {
+      failures += 1;
     }
+  }
+  if failures > 0 {
+    return Ok(failures);
   }
   let next_cursor = result.get("nextCursor").and_then(Value::as_str);
   let (next_table, next_cursor) = match next_cursor {
@@ -98,7 +103,7 @@ pub(in crate::runtime::backend_runtime::search) async fn sweep_generation_orphan
     .execute(pool)
     .await
     .map_err(|error| RuntimeError::database("persist search generation GC progress", error))?;
-  Ok(())
+  Ok(0)
 }
 
 pub(super) async fn capture_orphan_gc_high_water(pool: &PgPool, workspace_id: &str) -> RuntimeResult<Option<i64>> {

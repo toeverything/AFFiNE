@@ -4,7 +4,8 @@ use super::{
   ActiveGeneration, DOCUMENT_LEASE_SECONDS, DocumentReconcilePhase, RECONCILE_BATCH, SearchProvider, SearchTable,
   WorkspacePhase, WorkspaceReconcileContext, WorkspaceStep, checkpoint_workspace, checkpoint_workspace_after,
   claim_workspace, complete_workspace, delete_workspace_state, mark_workspace_failed, reconcile_documents,
-  reconcile_stale_provider_rows, renew_workspace_lease, sweep_deleted_workspace, upsert_document,
+  reconcile_stale_provider_rows, release_workspace_lease, renew_workspace_lease, sweep_deleted_workspace,
+  upsert_document,
 };
 use crate::{
   runtime::{RuntimeError, RuntimeResult},
@@ -21,13 +22,20 @@ const DUE_DOCUMENT_PUBLICATION_BATCH_SQL: &str = r#"SELECT doc_id
          OR target_permission_version <> published_permission_version)
        AND ($3::text IS NULL OR doc_id > $3)
      ORDER BY doc_id LIMIT $4"#;
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::runtime::backend_runtime::search) enum WorkspaceReconcileOutcome {
+  Unclaimed,
+  Progress,
+  DeferredDelete,
+}
+
 pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,
   remote: Option<&SearchProvider>,
   generation: &ActiveGeneration,
   workspace_id: &str,
-) -> RuntimeResult<bool> {
+) -> RuntimeResult<WorkspaceReconcileOutcome> {
   sqlx::query(
     r#"INSERT INTO search_projection.workspace_states(generation_id,workspace_id)
        VALUES ($1,$2) ON CONFLICT DO NOTHING"#,
@@ -39,7 +47,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
   .map_err(|error| RuntimeError::database("ensure search workspace state", error))?;
 
   let Some(claim) = claim_workspace(pool, generation.id, workspace_id).await? else {
-    return Ok(false);
+    return Ok(WorkspaceReconcileOutcome::Unclaimed);
   };
   let context = WorkspaceReconcileContext {
     pool,
@@ -50,8 +58,42 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
     fence: claim.fence,
   };
 
+  let result = reconcile_claimed_workspace(&context, claim).await;
+  if result.is_err() {
+    let _ = release_workspace_lease(pool, generation.id, workspace_id, context.fence).await;
+  }
+  result
+}
+
+async fn reconcile_claimed_workspace(
+  context: &WorkspaceReconcileContext<'_>,
+  claim: super::workspace_state::WorkspaceClaim,
+) -> RuntimeResult<WorkspaceReconcileOutcome> {
+  let WorkspaceReconcileContext {
+    pool,
+    embedded,
+    remote,
+    generation,
+    workspace_id,
+    ..
+  } = *context;
   if let WorkspacePhase::Deleted { table, quiet } = claim.progress.phase.clone() {
-    match sweep_deleted_workspace(&context, table, quiet).await? {
+    let step = match sweep_deleted_workspace(context, table, quiet).await {
+      Err(RuntimeError::SearchProviderUnavailable) => {
+        checkpoint_workspace_after(
+          pool,
+          generation.id,
+          workspace_id,
+          claim.fence,
+          claim.progress.value(),
+          60,
+        )
+        .await?;
+        return Ok(WorkspaceReconcileOutcome::DeferredDelete);
+      }
+      result => result?,
+    };
+    match step {
       WorkspaceStep::Continue(progress) => {
         checkpoint_workspace(
           pool,
@@ -77,11 +119,11 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         delete_workspace_state(pool, generation.id, workspace_id, claim.fence).await?;
       }
     }
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   if let WorkspacePhase::Stale { table, cursor } = claim.progress.phase.clone() {
-    match reconcile_stale_provider_rows(&context, table, cursor).await? {
+    match reconcile_stale_provider_rows(context, table, cursor).await? {
       WorkspaceStep::Continue(progress) => {
         checkpoint_workspace(
           pool,
@@ -91,7 +133,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
           claim.progress.with_phase(progress).value(),
         )
         .await?;
-        return Ok(true);
+        return Ok(WorkspaceReconcileOutcome::Progress);
       }
       WorkspaceStep::Quiet(_) => unreachable!("stale reconciliation does not schedule a quiet period"),
       WorkspaceStep::Complete => {}
@@ -105,12 +147,12 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       claim.fence,
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   if let WorkspacePhase::Source { after_doc_id } = claim.progress.phase.clone() {
     match reconcile_documents(
-      &context,
+      context,
       claim.progress.captured_permission_version,
       after_doc_id,
       DocumentReconcilePhase::Source,
@@ -126,13 +168,13 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
           claim.progress.with_phase(progress).value(),
         )
         .await?;
-        return Ok(true);
+        return Ok(WorkspaceReconcileOutcome::Progress);
       }
       Ok(WorkspaceStep::Quiet(_)) => unreachable!("source reconciliation does not schedule a quiet period"),
       Ok(WorkspaceStep::Complete) => {}
       Err(error) if error.is_permanent_search_source() => {
         mark_workspace_failed(pool, generation.id, workspace_id, claim.fence).await?;
-        return Ok(true);
+        return Ok(WorkspaceReconcileOutcome::Progress);
       }
       Err(error) => return Err(error),
     }
@@ -150,7 +192,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         .value(),
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   let (mut after_publication_doc_id, after_doc_id, scan_workspace) = match claim.progress.phase.clone() {
@@ -178,7 +220,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       .try_get("doc_id")
       .map_err(|error| RuntimeError::database("decode due search document publication", error))?;
     if !renew_workspace_lease(pool, generation.id, workspace_id, claim.fence).await? {
-      return Ok(false);
+      return Ok(WorkspaceReconcileOutcome::Unclaimed);
     }
     process_document(pool, embedded, remote, generation, workspace_id, &doc_id).await?;
     after_publication_doc_id = Some(doc_id);
@@ -199,7 +241,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         .value(),
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   let has_due_publications: bool = sqlx::query_scalar(
@@ -234,7 +276,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         .value(),
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   if !scan_workspace {
@@ -247,11 +289,11 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       claim.fence,
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   match reconcile_documents(
-    &context,
+    context,
     claim.progress.captured_permission_version,
     after_doc_id,
     DocumentReconcilePhase::Documents,
@@ -267,13 +309,13 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         claim.progress.with_phase(progress).value(),
       )
       .await?;
-      return Ok(true);
+      return Ok(WorkspaceReconcileOutcome::Progress);
     }
     Ok(WorkspaceStep::Complete) => {}
     Ok(WorkspaceStep::Quiet(_)) => unreachable!("document reconcile does not schedule a quiet period"),
     Err(error) if error.is_permanent_search_source() => {
       mark_workspace_failed(pool, generation.id, workspace_id, claim.fence).await?;
-      return Ok(true);
+      return Ok(WorkspaceReconcileOutcome::Progress);
     }
     Err(error) => return Err(error),
   }
@@ -288,7 +330,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       .value(),
   )
   .await?;
-  Ok(true)
+  Ok(WorkspaceReconcileOutcome::Progress)
 }
 
 async fn process_document(
@@ -368,11 +410,13 @@ mod tests {
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     assert!(
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     let quiet: bool = sqlx::query_scalar(
       "SELECT progress->>'quiet'='true' AND available_at > now() FROM search_projection.workspace_states WHERE \
@@ -405,11 +449,13 @@ mod tests {
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     assert!(
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     let state_exists: bool = sqlx::query_scalar(
       "SELECT EXISTS(SELECT 1 FROM search_projection.workspace_states WHERE generation_id=$1 AND workspace_id=$2)",
@@ -529,7 +575,7 @@ mod tests {
       .await
       .unwrap();
     blocker.commit().await.unwrap();
-    assert!(sweep.await.unwrap());
+    assert_eq!(sweep.await.unwrap(), WorkspaceReconcileOutcome::Progress);
     let result: Value = serde_json::from_str(
       &embedded
         .search_for_generation(
@@ -763,7 +809,7 @@ mod tests {
       .fetch_one(&pool)
     };
     for _ in 0..6 {
-      assert!(reconcile().await?);
+      assert_eq!(reconcile().await?, WorkspaceReconcileOutcome::Progress);
       if idle().await? {
         break;
       }
@@ -781,7 +827,7 @@ mod tests {
     .bind(timestamp)
     .execute(&pool)
     .await?;
-    assert!(reconcile().await?);
+    assert_eq!(reconcile().await?, WorkspaceReconcileOutcome::Progress);
     assert_eq!(
       failure().await?.as_deref(),
       Some(super::super::DOCUMENT_PROJECTION_FAILED)
@@ -1012,6 +1058,7 @@ mod tests {
         reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
           .await
           .unwrap()
+          == WorkspaceReconcileOutcome::Progress
       );
       let workspace: (bool, Option<String>) = sqlx::query_as(
         "SELECT covered,last_error FROM search_projection.workspace_states WHERE generation_id=$1 AND workspace_id=$2",
@@ -1239,7 +1286,8 @@ mod tests {
         assert!(
           reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
             .await
-            .unwrap(),
+            .unwrap()
+            == WorkspaceReconcileOutcome::Progress,
           "{phase_name}/{failure_name}"
         );
         let failure: Option<String> = sqlx::query_scalar(
@@ -1414,6 +1462,7 @@ mod tests {
       reconcile_workspace(&pool, &embedded, None, &generation, &corrupt_ws)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     let corrupt_state: (Option<String>, bool) = sqlx::query_as(
       "SELECT last_error, available_at = 'infinity'::timestamptz FROM search_projection.workspace_states WHERE \

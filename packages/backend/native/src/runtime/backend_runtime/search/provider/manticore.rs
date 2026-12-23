@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 use super::manticore_query::{translate_query, translate_sort};
 use super::{
-  SearchChange, SearchTable, manticore_query::translate_search_request, provider_write_error, webpki_tls_config,
+  SearchChange, SearchTable, manticore_query::translate_search_request, provider_bulk_status_error,
+  provider_item_write_error, webpki_tls_config,
 };
 use crate::runtime::{RuntimeError, RuntimeResult, SearchRuntimeConfig};
 
@@ -56,6 +57,7 @@ impl ManticoreSearchProvider {
     let response = response.map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let status = response.status();
     let body = read_response(response).await?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     if !status.is_success() {
       return Err(if status.as_u16() == 400 {
         RuntimeError::SearchUnsupportedQuery
@@ -63,8 +65,7 @@ impl ManticoreSearchProvider {
         RuntimeError::SearchProviderUnavailable
       });
     }
-    let value: Value =
-      serde_json::from_slice(&body).map_err(|error| RuntimeError::json("invalid search provider response", error))?;
+
     normalize(value, request.get("offset").and_then(Value::as_u64).unwrap_or_default())
   }
 
@@ -82,19 +83,8 @@ impl ManticoreSearchProvider {
       .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let status = response.status();
     let body = read_response(response).await?;
-    if !status.is_success() {
-      return Err(match status.as_u16() {
-        400 => RuntimeError::invalid_state("provider_schema_failed"),
-        401 | 403 => RuntimeError::config("search provider authentication failed"),
-        status => provider_write_error(status),
-      });
-    }
-    let value: Value = serde_json::from_slice(&body)
-      .map_err(|error| RuntimeError::json("invalid search provider schema response", error))?;
-    if value.get("error").is_some() {
-      return Err(RuntimeError::invalid_state("provider_schema_failed"));
-    }
-    Ok(())
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
+    validate_provision(status.as_u16(), &value)
   }
 
   pub(super) async fn drop_generation_asset(&self, physical_table: &str) -> RuntimeResult<()> {
@@ -107,13 +97,15 @@ impl ManticoreSearchProvider {
       .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let status = response.status();
     let body = read_response(response).await?;
-    if !status.is_success() {
-      return Err(provider_write_error(status.as_u16()));
+    if status.as_u16() == 404 {
+      return Ok(());
     }
-    let value: Value = serde_json::from_slice(&body)
-      .map_err(|error| RuntimeError::json("invalid search provider schema response", error))?;
-    if value.get("error").is_some() {
-      return Err(RuntimeError::invalid_state("provider_schema_failed"));
+    if !status.is_success() {
+      return Err(RuntimeError::SearchProviderUnavailable);
+    }
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
+    if manticore_error(&value) {
+      return Err(RuntimeError::SearchProviderUnavailable);
     }
     Ok(())
   }
@@ -150,12 +142,11 @@ impl ManticoreSearchProvider {
       .await
       .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let status = response.status();
-    let body = read_response(response).await?;
     if !status.is_success() {
-      return Err(provider_write_error(status.as_u16()));
+      return Err(provider_bulk_status_error(status.as_u16()));
     }
-    let value: Value =
-      serde_json::from_slice(&body).map_err(|error| RuntimeError::json("invalid manticore bulk response", error))?;
+    let body = read_response(response).await?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     validate_bulk_response(&value, changes.len())
   }
 
@@ -219,8 +210,7 @@ impl ManticoreSearchProvider {
     if !status.is_success() {
       return Err(RuntimeError::SearchProviderUnavailable);
     }
-    let value: Value = serde_json::from_slice(&body)
-      .map_err(|error| RuntimeError::json("invalid manticore GC search response", error))?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let ids = value
       .pointer("/hits/hits")
       .and_then(Value::as_array)
@@ -249,8 +239,7 @@ impl ManticoreSearchProvider {
     if !status.is_success() {
       return Err(RuntimeError::SearchProviderUnavailable);
     }
-    let value: Value =
-      serde_json::from_slice(&body).map_err(|error| RuntimeError::json("invalid manticore delete response", error))?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     if value.get("error").is_some() {
       return Err(RuntimeError::invalid_state("provider_apply_failed"));
     }
@@ -347,12 +336,58 @@ fn document_id(external_id: &str) -> u64 {
   u64::from_be_bytes(bytes) | 1
 }
 
+fn manticore_errors(value: &Value) -> impl Iterator<Item = &Value> {
+  value
+    .as_array()
+    .into_iter()
+    .flatten()
+    .chain(std::iter::once(value))
+    .filter_map(|result| result.get("error"))
+    .filter(|error| !error.is_null() && error.as_str() != Some(""))
+}
+
+fn manticore_error(value: &Value) -> bool {
+  manticore_errors(value).next().is_some()
+}
+
+fn validate_provision(status: u16, value: &Value) -> RuntimeResult<()> {
+  let mut errors = manticore_errors(value).peekable();
+  if (200..300).contains(&status) && errors.peek().is_none() {
+    return Ok(());
+  }
+  if matches!(status, 200..=299 | 400)
+    && errors.any(|error| {
+      let message = error
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| error.to_string())
+        .to_ascii_lowercase();
+      [
+        "syntax error",
+        "p01:",
+        "p03:",
+        "unknown setting",
+        "unknown type",
+        "invalid column",
+      ]
+      .iter()
+      .any(|term| message.contains(term))
+    })
+  {
+    return Err(RuntimeError::SearchGenerationInvalid(
+      "provider schema rejected generation".to_string(),
+    ));
+  }
+  Err(RuntimeError::SearchProviderUnavailable)
+}
+
 fn validate_bulk_response(value: &Value, expected_changes: usize) -> RuntimeResult<()> {
   let items = value
     .get("items")
     .and_then(Value::as_array)
     .ok_or_else(|| RuntimeError::invalid_state("invalid manticore bulk response"))?;
   let mut affected = 0_u64;
+  let mut failure = None;
   for item in items {
     let result = item
       .as_object()
@@ -365,7 +400,16 @@ fn validate_bulk_response(value: &Value, expected_changes: usize) -> RuntimeResu
       .and_then(|status| u16::try_from(status).ok())
       .ok_or_else(|| RuntimeError::invalid_state("provider_apply_failed"))?;
     if result.get("error").is_some() || !(200..300).contains(&status) {
-      return Err(provider_write_error(status));
+      let error_type = result
+        .get("error")
+        .and_then(|error| error.get("type"))
+        .and_then(Value::as_str);
+      let error = provider_item_write_error(status, error_type);
+      if matches!(error, RuntimeError::SearchProviderUnavailable) {
+        return Err(error);
+      }
+      failure.get_or_insert(error);
+      continue;
     }
     let numeric = ["created", "updated", "deleted"]
       .into_iter()
@@ -383,6 +427,9 @@ fn validate_bulk_response(value: &Value, expected_changes: usize) -> RuntimeResu
     } else {
       return Err(RuntimeError::invalid_state("provider_apply_failed"));
     };
+  }
+  if let Some(error) = failure {
+    return Err(error);
   }
   if value.get("errors").and_then(Value::as_bool) != Some(false) || affected != expected_changes as u64 {
     return Err(RuntimeError::invalid_state("provider_apply_failed"));
@@ -454,6 +501,33 @@ fn fields_from_source(source: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn temporary_bulk_items_override_bad_documents() {
+    let bad = json!({"replace":{"status":400,"error":{"type":"mapper_parsing_exception"}}});
+    let busy = json!({"replace":{"status":429,"error":{"type":"es_rejected_execution_exception"}}});
+    for items in [[bad.clone(), busy.clone()], [busy, bad]] {
+      assert!(matches!(
+        super::validate_bulk_response(&json!({"errors":true,"items":items}), 2),
+        Err(RuntimeError::SearchProviderUnavailable)
+      ));
+    }
+  }
+
+  #[test]
+  fn manticore_rejects_only_schema_errors_and_isolates_large_sources() {
+    for status in [200, 400] {
+      for message in ["disk is full", "worker out of memory", "table is locked"] {
+        assert!(matches!(
+          super::validate_provision(status, &json!({"error":{"message":message}})),
+          Err(RuntimeError::SearchProviderUnavailable)
+        ));
+      }
+      let schema = super::validate_provision(status, &json!([{"error":"P01: syntax error"}])).unwrap_err();
+      assert!(schema.is_permanent_search_generation());
+    }
+    assert!(super::provider_bulk_status_error(413).is_permanent_search_source());
+  }
+
   use serde_json::json;
 
   use super::{
@@ -530,7 +604,7 @@ mod tests {
         &json!({"errors":true,"items":[{"replace":{"status":400,"error":{"reason":"invalid"}}}]}),
         1
       ),
-      Err(RuntimeError::SearchGenerationInvalid(_))
+      Err(RuntimeError::SearchSourceInvalid(_))
     ));
   }
 

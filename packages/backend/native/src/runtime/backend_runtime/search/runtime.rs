@@ -8,9 +8,15 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-  ActiveGeneration, DOCUMENT_PROJECTION_FAILED, EMBEDDED_GENERATION_LOST, PermissionAuthorizer, PermissionTelemetry,
-  SearchProvider, WORKSPACE_RECONCILE_FAILED, activate, cleanup_retired_generation, config_hash, ensure, fail,
+  ActiveGeneration, DOCUMENT_PROJECTION_FAILED, PermissionAuthorizer, PermissionTelemetry, SearchProvider,
+  WORKSPACE_RECONCILE_FAILED, activate,
+  backoff::{
+    Attempt, FailedOp, ProbeOwnerGuard, ReconcileFailure, ReconcileOutcome, SearchBackoff, refresh_candidate_heartbeat,
+  },
+  cleanup_retired_generation, config_hash, ensure, fail,
+  generation::{RECOVERABLE_FAILURES, latest_permanent_failure, load_provisioned},
   load_active, reconcile_workspace, sweep_generation_orphans,
+  worker::WorkspaceReconcileOutcome,
 };
 use crate::{
   runtime::{Deployment, RuntimeError, RuntimeResult, SearchRuntimeConfig},
@@ -27,6 +33,12 @@ pub(super) struct SearchObservability {
   pub(super) generation_gc_failures: AtomicU64,
 }
 
+#[derive(Default)]
+struct RetiredGc {
+  retry_at_ms: i64,
+  failures: u32,
+}
+
 pub(in crate::runtime::backend_runtime) struct SearchRuntime {
   pub(super) pool: PgPool,
   pub(super) authorizer: PermissionAuthorizer,
@@ -34,12 +46,14 @@ pub(in crate::runtime::backend_runtime) struct SearchRuntime {
   pub(super) remote: Option<SearchProvider>,
   pub(super) config: SearchRuntimeConfig,
   lifecycle: Mutex<Option<ActiveGeneration>>,
+  retired_gc: Mutex<RetiredGc>,
+  pub(super) backoff: Option<SearchBackoff>,
   pub(super) provider_needs_recheck: AtomicBool,
   pub(super) observability: SearchObservability,
 }
 
 const RECONCILE_PENDING_SQL: &str = r#"WITH scheduled AS NOT MATERIALIZED (
-  SELECT state.workspace_id,state.available_at,state.pending_scope
+  SELECT state.workspace_id,state.available_at,state.pending_scope,state.progress
   FROM search_projection.workspace_states state
   WHERE state.generation_id=$1
     AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
@@ -74,7 +88,9 @@ const RECONCILE_PENDING_SQL: &str = r#"WITH scheduled AS NOT MATERIALIZED (
     FROM due_documents due
     CROSS JOIN LATERAL (
       SELECT workspace_id,available_at FROM scheduled
-      WHERE workspace_id=due.workspace_id LIMIT 1
+      WHERE workspace_id=due.workspace_id
+        AND (available_at<=now() OR COALESCE(progress->>'kind','')<>'deleted')
+      LIMIT 1
     ) state
     ORDER BY state.available_at,state.workspace_id LIMIT $2)
   UNION ALL
@@ -114,9 +130,11 @@ impl SearchRuntime {
     Ok(Self {
       authorizer: PermissionAuthorizer::with_telemetry(pool.clone(), deployment, telemetry),
       embedded: EmbeddedSearchIndex::new(),
+      backoff: remote.as_ref().map(|_| SearchBackoff::new(&config)),
       remote,
       config,
       lifecycle: Mutex::new(None),
+      retired_gc: Mutex::default(),
       provider_needs_recheck: AtomicBool::new(false),
       observability: SearchObservability::default(),
       pool,
@@ -124,6 +142,9 @@ impl SearchRuntime {
   }
 
   pub(in crate::runtime::backend_runtime) async fn initialize(&self) -> RuntimeResult<()> {
+    if self.remote.is_some() {
+      return Ok(());
+    }
     let mut lifecycle = self.lifecycle.lock().await;
     let current = lifecycle.take();
     let schema_ready: bool = sqlx::query_scalar("SELECT to_regclass('search_projection.generations') IS NOT NULL")
@@ -133,26 +154,33 @@ impl SearchRuntime {
     if !schema_ready {
       return Ok(());
     }
-    let rebuild_embedded = if self.config.provider == "embedded" {
-      match current {
-        Some(generation) => !self.embedded.has_generation(generation.id).await,
-        None => true,
-      }
-    } else {
-      false
+    let rebuild_embedded = match current {
+      Some(generation) => !self.embedded.has_generation(generation.id).await,
+      None => true,
     };
-    let generation = ensure(&self.pool, &self.config, None, rebuild_embedded).await?;
-    if self.config.provider == "embedded" {
-      self.embedded.prepare_generation(generation.id).await;
-      *lifecycle = Some(generation);
-    }
+    let generation = match ensure(&self.pool, &self.config, None, rebuild_embedded, None, None).await {
+      Ok(generation) => generation,
+      Err(
+        RuntimeError::SearchIndexFailed(_)
+        | RuntimeError::SearchIndexNotReady
+        | RuntimeError::SearchGenerationInvalid(_),
+      ) => return Ok(()),
+      Err(error) => return Err(error),
+    };
+    self.embedded.prepare_generation(generation.id).await;
+    *lifecycle = Some(generation);
     Ok(())
   }
 
-  async fn candidate_or_active(&self) -> RuntimeResult<ActiveGeneration> {
-    let mut generation = ensure(&self.pool, &self.config, self.remote.as_ref(), false).await?;
+  async fn candidate_or_active(&self, attempt: Option<&Attempt>) -> RuntimeResult<ActiveGeneration> {
+    if matches!(attempt, Some(Attempt::Parallel)) {
+      return load_provisioned(&self.pool, &self.config).await;
+    }
+    let guard = attempt.and_then(Attempt::guard);
+    let now = self.backoff.as_ref().and_then(SearchBackoff::now_override_ms);
+    let mut generation = ensure(&self.pool, &self.config, self.remote.as_ref(), false, guard, now).await?;
     if self.config.provider == "embedded" && !self.embedded.has_generation(generation.id).await {
-      generation = ensure(&self.pool, &self.config, self.remote.as_ref(), true).await?;
+      generation = ensure(&self.pool, &self.config, None, true, None, None).await?;
     }
     if self.config.provider == "embedded" {
       self.embedded.prepare_generation(generation.id).await;
@@ -178,20 +206,8 @@ impl SearchRuntime {
       if building {
         return Err(RuntimeError::SearchIndexNotReady);
       }
-      if let Some(error) = sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT last_error FROM search_projection.generations
-           WHERE state='failed' AND provider=$1 AND config_hash=$2 AND schema_version=$3
-             AND last_error IS DISTINCT FROM $4
-           ORDER BY created_at DESC LIMIT 1"#,
-      )
-      .bind(&self.config.provider)
-      .bind(config_hash(&self.config))
-      .bind(super::SCHEMA_FINGERPRINT)
-      .bind(EMBEDDED_GENERATION_LOST)
-      .fetch_optional(&self.pool)
-      .await
-      .map_err(|error| RuntimeError::database("load failed search generation", error))?
-      .flatten()
+      if let Some(error) =
+        latest_permanent_failure(&self.pool, &self.config.provider, &config_hash(&self.config)).await?
       {
         return Err(RuntimeError::SearchIndexFailed(error));
       }
@@ -204,31 +220,50 @@ impl SearchRuntime {
   }
 
   pub(in crate::runtime::backend_runtime) async fn reconcile_pending(&self, limit: i32) -> RuntimeResult<usize> {
-    const TIME_BUDGET: Duration = Duration::from_secs(20);
-
     let mut lifecycle = self.lifecycle.lock().await;
+    let Some(backoff) = &self.backoff else {
+      return self
+        .reconcile_generation(limit, &mut lifecycle, None)
+        .await
+        .map(|outcome| outcome.reconciled)
+        .map_err(|failure| failure.error);
+    };
+    let Some(attempt) = backoff.enter(&self.pool, &self.config).await? else {
+      return Ok(0);
+    };
+    let result = self.reconcile_generation(limit, &mut lifecycle, Some(&attempt)).await;
+    let finished = backoff.finish(&self.pool, attempt, &result).await;
+    let outcome = result.map_err(|failure| failure.error)?;
+    finished?;
+    Ok(outcome.reconciled)
+  }
+
+  async fn reconcile_generation(
+    &self,
+    limit: i32,
+    lifecycle: &mut Option<ActiveGeneration>,
+    attempt: Option<&Attempt>,
+  ) -> Result<ReconcileOutcome, ReconcileFailure> {
+    const TIME_BUDGET: Duration = Duration::from_secs(20);
+    let guard = attempt.and_then(Attempt::guard);
     let cached = lifecycle.take();
     let started_at = Instant::now();
     let needs_recheck = self.provider_needs_recheck.swap(false, Ordering::Relaxed);
-    let cleanup_failed = cleanup_retired_generation(&self.pool, &self.embedded, self.remote.as_ref(), &self.config)
-      .await
-      .is_err();
-    if cleanup_failed {
-      self
-        .observability
-        .generation_gc_failures
-        .fetch_add(1, Ordering::Relaxed);
-    }
     let limit = i64::from(limit.clamp(1, 1000));
     let (generation, scan) = if let Some(cached) = cached
       && !needs_recheck
-      && !cleanup_failed
       && self.is_steady_generation(&cached).await?
     {
       (cached, None)
     } else {
-      let generation = self.candidate_or_active().await?;
-      let scan = self.seed_generation(generation.id, limit).await?;
+      let generation = match self.candidate_or_active(attempt).await {
+        Err(error @ RuntimeError::SearchIndexFailed(_)) => {
+          self.cleanup_retired().await;
+          return Err(error.into());
+        }
+        result => result?,
+      };
+      let scan = self.seed_generation(generation.id, limit, guard).await?;
       (generation, Some(scan))
     };
 
@@ -257,36 +292,128 @@ impl SearchRuntime {
       )
       .await
       {
-        Ok(true) => reconciled += 1,
-        Ok(false) => {}
-        Err(error) if error.is_permanent_search_generation() => {
-          fail(&self.pool, &generation, &error.to_string()).await?;
-          return Err(error);
+        Ok(WorkspaceReconcileOutcome::Progress) => {
+          if reconciled == 0 && scan.is_some() {
+            let mut conn = self
+              .pool
+              .acquire()
+              .await
+              .map_err(|error| RuntimeError::database("connect for search candidate heartbeat", error))?;
+            refresh_candidate_heartbeat(
+              &mut conn,
+              generation.id,
+              self.backoff.as_ref().and_then(SearchBackoff::now_override_ms),
+            )
+            .await?;
+          }
+          reconciled += 1;
         }
-        Err(error) => return Err(error),
+        Ok(WorkspaceReconcileOutcome::Unclaimed) => {}
+        Ok(WorkspaceReconcileOutcome::DeferredDelete) => {
+          self
+            .observability
+            .generation_gc_failures
+            .fetch_add(1, Ordering::Relaxed);
+        }
+        Err(error) if error.is_permanent_search_generation() => {
+          fail(&self.pool, &generation, &error.to_string(), guard).await?;
+          return Err(ReconcileFailure::new(error, FailedOp::Write));
+        }
+        Err(error) => return Err(ReconcileFailure::new(error, FailedOp::Write)),
       }
     }
 
+    if let Some((high_water, true)) = scan {
+      self.promote_generation(&generation, high_water, guard).await?;
+    }
+    let has_pending_workspaces = if reconciled == 0 && attempt.is_some_and(Attempt::checks_pending_writes) {
+      self.has_pending_workspaces(generation.id).await?
+    } else {
+      false
+    };
+
     let sweep = sweep_generation_orphans(&self.pool, &self.embedded, self.remote.as_ref(), &generation).await;
-    let sweep_failed = sweep.is_err();
-    if let Err(error) = sweep {
-      if error.is_permanent_search_generation() {
-        fail(&self.pool, &generation, &error.to_string()).await?;
-        return Err(error);
+    let sweep_error = match sweep {
+      Ok(failures) => {
+        self
+          .observability
+          .generation_gc_failures
+          .fetch_add(failures, Ordering::Relaxed);
+        None
       }
+      Err(error) => {
+        self
+          .observability
+          .generation_gc_failures
+          .fetch_add(1, Ordering::Relaxed);
+        Some(error)
+      }
+    };
+    self.cleanup_retired().await;
+    *lifecycle = Some(generation);
+    if reconciled == 0
+      && let Some(error @ RuntimeError::SearchProviderUnavailable) = sweep_error
+    {
+      return Err(ReconcileFailure::new(error, FailedOp::Sweep));
+    }
+    Ok(ReconcileOutcome {
+      reconciled,
+      has_pending_workspaces,
+    })
+  }
+
+  async fn has_pending_workspaces(&self, generation_id: Uuid) -> RuntimeResult<bool> {
+    sqlx::query_scalar(
+      r#"SELECT EXISTS(SELECT 1 FROM search_projection.workspace_states
+              WHERE generation_id=$1 AND last_error IS DISTINCT FROM $2
+                AND (pending_scope<>'none' OR NOT covered OR progress IS NOT NULL))
+         OR EXISTS(SELECT 1 FROM search_projection.document_states document WHERE generation_id=$1
+              AND last_error IS NULL AND NOT EXISTS (
+                SELECT 1 FROM search_projection.workspace_states workspace
+                WHERE workspace.generation_id=document.generation_id AND workspace.workspace_id=document.workspace_id
+                  AND workspace.last_error=$2)
+              AND (target_source_version<>published_source_version
+                OR target_source_exists<>published_source_exists
+                OR target_permission_version<>published_permission_version))"#,
+    )
+    .bind(generation_id)
+    .bind(WORKSPACE_RECONCILE_FAILED)
+    .fetch_one(&self.pool)
+    .await
+    .map_err(|error| RuntimeError::database("check pending writes after search probe", error))
+  }
+
+  async fn cleanup_retired(&self) {
+    let now = match &self.backoff {
+      Some(backoff) => match backoff.now_ms(&self.pool).await {
+        Ok(now) => Some(now),
+        Err(_) => {
+          self
+            .observability
+            .generation_gc_failures
+            .fetch_add(1, Ordering::Relaxed);
+          return;
+        }
+      },
+      None => None,
+    };
+    let mut gc = self.retired_gc.lock().await;
+    if now.is_some_and(|now| now < gc.retry_at_ms) {
+      return;
+    }
+    let result = cleanup_retired_generation(&self.pool, &self.embedded, self.remote.as_ref(), &self.config, now).await;
+    if result.is_ok() {
+      *gc = RetiredGc::default();
+    } else {
       self
         .observability
         .generation_gc_failures
         .fetch_add(1, Ordering::Relaxed);
+      if let Some(now) = now {
+        gc.retry_at_ms = now + (60_000 << gc.failures.min(4)).min(900_000);
+        gc.failures = gc.failures.saturating_add(1);
+      }
     }
-
-    if let Some((high_water, true)) = scan {
-      self.promote_generation(&generation, high_water).await?;
-    }
-    if !cleanup_failed && !sweep_failed {
-      *lifecycle = Some(generation);
-    }
-    Ok(reconciled)
   }
 
   async fn is_steady_generation(&self, generation: &ActiveGeneration) -> RuntimeResult<bool> {
@@ -315,7 +442,12 @@ impl SearchRuntime {
     .map_err(|error| RuntimeError::database("check cached search generation", error))
   }
 
-  async fn promote_generation(&self, generation: &ActiveGeneration, high_water: i32) -> RuntimeResult<()> {
+  async fn promote_generation(
+    &self,
+    generation: &ActiveGeneration,
+    high_water: i32,
+    guard: Option<&ProbeOwnerGuard>,
+  ) -> RuntimeResult<()> {
     let building: bool = sqlx::query_scalar(
       "SELECT EXISTS (SELECT 1 FROM search_projection.generations WHERE id=$1 AND state='building')",
     )
@@ -354,7 +486,7 @@ impl SearchRuntime {
     .await
     .map_err(|error| RuntimeError::database("check pending search projection", error))?;
     if seeded >= total && !pending {
-      activate(&self.pool, generation, &self.config).await?;
+      activate(&self.pool, generation, &self.config, guard).await?;
       if self.config.provider == "embedded" {
         self.embedded.retain_generation(generation.id).await;
       }
@@ -362,22 +494,39 @@ impl SearchRuntime {
     Ok(())
   }
 
-  async fn seed_generation(&self, generation_id: Uuid, limit: i64) -> RuntimeResult<(i32, bool)> {
+  async fn seed_generation(
+    &self,
+    generation_id: Uuid,
+    limit: i64,
+    guard: Option<&ProbeOwnerGuard>,
+  ) -> RuntimeResult<(i32, bool)> {
     let mut transaction = self
       .pool
       .begin()
       .await
       .map_err(|error| RuntimeError::database("begin search generation scan", error))?;
+    if let Some(guard) = guard
+      && !guard.owns(&mut transaction).await?
+    {
+      return Err(RuntimeError::SearchIndexNotReady);
+    }
     let row = sqlx::query(
       r#"SELECT COALESCE(scan_high_water_sid, (SELECT COALESCE(MAX(sid),0) FROM workspaces)) AS high_water,
                 COALESCE(scan_cursor_sid,0) AS cursor,
-                COALESCE(scan_cursor_sid >= scan_high_water_sid,false) AS scan_complete
-         FROM search_projection.generations WHERE id=$1 FOR NO KEY UPDATE"#,
+                COALESCE(scan_cursor_sid >= scan_high_water_sid,false) AS scan_complete, state
+         FROM search_projection.generations WHERE id=$1 AND state IN ('building','active') FOR NO KEY UPDATE"#,
     )
     .bind(generation_id)
-    .fetch_one(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| RuntimeError::database("load search generation scan", error))?;
+    let Some(row) = row else {
+      transaction
+        .rollback()
+        .await
+        .map_err(|error| RuntimeError::database("release obsolete search generation scan", error))?;
+      return Err(RuntimeError::SearchIndexNotReady);
+    };
     let high_water: i32 = row
       .try_get("high_water")
       .map_err(|error| RuntimeError::database("decode search generation high water", error))?;
@@ -427,6 +576,14 @@ impl SearchRuntime {
       .execute(&mut *transaction)
       .await
       .map_err(|error| RuntimeError::database("persist search generation scan progress", error))?;
+    if row.get::<&str, _>("state") == "building" {
+      refresh_candidate_heartbeat(
+        &mut transaction,
+        generation_id,
+        self.backoff.as_ref().and_then(SearchBackoff::now_override_ms),
+      )
+      .await?;
+    }
     transaction
       .commit()
       .await
@@ -446,6 +603,10 @@ impl SearchRuntime {
         "state": "missing"
       }));
     }
+    let retrying = match &self.backoff {
+      Some(backoff) => backoff.retrying(&self.pool).await?,
+      None => false,
+    };
     let row = sqlx::query(
       r#"SELECT id,provider,state,scan_cursor_sid,scan_high_water_sid,
                 (SELECT count(*) FROM search_projection.document_states document
@@ -455,7 +616,7 @@ impl SearchRuntime {
                      SELECT 1 FROM search_projection.workspace_states workspace
                      WHERE workspace.generation_id=document.generation_id
                        AND workspace.workspace_id=document.workspace_id
-                       AND workspace.last_error=$4
+                       AND (workspace.last_error=$4 OR workspace.progress->>'kind'='deleted')
                    )
                    AND (document.target_source_version <> document.published_source_version
                      OR document.target_source_exists <> document.published_source_exists
@@ -464,20 +625,23 @@ impl SearchRuntime {
                  WHERE workspace.generation_id=generations.id
                    AND workspace.progress->>'kind' IN ('stale','deleted')) AS gc_backlog
          FROM search_projection.generations generations
-         WHERE state IN ('building','active')
+         WHERE (state IN ('building','active') OR (state='failed' AND NOT COALESCE(last_error=ANY($6),false)))
            AND provider=$1 AND config_hash=$2 AND schema_version=$3
-         ORDER BY (state='active') DESC, created_at DESC LIMIT 1"#,
+         ORDER BY (state='active') DESC, (state='building') DESC, created_at DESC,id DESC LIMIT 1"#,
     )
     .bind(&self.config.provider)
     .bind(config_hash(&self.config))
     .bind(super::SCHEMA_FINGERPRINT)
     .bind(WORKSPACE_RECONCILE_FAILED)
     .bind(DOCUMENT_PROJECTION_FAILED)
+    .bind(RECOVERABLE_FAILURES)
     .fetch_optional(&self.pool)
     .await
     .map_err(|error| RuntimeError::database("load search projection status", error))?;
     let Some(row) = row else {
-      return Ok(serde_json::json!({"ready":false,"provider":self.config.provider,"state":"missing"}));
+      return Ok(
+        serde_json::json!({"ready":false,"provider":self.config.provider,"state":"missing","retrying":retrying}),
+      );
     };
     let state: String = row
       .try_get("state")
@@ -501,6 +665,7 @@ impl SearchRuntime {
       "generationId": row.try_get::<Uuid,_>("id").map_err(|error| RuntimeError::database("decode search generation id", error))?.to_string(),
       "provider": provider,
       "state": state,
+      "retrying": retrying,
       "metrics": {
         "scanCursor": row.try_get::<Option<i32>,_>("scan_cursor_sid").map_err(|error| RuntimeError::database("decode search scan cursor", error))?,
         "scanHighWater": row.try_get::<Option<i32>,_>("scan_high_water_sid").map_err(|error| RuntimeError::database("decode search scan high water", error))?,
@@ -548,13 +713,13 @@ mod tests {
       SearchRuntimeConfig::default(),
       crate::runtime::Deployment::Cloud,
     )?;
-    let generation = runtime.candidate_or_active().await?;
+    let generation = runtime.candidate_or_active(None).await?;
     let id = generation.id;
     sqlx::query("UPDATE search_projection.generations SET scan_cursor_sid=0,scan_high_water_sid=0 WHERE id=$1")
       .bind(id)
       .execute(&pool)
       .await?;
-    super::activate(&pool, &generation, &runtime.config).await?;
+    super::activate(&pool, &generation, &runtime.config, None).await?;
     let counts = || {
       sqlx::query_scalar::<_, i64>(
         "SELECT coalesce(sum(calls),0)::bigint FROM pg_stat_statements
@@ -974,7 +1139,7 @@ mod tests {
     sqlx::query(
       r#"INSERT INTO search_projection.generations(
            id,provider,state,config_hash,schema_version,scan_high_water_sid,scan_cursor_sid
-         ) VALUES($1,'embedded','failed',decode(repeat('00',32),'hex'),1,$2,$3)"#,
+         ) VALUES($1,'embedded','building',decode(repeat('00',32),'hex'),1,$2,$3)"#,
     )
     .bind(generation_id)
     .bind(last_sid)
@@ -994,7 +1159,7 @@ mod tests {
       crate::runtime::Deployment::Cloud,
     )
     .unwrap();
-    let (_, complete) = runtime.seed_generation(generation_id, 100).await.unwrap();
+    let (_, complete) = runtime.seed_generation(generation_id, 100, None).await.unwrap();
     assert!(complete);
     let cursor: i32 = sqlx::query_scalar("SELECT scan_cursor_sid FROM search_projection.generations WHERE id=$1")
       .bind(generation_id)
@@ -1002,6 +1167,31 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(cursor, last_sid);
+
+    let failed_cursor = first_sid - 1;
+    sqlx::query("UPDATE search_projection.generations SET state='failed',scan_cursor_sid=$2 WHERE id=$1")
+      .bind(generation_id)
+      .bind(failed_cursor)
+      .execute(&pool)
+      .await
+      .unwrap();
+    assert!(matches!(
+      runtime.seed_generation(generation_id, 100, None).await,
+      Err(crate::runtime::RuntimeError::SearchIndexNotReady)
+    ));
+    let cursor: i32 = sqlx::query_scalar("SELECT scan_cursor_sid FROM search_projection.generations WHERE id=$1")
+      .bind(generation_id)
+      .fetch_one(&pool)
+      .await
+      .unwrap();
+    assert_eq!(cursor, failed_cursor);
+    let seeded: i64 =
+      sqlx::query_scalar("SELECT count(*) FROM search_projection.workspace_states WHERE generation_id=$1")
+        .bind(generation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(seeded, 0);
 
     sqlx::query("DELETE FROM search_projection.generations WHERE id=$1")
       .bind(generation_id)

@@ -1,8 +1,11 @@
+mod backoff;
 mod generation;
 mod projection;
 mod provider;
 mod query;
 mod query_runtime;
+#[cfg(test)]
+mod recovery_tests;
 mod result_filter;
 mod runtime;
 mod types;

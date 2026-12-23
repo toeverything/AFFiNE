@@ -1132,9 +1132,38 @@ jobs:
           indexer-provider: elasticsearch
         uses: ./.github/actions/server-test-env
 
-      - name: Run server tests with elasticsearch only
-        run: yarn affine @affine/server e2e:coverage src/__tests__/e2e/indexer/search-docs.spec.ts --forbid-only
+      - name: Set up Rust search recovery tests
+        uses: ./.github/actions/build-rust
+        with:
+          target: x86_64-unknown-linux-gnu
+          package: affine
+          no-build: 'true'
+          cache-key: test-debug
+
+      - name: Run native search recovery with provider faults
         env:
+          AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY: ${{ secrets.AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY_V2 }}
+          AFFINE_TEST_ELASTICSEARCH_URL: http://localhost:9200
+          DATABASE_URL: postgresql://affine:affine@localhost:5432/affine_search_recovery
+          PGPASSWORD: affine
+        run: |
+          set -o pipefail
+          psql -h localhost -U postgres -c 'CREATE DATABASE affine_search_recovery OWNER affine;'
+          yarn affine @affine/server prisma migrate deploy
+          log=$(mktemp)
+          cargo test --locked --package affine_server_native \
+            runtime::backend_runtime::search::recovery_tests::elasticsearch_recovery_fault_injection \
+            -- --ignored --exact --nocapture | tee "$log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+
+      - name: Run server tests with elasticsearch only
+        run: >-
+          yarn affine @affine/server e2e:coverage
+          src/__tests__/e2e/indexer/search-docs.spec.ts
+          src/__tests__/e2e/indexer/remote-provider.spec.ts
+          --forbid-only --concurrency=1
+        env:
+          AFFINE_REQUIRE_ELASTICSEARCH: '1'
           CARGO_TARGET_DIR: '${{ github.workspace }}/target'
 
       - name: Upload server test coverage results
