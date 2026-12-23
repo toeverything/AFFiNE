@@ -134,7 +134,11 @@ export interface ParsePageOptions {
 export function parseWorkspaceDoc(
   snapshot: Uint8Array
 ): WorkspaceDocContent | null {
-  return parseWorkspaceDocFromBinary(Buffer.from(snapshot)) ?? null;
+  return (
+    parseWorkspaceDocFromBinary(
+      Buffer.from(snapshot.buffer, snapshot.byteOffset, snapshot.byteLength)
+    ) ?? null
+  );
 }
 
 export function parsePageDoc(

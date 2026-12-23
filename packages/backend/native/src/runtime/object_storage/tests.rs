@@ -35,10 +35,18 @@ fn storage_scope_and_workspace_blob_key_are_closed() {
   assert!(StorageScope::parse("unknown").is_err());
 
   let hash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-  assert!(WorkspaceBlobKey::new("workspace", hash).is_ok());
-  assert!(WorkspaceBlobKey::new("workspace", &format!("{hash}=")).is_ok());
-  for invalid in ["short", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB", "../blob"] {
-    assert!(WorkspaceBlobKey::new("workspace", invalid).is_err(), "{invalid}");
+  for (key, valid) in [
+    (hash.to_string(), true),
+    (format!("{hash}="), true),
+    ("ab01".repeat(16), true),
+    ("AB01".repeat(16), true),
+    ("a".repeat(63), false),
+    ("g".repeat(64), false),
+    ("a".repeat(65), false),
+    ("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB".to_string(), false),
+    ("../blob".to_string(), false),
+  ] {
+    assert_eq!(WorkspaceBlobKey::new("workspace", &key).is_ok(), valid, "{key}");
   }
   assert!(WorkspaceBlobKey::new("../workspace", hash).is_err());
 }

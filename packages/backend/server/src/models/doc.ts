@@ -147,9 +147,20 @@ export class DocModel extends BaseModel {
     return await this.db.update.count();
   }
 
-  async groupedUpdatesCount(limit = 100) {
+  async groupedUpdatesCount(
+    limit = 100,
+    after?: { workspaceId: string; id: string }
+  ) {
     return await this.db.update.groupBy({
       by: ['workspaceId', 'id'],
+      where: after
+        ? {
+            OR: [
+              { workspaceId: { gt: after.workspaceId } },
+              { workspaceId: after.workspaceId, id: { gt: after.id } },
+            ],
+          }
+        : undefined,
       _count: true,
       orderBy: [{ workspaceId: 'asc' }, { id: 'asc' }],
       take: limit,
@@ -781,7 +792,11 @@ export class DocModel extends BaseModel {
       .filter(docId => isOrdinaryWorkspaceDoc(workspaceId, docId));
   }
 
-  async findEmptySummaryDocs(workspaceIds: string[]) {
+  async findEmptySummaryDocs(
+    workspaceIds: string[],
+    limit?: number,
+    after?: { workspaceId: string; docId: string }
+  ) {
     if (!workspaceIds.length) return [];
     return await this.db.$queryRaw<EmptySummaryDoc[]>`
       SELECT workspace_id AS "workspaceId", page_id AS "docId",
@@ -791,6 +806,9 @@ export class DocModel extends BaseModel {
         AND page_id <> workspace_id
         AND summary IS NULL
         AND lifecycle_state IS NULL
+        ${after ? Prisma.sql`AND (workspace_id, page_id) > (${after.workspaceId}, ${after.docId})` : Prisma.empty}
+      ORDER BY workspace_id, page_id
+      ${limit === undefined ? Prisma.empty : Prisma.sql`LIMIT ${limit}`}
     `;
   }
 

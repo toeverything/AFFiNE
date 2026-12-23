@@ -16,7 +16,10 @@ function isIgnorableDocEventError(error: unknown) {
       error.message
     );
   }
-  return false;
+  return (
+    error instanceof Error &&
+    error.message.includes('[affine-doc:resource_limit]')
+  );
 }
 
 @Injectable()

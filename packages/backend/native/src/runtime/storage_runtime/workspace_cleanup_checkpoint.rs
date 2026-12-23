@@ -122,6 +122,8 @@ const WORKSPACE_STORAGE_TABLES: &[&str] = &[
 const EMBEDDING_TABLES: &[&str] = &["embedding_sources", "embedding_workspace_states", "embedding_indexes"];
 const WORKSPACE_CHECKPOINT_KINDS: &[&str] = &[
   "doc_blob_refs",
+  super::doc_blob_refs::CHECKPOINT_KIND,
+  "legacy_root_quarantine",
   "document_cleanup",
   "blob_cleanup",
   "blob_cleanup_plan",
@@ -154,6 +156,7 @@ pub(super) async fn reconcile_orphan_storage_rows(
     WITH storage_workspace_ids AS (
       {tables}
       UNION SELECT scope FROM storage_reconciliation_checkpoints WHERE kind = ANY($3) AND scope <> '__all__'
+      UNION SELECT lookup_key FROM runtime_states WHERE purpose='blob_gc_tombstone' AND lookup_key IS NOT NULL
     )
     SELECT storage.workspace_id
     FROM storage_workspace_ids storage
@@ -226,7 +229,12 @@ pub(super) async fn delete_orphan_storage_rows(
   .await
   .map_err(|error| RuntimeError::database("delete orphan storage checkpoints", error))?;
   deleted = deleted.saturating_add(i64::try_from(checkpoints.rows_affected()).unwrap_or(i64::MAX));
-  Ok(deleted)
+  let tombstones = sqlx::query("DELETE FROM runtime_states WHERE purpose='blob_gc_tombstone' AND lookup_key=$1")
+    .bind(workspace_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| RuntimeError::database("delete orphan blob tombstones", error))?;
+  Ok(deleted.saturating_add(i64::try_from(tombstones.rows_affected()).unwrap_or(i64::MAX)))
 }
 
 async fn load_string_cursor(pool: &PgPool, kind: &str, scope: &str) -> napi::Result<String> {

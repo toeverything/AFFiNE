@@ -85,6 +85,13 @@ impl BackendRuntime {
     .execute(&mut *tx)
     .await
     .map_err(|error| RuntimeError::database("deny managed workspace blob", error))?;
+    if result.rows_affected() == 1 {
+      sqlx::query("DELETE FROM runtime_states WHERE purpose='blob_gc_tombstone' AND token_hash=$1")
+        .bind(locator.key.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| RuntimeError::database("clear managed workspace blob tombstone", error))?;
+    }
     tx.commit()
       .await
       .map_err(|error| RuntimeError::database("commit managed blob delete", error))?;
@@ -124,8 +131,10 @@ impl BackendRuntime {
       .map_err(|error| RuntimeError::database("start managed blob release", error))?;
     assert_manage_allowed(&mut tx, &authorizer, &workspace_id, &actor_user_id, true).await?;
     let rows = sqlx::query(
-      "SELECT key FROM blobs WHERE workspace_id=$1 AND deleted_at IS NOT NULL ORDER BY deleted_at,key LIMIT $2 FOR \
-       UPDATE",
+      "SELECT key FROM blobs WHERE workspace_id=$1 AND deleted_at IS NOT NULL
+       AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM runtime_states
+         WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || blobs.key))
+       ORDER BY deleted_at,key LIMIT $2 FOR UPDATE",
     )
     .bind(&workspace_id)
     .bind(limit)
@@ -143,7 +152,9 @@ impl BackendRuntime {
       let locator = ObjectLocator::new(StorageScope::Blob, ObjectKey::new(format!("{workspace_id}/{key}"))?);
       let mut operation = StorageOperation::acquire(&pool, &workspace_id, Some(locator.key.as_str())).await?;
       let deleted = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1 AND key=$2 AND deleted_at IS NOT NULL)",
+        "SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1 AND key=$2 AND deleted_at IS NOT NULL
+         AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM runtime_states
+           WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || $2)))",
       )
       .bind(&workspace_id)
       .bind(&key)

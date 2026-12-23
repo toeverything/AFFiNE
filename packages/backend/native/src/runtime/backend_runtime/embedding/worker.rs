@@ -571,6 +571,10 @@ async fn materialize(
     let storage = service
       .object_storage()
       .map_err(|_| failure("storage_unavailable", None))?;
+    let permit = crate::runtime::HEAVY_PARSE_SEMAPHORE
+      .acquire()
+      .await
+      .expect("heavy parse semaphore stays open");
     let object = storage
       .get_limited(&locator, MAX_INPUT_BYTES)
       .await
@@ -591,7 +595,13 @@ async fn materialize(
     let body = object.body;
     let parsed = tokio::time::timeout(
       Duration::from_secs(120),
-      tokio::task::spawn_blocking(move || Doc::new(&file_name, &body)),
+      crate::blocking::spawn(permit, move || {
+        let parsed = Doc::new(&file_name, &body);
+        let bytes = body.len();
+        drop(body);
+        crate::runtime::collect_parse_memory(bytes);
+        parsed
+      }),
     )
     .await
     .map_err(|_| failure("resource_exceeded", None))?

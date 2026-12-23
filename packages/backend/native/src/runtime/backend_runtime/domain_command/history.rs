@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
 use super::{
-  authorize_domain_after_storage_lock, load_current_doc_in, lock_workspace_doc_update, lock_workspace_storage_shared,
+  authorize_domain_after_storage_lock, invalidate_doc_blob_projection_with_history, load_current_doc_in,
+  lock_workspace_doc_update, lock_workspace_storage_shared,
 };
 use crate::runtime::{RuntimeError, RuntimeResult, backend_runtime::permission::PermissionAuthorizer};
 
@@ -79,14 +80,14 @@ pub(super) async fn recover(
   } else {
     current.updated_at
   };
-  sqlx::query_scalar::<_, DateTime<Utc>>(
+  let inserted = sqlx::query_scalar::<_, bool>(
     r#"INSERT INTO snapshot_histories
          (workspace_id, guid, timestamp, blob, state, expired_at, created_by)
        VALUES ($1, $2, $3, $4, NULL, clock_timestamp() + make_interval(secs => $5), $6)
        ON CONFLICT (workspace_id, guid, timestamp) DO UPDATE
          SET expired_at=GREATEST(snapshot_histories.expired_at,EXCLUDED.expired_at)
          WHERE snapshot_histories.blob=EXCLUDED.blob
-       RETURNING timestamp"#,
+       RETURNING xmax = 0"#,
   )
   .bind(&workspace_id)
   .bind(&doc_id)
@@ -97,6 +98,14 @@ pub(super) async fn recover(
   .fetch_one(&mut **transaction)
   .await
   .map_err(|error| RuntimeError::database("record fixed recovery", error))?;
+  invalidate_doc_blob_projection_with_history(
+    transaction,
+    &workspace_id,
+    &doc_id,
+    false,
+    inserted.then(|| archive_timestamp.timestamp_micros()),
+  )
+  .await?;
   Ok(json!({ "timestamp": timestamp }))
 }
 

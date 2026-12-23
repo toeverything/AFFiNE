@@ -54,7 +54,7 @@ test('migrate handles 200,000 root pages without stack overflow and preserves ro
   });
 });
 
-test('migrate propagates resource limit errors without marking completed and succeeds on retry with default budget', async t => {
+test('migrate quarantines the resource-limited root revision and retries an edited root', async t => {
   const doc = new YDoc();
   doc.getMap('meta').set('name', 'Budget Test Workspace');
   doc.getMap('meta').set('pages', [
@@ -64,6 +64,8 @@ test('migrate propagates resource limit errors without marking completed and suc
   const rootBin = Buffer.from(encodeStateAsUpdate(doc));
 
   let migrateCalls = 0;
+  let quarantined = false;
+  let rootRevision = '1000';
   let migratedInput:
     | {
         workspaceId: string;
@@ -81,13 +83,15 @@ test('migrate propagates resource limit errors without marking completed and suc
       return {
         completed: false,
         revision: 'rev-budget',
-        rootStatus: 'present',
-        bin: rootBin,
+        rootRevision,
+        rootStatus: quarantined ? 'quarantined' : 'present',
+        bin: quarantined ? undefined : rootBin,
       } as any;
     },
     async migrateWorkspaceLifecycleV1(input: any) {
       migrateCalls += 1;
       migratedInput = input;
+      quarantined = input.rootStatus === 'resource_limit';
       return true;
     },
   };
@@ -96,17 +100,25 @@ test('migrate propagates resource limit errors without marking completed and suc
     maxStructs: 1,
   });
   await t.throwsAsync(() => constrained.ensure('ws-budget'), {
-    message: /\[affine-doc:resource_limit\]/,
+    instanceOf: WorkspaceSyncUnavailable,
   });
-  t.is(
-    migrateCalls,
-    0,
-    'must not commit completed checkpoint when resource limit is exceeded'
-  );
+  t.is(migrateCalls, 1);
+  t.deepEqual(migratedInput, {
+    workspaceId: 'ws-budget',
+    sourceRevision: rootRevision,
+    rootStatus: 'resource_limit',
+    docs: [],
+  });
 
   const defaultBudget = new WorkspaceLifecycleMigration(runtime);
-  await defaultBudget.ensure('ws-budget');
+  await t.throwsAsync(() => defaultBudget.ensure('ws-budget'), {
+    instanceOf: WorkspaceSyncUnavailable,
+  });
   t.is(migrateCalls, 1);
+  rootRevision = '2000';
+  quarantined = false;
+  await defaultBudget.ensure('ws-budget');
+  t.is(migrateCalls, 2);
   t.truthy(migratedInput);
   t.is(migratedInput!.sourceRevision, 'rev-budget');
   t.is(migratedInput!.rootStatus, 'present');

@@ -333,7 +333,7 @@ async fn failed_config_reload_keeps_active_resources() -> AnyResult<()> {
   Ok(())
 }
 
-pub(super) async fn runtime_from_database_url() -> AnyResult<Option<BackendRuntime>> {
+pub(in crate::runtime) async fn runtime_from_database_url() -> AnyResult<Option<BackendRuntime>> {
   let Ok(database_url) = std::env::var("DATABASE_URL") else {
     return Ok(None);
   };

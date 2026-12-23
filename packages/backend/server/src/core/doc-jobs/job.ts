@@ -1,29 +1,24 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 
 import { Config, EventBus, metrics } from '../../base';
 import { Models } from '../../models';
 import {
   BackendRuntimeEmbeddingService,
-  backendRuntimeErrorCode,
   BackendRuntimeProvider,
 } from '../backend-runtime';
 import { DatabaseDocReader, DocStorageOptions } from '../doc';
-import { StorageRuntimeProvider } from '../storage-runtime';
 
-const INVALID_ROOT_RETRY_MS = 60 * 60_000;
 const DOC_BATCH_SIZE = 100;
 const WORKSPACE_BATCH_SIZE = 100;
 
 @Injectable()
 export class DocJobRunner {
   private readonly logger = new Logger(DocJobRunner.name);
-  private readonly invalidRoots = new Map<
-    string,
-    { revision: string; retryAt: number }
-  >();
+  private compactCursor: { workspaceId: string; id: string } | undefined;
   private summaryWorkspaceCursor = 0;
+  private summaryDocCursor: { workspaceId: string; docId: string } | undefined;
 
   constructor(
     private readonly docReader: DatabaseDocReader,
@@ -31,7 +26,6 @@ export class DocJobRunner {
     private readonly models: Models,
     private readonly runtime: BackendRuntimeProvider,
     private readonly embedding: BackendRuntimeEmbeddingService,
-    private readonly storageRuntime: StorageRuntimeProvider,
     private readonly options: DocStorageOptions,
     private readonly event: EventBus,
     private readonly config: Config
@@ -62,18 +56,11 @@ export class DocJobRunner {
       };
     }
 
-    const now = Date.now();
-    for (const [workspaceId, root] of this.invalidRoots) {
-      if (root.retryAt <= now) this.invalidRoots.delete(workspaceId);
-    }
-    const deferred = JSON.stringify(Object.fromEntries(this.invalidRoots));
-    const rootRevision = Prisma.sql`COALESCE(((extract(epoch FROM root.updated_at) * 1000)::bigint)::text, '0')`;
     const documents = await this.prisma.$queryRaw<
       {
         workspaceId: string;
         docId: string;
         revision: string;
-        rootRevision: string;
       }[]
     >`
       WITH lifecycle_mode AS (
@@ -82,16 +69,23 @@ export class DocJobRunner {
           WHERE kind = 'workspace_doc_lifecycle_activation' AND scope = 'global' AND status = 'active'
         ) AS active
       ), current_sources AS (
-        SELECT workspace_id, guid, max(timestamp) AS updated_at
+        SELECT workspace_id, guid, max(timestamp) AS updated_at,
+          concat_ws(':',
+            COALESCE(((extract(epoch FROM max(timestamp) FILTER (WHERE is_snapshot))*1000000)::bigint)::text,'0'),
+            COALESCE(max(snapshot_bytes)::text,'0'),
+            (count(*) FILTER (WHERE NOT is_snapshot))::text,
+            COALESCE(((extract(epoch FROM max(timestamp) FILTER (WHERE NOT is_snapshot))*1000000)::bigint)::text,'0')
+          ) AS root_revision
         FROM (
-          SELECT workspace_id, guid, updated_at AS timestamp FROM snapshots
+          SELECT workspace_id, guid, updated_at AS timestamp, true AS is_snapshot,
+            CASE WHEN workspace_id = guid THEN octet_length(blob) END AS snapshot_bytes
+          FROM snapshots
           UNION ALL
-          SELECT workspace_id, guid, created_at AS timestamp FROM updates
+          SELECT workspace_id, guid, created_at AS timestamp, false, NULL FROM updates
         ) sources GROUP BY workspace_id, guid
       )
       SELECT snapshot.workspace_id AS "workspaceId", snapshot.guid AS "docId",
-        ((extract(epoch FROM snapshot.updated_at) * 1000)::bigint)::text AS revision,
-        ${rootRevision} AS "rootRevision"
+        ((extract(epoch FROM snapshot.updated_at) * 1000)::bigint)::text AS revision
       FROM current_sources snapshot CROSS JOIN lifecycle_mode
       JOIN workspaces workspace ON workspace.id = snapshot.workspace_id
       LEFT JOIN current_sources root ON root.workspace_id = snapshot.workspace_id AND root.guid = snapshot.workspace_id
@@ -101,8 +95,14 @@ export class DocJobRunner {
         AND source.source_kind = 'document'
         AND source.source_key = snapshot.guid
       WHERE workspace.enable_doc_embedding
-        AND (lifecycle_mode.active OR ${deferred}::jsonb -> snapshot.workspace_id ->> 'revision'
-          IS DISTINCT FROM ${rootRevision})
+        AND (lifecycle_mode.active OR NOT EXISTS (
+          SELECT 1 FROM storage_reconciliation_checkpoints quarantine
+          WHERE quarantine.kind = 'legacy_root_quarantine'
+            AND quarantine.scope = snapshot.workspace_id AND quarantine.status = 'failed'
+            AND quarantine.metadata->'parserVersion' = '1'::jsonb
+            AND quarantine.metadata->>'errorCode' NOT IN ('lifecycle_resource_limit', 'scope_resource_limit')
+            AND quarantine.metadata->>'rootRevision' = COALESCE(root.root_revision, '0:0:0:0')
+        ))
         AND (NOT lifecycle_mode.active OR EXISTS (
           SELECT 1 FROM storage_reconciliation_checkpoints checkpoint
           WHERE checkpoint.kind = 'workspace_doc_lifecycle'
@@ -120,36 +120,29 @@ export class DocJobRunner {
         AND (
           source.id IS NULL
           OR source.deleted_at IS NOT NULL
-          OR (NOT lifecycle_mode.active AND split_part(source.descriptor_revision, ':', 1) <> ${rootRevision})
+          OR (NOT lifecycle_mode.active AND split_part(source.descriptor_revision, ':', 1) <>
+            COALESCE(((extract(epoch FROM root.updated_at) * 1000)::bigint)::text, '0'))
           OR source.content_revision <> ((extract(epoch FROM snapshot.updated_at) * 1000)::bigint)::text
         )
       ORDER BY snapshot.updated_at, snapshot.workspace_id, snapshot.guid
       LIMIT ${DOC_BATCH_SIZE}
     `;
-    const failedRoots = new Set<string>();
-    let syncedDocuments = 0;
+    const byWorkspace = new Map<string, typeof documents>();
     for (const document of documents) {
-      if (failedRoots.has(document.workspaceId)) continue;
+      const docs = byWorkspace.get(document.workspaceId);
+      if (docs) docs.push(document);
+      else byWorkspace.set(document.workspaceId, [document]);
+    }
+    let syncedDocuments = 0;
+    for (const [workspaceId, workspaceDocs] of byWorkspace) {
       try {
-        await this.embedding.syncDocument(
-          document.workspaceId,
-          document.docId,
-          document.revision
+        syncedDocuments += await this.embedding.syncDocuments(
+          workspaceId,
+          workspaceDocs
         );
-        this.invalidRoots.delete(document.workspaceId);
-        syncedDocuments++;
       } catch (error) {
-        if (
-          backendRuntimeErrorCode(error) === 'embedding_legacy_root_invalid'
-        ) {
-          failedRoots.add(document.workspaceId);
-          this.invalidRoots.set(document.workspaceId, {
-            revision: document.rootRevision,
-            retryAt: Date.now() + INVALID_ROOT_RETRY_MS,
-          });
-        }
         this.logger.error('document embedding sync failed', {
-          ...document,
+          workspaceId,
           error,
         });
       }
@@ -161,7 +154,12 @@ export class DocJobRunner {
   }
 
   async compactPendingDocUpdates() {
-    const groups = await this.models.doc.groupedUpdatesCount(DOC_BATCH_SIZE);
+    const groups = await this.models.doc.groupedUpdatesCount(
+      DOC_BATCH_SIZE,
+      this.compactCursor
+    );
+    this.compactCursor =
+      groups.length === DOC_BATCH_SIZE ? groups.at(-1) : undefined;
     let merged = 0;
     for (const group of groups) {
       try {
@@ -180,18 +178,13 @@ export class DocJobRunner {
         const snapshot = await this.models.doc.getSnapshot(
           group.workspaceId,
           group.id,
-          { select: { blob: true, updatedAt: true } }
+          { select: { blob: true } }
         );
         if (snapshot) {
-          await this.storageRuntime.rebuildDocBlobRefs(
-            group.workspaceId,
-            group.id,
-            snapshot.updatedAt.getTime()
-          );
           await this.event.emitAsync('doc.snapshot.updated', {
             workspaceId: group.workspaceId,
             docId: group.id,
-            blob: Buffer.from(snapshot.blob),
+            blob: snapshot.blob,
           });
         }
       } catch (error) {
@@ -219,6 +212,7 @@ export class DocJobRunner {
     );
     if (!workspaces.length && this.summaryWorkspaceCursor !== 0) {
       this.summaryWorkspaceCursor = 0;
+      this.summaryDocCursor = undefined;
       workspaces = await this.models.workspace.list(
         { sid: { gt: 0 } },
         { id: true, sid: true },
@@ -226,7 +220,9 @@ export class DocJobRunner {
       );
     }
     const docs = await this.models.doc.findEmptySummaryDocs(
-      workspaces.map(({ id }) => id)
+      workspaces.map(({ id }) => id),
+      DOC_BATCH_SIZE,
+      this.summaryDocCursor
     );
     const docsByWorkspace = new Map<string, typeof docs>();
     for (const doc of docs) {
@@ -257,10 +253,14 @@ export class DocJobRunner {
         }
       }
     }
-    this.summaryWorkspaceCursor =
-      workspaces.length < WORKSPACE_BATCH_SIZE
-        ? 0
-        : (workspaces.at(-1)?.sid ?? this.summaryWorkspaceCursor);
+    this.summaryDocCursor =
+      docs.length === DOC_BATCH_SIZE ? docs.at(-1) : undefined;
+    if (!this.summaryDocCursor) {
+      this.summaryWorkspaceCursor =
+        workspaces.length < WORKSPACE_BATCH_SIZE
+          ? 0
+          : (workspaces.at(-1)?.sid ?? this.summaryWorkspaceCursor);
+    }
     return { scanned: workspaces.length, fixed };
   }
 }

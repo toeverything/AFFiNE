@@ -26,7 +26,7 @@ pub(in crate::runtime) async fn load_current_doc(
   merge_current_doc(snapshot, updates)
 }
 
-pub(in crate::runtime) async fn load_current_doc_parts(
+async fn load_current_doc_parts(
   pool: &PgPool,
   workspace_id: &str,
   doc_id: &str,
@@ -53,7 +53,55 @@ pub(in crate::runtime) async fn load_current_doc_in(
   merge_current_doc(snapshot, updates)
 }
 
-pub(in crate::runtime) async fn load_current_doc_parts_in(
+pub(in crate::runtime) async fn load_current_doc_bounded_in(
+  connection: &mut PgConnection,
+  workspace_id: &str,
+  doc_id: &str,
+  max_bytes: i64,
+  max_updates: i64,
+) -> RuntimeResult<(Option<CurrentDoc>, Vec<CurrentDocUpdate>)> {
+  let rows = sqlx::query_as::<_, (Option<Vec<u8>>, DateTime<Utc>, bool, Option<String>)>(
+    r#"
+    WITH sizes AS (
+      SELECT octet_length(blob) AS bytes, false AS is_update FROM snapshots WHERE workspace_id=$1 AND guid=$2
+      UNION ALL
+      SELECT octet_length(blob), true FROM updates WHERE workspace_id=$1 AND guid=$2
+    ), admission AS (
+      SELECT COALESCE(sum(bytes), 0) <= $3 AND count(*) FILTER (WHERE is_update) <= $4 AS allowed FROM sizes
+    )
+    SELECT blob,updated_at AS timestamp,true AS snapshot,updated_by AS editor
+    FROM snapshots WHERE workspace_id=$1 AND guid=$2 AND (SELECT allowed FROM admission)
+    UNION ALL
+    SELECT blob,created_at,false,created_by
+    FROM updates WHERE workspace_id=$1 AND guid=$2 AND (SELECT allowed FROM admission)
+    UNION ALL
+    SELECT NULL,CURRENT_TIMESTAMP,false,NULL WHERE NOT (SELECT allowed FROM admission)
+    ORDER BY snapshot DESC,timestamp ASC
+    "#,
+  )
+  .bind(workspace_id)
+  .bind(doc_id)
+  .bind(max_bytes)
+  .bind(max_updates)
+  .fetch_all(connection)
+  .await
+  .map_err(|error| RuntimeError::database("load bounded current document parts", error))?;
+  if rows.first().is_some_and(|(blob, _, _, _)| blob.is_none()) {
+    return Err(RuntimeError::CurrentDocLimit);
+  }
+  Ok(split_current_doc_parts(rows.into_iter().map(
+    |(blob, timestamp, snapshot, editor)| {
+      (
+        blob.expect("admitted current document source has a blob"),
+        timestamp,
+        snapshot,
+        editor,
+      )
+    },
+  )))
+}
+
+async fn load_current_doc_parts_in(
   connection: &mut PgConnection,
   workspace_id: &str,
   doc_id: &str,
@@ -68,6 +116,12 @@ pub(in crate::runtime) async fn load_current_doc_parts_in(
   .fetch_all(connection)
   .await
   .map_err(|error| RuntimeError::database("load current document parts", error))?;
+  Ok(split_current_doc_parts(rows))
+}
+
+fn split_current_doc_parts(
+  rows: impl IntoIterator<Item = (Vec<u8>, DateTime<Utc>, bool, Option<String>)>,
+) -> (Option<CurrentDoc>, Vec<CurrentDocUpdate>) {
   let mut snapshot = None;
   let mut updates = Vec::new();
   for (blob, timestamp, is_snapshot, editor) in rows {
@@ -85,15 +139,34 @@ pub(in crate::runtime) async fn load_current_doc_parts_in(
       });
     }
   }
-  Ok((snapshot, updates))
+  (snapshot, updates)
 }
 
 pub(in crate::runtime) fn merge_current_doc(
   snapshot: Option<CurrentDoc>,
   updates: Vec<CurrentDocUpdate>,
 ) -> RuntimeResult<Option<CurrentDoc>> {
-  if snapshot.is_none() && updates.is_empty() {
-    return Ok(None);
+  merge_current_doc_with_limits(
+    snapshot,
+    updates,
+    &crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS,
+  )
+}
+
+pub(in crate::runtime) fn merge_current_doc_with_limits(
+  snapshot: Option<CurrentDoc>,
+  updates: Vec<CurrentDocUpdate>,
+  limits: &y_octo::ReadLimits,
+) -> RuntimeResult<Option<CurrentDoc>> {
+  if updates.is_empty() {
+    if let Some(snapshot) = &snapshot {
+      if snapshot.blob.len() > limits.max_input_bytes {
+        return Err(RuntimeError::CurrentDocLimit);
+      }
+      y_octo::validate_update_v1(&snapshot.blob)
+        .map_err(|error| RuntimeError::invalid_state(format!("Current doc update validation failed: {error}")))?;
+    }
+    return Ok(snapshot);
   }
   let (updated_at, updated_by) = snapshot
     .iter()
@@ -102,20 +175,31 @@ pub(in crate::runtime) fn merge_current_doc(
     .max_by_key(|(timestamp, _)| *timestamp)
     .expect("current source is not empty");
   let updated_by = updated_by.clone();
-  let blob = y_octo::merge_updates_v1(
+  let blob = merge_current_updates_with_limits(
     snapshot
       .iter()
       .map(|snapshot| snapshot.blob.as_slice())
       .chain(updates.iter().map(|update| update.blob.as_slice())),
-  )
-  .and_then(|update| update.encode_v1())
-  .map_err(|error| RuntimeError::invalid_state(format!("Current doc update merge failed: {error}")))?;
+    limits,
+  )?;
 
   Ok(Some(CurrentDoc {
     blob,
     updated_at,
     updated_by,
   }))
+}
+
+pub(in crate::runtime) fn merge_current_updates_with_limits<'a>(
+  updates: impl IntoIterator<Item = &'a [u8]>,
+  limits: &y_octo::ReadLimits,
+) -> RuntimeResult<Vec<u8>> {
+  y_octo::merge_updates_v1_with_limits(updates, limits)
+    .and_then(|update| update.encode_v1().map_err(Into::into))
+    .map_err(|error| match error {
+      y_octo::ReadError::ResourceLimit(_) => RuntimeError::CurrentDocLimit,
+      _ => RuntimeError::invalid_state(format!("Current doc update merge failed: {error}")),
+    })
 }
 
 #[cfg(test)]

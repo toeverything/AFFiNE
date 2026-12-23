@@ -3,7 +3,7 @@ mod blob_reconciliation;
 mod capabilities;
 mod config;
 mod current_doc;
-mod doc_blob_refs;
+pub(super) mod doc_blob_refs;
 mod workspace_cleanup;
 mod workspace_cleanup_checkpoint;
 mod workspace_cleanup_namespace;
@@ -14,8 +14,8 @@ use capabilities::storage_provider_capabilities;
 pub(in crate::runtime) use config::StorageRuntimeConfig;
 pub(super) use current_doc::load_current_doc;
 pub(in crate::runtime) use current_doc::{
-  CurrentDoc, CurrentDocUpdate, load_current_doc_in, load_current_doc_parts, load_current_doc_parts_in,
-  merge_current_doc,
+  CurrentDoc, CurrentDocUpdate, load_current_doc_bounded_in, load_current_doc_in, merge_current_doc,
+  merge_current_doc_with_limits, merge_current_updates_with_limits,
 };
 use napi::bindgen_prelude::Buffer;
 use serde_json::Value;
@@ -23,8 +23,7 @@ use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 use tokio::sync::Mutex;
 
 pub(super) use super::{
-  RuntimeError, RuntimeResult, blob_ref_projection_error_code, extract_blob_refs, load_workspace_doc_states_in,
-  lock_current_doc_read,
+  RuntimeError, RuntimeResult, blob_ref_projection_error_code, load_workspace_doc_states_in, lock_current_doc_read,
   migrations::migrate_runtime_tables,
   napi_error, to_napi_error,
   types::{

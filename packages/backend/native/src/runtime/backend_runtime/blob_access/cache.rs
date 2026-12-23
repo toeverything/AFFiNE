@@ -5,13 +5,13 @@ use std::{
   time::{Duration, Instant},
 };
 
-use affine_doc_loader::blob_refs::{MAX_SOURCE_BINARY_BYTES, live_blob_keys};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
 use super::{SourceIdentity, blocking, types::LoadedSource};
 use crate::runtime::{
-  RuntimeError, RuntimeResult, backend_runtime::permission::PermissionTelemetry, blob_ref_projection_error_code,
-  extract_workspace_avatar_keys,
+  RuntimeError, RuntimeResult,
+  backend_runtime::permission::PermissionTelemetry,
+  storage_runtime::doc_blob_refs::{blob_source_limits, live_blob_keys},
 };
 
 const DEFAULT_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -98,7 +98,7 @@ impl BlobRefCache {
     F: FnOnce(Arc<[Box<str>]>) -> Fut,
     Fut: Future<Output = RuntimeResult<T>>,
   {
-    if source.blob.len() > MAX_SOURCE_BINARY_BYTES {
+    if source.blob.len() > blob_source_limits(source.identity.is_workspace_root()).max_input_bytes {
       return Err(RuntimeError::invalid_state("blob_ref_source_too_large"));
     }
     let LoadedSource { identity, stamp, blob } = source;
@@ -153,18 +153,10 @@ impl BlobRefCache {
       return Err(RuntimeError::invalid_state("blob_ref_parse_unavailable"));
     };
     let workspace_root = identity.is_workspace_root();
-    let parsed = blocking::spawn(permit, move || {
-      if workspace_root {
-        extract_workspace_avatar_keys(blob)
-      } else {
-        live_blob_keys(blob, false)
-      }
-    })
-    .await;
+    let parsed = blocking::spawn(permit, move || live_blob_keys(blob, workspace_root)).await;
     let keys = match parsed {
       Ok(Ok(keys)) => Arc::<[Box<str>]>::from(keys),
-      Ok(Err(error)) => {
-        let reason = blob_ref_projection_error_code(error);
+      Ok(Err(reason)) => {
         self.remove_flight(&identity, &stamp, &flight).await;
         self.record("parse", reason).await;
         return Err(RuntimeError::invalid_state(reason));
@@ -576,7 +568,7 @@ mod tests {
   async fn oversized_source_is_rejected_before_flight_admission() {
     let cache = BlobRefCache::with_limits(4096, 1, 8);
     let mut source = loaded_source("stamp", "blob");
-    source.blob = vec![0; MAX_SOURCE_BINARY_BYTES + 1];
+    source.blob = vec![0; blob_source_limits(false).max_input_bytes + 1];
 
     let error = cache.parse_and_confirm(source, |_| async { Ok(()) }).await.unwrap_err();
 
@@ -629,7 +621,7 @@ mod tests {
       .insert("avatar".to_string(), Any::String("synthetic-avatar-key".to_string()))
       .unwrap();
     let mut pages = root.create_array().unwrap();
-    let title_padding = "t".repeat(900);
+    let title_padding = "t".repeat(16 * 1024);
     for index in 0..1_200 {
       let mut page = root.create_map().unwrap();
       page
@@ -645,7 +637,7 @@ mod tests {
     }
     meta.insert("pages".to_string(), pages).unwrap();
     let complete_blob = root.encode_update_v1().unwrap();
-    assert!(complete_blob.len() > 1024 * 1024);
+    assert!(complete_blob.len() > 16 * 1024 * 1024);
 
     let peer = Doc::with_client(42);
     let mut peer_meta = peer.get_or_create_map("meta").unwrap();
@@ -661,7 +653,7 @@ mod tests {
       .unwrap()
       .encode_v1()
       .unwrap();
-    assert!(incomplete_blob.len() > 1024 * 1024);
+    assert!(incomplete_blob.len() > 16 * 1024 * 1024);
 
     let read_doc = y_octo::ReadDoc::from_update_v1_with_limits(
       incomplete_blob.clone(),

@@ -863,8 +863,37 @@ mod tests {
       }
       orphan_ids.push(id);
     }
+    let tombstone_workspace = format!("workspace-cleanup-tombstone-{}", uuid::Uuid::new_v4());
+    sqlx::query(
+      "INSERT INTO runtime_states(purpose,token_hash,lookup_key,payload,expires_at)
+       VALUES('blob_gc_tombstone',$1 || '/blob',$1,'{}','9999-12-31T00:00:00Z')",
+    )
+    .bind(&tombstone_workspace)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for kind in ["doc_blob_refs_v4", "legacy_root_quarantine"] {
+      let checkpoint_workspace = format!("workspace-cleanup-checkpoint-{}", uuid::Uuid::new_v4());
+      sqlx::query("INSERT INTO storage_reconciliation_checkpoints(kind,scope,status) VALUES($1,$2,'failed')")
+        .bind(kind)
+        .bind(&checkpoint_workspace)
+        .execute(&pool)
+        .await
+        .unwrap();
+      orphan_ids.push(checkpoint_workspace);
+    }
     for _ in 0..2 {
       runtime.reconcile_workspace_storage_inner(1_000).await.unwrap();
+      assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+          "SELECT count(*) FROM runtime_states WHERE purpose='blob_gc_tombstone' AND lookup_key=$1"
+        )
+        .bind(&tombstone_workspace)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+      );
       for id in &orphan_ids {
         assert_workspace_rows(&pool, id, 0).await;
         assert_eq!(

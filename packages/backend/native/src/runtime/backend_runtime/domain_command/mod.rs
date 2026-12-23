@@ -270,12 +270,39 @@ pub(in crate::runtime) async fn invalidate_doc_blob_projection(
   doc_id: &str,
   embedding_schema_ready: bool,
 ) -> RuntimeResult<()> {
+  invalidate_doc_blob_projection_with_history(transaction, workspace_id, doc_id, embedding_schema_ready, None).await
+}
+
+pub(in crate::runtime) async fn invalidate_doc_blob_projection_with_history(
+  transaction: &mut Transaction<'_, Postgres>,
+  workspace_id: &str,
+  doc_id: &str,
+  embedding_schema_ready: bool,
+  evicted_history_micros: Option<i64>,
+) -> RuntimeResult<()> {
   sqlx::query(
-    "UPDATE doc_blob_ref_projections SET status='pending', indexed_at=NULL, error_code=NULL, error_summary=NULL, \
-     updated_at=clock_timestamp() WHERE workspace_id=$1 AND doc_id=$2",
+    "INSERT INTO doc_blob_ref_projections AS p
+       (workspace_id,doc_id,parser_version,status,source_fingerprint)
+     VALUES ($1,$2,$3,'pending',$4 || '|g:' || COALESCE($6,'0'))
+     ON CONFLICT (workspace_id,doc_id) DO UPDATE SET
+       parser_version=EXCLUDED.parser_version,status='pending',indexed_at=NULL,error_code=NULL,error_summary=NULL,
+       updated_at=clock_timestamp(),
+       source_fingerprint=$4 || '|g:' || CASE
+         WHEN p.parser_version=$3 AND $6 IS NULL
+           THEN COALESCE(NULLIF(split_part(split_part(p.source_fingerprint,'|g:',2),'|',1),''),'0')
+         ELSE COALESCE($6,'0')
+       END || COALESCE(CASE WHEN p.parser_version=$3 THEN (
+         SELECT '|h:' || string_agg(entry, ',' ORDER BY ord)
+         FROM unnest(string_to_array(split_part(p.source_fingerprint,'|h:',2),',')) WITH ORDINALITY h(entry,ord)
+         WHERE $5::text IS NULL OR split_part(entry,':',1) <> $5
+       ) END,'')",
   )
   .bind(workspace_id)
   .bind(doc_id)
+  .bind(crate::runtime::storage_runtime::doc_blob_refs::PARSER_VERSION)
+  .bind(format!("dirty:{}", uuid::Uuid::new_v4().simple()))
+  .bind(evicted_history_micros.map(|value| value.to_string()))
+  .bind(evicted_history_micros.map(|_| uuid::Uuid::new_v4().simple().to_string()))
   .execute(&mut **transaction)
   .await
   .map_err(|error| RuntimeError::database("invalidate document blob projection", error))?;

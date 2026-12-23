@@ -17,10 +17,12 @@ impl BackendRuntime {
     }
     let pool = self.pool().await?;
     let candidates = sqlx::query(
-      "SELECT 'blob' AS kind,workspace_id,NULL::varchar AS doc_id,key FROM blobs WHERE deleted_at IS NOT NULL OR \
-       (status='pending' AND reservation_expires_at<=clock_timestamp()) UNION ALL SELECT 'comment_attachment' AS \
-       kind,workspace_id,doc_id,key FROM comment_attachments WHERE deleted_at IS NOT NULL OR (status='pending' AND \
-       reservation_expires_at<=clock_timestamp()) LIMIT $1",
+      "SELECT 'blob' AS kind,workspace_id,NULL::varchar AS doc_id,key FROM blobs WHERE
+       (deleted_at IS NOT NULL OR (status='pending' AND reservation_expires_at<=clock_timestamp()))
+       AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM runtime_states
+         WHERE purpose='blob_gc_tombstone' AND token_hash=blobs.workspace_id || '/' || blobs.key))
+       UNION ALL SELECT 'comment_attachment' AS kind,workspace_id,doc_id,key FROM comment_attachments WHERE deleted_at \
+       IS NOT NULL OR (status='pending' AND reservation_expires_at<=clock_timestamp()) LIMIT $1",
     )
     .bind(limit)
     .fetch_all(&pool)
@@ -40,8 +42,10 @@ impl BackendRuntime {
       let row = if kind == "blob" {
         sqlx::query(
           "UPDATE blobs SET deleted_at=COALESCE(deleted_at,clock_timestamp()) WHERE workspace_id=$1 AND key=$2 AND \
-           (deleted_at IS NOT NULL OR (status='pending' AND reservation_expires_at<=clock_timestamp())) RETURNING \
-           reservation_id,status::text AS status",
+           (deleted_at IS NOT NULL OR (status='pending' AND reservation_expires_at<=clock_timestamp()))
+           AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM runtime_states
+             WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || $2))
+           RETURNING reservation_id,status::text AS status",
         )
         .bind(&workspace_id)
         .bind(&key)
