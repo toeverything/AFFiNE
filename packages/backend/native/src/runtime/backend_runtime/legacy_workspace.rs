@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use affine_doc_loader::{WorkspaceFacts, project_workspace_root_facts_doc};
 use sqlx::PgConnection;
-use y_octo::{Doc, Value};
+use y_octo::{Doc, Map, Value};
 
 use super::{RuntimeError, RuntimeResult, is_ordinary_workspace_doc, load_current_doc_in};
 
@@ -28,6 +28,14 @@ pub(in crate::runtime) async fn load_legacy_workspace_in(
   connection: &mut PgConnection,
   workspace_id: &str,
 ) -> RuntimeResult<LegacyWorkspace> {
+  let (doc, revision) = load_workspace_root_in(connection, workspace_id).await?;
+  project_legacy_workspace(&doc, workspace_id, revision)
+}
+
+pub(super) async fn load_workspace_root_in(
+  connection: &mut PgConnection,
+  workspace_id: &str,
+) -> RuntimeResult<(Doc, String)> {
   let root = load_current_doc_in(connection, workspace_id, workspace_id)
     .await
     .map_err(|error| match error {
@@ -36,7 +44,7 @@ pub(in crate::runtime) async fn load_legacy_workspace_in(
       }
       other => other,
     })?;
-  let (doc, revision) = match root {
+  Ok(match root {
     Some(root) => {
       let mut doc = Doc::new();
       doc
@@ -45,14 +53,28 @@ pub(in crate::runtime) async fn load_legacy_workspace_in(
       (doc, root.updated_at.timestamp_millis().to_string())
     }
     None => (Doc::new(), "0".to_string()),
-  };
-  let facts = project_workspace_root_facts_doc(&doc)
+  })
+}
+
+pub(super) fn workspace_spaces(doc: &Doc) -> RuntimeResult<Option<Map>> {
+  if !doc.keys().iter().any(|key| key == "spaces") {
+    return Ok(None);
+  }
+  doc
+    .get_map("spaces")
+    .map(Some)
+    .map_err(|error| RuntimeError::SearchSourceInvalid(format!("legacy workspace spaces projection failed: {error}")))
+}
+
+pub(super) fn project_legacy_workspace(
+  doc: &Doc,
+  workspace_id: &str,
+  revision: String,
+) -> RuntimeResult<LegacyWorkspace> {
+  let facts = project_workspace_root_facts_doc(doc)
     .map_err(|error| RuntimeError::SearchSourceInvalid(format!("legacy workspace root projection failed: {error}")))?;
   let mut aliases = BTreeMap::new();
-  if doc.keys().iter().any(|key| key == "spaces") {
-    let spaces = doc.get_map("spaces").map_err(|error| {
-      RuntimeError::SearchSourceInvalid(format!("legacy workspace spaces projection failed: {error}"))
-    })?;
+  if let Some(spaces) = workspace_spaces(doc)? {
     for document in &facts.documents {
       if let Some(Value::Doc(subdoc)) = spaces.get(&document.id) {
         let guid = subdoc.guid();
