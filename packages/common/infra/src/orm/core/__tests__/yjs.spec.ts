@@ -6,7 +6,7 @@ import {
   test as vitest,
   type TestAPI,
 } from 'vitest';
-import { Doc } from 'yjs';
+import { applyUpdate, Doc, encodeStateAsUpdate } from 'yjs';
 
 import {
   createORMClient,
@@ -355,6 +355,35 @@ describe('ORM entity CRUD', () => {
     expect(tag).toEqual({
       id: '1',
       name: 'test',
+      color: 'red',
+    });
+  });
+
+  test('should keep all fields when recovering during a concurrent delete', () => {
+    const doc1 = new Doc();
+    const doc2 = new Doc();
+    // make the recovery on doc2 win over the delete on doc1
+    doc1.clientID = 1;
+    doc2.clientID = 2;
+    const [client1, client2] = [doc1, doc2].map(
+      doc => new Client(new YjsDBAdapter(TEST_SCHEMA, { getDoc: () => doc }))
+    );
+
+    client1.tags.create({ id: '1', name: 'old', color: 'red' });
+    applyUpdate(doc2, encodeStateAsUpdate(doc1));
+
+    client2.tags.delete('1');
+    client1.tags.update('1', { name: 'new' });
+    applyUpdate(doc2, encodeStateAsUpdate(doc1));
+
+    // doc2 still holds the name written by doc1
+    client2.tags.create({ id: '1', name: 'new', color: 'red' });
+    client1.tags.delete('1');
+    applyUpdate(doc2, encodeStateAsUpdate(doc1));
+
+    expect(client2.tags.get('1')).toEqual({
+      id: '1',
+      name: 'new',
       color: 'red',
     });
   });
