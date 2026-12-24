@@ -311,6 +311,8 @@ describe('ORM entity CRUD', () => {
       userId: 1,
       tags: ['a'],
     });
+    expect(updates).toBe(3);
+
     info.tags.push('b');
     client.userInfo.update(info.userId, {
       tags: info.tags,

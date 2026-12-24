@@ -278,8 +278,8 @@ export class YjsTableAdapter implements TableAdapter {
   }
 
   private setField(ty: AbstractType<any>, field: string, value: any) {
-    // setting the same primitive again still leaves a tombstone in the doc.
-    // objects are always written, the stored one may have been mutated in place
+    // skip unchanged primitives, every yjs `set` leaves a tombstone
+    // always write objects, the stored one may have been mutated in place
     if (isObject(value) || YMap.prototype.get.call(ty, field) !== value) {
       YMap.prototype.set.call(ty, field, value);
     }
