@@ -9,7 +9,6 @@ use affine_common::napi_utils::map_napi_err;
 use affine_doc_loader::{
   self as doc_loader, Bounds, CanvasBlock, CanvasElement, CanvasProjectionV1, DocumentSearchProjectionV1,
   DocumentSearchUnit, MarkdownResult, PageDocContent, ProjectionWarning, SearchUnitSource, Visibility,
-  WorkspaceDocContent,
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -70,15 +69,6 @@ impl From<PageDocContent> for NativePageDocContent {
 pub struct NativeWorkspaceDocContent {
   pub name: String,
   pub avatar_key: String,
-}
-
-impl From<WorkspaceDocContent> for NativeWorkspaceDocContent {
-  fn from(result: WorkspaceDocContent) -> Self {
-    Self {
-      name: result.name,
-      avatar_key: result.avatar_key,
-    }
-  }
 }
 
 #[napi(object)]
@@ -352,8 +342,51 @@ pub fn parse_page_doc(doc_bin: Buffer, max_summary_length: Option<i32>) -> Resul
 
 #[napi]
 pub fn parse_workspace_doc(doc_bin: Buffer) -> Result<Option<NativeWorkspaceDocContent>> {
-  let result = map_napi_err(doc_loader::parse_workspace_doc(doc_bin.into()), Status::GenericFailure)?;
-  Ok(result.map(Into::into))
+  let bytes = doc_bin.len();
+  let result = parse_workspace_metadata(doc_bin.as_ref(), LEGACY_ROOT_READ_LIMITS);
+  drop(doc_bin);
+  crate::runtime::collect_parse_memory(bytes);
+  result
+}
+
+fn parse_workspace_metadata(bytes: &[u8], limits: y_octo::ReadLimits) -> Result<Option<NativeWorkspaceDocContent>> {
+  use y_octo::{Any, ReadDoc, ReadError, ReadValue};
+
+  if is_empty_doc_bin(bytes) {
+    return Err(Error::new(Status::GenericFailure, "invalid_binary"));
+  }
+  let doc = ReadDoc::from_update_v1_with_limits(bytes, limits).map_err(|error| {
+    let reason = match error {
+      ReadError::ResourceLimit(_) => format!("[affine-doc:resource_limit] {error}"),
+      _ => "invalid_binary".to_string(),
+    };
+    Error::new(Status::GenericFailure, reason)
+  })?;
+  let Some(meta) = doc.map("meta") else {
+    return Ok(None);
+  };
+  if meta.is_empty() && doc.array("meta").is_some_and(|array| !array.is_empty()) {
+    return Ok(None);
+  }
+  let string = |key| match meta.get(key) {
+    Some(ReadValue::Text(text)) => text.to_string(),
+    Some(ReadValue::Any(value)) => match value.to_owned() {
+      Any::String(value) => value.to_string(),
+      Any::Integer(value) => value.to_string(),
+      Any::Float32(value) => value.0.to_string(),
+      Any::Float64(value) => value.0.to_string(),
+      Any::BigInt64(value) => value.to_string(),
+      Any::True => "true".to_string(),
+      Any::False => "false".to_string(),
+      Any::Null | Any::Undefined => String::new(),
+      value => serde_json::to_string(&value).unwrap_or_default(),
+    },
+    _ => String::new(),
+  };
+  Ok(Some(NativeWorkspaceDocContent {
+    name: string("name"),
+    avatar_key: string("avatar"),
+  }))
 }
 
 #[napi]
@@ -496,12 +529,23 @@ fn extract_aliases_from_read_doc(doc: &y_octo::ReadDoc) -> HashMap<String, Strin
 }
 
 pub(crate) const WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS: y_octo::ReadLimits = y_octo::ReadLimits {
-  max_input_bytes: 256 * 1024 * 1024,
-  max_structs: 16_000_000,
+  max_input_bytes: 128 * 1024 * 1024,
+  max_structs: 8_000_000,
   max_clients: 200_000,
-  max_collection_entries: 32_000_000,
+  max_collection_entries: 16_000_000,
   max_any_depth: y_octo::Any::DEFAULT_MAX_DEPTH,
-  max_content_bytes: 256 * 1024 * 1024,
+  max_content_bytes: 128 * 1024 * 1024,
+};
+
+pub(crate) const LEGACY_ROOT_MAX_INPUT_BYTES: usize = 96 * 1024 * 1024;
+
+pub(crate) const LEGACY_ROOT_READ_LIMITS: y_octo::ReadLimits = y_octo::ReadLimits {
+  max_input_bytes: LEGACY_ROOT_MAX_INPUT_BYTES,
+  max_structs: 6_000_000,
+  max_clients: 200_000,
+  max_collection_entries: 12_000_000,
+  max_any_depth: y_octo::Any::DEFAULT_MAX_DEPTH,
+  max_content_bytes: LEGACY_ROOT_MAX_INPUT_BYTES,
 };
 
 fn extract_root_doc_id_aliases_with_limits(
@@ -610,6 +654,39 @@ pub fn extract_workspace_lifecycle_root_pages(
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn workspace_metadata_matches_loader_and_bounds_clock_gap_input() -> anyhow::Result<()> {
+    use y_octo::{Any, Doc};
+    let doc = Doc::with_client(1);
+    let mut meta = doc.get_or_create_map("meta")?;
+    meta.insert("name".into(), Any::Integer(42))?;
+    meta.insert("avatar".into(), "avatar-key")?;
+    let complete = doc.encode_update_v1()?;
+    let peer = Doc::with_client(2);
+    let mut peer_meta = peer.get_or_create_map("meta")?;
+    peer_meta.insert("name".into(), "missing-prefix")?;
+    let checkpoint = peer.get_state_vector();
+    peer_meta.insert("name".into(), "unavailable")?;
+    let delta = peer.encode_state_as_update_v1(&checkpoint)?;
+    let incomplete = y_octo::merge_updates_v1([complete.as_slice(), delta.as_slice()])?.encode_v1()?;
+    for bytes in [complete, incomplete] {
+      let actual = parse_workspace_metadata(&bytes, LEGACY_ROOT_READ_LIMITS)?.unwrap();
+      let original = doc_loader::parse_workspace_doc(bytes.clone())?.unwrap();
+      assert_eq!((actual.name, actual.avatar_key), (original.name, original.avatar_key));
+      let error = parse_workspace_metadata(
+        &bytes,
+        y_octo::ReadLimits {
+          max_input_bytes: bytes.len() - 1,
+          ..LEGACY_ROOT_READ_LIMITS
+        },
+      )
+      .err()
+      .expect("byte cap rejects the input");
+      assert!(error.reason.contains("[affine-doc:resource_limit]"));
+    }
+    Ok(())
+  }
+
   use y_octo::{AHashMap, Any, Doc, DocOptions, HashMapExt, Value};
 
   use super::*;

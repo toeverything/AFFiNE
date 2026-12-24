@@ -106,6 +106,7 @@ export class WorkspaceLifecycleMigration {
         return;
       }
       let rootStatus = source.rootStatus;
+      if (rootStatus === 'quarantined') throw new WorkspaceSyncUnavailable();
       let docs: { docId: string; trashed: boolean }[] = [];
       if (source.bin) {
         try {
@@ -121,22 +122,26 @@ export class WorkspaceLifecycleMigration {
           const message =
             error instanceof Error ? error.message : String(error);
           if (message.includes('[affine-doc:resource_limit]')) {
-            throw error;
+            rootStatus = 'resource_limit';
+          } else {
+            rootStatus = 'invalid_metadata';
+            this.logger.warn(
+              `Ignoring invalid legacy root metadata during workspace lifecycle migration: ${workspaceId}`
+            );
           }
-          docs = [];
-          rootStatus = 'invalid_metadata';
-          this.logger.warn(
-            `Ignoring invalid legacy root metadata during workspace lifecycle migration: ${workspaceId}`
-          );
         }
       }
+      const limited = rootStatus === 'resource_limit';
       const completed = await this.runtime.migrateWorkspaceLifecycleV1({
         workspaceId,
-        sourceRevision: source.revision,
+        sourceRevision: limited
+          ? (source.rootRevision ?? source.revision)
+          : source.revision,
         rootStatus,
         docs,
       });
       if (completed) {
+        if (limited) throw new WorkspaceSyncUnavailable();
         return;
       }
     }

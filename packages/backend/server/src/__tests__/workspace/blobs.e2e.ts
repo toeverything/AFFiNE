@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import ava from 'ava';
 import Sinon from 'sinon';
+import { Array as YArray, Doc, encodeStateAsUpdate, Map as YMap } from 'yjs';
 
 import { CloudThrottlerGuard } from '../../base';
 import { StorageRuntimeProvider } from '../../core/storage-runtime';
@@ -59,6 +60,100 @@ test('should set and list blobs', async t => {
   const ret = await listBlobs(app, workspace.id);
   t.is(ret.length, 2);
   t.deepEqual(ret.map(x => x.key).sort(), [hash1, hash2].sort());
+});
+
+test('setBlob checks hexadecimal attachment keys against the uploaded content', async t => {
+  await app.signupV1('u1@affine.pro');
+  const workspace = await createWorkspace(app);
+  const buffer = Buffer.from('immutable attachment');
+  const hash = createHash('sha256').update(buffer).digest('hex');
+
+  const keys = [
+    hash,
+    hash.toUpperCase(),
+    Array.from(hash, (character, index) =>
+      index % 2 ? character.toUpperCase() : character
+    ).join(''),
+  ];
+  for (const key of keys) {
+    t.is(await setBlob(app, workspace.id, buffer, key), key);
+  }
+
+  const docId = 'large-attachment-page';
+  const [avatarKey, currentKey, historyKey] = keys;
+  const root = new Doc();
+  root.getMap('meta').set('avatar', avatarKey);
+  const pages = new YArray();
+  const rootPage = new YMap();
+  rootPage.set('id', docId);
+  pages.push([rootPage]);
+  root.getMap('meta').set('pages', pages);
+  const withPadding = (doc: Doc) => {
+    doc.getMap('padding').set('bytes', new Uint8Array(18 * 1024 * 1024));
+    return Buffer.from(encodeStateAsUpdate(doc));
+  };
+  const attachment = (key: string) => {
+    const doc = new Doc();
+    const blocks = doc.getMap('blocks');
+    const page = new YMap();
+    page.set('sys:id', 'page');
+    page.set('sys:flavour', 'affine:page');
+    const children = new YArray();
+    children.push(['attachment']);
+    page.set('sys:children', children);
+    blocks.set('page', page);
+    const block = new YMap();
+    block.set('sys:id', 'attachment');
+    block.set('sys:flavour', 'affine:attachment');
+    block.set('prop:sourceId', key);
+    blocks.set('attachment', block);
+    return withPadding(doc);
+  };
+  const now = new Date();
+  const db = app.get(PrismaClient);
+  await db.$executeRaw`UPDATE snapshots SET blob=${withPadding(root)}
+    WHERE workspace_id=${workspace.id} AND guid=${workspace.id}`;
+  await db.$executeRaw`INSERT INTO snapshots(workspace_id,guid,blob,updated_at)
+    VALUES(${workspace.id},${docId},${attachment(currentKey)},${now})`;
+  await db.$executeRaw`INSERT INTO snapshot_histories(workspace_id,guid,blob,timestamp,expired_at)
+    VALUES(${workspace.id},${docId},${attachment(historyKey)},${now},now() + interval '1 day')`;
+
+  for (const [name, key, source] of [
+    [
+      'workspace avatar',
+      avatarKey,
+      { sourceType: 'currentDoc', docId: workspace.id },
+    ],
+    ['current document', currentKey, { sourceType: 'currentDoc', docId }],
+    [
+      'document history',
+      historyKey,
+      { sourceType: 'history', docId, timestampMs: now.valueOf() },
+    ],
+  ] as const) {
+    const response = await app
+      .GET(`/api/workspaces/${workspace.id}/blobs/v1/${key}`)
+      .query(source)
+      .ok(() => true);
+    t.is(response.status, 200, `${name}: ${JSON.stringify(response.body)}`);
+    t.deepEqual(response.body, buffer, name);
+  }
+  const unusedHash = createHash('sha256')
+    .update('different attachment')
+    .digest('hex');
+  for (const key of [
+    unusedHash,
+    unusedHash.slice(1),
+    `g${unusedHash.slice(1)}`,
+  ]) {
+    await t.throwsAsync(() => setBlob(app, workspace.id, buffer, key), {
+      message: /Blob key mismatch/,
+    });
+  }
+  t.deepEqual(
+    (await listBlobs(app, workspace.id)).map(blob => blob.key).sort(),
+    keys.sort()
+  );
 });
 
 test('should keep partial blob metadata listing on DB path without storage scan', async t => {

@@ -19,7 +19,23 @@ use storage_lifecycle::{
 };
 pub(crate) mod types;
 
-pub(super) use affine_doc_loader::blob_refs::{BlobRefProjectionError, MAX_SOURCE_BINARY_BYTES, extract_blob_refs};
+pub(super) use affine_doc_loader::blob_refs::BlobRefProjectionError;
+
+pub(crate) static HEAVY_PARSE_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+pub(crate) fn collect_parse_memory(bytes: usize) {
+  #[cfg(not(target_arch = "arm"))]
+  if bytes >= 16 * 1024 * 1024 {
+    unsafe extern "C" {
+      fn mi_collect(force: bool);
+    }
+    // mimalloc collects this thread's unused pages without accessing caller
+    // data.
+    unsafe { mi_collect(false) };
+  }
+  #[cfg(target_arch = "arm")]
+  let _ = bytes;
+}
 
 pub(in crate::runtime) fn extract_workspace_avatar_keys_with_limits(
   blob: Vec<u8>,
@@ -27,7 +43,7 @@ pub(in crate::runtime) fn extract_workspace_avatar_keys_with_limits(
 ) -> Result<Vec<Box<str>>, BlobRefProjectionError> {
   use y_octo::{ReadDoc, ReadError, ReadValue};
 
-  if blob.len() > MAX_SOURCE_BINARY_BYTES {
+  if blob.len() > limits.max_input_bytes {
     return Err(BlobRefProjectionError::SourceTooLarge);
   }
   let doc = match ReadDoc::from_update_v1_with_limits(blob, limits) {
@@ -49,11 +65,6 @@ pub(in crate::runtime) fn extract_workspace_avatar_keys_with_limits(
   }
 }
 
-pub(in crate::runtime) fn extract_workspace_avatar_keys(
-  blob: Vec<u8>,
-) -> Result<Vec<Box<str>>, BlobRefProjectionError> {
-  extract_workspace_avatar_keys_with_limits(blob, crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS)
-}
 #[cfg(test)]
 pub(crate) use config::AuthRuntimeConfig;
 pub use config::{AppConfigDescriptor, app_config_descriptors, validate_app_config_value};

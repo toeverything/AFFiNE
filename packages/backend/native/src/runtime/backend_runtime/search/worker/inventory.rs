@@ -4,11 +4,10 @@ use sqlx::Row;
 
 use super::{
   DOCUMENT_PROJECTION_FAILED, LEASE_SECONDS, ProjectionExpectation, RECONCILE_BATCH, WorkspacePhase,
-  WorkspaceReconcileContext, WorkspaceStep, is_ordinary_workspace_doc, load_legacy_workspace_in,
-  load_workspace_doc_states_in, provider_projection_matches, renew_workspace_lease, upsert_document,
-  workspace_lifecycle_active_in,
+  WorkspaceReconcileContext, WorkspaceStep, is_ordinary_workspace_doc, load_workspace_doc_states_in,
+  provider_projection_matches, renew_workspace_lease, upsert_document,
 };
-use crate::runtime::{RuntimeError, RuntimeResult};
+use crate::runtime::{RuntimeError, RuntimeResult, backend_runtime::legacy_workspace::load_legacy_active_doc_ids};
 
 pub(super) const DOCUMENT_BATCH_SQL: &str = r#"WITH active_document AS (
        SELECT unnest($5::text[]) AS doc_id
@@ -48,23 +47,22 @@ impl DocumentReconcilePhase {
   }
 }
 
-async fn active_documents(
-  connection: &mut sqlx::PgConnection,
-  workspace_id: &str,
-) -> RuntimeResult<BTreeMap<String, Option<i64>>> {
-  if !workspace_lifecycle_active_in(connection).await? {
-    let legacy = load_legacy_workspace_in(connection, workspace_id).await?;
+async fn active_documents(pool: &sqlx::PgPool, workspace_id: &str) -> RuntimeResult<BTreeMap<String, Option<i64>>> {
+  if let Some((ids, _)) = load_legacy_active_doc_ids(pool, workspace_id).await? {
     return Ok(
-      legacy
-        .active_doc_ids()
+      ids
         .into_iter()
         .filter(|id| is_ordinary_workspace_doc(workspace_id, id))
         .map(|id| (id, None))
         .collect(),
     );
   }
+  let mut connection = pool
+    .acquire()
+    .await
+    .map_err(|error| RuntimeError::database("acquire workspace membership connection", error))?;
   Ok(
-    load_workspace_doc_states_in(connection, workspace_id)
+    load_workspace_doc_states_in(&mut connection, workspace_id)
       .await?
       .into_iter()
       .filter(|doc| doc.lifecycle.is_none() && is_ordinary_workspace_doc(workspace_id, &doc.doc_id))
@@ -173,6 +171,7 @@ pub(super) async fn reconcile_documents(
   after_doc_id: Option<String>,
   phase: DocumentReconcilePhase,
 ) -> RuntimeResult<WorkspaceStep> {
+  let active_documents = active_documents(context.pool, context.workspace_id).await?;
   let mut transaction = context
     .pool
     .begin()
@@ -192,7 +191,6 @@ pub(super) async fn reconcile_documents(
   if claimed.rows_affected() == 0 {
     return Ok(WorkspaceStep::Continue(phase.progress(after_doc_id)));
   }
-  let active_documents = active_documents(&mut transaction, context.workspace_id).await?;
   let active_doc_ids = active_documents.keys().cloned().collect::<Vec<_>>();
   let rows = sqlx::query(DOCUMENT_BATCH_SQL)
     .bind(context.workspace_id)
@@ -282,10 +280,82 @@ pub(super) async fn reconcile_documents(
 
 #[cfg(test)]
 mod tests {
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a freshly migrated PostgreSQL database"]
+  async fn scope_quarantine_preserves_lightweight_inventory() -> anyhow::Result<()> {
+    use crate::runtime::{
+      backend_runtime::legacy_workspace::{load_legacy_workspace, load_root_scope_metadata},
+      migrations::DATABASE_TEST_LOCK,
+    };
+    let _guard = DATABASE_TEST_LOCK.lock().await;
+    let pool = sqlx::PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+    let workspace = format!("scope-quarantine-{}", uuid::Uuid::new_v4());
+    let root = y_octo::Doc::with_client(1);
+    let mut meta = root.get_or_create_map("meta")?;
+    let pages = (0..1001)
+      .map(|n| serde_json::json!({"id":format!("page-{n}"),"tags":["shared"]}))
+      .collect::<Vec<_>>();
+    meta.insert(
+      "pages".into(),
+      serde_json::from_value::<y_octo::Any>(serde_json::json!(pages))?,
+    )?;
+    let options = vec![serde_json::json!({"id":"shared","value":"tag"}); 1000];
+    meta.insert(
+      "properties".into(),
+      serde_json::from_value::<y_octo::Any>(serde_json::json!({"tags":{"options":options}}))?,
+    )?;
+    sqlx::query(
+      "DELETE FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' AND \
+       scope='global'",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
+      .bind(&workspace)
+      .execute(&pool)
+      .await?;
+    sqlx::query("INSERT INTO snapshots(workspace_id,guid,updated_at,blob) VALUES($1,$1,to_timestamp(1),$2)")
+      .bind(&workspace)
+      .bind(root.encode_update_v1()?)
+      .execute(&pool)
+      .await?;
+    assert!(matches!(load_legacy_workspace(&pool, &workspace).await,
+      Err(RuntimeError::SearchSourceInvalid(reason)) if reason.contains("scope_resource_limit")));
+    assert!(matches!(load_root_scope_metadata(&pool, &workspace).await,
+      Err(RuntimeError::SearchSourceInvalid(reason)) if reason.contains("quarantined: scope_resource_limit")));
+    assert_eq!(
+      sqlx::query_scalar::<_, String>(
+        "SELECT metadata->>'errorCode' FROM storage_reconciliation_checkpoints WHERE kind='legacy_root_quarantine' \
+         AND scope=$1"
+      )
+      .bind(&workspace)
+      .fetch_one(&pool)
+      .await?,
+      "scope_resource_limit"
+    );
+    let (active, _) = load_legacy_active_doc_ids(&pool, &workspace)
+      .await?
+      .expect("legacy mode");
+    let inventory = active_documents(&pool, &workspace).await?;
+    assert_eq!(active.len(), 1001);
+    assert_eq!(
+      inventory.keys().cloned().collect::<std::collections::BTreeSet<_>>(),
+      active
+    );
+    for sql in [
+      "DELETE FROM storage_reconciliation_checkpoints WHERE kind='legacy_root_quarantine' AND scope=$1",
+      "DELETE FROM snapshots WHERE workspace_id=$1",
+      "DELETE FROM workspaces WHERE id=$1",
+    ] {
+      sqlx::query(sql).bind(&workspace).execute(&pool).await?;
+    }
+    Ok(())
+  }
+
   use sqlx::PgPool;
   use uuid::Uuid;
 
-  use super::converge_document_membership;
+  use super::{RuntimeError, active_documents, converge_document_membership, load_legacy_active_doc_ids};
   use crate::runtime::{backend_runtime::search::SEARCH_TEST_LOCK, migrations::migrate_search_tables};
 
   #[tokio::test]

@@ -8,8 +8,8 @@ use super::blocking;
 use crate::{
   permission::doc_role_allows,
   runtime::{
-    RuntimeError, RuntimeResult,
-    storage_runtime::{CurrentDoc, load_current_doc_parts, merge_current_doc},
+    RuntimeError, RuntimeResult, collect_parse_memory,
+    storage_runtime::{CurrentDoc, load_current_doc_bounded_in, merge_current_doc},
   },
 };
 
@@ -34,17 +34,39 @@ pub(in crate::runtime::backend_runtime) async fn project_current_doc<T: Send + '
   doc_id: &str,
   project: impl FnOnce(CurrentDoc) -> RuntimeResult<T> + Send + 'static,
 ) -> RuntimeResult<Option<T>> {
-  let (snapshot, updates) = load_current_doc_parts(pool, workspace_id, doc_id).await?;
   let permit = SEARCH_PROJECTION_SLOT
     .acquire()
     .await
     .map_err(|error| RuntimeError::invalid_state(format!("search projection admission failed: {error}")))?;
+  let source_error = |error| match error {
+    RuntimeError::CurrentDocLimit => RuntimeError::SearchSourceInvalid("document source exceeds size limit".into()),
+    error => error,
+  };
+  let (snapshot, updates) = {
+    let mut connection = pool
+      .acquire()
+      .await
+      .map_err(|error| RuntimeError::database("acquire search projection connection", error))?;
+    load_current_doc_bounded_in(
+      &mut connection,
+      workspace_id,
+      doc_id,
+      crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS.max_input_bytes as i64,
+      i64::MAX,
+    )
+    .await
+    .map_err(source_error)?
+  };
   blocking::spawn(permit, move || {
+    let bytes =
+      snapshot.as_ref().map_or(0, |doc| doc.blob.len()) + updates.iter().map(|update| update.blob.len()).sum::<usize>();
     let current = merge_current_doc(snapshot, updates).map_err(|error| match error {
       RuntimeError::InvalidState(message) => RuntimeError::SearchSourceInvalid(message),
-      error => error,
-    })?;
-    current.map(project).transpose()
+      error => source_error(error),
+    });
+    let projected = current.and_then(|current| current.map(project).transpose());
+    collect_parse_memory(bytes);
+    projected
   })
   .await
   .map_err(|error| RuntimeError::invalid_state(format!("search projection task failed: {error}")))?

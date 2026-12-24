@@ -9,9 +9,13 @@ mod constants;
 mod control_plane;
 mod copilot;
 mod doc_compactor;
+#[cfg(test)]
+pub(in crate::runtime) use doc_compactor::compact_doc;
 mod doc_storage;
 mod doc_writer;
 mod domain_command;
+#[cfg(test)]
+pub(in crate::runtime) use domain_command::invalidate_doc_blob_projection_with_history;
 mod embedding;
 mod embedding_api;
 mod entitlement;
@@ -31,7 +35,7 @@ mod search;
 mod session_lock;
 mod strict_quota;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod workspace_state;
 use std::{
   sync::{Arc, RwLock},
@@ -43,7 +47,7 @@ use doc_writer::append_updates_in;
 pub(super) use doc_writer::{lock_permission_generation, validate_doc_updates};
 use embedding::register_artifact_source;
 pub(super) use entitlement::{load_decision_time, resolve_workspace_entitlement};
-pub(super) use legacy_workspace::{LegacyWorkspace, load_legacy_workspace_in};
+pub(super) use legacy_workspace::{LegacyWorkspace, load_legacy_workspace};
 use napi::{Result, Status, bindgen_prelude::Buffer, threadsafe_function::ThreadsafeFunction};
 #[cfg(test)]
 pub(crate) use search::SEARCH_TEST_LOCK;
@@ -73,7 +77,7 @@ pub(super) use super::{
   migrations::{embedding_schema_health, migrate_all_tables},
   napi_error, to_napi_error, webpki_tls_config, workspace_lifecycle_active_in,
 };
-pub(super) use crate::runtime::storage_runtime::{load_current_doc_in, load_current_doc_parts_in, merge_current_doc};
+pub(super) use crate::runtime::storage_runtime::{load_current_doc_in, merge_current_doc};
 use crate::{
   blocking,
   doc::try_validation_slot,

@@ -9,8 +9,7 @@ use tokio::time::Instant;
 use super::{
   ActiveGeneration, AuthorizedSearchScope, DocReadScope, LegacyWorkspace, RuntimeAggregateRequest,
   RuntimeSearchRequest, SearchActor, SearchRuntime, SearchTable, candidates, compile, compile_aggregate,
-  is_ordinary_workspace_doc, load_legacy_workspace_in, retain_visible_nodes, workspace_lifecycle_active_in,
-  workspace_lifecycle_completed,
+  is_ordinary_workspace_doc, load_legacy_workspace, retain_visible_nodes, workspace_lifecycle_completed,
 };
 use crate::runtime::{RuntimeError, RuntimeResult};
 
@@ -254,16 +253,7 @@ impl SearchRuntime {
   }
 
   async fn legacy_query_view(&self, workspace_id: &str) -> RuntimeResult<Option<LegacyWorkspace>> {
-    let mut connection = self
-      .pool
-      .acquire()
-      .await
-      .map_err(|error| RuntimeError::database("load legacy search view", error))?;
-    if workspace_lifecycle_active_in(&mut connection).await? {
-      Ok(None)
-    } else {
-      Ok(Some(load_legacy_workspace_in(&mut connection, workspace_id).await?))
-    }
+    load_legacy_workspace(&self.pool, workspace_id).await
   }
 
   async fn execute_search(

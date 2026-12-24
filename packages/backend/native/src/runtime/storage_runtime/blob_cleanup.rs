@@ -8,7 +8,9 @@ const DELETE_BATCH_BUDGET: StdDuration = StdDuration::from_millis(200);
 
 use super::{
   RuntimeBlobCleanupResult, RuntimeError, RuntimeResult, StorageOperation, StorageRuntime,
-  doc_blob_refs::{DOC_BLOB_SOURCES_META_SQL, PARSER_VERSION, SOURCE_FINGERPRINT_SQL, retained_doc_ids},
+  doc_blob_refs::{
+    CHECKPOINT_KIND, DOC_BLOB_SOURCES_META_SQL, PARSER_VERSION, SOURCE_FINGERPRINT_SQL, retained_doc_ids,
+  },
   napi_error,
 };
 
@@ -35,10 +37,10 @@ async fn checkpoint_completed(connection: &mut PgConnection, kind: &str, scope: 
 
 async fn projection_is_stale(connection: &mut PgConnection, workspace_id: &str) -> RuntimeResult<bool> {
   let checkpoint = sqlx::query_scalar::<_, serde_json::Value>(
-    "SELECT metadata FROM storage_reconciliation_checkpoints WHERE scope=$1 AND kind='doc_blob_refs' AND \
-     status='completed'",
+    "SELECT metadata FROM storage_reconciliation_checkpoints WHERE scope=$1 AND kind=$2 AND status='completed'",
   )
   .bind(workspace_id)
+  .bind(CHECKPOINT_KIND)
   .fetch_optional(&mut *connection)
   .await
   .map_err(|error| RuntimeError::database("load blob retention checkpoint", error))?;
@@ -59,7 +61,7 @@ async fn projection_is_stale(connection: &mut PgConnection, workspace_id: &str) 
       LEFT JOIN doc_blob_ref_projections p ON p.workspace_id=$1 AND p.doc_id=ids.doc_id
       GROUP BY ids.doc_id,p.doc_id,p.status,p.parser_version,p.source_fingerprint
       HAVING p.doc_id IS NULL OR p.status <> 'fresh' OR p.parser_version <> $4 OR count(sources.doc_id)=0
-        OR p.source_fingerprint IS DISTINCT FROM {SOURCE_FINGERPRINT_SQL}
+        OR split_part(p.source_fingerprint, '|', 1) IS DISTINCT FROM {SOURCE_FINGERPRINT_SQL}
     ) OR EXISTS(
       SELECT 1 FROM doc_blob_ref_projections WHERE workspace_id=$1 AND status <> 'fresh'
     ) OR EXISTS(
@@ -193,6 +195,7 @@ async fn load_denied(connection: &mut PgConnection, workspace_id: &str, limit: i
     SELECT workspace_id, key, size, reservation_id, deleted_at
     FROM blobs
     WHERE workspace_id = $1 AND status = 'completed' AND deleted_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM runtime_states WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || blobs.key)
     ORDER BY deleted_at, key
     LIMIT $2
     "#,
@@ -309,7 +312,9 @@ impl StorageRuntime {
         // may have replaced the ledger row while the workspace was unlocked.
         let unchanged: bool = sqlx::query_scalar(
           "SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1 AND key=$2 AND status='completed' AND size=$3 AND \
-           reservation_id IS NOT DISTINCT FROM $4 AND deleted_at IS NOT DISTINCT FROM $5)",
+           reservation_id IS NOT DISTINCT FROM $4 AND deleted_at IS NOT DISTINCT FROM $5
+           AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM runtime_states
+             WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || $2)))",
         )
         .bind(&row.workspace_id)
         .bind(&row.key)
@@ -384,8 +389,13 @@ impl StorageRuntime {
     if doc_ref || other_ref {
       if row.deleted_at.is_some() && self.object_storage_head(object_key.clone()).await?.is_some() {
         sqlx::query(
-          "UPDATE blobs SET deleted_at = NULL WHERE workspace_id = $1 AND key = $2 AND reservation_id IS NOT DISTINCT \
-           FROM $3 AND deleted_at IS NOT NULL",
+          "WITH restored AS (
+             UPDATE blobs SET deleted_at=NULL WHERE workspace_id=$1 AND key=$2 AND reservation_id IS NOT DISTINCT FROM \
+           $3
+               AND deleted_at IS NOT NULL RETURNING key
+           )
+           DELETE FROM runtime_states WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || $2
+             AND EXISTS (SELECT 1 FROM restored)",
         )
         .bind(&row.workspace_id)
         .bind(&row.key)
@@ -415,9 +425,15 @@ impl StorageRuntime {
         return Ok(());
       }
       let denied = sqlx::query_scalar::<_, bool>(
-        "UPDATE blobs SET deleted_at = clock_timestamp(), reservation_expires_at = NULL WHERE workspace_id = $1 AND \
-         key = $2 AND status = 'completed' AND deleted_at IS NULL AND reservation_id IS NOT DISTINCT FROM $3 \
-         RETURNING true",
+        "WITH denied AS (
+           UPDATE blobs SET deleted_at=clock_timestamp(),reservation_expires_at=NULL
+           WHERE workspace_id=$1 AND key=$2 AND status='completed' AND deleted_at IS NULL
+             AND reservation_id IS NOT DISTINCT FROM $3 RETURNING workspace_id,key
+         ), tombstone AS (
+           INSERT INTO runtime_states (purpose,token_hash,lookup_key,payload,expires_at)
+           SELECT 'blob_gc_tombstone',workspace_id || '/' || key,workspace_id,'{}'::jsonb,'9999-12-31T00:00:00Z'
+           FROM denied ON CONFLICT(purpose,token_hash) DO NOTHING
+         ) SELECT true FROM denied",
       )
       .bind(&row.workspace_id)
       .bind(&row.key)
@@ -435,17 +451,21 @@ impl StorageRuntime {
       self.object_storage()?.delete(&locator).await?;
       result.deleted_objects += 1;
     }
-    let deleted = sqlx::query(
-      "DELETE FROM blobs WHERE workspace_id = $1 AND key = $2 AND status = 'completed' AND deleted_at IS NOT NULL AND \
-       reservation_id IS NOT DISTINCT FROM $3",
+    let deleted = sqlx::query_scalar::<_, i64>(
+      "WITH removed AS (
+         DELETE FROM blobs WHERE workspace_id=$1 AND key=$2 AND status='completed' AND deleted_at IS NOT NULL
+           AND reservation_id IS NOT DISTINCT FROM $3 RETURNING key
+       ), cleared AS (
+         DELETE FROM runtime_states WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || $2
+           AND EXISTS (SELECT 1 FROM removed)
+       ) SELECT count(*) FROM removed",
     )
     .bind(&row.workspace_id)
     .bind(&row.key)
     .bind(row.reservation_id)
-    .execute(&mut *connection)
+    .fetch_one(&mut *connection)
     .await
-    .map_err(|error| RuntimeError::database("delete unreferenced blob ledger", error))?
-    .rows_affected() as i64;
+    .map_err(|error| RuntimeError::database("delete unreferenced blob ledger", error))?;
     result.deleted_metadata += deleted;
     if deleted > 0 && !result.workspace_ids.iter().any(|id| id == &row.workspace_id) {
       result.workspace_ids.push(row.workspace_id.clone());
@@ -487,7 +507,10 @@ mod tests {
   }
 
   fn attachment_doc(blob_key: Option<&str>) -> Vec<u8> {
-    let doc = Doc::default();
+    encode_attachment_doc(&Doc::default(), blob_key)
+  }
+
+  fn encode_attachment_doc(doc: &Doc, blob_key: Option<&str>) -> Vec<u8> {
     let mut blocks = doc.get_or_create_map("blocks").expect("blocks root should build");
     let mut attachment = doc.create_map().expect("attachment should build");
     attachment
@@ -594,16 +617,448 @@ mod tests {
     })
   }
 
+  async fn add_history(fixture: &BlobCleanupFixture, index: i64, blob: &[u8]) -> AnyResult<()> {
+    sqlx::query(
+      "INSERT INTO snapshot_histories(workspace_id,guid,timestamp,expired_at,blob)
+       VALUES($1,$2,to_timestamp($3::double precision),CURRENT_TIMESTAMP + interval '1 day',$4)",
+    )
+    .bind(&fixture.workspace_id)
+    .bind(&fixture.doc_id)
+    .bind(index)
+    .bind(blob)
+    .execute(&fixture.pool)
+    .await?;
+    Ok(())
+  }
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a migrated PostgreSQL database"]
+  async fn blob_cleanup_reads_only_new_retained_histories() -> AnyResult<()> {
+    use super::super::doc_blob_refs::rebuild_doc_blob_refs_inner;
+
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let fixture = blob_cleanup_fixture(true).await?;
+    let pool = &fixture.pool;
+    let workspace = &fixture.workspace_id;
+    let doc = &fixture.doc_id;
+    let rebuild = || rebuild_doc_blob_refs_inner(pool, workspace, doc, None);
+    for (index, key) in ["past-first", "past-second"].into_iter().enumerate() {
+      add_history(&fixture, index as i64 + 1, &attachment_doc(Some(key))).await?;
+    }
+    assert_eq!(rebuild().await?.history_rows_read, 2);
+    assert_eq!(rebuild().await?.history_rows_read, 0);
+    for (offset, max_age, history_created, history_rows) in [(1, 0, false, 0), (2, 3600, true, 1)] {
+      sqlx::query(
+        "INSERT INTO updates(workspace_id,guid,blob,created_at)
+         VALUES($1,$2,decode('0000','hex'),CURRENT_TIMESTAMP+make_interval(secs=>$3))",
+      )
+      .bind(workspace)
+      .bind(doc)
+      .bind(f64::from(offset))
+      .execute(pool)
+      .await?;
+      let compacted =
+        crate::runtime::backend_runtime::compact_doc(pool.clone(), workspace, doc, 100, 0, max_age, false).await?;
+      assert_eq!(compacted, Some((1, history_created)));
+      let result = rebuild().await?;
+      assert_eq!(
+        result.history_rows_read, history_rows,
+        "history_created={history_created}"
+      );
+      println!("history_created={history_created} history_bytea_rows={history_rows}");
+    }
+    sqlx::query("UPDATE snapshot_histories SET expired_at=expired_at + interval '1 day' WHERE workspace_id=$1")
+      .bind(workspace)
+      .execute(pool)
+      .await?;
+    let quiet = rebuild().await?;
+    assert_eq!((quiet.history_rows_read, quiet.result.parsed_docs), (0, 0));
+    let keys = sqlx::query_scalar::<_, String>(
+      "SELECT blob_key FROM doc_blob_refs WHERE workspace_id=$1 AND doc_id=$2 AND block_id LIKE 'hist:%'
+       ORDER BY blob_key",
+    )
+    .bind(workspace)
+    .bind(doc)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(keys, [fixture.blob_key.as_str(), "past-first", "past-second"]);
+    println!("quiescent_history_bytea_rows={}", quiet.history_rows_read);
+    cleanup_blob_fixture(&fixture).await
+  }
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a migrated PostgreSQL database"]
+  async fn blob_cleanup_concurrent_snapshot_retains_history_progress_until_fresh() -> AnyResult<()> {
+    use super::super::doc_blob_refs::{rebuild_doc_blob_refs_before_publish, rebuild_doc_blob_refs_inner};
+
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let fixture = blob_cleanup_fixture(false).await?;
+    let pool = &fixture.pool;
+    let workspace = &fixture.workspace_id;
+    let doc = &fixture.doc_id;
+    let live = "new-current-blob";
+    sqlx::query("UPDATE blobs SET created_at=CURRENT_TIMESTAMP - interval '1 day' WHERE workspace_id=$1")
+      .bind(workspace)
+      .execute(pool)
+      .await?;
+    add_history(&fixture, 1, &attachment_doc(Some(&fixture.blob_key))).await?;
+    add_history(&fixture, 2, &attachment_doc(Some("retained-history-blob"))).await?;
+    complete_cleanup_checkpoints(pool, workspace).await?;
+    sqlx::query(
+      "INSERT INTO blobs(workspace_id,key,size,mime,status,created_at) VALUES
+       ($1,$2,10,'application/octet-stream','completed',CURRENT_TIMESTAMP - interval '1 day')",
+    )
+    .bind(workspace)
+    .bind(live)
+    .execute(pool)
+    .await?;
+    fixture
+      .runtime
+      .put_object(
+        "blob".to_string(),
+        format!("{workspace}/{live}"),
+        Buffer::from(b"attachment".to_vec()),
+        None,
+      )
+      .await?;
+    let (reached, at_publish) = tokio::sync::oneshot::channel();
+    let (resume, proceed) = tokio::sync::oneshot::channel();
+    let rebuild = rebuild_doc_blob_refs_before_publish(pool, workspace, doc, None, async {
+      reached.send(()).unwrap();
+      let _ = proceed.await;
+    });
+    let publish_new_source = async {
+      at_publish.await?;
+      let mut tx = pool.begin().await?;
+      super::super::lock_current_doc_read(&mut tx, workspace, doc).await?;
+      sqlx::query(
+        "UPDATE snapshots SET blob=$3,updated_at=updated_at + interval '1 second'
+         WHERE workspace_id=$1 AND guid=$2",
+      )
+      .bind(workspace)
+      .bind(doc)
+      .bind(attachment_doc(Some(live)))
+      .execute(&mut *tx)
+      .await?;
+      sqlx::query(
+        "UPDATE snapshot_histories SET expired_at=CURRENT_TIMESTAMP WHERE workspace_id=$1 AND \
+         timestamp=to_timestamp(1)",
+      )
+      .bind(workspace)
+      .execute(&mut *tx)
+      .await?;
+      tx.commit().await?;
+      resume
+        .send(())
+        .map_err(|_| anyhow::anyhow!("projection left the publish barrier"))?;
+      Ok::<(), anyhow::Error>(())
+    };
+    let (rebuild, change) = tokio::join!(rebuild, publish_new_source);
+    change?;
+    let rebuild = rebuild?;
+    assert_eq!((rebuild.result.parsed_docs, rebuild.history_rows_read), (0, 2));
+    let pending = sqlx::query_as::<_, (String, i64)>(
+      "SELECT status,(SELECT count(*) FROM doc_blob_refs WHERE workspace_id=$1 AND doc_id=$2 AND block_id LIKE \
+       'hist:%')
+       FROM doc_blob_ref_projections WHERE workspace_id=$1 AND doc_id=$2",
+    )
+    .bind(workspace)
+    .bind(doc)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(pending, ("pending".to_string(), 2));
+    let cleanup = fixture
+      .runtime
+      .cleanup_unreferenced_workspace_blobs(workspace.clone(), 0, 100)
+      .await?;
+    assert_eq!((cleanup.deleted_objects, cleanup.deleted_metadata), (0, 0));
+    let retry = rebuild_doc_blob_refs_inner(pool, workspace, doc, None).await?;
+    assert_eq!((retry.result.parsed_docs, retry.history_rows_read), (1, 0));
+
+    fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(workspace.clone(), 100)
+      .await?;
+    let cleanup = fixture
+      .runtime
+      .cleanup_unreferenced_workspace_blobs(workspace.clone(), 0, 100)
+      .await?;
+    assert_eq!((cleanup.deleted_objects, cleanup.deleted_metadata), (1, 1));
+    let remaining =
+      sqlx::query_scalar::<_, String>("SELECT key FROM blobs WHERE workspace_id=$1 AND deleted_at IS NULL")
+        .bind(workspace)
+        .fetch_all(pool)
+        .await?;
+    assert_eq!(remaining, [live]);
+    cleanup_blob_fixture(&fixture).await
+  }
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a migrated PostgreSQL database"]
+  async fn blob_projection_v4_keeps_stable_checkpoint_and_carries_pending_docs() -> AnyResult<()> {
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let fixture = blob_cleanup_fixture(true).await?;
+    let pool = &fixture.pool;
+    let workspace = &fixture.workspace_id;
+    let doc = &fixture.doc_id;
+    let stable_metadata = serde_json::json!({"parserVersion": 3, "pendingDocs": 7});
+    let stable_cursor = serde_json::json!({"lastDocId": "stable-only"});
+    sqlx::query(
+      "INSERT INTO storage_reconciliation_checkpoints(kind,scope,status,cursor,metadata)
+       VALUES('doc_blob_refs',$1,'running',$2,$3)",
+    )
+    .bind(workspace)
+    .bind(&stable_cursor)
+    .bind(&stable_metadata)
+    .execute(pool)
+    .await?;
+    let mut blocker = pool.acquire().await?;
+    blocker.close_on_drop();
+    let key = format!("doc-blob-refs-v4:{workspace}/{doc}");
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,0))")
+      .bind(&key)
+      .execute(&mut *blocker)
+      .await?;
+    let page = fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(workspace.clone(), 1)
+      .await?;
+    assert_eq!(page.next_cursor.as_ref(), Some(doc));
+    sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1,0))")
+      .bind(&key)
+      .execute(&mut *blocker)
+      .await?;
+    drop(blocker);
+    let page = fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(workspace.clone(), 1)
+      .await?;
+    assert_eq!(page.next_cursor, None);
+    let v4 = sqlx::query_as::<_, (String, i64)>(
+      "SELECT status,(metadata->>'pendingDocs')::bigint FROM storage_reconciliation_checkpoints
+       WHERE kind=$1 AND scope=$2",
+    )
+    .bind(CHECKPOINT_KIND)
+    .bind(workspace)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(v4, ("failed".to_string(), 1));
+    fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(workspace.clone(), 100)
+      .await?;
+    let stable = sqlx::query_as::<_, (String, serde_json::Value, serde_json::Value)>(
+      "SELECT status,cursor,metadata FROM storage_reconciliation_checkpoints WHERE kind='doc_blob_refs' AND scope=$1",
+    )
+    .bind(workspace)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(stable, ("running".to_string(), stable_cursor, stable_metadata));
+    let mut connection = pool.acquire().await?;
+    assert!(!projection_is_stale(&mut connection, workspace).await?);
+    drop(connection);
+    cleanup_blob_fixture(&fixture).await
+  }
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a migrated PostgreSQL database"]
+  async fn blob_cleanup_reprojects_reinserted_same_length_history() -> AnyResult<()> {
+    use super::super::doc_blob_refs::{rebuild_doc_blob_refs_before_publish, rebuild_doc_blob_refs_inner};
+    use crate::runtime::{backend_runtime::tests::runtime_from_database_url, types::RuntimeDocHistoryInput};
+
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let backend = runtime_from_database_url().await?.context("backend runtime")?;
+    for first_scan in [false, true] {
+      let fixture = blob_cleanup_fixture(false).await?;
+      let pool = &fixture.pool;
+      let workspace = &fixture.workspace_id;
+      let doc = &fixture.doc_id;
+      let original = encode_attachment_doc(&Doc::with_client(1), Some("gone-blob"));
+      let replacement = encode_attachment_doc(&Doc::with_client(1), Some(&fixture.blob_key));
+      assert_eq!(original.len(), replacement.len());
+      add_history(&fixture, 1, &original).await?;
+      add_history(&fixture, 2, &attachment_doc(Some("retained-history"))).await?;
+      let write_history = || {
+        backend.create_doc_history(RuntimeDocHistoryInput {
+          workspace_id: workspace.clone(),
+          doc_id: doc.clone(),
+          blob: replacement.clone().into(),
+          timestamp_ms: 1000,
+          editor_id: None,
+          force: true,
+          history_min_interval_ms: 0,
+          history_max_age_ms: 60_000,
+        })
+      };
+      let replace = async {
+        sqlx::query(
+          "UPDATE snapshot_histories SET expired_at=to_timestamp(0) WHERE workspace_id=$1 AND guid=$2 AND \
+           timestamp=to_timestamp(1)",
+        )
+        .bind(workspace)
+        .bind(doc)
+        .execute(pool)
+        .await?;
+        assert!(backend.cleanup_expired_snapshot_histories(1000).await? > 0);
+        assert!(write_history().await?);
+        Ok::<(), anyhow::Error>(())
+      };
+      if first_scan {
+        let (reached, at_publish) = tokio::sync::oneshot::channel();
+        let (resume, proceed) = tokio::sync::oneshot::channel();
+        let scan = rebuild_doc_blob_refs_before_publish(pool, workspace, doc, None, async {
+          reached.send(()).unwrap();
+          proceed.await.unwrap();
+        });
+        let update = async {
+          at_publish.await?;
+          let result = replace.await;
+          let _ = resume.send(());
+          result
+        };
+        let (scan, update) = tokio::join!(scan, update);
+        update?;
+        let scan = scan?;
+        assert_eq!((scan.result.parsed_docs, scan.history_rows_read), (0, 2));
+        let status: String =
+          sqlx::query_scalar("SELECT status FROM doc_blob_ref_projections WHERE workspace_id=$1 AND doc_id=$2")
+            .bind(workspace)
+            .bind(doc)
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(status, "pending");
+      } else {
+        let initial = rebuild_doc_blob_refs_inner(pool, workspace, doc, None).await?;
+        assert_eq!((initial.result.parsed_docs, initial.history_rows_read), (1, 2));
+        replace.await?;
+      }
+      let retry = rebuild_doc_blob_refs_inner(pool, workspace, doc, None).await?;
+      assert_eq!((retry.result.parsed_docs, retry.history_rows_read), (1, 1));
+      assert!(write_history().await?);
+      let renewed = rebuild_doc_blob_refs_inner(pool, workspace, doc, None).await?;
+      assert_eq!(renewed.history_rows_read, 0);
+      let keys: Vec<String> =
+        sqlx::query_scalar("SELECT blob_key FROM doc_blob_refs WHERE workspace_id=$1 AND doc_id=$2 ORDER BY blob_key")
+          .bind(workspace)
+          .bind(doc)
+          .fetch_all(pool)
+          .await?;
+      assert_eq!(keys, [fixture.blob_key.as_str(), "retained-history"]);
+      sqlx::query("UPDATE blobs SET created_at=to_timestamp(0) WHERE workspace_id=$1")
+        .bind(workspace)
+        .execute(pool)
+        .await?;
+      fixture
+        .runtime
+        .rebuild_workspace_doc_blob_refs(workspace.clone(), 100)
+        .await?;
+      complete_cleanup_checkpoints(pool, workspace).await?;
+      let result = fixture
+        .runtime
+        .cleanup_unreferenced_workspace_blobs(workspace.clone(), 0, 100)
+        .await?;
+      assert_eq!(result.deleted_objects, 0);
+      assert!(
+        fixture
+          .runtime
+          .head_object("blob".into(), format!("{workspace}/{}", fixture.blob_key))
+          .await?
+          .is_some()
+      );
+      cleanup_blob_fixture(&fixture).await?;
+    }
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and an unprivileged OS user"]
+  async fn blob_cleanup_recovers_tombstone_after_failed_object_deletion() -> AnyResult<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use crate::runtime::backend_runtime::tests::runtime_from_database_url;
+
+    let _guard = EMBEDDING_TEST_LOCK.lock().await;
+    let backend = runtime_from_database_url().await?.context("backend runtime")?;
+    let fixture = blob_cleanup_fixture(false).await?;
+    let pool = &fixture.pool;
+    let workspace = &fixture.workspace_id;
+    let path = fixture.object_root.path().join("blob-cleanup-test").join(workspace);
+    let key = &fixture.blob_key;
+    let object = format!("{workspace}/{key}");
+    sqlx::query("UPDATE blobs SET created_at=to_timestamp(0) WHERE workspace_id=$1")
+      .bind(workspace)
+      .execute(pool)
+      .await?;
+    fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(workspace.clone(), 100)
+      .await?;
+    complete_cleanup_checkpoints(pool, workspace).await?;
+    let permissions = fs::metadata(&path)?.permissions();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o555))?;
+    let cleanup = fixture
+      .runtime
+      .cleanup_unreferenced_workspace_blobs(workspace.clone(), 0, 100)
+      .await;
+    fs::set_permissions(path, permissions)?;
+    let cleanup = cleanup?;
+    assert_eq!((cleanup.failed, cleanup.deleted_objects), (1, 0));
+
+    let state = || {
+      sqlx::query_as::<_, (bool, bool)>(
+        "SELECT deleted_at IS NOT NULL, EXISTS(SELECT 1 FROM runtime_states
+         WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || $2)
+       FROM blobs WHERE workspace_id=$1 AND key=$2",
+      )
+      .bind(workspace)
+      .bind(key)
+      .fetch_one(pool)
+    };
+    assert_eq!(state().await?, (true, true));
+    sqlx::query(
+      "UPDATE snapshots SET blob=$3,updated_at=updated_at + interval '1 second' WHERE workspace_id=$1 AND guid=$2",
+    )
+    .bind(workspace)
+    .bind(&fixture.doc_id)
+    .bind(attachment_doc(Some(key)))
+    .execute(pool)
+    .await?;
+    backend.cleanup_expired_storage_reservations_v1(1000).await?;
+    assert_eq!(state().await?, (true, true));
+    assert!(
+      fixture
+        .runtime
+        .head_object("blob".into(), object.clone())
+        .await?
+        .is_some()
+    );
+
+    fixture
+      .runtime
+      .rebuild_workspace_doc_blob_refs(workspace.clone(), 100)
+      .await?;
+    let recovered = fixture
+      .runtime
+      .cleanup_unreferenced_workspace_blobs(workspace.clone(), 0, 100)
+      .await?;
+    assert_eq!((recovered.deleted_objects, recovered.protected_by_doc_refs), (0, 1));
+    assert_eq!(state().await?, (false, false));
+    assert!(fixture.runtime.head_object("blob".into(), object).await?.is_some());
+    cleanup_blob_fixture(&fixture).await
+  }
+
   async fn complete_cleanup_checkpoints(pool: &PgPool, workspace_id: &str) -> AnyResult<()> {
-    for kind in ["blob_metadata_backfill", "doc_blob_refs"] {
+    for kind in ["blob_metadata_backfill", CHECKPOINT_KIND] {
       sqlx::query(
         "INSERT INTO storage_reconciliation_checkpoints (kind, scope, status, cursor, completed_at, metadata) VALUES \
          ($1, $2, 'completed', '{}', CURRENT_TIMESTAMP, '{}') ON CONFLICT (kind, scope) DO UPDATE SET status = \
-         'completed', completed_at = CURRENT_TIMESTAMP, metadata = CASE WHEN $1 = 'doc_blob_refs' THEN \
+         'completed', completed_at = CURRENT_TIMESTAMP, metadata = CASE WHEN $1 = $3 THEN \
          storage_reconciliation_checkpoints.metadata ELSE '{}'::jsonb END",
       )
       .bind(kind)
       .bind(workspace_id)
+      .bind(CHECKPOINT_KIND)
       .execute(pool)
       .await?;
     }
@@ -1389,7 +1844,15 @@ mod tests {
       (refs((1250..1850).collect()), (600, 1250)),
     ] {
       assert_eq!(
-        replace_doc_refs(&mut connection, workspace, doc, revision, &fingerprint, batch).await?,
+        replace_doc_refs(
+          &mut connection,
+          workspace,
+          doc,
+          revision,
+          fingerprint.split('|').next().expect("source fingerprint"),
+          batch,
+        )
+        .await?,
         Some(stats)
       );
       assert_eq!(count().await?, stats.0);

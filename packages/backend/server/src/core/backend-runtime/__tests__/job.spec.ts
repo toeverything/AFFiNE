@@ -44,7 +44,6 @@ import {
   DocStorageOptions,
 } from '../../doc';
 import { DocJobRunner } from '../../doc-jobs/job';
-import { StorageRuntimeProvider } from '../../storage-runtime';
 import {
   BackendRuntimeModule,
   BackendRuntimeProvider,
@@ -256,7 +255,6 @@ function createDocRunner(
     models,
     runtime,
     service,
-    module.get(StorageRuntimeProvider),
     module.get(DocStorageOptions),
     module.get(EventBus),
     module.get(Config)
@@ -421,9 +419,97 @@ test('summary repair batches each sid page and continues after a document error'
   ]);
 });
 
+test('compaction rotates past the first hundred failing documents', async t => {
+  const { module } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { runner } = createDocRunner(module, backend);
+  const { doc } = module.get(Models);
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const first = Array.from({ length: 100 }, (_, index) => ({
+    workspaceId: 'workspace-1',
+    id: `doc-${String(index).padStart(3, '0')}`,
+    _count: 1,
+  }));
+  const last = { workspaceId: 'workspace-1', id: 'doc-100', _count: 1 };
+  const groups = sandbox.stub(doc, 'groupedUpdatesCount');
+  groups.onFirstCall().resolves(first);
+  groups.onSecondCall().resolves([last]);
+  groups.onThirdCall().resolves(first);
+  sandbox.stub(module.get(DocStorageOptions), 'historyMaxAge').resolves(0);
+  sandbox.stub(doc, 'getSnapshot').resolves(null);
+  const compact = sandbox
+    .stub(backend, 'compactPendingDocUpdates')
+    .rejects(new Error('fixture compaction failure'));
+  compact.withArgs(last.workspaceId, last.id).resolves({
+    lockAcquired: true,
+    workspaceId: last.workspaceId,
+    docId: last.id,
+    merged: true,
+    updatesMerged: 1,
+    historyCreated: false,
+  });
+  t.deepEqual(await runner.compactPendingDocUpdates(), {
+    scanned: 100,
+    merged: 0,
+  });
+  t.deepEqual(await runner.compactPendingDocUpdates(), {
+    scanned: 1,
+    merged: 1,
+  });
+  t.deepEqual(await runner.compactPendingDocUpdates(), {
+    scanned: 100,
+    merged: 0,
+  });
+  t.deepEqual(
+    groups.args.map(([, after]) => after?.id),
+    [undefined, 'doc-099', undefined]
+  );
+});
+
+test('background embedding continues after one document read fails', async t => {
+  const { module } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { service } = createDocRunner(module, backend);
+  const healthy = await t.context.getCurrentWorkspaceDocV1(
+    'workspace-1',
+    'doc-1'
+  );
+  t.truthy(healthy);
+  if (!healthy) return;
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  sandbox
+    .stub(backend, 'embeddingHealth')
+    .resolves(await t.context.runtime.embeddingHealth());
+  const read = sandbox.stub(backend, 'getCurrentWorkspaceDocV1');
+  read
+    .withArgs('workspace-1', 'unreadable')
+    .rejects(new Error('fixture read failure'));
+  read.withArgs('workspace-1', 'doc-1').resolves(healthy);
+  const sync = sandbox.stub(backend, 'syncEmbeddingState').resolves({
+    workspaceId: 'workspace-1',
+    indexEpoch: 1,
+    runtimeState: 'active',
+  });
+  t.is(
+    await service.syncDocuments('workspace-1', [
+      { docId: 'unreadable', revision: '1' },
+      { docId: 'doc-1', revision: healthy.timestamp.toString() },
+    ]),
+    1
+  );
+  t.deepEqual(
+    sync.firstCall.args[0].documents?.map(doc => doc.docId),
+    ['doc-1']
+  );
+});
+
 test('embedding skips a broken legacy workspace before the batch limit and retries it after repair', async t => {
   const { module } = t.context;
-  const runtime = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const config = module.get(ServerConfigHandle);
+  const runtime = new BackendRuntimeProvider(config);
+  const restartedRuntime = new BackendRuntimeProvider(config);
   const db = module.get(PrismaClient);
   const broken = randomUUID();
   const healthy = randomUUID();
@@ -443,31 +529,38 @@ test('embedding skips a broken legacy workspace before the batch limit and retri
     await db.$executeRaw`INSERT INTO snapshots(workspace_id,guid,blob,updated_at)
       SELECT ${broken},'doc-'||i::text,${body.bin},to_timestamp(1) FROM generate_series(1,100) i`;
     const { runner, service } = createDocRunner(module, runtime);
-    const sync = Sinon.spy(service, 'syncDocument');
+    const sync = Sinon.spy(service, 'syncDocuments');
     t.deepEqual(await runner.syncEmbeddingDocuments(), {
       scannedDocuments: 100,
       syncedDocuments: 0,
     });
     t.is(sync.callCount, 1);
-    t.deepEqual(await runner.syncEmbeddingDocuments(), {
+    const [quarantine] = await db.$queryRaw<
+      { revision: string; code: string }[]
+    >`
+      SELECT metadata->>'rootRevision' AS revision, metadata->>'errorCode' AS code
+      FROM storage_reconciliation_checkpoints
+      WHERE kind='legacy_root_quarantine' AND scope=${broken} AND status='failed'
+    `;
+    t.deepEqual(quarantine, {
+      revision: '1000000:1:0:0',
+      code: 'invalid_binary',
+    });
+    await runtime.stop();
+    await restartedRuntime.start();
+    const restarted = createDocRunner(module, restartedRuntime).runner;
+    t.deepEqual(await restarted.syncEmbeddingDocuments(), {
       scannedDocuments: 1,
       syncedDocuments: 1,
     });
-    t.is(sync.lastCall.args[0], healthy);
 
-    const retryTime = Date.now() + 5 * 60_000 + 1;
-    const now = Sinon.stub(Date, 'now').returns(retryTime);
-    try {
-      t.deepEqual(await runner.syncEmbeddingDocuments(), {
-        scannedDocuments: 0,
-        syncedDocuments: 0,
-      });
-    } finally {
-      now.restore();
-    }
+    t.deepEqual(await restarted.syncEmbeddingDocuments(), {
+      scannedDocuments: 0,
+      syncedDocuments: 0,
+    });
     await db.$executeRaw`UPDATE snapshots SET blob=${root.bin},updated_at=to_timestamp(3)
       WHERE workspace_id=${broken} AND guid=${broken}`;
-    t.deepEqual(await runner.syncEmbeddingDocuments(), {
+    t.deepEqual(await restarted.syncEmbeddingDocuments(), {
       scannedDocuments: 100,
       syncedDocuments: 100,
     });
@@ -477,7 +570,10 @@ test('embedding skips a broken legacy workspace before the batch limit and retri
     t.is(rows.length, 2);
     t.true(rows.every(row => row.reason === null));
   } finally {
+    await restartedRuntime.stop();
     await runtime.stop();
+    await db.$executeRaw`DELETE FROM storage_reconciliation_checkpoints
+      WHERE kind='legacy_root_quarantine' AND scope IN (${broken},${healthy})`;
     await db.$executeRaw`DELETE FROM embedding_sources WHERE workspace_id IN (${broken},${healthy})`;
     await db.$executeRaw`DELETE FROM embedding_workspace_states WHERE workspace_id IN (${broken},${healthy})`;
     await db.$executeRaw`DELETE FROM snapshots WHERE workspace_id IN (${broken},${healthy})`;

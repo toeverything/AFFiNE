@@ -8,7 +8,11 @@ use sqlx::PgConnection;
 use super::{
   BackendRuntime, CurrentDoc, CurrentDocUpdate, InvalidationHintV1, RuntimeError, RuntimeResult, WorkspaceDocState,
   domain_command::{invalidate_workspace_inventory_in, lock_workspace_doc_update},
-  is_ordinary_workspace_doc, load_current_doc_parts_in, load_workspace_doc_states_in, merge_current_doc,
+  is_ordinary_workspace_doc,
+  legacy_workspace::{
+    QuarantineMode, ROOT_PARSER_VERSION, quarantine_root, quarantined_root, root_revision, root_revision_sql,
+  },
+  load_workspace_doc_states_in, merge_current_doc,
   permission::PermissionAuthorizer,
   workspace_lifecycle_active_in,
 };
@@ -22,6 +26,7 @@ pub struct WorkspaceLifecycleStatusV1 {
 #[napi_derive::napi(object)]
 pub struct WorkspaceLifecycleMigrationSourceV1 {
   pub revision: String,
+  pub root_revision: Option<String>,
   pub bin: Option<Buffer>,
   pub completed: bool,
   pub root_status: String,
@@ -126,14 +131,22 @@ impl BackendRuntime {
     &self,
     after_workspace_id: Option<String>,
   ) -> Result<Vec<String>> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(concat!(
       "SELECT id FROM workspaces workspace WHERE EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints WHERE \
        kind='workspace_doc_lifecycle_activation' AND scope='global' AND status='active') AND NOT EXISTS(SELECT 1 FROM \
        storage_reconciliation_checkpoints checkpoint WHERE checkpoint.kind='workspace_doc_lifecycle' AND \
        checkpoint.scope=workspace.id AND checkpoint.status='completed') AND ($1::text IS NULL OR workspace.id > $1) \
+       AND NOT EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints q
+         WHERE q.kind='legacy_root_quarantine' AND q.scope=workspace.id AND q.status='failed'
+           AND q.metadata->>'errorCode'='lifecycle_resource_limit'
+           AND q.metadata->'parserVersion'=to_jsonb($2::integer)
+           AND q.metadata->>'rootRevision'=",
+      root_revision_sql!("workspace.id"),
+      ")
        ORDER BY workspace.id LIMIT 100",
-    )
+    ))
     .bind(after_workspace_id)
+    .bind(ROOT_PARSER_VERSION)
     .fetch_all(&self.pool().await?)
     .await
     .map_err(|error| RuntimeError::database("list workspace lifecycle migrations", error).into())
@@ -152,12 +165,36 @@ impl BackendRuntime {
     if status.completed {
       return Ok(WorkspaceLifecycleMigrationSourceV1 {
         revision: String::new(),
+        root_revision: None,
         bin: None,
         completed: true,
         root_status: "completed".into(),
       });
     }
 
+    {
+      let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| RuntimeError::database("acquire lifecycle quarantine read", error))?;
+      let revision = root_revision(&mut connection, &workspace_id).await?;
+      if quarantined_root(&mut connection, &workspace_id, &revision, QuarantineMode::Lifecycle)
+        .await?
+        .is_some()
+      {
+        return Ok(WorkspaceLifecycleMigrationSourceV1 {
+          revision: String::new(),
+          root_revision: Some(revision),
+          bin: None,
+          completed: false,
+          root_status: "quarantined".into(),
+        });
+      }
+    }
+    let permit = crate::runtime::HEAVY_PARSE_SEMAPHORE
+      .acquire()
+      .await
+      .expect("heavy parse semaphore stays open");
     let mut transaction = pool
       .begin()
       .await
@@ -175,26 +212,62 @@ impl BackendRuntime {
         .map_err(|error| RuntimeError::database("commit completed lifecycle source", error))?;
       return Ok(WorkspaceLifecycleMigrationSourceV1 {
         revision: String::new(),
+        root_revision: None,
         bin: None,
         completed: true,
         root_status: "completed".into(),
       });
     }
 
-    let (snapshot, updates) = load_current_doc_parts_in(&mut transaction, &workspace_id, &workspace_id).await?;
-    let revision = source_revision(&snapshot, &updates);
-    let (bin, root_status) = match merge_current_doc(snapshot, updates) {
-      Ok(Some(doc)) => (Some(doc.blob.into()), "decoded"),
-      Ok(None) => (None, "absent"),
-      Err(_) => (None, "invalid_binary"),
-    };
+    let root_revision = root_revision(&mut transaction, &workspace_id).await?;
+    if quarantined_root(
+      &mut transaction,
+      &workspace_id,
+      &root_revision,
+      QuarantineMode::Lifecycle,
+    )
+    .await?
+    .is_some()
+    {
+      return Ok(WorkspaceLifecycleMigrationSourceV1 {
+        revision: String::new(),
+        root_revision: Some(root_revision),
+        bin: None,
+        completed: false,
+        root_status: "quarantined".into(),
+      });
+    }
+    let parts = crate::runtime::storage_runtime::load_current_doc_bounded_in(
+      &mut transaction,
+      &workspace_id,
+      &workspace_id,
+      crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS.max_input_bytes as i64,
+      affine_doc_loader::blob_refs::MAX_SOURCE_UPDATES,
+    )
+    .await;
     transaction
       .commit()
       .await
       .map_err(|error| RuntimeError::database("commit lifecycle source snapshot", error))?;
+    let (revision, bin, root_status) = match parts {
+      Ok((snapshot, updates)) => crate::blocking::spawn(permit, move || {
+        let revision = source_revision(&snapshot, &updates);
+        match merge_current_doc(snapshot, updates) {
+          Ok(Some(doc)) => (revision, Some(doc.blob), "decoded"),
+          Ok(None) => (revision, None, "absent"),
+          Err(RuntimeError::CurrentDocLimit) => (revision, None, "resource_limit"),
+          Err(_) => (revision, None, "invalid_binary"),
+        }
+      })
+      .await
+      .map_err(|error| RuntimeError::invalid_state(format!("merge lifecycle source failed: {error}")))?,
+      Err(RuntimeError::CurrentDocLimit) => (String::new(), None, "resource_limit"),
+      Err(error) => return Err(error.into()),
+    };
     Ok(WorkspaceLifecycleMigrationSourceV1 {
       revision,
-      bin,
+      root_revision: Some(root_revision),
+      bin: bin.map(Into::into),
       completed: done,
       root_status: root_status.into(),
     })
@@ -232,8 +305,37 @@ impl BackendRuntime {
     if completed(&mut transaction, &input.workspace_id).await? {
       return Ok(true);
     }
-    let (snapshot, updates) =
-      load_current_doc_parts_in(&mut transaction, &input.workspace_id, &input.workspace_id).await?;
+    if input.root_status == "resource_limit" {
+      let revision = root_revision(&mut transaction, &input.workspace_id).await?;
+      if revision != input.source_revision {
+        return Ok(false);
+      }
+      quarantine_root(
+        &mut transaction,
+        &input.workspace_id,
+        &revision,
+        "lifecycle_resource_limit",
+      )
+      .await?;
+      transaction
+        .commit()
+        .await
+        .map_err(|error| RuntimeError::database("commit lifecycle quarantine", error))?;
+      return Ok(true);
+    }
+    let (snapshot, updates) = match crate::runtime::storage_runtime::load_current_doc_bounded_in(
+      &mut transaction,
+      &input.workspace_id,
+      &input.workspace_id,
+      crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS.max_input_bytes as i64,
+      affine_doc_loader::blob_refs::MAX_SOURCE_UPDATES,
+    )
+    .await
+    {
+      Ok(parts) => parts,
+      Err(RuntimeError::CurrentDocLimit) => return Ok(false),
+      Err(error) => return Err(error.into()),
+    };
     if source_revision(&snapshot, &updates) != input.source_revision {
       return Ok(false);
     }
@@ -358,5 +460,97 @@ impl BackendRuntime {
       .await
       .map_err(|error| RuntimeError::database("commit workspace state", error))?;
     Ok(json!({"docs":docs,"clocks":clocks}))
+  }
+}
+
+#[cfg(test)]
+mod source_limit_tests {
+  use super::*;
+  use crate::runtime::{
+    backend_runtime::{compact_doc, search::project_current_doc, tests::runtime_from_database_url},
+    migrations::DATABASE_TEST_LOCK,
+  };
+
+  #[tokio::test]
+  #[ignore = "requires DATABASE_URL and a freshly migrated PostgreSQL database"]
+  async fn oversized_sources_are_rejected_before_loading() -> anyhow::Result<()> {
+    let _guard = DATABASE_TEST_LOCK.lock().await;
+    let runtime = runtime_from_database_url().await?.expect("configured test database");
+    let pool = runtime.pool().await?;
+    let workspace = format!("bounded-root-{}", uuid::Uuid::new_v4());
+    let max_bytes = crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS.max_input_bytes as i32;
+    sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
+      .bind(&workspace)
+      .execute(&pool)
+      .await?;
+    runtime.activate_workspace_lifecycle_v1().await?;
+    sqlx::query(
+      "INSERT INTO snapshots(workspace_id,guid,updated_at,blob)
+      VALUES($1,$1,to_timestamp(1),convert_to(repeat('x',$2),'UTF8'))",
+    )
+    .bind(&workspace)
+    .bind(max_bytes + 1)
+    .execute(&pool)
+    .await?;
+    assert!(
+      matches!(project_current_doc(&pool, &workspace, &workspace, |_| Ok(())).await,
+      Err(RuntimeError::SearchSourceInvalid(reason)) if reason == "document source exceeds size limit")
+    );
+    assert!(
+      !runtime
+        .migrate_workspace_lifecycle_v1(WorkspaceLifecycleMigrationInputV1 {
+          workspace_id: workspace.clone(),
+          source_revision: "previous-revision".into(),
+          root_status: "decoded".into(),
+          docs: Vec::new(),
+        })
+        .await?
+    );
+    assert!(matches!(
+      compact_doc(pool.clone(), &workspace, &workspace, 1, 0, 0, false).await,
+      Err(RuntimeError::CurrentDocLimit)
+    ));
+
+    sqlx::query("UPDATE snapshots SET blob=decode('0000','hex') WHERE workspace_id=$1 AND guid=$1")
+      .bind(&workspace)
+      .execute(&pool)
+      .await?;
+    sqlx::query(
+      "INSERT INTO updates(workspace_id,guid,created_at,blob)
+      VALUES($1,$1,to_timestamp(2),convert_to(repeat('x',$2),'UTF8'))",
+    )
+    .bind(&workspace)
+    .bind(max_bytes - 1)
+    .execute(&pool)
+    .await?;
+    assert!(matches!(
+      compact_doc(pool.clone(), &workspace, &workspace, 1, 0, 0, false).await,
+      Err(RuntimeError::CurrentDocLimit)
+    ));
+    assert_eq!(
+      sqlx::query_scalar::<_, i64>("SELECT count(*) FROM updates WHERE workspace_id=$1")
+        .bind(&workspace)
+        .fetch_one(&pool)
+        .await?,
+      1
+    );
+
+    sqlx::query(
+      "DELETE FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' AND \
+       scope='global'",
+    )
+    .execute(&pool)
+    .await?;
+    for table in ["updates", "snapshots"] {
+      sqlx::query(&format!("DELETE FROM {table} WHERE workspace_id=$1"))
+        .bind(&workspace)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query("DELETE FROM workspaces WHERE id=$1")
+      .bind(&workspace)
+      .execute(&pool)
+      .await?;
+    Ok(())
   }
 }

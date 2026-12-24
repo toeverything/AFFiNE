@@ -1,4 +1,4 @@
-use affine_doc_loader::blob_refs::{MAX_SOURCE_BINARY_BYTES, MAX_SOURCE_UPDATES};
+use affine_doc_loader::blob_refs::MAX_SOURCE_UPDATES;
 use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt;
 use sha2::{Digest, Sha256};
@@ -8,7 +8,10 @@ use super::{
   SourceIdentity, load_workspace_doc_states_page_in,
   types::{LoadedSource, ManifestEntry},
 };
-use crate::runtime::{RuntimeError, RuntimeResult};
+use crate::runtime::{
+  RuntimeError, RuntimeResult,
+  storage_runtime::{doc_blob_refs::blob_source_limits, merge_current_updates_with_limits},
+};
 
 pub(super) struct BlobAccessStore {
   pool: PgPool,
@@ -145,6 +148,7 @@ async fn load_current(
   doc_id: &str,
   identity: SourceIdentity,
 ) -> RuntimeResult<LoadedSource> {
+  let limits = blob_source_limits(workspace_id == doc_id);
   let mut source_bytes =
     sqlx::query_scalar::<_, i32>("SELECT octet_length(blob) FROM snapshots WHERE workspace_id=$1 AND guid=$2")
       .bind(workspace_id)
@@ -154,7 +158,7 @@ async fn load_current(
       .map_err(|error| RuntimeError::database("load current blob snapshot admission", error))?
       .map(i64::from)
       .unwrap_or_default();
-  if source_bytes > i64::try_from(MAX_SOURCE_BINARY_BYTES).expect("source admission fits i64") {
+  if source_bytes > limits.max_input_bytes as i64 {
     return Err(RuntimeError::invalid_state("blob_ref_source_too_large"));
   }
   let mut admission_rows = sqlx::query(
@@ -181,7 +185,7 @@ async fn load_current(
     source_bytes = source_bytes
       .checked_add(bytes)
       .ok_or_else(|| RuntimeError::invalid_state("blob_ref_source_too_large"))?;
-    if source_bytes > i64::try_from(MAX_SOURCE_BINARY_BYTES).expect("source admission fits i64") {
+    if source_bytes > limits.max_input_bytes as i64 {
       return Err(RuntimeError::invalid_state("blob_ref_source_too_large"));
     }
   }
@@ -228,10 +232,15 @@ async fn load_current(
     );
     parts.push(blob);
   }
-  let blob = y_octo::merge_updates_v1(parts.iter().map(Vec::as_slice))
-    .and_then(|update| update.encode_v1())
-    .map_err(|_| RuntimeError::invalid_state("blob_source_parse_failed"))?;
-  if blob.len() > MAX_SOURCE_BINARY_BYTES {
+  let blob = if parts.len() == 1 {
+    parts.pop().expect("one source part")
+  } else {
+    merge_current_updates_with_limits(parts.iter().map(Vec::as_slice), &limits).map_err(|error| match error {
+      RuntimeError::CurrentDocLimit => RuntimeError::invalid_state("blob_ref_source_too_large"),
+      _ => RuntimeError::invalid_state("blob_source_parse_failed"),
+    })?
+  };
+  if blob.len() > limits.max_input_bytes {
     return Err(RuntimeError::invalid_state("blob_ref_source_too_large"));
   }
   Ok(LoadedSource {
@@ -260,12 +269,14 @@ async fn load_history(
   .await
   .map_err(|error| RuntimeError::database("load history blob source admission", error))?
   .ok_or_else(|| RuntimeError::invalid_input("blob_source_not_found"))?;
-  if usize::try_from(source_bytes).unwrap_or(usize::MAX) > MAX_SOURCE_BINARY_BYTES {
+  if usize::try_from(source_bytes).unwrap_or(usize::MAX)
+    > blob_source_limits(identity.is_workspace_root()).max_input_bytes
+  {
     return Err(RuntimeError::invalid_state("blob_ref_source_too_large"));
   }
   let row = sqlx::query(
-    "SELECT blob,timestamp::text source_time FROM snapshot_histories WHERE workspace_id=$1 AND guid=$2 AND \
-     timestamp=$3",
+    "SELECT blob,(timestamp::text || ':' || xmin::text) source_time FROM snapshot_histories WHERE workspace_id=$1 AND \
+     guid=$2 AND timestamp=$3",
   )
   .bind(workspace_id)
   .bind(doc_id)
@@ -331,7 +342,8 @@ async fn history_stamp(
   let timestamp = DateTime::<Utc>::from_timestamp_millis(timestamp_ms)
     .ok_or_else(|| RuntimeError::invalid_input("blob_history_timestamp_invalid"))?;
   let source_time: String = sqlx::query_scalar(
-    "SELECT timestamp::text FROM snapshot_histories WHERE workspace_id=$1 AND guid=$2 AND timestamp=$3",
+    "SELECT timestamp::text || ':' || xmin::text FROM snapshot_histories WHERE workspace_id=$1 AND guid=$2 AND \
+     timestamp=$3",
   )
   .bind(workspace_id)
   .bind(doc_id)

@@ -8,6 +8,7 @@ import {
   CopilotSelectedSourcesProcessing,
   CopilotSelectedSourcesUnavailable,
   DocUpdateInvalid,
+  DocUpdateTooLarge,
   metrics,
 } from '../../base';
 import { Models } from '../../models';
@@ -29,30 +30,34 @@ const SELECTED_DOCUMENT_WAIT_MS = 90_000;
 
 @Injectable()
 export class BackendRuntimeEmbeddingService {
+  private readonly logger = new Logger(BackendRuntimeEmbeddingService.name);
   constructor(
     private readonly rt: BackendRuntimeProvider,
     private readonly models: Models
   ) {}
 
   async syncDocument(workspaceId: string, docId: string, revision: string) {
-    try {
-      await this.syncDocuments(workspaceId, [docId]);
-    } catch (error) {
-      if (!(error instanceof DocUpdateInvalid)) throw error;
-      await this.rt.syncEmbeddingState({
-        workspaceId,
-        enabled: true,
-        documents: [
-          {
-            docId,
-            revision,
-            sourceHash: revision,
-            units: [],
-            skipReason: 'invalid_document',
-          },
-        ],
-      });
-    }
+    await this.syncDocumentIds(
+      workspaceId,
+      [docId],
+      false,
+      undefined,
+      new Map([[docId, revision]])
+    );
+  }
+
+  async syncDocuments(
+    workspaceId: string,
+    documents: { docId: string; revision: string }[]
+  ) {
+    const revisions = new Map(documents.map(doc => [doc.docId, doc.revision]));
+    return await this.syncDocumentIds(
+      workspaceId,
+      [...revisions.keys()],
+      true,
+      undefined,
+      revisions
+    );
   }
 
   async prepareSelectedDocuments(workspaceId: string, docIds: string[]) {
@@ -61,7 +66,7 @@ export class BackendRuntimeEmbeddingService {
       throw new CopilotSelectedSourcesLimitExceeded();
     }
     try {
-      await this.syncDocuments(workspaceId, selectedDocIds, {
+      await this.syncDocumentIds(workspaceId, selectedDocIds, false, {
         priority: SELECTED_DOCUMENT_PRIORITY,
         waitForReadyMs: SELECTED_DOCUMENT_WAIT_MS,
       });
@@ -71,6 +76,8 @@ export class BackendRuntimeEmbeddingService {
   }
 
   private mapSelectedSourceError(error: unknown) {
+    if (error instanceof DocUpdateTooLarge)
+      return new CopilotSelectedSourcesLimitExceeded();
     if (error instanceof DocUpdateInvalid)
       return new CopilotSelectedSourcesFailed();
     const message = error instanceof Error ? error.message : String(error);
@@ -86,29 +93,58 @@ export class BackendRuntimeEmbeddingService {
     return error;
   }
 
-  private async syncDocuments(
+  private async syncDocumentIds(
     workspaceId: string,
     docIds: string[],
-    scheduling?: { priority: number; waitForReadyMs: number }
+    isolateErrors: boolean,
+    scheduling?: { priority: number; waitForReadyMs: number },
+    revisions?: Map<string, string>
   ) {
     if (!(await this.rt.embeddingHealth()).enabled) {
       if (scheduling) throw new CopilotSelectedSourcesUnavailable();
-      return;
+      return 0;
     }
     const enabled = await this.models.workspace.allowEmbedding(workspaceId);
     if (!enabled) {
       if (scheduling) throw new CopilotSelectedSourcesUnavailable();
-      return;
+      return 0;
     }
     if (scheduling) await this.rt.ensureWorkspaceLifecycleV1(workspaceId);
     const documents: DocumentEmbeddingProjectionInput[] = [];
     let unitCount = 0;
     let textBytes = 0;
     for (const docId of docIds) {
-      const snapshot = await this.rt.getCurrentWorkspaceDocV1(
-        workspaceId,
-        docId
-      );
+      let snapshot;
+      try {
+        snapshot = await this.rt.getCurrentWorkspaceDocV1(workspaceId, docId);
+      } catch (error) {
+        if (scheduling) throw error;
+        const revision = revisions?.get(docId);
+        if (
+          revision !== undefined &&
+          (error instanceof DocUpdateInvalid ||
+            error instanceof DocUpdateTooLarge)
+        ) {
+          documents.push({
+            docId,
+            revision,
+            sourceHash: revision,
+            units: [],
+            skipReason:
+              error instanceof DocUpdateTooLarge
+                ? 'document_projection_too_large'
+                : 'invalid_document',
+          });
+        } else {
+          if (!isolateErrors) throw error;
+          this.logger.warn('failed to load document for embedding', {
+            workspaceId,
+            docId,
+            error,
+          });
+        }
+        continue;
+      }
       if (!snapshot) {
         if (scheduling) throw new CopilotSelectedSourcesUnavailable();
         continue;
@@ -148,7 +184,12 @@ export class BackendRuntimeEmbeddingService {
             });
             break;
           default:
-            throw error;
+            if (!isolateErrors) throw error;
+            this.logger.warn('failed to project document for embedding', {
+              workspaceId,
+              docId,
+              error,
+            });
         }
         continue;
       }
@@ -163,13 +204,14 @@ export class BackendRuntimeEmbeddingService {
         documents.push({ ...skipped, skipReason: 'document_contains_nul' });
         continue;
       }
-      unitCount += projection.units.length;
-      for (const unit of projection.units) {
-        textBytes += Buffer.byteLength(unit.text);
-      }
+      const documentUnits = projection.units.length;
+      const documentBytes = projection.units.reduce(
+        (total, unit) => total + Buffer.byteLength(unit.text),
+        0
+      );
       if (
-        unitCount > SELECTED_DOCUMENT_UNIT_LIMIT ||
-        textBytes > SELECTED_DOCUMENT_TEXT_BYTE_LIMIT
+        documentUnits > SELECTED_DOCUMENT_UNIT_LIMIT ||
+        documentBytes > SELECTED_DOCUMENT_TEXT_BYTE_LIMIT
       ) {
         if (scheduling) throw new CopilotSelectedSourcesLimitExceeded();
         documents.push({
@@ -178,6 +220,15 @@ export class BackendRuntimeEmbeddingService {
         });
         continue;
       }
+      if (
+        unitCount + documentUnits > SELECTED_DOCUMENT_UNIT_LIMIT ||
+        textBytes + documentBytes > SELECTED_DOCUMENT_TEXT_BYTE_LIMIT
+      ) {
+        if (scheduling) throw new CopilotSelectedSourcesLimitExceeded();
+        break;
+      }
+      unitCount += documentUnits;
+      textBytes += documentBytes;
       documents.push({
         docId,
         revision,
@@ -192,13 +243,14 @@ export class BackendRuntimeEmbeddingService {
         })),
       });
     }
-    if (!documents.length) return;
+    if (!documents.length) return 0;
     await this.rt.syncEmbeddingState({
       workspaceId,
       enabled,
       documents,
       ...scheduling,
     });
+    return documents.length;
   }
 }
 

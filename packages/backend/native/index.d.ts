@@ -1973,6 +1973,7 @@ export interface WorkspaceLifecycleMigrationInputV1 {
 
 export interface WorkspaceLifecycleMigrationSourceV1 {
   revision: string
+  rootRevision?: string
   bin?: Buffer
   completed: boolean
   rootStatus: string
