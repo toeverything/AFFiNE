@@ -48,8 +48,9 @@ export const multiSelectPropertyModelConfig =
               color: getTagColor(),
             };
             data.options.push(newOption);
-            value.push(newOption.id);
-          } else {
+            optionMap[name] = newOption;
+          }
+          if (!value.includes(optionMap[name].id)) {
             value.push(optionMap[name].id);
           }
         });
