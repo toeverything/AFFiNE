@@ -16,13 +16,14 @@ test.after.always(async () => {
   await module.close();
 });
 
-test('finds missing summaries across the requested workspaces', async t => {
+test('finds missing summaries across the requested workspaces in cursor order', async t => {
   const db = module.get(PrismaClient);
   const [first, second, outside] = await Promise.all(
     Array.from({ length: 3 }, () => module.create(Mockers.Workspace, { owner }))
   );
-  const wanted = [first, second].map(({ id }) => ({
-    workspaceId: id,
+  const ids = [first.id, second.id].sort((a, b) => a.localeCompare(b));
+  const wanted = ids.map(workspaceId => ({
+    workspaceId,
     docId: randomUUID(),
     lifecycleChangedAt: null,
   }));
@@ -40,11 +41,7 @@ test('finds missing summaries across the requested workspaces', async t => {
       },
     ],
   });
-  const ids = [first.id, second.id];
-  t.deepEqual(
-    new Set(await models.doc.findEmptySummaryDocs(ids)),
-    new Set(wanted)
-  );
+  t.deepEqual(await models.doc.findEmptySummaryDocs(ids), wanted);
 });
 
 test('only fills summaries for documents still eligible under the lock', async t => {

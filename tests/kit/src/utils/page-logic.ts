@@ -44,17 +44,17 @@ export async function clickNewPageButton(page: Page, title?: string) {
   await newPageButton.click({
     timeout: 30000,
   });
-  await waitForEmptyEditor(page);
+  // The editor focuses the empty title of a new page when it is ready.
+  await page.waitForSelector('.doc-title-container-empty:focus-within', {
+    timeout: 20000,
+  });
   if (title) {
     await getBlockSuiteEditorTitle(page).fill(title);
   }
 }
 
 export async function waitForEmptyEditor(page: Page) {
-  await page.waitForSelector(
-    '.doc-title-container-empty, doc-title .inline-editor',
-    { timeout: 20000 }
-  );
+  await page.waitForSelector('.doc-title-container-empty', { timeout: 20000 });
 }
 
 export function getBlockSuiteEditorTitle(page: Page) {
