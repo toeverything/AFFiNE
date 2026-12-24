@@ -161,19 +161,12 @@ pub(super) async fn discover_payment_scopes(
     }
     let plan = parse_stored_plan(row.get::<String, _>("plan").as_str())
       .ok_or_else(|| RuntimeError::invalid_state("unknown stored payment plan"))?;
-    if plan == affine_core::access_control::Plan::SelfHostedTeam {
-      scopes.push(PaymentScope::billing_target(
-        &row_namespace,
-        row.get::<String, _>("target_type").as_str(),
-        row.get::<String, _>("target_id").as_str(),
-      )?);
-    } else {
-      scopes.push(PaymentScope::cloud_target(
-        row.get::<String, _>("target_type").as_str(),
-        row.get::<String, _>("target_id").as_str(),
-        plan,
-      )?);
-    }
+    scopes.push(PaymentScope::subscription_target(
+      &row_namespace,
+      row.get::<String, _>("target_type").as_str(),
+      row.get::<String, _>("target_id").as_str(),
+      plan,
+    )?);
   }
   Ok(scopes)
 }

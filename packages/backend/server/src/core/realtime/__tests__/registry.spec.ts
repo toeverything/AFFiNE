@@ -2,7 +2,10 @@ import { getRealtimeInputKey } from '@affine/realtime';
 import test from 'ava';
 import { z } from 'zod';
 
-import { CANARY_CLIENT_VERSION_MAX_AGE_DAYS } from '../../../base';
+import {
+  CANARY_CLIENT_VERSION_MAX_AGE_DAYS,
+  SpaceAccessDenied,
+} from '../../../base';
 import { Flavor } from '../../../env';
 import { PublicDocMode } from '../../../models';
 import type { CopilotAccessService } from '../../../plugins/copilot/access';
@@ -1300,4 +1303,50 @@ test('gateway removes subscriptions on socket disconnect', async t => {
   gateway.handleDisconnect(client as never);
 
   t.is((gateway as any).subscriptions.size, 0);
+});
+
+test('workspace access reuses requested permissions and authorizes subscriptions separately', async t => {
+  const registry = new RealtimeRegistry();
+  let assertCalls = 0;
+  let permissionsCalls = 0;
+  const read = 'Workspace.Read';
+  let permissions: Record<string, boolean> = { [read]: true };
+  const input = { workspaceId: 'space' };
+  const workspace = {
+    assert: async (action: string) => {
+      assertCalls++;
+      if (action === read && !permissions[action])
+        throw new SpaceAccessDenied({ spaceId: input.workspaceId });
+    },
+    permissions: async () => {
+      permissionsCalls++;
+      return { role: WorkspaceRole.Admin, permissions };
+    },
+  };
+  const ac = {
+    user: () => ({ workspace: () => workspace }),
+  } as unknown as PermissionAccess;
+  const runtime = {
+    getWorkspaceQuotaStateV1: async () => ({ usesOwnerQuota: false }),
+  } as never;
+  new WorkspaceAccessRealtimeProvider(ac, runtime, registry).onModuleInit();
+
+  const request = () =>
+    registry.getRequest('workspace.access.get').handle(user, input);
+  t.deepEqual(await request(), {
+    access: {
+      role: 'Admin',
+      permissions: { Workspace_Read: true },
+      team: true,
+    },
+  });
+  t.deepEqual([permissionsCalls, assertCalls], [1, 0]);
+  const denied = { instanceOf: SpaceAccessDenied };
+  for (permissions of [{ [read]: false }, {}]) {
+    await t.throwsAsync(request, denied);
+    t.is(assertCalls, 0);
+  }
+  const topic = registry.getTopic('workspace.access.changed');
+  await t.throwsAsync(() => topic.authorize(user, input), denied);
+  t.is(assertCalls, 1);
 });

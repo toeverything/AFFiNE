@@ -2,6 +2,10 @@ import { IS_MAC } from '@blocksuite/global/env';
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import { base, keyName } from 'w3c-keyname';
 
+import {
+  androidBlockHandledInputs,
+  androidInputTypeBindings,
+} from './android-ime.js';
 import type { UIEventHandler } from './base.js';
 import { KeyboardEventState } from './state/index.js';
 
@@ -117,16 +121,6 @@ export function bindKeymap(
   };
 }
 
-// In some IME of Android like, the keypress event  dose not contain
-// the information about what key is pressed. See
-// https://stackoverflow.com/a/68188679
-// https://stackoverflow.com/a/66724830
-const androidInputTypeBindings: Record<string, string> = {
-  deleteContentBackward: 'Backspace',
-  deleteContentForward: 'Delete',
-  insertParagraph: 'Enter',
-};
-
 // Native formatting controls, such as the iOS selection menu, send these
 // input types without any keyboard event.
 export const formatInputTypeBindings: Record<string, string> = {
@@ -168,8 +162,16 @@ export function bindInputTypeKeymap(
     }
 
     const handled = binding(ctx);
-    if (handled || ctx.get('keyboardState').raw.defaultPrevented) {
+    const keyPrevented = ctx.get('keyboardState').raw.defaultPrevented;
+    if (handled || keyPrevented) {
       event.preventDefault();
+      // A block can accept Enter and still leave the line break to the inline editor.
+      if (
+        inputTypeBindings === androidInputTypeBindings &&
+        (event.inputType !== 'insertParagraph' || keyPrevented)
+      ) {
+        androidBlockHandledInputs.add(event);
+      }
     }
     return handled;
   };

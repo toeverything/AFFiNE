@@ -132,6 +132,11 @@ export class WorkspaceService {
     };
   }
 
+  async getWorkspaceName(workspaceId: string) {
+    const workspaceContent = await this.doc.getWorkspaceContent(workspaceId);
+    return workspaceContent?.name ?? DEFAULT_WORKSPACE_NAME;
+  }
+
   async getWorkspaceInfo(workspaceId: string) {
     const workspaceContent = await this.doc.getWorkspaceContent(workspaceId);
 

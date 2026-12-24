@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 
 import {
+  Config,
   CopilotSelectedSourcesFailed,
   CopilotSelectedSourcesLimitExceeded,
   CopilotSelectedSourcesProcessing,
@@ -10,7 +11,10 @@ import {
   metrics,
 } from '../../base';
 import { Models } from '../../models';
-import { type DocumentEmbeddingProjectionInput } from '../../native';
+import type {
+  DocumentEmbeddingProjectionInput,
+  RuntimeEmbeddingWorkerMetrics,
+} from '../../native';
 import { projectDocSearch } from '../utils/blocksuite';
 import { BackendRuntimeProvider } from './provider';
 
@@ -237,81 +241,198 @@ export class BackendRuntimeHousekeepingJob {
   }
 }
 
+type SearchProjectionStatus = {
+  ready?: boolean;
+  retrying?: boolean;
+  state?: string;
+  metrics?: {
+    scanCursor?: number;
+    scanHighWater?: number;
+    pendingPublications?: number;
+    gcBacklog?: number;
+    providerRequests?: number;
+    providerLatencyMicrosAvg?: number;
+    generationGcFailures?: number;
+    filterDrops?: {
+      missingPublished?: number;
+      projectionMismatch?: number;
+      canonicalPermission?: number;
+    };
+  };
+};
+
 @Injectable()
 export class BackendRuntimeSearchJob {
-  constructor(private readonly rt: BackendRuntimeProvider) {}
+  private readonly logger = new Logger(BackendRuntimeSearchJob.name);
+  private lastFailure?: string;
+
+  constructor(
+    private readonly rt: BackendRuntimeProvider,
+    private readonly config: Config
+  ) {}
 
   @Cron(CronExpression.EVERY_30_SECONDS, { waitForCompletion: true })
   async reconcileProjection(limit = 100) {
     if (!this.rt.searchEnabled()) return 0;
     const startedAt = performance.now();
+    let reconciled: number;
     try {
-      const reconciled = await this.rt.reconcileSearchProjection(limit);
-      const status = (await this.rt.searchStatus()) as {
-        ready?: boolean;
-        state?: string;
-        metrics?: {
-          scanCursor?: number;
-          scanHighWater?: number;
-          pendingPublications?: number;
-          gcBacklog?: number;
-          providerRequests?: number;
-          providerLatencyMicrosAvg?: number;
-          generationGcFailures?: number;
-          filterDrops?: {
-            missingPublished?: number;
-            projectionMismatch?: number;
-            canonicalPermission?: number;
-          };
-        };
-      };
-      metrics.search.counter('reconcile_runs').add(1);
-      metrics.search.gauge('reconciled_workspaces').record(reconciled);
+      reconciled = await this.rt.reconcileSearchProjection(limit);
+    } catch (error) {
+      metrics.search.counter('reconcile_failures').add(1);
+      const message = (
+        error instanceof Error ? error.message : String(error)
+      ).replace(/\s+/g, ' ');
+      if (this.lastFailure !== message) {
+        this.logger.warn(`Search projection reconciliation failed: ${message}`);
+        this.lastFailure = message;
+      }
+      if (this.config.metrics.enabled) {
+        this.recordReadiness(await this.sampleStatus());
+      }
+      return 0;
+    }
+
+    const metricsEnabled = this.config.metrics.enabled;
+    const status =
+      metricsEnabled || this.lastFailure !== undefined
+        ? await this.sampleStatus()
+        : undefined;
+    if (this.lastFailure !== undefined && status?.ready && !status.retrying) {
+      this.logger.log('Backend runtime search projection recovered');
+      this.lastFailure = undefined;
+    }
+    if (!metricsEnabled) return reconciled;
+    metrics.search.counter('reconcile_runs').add(1);
+    metrics.search.gauge('reconciled_workspaces').record(reconciled);
+    metrics.search
+      .histogram('reconcile_latency_ms')
+      .record(performance.now() - startedAt);
+    this.recordReadiness(status);
+    const projection = status?.metrics;
+    if (projection) {
+      metrics.search.gauge('scan_cursor').record(projection.scanCursor ?? 0);
+      metrics.search
+        .gauge('scan_high_water')
+        .record(projection.scanHighWater ?? 0);
+      metrics.search
+        .gauge('pending_publications')
+        .record(projection.pendingPublications ?? 0);
+      metrics.search.gauge('gc_backlog').record(projection.gcBacklog ?? 0);
+      metrics.search
+        .gauge('provider_requests')
+        .record(projection.providerRequests ?? 0);
+      metrics.search
+        .gauge('provider_latency_micros_avg')
+        .record(projection.providerLatencyMicrosAvg ?? 0);
+      metrics.search
+        .gauge('generation_gc_failures')
+        .record(projection.generationGcFailures ?? 0);
+      metrics.search
+        .gauge('filter_drops')
+        .record(projection.filterDrops?.missingPublished ?? 0, {
+          reason: 'missing_published',
+        });
+      metrics.search
+        .gauge('filter_drops')
+        .record(projection.filterDrops?.projectionMismatch ?? 0, {
+          reason: 'projection_mismatch',
+        });
+      metrics.search
+        .gauge('filter_drops')
+        .record(projection.filterDrops?.canonicalPermission ?? 0, {
+          reason: 'canonical_permission',
+        });
+    }
+    return reconciled;
+  }
+
+  private async sampleStatus(): Promise<SearchProjectionStatus | undefined> {
+    try {
+      return (await this.rt.searchStatus()) as SearchProjectionStatus;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private recordReadiness(status: SearchProjectionStatus | undefined) {
+    if (status) {
       metrics.search.gauge('generation_ready').record(status.ready ? 1 : 0, {
         state: status.state ?? 'unknown',
       });
-      metrics.search
-        .histogram('reconcile_latency_ms')
-        .record(performance.now() - startedAt);
-      const projection = status.metrics;
-      if (projection) {
-        metrics.search.gauge('scan_cursor').record(projection.scanCursor ?? 0);
-        metrics.search
-          .gauge('scan_high_water')
-          .record(projection.scanHighWater ?? 0);
-        metrics.search
-          .gauge('pending_publications')
-          .record(projection.pendingPublications ?? 0);
-        metrics.search.gauge('gc_backlog').record(projection.gcBacklog ?? 0);
-        metrics.search
-          .gauge('provider_requests')
-          .record(projection.providerRequests ?? 0);
-        metrics.search
-          .gauge('provider_latency_micros_avg')
-          .record(projection.providerLatencyMicrosAvg ?? 0);
-        metrics.search
-          .gauge('generation_gc_failures')
-          .record(projection.generationGcFailures ?? 0);
-        metrics.search
-          .gauge('filter_drops')
-          .record(projection.filterDrops?.missingPublished ?? 0, {
-            reason: 'missing_published',
-          });
-        metrics.search
-          .gauge('filter_drops')
-          .record(projection.filterDrops?.projectionMismatch ?? 0, {
-            reason: 'projection_mismatch',
-          });
-        metrics.search
-          .gauge('filter_drops')
-          .record(projection.filterDrops?.canonicalPermission ?? 0, {
-            reason: 'canonical_permission',
-          });
+    }
+  }
+}
+
+@Injectable()
+export class BackendRuntimeEmbeddingJob {
+  private lastMetrics?: RuntimeEmbeddingWorkerMetrics;
+
+  constructor(
+    private readonly config: Config,
+    private readonly rt: BackendRuntimeProvider
+  ) {}
+
+  @Cron(CronExpression.EVERY_30_SECONDS, { waitForCompletion: true })
+  async sampleQueue() {
+    if (!this.rt.embeddingEnabled()) return;
+    const enabled = this.config.metrics.enabled;
+    this.rt.setEmbeddingMetricsEnabled(enabled);
+    if (!enabled) return;
+
+    this.reportWorkerMetrics(this.rt.embeddingWorkerMetrics());
+    if (
+      !(await this.rt.putRuntimeGateIfAbsent(
+        'embedding:metrics:queue_counts',
+        25_000
+      ))
+    ) {
+      return;
+    }
+    const counts = await this.rt.embeddingQueueSample();
+    metrics.embedding
+      .gauge('oldest_pending_seconds')
+      .record(Number(counts.oldestPendingSeconds));
+    metrics.embedding
+      .gauge('expired_leases')
+      .record(Number(counts.expiredLeases));
+  }
+
+  private reportWorkerMetrics(snap: RuntimeEmbeddingWorkerMetrics) {
+    const previous = this.lastMetrics;
+    this.lastMetrics = snap;
+    const delta = (value: number, before = 0) => Math.max(0, value - before);
+    metrics.embedding.gauge('worker_paused').record(snap.paused ? 1 : 0);
+    metrics.embedding.gauge('worker_active_slots').record(snap.activeSlots);
+
+    for (const [name, key, kind] of [
+      ['documents_processed', 'documents'],
+      ['chunks_committed', 'chunks'],
+      ['worker_errors', 'errors'],
+      ['worker_timeouts', 'timeouts'],
+      ['worker_backpressure', 'backpressure'],
+      ['failures', 'projectionFailures', 'projection'],
+      ['failures', 'indexFailures', 'index'],
+      ['failures', 'terminalFailures', 'terminal'],
+    ] as const) {
+      metrics.embedding
+        .counter(name)
+        .add(delta(snap[key], previous?.[key]), kind ? { kind } : undefined);
+    }
+    for (const stage of Object.keys(
+      snap.stages
+    ) as (keyof typeof snap.stages)[]) {
+      const current = snap.stages[stage];
+      const last = previous?.stages[stage];
+      const runs = delta(current.count, last?.count);
+      const durationMs = delta(current.micros, last?.micros) / 1000;
+      metrics.embedding.counter('stage_runs').add(runs, { stage });
+      metrics.embedding.counter('stage_duration_ms').add(durationMs, { stage });
+      if (runs > 0) {
+        metrics.embedding
+          .gauge('stage_latency_avg_ms')
+          .record(durationMs / runs, { stage });
       }
-      return reconciled;
-    } catch (error) {
-      metrics.search.counter('reconcile_failures').add(1);
-      throw error;
     }
   }
 }

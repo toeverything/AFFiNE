@@ -1,6 +1,11 @@
-import { IS_ANDROID } from '@blocksuite/global/env';
 import type { BaseTextAttributes } from '@blocksuite/store';
 
+import {
+  androidBlockHandledInputs,
+  androidInputTypeBindings,
+  getAndroidIMEBridge,
+  isAndroidIME,
+} from '../../event/android-ime.js';
 import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
 import type { InlineRange } from '../types.js';
@@ -20,13 +25,6 @@ type AndroidIMEInputDetail = {
   handled?: boolean;
 };
 
-type AndroidIMEBridge = {
-  getProtocolVersion?: () => number;
-  finishComposingSession?: () => void;
-  finishDeleteSession?: () => void;
-  setEditorFocused?: (focused: boolean) => void;
-};
-
 declare global {
   interface HTMLElementEventMap {
     'affine-android-ime-input': CustomEvent<AndroidIMEInputDetail>;
@@ -38,20 +36,29 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
 
   private _isComposing = false;
 
-  private readonly _androidIMEBridge = () => {
-    const bridge = (
-      globalThis as typeof globalThis & {
-        AffineAndroidIME?: AndroidIMEBridge;
-      }
-    ).AffineAndroidIME;
-    return bridge?.getProtocolVersion?.() === 1 ? bridge : undefined;
+  private _pendingAndroidInput: Promise<void> | null = null;
+
+  private readonly _dispatchAndroidBoundaryKeydown = (isBackward: boolean) => {
+    const key = isBackward ? 'Backspace' : 'Delete';
+    const keyCode = isBackward ? 8 : 46;
+    this.editor.eventSource?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key,
+        code: key,
+        keyCode,
+        which: keyCode,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      })
+    );
   };
 
   private readonly _finishAndroidComposingSession = (isDelete: boolean) => {
-    if (!IS_ANDROID) return;
+    if (!getAndroidIMEBridge()) return;
 
     window.setTimeout(() => {
-      const bridge = this._androidIMEBridge();
+      const bridge = getAndroidIMEBridge();
       if (isDelete) {
         bridge?.finishDeleteSession?.();
       } else {
@@ -60,9 +67,21 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }, 0);
   };
 
-  private readonly _setAndroidEditorFocused = (focused: boolean) => {
-    if (!IS_ANDROID) return;
-    this._androidIMEBridge()?.setEditorFocused?.(focused);
+  private readonly _finishAndroidBeforeInput = (
+    inputType: string,
+    data: string | null
+  ) => {
+    const isDelete =
+      inputType === 'deleteContentBackward' ||
+      inputType === 'deleteContentForward';
+    if (
+      isDelete ||
+      inputType === 'insertParagraph' ||
+      inputType === 'insertLineBreak' ||
+      (inputType === 'insertText' && (data === ' ' || data === '\n'))
+    ) {
+      this._finishAndroidComposingSession(isDelete);
+    }
   };
 
   private readonly _getClosestInlineRoot = (node: Node): Element | null => {
@@ -88,9 +107,24 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
 
   private readonly _onBeforeInput = async (event: InputEvent) => {
     const range = this.editor.rangeService.getNativeRange();
-    if (this.editor.isReadonly || !range) return;
+    if (this.editor.isReadonly) return;
     const rootElement = this.editor.rootElement;
     if (!rootElement) return;
+
+    const androidIME = isAndroidIME();
+    if (
+      androidIME &&
+      this._pendingAndroidInput &&
+      !this._isComposing &&
+      event.target instanceof Node &&
+      rootElement.contains(event.target) &&
+      (!range || this._isRangeCompletelyInRoot(range))
+    ) {
+      event.preventDefault();
+      this._onAndroidBeforeInput(event, null);
+      return;
+    }
+    if (!range) return;
 
     const startInRoot =
       range.startContainer === rootElement ||
@@ -110,7 +144,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }
 
     if (this._isComposing) {
-      if (IS_ANDROID && event.inputType === 'insertCompositionText') {
+      if (androidIME && event.inputType === 'insertCompositionText') {
         const compositionInlineRange = this.editor.toInlineRange(range);
         if (compositionInlineRange) {
           this._compositionInlineRange = compositionInlineRange;
@@ -219,20 +253,95 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }
     if (!inlineRange) return;
 
-    if (IS_ANDROID) {
-      this.editor.rerenderWholeEditor();
-      await this.editor.waitForUpdate();
-      if (
-        event.inputType === 'deleteContentBackward' &&
-        !(inlineRange.index === 0 && inlineRange.length === 0)
-      ) {
-        // when press backspace at offset 1, double characters will be removed.
-        // because we mock backspace key event `androidBindKeymapPatch` in blocksuite/framework/std/src/event/keymap.ts
-        // so we need to stop the event propagation to prevent the double characters removal.
-        event.stopPropagation();
+    if (androidIME) {
+      this._onAndroidBeforeInput(event, inlineRange);
+    } else {
+      this._applyBeforeInput(event, inlineRange);
+    }
+  };
+
+  private readonly _onAndroidBeforeInput = (
+    event: InputEvent,
+    inlineRange: InlineRange | null
+  ) => {
+    const isBackward = event.inputType === 'deleteContentBackward';
+    const isDelete = isBackward || event.inputType === 'deleteContentForward';
+    const apply = () => {
+      if (androidBlockHandledInputs.has(event)) {
+        this._finishAndroidBeforeInput(event.inputType, event.data);
+        return;
       }
+
+      const previous = this._pendingAndroidInput;
+      const update = async () => {
+        if (previous) await previous;
+        if (this.editor.isReadonly || !this.editor.mounted) return;
+        let range = inlineRange;
+        if (previous || !range) {
+          // An overlapping input uses the caret left by the previous edit.
+          range = this.editor.getInlineRange();
+          if (isDelete && range?.length === 0) {
+            const index = range.index - (isBackward ? 1 : 0);
+            if (index < 0 || index >= this.editor.yTextLength) {
+              this._dispatchAndroidBoundaryKeydown(isBackward);
+              this._finishAndroidComposingSession(true);
+              return;
+            }
+            range = { index, length: 1 };
+          }
+        }
+        if (!range) return;
+        this.editor.rerenderWholeEditor();
+        await this.editor.waitForUpdate();
+        if (this.editor.mounted) {
+          this._applyBeforeInput(event, range, true);
+        }
+      };
+      const pending = update()
+        .catch(console.error)
+        .finally(() => {
+          if (this._pendingAndroidInput === pending) {
+            this._pendingAndroidInput = null;
+          }
+        });
+      this._pendingAndroidInput = pending;
+    };
+
+    if (inlineRange === null && isDelete) {
+      // The block keymap must use the updated caret for queued deletes.
+      event.stopPropagation();
+      apply();
+      return;
     }
 
+    const { eventSource } = this.editor;
+    const host = eventSource?.closest('editor-host');
+    if (
+      host &&
+      host !== eventSource &&
+      event.bubbles &&
+      (event.eventPhase === Event.AT_TARGET ||
+        event.eventPhase === Event.BUBBLING_PHASE) &&
+      Object.hasOwn(androidInputTypeBindings, event.inputType)
+    ) {
+      // The host keymap checks this event before the inline editor changes its DOM.
+      const onHostBeforeInput = (hostEvent: Event) => {
+        if (hostEvent === event) {
+          host.removeEventListener('beforeinput', onHostBeforeInput);
+          apply();
+        }
+      };
+      host.addEventListener('beforeinput', onHostBeforeInput);
+    } else {
+      apply();
+    }
+  };
+
+  private readonly _applyBeforeInput = (
+    event: InputEvent,
+    inlineRange: InlineRange,
+    androidIME = false
+  ) => {
     const ctx: BeforeinputHookCtx<TextAttributes> = {
       inlineEditor: this.editor,
       raw: event,
@@ -252,26 +361,15 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
 
     this.editor.slots.inputting.next(event.data ?? '');
 
-    if (
-      IS_ANDROID &&
-      (ctx.raw.inputType === 'deleteContentBackward' ||
-        ctx.raw.inputType === 'deleteContentForward' ||
-        ctx.raw.inputType === 'insertParagraph' ||
-        ctx.raw.inputType === 'insertLineBreak' ||
-        (ctx.raw.inputType === 'insertText' &&
-          (ctx.data === ' ' || ctx.data === '\n')))
-    ) {
-      this._finishAndroidComposingSession(
-        ctx.raw.inputType === 'deleteContentBackward' ||
-          ctx.raw.inputType === 'deleteContentForward'
-      );
+    if (androidIME) {
+      this._finishAndroidBeforeInput(ctx.raw.inputType, ctx.data);
     }
   };
 
   private readonly _onAndroidIMEInput = async (
     event: CustomEvent<AndroidIMEInputDetail>
   ) => {
-    if (!IS_ANDROID) return;
+    if (!isAndroidIME()) return;
 
     const inputType = event.detail?.inputType;
     if (
@@ -284,39 +382,57 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     const range = this.editor.rangeService.getNativeRange();
     if (!range || !this._isRangeCompletelyInRoot(range)) return;
 
-    event.detail.handled = true;
-    event.preventDefault();
-    event.stopPropagation();
+    const claimInput = () => {
+      event.detail.handled = true;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    if (this.editor.isReadonly) {
+      claimInput();
+      return;
+    }
 
-    if (this.editor.isReadonly) return;
+    const isBackward = inputType === 'deleteContentBackward';
+    const offset = isBackward ? -1 : 0;
+    const isOutsideInlineText = (index: number) =>
+      index < 0 || index >= this.editor.yTextLength;
 
-    let inlineRange = this.editor.toInlineRange(range);
+    this._isComposing = false;
+    this._compositionInlineRange = null;
+
+    // Let the Android bridge send a keydown at a text boundary.
+    const isEmpty = this.editor.yTextLength === 0;
+    let inlineRange = isEmpty ? null : this.editor.toInlineRange(range);
+    if (
+      isEmpty ||
+      (inlineRange?.length === 0 &&
+        isOutsideInlineText(inlineRange.index + offset))
+    ) {
+      this._finishAndroidComposingSession(true);
+      return;
+    }
+
+    claimInput();
+
     if (!inlineRange) {
       this.editor.rerenderWholeEditor();
       await this.editor.waitForUpdate();
       const newRange = this.editor.rangeService.getNativeRange();
-      inlineRange = newRange ? this.editor.toInlineRange(newRange) : null;
+      if (!newRange || !this._isRangeCompletelyInRoot(newRange)) return;
+      inlineRange = this.editor.toInlineRange(newRange);
       if (!inlineRange) return;
     }
 
     if (inlineRange.length === 0) {
-      if (inputType === 'deleteContentBackward') {
-        if (inlineRange.index === 0) return;
-        inlineRange = {
-          index: inlineRange.index - 1,
-          length: 1,
-        };
-      } else {
-        if (inlineRange.index >= this.editor.yTextLength) return;
-        inlineRange = {
-          index: inlineRange.index,
-          length: 1,
-        };
+      const index = inlineRange.index + offset;
+      if (isOutsideInlineText(index)) {
+        // The bridge already returned after this editor claimed the input.
+        this._dispatchAndroidBoundaryKeydown(isBackward);
+        this._finishAndroidComposingSession(true);
+        return;
       }
+      inlineRange = { index, length: 1 };
     }
-
-    this._isComposing = false;
-    this._compositionInlineRange = null;
 
     const raw = new InputEvent('beforeinput', {
       inputType,
@@ -580,7 +696,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       }
     );
     this.editor.disposables.addFromEvent(eventSource, 'focusin', () => {
-      this._setAndroidEditorFocused(true);
+      getAndroidIMEBridge()?.setEditorFocused?.(true);
     });
     this.editor.disposables.addFromEvent(
       eventSource,
@@ -593,7 +709,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
         ) {
           return;
         }
-        this._setAndroidEditorFocused(false);
+        getAndroidIMEBridge()?.setEditorFocused?.(false);
       }
     );
     this.editor.disposables.addFromEvent(

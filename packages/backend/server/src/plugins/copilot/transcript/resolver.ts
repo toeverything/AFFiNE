@@ -17,6 +17,7 @@ import { AiJobStatus } from '@prisma/client';
 import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
 
 import {
+  BadRequest,
   CopilotTranscriptionAudioNotProvided,
   type FileUpload,
 } from '../../../base';
@@ -343,14 +344,18 @@ export class CopilotTranscriptionResolver {
     }
 
     const mode = await this.access.transcriptSubmission(user.id, workspaceId);
+    if (mode !== 'canonical') {
+      throw new BadRequest(
+        "Local workspaces don't support audio transcription."
+      );
+    }
     const task = await this.transcript.submitTask(
       user.id,
       workspaceId,
       blobId,
       // oxlint-disable-next-line typescript/await-thenable
       await Promise.all(allBlobs),
-      input ?? undefined,
-      mode === 'personal'
+      input ?? undefined
     );
 
     return this.handleJobResult(task);

@@ -56,7 +56,6 @@ model User {
   ownedQuotaStates            EffectiveWorkspaceQuotaState[]
   cloudSubscriptionBindings   CloudSubscriptionBinding[]
 
-  @@index([email])
   @@map("users")
 }
 
@@ -216,7 +215,6 @@ model Workspace {
   mcpCredentials             McpCredential[]
   artifacts                  WorkspaceArtifact[]
 
-  @@index([lastCheckEmbeddings])
   @@index([createdAt])
   @@map("workspaces")
 }
@@ -327,6 +325,7 @@ model WorkspaceMember {
   @@unique([workspaceId, userId, state])
   @@index([userId, state])
   @@index([workspaceId, role, state])
+  @@index([workspaceId, state, createdAt], map: "workspace_members_workspace_state_created_at_idx")
   @@map("workspace_members")
 }
 
@@ -351,9 +350,11 @@ model WorkspaceInvitation {
   inviter     User?     @relation("workspace_invitation_inviter", fields: [inviterUserId], references: [id], onDelete: SetNull)
 
   @@unique([workspaceId, inviteeUserId])
-  @@index([workspaceId, status])
   @@index([inviteeUserId, status])
   @@index([workspaceId, normalizedEmail, status])
+  @@index([workspaceId, status, createdAt], map: "workspace_invitations_workspace_status_created_at_idx")
+  @@index([inviterUserId, status, createdAt], map: "workspace_invitations_inviter_status_created_at_idx")
+  @@index([inviterUserId, createdAt], map: "workspace_invitations_inviter_created_at_idx")
   @@map("workspace_invitations")
 }
 
@@ -387,7 +388,6 @@ model DocAccessPolicy {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@id([workspaceId, docId])
-  @@index([workspaceId, docId])
   @@map("doc_access_policies")
 }
 
@@ -432,11 +432,8 @@ model MailDelivery {
 
   @@index([createdAt])
   @@index([mailName, status, createdAt])
-  @@index([mailClass, status, createdAt])
   @@index([status, createdAt])
   @@index([status, sendAfter, lockedUntil], map: "mail_deliveries_ready_idx")
-  @@index([settledAt])
-  @@index([recipientDomain, createdAt])
   @@index([workspaceId, createdAt])
   @@index([actorUserId, createdAt])
   @@index([abuseSubjectKey, createdAt])
@@ -550,9 +547,6 @@ model WorkspaceFeature {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId])
-  @@index([name])
-  // Partial index on (workspace_id, name) where activated = true is created via SQL migration
-  @@index([workspaceId, name, activated])
   @@map("workspace_features")
 }
 
@@ -746,7 +740,6 @@ model AiSessionMessage {
   session   AiSession           @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   artifacts AiMessageArtifact[]
 
-  @@index([sessionId])
   @@index([sessionId, compatSubmissionId])
   @@index([createdAt, role])
   @@map("ai_sessions_messages")
@@ -778,8 +771,6 @@ model AiSession {
   // @@index([userId, workspaceId]) where pinned = true and deleted_at is null
   // @@index([userId, workspaceId, docId]) where prompt_action is null and parent_session_id is null and doc_id is not null and deleted_at is null
   // since prisma does not support partial indexes, those indexes are only exists in migration files.
-  @@index([promptName])
-  @@index([userId])
   @@index([userId, workspaceId, docId])
   @@map("ai_sessions_metadata")
 }
@@ -855,9 +846,7 @@ model AiActionRun {
 
   @@index([userId, workspaceId])
   @@index([sessionId])
-  @@index([actionId, actionVersion])
   @@index([status])
-  @@index([retryOf])
   @@map("ai_action_runs")
 }
 
@@ -882,7 +871,6 @@ model AiTranscriptTask {
   @@index([userId, workspaceId])
   @@index([workspaceId, blobId])
   @@index([status])
-  @@index([actionRunId])
   @@map("ai_transcript_tasks")
 }
 
@@ -922,7 +910,6 @@ model AiWorkspaceByokConfig {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, provider, name])
-  @@index([workspaceId])
   @@index([workspaceId, provider, enabled, sortOrder])
   @@map("ai_workspace_byok_configs")
 }
@@ -947,9 +934,7 @@ model AiUsageEvent {
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  @@index([workspaceId, createdAt])
   @@index([workspaceId, providerSource, createdAt])
-  @@index([featureKind, createdAt])
   @@index([userId, providerSource, featureKind, billingUnitId], map: "ai_usage_events_quota_exempt_idx")
   @@map("ai_usage_events")
 }
@@ -1264,7 +1249,6 @@ model Blob {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@id([workspaceId, key])
-  @@index([workspaceId, status, deletedAt])
   @@index([workspaceId, status, deletedAt, reservationExpiresAt])
   @@map("blobs")
 }
@@ -1451,7 +1435,6 @@ model CalendarAccount {
   subscriptions CalendarSubscription[]
 
   @@unique([userId, provider, providerAccountId])
-  @@index([userId])
   @@index([provider, providerAccountId])
   @@map("calendar_accounts")
 }
@@ -1481,10 +1464,9 @@ model CalendarSubscription {
   events         CalendarEvent[]
 
   @@unique([accountId, externalCalendarId])
-  @@index([accountId])
   @@index([provider, externalCalendarId])
   @@index([customChannelId])
-  @@index([enabled, nextSyncAt])
+  @@index([enabled, nextSyncAt, syncClaimedUntil], map: "calendar_subscriptions_sync_claim_idx")
   @@map("calendar_subscriptions")
 }
 

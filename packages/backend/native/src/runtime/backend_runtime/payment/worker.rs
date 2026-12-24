@@ -4,7 +4,12 @@ use serde_json::Value;
 use sqlx::Row;
 use tokio::{sync::Mutex, task::JoinHandle};
 
-use super::{PaymentApplyResult, PaymentRuntime, PaymentSnapshot, SnapshotCoverage, recover_app_store_purchase};
+use super::{
+  PaymentApplyResult, PaymentConnection, PaymentRuntime, PaymentScope, PaymentSnapshot, SnapshotCoverage, StripeClient,
+  apply::{PaymentApplyError, apply_payment_snapshot, check_snapshot_scopes},
+  recover_app_store_purchase,
+  stripe_client::StripeSubscription,
+};
 use crate::runtime::{RuntimeError, RuntimeResult, backend_runtime::invalidation::InvalidationRuntime};
 
 pub(super) struct Receipt {
@@ -143,7 +148,7 @@ pub(super) async fn claim_receipt(runtime: &PaymentRuntime) -> RuntimeResult<Opt
     .transpose()
 }
 
-async fn recover_receipt(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeResult<PaymentApplyResult> {
+pub(super) async fn recover_receipt(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeResult<PaymentApplyResult> {
   match receipt.provider.as_str() {
     "stripe" => recover_stripe(runtime, receipt).await,
     "revenuecat" => recover_revenuecat(runtime, receipt).await,
@@ -175,23 +180,16 @@ async fn recover_stripe(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeR
         .await;
     }
   }
-  match object_kind {
-    "invoice" => {
-      let invoice_id = object
+  let financial = match object_kind {
+    "invoice" => Some((
+      object
         .get("id")
         .and_then(Value::as_str)
-        .ok_or_else(|| RuntimeError::invalid_input("Stripe invoice receipt has no identity"))?;
-      let invoice = stripe.invoice(invoice_id).await.map_err(provider_runtime_error)?;
-      let snapshot = super::stripe_invoice_snapshot(
-        &runtime.pool,
-        stripe,
-        invoice,
-        vec![receipt.event_id.clone()],
-        observed_at,
-      )
-      .await?;
-      return runtime.apply_snapshot(with_claimed_attempt(snapshot, receipt)).await;
-    }
+        .ok_or_else(|| RuntimeError::invalid_input("Stripe invoice receipt has no identity"))?
+        .to_string(),
+      Vec::new(),
+      None,
+    )),
     "charge" if receipt.event_type == "charge.refunded" => {
       let charge_id = object
         .get("id")
@@ -200,8 +198,6 @@ async fn recover_stripe(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeR
       let charge = stripe.charge(charge_id).await.map_err(provider_runtime_error)?;
       let invoice_id = charge
         .invoice
-        .as_ref()
-        .map(|invoice| invoice.id())
         .ok_or_else(|| RuntimeError::invalid_state("Stripe refunded charge has no invoice"))?;
       let refunds = charge
         .refunds
@@ -209,19 +205,7 @@ async fn recover_stripe(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeR
       if refunds.has_more {
         return Err(RuntimeError::invalid_state("Stripe charge refunds are incomplete"));
       }
-      let invoice = stripe.invoice(invoice_id).await.map_err(provider_runtime_error)?;
-      let mut snapshot = super::stripe_invoice_snapshot(
-        &runtime.pool,
-        stripe,
-        invoice,
-        vec![receipt.event_id.clone()],
-        observed_at,
-      )
-      .await?;
-      for refund in refunds.data {
-        super::push_stripe_refund(&mut snapshot, refund, observed_at)?;
-      }
-      return runtime.apply_snapshot(with_claimed_attempt(snapshot, receipt)).await;
+      Some((invoice_id.id().to_string(), refunds.data, None))
     }
     "refund" => {
       let refund_id = object
@@ -232,25 +216,12 @@ async fn recover_stripe(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeR
       let charge_id = refund
         .charge
         .as_ref()
-        .map(|charge| charge.id())
         .ok_or_else(|| RuntimeError::invalid_state("Stripe refund has no charge"))?;
-      let charge = stripe.charge(charge_id).await.map_err(provider_runtime_error)?;
+      let charge = stripe.charge(charge_id.id()).await.map_err(provider_runtime_error)?;
       let invoice_id = charge
         .invoice
-        .as_ref()
-        .map(|invoice| invoice.id())
         .ok_or_else(|| RuntimeError::invalid_state("Stripe refund charge has no invoice"))?;
-      let invoice = stripe.invoice(invoice_id).await.map_err(provider_runtime_error)?;
-      let mut snapshot = super::stripe_invoice_snapshot(
-        &runtime.pool,
-        stripe,
-        invoice,
-        vec![receipt.event_id.clone()],
-        observed_at,
-      )
-      .await?;
-      super::push_stripe_refund(&mut snapshot, refund, observed_at)?;
-      return runtime.apply_snapshot(with_claimed_attempt(snapshot, receipt)).await;
+      Some((invoice_id.id().to_string(), vec![refund], None))
     }
     "dispute" => {
       let dispute_id = object
@@ -264,22 +235,48 @@ async fn recover_stripe(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeR
         .map_err(provider_runtime_error)?;
       let invoice_id = charge
         .invoice
-        .as_ref()
-        .map(|invoice| invoice.id())
         .ok_or_else(|| RuntimeError::invalid_state("Stripe dispute charge has no invoice"))?;
-      let invoice = stripe.invoice(invoice_id).await.map_err(provider_runtime_error)?;
-      let mut snapshot = super::stripe_invoice_snapshot(
-        &runtime.pool,
-        stripe,
-        invoice,
-        vec![receipt.event_id.clone()],
-        observed_at,
-      )
-      .await?;
-      super::push_stripe_dispute(&mut snapshot, dispute, observed_at)?;
-      return runtime.apply_snapshot(with_claimed_attempt(snapshot, receipt)).await;
+      Some((invoice_id.id().to_string(), Vec::new(), Some(dispute)))
     }
-    _ => {}
+    _ => None,
+  };
+  if let Some((invoice_id, refunds, dispute)) = financial {
+    let invoice = stripe.invoice(&invoice_id).await.map_err(provider_runtime_error)?;
+    let subscription_id = invoice.subscription_id();
+    let invoice = &invoice;
+    let refunds = &refunds;
+    let dispute = &dispute;
+    let invoice_id = &invoice_id;
+    return apply_stripe_receipt(
+      runtime,
+      stripe,
+      receipt,
+      subscription_id,
+      Some(invoice.customer.id()),
+      move || async move {
+        let invoice = if subscription_id.is_some() {
+          stripe.invoice(invoice_id).await.map_err(provider_runtime_error)?
+        } else {
+          invoice.clone()
+        };
+        let mut snapshot = super::stripe_invoice_snapshot(
+          &runtime.pool,
+          stripe,
+          invoice,
+          vec![receipt.event_id.clone()],
+          observed_at,
+        )
+        .await?;
+        for refund in refunds {
+          super::push_stripe_refund(&mut snapshot, refund.clone(), observed_at)?;
+        }
+        if let Some(dispute) = dispute {
+          super::push_stripe_dispute(&mut snapshot, dispute.clone(), observed_at)?;
+        }
+        Ok((snapshot, None))
+      },
+    )
+    .await;
   }
   let subscription_id = if object_kind == "subscription" {
     object.get("id").and_then(Value::as_str)
@@ -293,19 +290,29 @@ async fn recover_stripe(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeR
     })
   };
   if let Some(subscription_id) = subscription_id {
-    let subscription = stripe
-      .subscription(subscription_id)
-      .await
-      .map_err(provider_runtime_error)?;
-    let snapshot = super::snapshot::stripe_subscription_snapshot(
-      &runtime.pool,
+    return apply_stripe_receipt(
+      runtime,
       stripe,
-      subscription,
-      vec![receipt.event_id.clone()],
-      None,
+      receipt,
+      Some(subscription_id),
+      expanded_id(object.get("customer")),
+      move || async move {
+        let subscription = stripe
+          .subscription(subscription_id)
+          .await
+          .map_err(provider_runtime_error)?;
+        let snapshot = super::snapshot::stripe_subscription_snapshot(
+          &runtime.pool,
+          stripe,
+          subscription.clone(),
+          vec![receipt.event_id.clone()],
+          None,
+        )
+        .await?;
+        Ok((snapshot, Some(subscription)))
+      },
     )
-    .await?;
-    return runtime.apply_snapshot(with_claimed_attempt(snapshot, receipt)).await;
+    .await;
   }
   if receipt.event_type.starts_with("customer.")
     || receipt.event_type.starts_with("product.")
@@ -319,6 +326,83 @@ async fn recover_stripe(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeR
       .await;
   }
   Err(RuntimeError::invalid_state("unsupported Stripe payment receipt"))
+}
+
+async fn apply_stripe_receipt<F>(
+  runtime: &PaymentRuntime,
+  stripe: &StripeClient,
+  receipt: &Receipt,
+  subscription_id: Option<&str>,
+  customer_id: Option<&str>,
+  read: impl Fn() -> F + Sync,
+) -> RuntimeResult<PaymentApplyResult>
+where
+  F: Future<Output = RuntimeResult<(PaymentSnapshot, Option<StripeSubscription>)>> + Send,
+{
+  let mut scopes = vec![PaymentScope::receipt(&receipt.namespace, &receipt.event_id)?];
+  if let Some(subscription_id) = subscription_id {
+    scopes.push(PaymentScope::source(&receipt.namespace, subscription_id)?);
+  }
+  if let Some(customer_id) = customer_id {
+    scopes.push(PaymentScope::customer(&receipt.namespace, customer_id)?);
+  }
+  if let Some(subscription_id) = subscription_id
+    && let Some((target_type, target_id, plan)) = sqlx::query_as::<_, (String, String, String)>(
+      "SELECT target_type,target_id,plan FROM provider_subscriptions WHERE provider_namespace=$1 AND \
+       source_identity=$2",
+    )
+    .bind(&receipt.namespace)
+    .bind(subscription_id)
+    .fetch_optional(&runtime.pool)
+    .await
+    .map_err(|error| RuntimeError::database("load Stripe receipt lock target", error))?
+  {
+    let plan =
+      super::read::parse_stored_plan(&plan).ok_or_else(|| RuntimeError::invalid_state("unknown stored Stripe plan"))?;
+    scopes.push(PaymentScope::subscription_target(
+      &receipt.namespace,
+      &target_type,
+      &target_id,
+      plan,
+    )?);
+  }
+  let connection = PaymentConnection::try_acquire(&runtime.pool, scopes)
+    .await?
+    .ok_or_else(|| RuntimeError::invalid_state("payment_busy"))?;
+  connection
+    .with_release(async |connection| {
+      for attempt in 0..=4 {
+        let (snapshot, subscription) = read().await?;
+        let snapshot = with_claimed_attempt(snapshot, receipt);
+        let (_, expansion) = check_snapshot_scopes(connection, &snapshot).await?;
+        let expansion = if expansion.is_empty() {
+          if receipt.event_type == "customer.subscription.pending_update_applied"
+            && let Some(subscription) = subscription
+            && subscription.pending_update.is_none()
+          {
+            super::command::sync_schedule_quantity(
+              stripe,
+              &subscription,
+              &format!("payment:receipt:{}:schedule", receipt.event_id),
+            )
+            .await
+            .map_err(provider_runtime_error)?;
+          }
+          match apply_payment_snapshot(connection, snapshot, runtime.deployment, &runtime.mail_hash_key).await {
+            Ok(result) => return Ok(result),
+            Err(PaymentApplyError::Runtime(error)) => return Err(error),
+            Err(PaymentApplyError::LockSetExpanded(expansion)) => expansion,
+          }
+        } else {
+          expansion
+        };
+        if attempt == 4 || !connection.reacquire_with(&runtime.pool, expansion).await? {
+          break;
+        }
+      }
+      Err(RuntimeError::invalid_state("payment_busy"))
+    })
+    .await
 }
 
 async fn recover_revenuecat(runtime: &PaymentRuntime, receipt: &Receipt) -> RuntimeResult<PaymentApplyResult> {

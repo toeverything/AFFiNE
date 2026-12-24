@@ -1,6 +1,7 @@
 import {
   Args,
   Field,
+  Info,
   Mutation,
   ObjectType,
   Parent,
@@ -8,6 +9,7 @@ import {
   ResolveField,
   Resolver,
 } from '@nestjs/graphql';
+import { type GraphQLResolveInfo, Kind, type SelectionNode } from 'graphql';
 import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
 
 import type { FileUpload } from '../../../base';
@@ -58,6 +60,35 @@ export class WorkspaceRolePermissions {
   permissions!: Record<DotToUnderline<WorkspaceAction>, boolean>;
 }
 
+function isFieldSelected(
+  info: GraphQLResolveInfo | undefined,
+  fieldName: string
+): boolean {
+  if (!info) return false;
+  const visited = new Set<string>();
+  const selected = (nodes: readonly SelectionNode[]): boolean =>
+    nodes.some(node => {
+      switch (node.kind) {
+        case Kind.FIELD:
+          return node.name.value === fieldName;
+        case Kind.INLINE_FRAGMENT:
+          return selected(node.selectionSet.selections);
+        case Kind.FRAGMENT_SPREAD: {
+          const name = node.name.value;
+          const fragment = info.fragments[name];
+          if (!fragment || visited.has(name)) return false;
+          visited.add(name);
+          return selected(fragment.selectionSet.selections);
+        }
+        default:
+          return false;
+      }
+    });
+  return info.fieldNodes.some(node =>
+    selected(node.selectionSet?.selections ?? [])
+  );
+}
+
 /**
  * Workspace resolver
  * Public apis rate limit: 10 req/m
@@ -80,7 +111,12 @@ export class WorkspaceResolver {
     description: 'is current workspace initialized',
     complexity: 2,
   })
-  async initialized(@Parent() workspace: WorkspaceType) {
+  async initialized(
+    @Parent() workspace: WorkspaceType & { initialized?: boolean }
+  ) {
+    if (typeof workspace.initialized === 'boolean') {
+      return workspace.initialized;
+    }
     return this.models.doc.exists(workspace.id, workspace.id);
   }
 
@@ -148,7 +184,10 @@ export class WorkspaceResolver {
     description: 'Get all accessible workspaces for current user',
     complexity: 2,
   })
-  async workspaces(@CurrentUser() user: CurrentUser) {
+  async workspaces(
+    @CurrentUser() user: CurrentUser,
+    @Info() info?: GraphQLResolveInfo
+  ) {
     const roles = await this.models.workspaceUser.getUserActiveRoles(user.id);
 
     const map = new Map(
@@ -159,10 +198,27 @@ export class WorkspaceResolver {
       roles.map(({ workspaceId }) => workspaceId)
     );
 
+    const includeInitialized = isFieldSelected(info, 'initialized');
+    const includeOwner = isFieldSelected(info, 'owner');
+    const workspaceIds = workspaces.map(workspace => workspace.id);
+
+    const [initializedIds, owners] = await Promise.all([
+      includeInitialized
+        ? this.models.doc.existsRootDocs(workspaceIds)
+        : Promise.resolve<Set<string> | undefined>(undefined),
+      includeOwner
+        ? this.models.workspaceUser.findOwners(workspaceIds)
+        : Promise.resolve(undefined),
+    ]);
+
     return workspaces.map(workspace => ({
       ...workspace,
       permission: map.get(workspace.id),
       role: map.get(workspace.id),
+      ...(initializedIds
+        ? { initialized: initializedIds.has(workspace.id) }
+        : {}),
+      ...(owners ? { owner: owners.get(workspace.id) ?? null } : {}),
     }));
   }
 

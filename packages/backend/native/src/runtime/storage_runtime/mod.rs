@@ -147,6 +147,20 @@ impl StorageRuntime {
     self.health_inner().await.map_err(to_napi_error)
   }
 
+  #[napi]
+  pub fn blob_provider(&self) -> napi::Result<Option<String>> {
+    self
+      .config()
+      .map(|config| {
+        config
+          .object_storage
+          .backends
+          .get("blob")
+          .map(|backend| backend.provider().to_string())
+      })
+      .map_err(to_napi_error)
+  }
+
   async fn health_inner(&self) -> RuntimeResult<StorageRuntimeHealth> {
     let pool = self.pool.lock().await.as_ref().cloned();
     let database_connected = match pool.as_ref() {
@@ -283,13 +297,10 @@ impl StorageRuntime {
     metadata: Option<RuntimeObjectStoragePutOptions>,
   ) -> napi::Result<Option<RuntimePresignedObjectRequest>> {
     let locator = ObjectLocator::new_writer(&scope, key)?;
-    let operation = self.acquire_object_operation(&locator, true).await?;
-    let result = self
+    self
       .object_storage()?
       .presign_put(&locator, metadata.map(Into::into).unwrap_or_default())
-      .await;
-    operation.release().await?;
-    result
+      .await
       .map_err(to_napi_error)?
       .map(TryInto::try_into)
       .transpose()
@@ -335,13 +346,10 @@ impl StorageRuntime {
     part_number: i32,
   ) -> napi::Result<Option<RuntimePresignedObjectRequest>> {
     let locator = ObjectLocator::new_writer(&scope, key)?;
-    let operation = self.acquire_object_operation(&locator, true).await?;
-    let result = self
+    self
       .object_storage()?
       .presign_upload_part(&locator, &upload_id, part_number)
-      .await;
-    operation.release().await?;
-    result
+      .await
       .map_err(to_napi_error)?
       .map(TryInto::try_into)
       .transpose()
@@ -511,5 +519,66 @@ impl StorageRuntime {
       .as_ref()
       .cloned()
       .ok_or_else(|| RuntimeError::invalid_state("StorageRuntime must be started before using postgres operations"))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn presign_and_blob_provider_run_without_postgres() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.json");
+    std::fs::write(
+      &config_path,
+      r#"{
+        "deployment": { "type": "cloud" },
+        "storages": {
+          "blob.storage": {
+            "provider": "aws-s3",
+            "bucket": "test-bucket",
+            "config": {
+              "region": "us-east-1",
+              "endpoint": "https://s3.us-east-1.amazonaws.com",
+              "credentials": {
+                "accessKeyId": "key",
+                "secretAccessKey": "secret"
+              }
+            }
+          }
+        }
+      }"#,
+    )
+    .unwrap();
+    let handle = ServerConfigHandle {
+      inner: Arc::new(ServerConfig::open(&config_path, None).unwrap()),
+    };
+    let runtime = StorageRuntime::new(&handle).unwrap();
+    assert_eq!(runtime.blob_provider().unwrap().as_deref(), Some("aws-s3"));
+
+    let put = runtime
+      .presign_put("blob".to_string(), "ws-1/.reservations/res-1/key-1".to_string(), None)
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(put.url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+
+    let part = runtime
+      .presign_upload_part(
+        "blob".to_string(),
+        "ws-1/.reservations/res-1/key-1".to_string(),
+        "upload-1".to_string(),
+        1,
+      )
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(part.url.contains("partNumber=1"));
+
+    let mut updated = runtime.config().unwrap();
+    updated.object_storage.backends.remove("blob");
+    runtime.update_config(updated).unwrap();
+    assert_eq!(runtime.blob_provider().unwrap(), None);
   }
 }

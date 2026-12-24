@@ -56,8 +56,11 @@ export declare class BackendRuntime {
   appendWorkspaceDocUpdatesV1(input: AppendWorkspaceDocUpdatesInputV1): Promise<WorkspaceDocWriteResultV1>
   appendWorkspaceDocUpdatesTrustedV1(input: AppendWorkspaceDocUpdatesTrustedInputV1): Promise<number>
   embeddingHealth(): Promise<EmbeddingHealth>
+  embeddingEnabled(): boolean
+  embeddingWorkerMetrics(): RuntimeEmbeddingWorkerMetrics
+  setEmbeddingMetricsEnabled(enabled: boolean): void
   syncEmbeddingState(input: SyncEmbeddingStateInput): Promise<RuntimeEmbeddingWorkspaceState>
-  embeddingQueueCounts(): Promise<RuntimeEmbeddingQueueCounts>
+  embeddingQueueSample(): Promise<RuntimeEmbeddingQueueSample>
   embeddingWorkspaceProgress(workspaceId: string): Promise<RuntimeEmbeddingProgress>
   putWorkspaceArtifact(input: PutWorkspaceArtifactInput, body: Buffer): Promise<RuntimeWorkspaceArtifact>
   ensureWorkspaceBlobArtifact(input: EnsureWorkspaceBlobArtifactInput): Promise<RuntimeWorkspaceArtifact>
@@ -76,7 +79,6 @@ export declare class BackendRuntime {
   removeTeamLicenseV1(workspaceId: string): Promise<RuntimeLicenseChange | null>
   updateTeamLicenseRecurringV1(key: string, recurring: string): Promise<void>
   createTeamLicensePortalV1(workspaceId: string): Promise<string>
-  updateTeamLicenseSeatsV1(workspaceId: string): Promise<RuntimeLicenseSeatUpdateResult>
   checkLicensesV1(): Promise<RuntimeLicenseHealthResult>
   upsertAdminGrantV1(input: RuntimeAdminGrantInput): Promise<void>
   revokeAdminGrantV1(targetType: string, targetId: string): Promise<void>
@@ -124,9 +126,11 @@ export declare class BackendRuntime {
   abortStorageReservationV1(input: RuntimeStorageReservationMutation): Promise<boolean>
   reserveWorkspaceReviewSeatV1(input: RuntimeSeatReviewInput): Promise<boolean>
   activateWorkspaceSeatV1(input: RuntimeSeatActivationInput): Promise<boolean>
+  syncWorkspaceSeatsAfterRemovalV1(workspaceId: string): Promise<void>
   reserveWorkspaceSeatsV1(input: RuntimeSeatReservationInput): Promise<RuntimeSeatReservationDecision>
   reserveStorageQuotaV1(input: RuntimeStorageReservationInput): Promise<RuntimeStorageReservationDecision>
   getWorkspaceLifecycleActiveV1(): Promise<boolean>
+  getWorkspaceLifecycleStatusV1(workspaceId: string): Promise<WorkspaceLifecycleStatusV1>
   activateWorkspaceLifecycleV1(): Promise<boolean>
   listWorkspaceLifecycleMigrationCandidatesV1(afterWorkspaceId?: string | undefined | null): Promise<Array<string>>
   prepareWorkspaceLifecycleMigrationV1(workspaceId: string): Promise<WorkspaceLifecycleMigrationSourceV1>
@@ -167,6 +171,7 @@ export declare class StorageRuntime {
   stop(): Promise<void>
   runMigrations(): Promise<void>
   health(): Promise<StorageRuntimeHealth>
+  blobProvider(): string | null
   providerCapabilities(scope: string): Promise<StorageProviderCapabilities>
   isLocalStorage(scope: string): boolean
   uploadUrlConfig(scope: string): StorageUploadUrlConfig | null
@@ -1373,19 +1378,9 @@ export interface RuntimeEmbeddingProgress {
   embedded: number
 }
 
-export interface RuntimeEmbeddingQueueCounts {
-  pending: bigint | number
-  running: bigint | number
-  retryWait: bigint | number
-  ready: bigint | number
-  failed: bigint | number
+export interface RuntimeEmbeddingQueueSample {
   expiredLeases: bigint | number
   oldestPendingSeconds: bigint | number
-  activeVectorRows: bigint | number
-  inactiveVectorRows: bigint | number
-  indexBytes: bigint | number
-  retryingIndexes: bigint | number
-  maxIndexRetrySeconds: bigint | number
 }
 
 export interface RuntimeEmbeddingSourceContent {
@@ -1399,6 +1394,35 @@ export interface RuntimeEmbeddingSourceContent {
   name?: string
   truncated: boolean
   nextCursor?: string
+}
+
+export interface RuntimeEmbeddingStageMetrics {
+  count: number
+  micros: number
+}
+
+export interface RuntimeEmbeddingStages {
+  probe: RuntimeEmbeddingStageMetrics
+  claim: RuntimeEmbeddingStageMetrics
+  materialize: RuntimeEmbeddingStageMetrics
+  provider: RuntimeEmbeddingStageMetrics
+  commit: RuntimeEmbeddingStageMetrics
+  gc: RuntimeEmbeddingStageMetrics
+}
+
+export interface RuntimeEmbeddingWorkerMetrics {
+  stages: RuntimeEmbeddingStages
+  enabled: boolean
+  paused: boolean
+  activeSlots: number
+  documents: number
+  chunks: number
+  projectionFailures: number
+  indexFailures: number
+  terminalFailures: number
+  errors: number
+  timeouts: number
+  backpressure: number
 }
 
 export interface RuntimeEmbeddingWorkspaceState {
@@ -1448,11 +1472,6 @@ export interface RuntimeLicenseChange {
 export interface RuntimeLicenseHealthResult {
   changes: Array<RuntimeLicenseChange>
   transientFailure: boolean
-}
-
-export interface RuntimeLicenseSeatUpdateResult {
-  status: string
-  license?: RuntimeInstalledLicense
 }
 
 export interface RuntimeMailDeliveryQuotaDecision {
@@ -1957,4 +1976,9 @@ export interface WorkspaceLifecycleMigrationSourceV1 {
   bin?: Buffer
   completed: boolean
   rootStatus: string
+}
+
+export interface WorkspaceLifecycleStatusV1 {
+  active: boolean
+  completed: boolean
 }

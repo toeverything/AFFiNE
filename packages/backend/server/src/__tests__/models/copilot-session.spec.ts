@@ -1697,6 +1697,49 @@ test('should exclude BYOK provider usage from copilot quota cost', async t => {
   t.is(await copilotSession.countUserMessages(user.id), 1);
 });
 
+test('countUserMessages sums null/empty promptAction including soft-deleted sessions and returns 0 when empty', async t => {
+  const { copilotSession, db } = t.context;
+
+  t.is(await copilotSession.countUserMessages(user.id), 0);
+
+  await db.aiSession.createMany({
+    data: [
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: null,
+        messageCost: 2,
+      },
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: '',
+        messageCost: 3,
+      },
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: null,
+        messageCost: 4,
+        deletedAt: new Date(),
+      },
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: '',
+        messageCost: 5,
+        deletedAt: new Date(),
+      },
+    ],
+  });
+
+  t.is(await copilotSession.countUserMessages(user.id), 14);
+});
+
 test('should get sessions for title generation correctly', async t => {
   const { copilotSession, db } = t.context;
 
@@ -1708,12 +1751,18 @@ test('should get sessions for title generation correctly', async t => {
       await db.aiSession.update({
         where: { id },
         data: {
-          updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000 - index * 1000),
+          updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000 + index * 1000),
           messages: {
-            create: Array.from({ length: index + 1 }, (_, i) => ({
-              role: 'assistant',
-              content: `assistant message ${i}`,
-            })),
+            create: [
+              {
+                role: 'user',
+                content: `user message ${index}`,
+              },
+              ...Array.from({ length: index + 1 }, (_, i) => ({
+                role: 'assistant' as const,
+                content: `assistant message ${i}`,
+              })),
+            ],
           },
         },
       });
@@ -1766,6 +1815,37 @@ test('should get sessions for title generation correctly', async t => {
         });
       },
     },
+    {
+      reason: 'noUserMessages',
+      setupFn: async (id: string) => {
+        await createTestSession(t, { sessionId: id });
+        await db.aiSessionMessage.create({
+          data: {
+            sessionId: id,
+            role: 'assistant',
+            content: 'Assistant message only',
+          },
+        });
+      },
+    },
+    {
+      reason: 'olderThan24Hours',
+      setupFn: async (id: string) => {
+        await createTestSession(t, { sessionId: id });
+        await db.aiSession.update({
+          where: { id },
+          data: {
+            updatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+            messages: {
+              create: [
+                { role: 'user', content: 'Old user message' },
+                { role: 'assistant', content: 'Old assistant message' },
+              ],
+            },
+          },
+        });
+      },
+    },
   ];
 
   await Promise.all(
@@ -1777,6 +1857,10 @@ test('should get sessions for title generation correctly', async t => {
   const result = await copilotSession.toBeGenerateTitle();
   const concurrentlyVisible = await copilotSession.toBeGenerateTitle();
 
+  t.deepEqual(
+    result.map(session => session.id),
+    [sessionIds[1], sessionIds[0]]
+  );
   t.deepEqual(
     concurrentlyVisible.map(session => session.id),
     result.map(session => session.id)
@@ -1803,15 +1887,13 @@ test('should get sessions for title generation correctly', async t => {
     })
   );
 
-  t.snapshot(
-    {
-      total: result.length,
-      sessions: result.map(s => ({
-        assistantMessageCount: s._count.messages,
-        isValid: sessionIds.includes(s.id),
-      })),
-      onlyValidSessionsReturned: result.every(s => sessionIds.includes(s.id)),
-    },
-    'sessions for title generation results'
+  t.is(result.length, 2);
+  t.true(result.every(s => sessionIds.includes(s.id)));
+  t.deepEqual(
+    result.map(s => ({ userId: s.userId, workspaceId: s.workspaceId })),
+    [
+      { userId: user.id, workspaceId: workspace.id },
+      { userId: user.id, workspaceId: workspace.id },
+    ]
   );
 });

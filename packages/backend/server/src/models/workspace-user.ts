@@ -10,7 +10,7 @@ import { EventBus, NewOwnerIsNotActiveMember, PaginationInput } from '../base';
 import { BaseModel } from './base';
 import { WorkspaceRole, workspaceUserSelect } from './common';
 import {
-  countChargedWorkspaceUsers,
+  countOccupiedWorkspaceSeats,
   countWorkspaceUsers,
   findUserActiveWorkspaceRoles,
   hasSharedWorkspace,
@@ -347,6 +347,39 @@ export class WorkspaceUserModel extends BaseModel {
     return role?.user ?? null;
   }
 
+  async findOwners(workspaceIds: string[]) {
+    const uniqueIds = Array.from(new Set(workspaceIds));
+    const owners = new Map<
+      string,
+      NonNullable<Awaited<ReturnType<WorkspaceUserModel['findOwner']>>>
+    >();
+    if (uniqueIds.length === 0) {
+      return owners;
+    }
+
+    const roles = await this.db.workspaceMember.findMany({
+      select: {
+        workspaceId: true,
+        user: {
+          select: workspaceUserSelect,
+        },
+      },
+      where: {
+        workspaceId: { in: uniqueIds },
+        role: 'owner',
+        state: 'active',
+      },
+    });
+
+    for (const role of roles) {
+      if (!owners.has(role.workspaceId)) {
+        owners.set(role.workspaceId, role.user);
+      }
+    }
+
+    return owners;
+  }
+
   async getOwner(workspaceId: string) {
     const owner = await this.findOwner(workspaceId);
 
@@ -378,11 +411,8 @@ export class WorkspaceUserModel extends BaseModel {
     return await countWorkspaceUsers(this.db, workspaceId);
   }
 
-  /**
-   * Get the number of users those in the status should be charged in billing system in a workspace.
-   */
-  async chargedCount(workspaceId: string) {
-    return await countChargedWorkspaceUsers(this.db, workspaceId);
+  async occupiedCount(workspaceId: string) {
+    return await countOccupiedWorkspaceSeats(this.db, workspaceId);
   }
 
   async getUserActiveRoles(

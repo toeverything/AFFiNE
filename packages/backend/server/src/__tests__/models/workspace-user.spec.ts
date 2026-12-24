@@ -47,6 +47,53 @@ test('should set workspace owner', async t => {
   t.is(owner.id, user.id);
 });
 
+test('should batch-load active workspace owners and root doc existence', async t => {
+  const [owner1, owner2] = await module.create(Mockers.User, 2);
+  const [wsSnapshot, wsUpdate, wsEmpty] = await Promise.all([
+    module.create(Mockers.Workspace, { owner: { id: owner1.id } }),
+    module.create(Mockers.Workspace, { owner: { id: owner2.id } }),
+    module.create(Mockers.Workspace),
+  ]);
+
+  await db.snapshot.create({
+    data: {
+      workspaceId: wsSnapshot.id,
+      id: wsSnapshot.id,
+      blob: Buffer.from([0, 0]),
+      updatedAt: new Date(),
+    },
+  });
+  await db.update.create({
+    data: {
+      workspaceId: wsUpdate.id,
+      id: wsUpdate.id,
+      blob: Buffer.from([0, 0]),
+      createdAt: new Date(),
+    },
+  });
+
+  const owners = await models.workspaceUser.findOwners([
+    wsSnapshot.id,
+    wsUpdate.id,
+    wsEmpty.id,
+  ]);
+  t.is(owners.size, 2);
+  t.is(owners.get(wsSnapshot.id)?.id, owner1.id);
+  t.is(owners.get(wsUpdate.id)?.id, owner2.id);
+  t.false(owners.has(wsEmpty.id));
+  t.is((await models.workspaceUser.findOwners([])).size, 0);
+
+  const initialized = await models.doc.existsRootDocs([
+    wsSnapshot.id,
+    wsUpdate.id,
+    wsEmpty.id,
+  ]);
+  t.true(initialized.has(wsSnapshot.id));
+  t.true(initialized.has(wsUpdate.id));
+  t.false(initialized.has(wsEmpty.id));
+  t.is((await models.doc.existsRootDocs([])).size, 0);
+});
+
 test('should transfer workespace owner', async t => {
   const [user, user2] = await module.create(Mockers.User, 2);
   const workspace = await module.create(Mockers.Workspace, {

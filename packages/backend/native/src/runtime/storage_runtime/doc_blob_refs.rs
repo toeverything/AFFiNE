@@ -8,6 +8,7 @@ use super::{
 };
 
 pub(super) const PARSER_VERSION: i32 = 3;
+const DOC_BLOB_REF_INSERT_CHUNK_SIZE: usize = 500;
 
 type ExtractedRef = doc_loader::BlobRef;
 
@@ -44,22 +45,34 @@ pub(super) async fn retained_doc_ids(connection: &mut PgConnection, workspace_id
   Ok(ids)
 }
 
-pub(super) const DOC_BLOB_SOURCES_SQL: &str = r#"
-  SELECT guid AS doc_id,blob,updated_at AS timestamp,'snapshot'::text AS kind,
-         NULL::timestamptz AS expired_at,encode(sha256(blob),'hex') AS digest
+macro_rules! doc_blob_sources_sql {
+  ($blob:literal) => { concat!(r#"
+  SELECT guid AS doc_id,"#, $blob, r#"updated_at AS timestamp,'snapshot'::text AS kind,
+         NULL::timestamptz AS expired_at,
+         concat('meta-v1:',(extract(epoch FROM updated_at)*1000000)::bigint,':',octet_length(blob)) AS digest
   FROM snapshots WHERE workspace_id=$1 AND ($2::text IS NULL OR guid=$2)
   UNION ALL
-  SELECT guid,blob,created_at,'update',NULL::timestamptz,encode(sha256(blob),'hex')
+  SELECT guid,"#, $blob, r#"created_at,'update',NULL::timestamptz,
+         concat('meta-v1:',(extract(epoch FROM created_at)*1000000)::bigint,':',octet_length(blob))
   FROM updates WHERE workspace_id=$1 AND ($2::text IS NULL OR guid=$2)
   UNION ALL
-  SELECT guid,blob,timestamp,'history',expired_at,encode(sha256(blob),'hex')
+  SELECT guid,"#, $blob, r#"timestamp,'history',expired_at,
+         concat('meta-v1:',(extract(epoch FROM timestamp)*1000000)::bigint,':',(extract(epoch FROM expired_at)*1000000)::bigint,':',octet_length(blob))
   FROM snapshot_histories
   WHERE workspace_id=$1 AND ($2::text IS NULL OR guid=$2) AND expired_at>CURRENT_TIMESTAMP
-"#;
+"#) };
+}
+pub(super) const DOC_BLOB_SOURCES_META_SQL: &str = doc_blob_sources_sql!("");
+pub(super) const DOC_BLOB_SOURCES_SQL: &str = doc_blob_sources_sql!("blob,");
 pub(super) const SOURCE_FINGERPRINT_SQL: &str = r#"
   encode(sha256(convert_to(COALESCE(string_agg(
-    jsonb_build_array(kind,extract(epoch from timestamp),extract(epoch from expired_at),digest)::text,
-    ',' ORDER BY kind,timestamp,digest
+    jsonb_build_array(
+      kind,
+      (extract(epoch FROM timestamp)*1000000)::bigint,
+      (extract(epoch FROM expired_at)*1000000)::bigint,
+      digest
+    )::text,
+    ',' ORDER BY kind,timestamp,expired_at NULLS FIRST,digest
   ),''),'UTF8')),'hex')
 "#;
 
@@ -201,15 +214,19 @@ pub(super) async fn replace_doc_refs(
   doc_id: &str,
   source_revision: DateTime<Utc>,
   source_fingerprint: &str,
-  refs: Vec<ExtractedRef>,
+  mut refs: Vec<ExtractedRef>,
 ) -> RuntimeResult<Option<(i64, i64)>> {
   use sqlx::Connection;
+  refs.sort_by(|left, right| {
+    (&left.blob_key, &left.block_id, &left.flavour).cmp(&(&right.blob_key, &right.block_id, &right.flavour))
+  });
+  refs.dedup_by(|left, right| left.blob_key == right.blob_key && left.block_id == right.block_id);
   let mut tx = connection
     .begin()
     .await
     .map_err(|err| RuntimeError::database("begin blob ref projection", err))?;
   let fingerprint_query =
-    format!("WITH sources AS ({DOC_BLOB_SOURCES_SQL}) SELECT {SOURCE_FINGERPRINT_SQL} FROM sources");
+    format!("WITH sources AS ({DOC_BLOB_SOURCES_META_SQL}) SELECT {SOURCE_FINGERPRINT_SQL} FROM sources");
   let current_fingerprint: String = sqlx::query_scalar(&fingerprint_query)
     .bind(workspace_id)
     .bind(doc_id)
@@ -227,12 +244,25 @@ pub(super) async fn replace_doc_refs(
     .map_err(|err| RuntimeError::database("Doc blob refs delete failed", err))?
     .rows_affected() as i64;
   let mut written = 0;
-  for reference in refs {
+  for chunk in refs.chunks(DOC_BLOB_REF_INSERT_CHUNK_SIZE) {
+    let blob_keys = chunk
+      .iter()
+      .map(|reference| reference.blob_key.as_str())
+      .collect::<Vec<_>>();
+    let block_ids = chunk
+      .iter()
+      .map(|reference| reference.block_id.as_str())
+      .collect::<Vec<_>>();
+    let flavours = chunk
+      .iter()
+      .map(|reference| reference.flavour.as_str())
+      .collect::<Vec<_>>();
     written += sqlx::query(
       r#"
       INSERT INTO doc_blob_refs
         (workspace_id, doc_id, blob_key, block_id, flavour, snapshot_updated_at, parser_version, status, error)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, 'fresh', NULL)
+      SELECT $1, $2, r.blob_key, r.block_id, r.flavour, $6, $7, 'fresh', NULL
+      FROM UNNEST($3::text[], $4::text[], $5::text[]) AS r(blob_key, block_id, flavour)
       ON CONFLICT (workspace_id, doc_id, blob_key, block_id) DO UPDATE
         SET flavour = EXCLUDED.flavour,
             snapshot_updated_at = EXCLUDED.snapshot_updated_at,
@@ -244,9 +274,9 @@ pub(super) async fn replace_doc_refs(
     )
     .bind(workspace_id)
     .bind(doc_id)
-    .bind(reference.blob_key)
-    .bind(reference.block_id)
-    .bind(reference.flavour)
+    .bind(&blob_keys)
+    .bind(&block_ids)
+    .bind(&flavours)
     .bind(source_revision)
     .bind(PARSER_VERSION)
     .execute(&mut *tx)
@@ -374,10 +404,6 @@ async fn rebuild_doc_blob_refs_inner(
       }
     }
   }
-  refs.sort_by(|left, right| {
-    (&left.blob_key, &left.block_id, &left.flavour).cmp(&(&right.blob_key, &right.block_id, &right.flavour))
-  });
-  refs.dedup_by(|left, right| left.blob_key == right.blob_key && left.block_id == right.block_id);
   let Some((written, deleted)) =
     replace_doc_refs(connection, workspace_id, doc_id, revision, &source_fingerprint, refs).await?
   else {

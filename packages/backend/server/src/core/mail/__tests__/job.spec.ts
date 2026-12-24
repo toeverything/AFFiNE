@@ -4,7 +4,7 @@ import Sinon from 'sinon';
 
 import { Mockers } from '../../../__tests__/mocks';
 import { createTestingModule } from '../../../__tests__/utils';
-import { URLHelper } from '../../../base';
+import { ConfigFactory, URLHelper } from '../../../base';
 import { Models } from '../../../models';
 import { BackendRuntimeProvider } from '../../backend-runtime';
 import { DocReader } from '../../doc';
@@ -379,4 +379,26 @@ test('should delete retained anonymized terminal rows on worker tick', async t =
   await mailJob.sendPendingMails();
 
   t.is(await db.mailDelivery.count({ where: { id: row.id } }), 0);
+});
+
+test('mail ticks send and clean up with either metrics setting', async t => {
+  const factory = module.get(ConfigFactory);
+  const previous = factory.config.metrics.enabled;
+  const claim = Sinon.spy(models.mailDelivery, 'claimReady');
+  const cleanup = Sinon.spy(models.mailDelivery, 'deleteAnonymizedBefore');
+  const snapshot = Sinon.spy(models.mailDelivery, 'metricsSnapshot');
+  try {
+    for (const enabled of [false, true, false]) {
+      claim.resetHistory();
+      cleanup.resetHistory();
+      snapshot.resetHistory();
+      factory.override({ metrics: { enabled } });
+      await mailJob.sendPendingMails();
+      t.true(claim.calledOnce);
+      t.true(cleanup.calledOnce);
+      t.is(snapshot.callCount, Number(enabled));
+    }
+  } finally {
+    factory.override({ metrics: { enabled: previous } });
+  }
 });

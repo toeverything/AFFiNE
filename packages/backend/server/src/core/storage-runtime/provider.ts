@@ -83,6 +83,10 @@ export class StorageRuntimeProvider
     return await this.runtime.health();
   }
 
+  blobProvider(): string | null {
+    return this.runtime.blobProvider();
+  }
+
   async runMigrations() {
     await this.runMigrationsOnce();
   }

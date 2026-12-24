@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use napi::{Error, Result, Status, bindgen_prelude::Buffer};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
 
 use super::{
   BackendRuntime, EntitlementWrite, RuntimeEntitlementTarget, RuntimeError, RuntimeResult, affine_pro_public_key,
@@ -192,7 +192,7 @@ impl BackendRuntime {
     .await
     .map_err(|e| RuntimeError::database("install license row", e))?;
     revoke_workspace_entitlements(&mut tx, &input.workspace_id, now).await?;
-    upsert(&mut tx,EntitlementWrite{target:&target,source:"selfhost_license",subject_id:claims.license_id(),plan:claims.plan_name(),status:"active",quantity:Some(claims.seat_quantity()),payload:Some(normalized.as_ref()),metadata:serde_json::json!({"recurring":recurring,"validateKey":input.validate_key,"variant":variant,"errorCode":null,"errorMessage":null}),starts_at:None,expires_at:claims.expires_at(),grace_until:None},now).await?;
+    upsert(&mut tx,EntitlementWrite{target:&target,source:"selfhost_license",subject_id:claims.license_id(),plan:claims.plan_name(),status:"active",quantity:Some(claims.seat_quantity()),payload:Some(normalized.as_ref()),metadata:serde_json::json!({"recurring":recurring,"validateKey":input.validate_key,"variant":variant,"errorCode":null,"errorMessage":null}),issued_at: Some(claims.issued_at()),starts_at:None,expires_at:claims.expires_at(),grace_until:None},now).await?;
     apply_transitions(&mut tx, &before, deployment, now).await?;
     tx.commit()
       .await
@@ -203,51 +203,63 @@ impl BackendRuntime {
 
   pub(super) async fn refresh_license_v1(
     &self,
+    connection: &mut PgConnection,
     input: RuntimeLicenseRefreshInput,
   ) -> Result<Option<RuntimeInstalledLicense>> {
-    let pool = self.pool().await?;
     let current: bool = sqlx::query_scalar(
       "SELECT EXISTS(SELECT 1 FROM installed_licenses WHERE workspace_id=$1 AND key=$2 AND validate_key=$3)",
     )
     .bind(&input.workspace_id)
     .bind(&input.key)
     .bind(&input.expected_validate_key)
-    .fetch_one(&pool)
+    .fetch_one(&mut *connection)
     .await
     .map_err(|e| RuntimeError::database("check license refresh generation", e))?;
     if !current {
       return Ok(None);
     }
     let identity = verify(&input.license, &input.workspace_id, Utc::now())?;
-    let mut tx = pool
+    let mut tx = connection
       .begin()
       .await
       .map_err(|e| RuntimeError::database("begin license refresh", e))?;
     let owners = lock_license(&mut tx, &input.workspace_id, Some(identity.license_id())).await?;
     let now = load_decision_time(&mut tx, "license refresh clock").await?;
     let claims = verify(&input.license, &input.workspace_id, now)?;
-    let active_subjects: Vec<String> = sqlx::query_scalar(
-      "SELECT subject_id FROM entitlements WHERE source='selfhost_license' AND target_type='workspace' AND \
-       target_id=$1 AND status IN ('active','grace') AND subject_id IS NOT NULL ORDER BY subject_id",
+    let entitlements = sqlx::query(
+      "SELECT subject_id,
+          (status='revoked' OR issued_at>$3::timestamptz(3)
+            OR (issued_at=$3::timestamptz(3) AND quantity IS DISTINCT FROM $4)) AS outdated,
+          CASE WHEN issued_at IS NULL THEN signed_payload END AS legacy_payload,
+          LEAST(updated_at, expires_at - INTERVAL '1 millisecond') AS verification_time
+       FROM entitlements WHERE source='selfhost_license' AND target_type='workspace' AND target_id=$1
+         AND (subject_id=$2 OR (status IN ('active','grace') AND subject_id IS NOT NULL))",
     )
     .bind(&input.workspace_id)
+    .bind(&input.key)
+    .bind(claims.issued_at())
+    .bind(claims.seat_quantity())
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| RuntimeError::database("verify refreshed license identity", e))?;
-    if claims.license_id() != input.key || active_subjects.iter().any(|subject| subject != &input.key) {
+    .map_err(|e| RuntimeError::database("check refreshed license identity and issue time", e))?;
+    if claims.license_id() != input.key
+      || entitlements
+        .iter()
+        .any(|row| row.get::<String, _>("subject_id") != input.key)
+    {
       return Err(Error::new(Status::InvalidArg, "license_identity_changed"));
     }
-    let revoked: bool = sqlx::query_scalar(
-      "SELECT EXISTS(SELECT 1 FROM entitlements WHERE source='selfhost_license' AND subject_id=$1 AND \
-       target_type='workspace' AND target_id=$2 AND status='revoked')",
-    )
-    .bind(&input.key)
-    .bind(&input.workspace_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("check explicit license revocation", error))?;
-    if revoked {
-      return Ok(None);
+    for row in entitlements {
+      if row.get::<Option<bool>, _>("outdated") == Some(true) {
+        return Ok(None);
+      }
+      if let Some(payload) = row.get::<Option<Vec<u8>>, _>("legacy_payload")
+        && let Ok(previous) = verify(&payload, &input.workspace_id, row.get("verification_time"))
+        && (previous.issued_at() > claims.issued_at()
+          || (previous.issued_at() == claims.issued_at() && previous.seat_quantity() != claims.seat_quantity()))
+      {
+        return Ok(None);
+      }
     }
     let recurring = &input.recurring;
     let targets = vec![RuntimeEntitlementTarget {
@@ -272,7 +284,7 @@ impl BackendRuntime {
     .await
     .map_err(|e| RuntimeError::database("refresh installed license", e))?;
     let Some(row) = row else { return Ok(None) };
-    upsert(&mut tx,EntitlementWrite{target:&targets[0],source:"selfhost_license",subject_id:claims.license_id(),plan:claims.plan_name(),status:"active",quantity:Some(claims.seat_quantity()),payload:Some(input.license.as_ref()),metadata:serde_json::json!({"recurring":recurring,"validateKey":input.expected_validate_key,"variant":null,"errorCode":null,"errorMessage":null}),starts_at:None,expires_at:claims.expires_at(),grace_until:None},now).await?;
+    upsert(&mut tx,EntitlementWrite{target:&targets[0],source:"selfhost_license",subject_id:claims.license_id(),plan:claims.plan_name(),status:"active",quantity:Some(claims.seat_quantity()),payload:Some(input.license.as_ref()),metadata:serde_json::json!({"recurring":recurring,"validateKey":input.expected_validate_key,"variant":null,"errorCode":null,"errorMessage":null}),issued_at: Some(claims.issued_at()),starts_at:None,expires_at:claims.expires_at(),grace_until:None},now).await?;
     apply_transitions(&mut tx, &before, deployment, now).await?;
     tx.commit()
       .await

@@ -262,6 +262,14 @@ e2e(
         version ? generation : undefined
       );
     }
+    for (const direction of ['expand', 'shrink']) {
+      await app
+        .POST('/api/team/v1/licenses/key/seats')
+        .set('x-validate-key', generation)
+        .send({ seats: 12, direction })
+        .expect(201);
+      t.is(command.lastCall.args[0].direction, direction);
+    }
     for (const reason of [
       'payment_busy',
       'license_private_key_missing',
@@ -294,6 +302,16 @@ e2e(
       .send({ recurring: 'monthly' })
       .expect(400);
     t.is(unchanged.body.name, 'INVALID_LICENSE_UPDATE_PARAMS');
+    command.rejects(new Error('subscription_is_not_renewable'));
+    for (const version of ['', '/v1']) {
+      const declined = await app
+        .POST(`/api/team${version}/licenses/key/seats`)
+        .set('x-validate-key', generation)
+        .send({ seats: 12 })
+        .expect(400);
+      t.is(declined.body.name, 'INVALID_LICENSE_UPDATE_PARAMS');
+      t.is(declined.body.data.reason, 'subscription_is_not_renewable');
+    }
     command.resetHistory();
     await app.POST('/api/team/v1/licenses/key/deactivate').expect(400);
     t.false(command.called);

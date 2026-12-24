@@ -14,6 +14,12 @@ use super::{
 };
 
 #[napi_derive::napi(object)]
+pub struct WorkspaceLifecycleStatusV1 {
+  pub active: bool,
+  pub completed: bool,
+}
+
+#[napi_derive::napi(object)]
 pub struct WorkspaceLifecycleMigrationSourceV1 {
   pub revision: String,
   pub bin: Option<Buffer>,
@@ -60,6 +66,22 @@ pub(in crate::runtime) async fn completed(connection: &mut PgConnection, workspa
   .map_err(|error| RuntimeError::database("load workspace lifecycle migration", error))
 }
 
+async fn workspace_lifecycle_status(
+  pool: &sqlx::PgPool,
+  workspace_id: &str,
+) -> RuntimeResult<WorkspaceLifecycleStatusV1> {
+  let (active, completed): (bool, bool) = sqlx::query_as(
+    "SELECT EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' \
+     AND scope='global' AND status='active'), EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints WHERE \
+     kind='workspace_doc_lifecycle' AND scope=$1 AND status='completed')",
+  )
+  .bind(workspace_id)
+  .fetch_one(pool)
+  .await
+  .map_err(|error| RuntimeError::database("load workspace lifecycle status", error))?;
+  Ok(WorkspaceLifecycleStatusV1 { active, completed })
+}
+
 pub(in crate::runtime) async fn ensure_migration_active(connection: &mut PgConnection) -> RuntimeResult<()> {
   if !workspace_lifecycle_active_in(connection).await? {
     return Err(RuntimeError::invalid_state("workspace_lifecycle_not_active"));
@@ -78,6 +100,12 @@ impl BackendRuntime {
       .await
       .map_err(|error| RuntimeError::database("acquire workspace lifecycle connection", error))?;
     Ok(workspace_lifecycle_active_in(&mut connection).await?)
+  }
+
+  #[napi]
+  pub async fn get_workspace_lifecycle_status_v1(&self, workspace_id: String) -> Result<WorkspaceLifecycleStatusV1> {
+    let pool = self.pool().await?;
+    Ok(workspace_lifecycle_status(&pool, &workspace_id).await?)
   }
 
   #[napi]
@@ -117,6 +145,19 @@ impl BackendRuntime {
     workspace_id: String,
   ) -> Result<WorkspaceLifecycleMigrationSourceV1> {
     let pool = self.pool().await?;
+    let status = workspace_lifecycle_status(&pool, &workspace_id).await?;
+    if !status.active {
+      return Err(RuntimeError::invalid_state("workspace_lifecycle_not_active").into());
+    }
+    if status.completed {
+      return Ok(WorkspaceLifecycleMigrationSourceV1 {
+        revision: String::new(),
+        bin: None,
+        completed: true,
+        root_status: "completed".into(),
+      });
+    }
+
     let mut transaction = pool
       .begin()
       .await

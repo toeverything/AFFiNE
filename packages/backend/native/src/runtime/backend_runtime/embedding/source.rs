@@ -244,17 +244,18 @@ async fn queue_active_projection(
   Ok(())
 }
 
-pub(super) async fn reconcile_artifacts(pool: &PgPool) -> RuntimeResult<u64> {
+pub(super) async fn reconcile_artifacts(connection: &mut sqlx::PgConnection) -> RuntimeResult<u64> {
   sqlx::query(
     r#"UPDATE embedding_sources source SET deleted_at=now(),updated_at=now()
-    WHERE source.source_kind='artifact' AND source.deleted_at IS NULL AND NOT EXISTS(
+    WHERE source.source_kind='artifact' AND source.deleted_at IS NULL
+      AND NOT EXISTS(
       SELECT 1 FROM workspace_artifacts artifact
       WHERE artifact.workspace_id=source.workspace_id
-        AND artifact.id::text=source.source_key
+        AND artifact.id=CASE WHEN pg_input_is_valid(source.source_key,'uuid') THEN source.source_key::uuid END
         AND artifact.status='ready'
     )"#,
   )
-  .execute(pool)
+  .execute(connection)
   .await
   .map(|result| result.rows_affected())
   .map_err(|error| RuntimeError::database("reconcile artifact embedding sources failed", error))

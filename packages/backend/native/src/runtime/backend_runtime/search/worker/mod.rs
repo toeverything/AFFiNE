@@ -29,10 +29,10 @@ use anti_entropy::{
 };
 use document::upsert_document;
 use inventory::{DocumentReconcilePhase, reconcile_documents};
-pub(super) use workspace::reconcile_workspace;
+pub(super) use workspace::{WorkspaceReconcileOutcome, reconcile_workspace};
 use workspace_state::{
   WorkspacePhase, checkpoint_workspace, checkpoint_workspace_after, claim_workspace, complete_workspace,
-  delete_workspace_state, mark_workspace_failed, renew_workspace_lease,
+  delete_workspace_state, mark_workspace_failed, release_workspace_lease, renew_workspace_lease,
 };
 
 use super::{

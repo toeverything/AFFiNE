@@ -25,6 +25,7 @@ mod write;
 
 use app_store::{AppStoreTransaction, locate_app_store_transaction, recover_app_store_purchase};
 use apply::{PaymentApplyError, PaymentApplyResult, apply_payment_snapshot};
+pub(super) use command::elastic_cloud_subscription;
 use command::{refresh_subscriptions_user, validate_identity, validate_target};
 use connection::{PaymentConnection, PaymentScope, required_scope_expansion};
 use financial_reconcile::reconcile_one_financial;

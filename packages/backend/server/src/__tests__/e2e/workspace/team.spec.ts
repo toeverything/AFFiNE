@@ -1,15 +1,22 @@
 import {
+  createCheckoutSessionMutation,
+  grantWorkspaceTeamMemberMutation,
   inviteByEmailsMutation,
+  Permission,
   publishPageMutation,
   revokeMemberPermissionMutation,
   revokePublicPageMutation,
+  SubscriptionPlan as CheckoutPlan,
+  SubscriptionRecurring as CheckoutRecurring,
   WorkspaceMemberStatus,
 } from '@affine/graphql';
+import Sinon from 'sinon';
 
 import { BackendRuntimeProvider } from '../../../core/backend-runtime';
 import { EntitlementService } from '../../../core/entitlement';
 import { QuotaService } from '../../../core/quota/service';
 import { WorkspaceRole } from '../../../models';
+import { SubscriptionService } from '../../../plugins/payment/service';
 import {
   SubscriptionPlan,
   SubscriptionRecurring,
@@ -116,6 +123,67 @@ teamE2E('should reject invitations beyond the charged seat limit', async t => {
     }),
     { message: /No more seat available/ }
   );
+});
+
+teamE2E('should sync billing only when a seat is removed', async t => {
+  const { owner, workspace, writer, external } = await createTeamWorkspace(4);
+  const pending = await app.create(Mockers.User);
+  await app.create(Mockers.WorkspaceUser, {
+    workspaceId: workspace.id,
+    userId: pending.id,
+    status: WorkspaceMemberStatus.Pending,
+  });
+  await app.create(Mockers.WorkspaceUser, {
+    workspaceId: workspace.id,
+    userId: external.id,
+    status: WorkspaceMemberStatus.UnderReview,
+    kind: 'link',
+  });
+
+  const sync = Sinon.spy(
+    app.get(BackendRuntimeProvider),
+    'syncWorkspaceSeatsAfterRemovalV1'
+  );
+  t.teardown(() => sync.restore());
+  await app.login(owner);
+  const quota = app.get(QuotaService);
+  t.is((await quota.getWorkspaceSeatQuota(workspace.id)).memberCount, 4);
+  t.is(await app.models.workspaceUser.occupiedCount(workspace.id), 4);
+  const checkout = Sinon.stub(
+    app.get(SubscriptionService),
+    'checkout'
+  ).resolves({
+    id: 'session',
+    url: 'https://billing.example/checkout',
+  });
+  t.teardown(() => checkout.restore());
+  await app.gql({
+    query: createCheckoutSessionMutation,
+    variables: {
+      input: {
+        args: { workspaceId: workspace.id },
+        plan: CheckoutPlan.Team,
+        recurring: CheckoutRecurring.Monthly,
+        successCallbackLink: '/',
+      },
+    },
+  });
+  t.is(checkout.firstCall.args[1].quantity, 4);
+
+  await app.gql({
+    query: grantWorkspaceTeamMemberMutation,
+    variables: {
+      workspaceId: workspace.id,
+      userId: writer.id,
+      permission: Permission.Admin,
+    },
+  });
+  t.true(await revokeMember(workspace.id, external.id));
+  t.is(sync.callCount, 0);
+
+  t.true(await revokeMember(workspace.id, pending.id));
+  t.true(await revokeMember(workspace.id, writer.id));
+  t.deepEqual(sync.args, [[workspace.id], [workspace.id]]);
 });
 
 teamE2E(

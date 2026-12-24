@@ -48,11 +48,11 @@ enum PaymentCommand {
     intent_id: String,
   },
   UpdateQuantity {
-    actor_user_id: Option<String>,
     validate_key: Option<String>,
     #[serde(flatten)]
     target: SubscriptionTarget,
     quantity: u32,
+    direction: Option<crate::license::SeatQuantityDirection>,
     intent_id: String,
   },
   AppStorePurchase {
@@ -199,19 +199,18 @@ impl PaymentRuntime {
           .await
       }
       PaymentCommand::UpdateQuantity {
-        actor_user_id,
         validate_key,
         target,
         quantity,
+        direction,
         intent_id,
       } => {
         self
           .update_quantity(
             changes,
-            actor_user_id.as_deref(),
             validate_key.as_deref(),
             &target,
-            quantity,
+            QuantityChange::Exact(quantity, direction),
             &intent_id,
           )
           .await

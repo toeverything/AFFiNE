@@ -5,10 +5,11 @@ import { AiJobStatus } from '@prisma/client';
 import test from 'ava';
 import Sinon from 'sinon';
 
-import { AccessDenied } from '../../base';
+import { AccessDenied, BadRequest } from '../../base';
 import { llmValidateContract } from '../../native';
 import { CopilotTranscriptionProcessor } from '../../plugins/copilot/transcript/processor';
 import { buildLegacyProjection } from '../../plugins/copilot/transcript/projection';
+import { CopilotTranscriptionResolver } from '../../plugins/copilot/transcript/resolver';
 import { CopilotTranscriptionRetryService } from '../../plugins/copilot/transcript/retry';
 import { TranscriptPayloadSchema } from '../../plugins/copilot/transcript/schema';
 import { CopilotTranscriptionService } from '../../plugins/copilot/transcript/service';
@@ -388,6 +389,36 @@ for (const status of ['ready', 'settled']) {
     );
   });
 }
+
+test('personal workspace audio transcription submission returns HTTP 400', async t => {
+  const submitTask = Sinon.stub();
+  const resolver = new CopilotTranscriptionResolver(
+    {
+      transcriptSubmission: Sinon.stub().resolves('personal'),
+    } as never,
+    { submitTask } as never
+  );
+
+  const resolverError = await t.throwsAsync(
+    () =>
+      resolver.submitTranscriptTask(
+        { id: 'user-1' } as never,
+        'local-workspace-nanoid',
+        'blob-1',
+        {
+          createReadStream: () => Readable.from([Buffer.from('audio')]),
+        } as never,
+        null,
+        null
+      ),
+    {
+      instanceOf: BadRequest,
+      message: "Local workspaces don't support audio transcription.",
+    }
+  );
+  t.is(resolverError?.status, 400);
+  Sinon.assert.notCalled(submitTask);
+});
 
 for (const scenario of [
   ...(

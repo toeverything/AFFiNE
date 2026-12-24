@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::{
   super::{BackendRuntime, RuntimeError, RuntimeResult, napi_error},
-  PermissionAuthorizer, StorageOperation, chargeable_invitation_statuses, final_storage_locator,
-  invalidate_storage_usage, lock_subject, storage_usage, temporary_storage_locator,
+  PermissionAuthorizer, StorageOperation, final_storage_locator, invalidate_storage_usage, lock_subject, storage_usage,
+  temporary_storage_locator,
 };
 use crate::runtime::{
   object_storage::types::ObjectMetadata,
@@ -80,18 +80,7 @@ impl BackendRuntime {
         }
         .map_err(|error| RuntimeError::database("load storage reservation", error))?;
         let used = storage_usage(&mut tx, &input.workspace_id, &subject, deployment, now).await?;
-        let chargeable_statuses = chargeable_invitation_statuses();
-        let charged_seats: i64 = sqlx::query_scalar(
-          r#"SELECT
-          (SELECT count(*) FROM workspace_members WHERE workspace_id=$1 AND state='active')
-          + (SELECT count(*) FROM workspace_invitations WHERE workspace_id=$1
-            AND status::text = ANY($2))"#,
-        )
-        .bind(&input.workspace_id)
-        .bind(chargeable_statuses.as_slice())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|error| RuntimeError::database("load strict storage seat usage", error))?;
+        let charged_seats = super::occupied_seats(&mut *tx, &input.workspace_id).await?;
         let mut resume_id = None;
         let ledger = if let Some(existing) = existing.as_ref() {
           let deleted = existing.get::<Option<DateTime<Utc>>, _>("deleted_at").is_some();

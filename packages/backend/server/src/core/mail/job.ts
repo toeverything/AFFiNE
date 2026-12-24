@@ -37,7 +37,9 @@ export class MailJob {
   async sendPendingMails() {
     await this.processReadyDeliveries();
     await this.cleanupRetainedDeliveries();
-    await this.recordDeliveryMetrics();
+    if (this.config.metrics.enabled) {
+      await this.recordDeliveryMetrics();
+    }
   }
 
   async processReadyDeliveries(

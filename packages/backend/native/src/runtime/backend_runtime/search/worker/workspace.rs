@@ -4,7 +4,8 @@ use super::{
   ActiveGeneration, DOCUMENT_LEASE_SECONDS, DocumentReconcilePhase, RECONCILE_BATCH, SearchProvider, SearchTable,
   WorkspacePhase, WorkspaceReconcileContext, WorkspaceStep, checkpoint_workspace, checkpoint_workspace_after,
   claim_workspace, complete_workspace, delete_workspace_state, mark_workspace_failed, reconcile_documents,
-  reconcile_stale_provider_rows, renew_workspace_lease, sweep_deleted_workspace, upsert_document,
+  reconcile_stale_provider_rows, release_workspace_lease, renew_workspace_lease, sweep_deleted_workspace,
+  upsert_document,
 };
 use crate::{
   runtime::{RuntimeError, RuntimeResult},
@@ -21,13 +22,20 @@ const DUE_DOCUMENT_PUBLICATION_BATCH_SQL: &str = r#"SELECT doc_id
          OR target_permission_version <> published_permission_version)
        AND ($3::text IS NULL OR doc_id > $3)
      ORDER BY doc_id LIMIT $4"#;
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::runtime::backend_runtime::search) enum WorkspaceReconcileOutcome {
+  Unclaimed,
+  Progress,
+  DeferredDelete,
+}
+
 pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,
   remote: Option<&SearchProvider>,
   generation: &ActiveGeneration,
   workspace_id: &str,
-) -> RuntimeResult<bool> {
+) -> RuntimeResult<WorkspaceReconcileOutcome> {
   sqlx::query(
     r#"INSERT INTO search_projection.workspace_states(generation_id,workspace_id)
        VALUES ($1,$2) ON CONFLICT DO NOTHING"#,
@@ -39,7 +47,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
   .map_err(|error| RuntimeError::database("ensure search workspace state", error))?;
 
   let Some(claim) = claim_workspace(pool, generation.id, workspace_id).await? else {
-    return Ok(false);
+    return Ok(WorkspaceReconcileOutcome::Unclaimed);
   };
   let context = WorkspaceReconcileContext {
     pool,
@@ -50,8 +58,42 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
     fence: claim.fence,
   };
 
+  let result = reconcile_claimed_workspace(&context, claim).await;
+  if result.is_err() {
+    let _ = release_workspace_lease(pool, generation.id, workspace_id, context.fence).await;
+  }
+  result
+}
+
+async fn reconcile_claimed_workspace(
+  context: &WorkspaceReconcileContext<'_>,
+  claim: super::workspace_state::WorkspaceClaim,
+) -> RuntimeResult<WorkspaceReconcileOutcome> {
+  let WorkspaceReconcileContext {
+    pool,
+    embedded,
+    remote,
+    generation,
+    workspace_id,
+    ..
+  } = *context;
   if let WorkspacePhase::Deleted { table, quiet } = claim.progress.phase.clone() {
-    match sweep_deleted_workspace(&context, table, quiet).await? {
+    let step = match sweep_deleted_workspace(context, table, quiet).await {
+      Err(RuntimeError::SearchProviderUnavailable) => {
+        checkpoint_workspace_after(
+          pool,
+          generation.id,
+          workspace_id,
+          claim.fence,
+          claim.progress.value(),
+          60,
+        )
+        .await?;
+        return Ok(WorkspaceReconcileOutcome::DeferredDelete);
+      }
+      result => result?,
+    };
+    match step {
       WorkspaceStep::Continue(progress) => {
         checkpoint_workspace(
           pool,
@@ -77,11 +119,11 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         delete_workspace_state(pool, generation.id, workspace_id, claim.fence).await?;
       }
     }
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   if let WorkspacePhase::Stale { table, cursor } = claim.progress.phase.clone() {
-    match reconcile_stale_provider_rows(&context, table, cursor).await? {
+    match reconcile_stale_provider_rows(context, table, cursor).await? {
       WorkspaceStep::Continue(progress) => {
         checkpoint_workspace(
           pool,
@@ -91,7 +133,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
           claim.progress.with_phase(progress).value(),
         )
         .await?;
-        return Ok(true);
+        return Ok(WorkspaceReconcileOutcome::Progress);
       }
       WorkspaceStep::Quiet(_) => unreachable!("stale reconciliation does not schedule a quiet period"),
       WorkspaceStep::Complete => {}
@@ -105,12 +147,12 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       claim.fence,
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   if let WorkspacePhase::Source { after_doc_id } = claim.progress.phase.clone() {
     match reconcile_documents(
-      &context,
+      context,
       claim.progress.captured_permission_version,
       after_doc_id,
       DocumentReconcilePhase::Source,
@@ -126,13 +168,13 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
           claim.progress.with_phase(progress).value(),
         )
         .await?;
-        return Ok(true);
+        return Ok(WorkspaceReconcileOutcome::Progress);
       }
       Ok(WorkspaceStep::Quiet(_)) => unreachable!("source reconciliation does not schedule a quiet period"),
       Ok(WorkspaceStep::Complete) => {}
       Err(error) if error.is_permanent_search_source() => {
         mark_workspace_failed(pool, generation.id, workspace_id, claim.fence).await?;
-        return Ok(true);
+        return Ok(WorkspaceReconcileOutcome::Progress);
       }
       Err(error) => return Err(error),
     }
@@ -150,7 +192,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         .value(),
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   let (mut after_publication_doc_id, after_doc_id, scan_workspace) = match claim.progress.phase.clone() {
@@ -178,7 +220,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       .try_get("doc_id")
       .map_err(|error| RuntimeError::database("decode due search document publication", error))?;
     if !renew_workspace_lease(pool, generation.id, workspace_id, claim.fence).await? {
-      return Ok(false);
+      return Ok(WorkspaceReconcileOutcome::Unclaimed);
     }
     process_document(pool, embedded, remote, generation, workspace_id, &doc_id).await?;
     after_publication_doc_id = Some(doc_id);
@@ -199,7 +241,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         .value(),
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   let has_due_publications: bool = sqlx::query_scalar(
@@ -234,7 +276,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         .value(),
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   if !scan_workspace {
@@ -247,11 +289,11 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       claim.fence,
     )
     .await?;
-    return Ok(true);
+    return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
   match reconcile_documents(
-    &context,
+    context,
     claim.progress.captured_permission_version,
     after_doc_id,
     DocumentReconcilePhase::Documents,
@@ -267,13 +309,13 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
         claim.progress.with_phase(progress).value(),
       )
       .await?;
-      return Ok(true);
+      return Ok(WorkspaceReconcileOutcome::Progress);
     }
     Ok(WorkspaceStep::Complete) => {}
     Ok(WorkspaceStep::Quiet(_)) => unreachable!("document reconcile does not schedule a quiet period"),
     Err(error) if error.is_permanent_search_source() => {
       mark_workspace_failed(pool, generation.id, workspace_id, claim.fence).await?;
-      return Ok(true);
+      return Ok(WorkspaceReconcileOutcome::Progress);
     }
     Err(error) => return Err(error),
   }
@@ -288,7 +330,7 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
       .value(),
   )
   .await?;
-  Ok(true)
+  Ok(WorkspaceReconcileOutcome::Progress)
 }
 
 async fn process_document(
@@ -368,11 +410,13 @@ mod tests {
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     assert!(
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     let quiet: bool = sqlx::query_scalar(
       "SELECT progress->>'quiet'='true' AND available_at > now() FROM search_projection.workspace_states WHERE \
@@ -405,11 +449,13 @@ mod tests {
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     assert!(
       reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
         .await
         .unwrap()
+        == WorkspaceReconcileOutcome::Progress
     );
     let state_exists: bool = sqlx::query_scalar(
       "SELECT EXISTS(SELECT 1 FROM search_projection.workspace_states WHERE generation_id=$1 AND workspace_id=$2)",
@@ -529,7 +575,7 @@ mod tests {
       .await
       .unwrap();
     blocker.commit().await.unwrap();
-    assert!(sweep.await.unwrap());
+    assert_eq!(sweep.await.unwrap(), WorkspaceReconcileOutcome::Progress);
     let result: Value = serde_json::from_str(
       &embedded
         .search_for_generation(
@@ -691,6 +737,125 @@ mod tests {
       .execute(&pool)
       .await
       .unwrap();
+  }
+
+  #[tokio::test]
+  async fn migrated_idle_workspace_checks_metadata_before_loading_document_bytes() -> anyhow::Result<()> {
+    let _guard = SEARCH_TEST_LOCK.lock().await;
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+      return Ok(());
+    };
+    let pool = PgPool::connect(&url).await?;
+    crate::runtime::migrations::migrate_runtime_tables(&pool).await?;
+    migrate_search_tables(&pool).await?;
+    let generation = ActiveGeneration {
+      id: Uuid::new_v4(),
+      manifest: json!({"doc":"doc","block":"block"}),
+    };
+    let workspace = format!("idle-projection-{}", generation.id);
+    let timestamp = 1_767_225_600_000_i64;
+    let lifecycle = "kind='workspace_doc_lifecycle_activation' AND scope='global'";
+    let activated = sqlx::query(
+      "INSERT INTO storage_reconciliation_checkpoints(kind,scope,status)
+      VALUES('workspace_doc_lifecycle_activation','global','active') ON CONFLICT DO NOTHING",
+    )
+    .execute(&pool)
+    .await?
+    .rows_affected()
+      == 1;
+    sqlx::query(
+      "WITH workspace AS (INSERT INTO workspaces(id) VALUES($2) RETURNING id),
+      checkpoint AS (INSERT INTO storage_reconciliation_checkpoints(kind,scope,status)
+        SELECT 'workspace_doc_lifecycle',id,'completed' FROM workspace),
+      generation AS (INSERT INTO search_projection.generations(id,provider,state,config_hash,schema_version)
+        VALUES($1,'embedded','failed',decode(repeat('00',32),'hex'),1) RETURNING id),
+      snapshot AS (INSERT INTO snapshots(workspace_id,guid,blob,updated_at)
+        VALUES($2,'doc',decode('ff','hex'),to_timestamp($3::bigint / 1000.0))),
+      state AS (INSERT INTO search_projection.workspace_states(generation_id,workspace_id,covered,pending_scope)
+        SELECT generation.id,workspace.id,true,'none' FROM workspace,generation)
+      INSERT INTO search_projection.document_states(generation_id,workspace_id,doc_id,target_source_version,
+        target_source_exists,published_source_version,published_source_exists)
+      SELECT generation.id,workspace.id,'doc',7,true,7,true FROM workspace,generation",
+    )
+    .bind(generation.id)
+    .bind(&workspace)
+    .bind(timestamp)
+    .execute(&pool)
+    .await?;
+
+    let embedded = EmbeddedSearchIndex::new();
+    embedded.prepare_generation(generation.id).await;
+    let published = json!([{"generation_id":generation.id.to_string(),"workspace_id":workspace,"doc_id":"doc",
+      "source_version":7,"permission_version":0,"updated_at":timestamp,"title":"published"}]);
+    embedded
+      .write_for_generation(generation.id, "doc".into(), published.to_string())
+      .await?;
+    let reconcile = || reconcile_workspace(&pool, &embedded, None, &generation, &workspace);
+    let failure = || {
+      sqlx::query_scalar::<_, Option<String>>(
+        "SELECT last_error FROM search_projection.document_states WHERE generation_id=$1 AND doc_id='doc'",
+      )
+      .bind(generation.id)
+      .fetch_one(&pool)
+    };
+    let idle = || {
+      sqlx::query_scalar::<_, bool>(
+        "SELECT progress IS NULL AND available_at>=updated_at+interval '24 hours'
+        AND available_at<updated_at+interval '25 hours' FROM search_projection.workspace_states
+        WHERE generation_id=$1 AND workspace_id=$2",
+      )
+      .bind(generation.id)
+      .bind(&workspace)
+      .fetch_one(&pool)
+    };
+    for _ in 0..6 {
+      assert_eq!(reconcile().await?, WorkspaceReconcileOutcome::Progress);
+      if idle().await? {
+        break;
+      }
+    }
+    assert!(idle().await?);
+    assert_eq!(failure().await?, None);
+
+    sqlx::query(
+      "WITH update AS (INSERT INTO updates(workspace_id,guid,blob,created_at)
+         VALUES($2,'doc',decode('ff','hex'),to_timestamp($3::bigint / 1000.0)+interval '1 second'))
+       UPDATE search_projection.workspace_states SET available_at=now() WHERE generation_id=$1",
+    )
+    .bind(generation.id)
+    .bind(&workspace)
+    .bind(timestamp)
+    .execute(&pool)
+    .await?;
+    assert_eq!(reconcile().await?, WorkspaceReconcileOutcome::Progress);
+    assert_eq!(
+      failure().await?.as_deref(),
+      Some(super::super::DOCUMENT_PROJECTION_FAILED)
+    );
+
+    sqlx::query("DELETE FROM search_projection.generations WHERE id=$1")
+      .bind(generation.id)
+      .execute(&pool)
+      .await?;
+    for (table, key) in [
+      ("updates", "workspace_id"),
+      ("snapshots", "workspace_id"),
+      ("storage_reconciliation_checkpoints", "scope"),
+      ("workspaces", "id"),
+    ] {
+      sqlx::query(&format!("DELETE FROM {table} WHERE {key}=$1"))
+        .bind(&workspace)
+        .execute(&pool)
+        .await?;
+    }
+    if activated {
+      sqlx::query(&format!(
+        "DELETE FROM storage_reconciliation_checkpoints WHERE {lifecycle}"
+      ))
+      .execute(&pool)
+      .await?;
+    }
+    Ok(())
   }
 
   #[tokio::test]
@@ -893,6 +1058,7 @@ mod tests {
         reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
           .await
           .unwrap()
+          == WorkspaceReconcileOutcome::Progress
       );
       let workspace: (bool, Option<String>) = sqlx::query_as(
         "SELECT covered,last_error FROM search_projection.workspace_states WHERE generation_id=$1 AND workspace_id=$2",
@@ -1120,7 +1286,8 @@ mod tests {
         assert!(
           reconcile_workspace(&pool, &embedded, None, &generation, &workspace_id)
             .await
-            .unwrap(),
+            .unwrap()
+            == WorkspaceReconcileOutcome::Progress,
           "{phase_name}/{failure_name}"
         );
         let failure: Option<String> = sqlx::query_scalar(
@@ -1209,5 +1376,139 @@ mod tests {
     .execute(&pool)
     .await
     .unwrap();
+  }
+
+  #[tokio::test]
+  async fn corrupt_legacy_root_snapshot_fails_workspace_once_and_allows_next_workspace() {
+    let _guard = crate::runtime::backend_runtime::SEARCH_TEST_LOCK.lock().await;
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return;
+    };
+    let pool = PgPool::connect(&database_url).await.unwrap();
+    crate::runtime::migrations::migrate_runtime_tables(&pool).await.unwrap();
+    crate::runtime::migrations::migrate_search_tables(&pool).await.unwrap();
+    sqlx::query(
+      "DELETE FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' AND \
+       scope='global'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let suffix = Uuid::new_v4().simple().to_string();
+    let corrupt_ws = format!("corrupt-root-ws-{suffix}");
+    let healthy_ws = format!("healthy-root-ws-{suffix}");
+    let doc_id = format!("healthy-doc-{suffix}");
+    let generation_id = Uuid::new_v4();
+
+    for ws in [&corrupt_ws, &healthy_ws] {
+      sqlx::query("INSERT INTO workspaces(id) VALUES($1)")
+        .bind(ws)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO snapshots(workspace_id,guid,blob,updated_at) VALUES($1,$1,$2,now())")
+      .bind(&corrupt_ws)
+      .bind(vec![0xff_u8])
+      .execute(&pool)
+      .await
+      .unwrap();
+    let healthy_root = affine_doc_loader::add_doc_to_root_doc(Vec::new(), &doc_id, None).unwrap();
+    sqlx::query("INSERT INTO snapshots(workspace_id,guid,blob,updated_at) VALUES($1,$1,$2,now())")
+      .bind(&healthy_ws)
+      .bind(healthy_root)
+      .execute(&pool)
+      .await
+      .unwrap();
+    let healthy_body = affine_doc_loader::build_full_doc("Healthy", "searchable text", &doc_id).unwrap();
+    sqlx::query("INSERT INTO snapshots(workspace_id,guid,blob,updated_at) VALUES($1,$2,$3,now())")
+      .bind(&healthy_ws)
+      .bind(&doc_id)
+      .bind(healthy_body)
+      .execute(&pool)
+      .await
+      .unwrap();
+
+    sqlx::query(
+      "INSERT INTO search_projection.generations(id,provider,state,config_hash,schema_version,manifest) \
+       VALUES($1,'embedded','building',decode(repeat('00',32),'hex'),1,'{}')",
+    )
+    .bind(generation_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for ws in [&corrupt_ws, &healthy_ws] {
+      sqlx::query(
+        "INSERT INTO search_projection.workspace_states(generation_id,workspace_id,pending_scope,progress) \
+         VALUES($1,$2,'workspace',$3)",
+      )
+      .bind(generation_id)
+      .bind(ws)
+      .bind(WorkspaceProgress::new(0, 0, WorkspacePhase::Documents { after_doc_id: None }).value())
+      .execute(&pool)
+      .await
+      .unwrap();
+    }
+
+    let embedded = EmbeddedSearchIndex::default();
+    embedded.prepare_generation(generation_id).await;
+    let generation = ActiveGeneration {
+      id: generation_id,
+      manifest: json!({}),
+    };
+
+    assert!(
+      reconcile_workspace(&pool, &embedded, None, &generation, &corrupt_ws)
+        .await
+        .unwrap()
+        == WorkspaceReconcileOutcome::Progress
+    );
+    let corrupt_state: (Option<String>, bool) = sqlx::query_as(
+      "SELECT last_error, available_at = 'infinity'::timestamptz FROM search_projection.workspace_states WHERE \
+       generation_id=$1 AND workspace_id=$2",
+    )
+    .bind(generation_id)
+    .bind(&corrupt_ws)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+      corrupt_state,
+      (
+        Some(crate::runtime::backend_runtime::search::WORKSPACE_RECONCILE_FAILED.to_string()),
+        true
+      )
+    );
+
+    for _ in 0..8 {
+      let _ = reconcile_workspace(&pool, &embedded, None, &generation, &healthy_ws)
+        .await
+        .unwrap();
+    }
+    let published: bool = sqlx::query_scalar(
+      "SELECT published_source_exists FROM search_projection.document_states WHERE generation_id=$1 AND \
+       workspace_id=$2 AND doc_id=$3",
+    )
+    .bind(generation_id)
+    .bind(&healthy_ws)
+    .bind(&doc_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(published);
+
+    sqlx::query("DELETE FROM search_projection.generations WHERE id=$1")
+      .bind(generation_id)
+      .execute(&pool)
+      .await
+      .unwrap();
+    for ws in [&corrupt_ws, &healthy_ws] {
+      sqlx::query("DELETE FROM workspaces WHERE id=$1")
+        .bind(ws)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
   }
 }

@@ -4,16 +4,22 @@ mod index;
 mod read;
 mod source;
 mod store;
+mod telemetry;
 mod types;
 mod worker;
 
 use std::{
   collections::HashMap,
-  sync::{Arc, Mutex as StdMutex, RwLock},
+  sync::{
+    Arc, Mutex as StdMutex, RwLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+  },
+  time::{Duration, Instant},
 };
 
 use claim::{claim_index_probe, claim_projection, release_index_probe, release_projection};
 use sqlx::PgPool;
+pub(super) use telemetry::Telemetry;
 use tokio::sync::Notify;
 pub(super) use types::EmbeddingTarget;
 use types::*;
@@ -53,51 +59,119 @@ fn extraction_file_name(mime_type: &str) -> String {
 
 pub(super) struct EmbeddingService {
   pool: PgPool,
-  object_storage: RwLock<Arc<ObjectStorageService>>,
+  object_storage: Arc<RwLock<Arc<ObjectStorageService>>>,
   provider: BackgroundEmbeddingProvider,
-  wake: Notify,
+  signals: Arc<WorkerSignals>,
+  telemetry: Arc<Telemetry>,
   candidate_cancellations: StdMutex<HashMap<String, Option<tokio::sync::watch::Sender<bool>>>>,
 }
 
-pub(super) struct EmbeddingWorker {
-  handle: Option<worker::WorkerHandle>,
+struct WorkerSignals {
+  work_wake: Notify,
+  probe_wake: Notify,
+  gc_wake: Notify,
+  probe_dirty: AtomicBool,
+  clock_start: Instant,
+  managed_cooldown_until_ms: AtomicU64,
+  managed_failure_streak: AtomicU64,
 }
 
-impl EmbeddingWorker {
-  pub(super) fn start(service: Arc<EmbeddingService>) -> Self {
-    Self {
-      handle: Some(worker::start(service)),
+impl WorkerSignals {
+  fn now_ms(&self) -> u64 {
+    self.clock_start.elapsed().as_millis() as u64
+  }
+
+  fn managed_failure(&self) {
+    let streak = self
+      .managed_failure_streak
+      .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |streak| Some((streak + 1).min(6)))
+      .unwrap_or_default();
+    let delay = (2000 << streak.min(5)).min(60_000);
+    self
+      .managed_cooldown_until_ms
+      .fetch_max(self.now_ms() + delay, Ordering::Relaxed);
+  }
+
+  fn managed_success(&self) {
+    if self.managed_wait().is_zero() {
+      self.managed_failure_streak.store(0, Ordering::Relaxed);
     }
   }
 
-  pub(super) async fn stop(mut self) {
-    if let Some(handle) = self.handle.take() {
-      handle.stop().await;
-    }
-  }
-
-  pub(super) fn is_running(&self) -> bool {
-    self.handle.is_some()
+  fn managed_wait(&self) -> Duration {
+    Duration::from_millis(
+      self
+        .managed_cooldown_until_ms
+        .load(Ordering::Relaxed)
+        .saturating_sub(self.now_ms()),
+    )
   }
 }
+
+pub(super) use worker::{WorkerHandle, WorkerSettings, start as start_worker};
 
 impl EmbeddingService {
+  #[cfg(test)]
   pub(super) fn new(
     pool: PgPool,
     object_storage: Arc<ObjectStorageService>,
     provider: BackgroundEmbeddingProvider,
   ) -> Arc<Self> {
+    Self::with_telemetry(pool, object_storage, provider, Arc::new(Telemetry::default()))
+  }
+
+  pub(super) fn with_telemetry(
+    pool: PgPool,
+    object_storage: Arc<ObjectStorageService>,
+    provider: BackgroundEmbeddingProvider,
+    telemetry: Arc<Telemetry>,
+  ) -> Arc<Self> {
     Arc::new(Self {
       pool,
-      object_storage: RwLock::new(object_storage),
+      object_storage: Arc::new(RwLock::new(object_storage)),
       provider,
-      wake: Notify::new(),
+      signals: Arc::new(WorkerSignals {
+        work_wake: Notify::new(),
+        probe_wake: Notify::new(),
+        gc_wake: Notify::new(),
+        probe_dirty: AtomicBool::new(false),
+        clock_start: Instant::now(),
+        managed_cooldown_until_ms: AtomicU64::new(0),
+        managed_failure_streak: AtomicU64::new(0),
+      }),
+      telemetry,
       candidate_cancellations: StdMutex::new(HashMap::new()),
     })
   }
 
+  pub(super) fn with_worker_pool(&self, pool: PgPool, provider: BackgroundEmbeddingProvider) -> Arc<Self> {
+    Arc::new(Self {
+      pool,
+      provider,
+      object_storage: Arc::clone(&self.object_storage),
+      signals: Arc::clone(&self.signals),
+      telemetry: Arc::clone(&self.telemetry),
+      candidate_cancellations: StdMutex::new(HashMap::new()),
+    })
+  }
+
+  async fn embed(
+    &self,
+    workspace_id: &str,
+    fingerprint: &str,
+    inputs: Vec<String>,
+    task_type: &str,
+  ) -> Result<Vec<Vec<f32>>, EmbeddingProviderError> {
+    self.provider.embed(workspace_id, fingerprint, inputs, task_type).await
+  }
+
   fn wake(&self) {
-    self.wake.notify_one();
+    self.signals.work_wake.notify_one();
+  }
+
+  fn wake_probe(&self) {
+    self.signals.probe_dirty.store(true, Ordering::Relaxed);
+    self.signals.probe_wake.notify_one();
   }
 
   pub(super) async fn sync_workspace(
@@ -106,7 +180,10 @@ impl EmbeddingService {
     enabled: bool,
     target: Option<EmbeddingTarget>,
   ) -> RuntimeResult<WorkspaceEmbeddingState> {
-    let state = index::sync_workspace(&self.pool, workspace_id, enabled, target).await?;
+    let (state, probe_due) = index::sync_workspace(&self.pool, workspace_id, enabled, target).await?;
+    if probe_due {
+      self.wake_probe();
+    }
     self.wake();
     Ok(state)
   }
@@ -147,10 +224,6 @@ impl EmbeddingService {
     }
   }
 
-  pub(super) async fn health_counts(&self) -> RuntimeResult<EmbeddingQueueCounts> {
-    store::queue_counts(&self.pool).await
-  }
-
   fn object_storage(&self) -> RuntimeResult<Arc<ObjectStorageService>> {
     self
       .object_storage
@@ -164,6 +237,7 @@ impl EmbeddingService {
       .object_storage
       .write()
       .map_err(|_| RuntimeError::invalid_state("embedding object storage lock poisoned"))? = storage;
+    self.wake_probe();
     self.wake();
     Ok(())
   }
@@ -230,8 +304,8 @@ impl EmbeddingService {
     store::complete_index_probe(&self.pool, claim).await
   }
 
-  async fn fail_probe(&self, claim: &IndexProbeClaim, code: &str) -> RuntimeResult<()> {
-    store::fail_index_probe(&self.pool, claim, code).await
+  async fn fail_probe(&self, claim: &IndexProbeClaim, code: &str, fanout_peers: bool) -> RuntimeResult<()> {
+    store::fail_index_probe(&self.pool, claim, code, fanout_peers).await
   }
 
   async fn commit(&self, claim: &ProjectionClaim, chunks: &[MaterializedChunk]) -> RuntimeResult<String> {
@@ -242,12 +316,16 @@ impl EmbeddingService {
     store::fail_projection(&self.pool, claim, failure).await
   }
 
-  async fn gc(&self) -> RuntimeResult<EmbeddingGcResult> {
-    source::reconcile_artifacts(&self.pool).await?;
-    let result = store::gc(&self.pool).await?;
-    Ok(result)
+  pub(super) async fn queue_sample(&self) -> RuntimeResult<(i64, i64)> {
+    store::queue_sample(&self.pool).await
+  }
+
+  async fn gc(&self, reconcile: bool, normalize_managed: bool) -> RuntimeResult<EmbeddingGcResult> {
+    store::gc(&self.pool, reconcile, normalize_managed).await
   }
 }
+
+pub(super) use store::database_paused;
 
 pub(in crate::runtime::backend_runtime) async fn workspace_progress(
   pool: &PgPool,

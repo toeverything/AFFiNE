@@ -45,7 +45,9 @@ pub(super) async fn match_candidates(
   let (index_id, fingerprint): (Uuid, String) = sqlx::query_as(
     r#"SELECT index_fact.id,index_fact.fingerprint FROM embedding_workspace_states state
     JOIN embedding_indexes index_fact ON index_fact.id=state.active_index_id
-    WHERE state.workspace_id=$1 AND state.runtime_state='active' AND index_fact.health_status='ready'"#,
+    WHERE state.workspace_id=$1 AND state.runtime_state='active'
+      AND (index_fact.health_status='ready'
+        OR (index_fact.route_source='managed' AND index_fact.health_status='pending'))"#,
   )
   .bind(&input.workspace_id)
   .fetch_optional(pool)
@@ -113,28 +115,26 @@ async fn exact_candidates(
   limit: i64,
   allowed: Option<&[String]>,
 ) -> RuntimeResult<Vec<CandidateRow>> {
-  let mut transaction = pool
-    .begin()
-    .await
-    .map_err(|error| RuntimeError::database("start exact embedding search failed", error))?;
-  sqlx::query("SELECT set_config('enable_indexscan','off',true), set_config('enable_bitmapscan','off',true)")
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| RuntimeError::database("configure exact embedding search failed", error))?;
-  let rows = sqlx::query_as(
-    r#"SELECT source.source_kind,source.source_key,chunk.content,
-      (chunk.embedding <=> $5::vector)::float8 AS distance,chunk.doc_id,chunk.artifact_id,
-      chunk.unit_id,chunk.visibility,chunk.block_id,chunk.element_id,chunk.frame_id,chunk.chunk_index AS chunk
-    FROM embedding_chunks chunk
-    JOIN embedding_sources source ON source.id=chunk.source_id
-    JOIN embedding_projections projection ON projection.source_id=chunk.source_id
-      AND projection.index_id=chunk.index_id
-      AND projection.active_generation_token=chunk.generation_token
-      AND projection.status='ready'
-    WHERE chunk.workspace_id=$1 AND chunk.index_id=$2 AND chunk.source_kind=$3
-      AND source.source_key=ANY($4::text[]) AND source.deleted_at IS NULL
-      AND ($7::text[] IS NULL OR source.source_key=ANY($7::text[]))
-    ORDER BY chunk.embedding <=> $5::vector,source.source_key,chunk.chunk_index LIMIT $6"#,
+  sqlx::query_as(
+    r#"WITH scoped AS MATERIALIZED (
+      SELECT source.source_kind,source.source_key,chunk.content,
+        (chunk.embedding <=> $5::vector)::float8 AS distance,chunk.doc_id,chunk.artifact_id,
+        chunk.unit_id,chunk.visibility,chunk.block_id,chunk.element_id,chunk.frame_id,chunk.chunk_index AS chunk
+      FROM embedding_chunks chunk
+      JOIN embedding_sources source ON source.id=chunk.source_id
+      JOIN embedding_projections projection ON projection.source_id=chunk.source_id
+        AND projection.index_id=chunk.index_id
+        AND projection.active_generation_token=chunk.generation_token
+        AND projection.status='ready'
+      WHERE chunk.workspace_id=$1 AND chunk.index_id=$2 AND chunk.source_kind=$3
+        AND source.workspace_id=$1 AND source.source_kind=$3
+        AND source.source_key=ANY($4::text[]) AND source.deleted_at IS NULL
+        AND ($7::text[] IS NULL OR source.source_key=ANY($7::text[]))
+    )
+    SELECT source_kind,source_key,content,distance,doc_id,artifact_id,
+      unit_id,visibility,block_id,element_id,frame_id,chunk
+    FROM scoped
+    ORDER BY distance,source_key,chunk LIMIT $6"#,
   )
   .bind(&input.workspace_id)
   .bind(index_id)
@@ -143,14 +143,9 @@ async fn exact_candidates(
   .bind(vector)
   .bind(limit)
   .bind(allowed)
-  .fetch_all(&mut *transaction)
+  .fetch_all(pool)
   .await
-  .map_err(|error| RuntimeError::database("search exact embedding scope failed", error))?;
-  transaction
-    .commit()
-    .await
-    .map_err(|error| RuntimeError::database("commit exact embedding search failed", error))?;
-  Ok(rows)
+  .map_err(|error| RuntimeError::database("search exact embedding scope failed", error))
 }
 
 async fn large_required_candidates(
@@ -173,6 +168,7 @@ async fn large_required_candidates(
       AND projection.active_generation_token=chunk.generation_token
       AND projection.status='ready'
     WHERE chunk.workspace_id=$1 AND chunk.index_id=$2 AND chunk.source_kind=$3
+      AND source.workspace_id=$1 AND source.source_kind=$3
       AND source.source_key=ANY($4::text[]) AND source.deleted_at IS NULL
       AND ($7::text[] IS NULL OR source.source_key=ANY($7::text[]))
     ORDER BY chunk.embedding <=> $5::vector,source.source_key,chunk.chunk_index LIMIT $6"#,
@@ -444,52 +440,19 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(content.content, "visible");
-    for filtered in [false, true] {
-      let start = std::time::Instant::now();
-      for _ in 0..20 {
-        let allowed = if filtered {
-          legacy_document_ids(&pool, &workspace_id).await.unwrap()
-        } else {
-          None
-        };
-        workspace_candidates(&pool, &request, index_id, &vector, 1, allowed.as_deref())
-          .await
-          .unwrap();
-      }
-      eprintln!(
-        "embedding membership filtered={filtered}: {:.3} ms/request (20 requests, 2 documents)",
-        start.elapsed().as_secs_f64() * 1000.0 / 20.0
-      );
+    for (table, key) in [
+      ("embedding_chunks", "workspace_id"),
+      ("embedding_sources", "workspace_id"),
+      ("embedding_workspace_states", "workspace_id"),
+      ("embedding_indexes", "workspace_id"),
+      ("snapshots", "workspace_id"),
+      ("workspaces", "id"),
+    ] {
+      sqlx::query(&format!("DELETE FROM {table} WHERE {key}=$1"))
+        .bind(&workspace_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
-    sqlx::query("DELETE FROM embedding_chunks WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_sources WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_workspace_states WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_indexes WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM snapshots WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM workspaces WHERE id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
   }
 }
