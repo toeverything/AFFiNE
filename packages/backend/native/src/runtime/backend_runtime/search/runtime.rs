@@ -1,37 +1,33 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-use sqlx::{PgPool, Row};
-use tokio::{
-  sync::Mutex,
+use std::{
+  collections::HashSet,
+  sync::atomic::{AtomicBool, Ordering},
   time::{Duration, Instant},
 };
+
+use futures_util::future::join_all;
+use sqlx::{PgPool, Row};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::{
-  ActiveGeneration, DOCUMENT_PROJECTION_FAILED, PermissionAuthorizer, PermissionTelemetry, SearchProvider,
-  WORKSPACE_RECONCILE_FAILED, activate,
+  ActiveGeneration, DOCUMENT_PROJECTION_FAILED, P0_BOOST_UPPER, P1_SLICE_UPPER, PermissionAuthorizer,
+  PermissionTelemetry, SearchObservability, SearchProvider, WORKSPACE_RECONCILE_FAILED, activate,
   backoff::{
     Attempt, FailedOp, ProbeOwnerGuard, ReconcileFailure, ReconcileOutcome, SearchBackoff, refresh_candidate_heartbeat,
   },
-  cleanup_retired_generation, config_hash, ensure, fail,
+  claim_workspaces_batch, cleanup_retired_generation, config_hash, ensure, fail,
   generation::{RECOVERABLE_FAILURES, latest_permanent_failure, load_provisioned},
-  load_active, reconcile_workspace, sweep_generation_orphans,
-  worker::WorkspaceReconcileOutcome,
+  is_building_generation, is_lifecycle_activation_active, load_active, load_building, reconcile_claimed_wave,
+  sweep_generation_orphans,
+  worker::WorkspaceClaim,
 };
 use crate::{
   runtime::{Deployment, RuntimeError, RuntimeResult, SearchRuntimeConfig},
   search_index::EmbeddedSearchIndex,
 };
 
-#[derive(Default)]
-pub(super) struct SearchObservability {
-  pub(super) provider_requests: AtomicU64,
-  pub(super) provider_latency_micros: AtomicU64,
-  pub(super) missing_published: AtomicU64,
-  pub(super) projection_mismatch: AtomicU64,
-  pub(super) canonical_permission: AtomicU64,
-  pub(super) generation_gc_failures: AtomicU64,
-}
+const WAVE_MAX_WORKSPACES: usize = 64;
+const SELF_HEAL_CHECKPOINT_KIND: &str = "search_projection_failed_self_heal";
 
 #[derive(Default)]
 struct RetiredGc {
@@ -41,28 +37,71 @@ struct RetiredGc {
 
 pub(in crate::runtime::backend_runtime) struct SearchRuntime {
   pub(super) pool: PgPool,
+  pub(super) worker_pool: PgPool,
+  owned_worker_pool: Option<PgPool>,
+  worker_concurrency: usize,
   pub(super) authorizer: PermissionAuthorizer,
   pub(super) embedded: EmbeddedSearchIndex,
   pub(super) remote: Option<SearchProvider>,
   pub(super) config: SearchRuntimeConfig,
   lifecycle: Mutex<Option<ActiveGeneration>>,
   retired_gc: Mutex<RetiredGc>,
+  self_healed_generation: Mutex<Option<Uuid>>,
+  right_edge_watermark: Mutex<chrono::DateTime<chrono::Utc>>,
+  stopping: AtomicBool,
   pub(super) backoff: Option<SearchBackoff>,
   pub(super) provider_needs_recheck: AtomicBool,
   pub(super) observability: SearchObservability,
 }
 
-const RECONCILE_PENDING_SQL: &str = r#"WITH scheduled AS NOT MATERIALIZED (
+const ACTIVE_RECONCILE_PENDING_SQL: &str = r#"WITH scheduled AS NOT MATERIALIZED (
   SELECT state.workspace_id,state.available_at,state.pending_scope,state.progress
   FROM search_projection.workspace_states state
   WHERE state.generation_id=$1
     AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
     AND (state.lease_expires_at IS NULL OR state.lease_expires_at<=now())
-    AND (NOT EXISTS(
-        SELECT 1 FROM storage_reconciliation_checkpoints activation
-        WHERE activation.kind='workspace_doc_lifecycle_activation' AND activation.scope='global'
-          AND activation.status='active')
-      OR NOT EXISTS(SELECT 1 FROM workspaces workspace WHERE workspace.id=state.workspace_id)
+), due_documents AS MATERIALIZED (
+  SELECT DISTINCT due.workspace_id FROM (
+    SELECT document.workspace_id FROM search_projection.document_states document
+    WHERE document.generation_id=$1 AND document.available_at<=now()
+      AND document.last_error IS NULL
+      AND document.last_error IS DISTINCT FROM 'search_document_projection_failed'
+      AND (document.target_source_version<>document.published_source_version
+        OR document.target_source_exists<>document.published_source_exists
+        OR document.target_permission_version<>document.published_permission_version)
+    ORDER BY document.available_at,document.workspace_id,document.doc_id
+    LIMIT GREATEST($2 * 8,500)
+  ) due
+), candidates AS (
+  (SELECT workspace_id,available_at,0 AS priority_rank FROM scheduled
+    WHERE pending_scope<>'none' AND available_at<=now()
+    ORDER BY available_at,workspace_id LIMIT $2)
+  UNION ALL
+  (SELECT state.workspace_id,state.available_at,0 AS priority_rank
+    FROM due_documents due
+    CROSS JOIN LATERAL (
+      SELECT workspace_id,available_at FROM scheduled
+      WHERE workspace_id=due.workspace_id
+        AND (available_at<=now() OR COALESCE(progress->>'kind','')<>'deleted')
+      LIMIT 1
+    ) state
+    ORDER BY state.available_at,state.workspace_id LIMIT $2)
+  UNION ALL
+  (SELECT workspace_id,available_at,1 AS priority_rank FROM scheduled
+    WHERE available_at<=now() ORDER BY available_at,workspace_id LIMIT $2)
+)
+SELECT workspace_id FROM (
+  SELECT DISTINCT ON (workspace_id) workspace_id,available_at,priority_rank
+  FROM candidates ORDER BY workspace_id,priority_rank,available_at
+) ordered ORDER BY priority_rank,available_at,workspace_id LIMIT $2"#;
+
+const ACTIVE_RECONCILE_PENDING_GATED_SQL: &str = r#"WITH scheduled AS NOT MATERIALIZED (
+  SELECT state.workspace_id,state.available_at,state.pending_scope,state.progress
+  FROM search_projection.workspace_states state
+  WHERE state.generation_id=$1
+    AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+    AND (state.lease_expires_at IS NULL OR state.lease_expires_at<=now())
+    AND (NOT EXISTS(SELECT 1 FROM workspaces workspace WHERE workspace.id=state.workspace_id)
       OR EXISTS(
         SELECT 1 FROM storage_reconciliation_checkpoints checkpoint
         WHERE checkpoint.kind='workspace_doc_lifecycle' AND checkpoint.scope=state.workspace_id
@@ -112,6 +151,18 @@ impl SearchRuntime {
     Self::with_telemetry(pool, config, deployment, PermissionTelemetry::default())
   }
 
+  pub(in crate::runtime::backend_runtime) fn default_worker_concurrency(deployment: Deployment) -> usize {
+    if let Ok(value) = std::env::var("AFFINE_SEARCH_CONCURRENCY")
+      && let Ok(parsed) = value.trim().parse::<usize>()
+    {
+      return parsed.clamp(1, 16);
+    }
+    match deployment {
+      Deployment::SelfHosted => 2,
+      Deployment::Cloud => 4,
+    }
+  }
+
   pub(in crate::runtime::backend_runtime) fn with_telemetry(
     pool: PgPool,
     config: SearchRuntimeConfig,
@@ -127,6 +178,7 @@ impl SearchRuntime {
     let remote = (config.provider != "embedded")
       .then(|| SearchProvider::new(&config))
       .transpose()?;
+    let worker_concurrency = Self::default_worker_concurrency(deployment);
     Ok(Self {
       authorizer: PermissionAuthorizer::with_telemetry(pool.clone(), deployment, telemetry),
       embedded: EmbeddedSearchIndex::new(),
@@ -135,10 +187,29 @@ impl SearchRuntime {
       config,
       lifecycle: Mutex::new(None),
       retired_gc: Mutex::default(),
+      self_healed_generation: Mutex::new(None),
+      right_edge_watermark: Mutex::new(chrono::Utc::now() - chrono::Duration::minutes(15)),
+      stopping: AtomicBool::new(false),
       provider_needs_recheck: AtomicBool::new(false),
       observability: SearchObservability::default(),
+      worker_pool: pool.clone(),
+      owned_worker_pool: None,
+      worker_concurrency,
       pool,
     })
+  }
+
+  pub(in crate::runtime::backend_runtime) fn with_worker_pool(mut self, worker_pool: PgPool) -> Self {
+    self.worker_pool = worker_pool.clone();
+    self.owned_worker_pool = Some(worker_pool);
+    self
+  }
+
+  pub(in crate::runtime::backend_runtime) async fn close_worker_pool(&self) {
+    self.stopping.store(true, Ordering::Relaxed);
+    if let Some(pool) = &self.owned_worker_pool {
+      pool.close().await;
+    }
   }
 
   pub(in crate::runtime::backend_runtime) async fn initialize(&self) -> RuntimeResult<()> {
@@ -174,13 +245,13 @@ impl SearchRuntime {
 
   async fn candidate_or_active(&self, attempt: Option<&Attempt>) -> RuntimeResult<ActiveGeneration> {
     if matches!(attempt, Some(Attempt::Parallel)) {
-      return load_provisioned(&self.pool, &self.config).await;
+      return load_provisioned(&self.worker_pool, &self.config).await;
     }
     let guard = attempt.and_then(Attempt::guard);
     let now = self.backoff.as_ref().and_then(SearchBackoff::now_override_ms);
-    let mut generation = ensure(&self.pool, &self.config, self.remote.as_ref(), false, guard, now).await?;
+    let mut generation = ensure(&self.worker_pool, &self.config, self.remote.as_ref(), false, guard, now).await?;
     if self.config.provider == "embedded" && !self.embedded.has_generation(generation.id).await {
-      generation = ensure(&self.pool, &self.config, None, true, None, None).await?;
+      generation = ensure(&self.worker_pool, &self.config, None, true, None, None).await?;
     }
     if self.config.provider == "embedded" {
       self.embedded.prepare_generation(generation.id).await;
@@ -188,51 +259,52 @@ impl SearchRuntime {
     Ok(generation)
   }
 
+  #[cfg(test)]
   pub(super) async fn active_generation(&self) -> RuntimeResult<ActiveGeneration> {
-    let generation = load_active(&self.pool, &self.config).await?;
-    let Some(generation) = generation else {
-      let building: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-             SELECT 1 FROM search_projection.generations
-             WHERE state='building' AND provider=$1 AND config_hash=$2 AND schema_version=$3
-           )"#,
-      )
-      .bind(&self.config.provider)
-      .bind(config_hash(&self.config))
-      .bind(super::SCHEMA_FINGERPRINT)
-      .fetch_one(&self.pool)
-      .await
-      .map_err(|error| RuntimeError::database("load building search generation", error))?;
-      if building {
-        return Err(RuntimeError::SearchIndexNotReady);
-      }
-      if let Some(error) =
-        latest_permanent_failure(&self.pool, &self.config.provider, &config_hash(&self.config)).await?
-      {
-        return Err(RuntimeError::SearchIndexFailed(error));
-      }
-      return Err(RuntimeError::SearchIndexNotReady);
-    };
-    if self.config.provider == "embedded" && !self.embedded.has_generation(generation.id).await {
+    let (generation, is_building) = self.queryable_generation().await?;
+    if is_building {
       return Err(RuntimeError::SearchIndexNotReady);
     }
     Ok(generation)
   }
 
+  /// Resolves the generation that can serve queries for this runtime:
+  /// prefers `active` (preserving blue-green isolation when an old `active`
+  /// generation exists), and falls back to `building` only when no `active`
+  /// generation exists so covered workspaces become searchable early.
+  pub(super) async fn queryable_generation(&self) -> RuntimeResult<(ActiveGeneration, bool)> {
+    if let Some(active) = load_active(&self.pool, &self.config).await? {
+      if self.config.provider == "embedded" && !self.embedded.has_generation(active.id).await {
+        return Err(RuntimeError::SearchIndexNotReady);
+      }
+      return Ok((active, false));
+    }
+    if let Some(building) = load_building(&self.pool, &self.config).await? {
+      if self.config.provider == "embedded" && !self.embedded.has_generation(building.id).await {
+        return Err(RuntimeError::SearchIndexNotReady);
+      }
+      return Ok((building, true));
+    }
+    if let Some(error) = latest_permanent_failure(&self.pool, &self.config.provider, &config_hash(&self.config)).await?
+    {
+      return Err(RuntimeError::SearchIndexFailed(error));
+    }
+    Err(RuntimeError::SearchIndexNotReady)
+  }
+
   pub(in crate::runtime::backend_runtime) async fn reconcile_pending(&self, limit: i32) -> RuntimeResult<usize> {
-    let mut lifecycle = self.lifecycle.lock().await;
     let Some(backoff) = &self.backoff else {
       return self
-        .reconcile_generation(limit, &mut lifecycle, None)
+        .reconcile_generation(limit, None)
         .await
         .map(|outcome| outcome.reconciled)
         .map_err(|failure| failure.error);
     };
-    let Some(attempt) = backoff.enter(&self.pool, &self.config).await? else {
+    let Some(attempt) = backoff.enter(&self.worker_pool, &self.config).await? else {
       return Ok(0);
     };
-    let result = self.reconcile_generation(limit, &mut lifecycle, Some(&attempt)).await;
-    let finished = backoff.finish(&self.pool, attempt, &result).await;
+    let result = self.reconcile_generation(limit, Some(&attempt)).await;
+    let finished = backoff.finish(&self.worker_pool, attempt, &result).await;
     let outcome = result.map_err(|failure| failure.error)?;
     finished?;
     Ok(outcome.reconciled)
@@ -241,20 +313,22 @@ impl SearchRuntime {
   async fn reconcile_generation(
     &self,
     limit: i32,
-    lifecycle: &mut Option<ActiveGeneration>,
     attempt: Option<&Attempt>,
   ) -> Result<ReconcileOutcome, ReconcileFailure> {
+    const SOFT_DRAIN_BUDGET: Duration = Duration::from_secs(15);
     const TIME_BUDGET: Duration = Duration::from_secs(20);
     let guard = attempt.and_then(Attempt::guard);
-    let cached = lifecycle.take();
+    let cached = { self.lifecycle.lock().await.clone() };
     let started_at = Instant::now();
+    let soft_deadline = started_at + SOFT_DRAIN_BUDGET;
+    let deadline = started_at + TIME_BUDGET;
     let needs_recheck = self.provider_needs_recheck.swap(false, Ordering::Relaxed);
     let limit = i64::from(limit.clamp(1, 1000));
-    let (generation, scan) = if let Some(cached) = cached
+    let (generation, scan, is_building) = if let Some(cached) = cached
       && !needs_recheck
       && self.is_steady_generation(&cached).await?
     {
-      (cached, None)
+      (cached, None, false)
     } else {
       let generation = match self.candidate_or_active(attempt).await {
         Err(error @ RuntimeError::SearchIndexFailed(_)) => {
@@ -264,66 +338,87 @@ impl SearchRuntime {
         result => result?,
       };
       let scan = self.seed_generation(generation.id, limit, guard).await?;
-      (generation, Some(scan))
+      let is_building = is_building_generation(&self.worker_pool, generation.id).await?;
+      (generation, Some(scan), is_building)
     };
 
-    let workspaces = sqlx::query(RECONCILE_PENDING_SQL)
-      .bind(generation.id)
-      .bind(limit)
-      .fetch_all(&self.pool)
-      .await
-      .map_err(|error| RuntimeError::database("load pending search workspaces", error))?;
-    let mut reconciled = 0;
-    let mut processed = false;
-    for row in workspaces {
-      if processed && started_at.elapsed() >= TIME_BUDGET {
+    if is_building {
+      self.maybe_self_heal_projection_failed(generation.id).await?;
+    }
+
+    let mut reconciled = 0usize;
+    let mut deferred_deletes = 0u64;
+    let mut last_heartbeat = started_at;
+    loop {
+      if self.stopping.load(Ordering::Relaxed) {
         break;
       }
-      processed = true;
-      let workspace_id: String = row
-        .try_get("workspace_id")
-        .map_err(|error| RuntimeError::database("decode pending search workspace", error))?;
-      match reconcile_workspace(
-        &self.pool,
-        &self.embedded,
-        self.remote.as_ref(),
-        &generation,
-        &workspace_id,
-      )
-      .await
-      {
-        Ok(WorkspaceReconcileOutcome::Progress) => {
-          if reconciled == 0 && scan.is_some() {
-            let mut conn = self
-              .pool
-              .acquire()
-              .await
-              .map_err(|error| RuntimeError::database("connect for search candidate heartbeat", error))?;
-            refresh_candidate_heartbeat(
-              &mut conn,
-              generation.id,
-              self.backoff.as_ref().and_then(SearchBackoff::now_override_ms),
-            )
-            .await?;
-          }
-          reconciled += 1;
-        }
-        Ok(WorkspaceReconcileOutcome::Unclaimed) => {}
-        Ok(WorkspaceReconcileOutcome::DeferredDelete) => {
-          self
-            .observability
-            .generation_gc_failures
-            .fetch_add(1, Ordering::Relaxed);
-        }
-        Err(error) if error.is_permanent_search_generation() => {
-          fail(&self.pool, &generation, &error.to_string(), guard).await?;
-          return Err(ReconcileFailure::new(error, FailedOp::Write));
-        }
-        Err(error) => return Err(ReconcileFailure::new(error, FailedOp::Write)),
+      let remaining_limit = limit.saturating_sub(reconciled as i64).max(1);
+      let candidates = if is_building {
+        self.load_building_candidates(generation.id, remaining_limit).await?
+      } else {
+        self.load_active_candidates(generation.id, remaining_limit).await?
+      };
+      if candidates.is_empty() {
+        break;
+      }
+
+      let claim_started = Instant::now();
+      let claimed = claim_workspaces_batch(&self.worker_pool, generation.id, &candidates).await?;
+      self.observability.stages.claim.record(claim_started.elapsed());
+      if claimed.is_empty() {
+        break;
+      }
+
+      let (wave_reconciled, wave_deferred_deletes) = self
+        .execute_claimed_waves(&generation, claimed, is_building, deadline, guard)
+        .await?;
+      reconciled += wave_reconciled;
+      deferred_deletes += wave_deferred_deletes;
+      if wave_reconciled == 0 {
+        break;
+      }
+      if is_building && last_heartbeat.elapsed() >= Duration::from_secs(5) {
+        let mut conn = self
+          .worker_pool
+          .acquire()
+          .await
+          .map_err(|error| RuntimeError::database("connect for search candidate heartbeat", error))?;
+        refresh_candidate_heartbeat(
+          &mut conn,
+          generation.id,
+          self.backoff.as_ref().and_then(SearchBackoff::now_override_ms),
+        )
+        .await?;
+        last_heartbeat = Instant::now();
+      }
+      if reconciled >= limit as usize || Instant::now() >= soft_deadline {
+        break;
       }
     }
 
-    if let Some((high_water, true)) = scan {
+    if deferred_deletes > 0 {
+      self
+        .observability
+        .generation_gc_failures
+        .fetch_add(deferred_deletes, Ordering::Relaxed);
+    }
+
+    if reconciled > 0 && is_building {
+      let mut conn = self
+        .worker_pool
+        .acquire()
+        .await
+        .map_err(|error| RuntimeError::database("connect for search candidate heartbeat", error))?;
+      refresh_candidate_heartbeat(
+        &mut conn,
+        generation.id,
+        self.backoff.as_ref().and_then(SearchBackoff::now_override_ms),
+      )
+      .await?;
+    }
+
+    if is_building && let Some((high_water, true)) = scan {
       self.promote_generation(&generation, high_water, guard).await?;
     }
     let has_pending_workspaces = if reconciled == 0 && attempt.is_some_and(Attempt::checks_pending_writes) {
@@ -332,25 +427,30 @@ impl SearchRuntime {
       false
     };
 
-    let sweep = sweep_generation_orphans(&self.pool, &self.embedded, self.remote.as_ref(), &generation).await;
-    let sweep_error = match sweep {
-      Ok(failures) => {
-        self
-          .observability
-          .generation_gc_failures
-          .fetch_add(failures, Ordering::Relaxed);
-        None
-      }
-      Err(error) => {
-        self
-          .observability
-          .generation_gc_failures
-          .fetch_add(1, Ordering::Relaxed);
-        Some(error)
+    let sweep_error = if is_building {
+      // Keep orphan sweeping off the initial `building` hot path; it runs on
+      // `active` generations.
+      None
+    } else {
+      match sweep_generation_orphans(&self.worker_pool, &self.embedded, self.remote.as_ref(), &generation).await {
+        Ok(failures) => {
+          self
+            .observability
+            .generation_gc_failures
+            .fetch_add(failures, Ordering::Relaxed);
+          None
+        }
+        Err(error) => {
+          self
+            .observability
+            .generation_gc_failures
+            .fetch_add(1, Ordering::Relaxed);
+          Some(error)
+        }
       }
     };
     self.cleanup_retired().await;
-    *lifecycle = Some(generation);
+    *self.lifecycle.lock().await = Some(generation);
     if reconciled == 0
       && let Some(error @ RuntimeError::SearchProviderUnavailable) = sweep_error
     {
@@ -360,6 +460,542 @@ impl SearchRuntime {
       reconciled,
       has_pending_workspaces,
     })
+  }
+
+  async fn execute_claimed_waves(
+    &self,
+    generation: &ActiveGeneration,
+    claimed: Vec<WorkspaceClaim>,
+    is_building: bool,
+    deadline: Instant,
+    guard: Option<&ProbeOwnerGuard>,
+  ) -> Result<(usize, u64), ReconcileFailure> {
+    if claimed.is_empty() {
+      return Ok((0, 0));
+    }
+    let workers = self.worker_concurrency.min(claimed.len()).max(1);
+    if workers <= 1 && claimed.len() <= WAVE_MAX_WORKSPACES {
+      let outcome = match reconcile_claimed_wave(
+        &self.worker_pool,
+        &self.embedded,
+        self.remote.as_ref(),
+        generation,
+        claimed,
+        is_building,
+        deadline,
+        Some(&self.observability),
+      )
+      .await
+      {
+        Ok(outcome) => outcome,
+        Err(error) if error.is_permanent_search_generation() => {
+          fail(&self.worker_pool, generation, &error.to_string(), guard).await?;
+          return Err(ReconcileFailure::new(error, FailedOp::Write));
+        }
+        Err(error) => return Err(ReconcileFailure::new(error, FailedOp::Write)),
+      };
+      return Ok((outcome.reconciled, outcome.deferred_deletes));
+    }
+
+    let per_worker = claimed.len().div_ceil(workers);
+    let mut partitions: Vec<Vec<WorkspaceClaim>> = Vec::with_capacity(workers);
+    let mut iter = claimed.into_iter();
+    for _ in 0..workers {
+      let part: Vec<WorkspaceClaim> = iter.by_ref().take(per_worker).collect();
+      if !part.is_empty() {
+        partitions.push(part);
+      }
+    }
+
+    let futures = partitions.into_iter().map(|mut partition| async move {
+      let mut reconciled = 0usize;
+      let mut deferred_deletes = 0u64;
+      let mut processed_any = false;
+      while !partition.is_empty() {
+        if processed_any && Instant::now() >= deadline {
+          let remaining = partition
+            .iter()
+            .map(|c| (c.workspace_id.clone(), c.fence))
+            .collect::<Vec<_>>();
+          let _ = super::worker::release_workspace_leases_batch(&self.worker_pool, generation.id, &remaining).await;
+          break;
+        }
+        processed_any = true;
+        let split_at = partition.len().min(WAVE_MAX_WORKSPACES);
+        let wave: Vec<WorkspaceClaim> = partition.drain(..split_at).collect();
+        match reconcile_claimed_wave(
+          &self.worker_pool,
+          &self.embedded,
+          self.remote.as_ref(),
+          generation,
+          wave,
+          is_building,
+          deadline,
+          Some(&self.observability),
+        )
+        .await
+        {
+          Ok(outcome) => {
+            reconciled += outcome.reconciled;
+            deferred_deletes += outcome.deferred_deletes;
+          }
+          Err(error) => {
+            if !partition.is_empty() {
+              let remaining = partition
+                .iter()
+                .map(|c| (c.workspace_id.clone(), c.fence))
+                .collect::<Vec<_>>();
+              let _ = super::worker::release_workspace_leases_batch(&self.worker_pool, generation.id, &remaining).await;
+            }
+            return Err(error);
+          }
+        }
+      }
+      Ok((reconciled, deferred_deletes))
+    });
+
+    let results = join_all(futures).await;
+    let mut total_reconciled = 0usize;
+    let mut total_deferred_deletes = 0u64;
+    let mut permanent_error: Option<RuntimeError> = None;
+    let mut first_error: Option<RuntimeError> = None;
+    for result in results {
+      match result {
+        Ok((rec, del)) => {
+          total_reconciled += rec;
+          total_deferred_deletes += del;
+        }
+        Err(error) => {
+          if error.is_permanent_search_generation() && permanent_error.is_none() {
+            permanent_error = Some(error);
+          } else if first_error.is_none() {
+            first_error = Some(error);
+          }
+        }
+      }
+    }
+    if let Some(error) = permanent_error {
+      fail(&self.worker_pool, generation, &error.to_string(), guard).await?;
+      return Err(ReconcileFailure::new(error, FailedOp::Write));
+    }
+    if let Some(error) = first_error {
+      return Err(ReconcileFailure::new(error, FailedOp::Write));
+    }
+    Ok((total_reconciled, total_deferred_deletes))
+  }
+
+  async fn load_active_candidates(&self, generation_id: Uuid, limit: i64) -> RuntimeResult<Vec<String>> {
+    let lifecycle_gated = is_lifecycle_activation_active(&self.worker_pool).await?;
+    let sql = if lifecycle_gated {
+      ACTIVE_RECONCILE_PENDING_GATED_SQL
+    } else {
+      ACTIVE_RECONCILE_PENDING_SQL
+    };
+    sqlx::query_scalar(sql)
+      .bind(generation_id)
+      .bind(limit)
+      .fetch_all(&self.worker_pool)
+      .await
+      .map_err(|error| RuntimeError::database("load pending active search workspaces", error))
+  }
+
+  async fn load_dirty_workspace_band(
+    &self,
+    generation_id: Uuid,
+    limit: i64,
+    lower_inclusive: Option<&str>,
+    upper_exclusive: Option<&str>,
+    lifecycle_gated: bool,
+  ) -> RuntimeResult<Vec<String>> {
+    let sql = if lifecycle_gated {
+      r#"SELECT state.workspace_id
+         FROM search_projection.workspace_states state
+         WHERE state.generation_id=$1
+           AND state.pending_scope <> 'none'
+           AND ($3::timestamptz IS NULL OR state.available_at >= $3::timestamptz)
+           AND (($4::timestamptz IS NOT NULL AND state.available_at < $4::timestamptz)
+             OR ($4::timestamptz IS NULL AND state.available_at <= now()))
+           AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+           AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+           AND (NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=state.workspace_id)
+             OR EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints c
+               WHERE c.kind='workspace_doc_lifecycle' AND c.scope=state.workspace_id AND c.status='completed'))
+         ORDER BY state.available_at ASC, state.workspace_id ASC
+         LIMIT $2"#
+    } else {
+      r#"SELECT state.workspace_id
+         FROM search_projection.workspace_states state
+         WHERE state.generation_id=$1
+           AND state.pending_scope <> 'none'
+           AND ($3::timestamptz IS NULL OR state.available_at >= $3::timestamptz)
+           AND (($4::timestamptz IS NOT NULL AND state.available_at < $4::timestamptz)
+             OR ($4::timestamptz IS NULL AND state.available_at <= now()))
+           AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+           AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+         ORDER BY state.available_at ASC, state.workspace_id ASC
+         LIMIT $2"#
+    };
+    sqlx::query_scalar(sql)
+      .bind(generation_id)
+      .bind(limit)
+      .bind(lower_inclusive)
+      .bind(upper_exclusive)
+      .fetch_all(&self.worker_pool)
+      .await
+      .map_err(|error| RuntimeError::database("load building search workspace band", error))
+  }
+
+  /// Three-lane fair scheduler for `building` generations using only existing
+  /// indexes (`workspace_states_dirty_schedule`,
+  /// `document_states_pending_schedule`) with O(1) edge seeks (zero full-table
+  /// scans over 180k+ workspaces):
+  /// - P0 Hot: due doc/permission publications on covered workspaces, on-demand
+  ///   boosted (`< 1970-01-02`), and bounded right-edge mutations on
+  ///   `covered=true` / permission-pending workspaces.
+  /// - P1 In-Flight: checkpointed large-workspace slices & self-healed stuck
+  ///   checkpoints (`1970-01-02..1970-01-03` FIFO), and due doc publications on
+  ///   uncovered workspaces.
+  /// - P2 Cold Backfill: uncovered cold rows (`>= 1970-01-03`, left edge
+  ///   `ASC`), automatically borrowing 100% of unused capacity when P0/P1 are
+  ///   idle.
+  async fn load_building_candidates(&self, generation_id: Uuid, limit: i64) -> RuntimeResult<Vec<String>> {
+    let lifecycle_gated = is_lifecycle_activation_active(&self.worker_pool).await?;
+    let limit_usize = limit.max(1) as usize;
+
+    // P0a: On-demand boosted workspaces (front of
+    // workspace_states_dirty_schedule).
+    let p0_boosted = self
+      .load_dirty_workspace_band(generation_id, limit, None, Some(P0_BOOST_UPPER), lifecycle_gated)
+      .await?;
+
+    // P1a: Checkpointed large-workspace slices & migrated stuck rows in the P1
+    // band (FIFO rotation).
+    let mut p1_lane = self
+      .load_dirty_workspace_band(
+        generation_id,
+        limit,
+        Some(P0_BOOST_UPPER),
+        Some(P1_SLICE_UPPER),
+        lifecycle_gated,
+      )
+      .await?;
+
+    // Right-edge bounded scan: ONLY covered or permission-pending workspaces
+    // within the rolling watermark window so uncovered hot writes never drown
+    // covered mutations.
+    let now_utc = chrono::Utc::now();
+    let watermark = {
+      let mut wm = self.right_edge_watermark.lock().await;
+      let floor = now_utc - chrono::Duration::minutes(15);
+      if *wm < floor {
+        *wm = floor;
+      }
+      *wm
+    };
+    let right_edge_limit = (limit * 4).clamp(128, 512);
+    let right_edge_sql = if lifecycle_gated {
+      r#"SELECT state.workspace_id
+         FROM search_projection.workspace_states state
+         WHERE state.generation_id=$1
+           AND state.pending_scope <> 'none'
+           AND state.available_at >= GREATEST($3::timestamptz, $4)
+           AND state.available_at <= now()
+           AND (state.covered OR state.required_permission_version > state.applied_permission_version)
+           AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+           AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+           AND (NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=state.workspace_id)
+             OR EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints c
+               WHERE c.kind='workspace_doc_lifecycle' AND c.scope=state.workspace_id AND c.status='completed'))
+         ORDER BY state.available_at DESC, state.workspace_id DESC
+         LIMIT $2"#
+    } else {
+      r#"SELECT state.workspace_id
+         FROM search_projection.workspace_states state
+         WHERE state.generation_id=$1
+           AND state.pending_scope <> 'none'
+           AND state.available_at >= GREATEST($3::timestamptz, $4)
+           AND state.available_at <= now()
+           AND (state.covered OR state.required_permission_version > state.applied_permission_version)
+           AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+           AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+         ORDER BY state.available_at DESC, state.workspace_id DESC
+         LIMIT $2"#
+    };
+    let right_edge: Vec<String> = sqlx::query_scalar(right_edge_sql)
+      .bind(generation_id)
+      .bind(right_edge_limit)
+      .bind(P1_SLICE_UPPER)
+      .bind(watermark)
+      .fetch_all(&self.worker_pool)
+      .await
+      .map_err(|error| RuntimeError::database("load right-edge search workspaces", error))?;
+
+    if right_edge.is_empty() {
+      let mut wm = self.right_edge_watermark.lock().await;
+      *wm = (*wm).max(now_utc - chrono::Duration::seconds(30));
+    }
+
+    // Due document publications: scan both the right edge (newest live doc
+    // edits & doc-grant revocations at `now()` on covered workspaces) and left
+    // edge (older/self-healed backlog) of the partial index
+    // `document_states_pending_schedule` in O(1) without full-table scans.
+    let due_docs_sql = if lifecycle_gated {
+      r#"WITH due_documents AS MATERIALIZED (
+           SELECT workspace_id FROM (
+             SELECT document.workspace_id
+             FROM search_projection.document_states document
+             WHERE document.generation_id=$1 AND document.available_at <= now()
+               AND document.last_error IS NULL
+               AND document.last_error IS DISTINCT FROM 'search_document_projection_failed'
+               AND (document.target_source_version <> document.published_source_version
+                 OR document.target_source_exists <> document.published_source_exists
+                 OR document.target_permission_version <> document.published_permission_version)
+             ORDER BY document.available_at DESC, document.workspace_id DESC, document.doc_id DESC
+             LIMIT GREATEST($2 * 4, 250)
+           ) right_due
+           UNION
+           SELECT workspace_id FROM (
+             SELECT document.workspace_id
+             FROM search_projection.document_states document
+             WHERE document.generation_id=$1 AND document.available_at <= now()
+               AND document.last_error IS NULL
+               AND document.last_error IS DISTINCT FROM 'search_document_projection_failed'
+               AND (document.target_source_version <> document.published_source_version
+                 OR document.target_source_exists <> document.published_source_exists
+                 OR document.target_permission_version <> document.published_permission_version)
+             ORDER BY document.available_at ASC, document.workspace_id ASC, document.doc_id ASC
+             LIMIT GREATEST($2 * 4, 250)
+           ) left_due
+         )
+         SELECT state.workspace_id, state.covered
+         FROM due_documents due
+         JOIN search_projection.workspace_states state
+           ON state.generation_id=$1 AND state.workspace_id=due.workspace_id
+         WHERE state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+           AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+           AND (state.available_at <= now() OR COALESCE(state.progress->>'kind','') <> 'deleted')
+           AND (NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=state.workspace_id)
+             OR EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints c
+               WHERE c.kind='workspace_doc_lifecycle' AND c.scope=state.workspace_id AND c.status='completed'))
+         ORDER BY state.covered DESC, state.available_at ASC, state.workspace_id ASC
+         LIMIT $2"#
+    } else {
+      r#"WITH due_documents AS MATERIALIZED (
+           SELECT workspace_id FROM (
+             SELECT document.workspace_id
+             FROM search_projection.document_states document
+             WHERE document.generation_id=$1 AND document.available_at <= now()
+               AND document.last_error IS NULL
+               AND document.last_error IS DISTINCT FROM 'search_document_projection_failed'
+               AND (document.target_source_version <> document.published_source_version
+                 OR document.target_source_exists <> document.published_source_exists
+                 OR document.target_permission_version <> document.published_permission_version)
+             ORDER BY document.available_at DESC, document.workspace_id DESC, document.doc_id DESC
+             LIMIT GREATEST($2 * 4, 250)
+           ) right_due
+           UNION
+           SELECT workspace_id FROM (
+             SELECT document.workspace_id
+             FROM search_projection.document_states document
+             WHERE document.generation_id=$1 AND document.available_at <= now()
+               AND document.last_error IS NULL
+               AND document.last_error IS DISTINCT FROM 'search_document_projection_failed'
+               AND (document.target_source_version <> document.published_source_version
+                 OR document.target_source_exists <> document.published_source_exists
+                 OR document.target_permission_version <> document.published_permission_version)
+             ORDER BY document.available_at ASC, document.workspace_id ASC, document.doc_id ASC
+             LIMIT GREATEST($2 * 4, 250)
+           ) left_due
+         )
+         SELECT state.workspace_id, state.covered
+         FROM due_documents due
+         JOIN search_projection.workspace_states state
+           ON state.generation_id=$1 AND state.workspace_id=due.workspace_id
+         WHERE state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+           AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+           AND (state.available_at <= now() OR COALESCE(state.progress->>'kind','') <> 'deleted')
+         ORDER BY state.covered DESC, state.available_at ASC, state.workspace_id ASC
+         LIMIT $2"#
+    };
+    let due_docs: Vec<(String, bool)> = sqlx::query_as(due_docs_sql)
+      .bind(generation_id)
+      .bind(limit)
+      .fetch_all(&self.worker_pool)
+      .await
+      .map_err(|error| RuntimeError::database("load due document search workspaces", error))?;
+
+    // Covered due doc/permission publications outrank uncovered boosts so live
+    // SearchPermissionSyncing revocations are never delayed behind cold-start
+    // boosts.
+    let mut p0_lane = Vec::with_capacity(due_docs.len() + p0_boosted.len() + right_edge.len());
+    for (ws_id, covered) in due_docs {
+      if covered {
+        p0_lane.push(ws_id);
+      } else {
+        p1_lane.push(ws_id);
+      }
+    }
+    p0_lane.extend(p0_boosted);
+    p0_lane.extend(right_edge);
+
+    // P2: Cold backfill (left edge of workspace_states_dirty_schedule).
+    let p2_lane = self
+      .load_dirty_workspace_band(generation_id, limit, Some(P1_SLICE_UPPER), None, lifecycle_gated)
+      .await?;
+
+    let mut selected = merge_fair_lanes(p0_lane, p1_lane, p2_lane, limit_usize);
+    if selected.is_empty() {
+      // Fallback for any manually seeded uncovered row or permission-pending
+      // row with pending_scope='none'.
+      let fallback_sql = if lifecycle_gated {
+        r#"SELECT state.workspace_id
+           FROM search_projection.workspace_states state
+           WHERE state.generation_id=$1
+             AND state.available_at <= now()
+             AND (NOT state.covered
+               OR state.progress IS NOT NULL
+               OR state.required_permission_version > state.applied_permission_version)
+             AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+             AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+             AND (NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=state.workspace_id)
+               OR EXISTS(SELECT 1 FROM storage_reconciliation_checkpoints c
+                 WHERE c.kind='workspace_doc_lifecycle' AND c.scope=state.workspace_id AND c.status='completed'))
+           ORDER BY state.available_at ASC, state.workspace_id ASC
+           LIMIT $2"#
+      } else {
+        r#"SELECT state.workspace_id
+           FROM search_projection.workspace_states state
+           WHERE state.generation_id=$1
+             AND state.available_at <= now()
+             AND (NOT state.covered
+               OR state.progress IS NOT NULL
+               OR state.required_permission_version > state.applied_permission_version)
+             AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+             AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+           ORDER BY state.available_at ASC, state.workspace_id ASC
+           LIMIT $2"#
+      };
+      selected = sqlx::query_scalar(fallback_sql)
+        .bind(generation_id)
+        .bind(limit)
+        .fetch_all(&self.worker_pool)
+        .await
+        .map_err(|error| RuntimeError::database("load fallback building search workspaces", error))?;
+    }
+    Ok(selected)
+  }
+
+  /// One-time self-heal per `building` generation:
+  /// 1. Resets previously failed `search_document_projection_failed` documents
+  ///    once so false-positive `missing_source` / `empty_snapshot` rows recover
+  ///    cleanly.
+  /// 2. Migrates existing stuck uncovered checkpoints (`progress IS NOT NULL`
+  ///    with `available_at >= P1_SLICE_UPPER`) into the P1 band (`1970-01-02`)
+  ///    for O(1) index-only draining without full scans or right-edge
+  ///    starvation.
+  async fn maybe_self_heal_projection_failed(&self, generation_id: Uuid) -> RuntimeResult<u64> {
+    if *self.self_healed_generation.lock().await == Some(generation_id) {
+      return Ok(0);
+    }
+    let has_checkpoints: bool =
+      sqlx::query_scalar("SELECT to_regclass('public.storage_reconciliation_checkpoints') IS NOT NULL")
+        .fetch_one(&self.worker_pool)
+        .await
+        .map_err(|error| RuntimeError::database("check self-heal checkpoint table", error))?;
+    if !has_checkpoints {
+      *self.self_healed_generation.lock().await = Some(generation_id);
+      return Ok(0);
+    }
+    let mut tx = self
+      .worker_pool
+      .begin()
+      .await
+      .map_err(|error| RuntimeError::database("begin search projection self-heal", error))?;
+    let inserted = sqlx::query(
+      r#"INSERT INTO storage_reconciliation_checkpoints(kind, scope, status)
+         VALUES ($1, $2, 'completed')
+         ON CONFLICT (kind, scope) DO NOTHING"#,
+    )
+    .bind(SELF_HEAL_CHECKPOINT_KIND)
+    .bind(generation_id.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| RuntimeError::database("record search projection self-heal checkpoint", error))?
+    .rows_affected();
+    if inserted == 0 {
+      tx.commit()
+        .await
+        .map_err(|error| RuntimeError::database("commit noop search projection self-heal", error))?;
+      *self.self_healed_generation.lock().await = Some(generation_id);
+      return Ok(0);
+    }
+    let affected_workspaces: Vec<String> = sqlx::query_scalar(
+      r#"WITH healed AS (
+           UPDATE search_projection.document_states
+           SET last_error=NULL,
+               attempt_count=0,
+               available_at=$3::timestamptz,
+               lease_owner=NULL,
+               lease_expires_at=NULL,
+               updated_at=now()
+           WHERE generation_id=$1 AND last_error=$2
+           RETURNING workspace_id
+         )
+         SELECT DISTINCT workspace_id FROM healed"#,
+    )
+    .bind(generation_id)
+    .bind(DOCUMENT_PROJECTION_FAILED)
+    .bind(P0_BOOST_UPPER)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| RuntimeError::database("reset projection failed search documents", error))?;
+    if !affected_workspaces.is_empty() {
+      sqlx::query(
+        r#"UPDATE search_projection.workspace_states
+           SET pending_scope=CASE WHEN pending_scope='none' THEN 'workspace' ELSE pending_scope END,
+               available_at=LEAST(available_at, $3::timestamptz),
+               updated_at=now()
+           WHERE generation_id=$1 AND workspace_id=ANY($2)
+             AND last_error IS NULL"#,
+      )
+      .bind(generation_id)
+      .bind(&affected_workspaces)
+      .bind(P0_BOOST_UPPER)
+      .execute(&mut *tx)
+      .await
+      .map_err(|error| RuntimeError::database("wake self-healed search workspaces", error))?;
+    }
+    let migrated_stuck = sqlx::query(
+      r#"UPDATE search_projection.workspace_states
+         SET available_at=$2::timestamptz,
+             updated_at=now()
+         WHERE generation_id=$1
+           AND pending_scope <> 'none'
+           AND NOT covered
+           AND progress IS NOT NULL
+           AND COALESCE(progress->>'kind', '') <> 'deleted'
+           AND available_at >= $3::timestamptz
+           AND last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'"#,
+    )
+    .bind(generation_id)
+    .bind(P0_BOOST_UPPER)
+    .bind(P1_SLICE_UPPER)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| RuntimeError::database("migrate stuck uncovered search checkpoints to p1", error))?
+    .rows_affected();
+    if !affected_workspaces.is_empty() || migrated_stuck > 0 {
+      eprintln!(
+        "[search_projection] level=info event=self_heal_projection_failed generation_id={generation_id} \
+         affected_workspaces={} migrated_stuck_checkpoints={migrated_stuck}",
+        affected_workspaces.len()
+      );
+    }
+    tx.commit()
+      .await
+      .map_err(|error| RuntimeError::database("commit search projection self-heal", error))?;
+    *self.self_healed_generation.lock().await = Some(generation_id);
+    Ok(affected_workspaces.len() as u64)
   }
 
   async fn has_pending_workspaces(&self, generation_id: Uuid) -> RuntimeResult<bool> {
@@ -378,14 +1014,14 @@ impl SearchRuntime {
     )
     .bind(generation_id)
     .bind(WORKSPACE_RECONCILE_FAILED)
-    .fetch_one(&self.pool)
+    .fetch_one(&self.worker_pool)
     .await
     .map_err(|error| RuntimeError::database("check pending writes after search probe", error))
   }
 
   async fn cleanup_retired(&self) {
     let now = match &self.backoff {
-      Some(backoff) => match backoff.now_ms(&self.pool).await {
+      Some(backoff) => match backoff.now_ms(&self.worker_pool).await {
         Ok(now) => Some(now),
         Err(_) => {
           self
@@ -401,7 +1037,14 @@ impl SearchRuntime {
     if now.is_some_and(|now| now < gc.retry_at_ms) {
       return;
     }
-    let result = cleanup_retired_generation(&self.pool, &self.embedded, self.remote.as_ref(), &self.config, now).await;
+    let result = cleanup_retired_generation(
+      &self.worker_pool,
+      &self.embedded,
+      self.remote.as_ref(),
+      &self.config,
+      now,
+    )
+    .await;
     if result.is_ok() {
       *gc = RetiredGc::default();
     } else {
@@ -437,7 +1080,7 @@ impl SearchRuntime {
     .bind(config_hash(&self.config))
     .bind(super::SCHEMA_FINGERPRINT)
     .bind(&generation.manifest)
-    .fetch_one(&self.pool)
+    .fetch_one(&self.worker_pool)
     .await
     .map_err(|error| RuntimeError::database("check cached search generation", error))
   }
@@ -452,41 +1095,74 @@ impl SearchRuntime {
       "SELECT EXISTS (SELECT 1 FROM search_projection.generations WHERE id=$1 AND state='building')",
     )
     .bind(generation.id)
-    .fetch_one(&self.pool)
+    .fetch_one(&self.worker_pool)
     .await
     .map_err(|error| RuntimeError::database("load search generation state", error))?;
     if !building {
       return Ok(());
     }
 
-    let seeded: i64 =
-      sqlx::query_scalar("SELECT count(*) FROM search_projection.workspace_states WHERE generation_id=$1")
-        .bind(generation.id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|error| RuntimeError::database("count seeded search workspaces", error))?;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE sid <= $1")
-      .bind(high_water)
-      .fetch_one(&self.pool)
-      .await
-      .map_err(|error| RuntimeError::database("count search workspaces", error))?;
+    // O(1) index-backed short-circuit: skip expensive full-table count(*)
+    // queries whenever any dirty, uncovered, or pending-document work still
+    // remains.
+    let has_dirty_workspace: bool = sqlx::query_scalar(
+      r#"SELECT EXISTS (
+           SELECT 1 FROM search_projection.workspace_states
+           WHERE generation_id=$1 AND pending_scope <> 'none'
+             AND last_error IS DISTINCT FROM $2
+         )"#,
+    )
+    .bind(generation.id)
+    .bind(WORKSPACE_RECONCILE_FAILED)
+    .fetch_one(&self.worker_pool)
+    .await
+    .map_err(|error| RuntimeError::database("check dirty search workspaces before promote", error))?;
+    if has_dirty_workspace {
+      return Ok(());
+    }
+
     let pending: bool = sqlx::query_scalar(
-      "SELECT EXISTS (SELECT 1 FROM search_projection.workspace_states WHERE generation_id=$1 AND last_error IS \
-       DISTINCT FROM $2 AND (NOT covered OR pending_scope <> 'none')) OR EXISTS (SELECT 1 FROM \
-       search_projection.document_states document WHERE generation_id=$1 AND last_error IS DISTINCT FROM $3 AND NOT \
-       EXISTS (SELECT 1 FROM search_projection.workspace_states workspace WHERE \
-       workspace.generation_id=document.generation_id AND workspace.workspace_id=document.workspace_id AND \
-       workspace.last_error=$2) AND (target_source_version <> published_source_version OR target_source_exists <> \
-       published_source_exists OR target_permission_version <> published_permission_version))",
+      r#"SELECT EXISTS (
+           SELECT 1 FROM search_projection.workspace_states
+           WHERE generation_id=$1 AND last_error IS DISTINCT FROM $2
+             AND (NOT covered OR pending_scope <> 'none' OR required_permission_version > applied_permission_version)
+         ) OR EXISTS (
+           SELECT 1 FROM search_projection.document_states document
+           WHERE generation_id=$1 AND last_error IS DISTINCT FROM $3
+             AND NOT EXISTS (
+               SELECT 1 FROM search_projection.workspace_states workspace
+               WHERE workspace.generation_id=document.generation_id
+                 AND workspace.workspace_id=document.workspace_id
+                 AND workspace.last_error=$2
+             )
+             AND (target_source_version <> published_source_version
+               OR target_source_exists <> published_source_exists
+               OR target_permission_version <> published_permission_version)
+         )"#,
     )
     .bind(generation.id)
     .bind(WORKSPACE_RECONCILE_FAILED)
     .bind(DOCUMENT_PROJECTION_FAILED)
-    .fetch_one(&self.pool)
+    .fetch_one(&self.worker_pool)
     .await
     .map_err(|error| RuntimeError::database("check pending search projection", error))?;
-    if seeded >= total && !pending {
-      activate(&self.pool, generation, &self.config, guard).await?;
+    if pending {
+      return Ok(());
+    }
+
+    let seeded: i64 =
+      sqlx::query_scalar("SELECT count(*) FROM search_projection.workspace_states WHERE generation_id=$1")
+        .bind(generation.id)
+        .fetch_one(&self.worker_pool)
+        .await
+        .map_err(|error| RuntimeError::database("count seeded search workspaces", error))?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE sid <= $1")
+      .bind(high_water)
+      .fetch_one(&self.worker_pool)
+      .await
+      .map_err(|error| RuntimeError::database("count search workspaces", error))?;
+    if seeded >= total {
+      activate(&self.worker_pool, generation, &self.config, guard).await?;
       if self.config.provider == "embedded" {
         self.embedded.retain_generation(generation.id).await;
       }
@@ -501,7 +1177,7 @@ impl SearchRuntime {
     guard: Option<&ProbeOwnerGuard>,
   ) -> RuntimeResult<(i32, bool)> {
     let mut transaction = self
-      .pool
+      .worker_pool
       .begin()
       .await
       .map_err(|error| RuntimeError::database("begin search generation scan", error))?;
@@ -549,6 +1225,7 @@ impl SearchRuntime {
       .map_err(|error| RuntimeError::database("load search workspace scan batch", error))?;
     let exhausted = seeds.len() < limit as usize;
     let mut next_cursor = cursor;
+    let mut seed_ids = Vec::with_capacity(seeds.len());
     for row in seeds {
       let workspace_id: String = row
         .try_get("id")
@@ -556,15 +1233,20 @@ impl SearchRuntime {
       next_cursor = row
         .try_get("sid")
         .map_err(|error| RuntimeError::database("decode search workspace sid", error))?;
+      seed_ids.push(workspace_id);
+    }
+    if !seed_ids.is_empty() {
       sqlx::query(
-        "INSERT INTO search_projection.workspace_states(generation_id,workspace_id,target_root_revision) VALUES \
-         ($1,$2,nextval('search_projection.source_mutation_version')) ON CONFLICT DO NOTHING",
+        r#"INSERT INTO search_projection.workspace_states(generation_id,workspace_id,target_root_revision)
+           SELECT $1, ws_id, nextval('search_projection.source_mutation_version')
+           FROM unnest($2::text[]) AS ws_id
+           ON CONFLICT DO NOTHING"#,
       )
       .bind(generation_id)
-      .bind(workspace_id)
+      .bind(&seed_ids)
       .execute(&mut *transaction)
       .await
-      .map_err(|error| RuntimeError::database("seed search workspace state", error))?;
+      .map_err(|error| RuntimeError::database("seed search workspace state batch", error))?;
     }
     if exhausted {
       next_cursor = high_water;
@@ -593,7 +1275,7 @@ impl SearchRuntime {
 
   pub(in crate::runtime::backend_runtime) async fn status(&self) -> RuntimeResult<serde_json::Value> {
     let schema_ready: bool = sqlx::query_scalar("SELECT to_regclass('search_projection.generations') IS NOT NULL")
-      .fetch_one(&self.pool)
+      .fetch_one(&self.worker_pool)
       .await
       .map_err(|error| RuntimeError::database("check search projection schema", error))?;
     if !schema_ready {
@@ -604,7 +1286,7 @@ impl SearchRuntime {
       }));
     }
     let retrying = match &self.backoff {
-      Some(backoff) => backoff.retrying(&self.pool).await?,
+      Some(backoff) => backoff.retrying(&self.worker_pool).await?,
       None => false,
     };
     let row = sqlx::query(
@@ -623,7 +1305,21 @@ impl SearchRuntime {
                      OR document.target_permission_version <> document.published_permission_version)) AS pending_publications,
                 (SELECT count(*) FROM search_projection.workspace_states workspace
                  WHERE workspace.generation_id=generations.id
-                   AND workspace.progress->>'kind' IN ('stale','deleted')) AS gc_backlog
+                   AND workspace.pending_scope <> 'none'
+                   AND workspace.last_error IS DISTINCT FROM $4) AS pending_workspaces,
+                CASE
+                  WHEN generations.state='building' THEN
+                    (SELECT count(*) FROM search_projection.workspace_states workspace
+                     WHERE workspace.generation_id=generations.id
+                       AND workspace.pending_scope <> 'none'
+                       AND workspace.available_at > now()
+                       AND workspace.progress->>'kind'='deleted')
+                  ELSE
+                    (SELECT count(*) FROM search_projection.workspace_states workspace
+                     WHERE workspace.generation_id=generations.id
+                       AND workspace.pending_scope <> 'none'
+                       AND workspace.progress->>'kind' IN ('stale','deleted'))
+                END AS gc_backlog
          FROM search_projection.generations generations
          WHERE (state IN ('building','active') OR (state='failed' AND NOT COALESCE(last_error=ANY($6),false)))
            AND provider=$1 AND config_hash=$2 AND schema_version=$3
@@ -635,7 +1331,7 @@ impl SearchRuntime {
     .bind(WORKSPACE_RECONCILE_FAILED)
     .bind(DOCUMENT_PROJECTION_FAILED)
     .bind(RECOVERABLE_FAILURES)
-    .fetch_optional(&self.pool)
+    .fetch_optional(&self.worker_pool)
     .await
     .map_err(|error| RuntimeError::database("load search projection status", error))?;
     let Some(row) = row else {
@@ -658,8 +1354,13 @@ impl SearchRuntime {
             .map_err(|error| RuntimeError::database("decode search generation id", error))?,
         )
         .await;
+    let pending_workspaces: i64 = row
+      .try_get("pending_workspaces")
+      .map_err(|error| RuntimeError::database("decode pending search workspaces", error))?;
     let provider_requests = self.observability.provider_requests.load(Ordering::Relaxed);
     let provider_latency_micros = self.observability.provider_latency_micros.load(Ordering::Relaxed);
+    let (workspaces_per_hour, documents_per_second, eta_seconds) =
+      self.observability.throughput_and_eta(pending_workspaces);
     Ok(serde_json::json!({
       "ready": state == "active" && memory_ready,
       "generationId": row.try_get::<Uuid,_>("id").map_err(|error| RuntimeError::database("decode search generation id", error))?.to_string(),
@@ -670,9 +1371,25 @@ impl SearchRuntime {
         "scanCursor": row.try_get::<Option<i32>,_>("scan_cursor_sid").map_err(|error| RuntimeError::database("decode search scan cursor", error))?,
         "scanHighWater": row.try_get::<Option<i32>,_>("scan_high_water_sid").map_err(|error| RuntimeError::database("decode search scan high water", error))?,
         "pendingPublications": row.try_get::<i64,_>("pending_publications").map_err(|error| RuntimeError::database("decode pending search publications", error))?,
+        "pendingWorkspaces": pending_workspaces,
         "gcBacklog": row.try_get::<i64,_>("gc_backlog").map_err(|error| RuntimeError::database("decode search GC backlog", error))?,
         "providerRequests": provider_requests,
         "providerLatencyMicrosAvg": provider_latency_micros.checked_div(provider_requests).unwrap_or(0),
+        "workspacesCompleted": self.observability.workspaces_completed.load(Ordering::Relaxed),
+        "documentsPublished": self.observability.documents_published.load(Ordering::Relaxed),
+        "documentsMissingSourceConverged": self.observability.documents_missing_source_converged.load(Ordering::Relaxed),
+        "documentsEmptyProjected": self.observability.documents_empty_projected.load(Ordering::Relaxed),
+        "documentsNonOrdinarySkipped": self.observability.documents_non_ordinary_skipped.load(Ordering::Relaxed),
+        "bulkRequests": self.observability.bulk_requests.load(Ordering::Relaxed),
+        "bulkItems": self.observability.bulk_items.load(Ordering::Relaxed),
+        "bulk413Splits": self.observability.bulk_413_splits.load(Ordering::Relaxed),
+        "throughput": {
+          "workspacesPerHour": workspaces_per_hour,
+          "documentsPerSecond": documents_per_second,
+          "etaSeconds": eta_seconds,
+        },
+        "stageTimings": self.observability.stage_timings(),
+        "failureBreakdown": self.observability.failure_breakdown(),
         "filterDrops": {
           "missingPublished": self.observability.missing_published.load(Ordering::Relaxed),
           "projectionMismatch": self.observability.projection_mismatch.load(Ordering::Relaxed),
@@ -682,6 +1399,64 @@ impl SearchRuntime {
       }
     }))
   }
+}
+
+fn merge_fair_lanes(p0: Vec<String>, p1: Vec<String>, p2: Vec<String>, limit: usize) -> Vec<String> {
+  if limit == 0 {
+    return Vec::new();
+  }
+  let mut seen = HashSet::with_capacity(limit);
+  let mut dedup = |items: Vec<String>| -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+      if seen.insert(item.clone()) {
+        out.push(item);
+      }
+    }
+    out
+  };
+  let p0 = dedup(p0);
+  let p1 = dedup(p1);
+  let p2 = dedup(p2);
+
+  // Guaranteed quotas when lanes are busy, with 100% work-conserving borrowing
+  // when higher-priority lanes are idle.
+  let p2_reserved = if limit >= 6 && !p2.is_empty() {
+    (limit / 6).max(1).min(p2.len())
+  } else {
+    0
+  };
+  let p0_quota = (limit / 2).max(1).min(limit.saturating_sub(p2_reserved));
+  let p1_quota = (limit / 3).max(1).min(limit.saturating_sub(p2_reserved));
+
+  let mut selected = Vec::with_capacity(limit);
+  let mut p0_iter = p0.into_iter();
+  let mut p1_iter = p1.into_iter();
+  let mut p2_iter = p2.into_iter();
+
+  for item in p0_iter.by_ref().take(p0_quota) {
+    if selected.len() < limit {
+      selected.push(item);
+    }
+  }
+  for item in p1_iter.by_ref().take(p1_quota) {
+    if selected.len() + p2_reserved < limit {
+      selected.push(item);
+    }
+  }
+  for item in p2_iter.by_ref().take(p2_reserved) {
+    if selected.len() < limit {
+      selected.push(item);
+    }
+  }
+  // Work-conserving fill: give any leftover capacity to P0 -> P1 -> P2.
+  for item in p0_iter.chain(p1_iter).chain(p2_iter) {
+    if selected.len() >= limit {
+      break;
+    }
+    selected.push(item);
+  }
+  selected
 }
 
 #[cfg(test)]

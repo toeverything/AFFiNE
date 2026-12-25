@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 
 import {
@@ -300,11 +300,19 @@ type SearchProjectionStatus = {
   metrics?: {
     scanCursor?: number;
     scanHighWater?: number;
+    pendingWorkspaces?: number;
     pendingPublications?: number;
     gcBacklog?: number;
     providerRequests?: number;
     providerLatencyMicrosAvg?: number;
+    bulkRequests?: number;
+    bulk413Splits?: number;
     generationGcFailures?: number;
+    throughput?: {
+      workspacesPerHour?: number;
+      documentsPerSecond?: number;
+      etaSeconds?: number | null;
+    };
     filterDrops?: {
       missingPublished?: number;
       projectionMismatch?: number;
@@ -313,90 +321,150 @@ type SearchProjectionStatus = {
   };
 };
 
+const SEARCH_DRAIN_YIELD_MS = 50;
+const SEARCH_DRAIN_BUDGET_CONTINUE_MS = 15_000;
+const SEARCH_DRAIN_STATUS_INTERVAL_MS = 30_000;
+
 @Injectable()
-export class BackendRuntimeSearchJob {
+export class BackendRuntimeSearchJob implements OnModuleDestroy {
   private readonly logger = new Logger(BackendRuntimeSearchJob.name);
   private lastFailure?: string;
+  private stopped = false;
 
   constructor(
     private readonly rt: BackendRuntimeProvider,
     private readonly config: Config
   ) {}
 
+  onModuleDestroy() {
+    this.stopped = true;
+  }
+
   @Cron(CronExpression.EVERY_30_SECONDS, { waitForCompletion: true })
   async reconcileProjection(limit = 100) {
-    if (!this.rt.searchEnabled()) return 0;
-    const startedAt = performance.now();
-    let reconciled: number;
-    try {
-      reconciled = await this.rt.reconcileSearchProjection(limit);
-    } catch (error) {
-      metrics.search.counter('reconcile_failures').add(1);
-      const message = (
-        error instanceof Error ? error.message : String(error)
-      ).replace(/\s+/g, ' ');
-      if (this.lastFailure !== message) {
-        this.logger.warn(`Search projection reconciliation failed: ${message}`);
-        this.lastFailure = message;
+    if (!this.rt.searchEnabled() || this.stopped) return 0;
+    let totalReconciled = 0;
+    let lastStatusAt: number | undefined;
+
+    while (!this.stopped) {
+      const waveStartedAt = performance.now();
+      let reconciled: number;
+      try {
+        reconciled = await this.rt.reconcileSearchProjection(limit);
+      } catch (error) {
+        metrics.search.counter('reconcile_failures').add(1);
+        const message = (
+          error instanceof Error ? error.message : String(error)
+        ).replace(/\s+/g, ' ');
+        if (this.lastFailure !== message) {
+          this.logger.warn(
+            `Search projection reconciliation failed: ${message}`
+          );
+          this.lastFailure = message;
+        }
+        if (this.config.metrics.enabled) {
+          this.recordReadiness(await this.sampleStatus());
+        }
+        return totalReconciled;
       }
-      if (this.config.metrics.enabled) {
-        this.recordReadiness(await this.sampleStatus());
+
+      totalReconciled += reconciled;
+      const waveElapsedMs = performance.now() - waveStartedAt;
+      const shouldContinue =
+        !this.stopped &&
+        reconciled > 0 &&
+        (reconciled >= limit ||
+          waveElapsedMs >= SEARCH_DRAIN_BUDGET_CONTINUE_MS);
+
+      const metricsEnabled = this.config.metrics.enabled;
+      const now = performance.now();
+      const shouldSampleStatus =
+        (metricsEnabled || this.lastFailure !== undefined) &&
+        (!shouldContinue ||
+          lastStatusAt === undefined ||
+          now - lastStatusAt >= SEARCH_DRAIN_STATUS_INTERVAL_MS);
+      const status = shouldSampleStatus ? await this.sampleStatus() : undefined;
+      if (shouldSampleStatus) {
+        lastStatusAt = now;
       }
-      return 0;
+      if (this.lastFailure !== undefined && status?.ready && !status.retrying) {
+        this.logger.log('Backend runtime search projection recovered');
+        this.lastFailure = undefined;
+      }
+      if (metricsEnabled) {
+        metrics.search.counter('reconcile_runs').add(1);
+        metrics.search.gauge('reconciled_workspaces').record(reconciled);
+        metrics.search.histogram('reconcile_latency_ms').record(waveElapsedMs);
+        if (status) {
+          this.recordReadiness(status);
+          this.recordProjectionMetrics(status);
+        }
+      }
+      if (!shouldContinue) {
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, SEARCH_DRAIN_YIELD_MS));
     }
 
-    const metricsEnabled = this.config.metrics.enabled;
-    const status =
-      metricsEnabled || this.lastFailure !== undefined
-        ? await this.sampleStatus()
-        : undefined;
-    if (this.lastFailure !== undefined && status?.ready && !status.retrying) {
-      this.logger.log('Backend runtime search projection recovered');
-      this.lastFailure = undefined;
-    }
-    if (!metricsEnabled) return reconciled;
-    metrics.search.counter('reconcile_runs').add(1);
-    metrics.search.gauge('reconciled_workspaces').record(reconciled);
+    return totalReconciled;
+  }
+
+  private recordProjectionMetrics(status: SearchProjectionStatus) {
+    const projection = status.metrics;
+    if (!projection) return;
+    metrics.search.gauge('scan_cursor').record(projection.scanCursor ?? 0);
     metrics.search
-      .histogram('reconcile_latency_ms')
-      .record(performance.now() - startedAt);
-    this.recordReadiness(status);
-    const projection = status?.metrics;
-    if (projection) {
-      metrics.search.gauge('scan_cursor').record(projection.scanCursor ?? 0);
+      .gauge('scan_high_water')
+      .record(projection.scanHighWater ?? 0);
+    metrics.search
+      .gauge('pending_workspaces')
+      .record(projection.pendingWorkspaces ?? 0);
+    metrics.search
+      .gauge('pending_publications')
+      .record(projection.pendingPublications ?? 0);
+    metrics.search.gauge('gc_backlog').record(projection.gcBacklog ?? 0);
+    metrics.search
+      .gauge('provider_requests')
+      .record(projection.providerRequests ?? 0);
+    metrics.search
+      .gauge('provider_latency_micros_avg')
+      .record(projection.providerLatencyMicrosAvg ?? 0);
+    metrics.search.gauge('bulk_requests').record(projection.bulkRequests ?? 0);
+    metrics.search
+      .gauge('bulk_413_splits')
+      .record(projection.bulk413Splits ?? 0);
+    metrics.search
+      .gauge('throughput_workspaces_per_hour')
+      .record(projection.throughput?.workspacesPerHour ?? 0);
+    metrics.search
+      .gauge('throughput_documents_per_second')
+      .record(projection.throughput?.documentsPerSecond ?? 0);
+    if (
+      typeof projection.throughput?.etaSeconds === 'number' &&
+      Number.isFinite(projection.throughput.etaSeconds)
+    ) {
       metrics.search
-        .gauge('scan_high_water')
-        .record(projection.scanHighWater ?? 0);
-      metrics.search
-        .gauge('pending_publications')
-        .record(projection.pendingPublications ?? 0);
-      metrics.search.gauge('gc_backlog').record(projection.gcBacklog ?? 0);
-      metrics.search
-        .gauge('provider_requests')
-        .record(projection.providerRequests ?? 0);
-      metrics.search
-        .gauge('provider_latency_micros_avg')
-        .record(projection.providerLatencyMicrosAvg ?? 0);
-      metrics.search
-        .gauge('generation_gc_failures')
-        .record(projection.generationGcFailures ?? 0);
-      metrics.search
-        .gauge('filter_drops')
-        .record(projection.filterDrops?.missingPublished ?? 0, {
-          reason: 'missing_published',
-        });
-      metrics.search
-        .gauge('filter_drops')
-        .record(projection.filterDrops?.projectionMismatch ?? 0, {
-          reason: 'projection_mismatch',
-        });
-      metrics.search
-        .gauge('filter_drops')
-        .record(projection.filterDrops?.canonicalPermission ?? 0, {
-          reason: 'canonical_permission',
-        });
+        .gauge('throughput_eta_seconds')
+        .record(projection.throughput.etaSeconds);
     }
-    return reconciled;
+    metrics.search
+      .gauge('generation_gc_failures')
+      .record(projection.generationGcFailures ?? 0);
+    metrics.search
+      .gauge('filter_drops')
+      .record(projection.filterDrops?.missingPublished ?? 0, {
+        reason: 'missing_published',
+      });
+    metrics.search
+      .gauge('filter_drops')
+      .record(projection.filterDrops?.projectionMismatch ?? 0, {
+        reason: 'projection_mismatch',
+      });
+    metrics.search
+      .gauge('filter_drops')
+      .record(projection.filterDrops?.canonicalPermission ?? 0, {
+        reason: 'canonical_permission',
+      });
   }
 
   private async sampleStatus(): Promise<SearchProjectionStatus | undefined> {

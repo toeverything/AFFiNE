@@ -360,6 +360,128 @@ test('search reconciliation logs failure changes and recovery around shared back
   );
 });
 
+test('search reconciliation continuously drains backlog and stops cleanly on module destroy', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const reconcileSearchProjection = sandbox.stub();
+  reconcileSearchProjection.onCall(0).resolves(5);
+  reconcileSearchProjection.onCall(1).resolves(5);
+  reconcileSearchProjection.onCall(2).resolves(2);
+  const runtime = {
+    searchEnabled: sandbox.stub().returns(true),
+    reconcileSearchProjection,
+    searchStatus: sandbox
+      .stub()
+      .resolves({ ready: false, state: 'building', retrying: false }),
+  };
+  const job = new BackendRuntimeSearchJob(
+    runtime as unknown as BackendRuntimeProvider,
+    { metrics: { enabled: false } } as Config
+  );
+  t.is(await job.reconcileProjection(5), 12);
+  t.is(reconcileSearchProjection.callCount, 3);
+
+  const stopReconcile = sandbox.stub();
+  const stopJob = new BackendRuntimeSearchJob(
+    {
+      searchEnabled: sandbox.stub().returns(true),
+      reconcileSearchProjection: stopReconcile,
+      searchStatus: sandbox.stub().resolves({ ready: false }),
+    } as unknown as BackendRuntimeProvider,
+    { metrics: { enabled: false } } as Config
+  );
+  stopReconcile.callsFake(async () => {
+    stopJob.onModuleDestroy();
+    return 5;
+  });
+  t.is(await stopJob.reconcileProjection(5), 5);
+  t.is(stopReconcile.callCount, 1);
+  t.is(await stopJob.reconcileProjection(5), 0);
+  t.is(stopReconcile.callCount, 1);
+});
+
+test('search reconciliation records throughput, pending workspaces, and bulk metrics', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const gauges = new Map<string, Sinon.SinonStub>();
+  sandbox.stub(metrics.search, 'counter').returns({ add: sandbox.stub() });
+  sandbox.stub(metrics.search, 'histogram').returns({ record: sandbox.stub() });
+  sandbox.stub(metrics.search, 'gauge').callsFake((name: string) => {
+    let record = gauges.get(name);
+    if (!record) {
+      record = sandbox.stub();
+      gauges.set(name, record);
+    }
+    return { record };
+  });
+
+  const searchStatus = sandbox.stub().resolves({
+    ready: false,
+    state: 'building',
+    retrying: false,
+    metrics: {
+      scanCursor: 500,
+      scanHighWater: 1000,
+      pendingWorkspaces: 420,
+      pendingPublications: 12,
+      gcBacklog: 0,
+      providerRequests: 33,
+      providerLatencyMicrosAvg: 1200,
+      bulkRequests: 17,
+      bulk413Splits: 2,
+      generationGcFailures: 0,
+      throughput: {
+        workspacesPerHour: 185000,
+        documentsPerSecond: 95.5,
+        etaSeconds: 8,
+      },
+      filterDrops: {
+        missingPublished: 0,
+        projectionMismatch: 0,
+        canonicalPermission: 0,
+      },
+    },
+  });
+  const runtime = {
+    searchEnabled: sandbox.stub().returns(true),
+    reconcileSearchProjection: sandbox.stub().resolves(10),
+    searchStatus,
+  };
+  const job = new BackendRuntimeSearchJob(
+    runtime as unknown as BackendRuntimeProvider,
+    { metrics: { enabled: true } } as Config
+  );
+
+  t.is(await job.reconcileProjection(100), 10);
+  t.true(gauges.get('pending_workspaces')?.calledWithExactly(420));
+  t.true(gauges.get('bulk_requests')?.calledWithExactly(17));
+  t.true(gauges.get('bulk_413_splits')?.calledWithExactly(2));
+  t.true(
+    gauges.get('throughput_workspaces_per_hour')?.calledWithExactly(185000)
+  );
+  t.true(
+    gauges.get('throughput_documents_per_second')?.calledWithExactly(95.5)
+  );
+  t.true(gauges.get('throughput_eta_seconds')?.calledWithExactly(8));
+
+  gauges.get('throughput_eta_seconds')?.resetHistory();
+  searchStatus.resolves({
+    ready: true,
+    state: 'active',
+    retrying: false,
+    metrics: {
+      pendingWorkspaces: 0,
+      throughput: {
+        workspacesPerHour: 0,
+        documentsPerSecond: 0,
+        etaSeconds: null,
+      },
+    },
+  });
+  t.is(await job.reconcileProjection(100), 10);
+  t.true(gauges.get('throughput_eta_seconds')?.notCalled);
+});
+
 test('summary repair batches each sid page and continues after a document error', async t => {
   const { module } = t.context;
   const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));

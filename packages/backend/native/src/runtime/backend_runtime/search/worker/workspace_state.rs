@@ -3,16 +3,38 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::{ActiveGeneration, LEASE_SECONDS, SearchTable, WORKSPACE_RECONCILE_FAILED};
+use super::{LEASE_SECONDS, SearchTable, WORKSPACE_RECONCILE_FAILED};
 use crate::runtime::{RuntimeError, RuntimeResult};
 
 const LEGACY_ANTI_ENTROPY_INTERVAL_SECONDS: i64 = 3600;
 const ANTI_ENTROPY_INTERVAL_SECONDS: i64 = 24 * 3600;
 const ANTI_ENTROPY_JITTER_SECONDS: i64 = 3600;
 
-pub(super) struct WorkspaceClaim {
-  pub(super) fence: i64,
+/// Timestamp lane boundaries within
+/// `workspace_states_dirty_schedule(generation_id, available_at,
+/// workspace_id)`:
+/// - `available_at == PERMISSION_BOOST_AVAILABLE_AT`: covered
+///   permission-syncing workspaces (highest P0)
+/// - `available_at < P0_BOOST_UPPER`: on-demand boosted uncovered workspaces
+///   (P0)
+/// - `P0_BOOST_UPPER <= available_at < P1_SLICE_UPPER`: checkpointed in-flight
+///   slices (P1, FIFO rotation)
+/// - `available_at >= P1_SLICE_UPPER`: live mutations (right edge `DESC`) and
+///   cold backfill (left edge `ASC`)
+pub(in crate::runtime::backend_runtime::search) const PERMISSION_BOOST_AVAILABLE_AT: &str = "1970-01-01 00:00:00+00";
+pub(in crate::runtime::backend_runtime::search) const BOOST_AVAILABLE_AT: &str = "1970-01-01 12:00:00+00";
+pub(in crate::runtime::backend_runtime::search) const P0_BOOST_UPPER: &str = "1970-01-02 00:00:00+00";
+pub(in crate::runtime::backend_runtime::search) const P1_SLICE_UPPER: &str = "1970-01-03 00:00:00+00";
+
+#[derive(Clone, Debug)]
+pub(in crate::runtime::backend_runtime::search) struct WorkspaceClaim {
+  pub(in crate::runtime::backend_runtime::search) workspace_id: String,
+  pub(in crate::runtime::backend_runtime::search) fence: i64,
   pub(super) progress: WorkspaceProgress,
+  pub(super) covered: bool,
+  pub(super) had_prior_publications: bool,
+  pub(super) has_republish_or_delete_history: bool,
+  pub(super) has_any_document_states: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,13 +105,29 @@ pub(super) async fn claim_workspace(
   generation_id: Uuid,
   workspace_id: &str,
 ) -> RuntimeResult<Option<WorkspaceClaim>> {
+  let claims = claim_workspaces_batch(pool, generation_id, &[workspace_id.to_string()]).await?;
+  Ok(claims.into_iter().next())
+}
+
+pub(in crate::runtime::backend_runtime::search) async fn claim_workspaces_batch(
+  pool: &PgPool,
+  generation_id: Uuid,
+  workspace_ids: &[String],
+) -> RuntimeResult<Vec<WorkspaceClaim>> {
+  if workspace_ids.is_empty() {
+    return Ok(Vec::new());
+  }
   let mut tx = pool
     .begin()
     .await
     .map_err(|error| RuntimeError::database("begin search workspace claim", error))?;
-  let row = sqlx::query(
-    r#"SELECT covered,pending_scope,required_permission_version,progress,
-              target_root_revision AS current_root_revision,
+  let rows = sqlx::query(
+    r#"WITH requested AS (
+         SELECT workspace_id, ord
+         FROM unnest($2::text[]) WITH ORDINALITY AS t(workspace_id, ord)
+       )
+       SELECT state.workspace_id, state.covered, state.pending_scope, state.required_permission_version,
+              state.progress, state.target_root_revision AS current_root_revision,
               EXISTS(
                 SELECT 1 FROM search_projection.document_states document
                 WHERE document.generation_id=state.generation_id
@@ -99,11 +137,30 @@ pub(super) async fn claim_workspace(
                   AND (document.target_source_version <> document.published_source_version
                     OR document.target_source_exists <> document.published_source_exists
                     OR document.target_permission_version <> document.published_permission_version)
-              ) AS has_due_publications
-       FROM search_projection.workspace_states state
-       WHERE generation_id=$1 AND workspace_id=$2
-         AND state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
-         AND (available_at <= now() OR (COALESCE(state.progress->>'kind','') <> 'deleted' AND EXISTS(
+              ) AS has_due_publications,
+              EXISTS(
+                SELECT 1 FROM search_projection.document_states document
+                WHERE document.generation_id=state.generation_id
+                  AND document.workspace_id=state.workspace_id
+                  AND document.published_source_version > 0
+              ) AS had_prior_publications,
+              EXISTS(
+                SELECT 1 FROM search_projection.document_states document
+                WHERE document.generation_id=state.generation_id
+                  AND document.workspace_id=state.workspace_id
+                  AND document.published_source_version > 0
+                  AND (NOT document.published_source_exists OR document.attempt_count > 1)
+              ) AS has_republish_or_delete_history,
+              EXISTS(
+                SELECT 1 FROM search_projection.document_states document
+                WHERE document.generation_id=state.generation_id
+                  AND document.workspace_id=state.workspace_id
+              ) AS has_any_document_states
+       FROM requested
+       JOIN search_projection.workspace_states state
+         ON state.generation_id=$1 AND state.workspace_id=requested.workspace_id
+       WHERE state.last_error IS DISTINCT FROM 'search_workspace_reconcile_failed'
+         AND (state.available_at <= now() OR (COALESCE(state.progress->>'kind','') <> 'deleted' AND EXISTS(
            SELECT 1 FROM search_projection.document_states document
            WHERE document.generation_id=state.generation_id
              AND document.workspace_id=state.workspace_id
@@ -113,82 +170,125 @@ pub(super) async fn claim_workspace(
                OR document.target_source_exists <> document.published_source_exists
                OR document.target_permission_version <> document.published_permission_version)
          )))
-         AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-       FOR UPDATE SKIP LOCKED"#,
+         AND (state.lease_expires_at IS NULL OR state.lease_expires_at <= now())
+       ORDER BY requested.ord
+       FOR UPDATE OF state SKIP LOCKED"#,
   )
   .bind(generation_id)
-  .bind(workspace_id)
-  .fetch_optional(&mut *tx)
+  .bind(workspace_ids)
+  .fetch_all(&mut *tx)
   .await
-  .map_err(|error| RuntimeError::database("claim search workspace", error))?;
-  let Some(row) = row else {
+  .map_err(|error| RuntimeError::database("claim search workspace batch", error))?;
+  if rows.is_empty() {
     tx.rollback()
       .await
       .map_err(|error| RuntimeError::database("rollback empty search workspace claim", error))?;
-    return Ok(None);
-  };
-  let fence: i64 = sqlx::query_scalar("SELECT nextval('search_projection.claim_fence')")
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| RuntimeError::database("allocate search workspace fence", error))?;
-  let permission_version: i64 = row
-    .try_get("required_permission_version")
-    .map_err(|error| RuntimeError::database("decode search workspace permission version", error))?;
-  let root_revision: i64 = row
-    .try_get("current_root_revision")
-    .map_err(|error| RuntimeError::database("decode search workspace root revision", error))?;
-  let covered: bool = row
-    .try_get("covered")
-    .map_err(|error| RuntimeError::database("decode search workspace coverage", error))?;
-  let pending_scope: String = row
-    .try_get("pending_scope")
-    .map_err(|error| RuntimeError::database("decode search workspace pending scope", error))?;
-  let has_due_publications: bool = row
-    .try_get("has_due_publications")
-    .map_err(|error| RuntimeError::database("decode due search document publications", error))?;
-  let progress: Option<Value> = row
-    .try_get("progress")
-    .map_err(|error| RuntimeError::database("decode search workspace progress", error))?;
-  let progress = match progress {
-    Some(progress) => WorkspaceProgress::from_value(progress)?,
-    None if covered && pending_scope == "none" => WorkspaceProgress::new(
-      root_revision,
-      permission_version,
-      if has_due_publications {
-        WorkspacePhase::Publications {
-          after_publication_doc_id: None,
-          resume_after_doc_id: None,
-          scan_workspace: false,
-        }
-      } else {
-        WorkspacePhase::Source { after_doc_id: None }
-      },
-    ),
-    None => WorkspaceProgress::new(
-      root_revision,
-      permission_version,
-      WorkspacePhase::Documents { after_doc_id: None },
-    ),
-  };
+    return Ok(Vec::new());
+  }
+
+  let fences: Vec<i64> =
+    sqlx::query_scalar("SELECT nextval('search_projection.claim_fence') FROM generate_series(1, $1)")
+      .bind(rows.len() as i64)
+      .fetch_all(&mut *tx)
+      .await
+      .map_err(|error| RuntimeError::database("allocate search workspace fences", error))?;
+
+  let mut claims = Vec::with_capacity(rows.len());
+  let mut update_ws = Vec::with_capacity(rows.len());
+  let mut update_fences = Vec::with_capacity(rows.len());
+  let mut update_progress = Vec::with_capacity(rows.len());
+
+  for (row, fence) in rows.into_iter().zip(fences) {
+    let workspace_id: String = row
+      .try_get("workspace_id")
+      .map_err(|error| RuntimeError::database("decode claimed workspace id", error))?;
+    let permission_version: i64 = row
+      .try_get("required_permission_version")
+      .map_err(|error| RuntimeError::database("decode search workspace permission version", error))?;
+    let root_revision: i64 = row
+      .try_get("current_root_revision")
+      .map_err(|error| RuntimeError::database("decode search workspace root revision", error))?;
+    let covered: bool = row
+      .try_get("covered")
+      .map_err(|error| RuntimeError::database("decode search workspace coverage", error))?;
+    let pending_scope: String = row
+      .try_get("pending_scope")
+      .map_err(|error| RuntimeError::database("decode search workspace pending scope", error))?;
+    let has_due_publications: bool = row
+      .try_get("has_due_publications")
+      .map_err(|error| RuntimeError::database("decode due search document publications", error))?;
+    let had_prior_publications: bool = row
+      .try_get("had_prior_publications")
+      .map_err(|error| RuntimeError::database("decode search workspace prior publications", error))?;
+    let has_republish_or_delete_history: bool = row
+      .try_get("has_republish_or_delete_history")
+      .map_err(|error| RuntimeError::database("decode search workspace republish history", error))?;
+    let has_any_document_states: bool = row
+      .try_get("has_any_document_states")
+      .map_err(|error| RuntimeError::database("decode search workspace document existence", error))?;
+    let progress: Option<Value> = row
+      .try_get("progress")
+      .map_err(|error| RuntimeError::database("decode search workspace progress", error))?;
+    let progress = match progress {
+      Some(progress) => WorkspaceProgress::from_value(progress)?,
+      None if covered && pending_scope == "none" => WorkspaceProgress::new(
+        root_revision,
+        permission_version,
+        if has_due_publications {
+          WorkspacePhase::Publications {
+            after_publication_doc_id: None,
+            resume_after_doc_id: None,
+            scan_workspace: false,
+          }
+        } else {
+          WorkspacePhase::Source { after_doc_id: None }
+        },
+      ),
+      None => WorkspaceProgress::new(
+        root_revision,
+        permission_version,
+        WorkspacePhase::Documents { after_doc_id: None },
+      ),
+    };
+    update_ws.push(workspace_id.clone());
+    update_fences.push(fence);
+    update_progress.push(progress.value());
+    claims.push(WorkspaceClaim {
+      workspace_id,
+      fence,
+      progress,
+      covered,
+      had_prior_publications,
+      has_republish_or_delete_history,
+      has_any_document_states,
+    });
+  }
+
+  let lease_owner = format!("native-search-{}", std::process::id());
   sqlx::query(
-    r#"UPDATE search_projection.workspace_states
-       SET claim_fence=$3, lease_owner=$4, lease_expires_at=now()+make_interval(secs=>$5),
-           progress=$6, attempt_count=attempt_count+1, updated_at=now()
-       WHERE generation_id=$1 AND workspace_id=$2"#,
+    r#"UPDATE search_projection.workspace_states state
+       SET claim_fence=u.fence,
+           lease_owner=$2,
+           lease_expires_at=now()+make_interval(secs=>$3),
+           progress=u.progress,
+           attempt_count=state.attempt_count+1,
+           updated_at=now()
+       FROM unnest($4::text[], $5::bigint[], $6::jsonb[]) AS u(workspace_id, fence, progress)
+       WHERE state.generation_id=$1 AND state.workspace_id=u.workspace_id"#,
   )
   .bind(generation_id)
-  .bind(workspace_id)
-  .bind(fence)
-  .bind(format!("native-search-{}", std::process::id()))
+  .bind(&lease_owner)
   .bind(LEASE_SECONDS)
-  .bind(progress.value())
+  .bind(&update_ws)
+  .bind(&update_fences)
+  .bind(&update_progress)
   .execute(&mut *tx)
   .await
-  .map_err(|error| RuntimeError::database("write search workspace claim", error))?;
+  .map_err(|error| RuntimeError::database("write search workspace claim batch", error))?;
   tx.commit()
     .await
-    .map_err(|error| RuntimeError::database("commit search workspace claim", error))?;
-  Ok(Some(WorkspaceClaim { fence, progress }))
+    .map_err(|error| RuntimeError::database("commit search workspace claim batch", error))?;
+  Ok(claims)
 }
 
 pub(super) async fn checkpoint_workspace(
@@ -198,9 +298,15 @@ pub(super) async fn checkpoint_workspace(
   fence: i64,
   progress: Value,
 ) -> RuntimeResult<()> {
+  // Keep in-flight checkpoints in the P1 timestamp band (1970-01-02 + monotonic
+  // fractional seconds) so large-workspace slices rotate fairly within P1
+  // without getting kicked to the cold P2 tail.
   sqlx::query(
     r#"UPDATE search_projection.workspace_states
-       SET progress=$4, available_at=now(), lease_owner=NULL, lease_expires_at=NULL, updated_at=now()
+       SET progress=$4,
+           available_at='1970-01-02 00:00:00+00'::timestamptz
+             + make_interval(secs => GREATEST(0.0, EXTRACT(EPOCH FROM clock_timestamp()) - 1700000000.0) / 1000000.0),
+           lease_owner=NULL, lease_expires_at=NULL, updated_at=now()
        WHERE generation_id=$1 AND workspace_id=$2 AND claim_fence=$3"#,
   )
   .bind(generation_id)
@@ -258,23 +364,28 @@ pub(super) async fn delete_workspace_state(
   Ok(())
 }
 
-pub(super) async fn release_workspace_lease(
+pub(in crate::runtime::backend_runtime::search) async fn release_workspace_leases_batch(
   pool: &PgPool,
   generation_id: Uuid,
-  workspace_id: &str,
-  fence: i64,
+  leases: &[(String, i64)],
 ) -> RuntimeResult<()> {
+  if leases.is_empty() {
+    return Ok(());
+  }
+  let ws_ids = leases.iter().map(|(ws, _)| ws.clone()).collect::<Vec<_>>();
+  let fences = leases.iter().map(|(_, fence)| *fence).collect::<Vec<_>>();
   sqlx::query(
-    r#"UPDATE search_projection.workspace_states
-       SET lease_owner=NULL,lease_expires_at=NULL,updated_at=now()
-       WHERE generation_id=$1 AND workspace_id=$2 AND claim_fence=$3"#,
+    r#"UPDATE search_projection.workspace_states state
+       SET lease_owner=NULL, lease_expires_at=NULL, updated_at=now()
+       FROM unnest($2::text[], $3::bigint[]) AS u(workspace_id, fence)
+       WHERE state.generation_id=$1 AND state.workspace_id=u.workspace_id AND state.claim_fence=u.fence"#,
   )
   .bind(generation_id)
-  .bind(workspace_id)
-  .bind(fence)
+  .bind(&ws_ids)
+  .bind(&fences)
   .execute(pool)
   .await
-  .map_err(|error| RuntimeError::database("release search workspace lease", error))?;
+  .map_err(|error| RuntimeError::database("release search workspace leases batch", error))?;
   Ok(())
 }
 
@@ -300,80 +411,142 @@ pub(super) async fn renew_workspace_lease(
   Ok(renewed.rows_affected() == 1)
 }
 
-pub(super) async fn complete_workspace(
+pub(in crate::runtime::backend_runtime::search) async fn is_lifecycle_activation_active(
   pool: &PgPool,
-  generation: &ActiveGeneration,
-  workspace_id: &str,
-  root_revision: i64,
-  permission_version: i64,
-  fence: i64,
-) -> RuntimeResult<()> {
-  sqlx::query(
-    r#"UPDATE search_projection.workspace_states state
-       SET target_root_revision=GREATEST(state.target_root_revision,$3),
+) -> RuntimeResult<bool> {
+  let has_table: bool =
+    sqlx::query_scalar("SELECT to_regclass('public.storage_reconciliation_checkpoints') IS NOT NULL")
+      .fetch_one(pool)
+      .await
+      .map_err(|error| RuntimeError::database("check search lifecycle checkpoint table", error))?;
+  if !has_table {
+    return Ok(false);
+  }
+  sqlx::query_scalar(
+    r#"SELECT EXISTS(
+         SELECT 1 FROM storage_reconciliation_checkpoints
+         WHERE kind='workspace_doc_lifecycle_activation' AND scope='global' AND status='active'
+       )"#,
+  )
+  .fetch_one(pool)
+  .await
+  .map_err(|error| RuntimeError::database("check search lifecycle activation", error))
+}
+
+pub(in crate::runtime::backend_runtime::search) async fn complete_workspaces_batch(
+  pool: &PgPool,
+  generation_id: Uuid,
+  items: &[(String, i64, i64, i64)],
+) -> RuntimeResult<u64> {
+  if items.is_empty() {
+    return Ok(0);
+  }
+  let ws_ids = items.iter().map(|(ws, _, _, _)| ws.clone()).collect::<Vec<_>>();
+  let root_revs = items.iter().map(|(_, rev, _, _)| *rev).collect::<Vec<_>>();
+  let perm_vers = items.iter().map(|(_, _, perm, _)| *perm).collect::<Vec<_>>();
+  let fences = items.iter().map(|(_, _, _, fence)| *fence).collect::<Vec<_>>();
+  let lifecycle_active = is_lifecycle_activation_active(pool).await?;
+  let migrated_ws: Vec<String> = if lifecycle_active {
+    sqlx::query_scalar(
+      r#"SELECT scope FROM storage_reconciliation_checkpoints
+         WHERE kind='workspace_doc_lifecycle' AND scope = ANY($1) AND status='completed'"#,
+    )
+    .bind(&ws_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| RuntimeError::database("load migrated search workspaces", error))?
+  } else {
+    Vec::new()
+  };
+  let converged: Vec<bool> = sqlx::query_scalar(
+    r#"WITH target AS (
+         SELECT u.workspace_id, u.root_revision, u.permission_version, u.fence,
+                (
+                  SELECT MIN(document.available_at) FROM search_projection.document_states document
+                  WHERE document.generation_id=$1 AND document.workspace_id=u.workspace_id
+                    AND document.last_error IS NULL
+                    AND (document.target_source_version <> document.published_source_version
+                      OR document.target_source_exists <> document.published_source_exists
+                      OR document.target_permission_version <> document.published_permission_version)
+                ) AS min_pending_available_at,
+                EXISTS (
+                  SELECT 1 FROM search_projection.document_states document
+                  WHERE document.generation_id=$1 AND document.workspace_id=u.workspace_id
+                    AND document.last_error IS NULL
+                    AND document.target_permission_version <> document.published_permission_version
+                ) AS has_pending_perm_docs
+         FROM unnest($2::text[], $3::bigint[], $4::bigint[], $5::bigint[])
+           AS u(workspace_id, root_revision, permission_version, fence)
+       )
+       UPDATE search_projection.workspace_states state
+       SET target_root_revision=GREATEST(state.target_root_revision, target.root_revision),
            applied_root_revision=CASE
-             WHEN state.target_root_revision <= $3 AND state.required_permission_version <= $4
-             THEN GREATEST(state.applied_root_revision,$3) ELSE state.applied_root_revision END,
+             WHEN state.target_root_revision <= target.root_revision
+              AND state.required_permission_version <= target.permission_version
+              AND target.min_pending_available_at IS NULL
+             THEN GREATEST(state.applied_root_revision, target.root_revision)
+             ELSE state.applied_root_revision END,
            covered=CASE
-             WHEN state.target_root_revision <= $3 AND state.required_permission_version <= $4
+             WHEN state.target_root_revision <= target.root_revision
+              AND state.required_permission_version <= target.permission_version
+              AND target.min_pending_available_at IS NULL
              THEN true ELSE state.covered END,
            applied_permission_version=CASE
-             WHEN state.required_permission_version <= $4
-              AND NOT EXISTS (
-             SELECT 1 FROM search_projection.document_states document
-             WHERE document.generation_id=state.generation_id
-                  AND document.workspace_id=state.workspace_id
-                  AND document.last_error IS NULL
-                  AND document.target_permission_version <> document.published_permission_version
-              )
-             THEN GREATEST(state.applied_permission_version,state.required_permission_version)
+             WHEN state.required_permission_version <= target.permission_version
+              AND NOT target.has_pending_perm_docs
+             THEN GREATEST(state.applied_permission_version, state.required_permission_version)
              ELSE state.applied_permission_version END,
            pending_scope=CASE
-             WHEN state.required_permission_version > $4 THEN 'permission'
-             WHEN state.target_root_revision > $3 THEN 'workspace'
-             WHEN EXISTS (
-               SELECT 1 FROM search_projection.document_states document
-               WHERE document.generation_id=state.generation_id AND document.workspace_id=state.workspace_id
-                 AND document.last_error IS NULL
-                 AND (document.target_source_version <> document.published_source_version
-                   OR document.target_source_exists <> document.published_source_exists
-                   OR document.target_permission_version <> document.published_permission_version)
-             ) THEN 'workspace'
+             WHEN state.required_permission_version > target.permission_version THEN 'permission'
+             WHEN state.target_root_revision > target.root_revision THEN 'workspace'
+             WHEN target.min_pending_available_at IS NOT NULL THEN 'workspace'
              ELSE 'none' END,
-           progress=NULL,
+           progress=CASE
+             WHEN state.target_root_revision <= target.root_revision
+              AND state.required_permission_version <= target.permission_version
+              AND target.min_pending_available_at IS NOT NULL
+             THEN jsonb_build_object(
+               'version', 1,
+               'captured_root_revision', target.root_revision,
+               'captured_permission_version', target.permission_version,
+               'kind', 'publications',
+               'after_publication_doc_id', NULL,
+               'resume_after_doc_id', NULL,
+               'scan_workspace', false
+             )
+             ELSE NULL END,
            available_at=CASE
-             WHEN state.required_permission_version <= $4
-              AND state.target_root_revision <= $3
-              AND NOT EXISTS (
-                SELECT 1 FROM search_projection.document_states document
-                WHERE document.generation_id=state.generation_id AND document.workspace_id=state.workspace_id
-                  AND document.last_error IS NULL
-                  AND (document.target_source_version <> document.published_source_version
-                    OR document.target_source_exists <> document.published_source_exists
-                    OR document.target_permission_version <> document.published_permission_version)
-              )
+             WHEN state.required_permission_version <= target.permission_version
+              AND state.target_root_revision <= target.root_revision
+              AND target.min_pending_available_at IS NULL
              THEN now()+make_interval(secs=>CASE
-               WHEN EXISTS (SELECT 1 FROM storage_reconciliation_checkpoints
-                 WHERE kind='workspace_doc_lifecycle_activation' AND scope='global' AND status='active')
-                 AND EXISTS (SELECT 1 FROM storage_reconciliation_checkpoints
-                   WHERE kind='workspace_doc_lifecycle' AND scope=state.workspace_id AND status='completed')
-               THEN $7::bigint + floor(random() * $8::bigint)::bigint ELSE $5::bigint END)
+               WHEN state.workspace_id = ANY($9)
+               THEN $7::bigint + floor(random() * $8::bigint)::bigint ELSE $6::bigint END)
+             WHEN state.required_permission_version <= target.permission_version
+              AND state.target_root_revision <= target.root_revision
+              AND target.min_pending_available_at IS NOT NULL
+             THEN GREATEST(now(), target.min_pending_available_at)
              ELSE now() END,
            lease_owner=NULL, lease_expires_at=NULL, last_error=NULL, updated_at=now()
-       WHERE state.generation_id=$1 AND state.workspace_id=$2 AND state.claim_fence=$6"#,
+       FROM target
+       WHERE state.generation_id=$1
+         AND state.workspace_id=target.workspace_id
+         AND state.claim_fence=target.fence
+       RETURNING (state.pending_scope = 'none' AND state.covered)"#,
   )
-  .bind(generation.id)
-  .bind(workspace_id)
-  .bind(root_revision)
-  .bind(permission_version)
+  .bind(generation_id)
+  .bind(&ws_ids)
+  .bind(&root_revs)
+  .bind(&perm_vers)
+  .bind(&fences)
   .bind(LEGACY_ANTI_ENTROPY_INTERVAL_SECONDS)
-  .bind(fence)
   .bind(ANTI_ENTROPY_INTERVAL_SECONDS)
   .bind(ANTI_ENTROPY_JITTER_SECONDS)
-  .execute(pool)
+  .bind(&migrated_ws)
+  .fetch_all(pool)
   .await
-  .map_err(|error| RuntimeError::database("complete search workspace reconcile", error))?;
-  Ok(())
+  .map_err(|error| RuntimeError::database("complete search workspace batch", error))?;
+  Ok(converged.into_iter().filter(|done| *done).count() as u64)
 }
 
 pub(super) async fn mark_workspace_failed(
@@ -653,9 +826,8 @@ mod tests {
     .execute(&pool)
     .await
     .unwrap();
-    for _ in 0..4 {
-      assert_eq!(runtime.reconcile_pending(1).await.unwrap(), 1);
-    }
+    assert_eq!(runtime.reconcile_pending(1).await.unwrap(), 1);
+    assert_eq!(runtime.reconcile_pending(1).await.unwrap(), 0);
     let coverage: Vec<(String, bool)> = sqlx::query_as(
       "SELECT workspace_id,covered FROM search_projection.workspace_states WHERE generation_id=$1 AND \
        workspace_id=ANY($2) ORDER BY workspace_id",

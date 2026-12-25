@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Map, Value, json};
@@ -7,8 +7,9 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 use super::manticore_query::{translate_query, translate_sort};
 use super::{
-  SearchChange, SearchTable, manticore_query::translate_search_request, provider_bulk_status_error,
-  provider_item_write_error, webpki_tls_config,
+  BulkBatchResult, EncodedBulkItem, SearchChange, SearchTable, chunk_encoded_items,
+  manticore_query::translate_search_request, provider_bulk_status_error, provider_item_write_error,
+  split_encoded_chunk, webpki_tls_config,
 };
 use crate::runtime::{RuntimeError, RuntimeResult, SearchRuntimeConfig};
 
@@ -110,44 +111,151 @@ impl ManticoreSearchProvider {
     Ok(())
   }
 
-  pub(super) async fn apply(&self, physical_table: &str, changes: &[SearchChange]) -> RuntimeResult<()> {
+  pub(super) async fn apply_multi(
+    &self,
+    doc_table: &str,
+    block_table: &str,
+    changes: &[SearchChange],
+  ) -> RuntimeResult<BulkBatchResult> {
+    let mut result = BulkBatchResult::default();
     if changes.is_empty() {
-      return Ok(());
+      return Ok(result);
     }
-    let mut body = String::new();
+    let mut encoded = Vec::with_capacity(changes.len());
+    let mut all_docs = HashSet::new();
     for change in changes {
       let payload = change.upsert_payload()?;
+      let physical_table = match change.table {
+        SearchTable::Doc => doc_table,
+        SearchTable::Block => block_table,
+      };
       let mut document = manticore_document(payload);
       document.insert("external_id".to_string(), json!(change.external_id));
-      body.push_str(
-        &serde_json::to_string(&json!({
-          "replace": {
-            "table": physical_table,
-            "id": document_id(&change.external_id),
-            "doc": document,
+      let mut line = serde_json::to_string(&json!({
+        "replace": {
+          "table": physical_table,
+          "id": document_id(&change.external_id),
+          "doc": document,
+        }
+      }))
+      .map_err(|error| RuntimeError::json("encode manticore document", error))?;
+      line.push('\n');
+      let key = (change.workspace_id.clone(), change.doc_id.clone());
+      all_docs.insert(key.clone());
+      encoded.push(EncodedBulkItem { key, ndjson: line });
+    }
+
+    let chunks = chunk_encoded_items(&encoded);
+    for range in chunks {
+      let slice = &encoded[range.clone()];
+      match self.send_manticore_chunk(slice, &mut result).await {
+        Ok(()) => {}
+        Err(RuntimeError::SearchProviderUnavailable) => {
+          result.provider_unavailable = true;
+          for item in &encoded[range.start..] {
+            if !result.permanent_failures.contains_key(&item.key) {
+              result.retryable_failures.insert(item.key.clone());
+            }
           }
-        }))
-        .map_err(|error| RuntimeError::json("encode manticore document", error))?,
-      );
-      body.push('\n');
+          break;
+        }
+        Err(error) => return Err(error),
+      }
     }
-    if body.is_empty() {
-      return Ok(());
+
+    for key in all_docs {
+      if !result.permanent_failures.contains_key(&key) && !result.retryable_failures.contains(&key) {
+        result.succeeded.insert(key);
+      }
     }
-    let response = self
-      .request(reqwest::Method::POST, "bulk")
-      .header("content-type", "application/x-ndjson")
-      .body(body)
-      .send()
-      .await
-      .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
-    let status = response.status();
-    if !status.is_success() {
-      return Err(provider_bulk_status_error(status.as_u16()));
+    Ok(result)
+  }
+
+  async fn send_manticore_chunk(&self, items: &[EncodedBulkItem], result: &mut BulkBatchResult) -> RuntimeResult<()> {
+    let mut stack: Vec<&[EncodedBulkItem]> = vec![items];
+    while let Some(chunk) = stack.pop() {
+      if chunk.is_empty() {
+        continue;
+      }
+      let mut body = String::with_capacity(chunk.iter().map(|item| item.ndjson.len()).sum());
+      for item in chunk {
+        body.push_str(&item.ndjson);
+      }
+      result.bulk_requests += 1;
+      result.bulk_items += chunk.len() as u64;
+      let response = self
+        .request(reqwest::Method::POST, "bulk")
+        .header("content-type", "application/x-ndjson")
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
+      let status = response.status();
+      if status.as_u16() == 413 {
+        if let Some((left, right)) = split_encoded_chunk(chunk) {
+          result.bulk_413_splits += 1;
+          stack.push(right);
+          stack.push(left);
+          continue;
+        }
+        result
+          .permanent_failures
+          .entry(chunk[0].key.clone())
+          .or_insert_with(|| {
+            (
+              "provider_payload_too_large".to_string(),
+              "single manticore bulk action exceeded HTTP 413".to_string(),
+            )
+          });
+        continue;
+      }
+      if !status.is_success() {
+        let error = provider_bulk_status_error(status.as_u16());
+        if matches!(error, RuntimeError::SearchProviderUnavailable) {
+          return Err(error);
+        }
+        if error.is_permanent_search_source() {
+          if let Some((left, right)) = split_encoded_chunk(chunk) {
+            stack.push(right);
+            stack.push(left);
+            continue;
+          }
+          result
+            .permanent_failures
+            .entry(chunk[0].key.clone())
+            .or_insert_with(|| {
+              (
+                format!("provider_rejected_{}", status.as_u16()),
+                format!("manticore bulk status {}", status.as_u16()),
+              )
+            });
+          continue;
+        }
+        return Err(error);
+      }
+      let bytes = read_response(response).await?;
+      let value: Value = serde_json::from_slice(&bytes).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
+      match validate_bulk_response(&value, chunk.len()) {
+        Ok(()) => {}
+        Err(RuntimeError::SearchProviderUnavailable) => return Err(RuntimeError::SearchProviderUnavailable),
+        Err(error) => {
+          if let Some((left, right)) = split_encoded_chunk(chunk) {
+            stack.push(right);
+            stack.push(left);
+            continue;
+          }
+          if error.is_permanent_search_source() {
+            result
+              .permanent_failures
+              .entry(chunk[0].key.clone())
+              .or_insert_with(|| ("provider_rejected_400".to_string(), error.to_string()));
+          } else {
+            result.retryable_failures.insert(chunk[0].key.clone());
+          }
+        }
+      }
     }
-    let body = read_response(response).await?;
-    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
-    validate_bulk_response(&value, changes.len())
+    Ok(())
   }
 
   pub(super) async fn gc_document_history(

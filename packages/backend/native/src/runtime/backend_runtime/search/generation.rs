@@ -256,6 +256,33 @@ pub(super) async fn load_active(
   row.map(decode).transpose()
 }
 
+pub(super) async fn load_building(
+  pool: &PgPool,
+  config: &SearchRuntimeConfig,
+) -> RuntimeResult<Option<ActiveGeneration>> {
+  let row = sqlx::query(
+    r#"SELECT id,provider,config_hash,manifest
+       FROM search_projection.generations
+       WHERE state='building' AND provider=$1 AND config_hash=$2 AND schema_version=$3
+       ORDER BY created_at DESC, id DESC LIMIT 1"#,
+  )
+  .bind(&config.provider)
+  .bind(config_hash(config))
+  .bind(SCHEMA_FINGERPRINT)
+  .fetch_optional(pool)
+  .await
+  .map_err(|error| RuntimeError::database("load building search generation", error))?;
+  row.map(decode).transpose()
+}
+
+pub(super) async fn is_building_generation(pool: &PgPool, generation_id: Uuid) -> RuntimeResult<bool> {
+  sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM search_projection.generations WHERE id=$1 AND state='building')")
+    .bind(generation_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| RuntimeError::database("check building search generation", error))
+}
+
 pub(super) async fn cleanup_retired_generation(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,

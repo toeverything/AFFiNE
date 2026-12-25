@@ -527,7 +527,8 @@ pub(super) async fn invalidate_workspace_inventory_in(
     "UPDATE search_projection.workspace_states SET \
      target_root_revision=nextval('search_projection.source_mutation_version'),pending_scope='workspace',\
      progress=NULL,claim_fence=nextval('search_projection.claim_fence'),lease_owner=NULL,lease_expires_at=NULL,\
-     last_error=NULL,available_at=now(),updated_at=now() WHERE workspace_id=$1",
+     last_error=NULL,available_at=CASE WHEN covered THEN '1970-01-01 12:00:00+00'::timestamptz ELSE now() \
+     END,updated_at=now() WHERE workspace_id=$1",
   )
   .bind(workspace_id)
   .execute(&mut **transaction)

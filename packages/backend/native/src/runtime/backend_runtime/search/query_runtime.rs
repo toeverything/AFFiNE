@@ -7,9 +7,10 @@ use sqlx::Row;
 use tokio::time::Instant;
 
 use super::{
-  ActiveGeneration, AuthorizedSearchScope, DocReadScope, LegacyWorkspace, RuntimeAggregateRequest,
-  RuntimeSearchRequest, SearchActor, SearchRuntime, SearchTable, candidates, compile, compile_aggregate,
-  is_ordinary_workspace_doc, load_legacy_workspace, retain_visible_nodes, workspace_lifecycle_completed,
+  ActiveGeneration, AuthorizedSearchScope, BOOST_AVAILABLE_AT, DocReadScope, LegacyWorkspace,
+  PERMISSION_BOOST_AVAILABLE_AT, RuntimeAggregateRequest, RuntimeSearchRequest, SearchActor, SearchRuntime,
+  SearchTable, candidates, compile, compile_aggregate, is_ordinary_workspace_doc, load_legacy_workspace,
+  retain_visible_nodes, workspace_lifecycle_completed,
 };
 use crate::runtime::{RuntimeError, RuntimeResult};
 
@@ -351,7 +352,7 @@ impl SearchRuntime {
         return Err(RuntimeError::SearchIndexNotReady);
       }
     }
-    let generation = self.active_generation().await?;
+    let (generation, is_building) = self.queryable_generation().await?;
     let row = sqlx::query(
       r#"SELECT covered,required_permission_version,applied_permission_version,last_error
          FROM search_projection.workspace_states WHERE generation_id=$1 AND workspace_id=$2"#,
@@ -360,8 +361,15 @@ impl SearchRuntime {
     .bind(workspace_id)
     .fetch_optional(&self.pool)
     .await
-    .map_err(|error| RuntimeError::database("load search workspace gate", error))?
-    .ok_or(RuntimeError::SearchIndexNotReady)?;
+    .map_err(|error| RuntimeError::database("load search workspace gate", error))?;
+    let Some(row) = row else {
+      if is_building {
+        self
+          .boost_workspace_for_query(generation.id, workspace_id, BOOST_AVAILABLE_AT, true)
+          .await;
+      }
+      return Err(RuntimeError::SearchIndexNotReady);
+    };
     let covered: bool = row
       .try_get("covered")
       .map_err(|error| RuntimeError::database("decode search coverage", error))?;
@@ -380,12 +388,79 @@ impl SearchRuntime {
       ));
     }
     if !covered {
+      if is_building {
+        self
+          .boost_workspace_for_query(generation.id, workspace_id, BOOST_AVAILABLE_AT, false)
+          .await;
+      }
       return Err(RuntimeError::SearchIndexNotReady);
     }
     if required > applied {
+      if is_building {
+        self
+          .boost_workspace_for_query(generation.id, workspace_id, PERMISSION_BOOST_AVAILABLE_AT, false)
+          .await;
+      }
       return Err(RuntimeError::SearchPermissionSyncing);
     }
     Ok((generation, required))
+  }
+
+  async fn boost_workspace_for_query(
+    &self,
+    generation_id: uuid::Uuid,
+    workspace_id: &str,
+    boost_at: &str,
+    row_missing: bool,
+  ) {
+    if row_missing {
+      let _ = sqlx::query(
+        r#"INSERT INTO search_projection.workspace_states
+             (generation_id, workspace_id, target_root_revision, available_at)
+           SELECT $1, $2, nextval('search_projection.source_mutation_version'), $3::timestamptz
+           WHERE EXISTS (SELECT 1 FROM workspaces WHERE id=$2)
+             AND EXISTS (
+               SELECT 1 FROM search_projection.generations
+               WHERE id=$1 AND state='building' AND scan_high_water_sid IS NOT NULL
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM search_projection.workspace_states
+               WHERE generation_id=$1 AND workspace_id=$2
+             )
+           ON CONFLICT DO NOTHING"#,
+      )
+      .bind(generation_id)
+      .bind(workspace_id)
+      .bind(boost_at)
+      .execute(&self.pool)
+      .await;
+      return;
+    }
+    let _ = sqlx::query(
+      r#"UPDATE search_projection.workspace_states state
+         SET available_at=LEAST(state.available_at, $3::timestamptz),
+             pending_scope=CASE
+               WHEN state.pending_scope <> 'none' THEN state.pending_scope
+               WHEN NOT state.covered THEN 'workspace'
+               WHEN NOT EXISTS (
+                 SELECT 1 FROM search_projection.document_states document
+                 WHERE document.generation_id=state.generation_id
+                   AND document.workspace_id=state.workspace_id
+                   AND document.last_error IS NULL
+                   AND document.target_permission_version <> document.published_permission_version
+               ) THEN 'workspace'
+               ELSE state.pending_scope END,
+             updated_at=now()
+         WHERE state.generation_id=$1 AND state.workspace_id=$2
+           AND state.last_error IS NULL
+           AND (NOT state.covered OR state.required_permission_version > state.applied_permission_version)
+           AND state.available_at > $3::timestamptz"#,
+    )
+    .bind(generation_id)
+    .bind(workspace_id)
+    .bind(boost_at)
+    .execute(&self.pool)
+    .await;
   }
 
   pub(super) async fn query_snapshot_is_current(
@@ -398,8 +473,12 @@ impl SearchRuntime {
       r#"SELECT EXISTS(
            SELECT 1 FROM search_projection.generations generation
            JOIN search_projection.workspace_states state ON state.generation_id=generation.id
-           WHERE generation.id=$1 AND state.workspace_id=$2 AND generation.state='active'
+           WHERE generation.id=$1 AND state.workspace_id=$2
+             AND generation.state IN ('building','active')
+             AND state.covered=true
+             AND state.last_error IS NULL
              AND state.required_permission_version=$3
+             AND state.applied_permission_version >= $3
          )"#,
     )
     .bind(generation_id)
