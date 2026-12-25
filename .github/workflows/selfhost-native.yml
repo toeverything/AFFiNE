@@ -1,6 +1,8 @@
 name: Build native self-hosted AFFiNE
 
 on:
+  push:
+    branches: [custom/main]
   workflow_dispatch:
     inputs:
       platform:
@@ -16,9 +18,12 @@ on:
 permissions:
   contents: read
 
+env:
+  DEPLOY_PLATFORM: ${{ inputs.platform || 'linux-x64' }}
+
 jobs:
   package:
-    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-22.04","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","darwin-x64":"macos-15-intel"}')[inputs.platform] }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-22.04","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","darwin-x64":"macos-15-intel"}')[inputs.platform || 'linux-x64'] }}
     timeout-minutes: 50
     env:
       BUILD_TYPE: canary
@@ -49,7 +54,7 @@ jobs:
           AFFINE_PRO_LICENSE_AES_KEY: ${{ secrets.AFFINE_PRO_LICENSE_AES_KEY }}
         with:
           package: '@affine/server-native'
-          target: ${{ fromJSON('{"linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","darwin-arm64":"aarch64-apple-darwin","darwin-x64":"x86_64-apple-darwin"}')[inputs.platform] }}
+          target: ${{ fromJSON('{"linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","darwin-arm64":"aarch64-apple-darwin","darwin-x64":"x86_64-apple-darwin"}')[env.DEPLOY_PLATFORM] }}
       - name: Build the server and web assets
         run: |
           yarn workspace @affine/server build
@@ -68,6 +73,7 @@ jobs:
           bash extensions/selfhost-deploy/package.sh "$RUNNER_TEMP/affine-release"
       - uses: actions/upload-artifact@v4
         with:
-          name: affine-selfhost-${{ inputs.platform }}
+          name: affine-selfhost-${{ env.DEPLOY_PLATFORM }}
           path: ${{ runner.temp }}/affine-release/*
           if-no-files-found: error
+          retention-days: 14
