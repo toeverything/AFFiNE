@@ -276,13 +276,17 @@ const PageHeaderMenuItem = ({
 
   const handleOpenImportModal = useCallback(() => {
     track.$.header.importModal.open();
-    workspaceDialogService.open('import', undefined, payload => {
-      if (!payload) {
-        return;
+    workspaceDialogService.open(
+      'import',
+      BUILD_CONFIG.isElectron ? undefined : { targetDocId: pageId },
+      payload => {
+        if (!payload) {
+          return;
+        }
+        if (BUILD_CONFIG.isElectron) handleOpenDocs(payload);
       }
-      handleOpenDocs(payload);
-    });
-  }, [workspaceDialogService, handleOpenDocs]);
+    );
+  }, [workspaceDialogService, handleOpenDocs, pageId]);
 
   const handleShareMenuOpenChange = useCallback((open: boolean) => {
     if (open) {

@@ -15,6 +15,7 @@ import { McpAccessMode } from '@prisma/client';
 
 import { CurrentUser } from '../../../core/auth';
 import { PermissionAccess } from '../../../core/permission';
+import { mcpWriteAvailable } from '../../../selfhost/documents';
 import { CopilotEnabled } from '../feature';
 import { McpCredentialService } from './credential';
 
@@ -109,7 +110,7 @@ export class McpCredentialResolver {
 
   @Query(() => Boolean)
   mcpCredentialReadWriteAvailable() {
-    return env.dev || env.namespaces.canary;
+    return mcpWriteAvailable();
   }
 
   @Mutation(() => RevealedMcpCredentialType)
@@ -117,11 +118,7 @@ export class McpCredentialResolver {
     @CurrentUser() user: CurrentUser,
     @Args('input') input: CreateMcpCredentialInput
   ) {
-    if (
-      input.accessMode === McpAccessMode.READ_WRITE &&
-      !env.dev &&
-      !env.namespaces.canary
-    ) {
+    if (input.accessMode === McpAccessMode.READ_WRITE && !mcpWriteAvailable()) {
       throw new BadRequestException('MCP write tools are not available');
     }
     await this.ac

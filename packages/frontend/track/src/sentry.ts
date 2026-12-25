@@ -10,10 +10,11 @@ import {
 function createSentry() {
   let client: Sentry.BrowserClient | undefined;
   const wrapped = {
-    init() {
+    init(enabled = true) {
       if (!globalThis.SENTRY_RELEASE) {
         // https://docs.sentry.io/platforms/javascript/guides/react/#configure
         client = Sentry.init({
+          enabled,
           dsn: BUILD_CONFIG.SENTRY_DSN,
           debug: BUILD_CONFIG.debug ?? false,
           environment: BUILD_CONFIG.appBuildType,

@@ -10,14 +10,14 @@ import {
   ShadowlessElement,
 } from '@blocksuite/std';
 import { provide } from '@lit/context';
-import { signal } from '@preact/signals-core';
+import { computed, signal } from '@preact/signals-core';
 import { css, html, nothing, type PropertyValues } from 'lit';
 import { property, query, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import { type TocContext, tocContext } from './config.js';
-import { getHeadingBlocksFromDoc } from './utils/query.js';
+import { getHeadingBlocksFromDoc, getHeadingNumbers } from './utils/query.js';
 import {
   observeActiveHeadingDuringScroll,
   scrollToBlockWithHighlight,
@@ -184,6 +184,9 @@ export class OutlineViewer extends SignalWatcher(
       showIcons$: signal<boolean>(false),
       enableSorting$: signal<boolean>(false),
       fitPadding$: signal<number[]>([]),
+      headingNumbers$: this.numberHeadings
+        ? computed(() => getHeadingNumbers(this._context.editor$.value.store))
+        : undefined,
     };
   }
 
@@ -316,6 +319,9 @@ export class OutlineViewer extends SignalWatcher(
 
   @property({ attribute: false })
   accessor toggleOutlinePanel: (() => void) | null = null;
+
+  @property({ type: Boolean })
+  accessor numberHeadings = false;
 }
 
 declare global {

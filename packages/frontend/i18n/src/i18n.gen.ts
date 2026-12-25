@@ -286,6 +286,14 @@ export function useAFFiNEI18N(): {
       */
     Import(): string;
     /**
+      * `Replace this document’s contents?`
+      */
+    ["com.affine.import.replace-current.title"](): string;
+    /**
+      * `The imported file will replace the current contents of this document. You can undo this after importing.`
+      */
+    ["com.affine.import.replace-current.description"](): string;
+    /**
       * `Info`
       */
     Info(): string;
@@ -5301,6 +5309,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.rootAppSidebar.organize.new-folders"](): string;
     /**
+      * `Uncategorized`
+      */
+    ["com.affine.rootAppSidebar.organize.uncategorized"](): string;
+    /**
       * `Only folder can be placed on here`
       */
     ["com.affine.rootAppSidebar.organize.root-folder-only"](): string;
@@ -8802,6 +8814,10 @@ export function useAFFiNEI18N(): {
     ["com.affine.editor.at-menu.access-needed-message"](options: {
         readonly username: string;
     }): string;
+    /**
+      * `Bi-Directional Links`
+      */
+    ["com.affine.editor.bi-directional-link-panel.title"](): string;
     /**
       * `Show`
       */

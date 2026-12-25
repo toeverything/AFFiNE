@@ -98,10 +98,9 @@ export class DocWriter {
     workspaceId: string,
     title: string,
     markdown: string,
-    editorId: string
+    editorId: string,
+    docId = nanoid()
   ): Promise<CreateDocResult> {
-    const docId = nanoid();
-
     this.logger.debug(
       `Creating doc ${docId} in workspace ${workspaceId} from markdown`
     );

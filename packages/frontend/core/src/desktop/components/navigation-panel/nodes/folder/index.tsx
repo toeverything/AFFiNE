@@ -214,7 +214,7 @@ const NavigationPanelFolderNodeFolder = ({
   );
   const [newFolderId, setNewFolderId] = useState<string | null>(null);
 
-  const { createPage } = usePageHelper(
+  const { createPage, openBlankPage } = usePageHelper(
     workspaceService.workspace.docCollection
   );
   const handleDelete = useCallback(() => {
@@ -585,15 +585,20 @@ const NavigationPanelFolderNodeFolder = ({
   );
 
   const handleNewDoc = useCallback(() => {
-    const newDoc = createPage();
-    node.createLink('doc', newDoc.id, node.indexAt('before'));
+    if (!node.id) return;
+    if (BUILD_CONFIG.isElectron) {
+      const newDoc = createPage();
+      node.createLink('doc', newDoc.id, node.indexAt('before'));
+    } else {
+      openBlankPage('page', { folderId: node.id });
+    }
     track.$.navigationPanel.folders.createDoc();
     track.$.navigationPanel.organize.createOrganizeItem({
       type: 'link',
       target: 'doc',
     });
     setCollapsed(false);
-  }, [createPage, node, setCollapsed]);
+  }, [createPage, node, openBlankPage, setCollapsed]);
 
   const handleCreateSubfolder = useCallback(() => {
     const newFolderId = node.createFolder(

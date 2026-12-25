@@ -22,8 +22,24 @@ export const container = style({
   },
 });
 
+export const dockedContainer = style([
+  container,
+  {
+    boxSizing: 'border-box',
+    minHeight: 0,
+    display: 'flex',
+    flexDirection: 'column',
+  },
+]);
+
+export const dockedLinks = style({
+  overflowY: 'auto',
+  overscrollBehaviorY: 'contain',
+});
+
 export const titleLine = style({
   display: 'flex',
+  flexShrink: 0,
   justifyContent: 'space-between',
   alignItems: 'center',
 });

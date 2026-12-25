@@ -187,6 +187,12 @@ export class AtMenuConfigService extends Service {
       action: () => {
         close();
         track.doc.editor.atMenu.import();
+        if (!BUILD_CONFIG.isElectron) {
+          this.dialogService.open('import', {
+            targetDocId: editorHost.std.store.id,
+          });
+          return;
+        }
         this.dialogService.open('import', undefined, payload => {
           if (!payload) {
             return;

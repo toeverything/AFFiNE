@@ -1,3 +1,4 @@
+import { searchTitles } from '@affine/core/selfhost/document-discovery';
 import { ServerFeature } from '@affine/graphql';
 import { SearchIcon } from '@blocksuite/icons/rc';
 import {
@@ -104,7 +105,9 @@ export class DocsQuickSearchSession
     }),
     switchMap((query: string) => {
       let out;
-      if (!query) {
+      const fullText = /^(?:全文|content)[：:]\s*/i.exec(query);
+      const terms = (fullText ? query.slice(fullText[0].length) : query).trim();
+      if (!terms) {
         out = of({ items: [], useLocalLabel: false });
       } else {
         const preferRemote =
@@ -113,34 +116,39 @@ export class DocsQuickSearchSession
           this.searchLocally || !this.isSupportServerIndexer()
             ? 'local'
             : 'remote';
-        const search$ = preferRemote
-          ? this.docsSearchService.search$(query, 'remote').pipe(
-              switchMap(docs => {
-                if (docs.length > 0) {
-                  return of({ docs, useLocalLabel: false });
-                }
-                return this.docsSearchService.search$(query, 'local').pipe(
-                  map(localDocs => ({
-                    docs: localDocs,
-                    useLocalLabel: true,
+        const search$ =
+          !fullText && !BUILD_CONFIG.isElectron
+            ? searchTitles(this.docsService, terms).pipe(
+                map(docs => ({ docs, useLocalLabel: false }))
+              )
+            : preferRemote
+              ? this.docsSearchService.search$(terms, 'remote').pipe(
+                  switchMap(docs => {
+                    if (docs.length > 0) {
+                      return of({ docs, useLocalLabel: false });
+                    }
+                    return this.docsSearchService.search$(terms, 'local').pipe(
+                      map(localDocs => ({
+                        docs: localDocs,
+                        useLocalLabel: true,
+                      }))
+                    );
+                  }),
+                  catchError(() =>
+                    this.docsSearchService.search$(terms, 'local').pipe(
+                      map(localDocs => ({
+                        docs: localDocs,
+                        useLocalLabel: true,
+                      }))
+                    )
+                  )
+                )
+              : this.docsSearchService.search$(terms, preferMode).pipe(
+                  map(docs => ({
+                    docs,
+                    useLocalLabel: preferMode === 'local',
                   }))
                 );
-              }),
-              catchError(() =>
-                this.docsSearchService.search$(query, 'local').pipe(
-                  map(localDocs => ({
-                    docs: localDocs,
-                    useLocalLabel: true,
-                  }))
-                )
-              )
-            )
-          : this.docsSearchService.search$(query, preferMode).pipe(
-              map(docs => ({
-                docs,
-                useLocalLabel: preferMode === 'local',
-              }))
-            );
 
         out = search$.pipe(
           map(({ docs, useLocalLabel }) => {
@@ -150,7 +158,8 @@ export class DocsQuickSearchSession
                 return [doc, docRecord] as const;
               })
               .filter(
-                (props): props is [(typeof props)[0], DocRecord] => !!props[1]
+                (props): props is [(typeof props)[0], DocRecord] =>
+                  !!props[1] && !props[1].trash$.value
               )
               .map(([doc, docRecord]) => {
                 const { title, icon, updatedDate } =
@@ -170,7 +179,10 @@ export class DocsQuickSearchSession
                   },
                   label: {
                     title: title,
-                    subTitle: doc.blockContent,
+                    subTitle:
+                      'blockContent' in doc
+                        ? (doc.blockContent as string | undefined)
+                        : undefined,
                   },
                   score: doc.score,
                   icon,
@@ -185,7 +197,8 @@ export class DocsQuickSearchSession
       return out.pipe(
         tap(({ items, useLocalLabel }) => {
           this.items$.next(
-            this.isSupportServerIndexer() &&
+            /^(?:全文|content)[：:]/i.test(this.lastQuery) &&
+              this.isSupportServerIndexer() &&
               !this.searchLocally &&
               !this.isEnableBatterySaveMode() &&
               !useLocalLabel
@@ -197,7 +210,8 @@ export class DocsQuickSearchSession
         onStart(() => {
           this.error$.next(null);
           this.items$.next(
-            this.isSupportServerIndexer() &&
+            /^(?:全文|content)[：:]/i.test(this.lastQuery) &&
+              this.isSupportServerIndexer() &&
               !this.searchLocally &&
               !this.isEnableBatterySaveMode()
               ? [this.searchLocallyItem]
@@ -208,7 +222,8 @@ export class DocsQuickSearchSession
         catchError(err => {
           this.error$.next(err instanceof Error ? err.message : err);
           this.items$.next(
-            this.isSupportServerIndexer() &&
+            /^(?:全文|content)[：:]/i.test(this.lastQuery) &&
+              this.isSupportServerIndexer() &&
               !this.searchLocally &&
               !this.isEnableBatterySaveMode()
               ? [this.searchLocallyItem]

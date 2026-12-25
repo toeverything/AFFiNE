@@ -7,12 +7,13 @@ import {
   ShadowlessElement,
 } from '@blocksuite/std';
 import { provide } from '@lit/context';
-import { effect, signal } from '@preact/signals-core';
+import { computed, effect, signal } from '@preact/signals-core';
 import { html, type PropertyValues } from 'lit';
 import { property } from 'lit/decorators.js';
 
 import { outlineSettingsKey, type TocContext, tocContext } from './config.js';
 import * as styles from './outline-panel.css';
+import { getHeadingNumbers } from './utils/query.js';
 
 export const AFFINE_OUTLINE_PANEL = 'affine-outline-panel';
 
@@ -34,6 +35,9 @@ export class OutlinePanel extends SignalWatcher(
       showIcons$: signal<boolean>(false),
       enableSorting$: signal<boolean>(false),
       fitPadding$: signal<number[]>(this.fitPadding),
+      headingNumbers$: this.numberHeadings
+        ? computed(() => getHeadingNumbers(this._context.editor$.value.store))
+        : undefined,
     };
 
     this.disposables.add(
@@ -109,6 +113,9 @@ export class OutlinePanel extends SignalWatcher(
 
   @property({ attribute: false })
   accessor fitPadding!: number[];
+
+  @property({ type: Boolean })
+  accessor numberHeadings = false;
 }
 
 declare global {

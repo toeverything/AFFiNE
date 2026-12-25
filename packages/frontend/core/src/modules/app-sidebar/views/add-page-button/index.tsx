@@ -51,7 +51,7 @@ const useNewDoc = () => {
           await docsService.duplicateFromTemplate(pageTemplateDocId);
         workbench.openDoc(docId, { at: inferOpenMode(e) });
       } else {
-        pageHelper.createPage(mode, { at: inferOpenMode(e) });
+        pageHelper.openBlankPage(mode, { at: inferOpenMode(e) });
       }
     },
     [docsService, enablePageTemplate, pageHelper, pageTemplateDocId, workbench]

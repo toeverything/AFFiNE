@@ -21,9 +21,11 @@ import { QuickActionsConfig } from './quick-actions';
 import * as styles from './styles.css';
 
 const ExplorerDisplayMenu = ({
+  fixedOrder,
   displayPreference,
   onDisplayPreferenceChange,
 }: {
+  fixedOrder?: boolean;
   displayPreference: ExplorerDisplayPreference;
   onDisplayPreferenceChange: (
     displayPreference: ExplorerDisplayPreference
@@ -47,41 +49,45 @@ const ExplorerDisplayMenu = ({
 
   return (
     <div className={styles.displayMenuContainer}>
-      <MenuSub
-        items={
-          <GroupByList
-            groupBy={displayPreference.groupBy}
-            onChange={handleGroupByChange}
-          />
-        }
-      >
-        <div className={styles.subMenuSelectorContainer}>
-          <span>{t['com.affine.explorer.display-menu.grouping']()}</span>
-          <span className={styles.subMenuSelectorSelected}>
-            {displayPreference.groupBy ? (
-              <GroupByName groupBy={displayPreference.groupBy} />
-            ) : null}
-          </span>
-        </div>
-      </MenuSub>
-      <MenuSub
-        items={
-          <OrderByList
-            orderBy={displayPreference.orderBy}
-            onChange={handleOrderByChange}
-          />
-        }
-      >
-        <div className={styles.subMenuSelectorContainer}>
-          <span>{t['com.affine.explorer.display-menu.ordering']()}</span>
-          <span className={styles.subMenuSelectorSelected}>
-            {displayPreference.orderBy ? (
-              <OrderByName orderBy={displayPreference.orderBy} />
-            ) : null}
-          </span>
-        </div>
-      </MenuSub>
-      <Divider space={4} size="thinner" />
+      {!fixedOrder && (
+        <>
+          <MenuSub
+            items={
+              <GroupByList
+                groupBy={displayPreference.groupBy}
+                onChange={handleGroupByChange}
+              />
+            }
+          >
+            <div className={styles.subMenuSelectorContainer}>
+              <span>{t['com.affine.explorer.display-menu.grouping']()}</span>
+              <span className={styles.subMenuSelectorSelected}>
+                {displayPreference.groupBy ? (
+                  <GroupByName groupBy={displayPreference.groupBy} />
+                ) : null}
+              </span>
+            </div>
+          </MenuSub>
+          <MenuSub
+            items={
+              <OrderByList
+                orderBy={displayPreference.orderBy}
+                onChange={handleOrderByChange}
+              />
+            }
+          >
+            <div className={styles.subMenuSelectorContainer}>
+              <span>{t['com.affine.explorer.display-menu.ordering']()}</span>
+              <span className={styles.subMenuSelectorSelected}>
+                {displayPreference.orderBy ? (
+                  <OrderByName orderBy={displayPreference.orderBy} />
+                ) : null}
+              </span>
+            </div>
+          </MenuSub>
+          <Divider space={4} size="thinner" />
+        </>
+      )}
       <DisplayProperties
         displayPreference={displayPreference}
         onDisplayPreferenceChange={onDisplayPreferenceChange}
@@ -97,12 +103,14 @@ const ExplorerDisplayMenu = ({
 };
 
 export const ExplorerDisplayMenuButton = ({
+  fixedOrder,
   style,
   className,
   menuProps,
   displayPreference,
   onDisplayPreferenceChange,
 }: {
+  fixedOrder?: boolean;
   style?: React.CSSProperties;
   className?: string;
   menuProps?: Omit<MenuProps, 'items' | 'children'>;
@@ -116,6 +124,7 @@ export const ExplorerDisplayMenuButton = ({
     <Menu
       items={
         <ExplorerDisplayMenu
+          fixedOrder={fixedOrder}
           displayPreference={displayPreference}
           onDisplayPreferenceChange={onDisplayPreferenceChange}
         />

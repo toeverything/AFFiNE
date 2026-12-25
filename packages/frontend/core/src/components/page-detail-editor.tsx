@@ -23,6 +23,7 @@ export type OnLoadEditor = (
 export interface PageDetailEditorProps {
   onLoad?: OnLoadEditor;
   readonly?: boolean;
+  dockPageFooter?: boolean;
 }
 
 type DocMetaWithHeaderImage = {
@@ -32,6 +33,7 @@ type DocMetaWithHeaderImage = {
 export const PageDetailEditor = ({
   onLoad,
   readonly,
+  dockPageFooter,
 }: PageDetailEditorProps) => {
   const editor = useService(EditorService).editor;
   const mode = useLiveData(editor.mode$);
@@ -84,6 +86,7 @@ export const PageDetailEditor = ({
         page={editor.doc.blockSuiteDoc}
         shared={isSharedMode}
         readonly={readonly}
+        dockPageFooter={dockPageFooter}
         onEditorReady={onLoad}
       />
     </>

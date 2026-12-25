@@ -35,13 +35,12 @@ export class Doc extends Entity {
       handleTransactionThrottled.cancel();
     });
 
-    this.disposables.push(
-      this.workspaceService.workspace.engine.doc.addPriority(this.id, 100)
-    );
-
-    this.disposables.push(
-      this.workspaceService.workspace.engine.indexer.addPriority(this.id, 100)
-    );
+    if (!this.draft) {
+      this.disposables.push(
+        this.workspaceService.workspace.engine.doc.addPriority(this.id, 100),
+        this.workspaceService.workspace.engine.indexer.addPriority(this.id, 100)
+      );
+    }
   }
 
   /**
@@ -58,6 +57,7 @@ export class Doc extends Entity {
   public readonly yDoc = this.scope.props.blockSuiteDoc.spaceDoc;
   public readonly blockSuiteDoc = this.scope.props.blockSuiteDoc;
   public readonly record = this.scope.props.record;
+  public readonly draft = this.scope.props.draft;
 
   readonly meta$ = this.record.meta$;
   readonly properties$ = this.record.properties$;
@@ -132,10 +132,12 @@ export class Doc extends Entity {
   }
 
   waitForSyncReady() {
+    if (this.draft) return Promise.resolve();
     return this.store.waitForDocLoadReady(this.id);
   }
 
   addPriorityLoad(priority: number) {
+    if (this.draft) return () => {};
     return this.store.addPriorityLoad(this.id, priority);
   }
 

@@ -299,14 +299,14 @@ export class DocSyncPeer {
     return running;
   }
 
-  async createDoc(docId: string) {
+  async createDoc(docId: string, initialUpdate?: Uint8Array) {
     await Promise.all([
       this.local.connection.waitForConnected(),
       this.syncMetadata.connection.waitForConnected(),
     ]);
     const clock = await this.local.pushDocUpdate({
       docId,
-      bin: new Uint8Array([0, 0]),
+      bin: initialUpdate ?? new Uint8Array([0, 0]),
       createForPeer: this.metadataPeer,
     });
     await this.readWorkspaceState();

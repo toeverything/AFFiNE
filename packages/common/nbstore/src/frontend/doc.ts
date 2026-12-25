@@ -177,9 +177,9 @@ export class DocFrontend {
     shareReplay({ bufferSize: 1, refCount: true })
   );
 
-  createDoc(docId: string) {
+  createDoc(docId: string, initialUpdate?: Uint8Array) {
     this.pendingCreates$.next([...this.pendingCreates$.value, docId]);
-    return this.sync.createDoc(docId).finally(() => {
+    return this.sync.createDoc(docId, initialUpdate).finally(() => {
       this.pendingCreates$.next(
         this.pendingCreates$.value.filter(id => id !== docId)
       );

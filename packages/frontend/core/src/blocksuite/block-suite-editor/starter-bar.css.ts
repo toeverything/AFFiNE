@@ -6,8 +6,10 @@ import { container } from './bi-directional-link-panel.css';
 export const root = style([
   container,
   {
+    boxSizing: 'border-box',
     paddingBottom: 6,
     display: 'flex',
+    flexShrink: 0,
     gap: 8,
     alignItems: 'center',
 

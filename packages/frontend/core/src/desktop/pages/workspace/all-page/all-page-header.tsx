@@ -26,11 +26,13 @@ const menuProps: Partial<MenuProps> = {
   },
 };
 export const AllDocsHeader = ({
+  fixedOrder,
   displayPreference,
   onDisplayPreferenceChange,
   view,
   onViewChange,
 }: {
+  fixedOrder?: boolean;
   displayPreference: ExplorerDisplayPreference;
   onDisplayPreferenceChange: (
     displayPreference: ExplorerDisplayPreference
@@ -43,7 +45,7 @@ export const AllDocsHeader = ({
   const workspaceDialogService = useService(WorkspaceDialogService);
   const workbenchService = useService(WorkbenchService);
   const workbench = workbenchService.workbench;
-  const { createEdgeless, createPage } = usePageHelper(
+  const { openBlankPage } = usePageHelper(
     workspaceService.workspace.docCollection
   );
 
@@ -88,15 +90,18 @@ export const AllDocsHeader = ({
       <div className={styles.actions}>
         <ViewToggle view={view} onViewChange={onViewChange} />
         <ExplorerDisplayMenuButton
+          fixedOrder={fixedOrder}
           menuProps={menuProps}
           displayPreference={displayPreference}
           onDisplayPreferenceChange={onDisplayPreferenceChange}
         />
         <PageListNewPageButton
           size="small"
-          onCreateEdgeless={e => createEdgeless({ at: inferOpenMode(e) })}
-          onCreatePage={e => createPage('page', { at: inferOpenMode(e) })}
-          onCreateDoc={e => createPage(undefined, { at: inferOpenMode(e) })}
+          onCreateEdgeless={e =>
+            openBlankPage('edgeless', { at: inferOpenMode(e) })
+          }
+          onCreatePage={e => openBlankPage('page', { at: inferOpenMode(e) })}
+          onCreateDoc={e => openBlankPage(undefined, { at: inferOpenMode(e) })}
           onImportFile={onImportFile}
           data-testid="new-page-button-trigger"
         >

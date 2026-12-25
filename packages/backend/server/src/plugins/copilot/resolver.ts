@@ -31,6 +31,7 @@ import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { DocAction } from '../../core/permission';
 import { UserType } from '../../core/user';
 import type { ListSessionOptions, UpdateChatSession } from '../../models';
+import { selfhostRouteOptions } from '../../selfhost/opencode';
 import { CopilotAccessService, type CopilotScopeMode } from './access';
 import { ByokEntitlementPolicy } from './byok';
 import { CompatHistoryProjector } from './compat/history-projector';
@@ -375,6 +376,8 @@ export class CopilotResolver {
     @CurrentUser() user: CurrentUser,
     @Args('promptName') promptName: string
   ): Promise<CopilotRouteOptionsType | null> {
+    const selfhost = selfhostRouteOptions(promptName);
+    if (selfhost) return selfhost;
     const options = this.backend.getCopilotRouteOptions(promptName);
     if (!options) return null;
     const premium = await this.entitlement.hasAiPlan(user.id);

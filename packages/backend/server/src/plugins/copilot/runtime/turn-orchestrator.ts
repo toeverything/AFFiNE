@@ -1,8 +1,14 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import type { McpAccessMode } from '@prisma/client';
 
 import { BackendRuntimeEmbeddingService } from '../../../core/backend-runtime';
+import {
+  OpenCodeRuntime,
+  selectSelfhostModel,
+} from '../../../selfhost/opencode';
 import type { CopilotScopeMode } from '../access';
 import { type Turn } from '../core';
+import { WorkspaceMcpProvider } from '../mcp/provider';
 import {
   type ModelConditions,
   ModelInputType,
@@ -24,7 +30,9 @@ export class TurnOrchestrator {
     private readonly runtime: CapabilityRuntime,
     private readonly imageResults: ImageResultHost,
     private readonly turnPersistence: TurnPersistence,
-    private readonly embeddings: BackendRuntimeEmbeddingService
+    private readonly embeddings: BackendRuntimeEmbeddingService,
+    @Optional() private readonly openCode?: OpenCodeRuntime,
+    @Optional() private readonly mcp?: WorkspaceMcpProvider
   ) {}
 
   private buildPromptParams(latestTurn?: Turn): Record<string, unknown> {
@@ -55,7 +63,20 @@ export class TurnOrchestrator {
     } = ChatQuerySchema.parse(query);
     const promptParams = this.buildPromptParams(prepared.latestTurn);
     const scope = prepared.latestTurn?.scopeSnapshot?.retrieval;
-    if (scope?.mode === 'required' && scope.requiredDocIds.length) {
+    const selfhost =
+      this.openCode && selection.responseMode !== 'image'
+        ? selectSelfhostModel(
+            prepared.session.config.promptName,
+            routeTargetId,
+            modelId,
+            profileId
+          )
+        : undefined;
+    if (
+      !selfhost &&
+      scope?.mode === 'required' &&
+      scope.requiredDocIds.length
+    ) {
       await this.embeddings.prepareSelectedDocuments(
         prepared.session.config.workspaceId,
         scope.requiredDocIds
@@ -65,11 +86,80 @@ export class TurnOrchestrator {
       ...prepared.params,
       ...promptParams,
     });
+    const currentDocId = prepared.session.config.docId;
+    if (
+      selfhost &&
+      prepared.scopeMode === 'canonical' &&
+      currentDocId &&
+      toolsConfig?.readingDocs !== false &&
+      (scope?.mode !== 'required' ||
+        scope.requiredDocIds.includes(currentDocId))
+    ) {
+      finalMessage.push({
+        role: 'system',
+        content: `The current AFFiNE page has document ID ${JSON.stringify(currentDocId)}. For questions about the current page, use read_document with this ID. The page title is structuredContent.title from that tool. Markdown headings are section headings.`,
+      });
+    }
     return {
       prepared,
       finalMessage,
+      selfhost,
+      openCodeTools: async (mode: McpAccessMode) => {
+        if (!this.mcp || prepared.scopeMode !== 'canonical') return [];
+        const server = await this.mcp.for(
+          userId,
+          prepared.session.config.workspaceId,
+          mode
+        );
+        if (scope?.mode === 'required') {
+          const allowed = new Set(scope.requiredDocIds);
+          return server.tools.flatMap(tool => {
+            if (
+              tool.name !== 'read_document' ||
+              toolsConfig?.readingDocs === false
+            )
+              return [];
+            return [
+              {
+                ...tool,
+                execute: (
+                  args: Record<string, unknown>,
+                  options: { signal: AbortSignal }
+                ) =>
+                  typeof args.docId === 'string' && allowed.has(args.docId)
+                    ? tool.execute(args, options)
+                    : Promise.resolve({
+                        isError: true,
+                        content: [
+                          {
+                            type: 'text' as const,
+                            text: 'Document is outside the selected sources',
+                          },
+                        ],
+                      }),
+              },
+            ];
+          });
+        }
+        const workspaceTools = this.mcp.forSelfhostChat(
+          userId,
+          prepared.session.config.workspaceId,
+          mode
+        );
+        return [...server.tools, ...workspaceTools].filter(
+          tool =>
+            (tool.name !== 'read_document' ||
+              toolsConfig?.readingDocs !== false) &&
+            (!['doc_search', 'list_children', 'list_workspaces'].includes(
+              tool.name
+            ) ||
+              toolsConfig?.searchWorkspace !== false)
+        );
+      },
       selection: {
-        model: profileId && modelId ? modelId : 'route-selected',
+        model:
+          selfhost?.model ??
+          (profileId && modelId ? modelId : 'route-selected'),
         conditions: { profileId, modelId },
         providerOptions: {
           ...prepared.session.config.promptConfig,
@@ -107,7 +197,7 @@ export class TurnOrchestrator {
     signal?: AbortSignal,
     wasAborted: () => boolean = () => false
   ) {
-    const { prepared, finalMessage, selection } =
+    const { prepared, finalMessage, selection, selfhost, openCodeTools } =
       await this.prepareChatSelection(userId, sessionId, query, {
         responseMode: 'text',
       });
@@ -120,7 +210,9 @@ export class TurnOrchestrator {
         ...selection.providerOptions,
         signal,
       },
-      wasAborted
+      wasAborted,
+      selfhost &&
+        this.openCode?.stream(selfhost, finalMessage, openCodeTools, signal)
     );
 
     return {
@@ -136,18 +228,33 @@ export class TurnOrchestrator {
     conditions: ModelConditions,
     finalMessage: ReturnType<ChatSession['finish']>,
     options: Record<string, unknown>,
-    wasAborted: () => boolean
+    wasAborted: () => boolean,
+    agent?: AsyncIterable<StreamObject>
   ) {
     let buffer = '';
-    for await (const chunk of this.runtime.streamText(
-      conditions,
-      finalMessage,
-      options
-    )) {
-      buffer += chunk;
-      yield chunk;
+    const native = () =>
+      this.runtime.streamText(conditions, finalMessage, options);
+    try {
+      if (agent) {
+        for await (const chunk of agent) {
+          if (chunk.type !== 'text-delta') continue;
+          buffer += chunk.textDelta;
+          yield chunk.textDelta;
+        }
+      } else {
+        for await (const chunk of native()) {
+          buffer += chunk;
+          yield chunk;
+        }
+      }
+    } finally {
+      if (buffer)
+        await this.turnPersistence.persistTextResult(
+          session,
+          buffer,
+          wasAborted()
+        );
     }
-    await this.turnPersistence.persistTextResult(session, buffer, wasAborted());
   }
 
   async streamObject(
@@ -157,7 +264,7 @@ export class TurnOrchestrator {
     signal?: AbortSignal,
     wasAborted: () => boolean = () => false
   ) {
-    const { prepared, finalMessage, selection } =
+    const { prepared, finalMessage, selection, selfhost, openCodeTools } =
       await this.prepareChatSelection(userId, sessionId, query, {
         responseMode: 'object',
       });
@@ -174,7 +281,9 @@ export class TurnOrchestrator {
           ...selection.providerOptions,
           signal,
         },
-        wasAborted
+        wasAborted,
+        selfhost &&
+          this.openCode?.stream(selfhost, finalMessage, openCodeTools, signal)
       ),
     };
   }
@@ -184,22 +293,24 @@ export class TurnOrchestrator {
     conditions: ModelConditions,
     finalMessage: ReturnType<ChatSession['finish']>,
     options: Record<string, unknown>,
-    wasAborted: () => boolean
+    wasAborted: () => boolean,
+    agent?: AsyncIterable<StreamObject>
   ): AsyncIterableIterator<StreamObject> {
     const chunks: StreamObject[] = [];
-    for await (const chunk of this.runtime.streamObject(
-      conditions,
-      finalMessage,
-      options
-    )) {
-      chunks.push(chunk);
-      yield chunk;
+    try {
+      for await (const chunk of agent ??
+        this.runtime.streamObject(conditions, finalMessage, options)) {
+        chunks.push(chunk);
+        yield chunk;
+      }
+    } finally {
+      if (chunks.length)
+        await this.turnPersistence.persistObjectResult(
+          session,
+          chunks,
+          wasAborted()
+        );
     }
-    await this.turnPersistence.persistObjectResult(
-      session,
-      chunks,
-      wasAborted()
-    );
   }
 
   async streamImages(

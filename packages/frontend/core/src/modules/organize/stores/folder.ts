@@ -1,4 +1,5 @@
 import { Store } from '@toeverything/infra';
+import { map } from 'rxjs';
 
 import type { WorkspaceDBService } from '../../db';
 
@@ -15,6 +16,34 @@ export class FolderStore extends Store {
     return this.dbService.db.folders.find$({
       parentId: parentId,
     });
+  }
+
+  watchCategorizedDocIds() {
+    return this.dbService.db.folders.find$().pipe(
+      map(nodes => {
+        const children = new Map<string | null, typeof nodes>();
+        for (const node of nodes) {
+          const parent = node.parentId ?? null;
+          const siblings = children.get(parent);
+          if (siblings) siblings.push(node);
+          else children.set(parent, [node]);
+        }
+        const parents: (string | null)[] = [null];
+        const visited = new Set<string | null>(parents);
+        const docs = new Set<string>();
+        for (const parent of parents) {
+          for (const node of children.get(parent) ?? []) {
+            if (node.type === 'folder' && !visited.has(node.id)) {
+              visited.add(node.id);
+              parents.push(node.id);
+            } else if (node.type === 'doc' && parent !== null) {
+              docs.add(node.data);
+            }
+          }
+        }
+        return docs;
+      })
+    );
   }
 
   watchIsLoading() {

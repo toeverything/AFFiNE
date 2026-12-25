@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { McpAccessMode } from '@prisma/client';
 import z from 'zod/v3';
 
@@ -9,6 +9,11 @@ import {
 } from '../../../core/doc';
 import { PermissionAccess } from '../../../core/permission';
 import { isOrdinaryWorkspaceDoc } from '../../../native';
+import {
+  mcpWriteAvailable,
+  SelfhostDocuments,
+} from '../../../selfhost/documents';
+import { folderTools, workspaceTools } from '../../../selfhost/mcp-tools';
 import { DocumentRetrievalService } from '../retrieval/document';
 
 type McpTextContent = {
@@ -18,6 +23,7 @@ type McpTextContent = {
 
 export type WorkspaceMcpToolResult = {
   content: McpTextContent[];
+  structuredContent?: Record<string, unknown>;
   isError?: boolean;
 };
 
@@ -105,8 +111,15 @@ export class WorkspaceMcpProvider {
     private readonly ac: PermissionAccess,
     private readonly reader: DocReader,
     private readonly writer: DocWriter,
-    private readonly retrieval: DocumentRetrievalService
+    private readonly retrieval: DocumentRetrievalService,
+    @Optional() private readonly documents?: SelfhostDocuments
   ) {}
+
+  forSelfhostChat(userId: string, workspaceId: string, mode: McpAccessMode) {
+    return this.documents && mode === McpAccessMode.READ_WRITE
+      ? workspaceTools(this.documents, userId, workspaceId)
+      : [];
+  }
 
   async for(
     userId: string,
@@ -118,7 +131,8 @@ export class WorkspaceMcpProvider {
     const readDocument = defineTool({
       name: 'read_document',
       title: 'Read Document',
-      description: 'Read a document with given ID',
+      description:
+        'Read a document by ID. Use structuredContent.title for the AFFiNE page title. The Markdown in content contains the body and its section headings.',
       parser: z.object({ docId: z.string() }),
       inputSchema: {
         type: 'object',
@@ -130,11 +144,16 @@ export class WorkspaceMcpProvider {
       },
       execute: async ({ docId }, options) => {
         const notFoundError = toolError(`Doc with id ${docId} not found.`);
+        if (!isOrdinaryWorkspaceDoc(workspaceId, docId)) return notFoundError;
+        const storageId = await this.reader.resolveStorageDocId(
+          workspaceId,
+          docId
+        );
 
         const accessible = await this.ac
           .user(userId)
           .workspace(workspaceId)
-          .doc(docId)
+          .doc(storageId)
           .can('Doc.Read');
         if (!accessible) return notFoundError;
 
@@ -143,7 +162,7 @@ export class WorkspaceMcpProvider {
 
         const content = await this.reader.getDocMarkdown(
           workspaceId,
-          docId,
+          storageId,
           false
         );
         if (!content) return notFoundError;
@@ -151,19 +170,28 @@ export class WorkspaceMcpProvider {
         const abortedAfterRead = abortIfNeeded(options.signal);
         if (abortedAfterRead) return abortedAfterRead;
 
-        return toolText(content.markdown);
+        return {
+          ...toolText(content.markdown),
+          structuredContent: { doc_id: docId, title: content.title },
+        };
       },
     });
 
+    const titleSearch =
+      this.documents && (env.selfhosted || env.dev)
+        ? this.documents.searchTitles.bind(this.documents)
+        : undefined;
     const docSearch = defineTool({
       name: 'doc_search',
       title: 'Document Search',
-      description:
-        'Search persisted workspace documents and return bounded passages with Page or canvas locators. Retrieval strategy is selected by the server and never includes files, blobs, attachments, or the web.',
+      description: titleSearch
+        ? 'Find persisted workspace documents by AFFiNE page title. Use mode content for advanced searches through document text.'
+        : 'Search persisted workspace documents and return bounded passages with Page or canvas locators. Retrieval strategy is selected by the server and never includes files, blobs, attachments, or the web.',
       parser: z.object({
         query: z.string().trim().min(1).max(2000),
         doc_ids: z.array(z.string().min(1).max(128)).max(50).optional(),
         limit: z.number().int().min(1).max(20).optional(),
+        mode: z.enum(['title', 'content']).optional(),
       }),
       inputSchema: {
         type: 'object',
@@ -175,18 +203,45 @@ export class WorkspaceMcpProvider {
             maxItems: 50,
           },
           limit: { type: 'integer', minimum: 1, maximum: 20 },
+          ...(titleSearch && {
+            mode: { type: 'string', enum: ['title', 'content'] },
+          }),
         },
         required: ['query'],
         additionalProperties: false,
       },
-      execute: async ({ query, doc_ids, limit }, options) => {
-        const result = await this.retrieval.search(
-          { user: userId, workspace: workspaceId },
-          query,
-          doc_ids,
-          limit ?? 10,
-          options.signal
-        );
+      execute: async ({ query, doc_ids, limit, mode }, options) => {
+        if (titleSearch && mode !== 'content') {
+          const hits = await titleSearch(
+            userId,
+            workspaceId,
+            query,
+            doc_ids,
+            limit ?? 10,
+            options.signal
+          );
+          return toolText(JSON.stringify({ retrieval_mode: 'title', hits }));
+        }
+        const result = await this.retrieval
+          .search(
+            { user: userId, workspace: workspaceId },
+            query,
+            doc_ids,
+            limit ?? 10,
+            options.signal
+          )
+          .catch((error: unknown) => {
+            if (
+              error instanceof Error &&
+              error.message === 'SEARCH_UNAVAILABLE'
+            )
+              return null;
+            throw error;
+          });
+        if (!result)
+          return toolError(
+            'SEARCH_UNAVAILABLE: Advanced document search is unavailable. Search by title or read a document by ID.'
+          );
         return toolText(
           JSON.stringify({
             retrieval_mode: result.retrievalMode,
@@ -207,10 +262,11 @@ export class WorkspaceMcpProvider {
 
     const tools = [readDocument, docSearch];
 
-    if (
-      accessMode === McpAccessMode.READ_WRITE &&
-      (env.dev || env.namespaces.canary)
-    ) {
+    const writable =
+      accessMode === McpAccessMode.READ_WRITE && mcpWriteAvailable();
+    if (this.documents)
+      tools.push(...folderTools(this.documents, userId, workspaceId, writable));
+    if (writable) {
       const createDocument = defineTool({
         name: 'create_document',
         title: 'Create Document',
@@ -220,6 +276,8 @@ export class WorkspaceMcpProvider {
           title: z.string().min(1),
           content: z.string(),
           docId: z.string().trim().min(1).optional(),
+          folderId: z.string().trim().min(1).optional(),
+          requestId: z.string().trim().min(1).max(200).optional(),
         }),
         inputSchema: {
           type: 'object',
@@ -237,11 +295,24 @@ export class WorkspaceMcpProvider {
               description:
                 'Optional document ID returned from a previous incomplete creation error; retries workspace registration idempotently without duplicating document content',
             },
+            folderId: {
+              type: 'string',
+              description: 'Destination folder node ID',
+            },
+            requestId: {
+              type: 'string',
+              maxLength: 200,
+              description: 'Stable ID to make retries idempotent',
+            },
           },
           required: ['title', 'content'],
           additionalProperties: false,
         },
-        execute: async ({ title, content, docId }, options) => {
+        execute: async (
+          { title, content, docId, folderId, requestId },
+          options
+        ) => {
+          let persistedId: string | undefined;
           try {
             await this.ac
               .user(userId)
@@ -252,6 +323,11 @@ export class WorkspaceMcpProvider {
 
             const sanitizedTitle = title.replace(/[\r\n]+/g, ' ').trim();
             if (!sanitizedTitle) throw new Error('Title cannot be empty');
+            if (folderId) {
+              if (!this.documents)
+                throw new Error('Folder tools are unavailable');
+              await this.documents.assertFolder(userId, workspaceId, folderId);
+            }
 
             let result: { docId: string };
             if (docId !== undefined) {
@@ -274,18 +350,44 @@ export class WorkspaceMcpProvider {
                 /^[ \t]{0,3}#\s+[^\n]*#*\s*\n*/,
                 ''
               );
-              result = await this.writer.createDoc(
-                workspaceId,
-                sanitizedTitle,
-                strippedContent,
-                userId
-              );
+              result =
+                requestId && this.documents
+                  ? await this.documents.create(
+                      userId,
+                      workspaceId,
+                      sanitizedTitle,
+                      strippedContent,
+                      requestId
+                    )
+                  : await this.writer.createDoc(
+                      workspaceId,
+                      sanitizedTitle,
+                      strippedContent,
+                      userId
+                    );
             }
 
+            persistedId = result.docId;
+            await this.documents?.assertRegistered(
+              workspaceId,
+              result.docId,
+              userId
+            );
+            const link =
+              folderId && this.documents
+                ? await this.documents.link(
+                    userId,
+                    workspaceId,
+                    result.docId,
+                    folderId,
+                    options.signal
+                  )
+                : undefined;
             return toolText(
               JSON.stringify({
                 success: true,
                 docId: result.docId,
+                nodeId: link?.nodeId,
                 message:
                   docId !== undefined
                     ? `Document "${title}" registration completed`
@@ -304,6 +406,19 @@ export class WorkspaceMcpProvider {
                 })
               );
             }
+            if (persistedId)
+              return toolError(
+                JSON.stringify({
+                  success: false,
+                  code: 'doc_create_incomplete',
+                  retryable: true,
+                  docId: persistedId,
+                  message:
+                    error instanceof Error
+                      ? error.message
+                      : 'Could not finish document creation',
+                })
+              );
             return toolError(
               `Failed to create document: ${error instanceof Error ? error.message : 'Unknown error'}`
             );
@@ -350,6 +465,7 @@ export class WorkspaceMcpProvider {
 
           try {
             await this.writer.updateDoc(workspaceId, docId, content, userId);
+            await this.documents?.assertRegistered(workspaceId, docId, userId);
             return toolText(
               JSON.stringify({
                 success: true,
@@ -412,6 +528,7 @@ export class WorkspaceMcpProvider {
               { title: sanitizedTitle },
               userId
             );
+            await this.documents?.assertRegistered(workspaceId, docId, userId);
 
             return toolText(
               JSON.stringify({

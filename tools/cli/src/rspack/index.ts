@@ -545,6 +545,7 @@ export function createNodeTargetConfig(
     libraryType?: 'module' | 'commonjs2';
     bundleAllDependencies?: boolean;
     forceExternal?: string[];
+    runtimeNodeEnv?: boolean;
   } = {}
 ): Omit<RspackConfiguration, 'name'> & { name: string } {
   const dev = process.env.NODE_ENV === 'development';
@@ -671,9 +672,10 @@ export function createNodeTargetConfig(
           );
         },
       }),
-      new rspack.DefinePlugin({
-        'process.env.NODE_ENV': '"production"',
-      }),
+      !options.runtimeNodeEnv &&
+        new rspack.DefinePlugin({
+          'process.env.NODE_ENV': '"production"',
+        }),
     ]),
     stats: { errorDetails: true },
     optimization: {

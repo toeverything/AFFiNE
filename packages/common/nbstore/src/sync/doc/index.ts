@@ -46,7 +46,7 @@ const RESET_SYNC_CONNECT_TIMEOUT_MS = 30_000;
 
 export interface DocSync {
   readonly workspaceState$: Observable<PeerWorkspaceState | null>;
-  createDoc(docId: string): Promise<DocClock>;
+  createDoc(docId: string, initialUpdate?: Uint8Array): Promise<DocClock>;
   refreshWorkspaceState(): Promise<void>;
   readonly state$: Observable<DocSyncState>;
   docState$(docId: string): Observable<DocSyncDocState>;
@@ -110,10 +110,10 @@ export class DocSyncImpl implements DocSync {
     })
   );
 
-  createDoc(docId: string) {
+  createDoc(docId: string, initialUpdate?: Uint8Array) {
     const peer = this.peers.find(peer => peer.remote.workspaceStateScope);
     if (!peer) throw new Error('Cloud document creation is unavailable');
-    return peer.createDoc(docId);
+    return peer.createDoc(docId, initialUpdate);
   }
 
   async refreshWorkspaceState() {
