@@ -1,16 +1,26 @@
+use std::{
+  collections::HashMap,
+  time::{Duration, Instant},
+};
+
 use sqlx::{PgPool, Row};
 
 use super::{
-  ActiveGeneration, DOCUMENT_LEASE_SECONDS, DocumentReconcilePhase, RECONCILE_BATCH, SearchProvider, SearchTable,
-  WorkspacePhase, WorkspaceReconcileContext, WorkspaceStep, checkpoint_workspace, checkpoint_workspace_after,
-  claim_workspace, complete_workspace, delete_workspace_state, mark_workspace_failed, reconcile_documents,
-  reconcile_stale_provider_rows, release_workspace_lease, renew_workspace_lease, sweep_deleted_workspace,
-  upsert_document,
+  ActiveGeneration, DOCUMENT_LEASE_SECONDS, RECONCILE_BATCH, SearchObservability, SearchProvider, SearchTable,
+  WorkspaceClaim, WorkspacePhase, WorkspaceReconcileContext, WorkspaceStep, checkpoint_workspace,
+  checkpoint_workspace_after, claim_workspace, complete_workspaces_batch, converge_workspace_document_page,
+  delete_workspace_state, filter_existing_sources_batch, load_workspace_active_inventory, mark_workspace_failed,
+  publish_documents_batch, reconcile_documents, reconcile_stale_provider_rows, release_workspace_leases_batch,
+  sweep_deleted_workspace,
 };
 use crate::{
   runtime::{RuntimeError, RuntimeResult},
   search_index::EmbeddedSearchIndex,
 };
+
+const MAX_DOCS_PER_CLAIM: usize = 256;
+const WAVE_MAX_DOCS: usize = 128;
+const SCAN_INVENTORY_SUBBATCH: usize = 16;
 
 const DUE_DOCUMENT_PUBLICATION_BATCH_SQL: &str = r#"SELECT doc_id
      FROM search_projection.document_states
@@ -22,6 +32,7 @@ const DUE_DOCUMENT_PUBLICATION_BATCH_SQL: &str = r#"SELECT doc_id
          OR target_permission_version <> published_permission_version)
        AND ($3::text IS NULL OR doc_id > $3)
      ORDER BY doc_id LIMIT $4"#;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::runtime::backend_runtime::search) enum WorkspaceReconcileOutcome {
   Unclaimed,
@@ -29,12 +40,43 @@ pub(in crate::runtime::backend_runtime::search) enum WorkspaceReconcileOutcome {
   DeferredDelete,
 }
 
+#[derive(Default, Debug)]
+pub(in crate::runtime::backend_runtime::search) struct WaveReconcileOutcome {
+  pub(in crate::runtime::backend_runtime::search) reconciled: usize,
+  pub(in crate::runtime::backend_runtime::search) deferred_deletes: u64,
+}
+
+#[allow(dead_code)]
 pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,
   remote: Option<&SearchProvider>,
   generation: &ActiveGeneration,
   workspace_id: &str,
+) -> RuntimeResult<WorkspaceReconcileOutcome> {
+  reconcile_workspace_with_budget(
+    pool,
+    embedded,
+    remote,
+    generation,
+    workspace_id,
+    false,
+    Instant::now() + Duration::from_secs(20),
+    None,
+  )
+  .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace_with_budget(
+  pool: &PgPool,
+  embedded: &EmbeddedSearchIndex,
+  remote: Option<&SearchProvider>,
+  generation: &ActiveGeneration,
+  workspace_id: &str,
+  is_building: bool,
+  deadline: Instant,
+  observability: Option<&SearchObservability>,
 ) -> RuntimeResult<WorkspaceReconcileOutcome> {
   sqlx::query(
     r#"INSERT INTO search_projection.workspace_states(generation_id,workspace_id)
@@ -49,34 +91,583 @@ pub(in crate::runtime::backend_runtime::search) async fn reconcile_workspace(
   let Some(claim) = claim_workspace(pool, generation.id, workspace_id).await? else {
     return Ok(WorkspaceReconcileOutcome::Unclaimed);
   };
-  let context = WorkspaceReconcileContext {
+  let outcome = reconcile_claimed_wave(
     pool,
     embedded,
     remote,
     generation,
-    workspace_id,
-    fence: claim.fence,
-  };
-
-  let result = reconcile_claimed_workspace(&context, claim).await;
-  if result.is_err() {
-    let _ = release_workspace_lease(pool, generation.id, workspace_id, context.fence).await;
+    vec![claim],
+    is_building,
+    deadline,
+    observability,
+  )
+  .await?;
+  if outcome.deferred_deletes > 0 {
+    Ok(WorkspaceReconcileOutcome::DeferredDelete)
+  } else if outcome.reconciled > 0 {
+    Ok(WorkspaceReconcileOutcome::Progress)
+  } else {
+    Ok(WorkspaceReconcileOutcome::Unclaimed)
   }
-  result
+}
+
+/// Reconciles a pre-claimed batch of workspaces in a wave, coalescing document
+/// publications across small workspaces into a single cross-document batch
+/// write while preserving single-workspace handling for special phases
+/// (`Deleted`, `active` `Source` anti-entropy, and `Stale` history GC).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::runtime::backend_runtime::search) async fn reconcile_claimed_wave(
+  pool: &PgPool,
+  embedded: &EmbeddedSearchIndex,
+  remote: Option<&SearchProvider>,
+  generation: &ActiveGeneration,
+  claims: Vec<WorkspaceClaim>,
+  is_building: bool,
+  deadline: Instant,
+  observability: Option<&SearchObservability>,
+) -> RuntimeResult<WaveReconcileOutcome> {
+  if claims.is_empty() {
+    return Ok(WaveReconcileOutcome::default());
+  }
+  let mut outcome = WaveReconcileOutcome::default();
+  let mut fast_claims = Vec::new();
+  let mut special_claims = Vec::new();
+
+  for claim in claims {
+    let is_fast = match &claim.progress.phase {
+      WorkspacePhase::Documents { .. } => true,
+      WorkspacePhase::Publications { .. } => true,
+      WorkspacePhase::Source { .. } => !claim.covered,
+      WorkspacePhase::Stale { .. } => !claim.covered && !claim.has_republish_or_delete_history,
+      WorkspacePhase::Deleted { .. } => false,
+    };
+    if is_fast {
+      fast_claims.push(claim);
+    } else {
+      special_claims.push(claim);
+    }
+  }
+
+  let mut held_leases: HashMap<String, i64> = fast_claims
+    .iter()
+    .chain(special_claims.iter())
+    .map(|claim| (claim.workspace_id.clone(), claim.fence))
+    .collect();
+
+  let wave_result: RuntimeResult<()> = async {
+    if !fast_claims.is_empty() {
+      let fast_reconciled = run_fast_wave(
+        pool,
+        embedded,
+        remote,
+        generation,
+        fast_claims,
+        is_building,
+        deadline,
+        observability,
+        &mut held_leases,
+      )
+      .await?;
+      outcome.reconciled += fast_reconciled;
+    }
+
+    for claim in special_claims {
+      if outcome.reconciled > 0 && Instant::now() >= deadline {
+        break;
+      }
+      let ws_id = claim.workspace_id.clone();
+      let fence = claim.fence;
+      let context = WorkspaceReconcileContext {
+        pool,
+        embedded,
+        remote,
+        generation,
+        workspace_id: &ws_id,
+        fence,
+        observability,
+      };
+      match reconcile_claimed_workspace(&context, claim, deadline).await {
+        Ok(WorkspaceReconcileOutcome::Progress) => {
+          held_leases.remove(&ws_id);
+          outcome.reconciled += 1;
+        }
+        Ok(WorkspaceReconcileOutcome::Unclaimed) => {
+          held_leases.remove(&ws_id);
+        }
+        Ok(WorkspaceReconcileOutcome::DeferredDelete) => {
+          held_leases.remove(&ws_id);
+          outcome.deferred_deletes += 1;
+        }
+        Err(error) => return Err(error),
+      }
+    }
+    Ok(())
+  }
+  .await;
+
+  if !held_leases.is_empty() {
+    let remaining = held_leases.into_iter().collect::<Vec<_>>();
+    let _ = release_workspace_leases_batch(pool, generation.id, &remaining).await;
+  }
+
+  wave_result?;
+  Ok(outcome)
+}
+
+enum FastClaimAction {
+  Complete(WorkspaceClaim),
+  Checkpoint(WorkspaceClaim, WorkspacePhase),
+  RunStale(WorkspaceClaim),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn flush_fast_wave_chunk(
+  pool: &PgPool,
+  embedded: &EmbeddedSearchIndex,
+  remote: Option<&SearchProvider>,
+  generation: &ActiveGeneration,
+  observability: Option<&SearchObservability>,
+  pending_pub_docs: &mut Vec<(String, String)>,
+  actions: &mut Vec<FastClaimAction>,
+  stale_followups: &mut Vec<WorkspaceClaim>,
+  held_leases: &mut HashMap<String, i64>,
+  reconciled_count: &mut usize,
+) -> RuntimeResult<()> {
+  let mut docs_published = 0u64;
+  if !pending_pub_docs.is_empty() {
+    let stats = publish_documents_batch(pool, embedded, remote, generation, observability, pending_pub_docs).await?;
+    docs_published = stats.published as u64;
+    pending_pub_docs.clear();
+  }
+  if actions.is_empty() {
+    if docs_published > 0
+      && let Some(obs) = observability
+    {
+      obs.record_progress(0, docs_published);
+    }
+    return Ok(());
+  }
+
+  let complete_started = Instant::now();
+  let mut to_complete = Vec::new();
+  for action in actions.drain(..) {
+    match action {
+      FastClaimAction::Complete(claim) => {
+        to_complete.push((
+          claim.workspace_id,
+          claim.progress.captured_root_revision,
+          claim.progress.captured_permission_version,
+          claim.fence,
+        ));
+      }
+      FastClaimAction::Checkpoint(claim, next_phase) => {
+        checkpoint_workspace(
+          pool,
+          generation.id,
+          &claim.workspace_id,
+          claim.fence,
+          claim.progress.with_phase(next_phase).value(),
+        )
+        .await?;
+        held_leases.remove(&claim.workspace_id);
+        *reconciled_count += 1;
+      }
+      FastClaimAction::RunStale(claim) => {
+        stale_followups.push(claim);
+      }
+    }
+  }
+
+  let mut converged = 0u64;
+  if !to_complete.is_empty() {
+    converged = complete_workspaces_batch(pool, generation.id, &to_complete).await?;
+    for (ws_id, _, _, _) in &to_complete {
+      held_leases.remove(ws_id);
+    }
+    *reconciled_count += to_complete.len();
+  }
+
+  if let Some(obs) = observability {
+    obs.stages.complete.record(complete_started.elapsed());
+    obs.record_progress(converged, docs_published);
+  }
+  Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_fast_wave(
+  pool: &PgPool,
+  embedded: &EmbeddedSearchIndex,
+  remote: Option<&SearchProvider>,
+  generation: &ActiveGeneration,
+  claims: Vec<WorkspaceClaim>,
+  is_building: bool,
+  deadline: Instant,
+  observability: Option<&SearchObservability>,
+  held_leases: &mut HashMap<String, i64>,
+) -> RuntimeResult<usize> {
+  let mut pending_pub_docs: Vec<(String, String)> = Vec::new();
+  let mut actions: Vec<FastClaimAction> = Vec::new();
+  let mut stale_followups: Vec<WorkspaceClaim> = Vec::new();
+  let mut reconciled_count = 0usize;
+
+  // Separate claims that need active_documents inventory scan vs pure
+  // publication drain / stuck convergence.
+  let mut scan_claims = Vec::new();
+  let mut non_scan_claims = Vec::new();
+
+  for claim in claims {
+    match &claim.progress.phase {
+      WorkspacePhase::Documents { .. } => scan_claims.push(claim),
+      WorkspacePhase::Publications {
+        scan_workspace: true, ..
+      } => scan_claims.push(claim),
+      WorkspacePhase::Source { .. } | WorkspacePhase::Stale { .. } if !claim.has_any_document_states => {
+        scan_claims.push(claim);
+      }
+      _ => non_scan_claims.push(claim),
+    }
+  }
+
+  // Handle non-scan fast claims (Publications with scan_workspace=false, stuck
+  // Source/Stale with document_states).
+  for claim in non_scan_claims {
+    if reconciled_count > 0 && Instant::now() >= deadline {
+      break;
+    }
+    let after_pub = match &claim.progress.phase {
+      WorkspacePhase::Publications {
+        after_publication_doc_id,
+        ..
+      } => after_publication_doc_id.clone(),
+      _ => None,
+    };
+    let pub_rows = sqlx::query(DUE_DOCUMENT_PUBLICATION_BATCH_SQL)
+      .bind(generation.id)
+      .bind(&claim.workspace_id)
+      .bind(&after_pub)
+      .bind(RECONCILE_BATCH + 1)
+      .fetch_all(pool)
+      .await
+      .map_err(|error| RuntimeError::database("load wave due search document publications", error))?;
+    let complete = pub_rows.len() <= RECONCILE_BATCH as usize;
+    let mut last_pub_id = after_pub;
+    for row in pub_rows.into_iter().take(RECONCILE_BATCH as usize) {
+      let doc_id: String = row
+        .try_get("doc_id")
+        .map_err(|error| RuntimeError::database("decode wave due document publication", error))?;
+      pending_pub_docs.push((claim.workspace_id.clone(), doc_id.clone()));
+      last_pub_id = Some(doc_id);
+    }
+    if !complete {
+      actions.push(FastClaimAction::Checkpoint(
+        claim,
+        WorkspacePhase::Publications {
+          after_publication_doc_id: last_pub_id,
+          resume_after_doc_id: None,
+          scan_workspace: false,
+        },
+      ));
+    } else if claim.has_republish_or_delete_history && matches!(claim.progress.phase, WorkspacePhase::Source { .. }) {
+      actions.push(FastClaimAction::RunStale(claim));
+    } else {
+      actions.push(FastClaimAction::Complete(claim));
+    }
+
+    if pending_pub_docs.len() >= WAVE_MAX_DOCS {
+      flush_fast_wave_chunk(
+        pool,
+        embedded,
+        remote,
+        generation,
+        observability,
+        &mut pending_pub_docs,
+        &mut actions,
+        &mut stale_followups,
+        held_leases,
+        &mut reconciled_count,
+      )
+      .await?;
+    }
+  }
+
+  // Drain scan_claims continuously in bounded inventory sub-batches, flushing
+  // every WAVE_MAX_DOCS instead of dropping remaining claimed workspaces.
+  let mut scan_iter = scan_claims.into_iter().peekable();
+  while scan_iter.peek().is_some() {
+    if reconciled_count > 0 && Instant::now() >= deadline {
+      break;
+    }
+    let inv_started = Instant::now();
+    let mut loaded_inventories = Vec::with_capacity(SCAN_INVENTORY_SUBBATCH);
+    let mut legacy_pairs_to_check = Vec::new();
+    for claim in scan_iter.by_ref().take(SCAN_INVENTORY_SUBBATCH) {
+      match load_workspace_active_inventory(pool, &claim.workspace_id).await {
+        Ok(inventory) => {
+          if inventory.is_legacy {
+            for doc_id in inventory.docs.keys() {
+              legacy_pairs_to_check.push((claim.workspace_id.clone(), doc_id.clone()));
+            }
+          }
+          loaded_inventories.push((claim, inventory));
+        }
+        Err(error) if error.is_permanent_search_source() => {
+          mark_workspace_failed(pool, generation.id, &claim.workspace_id, claim.fence).await?;
+          held_leases.remove(&claim.workspace_id);
+          reconciled_count += 1;
+        }
+        Err(error) => return Err(error),
+      }
+    }
+
+    let existing_legacy_sources = if !legacy_pairs_to_check.is_empty() {
+      filter_existing_sources_batch(pool, &legacy_pairs_to_check).await?
+    } else {
+      std::collections::HashSet::new()
+    };
+
+    if let Some(obs) = observability {
+      obs.stages.inventory.record(inv_started.elapsed());
+    }
+
+    for (claim, inventory) in loaded_inventories {
+      if reconciled_count > 0 && Instant::now() >= deadline {
+        break;
+      }
+      let (mut after_doc_id, initial_after_pub) = match &claim.progress.phase {
+        WorkspacePhase::Documents { after_doc_id } => (after_doc_id.clone(), None),
+        WorkspacePhase::Publications {
+          after_publication_doc_id,
+          resume_after_doc_id,
+          ..
+        } => (resume_after_doc_id.clone(), after_publication_doc_id.clone()),
+        _ => (None, None),
+      };
+
+      // If entering via Publications with scan_workspace=true, drain pending
+      // due docs first.
+      if matches!(claim.progress.phase, WorkspacePhase::Publications { .. }) {
+        let pub_rows = sqlx::query(DUE_DOCUMENT_PUBLICATION_BATCH_SQL)
+          .bind(generation.id)
+          .bind(&claim.workspace_id)
+          .bind(&initial_after_pub)
+          .bind(RECONCILE_BATCH + 1)
+          .fetch_all(pool)
+          .await
+          .map_err(|error| RuntimeError::database("load wave publications before scan", error))?;
+        let pub_complete = pub_rows.len() <= RECONCILE_BATCH as usize;
+        let mut last_pub_id = initial_after_pub;
+        for row in pub_rows.into_iter().take(RECONCILE_BATCH as usize) {
+          let doc_id: String = row
+            .try_get("doc_id")
+            .map_err(|error| RuntimeError::database("decode wave publication doc_id", error))?;
+          pending_pub_docs.push((claim.workspace_id.clone(), doc_id.clone()));
+          last_pub_id = Some(doc_id);
+        }
+        if !pub_complete {
+          actions.push(FastClaimAction::Checkpoint(
+            claim,
+            WorkspacePhase::Publications {
+              after_publication_doc_id: last_pub_id,
+              resume_after_doc_id: after_doc_id,
+              scan_workspace: true,
+            },
+          ));
+          if pending_pub_docs.len() >= WAVE_MAX_DOCS {
+            flush_fast_wave_chunk(
+              pool,
+              embedded,
+              remote,
+              generation,
+              observability,
+              &mut pending_pub_docs,
+              &mut actions,
+              &mut stale_followups,
+              held_leases,
+              &mut reconciled_count,
+            )
+            .await?;
+          }
+          continue;
+        }
+      }
+
+      let mut live_doc_ids = inventory.docs.keys().cloned().collect::<Vec<_>>();
+      if inventory.is_legacy && !live_doc_ids.is_empty() {
+        live_doc_ids.retain(|doc_id| existing_legacy_sources.contains(&(claim.workspace_id.clone(), doc_id.clone())));
+      }
+
+      let mut docs_for_ws = 0usize;
+      let mut finished_scan = false;
+      let mut lost_fence = false;
+
+      loop {
+        let remaining_ws_budget = MAX_DOCS_PER_CLAIM.saturating_sub(docs_for_ws);
+        if remaining_ws_budget == 0 {
+          break;
+        }
+        let page_limit = (remaining_ws_budget as i64).min(RECONCILE_BATCH);
+        let page = converge_workspace_document_page(
+          pool,
+          generation.id,
+          &claim.workspace_id,
+          claim.fence,
+          &live_doc_ids,
+          after_doc_id.as_deref(),
+          page_limit,
+        )
+        .await?;
+        if !page.fenced {
+          lost_fence = true;
+          break;
+        }
+        for (doc_id, target) in &page.targets {
+          if !target.failed && !target.published {
+            pending_pub_docs.push((claim.workspace_id.clone(), doc_id.clone()));
+          }
+        }
+        docs_for_ws += page.targets.len();
+        after_doc_id = page.last_doc_id;
+        if pending_pub_docs.len() >= WAVE_MAX_DOCS {
+          flush_fast_wave_chunk(
+            pool,
+            embedded,
+            remote,
+            generation,
+            observability,
+            &mut pending_pub_docs,
+            &mut actions,
+            &mut stale_followups,
+            held_leases,
+            &mut reconciled_count,
+          )
+          .await?;
+        }
+        if page.complete {
+          finished_scan = true;
+          break;
+        }
+        if Instant::now() >= deadline {
+          break;
+        }
+      }
+
+      if lost_fence {
+        held_leases.remove(&claim.workspace_id);
+        continue;
+      }
+
+      if !finished_scan {
+        actions.push(FastClaimAction::Checkpoint(
+          claim,
+          WorkspacePhase::Documents { after_doc_id },
+        ));
+      } else if claim.has_republish_or_delete_history {
+        actions.push(FastClaimAction::RunStale(claim));
+      } else if !claim.covered || is_building || !claim.had_prior_publications {
+        // Fresh uncovered build or building generation with no
+        // overwrites/deletes: skip Source and Stale.
+        actions.push(FastClaimAction::Complete(claim));
+      } else {
+        actions.push(FastClaimAction::RunStale(claim));
+      }
+
+      if pending_pub_docs.len() >= WAVE_MAX_DOCS {
+        flush_fast_wave_chunk(
+          pool,
+          embedded,
+          remote,
+          generation,
+          observability,
+          &mut pending_pub_docs,
+          &mut actions,
+          &mut stale_followups,
+          held_leases,
+          &mut reconciled_count,
+        )
+        .await?;
+      }
+    }
+  }
+
+  flush_fast_wave_chunk(
+    pool,
+    embedded,
+    remote,
+    generation,
+    observability,
+    &mut pending_pub_docs,
+    &mut actions,
+    &mut stale_followups,
+    held_leases,
+    &mut reconciled_count,
+  )
+  .await?;
+
+  // Finish any workspaces needing lightweight Stale cleanup inside the same
+  // claim if within deadline.
+  for claim in stale_followups {
+    let ws_id = claim.workspace_id.clone();
+    let fence = claim.fence;
+    if Instant::now() >= deadline {
+      checkpoint_workspace(
+        pool,
+        generation.id,
+        &ws_id,
+        fence,
+        claim
+          .progress
+          .with_phase(WorkspacePhase::Stale {
+            table: SearchTable::Doc,
+            cursor: None,
+          })
+          .value(),
+      )
+      .await?;
+      held_leases.remove(&ws_id);
+      reconciled_count += 1;
+      continue;
+    }
+    let stale_claim = WorkspaceClaim {
+      progress: claim.progress.with_phase(WorkspacePhase::Stale {
+        table: SearchTable::Doc,
+        cursor: None,
+      }),
+      ..claim
+    };
+    let context = WorkspaceReconcileContext {
+      pool,
+      embedded,
+      remote,
+      generation,
+      workspace_id: &ws_id,
+      fence,
+      observability,
+    };
+    if let WorkspaceReconcileOutcome::Progress = reconcile_claimed_workspace(&context, stale_claim, deadline).await? {
+      reconciled_count += 1;
+    }
+    held_leases.remove(&ws_id);
+  }
+
+  Ok(reconciled_count)
 }
 
 async fn reconcile_claimed_workspace(
   context: &WorkspaceReconcileContext<'_>,
-  claim: super::workspace_state::WorkspaceClaim,
+  claim: WorkspaceClaim,
+  deadline: Instant,
 ) -> RuntimeResult<WorkspaceReconcileOutcome> {
   let WorkspaceReconcileContext {
     pool,
-    embedded,
-    remote,
     generation,
     workspace_id,
+    observability,
     ..
   } = *context;
+
+  // Keep Deleted workspace quiet-sweep stepping one stage per call to preserve
+  // quiet period semantics.
   if let WorkspacePhase::Deleted { table, quiet } = claim.progress.phase.clone() {
     let step = match sweep_deleted_workspace(context, table, quiet).await {
       Err(RuntimeError::SearchProviderUnavailable) => {
@@ -122,226 +713,121 @@ async fn reconcile_claimed_workspace(
     return Ok(WorkspaceReconcileOutcome::Progress);
   }
 
-  if let WorkspacePhase::Stale { table, cursor } = claim.progress.phase.clone() {
-    match reconcile_stale_provider_rows(context, table, cursor).await? {
-      WorkspaceStep::Continue(progress) => {
-        checkpoint_workspace(
-          pool,
-          generation.id,
-          workspace_id,
-          claim.fence,
-          claim.progress.with_phase(progress).value(),
-        )
-        .await?;
-        return Ok(WorkspaceReconcileOutcome::Progress);
-      }
-      WorkspaceStep::Quiet(_) => unreachable!("stale reconciliation does not schedule a quiet period"),
-      WorkspaceStep::Complete => {}
-    }
-    complete_workspace(
-      pool,
-      generation,
-      workspace_id,
-      claim.progress.captured_root_revision,
-      claim.progress.captured_permission_version,
-      claim.fence,
-    )
-    .await?;
-    return Ok(WorkspaceReconcileOutcome::Progress);
-  }
+  let mut phase = claim.progress.phase.clone();
+  let mut docs_processed = 0usize;
+  let mut made_progress = false;
 
-  if let WorkspacePhase::Source { after_doc_id } = claim.progress.phase.clone() {
-    match reconcile_documents(
-      context,
-      claim.progress.captured_permission_version,
-      after_doc_id,
-      DocumentReconcilePhase::Source,
-    )
-    .await
-    {
-      Ok(WorkspaceStep::Continue(progress)) => {
-        checkpoint_workspace(
-          pool,
-          generation.id,
-          workspace_id,
-          claim.fence,
-          claim.progress.with_phase(progress).value(),
-        )
-        .await?;
-        return Ok(WorkspaceReconcileOutcome::Progress);
-      }
-      Ok(WorkspaceStep::Quiet(_)) => unreachable!("source reconciliation does not schedule a quiet period"),
-      Ok(WorkspaceStep::Complete) => {}
-      Err(error) if error.is_permanent_search_source() => {
-        mark_workspace_failed(pool, generation.id, workspace_id, claim.fence).await?;
-        return Ok(WorkspaceReconcileOutcome::Progress);
-      }
-      Err(error) => return Err(error),
-    }
-    checkpoint_workspace(
-      pool,
-      generation.id,
-      workspace_id,
-      claim.fence,
-      claim
-        .progress
-        .with_phase(WorkspacePhase::Stale {
-          table: SearchTable::Doc,
-          cursor: None,
-        })
-        .value(),
-    )
-    .await?;
-    return Ok(WorkspaceReconcileOutcome::Progress);
-  }
-
-  let (mut after_publication_doc_id, after_doc_id, scan_workspace) = match claim.progress.phase.clone() {
-    WorkspacePhase::Publications {
-      after_publication_doc_id,
-      resume_after_doc_id,
-      scan_workspace,
-    } => (after_publication_doc_id, resume_after_doc_id, scan_workspace),
-    WorkspacePhase::Documents { after_doc_id } => (None, after_doc_id, true),
-    WorkspacePhase::Source { .. } => unreachable!("source progress is handled before document reconcile"),
-    WorkspacePhase::Stale { .. } => unreachable!("stale progress is handled before document reconcile"),
-    WorkspacePhase::Deleted { .. } => unreachable!("deleted progress is handled before document reconcile"),
-  };
-  let publication_rows = sqlx::query(DUE_DOCUMENT_PUBLICATION_BATCH_SQL)
-    .bind(generation.id)
-    .bind(workspace_id)
-    .bind(&after_publication_doc_id)
-    .bind(RECONCILE_BATCH + 1)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| RuntimeError::database("load due search document publications", error))?;
-  let publications_complete = publication_rows.len() <= RECONCILE_BATCH as usize;
-  for row in publication_rows.into_iter().take(RECONCILE_BATCH as usize) {
-    let doc_id: String = row
-      .try_get("doc_id")
-      .map_err(|error| RuntimeError::database("decode due search document publication", error))?;
-    if !renew_workspace_lease(pool, generation.id, workspace_id, claim.fence).await? {
-      return Ok(WorkspaceReconcileOutcome::Unclaimed);
-    }
-    process_document(pool, embedded, remote, generation, workspace_id, &doc_id).await?;
-    after_publication_doc_id = Some(doc_id);
-  }
-  if !publications_complete {
-    checkpoint_workspace(
-      pool,
-      generation.id,
-      workspace_id,
-      claim.fence,
-      claim
-        .progress
-        .with_phase(WorkspacePhase::Publications {
-          after_publication_doc_id,
-          resume_after_doc_id: after_doc_id,
-          scan_workspace,
-        })
-        .value(),
-    )
-    .await?;
-    return Ok(WorkspaceReconcileOutcome::Progress);
-  }
-
-  let has_due_publications: bool = sqlx::query_scalar(
-    r#"SELECT EXISTS(
-         SELECT 1 FROM search_projection.document_states
-         WHERE generation_id=$1 AND workspace_id=$2 AND available_at <= now()
-           AND last_error IS NULL
-           AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-           AND (target_source_version <> published_source_version
-             OR target_source_exists <> published_source_exists
-             OR target_permission_version <> published_permission_version)
-       )"#,
-  )
-  .bind(generation.id)
-  .bind(workspace_id)
-  .fetch_one(pool)
-  .await
-  .map_err(|error| RuntimeError::database("check due search document publications", error))?;
-  if has_due_publications {
-    checkpoint_workspace(
-      pool,
-      generation.id,
-      workspace_id,
-      claim.fence,
-      claim
-        .progress
-        .with_phase(WorkspacePhase::Publications {
-          after_publication_doc_id: None,
-          resume_after_doc_id: after_doc_id,
-          scan_workspace,
-        })
-        .value(),
-    )
-    .await?;
-    return Ok(WorkspaceReconcileOutcome::Progress);
-  }
-
-  if !scan_workspace {
-    complete_workspace(
-      pool,
-      generation,
-      workspace_id,
-      claim.progress.captured_root_revision,
-      claim.progress.captured_permission_version,
-      claim.fence,
-    )
-    .await?;
-    return Ok(WorkspaceReconcileOutcome::Progress);
-  }
-
-  match reconcile_documents(
-    context,
-    claim.progress.captured_permission_version,
-    after_doc_id,
-    DocumentReconcilePhase::Documents,
-  )
-  .await
-  {
-    Ok(WorkspaceStep::Continue(progress)) => {
+  loop {
+    if made_progress && Instant::now() >= deadline {
       checkpoint_workspace(
         pool,
         generation.id,
         workspace_id,
         claim.fence,
-        claim.progress.with_phase(progress).value(),
+        claim.progress.with_phase(phase).value(),
       )
       .await?;
       return Ok(WorkspaceReconcileOutcome::Progress);
     }
-    Ok(WorkspaceStep::Complete) => {}
-    Ok(WorkspaceStep::Quiet(_)) => unreachable!("document reconcile does not schedule a quiet period"),
-    Err(error) if error.is_permanent_search_source() => {
-      mark_workspace_failed(pool, generation.id, workspace_id, claim.fence).await?;
-      return Ok(WorkspaceReconcileOutcome::Progress);
-    }
-    Err(error) => return Err(error),
-  }
-  checkpoint_workspace(
-    pool,
-    generation.id,
-    workspace_id,
-    claim.fence,
-    claim
-      .progress
-      .with_phase(WorkspacePhase::Source { after_doc_id: None })
-      .value(),
-  )
-  .await?;
-  Ok(WorkspaceReconcileOutcome::Progress)
-}
 
-async fn process_document(
-  pool: &PgPool,
-  embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
-  generation: &ActiveGeneration,
-  workspace_id: &str,
-  doc_id: &str,
-) -> RuntimeResult<()> {
-  upsert_document(pool, embedded, remote, generation, workspace_id, doc_id).await
+    match phase {
+      WorkspacePhase::Deleted { .. } | WorkspacePhase::Publications { .. } | WorkspacePhase::Documents { .. } => {
+        unreachable!("handled in wave fast-path or before loop")
+      }
+
+      WorkspacePhase::Source { after_doc_id } => {
+        // Covered workspace running periodic active anti-entropy.
+        match reconcile_documents(context, claim.progress.captured_permission_version, after_doc_id).await {
+          Ok(WorkspaceStep::Continue(next_phase)) => {
+            docs_processed += RECONCILE_BATCH as usize;
+            made_progress = true;
+            if docs_processed >= MAX_DOCS_PER_CLAIM || Instant::now() >= deadline {
+              checkpoint_workspace(
+                pool,
+                generation.id,
+                workspace_id,
+                claim.fence,
+                claim.progress.with_phase(next_phase).value(),
+              )
+              .await?;
+              return Ok(WorkspaceReconcileOutcome::Progress);
+            }
+            phase = next_phase;
+            continue;
+          }
+          Ok(WorkspaceStep::Quiet(_)) => unreachable!("source reconciliation does not schedule a quiet period"),
+          Ok(WorkspaceStep::Complete) => {}
+          Err(error) if error.is_permanent_search_source() => {
+            mark_workspace_failed(pool, generation.id, workspace_id, claim.fence).await?;
+            return Ok(WorkspaceReconcileOutcome::Progress);
+          }
+          Err(error) => return Err(error),
+        }
+
+        if claim.had_prior_publications {
+          phase = WorkspacePhase::Stale {
+            table: SearchTable::Doc,
+            cursor: None,
+          };
+          made_progress = true;
+        } else {
+          let converged = complete_workspaces_batch(
+            pool,
+            generation.id,
+            &[(
+              workspace_id.to_string(),
+              claim.progress.captured_root_revision,
+              claim.progress.captured_permission_version,
+              claim.fence,
+            )],
+          )
+          .await?;
+          if let Some(obs) = observability {
+            obs.record_progress(converged, 0);
+          }
+          return Ok(WorkspaceReconcileOutcome::Progress);
+        }
+      }
+
+      WorkspacePhase::Stale { table, cursor } => {
+        match reconcile_stale_provider_rows(context, table, cursor).await? {
+          WorkspaceStep::Continue(next_phase) => {
+            made_progress = true;
+            if Instant::now() >= deadline {
+              checkpoint_workspace(
+                pool,
+                generation.id,
+                workspace_id,
+                claim.fence,
+                claim.progress.with_phase(next_phase).value(),
+              )
+              .await?;
+              return Ok(WorkspaceReconcileOutcome::Progress);
+            }
+            phase = next_phase;
+            continue;
+          }
+          WorkspaceStep::Quiet(_) => unreachable!("stale reconciliation does not schedule a quiet period"),
+          WorkspaceStep::Complete => {}
+        }
+        let converged = complete_workspaces_batch(
+          pool,
+          generation.id,
+          &[(
+            workspace_id.to_string(),
+            claim.progress.captured_root_revision,
+            claim.progress.captured_permission_version,
+            claim.fence,
+          )],
+        )
+        .await?;
+        if let Some(obs) = observability {
+          obs.record_progress(converged, 0);
+        }
+        return Ok(WorkspaceReconcileOutcome::Progress);
+      }
+    }
+  }
 }
 
 #[cfg(test)]
@@ -1028,10 +1514,9 @@ mod tests {
         generation: &generation,
         workspace_id: &workspace_id,
         fence: old_claim.fence,
+        observability: None,
       };
-      reconcile_documents(&stale_context, 0, None, DocumentReconcilePhase::Documents)
-        .await
-        .unwrap();
+      reconcile_documents(&stale_context, 0, None).await.unwrap();
       let count_after: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM search_projection.document_states WHERE generation_id=$1 AND workspace_id=$2",
       )

@@ -1,5 +1,6 @@
 mod backoff;
 mod generation;
+mod observability;
 mod projection;
 mod provider;
 mod query;
@@ -8,26 +9,37 @@ mod query_runtime;
 mod recovery_tests;
 mod result_filter;
 mod runtime;
+#[cfg(test)]
+mod throughput_tests;
 mod types;
 mod worker;
 
 use generation::{
   ActiveGeneration, activate, begin_generation_write, cleanup_retired_generation, config_hash, ensure, fail,
-  load_active,
+  is_building_generation, load_active, load_building,
 };
+use observability::{SearchObservability, truncate_utf8_bytes};
 #[cfg(test)]
 pub(super) use projection::project_current_doc;
-use projection::{ProjectionInput, project_document};
-use provider::{SearchChange, SearchProvider, projection_external_id};
+use projection::{
+  BatchProjectionOutcome, MAX_PREFETCH_BATCH_BYTES, ProjectionInput, classify_source_error, prefetch_documents_batch,
+  project_document, project_prefetched_batch,
+};
+use provider::{BulkBatchResult, SearchChange, SearchProvider, projection_external_id};
 use query::{compile, compile_aggregate};
 use result_filter::{candidates, retain_visible_nodes};
 pub(super) use runtime::SearchRuntime;
 use types::{AggregateOptions, RuntimeSearchQuery, SearchOptions, SearchTable};
 pub(super) use types::{RuntimeAggregateRequest, RuntimeSearchRequest};
-use worker::{reconcile_workspace, sweep_generation_orphans};
+use worker::{
+  BOOST_AVAILABLE_AT, P0_BOOST_UPPER, P1_SLICE_UPPER, PERMISSION_BOOST_AVAILABLE_AT, claim_workspaces_batch,
+  is_lifecycle_activation_active, reconcile_claimed_wave, sweep_generation_orphans,
+};
 
+#[cfg(test)]
+use super::blocking;
 use super::{
-  LegacyWorkspace, blocking, is_ordinary_workspace_doc, load_legacy_workspace, load_workspace_doc_states_in,
+  LegacyWorkspace, is_ordinary_workspace_doc, load_legacy_workspace, load_workspace_doc_states_in,
   permission::{AuthorizedSearchScope, DocReadScope, PermissionAuthorizer, PermissionTelemetry, SearchActor},
   webpki_tls_config, workspace_lifecycle_completed,
 };
