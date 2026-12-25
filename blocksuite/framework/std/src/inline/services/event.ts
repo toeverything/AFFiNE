@@ -15,6 +15,7 @@ import {
   isInEmptyLine,
 } from '../utils/index.js';
 import { isMaybeInlineRangeEqual } from '../utils/inline-range.js';
+import { isIMEKeyEvent } from '../utils/keyboard.js';
 import { transformInput } from '../utils/transform-input.js';
 import type { BeforeinputHookCtx, CompositionEndHookCtx } from './hook.js';
 
@@ -561,6 +562,21 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
   };
 
   private readonly _onKeyDown = (event: KeyboardEvent) => {
+    // A key can arrive before the browser reports the caret it acts on.
+    // The inline range is newer than the native one until rendering completes.
+    if (
+      !this.editor.inlineRangeProviderOverride &&
+      !this.editor.renderService.rendering &&
+      !isIMEKeyEvent(event) &&
+      // Editors can share an event source. Skip those without a caret.
+      (this.editor.getInlineRange() ||
+        this.editor.rootElement?.contains(
+          document.getSelection()?.focusNode ?? null
+        ))
+    ) {
+      this._onSelectionChange();
+    }
+
     const inlineRange = this.editor.getInlineRange();
     if (!inlineRange) return;
 
