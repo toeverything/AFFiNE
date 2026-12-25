@@ -2,6 +2,8 @@ import { Button, Scrollable } from '@affine/component';
 import { PageDetailLoading } from '@affine/component/page-detail-skeleton';
 import { AIAppEvents, type AIChatParams } from '@affine/core/blocksuite/ai';
 import type { AffineEditorContainer } from '@affine/core/blocksuite/block-suite-editor';
+import { BiDirectionalLinkPanel } from '@affine/core/blocksuite/block-suite-editor/bi-directional-link-panel';
+import { StarterBar } from '@affine/core/blocksuite/block-suite-editor/starter-bar';
 import { EditorOutlineViewer } from '@affine/core/blocksuite/outline-viewer';
 import { AffineErrorBoundary } from '@affine/core/components/affine/affine-error-boundary';
 // import { PageAIOnboarding } from '@affine/core/components/affine/ai-onboarding';
@@ -19,6 +21,7 @@ import { TopTip } from '@affine/core/components/top-tip';
 import { ServerService } from '@affine/core/modules/cloud';
 import { DocService } from '@affine/core/modules/doc';
 import { EditorService } from '@affine/core/modules/editor';
+import { EditorSettingService } from '@affine/core/modules/editor-setting';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { GlobalContextService } from '@affine/core/modules/global-context';
 import { JournalService } from '@affine/core/modules/journal';
@@ -334,6 +337,14 @@ const DetailPageImpl = memo(function DetailPageImpl({
   const canEdit = useGuard('Doc_Update', doc.id);
   const isPageEditable = !!canEdit && !isInTrash;
   const readonly = !isPageEditable || isReadOnlyMode;
+  const editorSettings = useService(EditorSettingService).editorSetting;
+  const displayBiDirectionalLink = useLiveData(
+    editorSettings.settings$.selector(
+      settings => settings.displayBiDirectionalLink
+    )
+  );
+  const showBacklinks = displayBiDirectionalLink && !editor.isSharedMode;
+  const showStarterBar = !readonly && editorContainer?.mode === 'page';
 
   return (
     <FrameworkScope scope={editor.scope}>
@@ -362,7 +373,7 @@ const DetailPageImpl = memo(function DetailPageImpl({
           {/* Add a key to force rerender when page changed, to avoid error boundary persisting. */}
           <AffineErrorBoundary key={doc.id}>
             <TopTip pageId={doc.id} workspace={workspace} />
-            <Scrollable.Root>
+            <Scrollable.Root className={styles.editorScrollArea}>
               <Scrollable.Viewport
                 onScroll={handleScroll}
                 ref={scrollViewportRef}
@@ -374,7 +385,11 @@ const DetailPageImpl = memo(function DetailPageImpl({
                   { [styles.pageModeViewportContentBox]: mode === 'page' }
                 )}
               >
-                <PageDetailEditor onLoad={onLoad} readonly={readonly} />
+                <PageDetailEditor
+                  onLoad={onLoad}
+                  readonly={readonly}
+                  dockPageFooter
+                />
               </Scrollable.Viewport>
               <Scrollable.Scrollbar
                 className={clsx({
@@ -382,10 +397,17 @@ const DetailPageImpl = memo(function DetailPageImpl({
                 })}
               />
             </Scrollable.Root>
+            {mode === 'page' && (showStarterBar || showBacklinks) && (
+              <div className={styles.pageFooter}>
+                {showStarterBar && <StarterBar doc={doc.blockSuiteDoc} />}
+                {showBacklinks && <BiDirectionalLinkPanel docked />}
+              </div>
+            )}
             <EditorOutlineViewer
               editor={editorContainer?.host ?? null}
               show={mode === 'page' && !isSideBarOpen}
               openOutlinePanel={openOutlinePanel}
+              numberHeadings
             />
           </AffineErrorBoundary>
           {isInTrash ? <TrashPageFooter /> : null}

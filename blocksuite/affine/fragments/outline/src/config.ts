@@ -21,7 +21,7 @@ import {
 } from '@blocksuite/icons/lit';
 import type { EditorHost } from '@blocksuite/std';
 import { createContext } from '@lit/context';
-import type { Signal } from '@preact/signals-core';
+import type { ReadonlySignal, Signal } from '@preact/signals-core';
 import type { TemplateResult } from 'lit';
 
 const _16px = { width: '16px', height: '16px' };
@@ -92,6 +92,7 @@ export type TocContext = {
   enableSorting$: Signal<boolean>;
   showIcons$: Signal<boolean>;
   fitPadding$: Signal<number[]>;
+  headingNumbers$?: ReadonlySignal<Map<string, string>>;
 };
 
 export const tocContext = createContext<TocContext>('tocContext');

@@ -8,10 +8,12 @@ export const EditorOutlineViewer = ({
   editor,
   show,
   openOutlinePanel,
+  numberHeadings = false,
 }: {
   editor: EditorHost | null;
   show: boolean;
   openOutlinePanel?: () => void;
+  numberHeadings?: boolean;
 }) => {
   const outlineViewerRef = useRef<OutlineViewer | null>(null);
 
@@ -23,11 +25,12 @@ export const EditorOutlineViewer = ({
         }
         outlineViewerRef.current = new OutlineViewer();
         outlineViewerRef.current.editor = editor;
+        outlineViewerRef.current.numberHeadings = numberHeadings;
         outlineViewerRef.current.toggleOutlinePanel = openOutlinePanel ?? null;
         container.append(outlineViewerRef.current);
       }
     },
-    [editor, openOutlinePanel]
+    [editor, numberHeadings, openOutlinePanel]
   );
 
   if (!editor || !show) return null;

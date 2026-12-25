@@ -141,11 +141,18 @@ export class TurnOrchestrator {
             ];
           });
         }
-        return server.tools.filter(
+        const workspaceTools = this.mcp.forSelfhostChat(
+          userId,
+          prepared.session.config.workspaceId,
+          mode
+        );
+        return [...server.tools, ...workspaceTools].filter(
           tool =>
             (tool.name !== 'read_document' ||
               toolsConfig?.readingDocs !== false) &&
-            (!['doc_search', 'list_children'].includes(tool.name) ||
+            (!['doc_search', 'list_children', 'list_workspaces'].includes(
+              tool.name
+            ) ||
               toolsConfig?.searchWorkspace !== false)
         );
       },

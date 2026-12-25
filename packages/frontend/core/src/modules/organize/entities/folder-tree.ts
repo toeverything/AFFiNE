@@ -14,6 +14,10 @@ export class FolderTree extends Entity {
   });
 
   isLoading$ = this.folderStore.watchIsLoading();
+  categorizedDocIds$ = LiveData.from(
+    this.folderStore.watchCategorizedDocIds(),
+    new Set<string>()
+  );
 
   // get folder by id
   folderNode$(id: string) {

@@ -386,7 +386,7 @@ export const LinkPreview = ({
           >
             {edgelessLink ? (
               <>
-                [Edgeless]
+                [{t['Edgeless']()}]
                 <AffinePageReference
                   key={link.blockId}
                   pageId={linkGroup.docId}
@@ -407,7 +407,11 @@ export const LinkPreview = ({
   );
 };
 
-export const BiDirectionalLinkPanel = () => {
+export const BiDirectionalLinkPanel = ({
+  docked = false,
+}: {
+  docked?: boolean;
+}) => {
   const { docLinksService, docService } = useServices({
     DocLinksService,
     DocService,
@@ -431,12 +435,21 @@ export const BiDirectionalLinkPanel = () => {
   }, [show, setShow]);
 
   return (
-    <div className={styles.container}>
+    <div
+      className={docked ? styles.dockedContainer : styles.container}
+      data-testid="bi-directional-links"
+    >
       {!show && <Divider size="thinner" />}
 
       <div className={styles.titleLine}>
-        <div className={styles.title}>Bi-Directional Links</div>
-        <Button className={styles.showButton} onClick={handleClickShow}>
+        <div className={styles.title}>
+          {t['com.affine.editor.bi-directional-link-panel.title']()}
+        </div>
+        <Button
+          className={styles.showButton}
+          aria-expanded={show}
+          onClick={handleClickShow}
+        >
           {show
             ? t['com.affine.editor.bi-directional-link-panel.hide']()
             : t['com.affine.editor.bi-directional-link-panel.show']()}
@@ -444,7 +457,7 @@ export const BiDirectionalLinkPanel = () => {
       </div>
 
       {show && (
-        <>
+        <div className={docked ? styles.dockedLinks : undefined}>
           <Divider size="thinner" />
 
           <BacklinkLinks />
@@ -462,7 +475,7 @@ export const BiDirectionalLinkPanel = () => {
               </div>
             ))}
           </div>
-        </>
+        </div>
       )}
     </div>
   );

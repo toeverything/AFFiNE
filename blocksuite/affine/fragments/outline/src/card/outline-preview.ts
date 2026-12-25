@@ -110,11 +110,16 @@ export class OutlineBlockPreview extends SignalWatcher(
             block.props.type as keyof typeof styles.subtypeStyles
           ]
         : '';
+    const headingNumber = this._context.headingNumbers$?.value.get(block.id);
 
     return html`<span
         data-testid="outline-block-preview-${block.props.type}"
         class="${styles.text} ${styles.textGeneral} ${headingClass}"
-        >${previewText}</span
+        >${
+          headingNumber
+            ? html`<span class=${styles.headingNumber}>${headingNumber}</span> `
+            : nothing
+        }${previewText}</span
       >
       ${
         this._context.showIcons$.value

@@ -52,6 +52,7 @@ export interface EditorProps extends HTMLAttributes<HTMLDivElement> {
   mode: DocMode;
   shared?: boolean;
   readonly?: boolean;
+  dockPageFooter?: boolean;
   defaultOpenProperty?: DefaultOpenProperty;
   // on Editor ready
   onEditorReady?: (editor: AffineEditorContainer) => (() => void) | void;
@@ -66,6 +67,7 @@ const BlockSuiteEditorImpl = ({
   style,
   onEditorReady,
   defaultOpenProperty,
+  dockPageFooter,
   ...props
 }: EditorProps) => {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -265,6 +267,7 @@ const BlockSuiteEditorImpl = ({
           titleRef={docTitleRef}
           onClickBlank={handleClickPageModeBlank}
           defaultOpenProperty={defaultOpenProperty}
+          dockPageFooter={dockPageFooter}
         />
       ) : (
         <BlocksuiteEdgelessEditor

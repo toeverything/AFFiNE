@@ -162,6 +162,7 @@ export const BlocksuiteDocEditor = forwardRef<
   BlocksuiteEditorProps & {
     onClickBlank?: () => void;
     titleRef?: React.Ref<DocTitle>;
+    dockPageFooter?: boolean;
   }
 >(function BlocksuiteDocEditor(
   {
@@ -171,6 +172,7 @@ export const BlocksuiteDocEditor = forwardRef<
     titleRef: externalTitleRef,
     defaultOpenProperty,
     readonly,
+    dockPageFooter,
   },
   ref
 ) {
@@ -287,11 +289,13 @@ export const BlocksuiteDocEditor = forwardRef<
           data-testid="page-editor-blank"
           onClick={onClickBlank}
         ></div>
-        {!readonly && !BUILD_CONFIG.isMobileEdition && (
-          <StarterBar doc={page} />
-        )}
-        {!shared && displayBiDirectionalLink ? (
-          <BiDirectionalLinkPanel />
+        {!dockPageFooter ? (
+          <>
+            {!readonly && !BUILD_CONFIG.isMobileEdition && (
+              <StarterBar doc={page} />
+            )}
+            {!shared && displayBiDirectionalLink && <BiDirectionalLinkPanel />}
+          </>
         ) : null}
       </div>
       {portals}

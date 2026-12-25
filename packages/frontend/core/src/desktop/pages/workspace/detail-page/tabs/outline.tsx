@@ -17,6 +17,7 @@ export const EditorOutlinePanel = ({
       if (container && editor && container.children.length === 0) {
         outlinePanelRef.current = new OutlinePanel();
         outlinePanelRef.current.editor = editor;
+        outlinePanelRef.current.numberHeadings = true;
         outlinePanelRef.current.fitPadding = [20, 20, 20, 20];
         container.append(outlinePanelRef.current);
       }

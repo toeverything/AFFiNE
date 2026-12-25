@@ -65,6 +65,36 @@ export const scrollbar = style({
   marginRight: '4px',
 });
 
+export const editorScrollArea = style({
+  flex: '1 1 0',
+  minHeight: 0,
+  position: 'relative',
+});
+
+export const pageFooter = style({
+  boxSizing: 'border-box',
+  containerName: 'viewport',
+  containerType: 'inline-size',
+  display: 'flex',
+  flexDirection: 'column',
+  maxHeight: '45%',
+  flex: '0 1 auto',
+  paddingBottom: '8px',
+  background: cssVar('backgroundPrimaryColor'),
+  selectors: {
+    '&:empty': {
+      display: 'none',
+    },
+    [`${mainContainer}:has([data-affine-editor-container].full-screen) &`]: {
+      vars: {
+        '--affine-editor-width': '100%',
+        '--affine-editor-side-padding': '72px',
+      },
+    },
+  },
+  '@media': { print: { display: 'none' } },
+});
+
 export const sidebarScrollArea = style({
   height: '100%',
 });

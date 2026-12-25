@@ -93,9 +93,10 @@ export class WorkspaceModel extends BaseModel {
    * Create a new workspace for the user, default to private.
    */
   @Transactional()
-  async create(userId: string) {
+  async create(userId: string, name?: string) {
     const workspace = await this.db.workspace.create({
       data: {
+        name,
         accessPolicy: {
           create: {
             visibility: 'private',

@@ -97,6 +97,11 @@ export const textSpan = style({
   textOverflow: 'ellipsis',
 });
 
+export const headingNumber = style({
+  fontVariantNumeric: 'tabular-nums',
+  marginInlineEnd: '4px',
+});
+
 export const linkedDocText = style({
   fontSize: 'inherit',
   borderBottom: `0.5px solid ${cssVar('dividerColor')}`,

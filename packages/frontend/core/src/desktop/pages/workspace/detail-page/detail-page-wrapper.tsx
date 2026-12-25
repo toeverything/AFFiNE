@@ -30,6 +30,7 @@ const useLoadDoc = (pageId: string) => {
     const { doc, release } = docsService.open(pageId);
     setDoc(doc);
     const editor = doc.scope.get(EditorsService).createEditor();
+    if (BUILD_CONFIG.isMobileEdition) editor.readOnlyMode$.next(true);
     const unbind = editor.bindWorkbenchView(viewService.view);
     setEditor(editor);
     return () => {

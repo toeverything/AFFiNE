@@ -13,7 +13,7 @@ import {
   mcpWriteAvailable,
   SelfhostDocuments,
 } from '../../../selfhost/documents';
-import { folderTools } from '../../../selfhost/mcp-tools';
+import { folderTools, workspaceTools } from '../../../selfhost/mcp-tools';
 import { DocumentRetrievalService } from '../retrieval/document';
 
 type McpTextContent = {
@@ -114,6 +114,12 @@ export class WorkspaceMcpProvider {
     private readonly retrieval: DocumentRetrievalService,
     @Optional() private readonly documents?: SelfhostDocuments
   ) {}
+
+  forSelfhostChat(userId: string, workspaceId: string, mode: McpAccessMode) {
+    return this.documents && mode === McpAccessMode.READ_WRITE
+      ? workspaceTools(this.documents, userId, workspaceId)
+      : [];
+  }
 
   async for(
     userId: string,

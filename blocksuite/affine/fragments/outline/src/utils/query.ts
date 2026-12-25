@@ -50,12 +50,10 @@ export function getHeadingBlocksFromNote(
   note: NoteBlockModel,
   ignoreEmpty = false
 ) {
-  const models = note.children.filter(block => {
-    const empty = block.text && block.text.length > 0;
-    return isHeadingBlock(block) && (!ignoreEmpty || empty);
-  });
-
-  return models;
+  return note.children.filter(
+    (block): block is ParagraphBlockModel =>
+      isHeadingBlock(block) && (!ignoreEmpty || block.props.text.length > 0)
+  );
 }
 
 export function getHeadingBlocksFromDoc(
@@ -69,4 +67,27 @@ export function getHeadingBlocksFromDoc(
 ) {
   const notes = getNotesFromStore(store, modes);
   return notes.flatMap(note => getHeadingBlocksFromNote(note, ignoreEmpty));
+}
+
+export function getHeadingNumbers(store: Store) {
+  const numbers = new Map<string, string>();
+  const parents = [{ level: 0, childCount: 0 }];
+  const headings = getHeadingBlocksFromDoc(
+    store,
+    [NoteDisplayMode.DocAndEdgeless, NoteDisplayMode.DocOnly],
+    true
+  );
+
+  for (const block of headings) {
+    const level = Number(block.props.type$.value.slice(1));
+    while (parents[parents.length - 1].level >= level) parents.pop();
+    const parent = parents[parents.length - 1];
+    parent.childCount++;
+    numbers.set(
+      block.id,
+      parents.map(({ childCount }) => childCount).join('.')
+    );
+    parents.push({ level, childCount: 0 });
+  }
+  return numbers;
 }

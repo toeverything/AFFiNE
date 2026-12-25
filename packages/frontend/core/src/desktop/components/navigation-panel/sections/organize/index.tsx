@@ -21,6 +21,7 @@ import { NavigationPanelFolderNode } from '../../nodes/folder';
 import { NavigationPanelTreeRoot } from '../../tree';
 import { organizeChildrenDropEffect } from './dnd';
 import { RootEmpty } from './empty';
+import { UncategorizedFolder } from './uncategorized-folder';
 
 export const NavigationPanelOrganize = () => {
   const { organizeService, navigationPanelService } = useServices({
@@ -119,6 +120,9 @@ export const NavigationPanelOrganize = () => {
         </IconButton>
       }
     >
+      <NavigationPanelTreeRoot>
+        <UncategorizedFolder />
+      </NavigationPanelTreeRoot>
       <NavigationPanelTreeRoot
         placeholder={
           <RootEmpty
