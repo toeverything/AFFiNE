@@ -11,7 +11,7 @@ import type { DocsStore } from '../stores/docs';
  *
  * Some data you can use without open a doc.
  */
-export class DocRecord extends Entity<{ id: string }> {
+export class DocRecord extends Entity<{ id: string; draftMode?: DocMode }> {
   id: string = this.props.id;
   constructor(
     private readonly docsStore: DocsStore,
@@ -20,15 +20,19 @@ export class DocRecord extends Entity<{ id: string }> {
     super();
   }
 
-  meta$ = LiveData.from<Partial<DocMeta>>(
-    this.docsStore.watchDocMeta(this.id),
-    {}
-  );
+  meta$ = this.props.draftMode
+    ? new LiveData<Partial<DocMeta>>({ id: this.id })
+    : LiveData.from<Partial<DocMeta>>(this.docsStore.watchDocMeta(this.id), {});
 
-  properties$ = LiveData.from<DocProperties>(
-    this.docPropertiesStore.watchDocProperties(this.id),
-    { id: this.id }
-  );
+  properties$ = this.props.draftMode
+    ? new LiveData<DocProperties>({
+        id: this.id,
+        primaryMode: this.props.draftMode,
+      })
+    : LiveData.from<DocProperties>(
+        this.docPropertiesStore.watchDocProperties(this.id),
+        { id: this.id }
+      );
 
   property$(propertyId: string) {
     return this.properties$.selector(p => p[propertyId]) as LiveData<
@@ -43,16 +47,21 @@ export class DocRecord extends Entity<{ id: string }> {
   }
 
   setCustomProperty(propertyId: string, value: string) {
-    this.docPropertiesStore.updateDocProperties(this.id, {
+    this.updateProperties({
       ['custom:' + propertyId]: value,
     });
   }
 
   getProperties() {
+    if (this.props.draftMode) return this.properties$.value;
     return this.docPropertiesStore.getDocProperties(this.id);
   }
 
   updateProperties(properties: Partial<DocProperties>) {
+    if (this.props.draftMode) {
+      this.properties$.next({ ...this.properties$.value, ...properties });
+      return;
+    }
     this.docPropertiesStore.updateDocProperties(this.id, properties);
   }
 
@@ -60,25 +69,31 @@ export class DocRecord extends Entity<{ id: string }> {
     propertyId: Key,
     value: DocProperties[Key]
   ) {
-    this.docPropertiesStore.updateDocProperties(this.id, {
+    this.updateProperties({
       [propertyId]: value,
     });
   }
 
   setMeta(meta: Partial<DocMeta>): void {
+    if (this.props.draftMode) {
+      this.meta$.next({ ...this.meta$.value, ...meta });
+      return;
+    }
     this.docsStore.setDocMeta(this.id, meta);
   }
 
-  primaryMode$: LiveData<DocMode> = LiveData.from(
-    this.docsStore.watchDocPrimaryModeSetting(this.id),
-    'page' as DocMode
-  ).map(mode => (mode === 'edgeless' ? 'edgeless' : 'page') as DocMode);
+  primaryMode$: LiveData<DocMode> = this.properties$.map(p =>
+    p.primaryMode === 'edgeless' ? 'edgeless' : 'page'
+  );
 
   setPrimaryMode(mode: DocMode) {
+    if (this.props.draftMode)
+      return this.updateProperties({ primaryMode: mode });
     return this.docsStore.setDocPrimaryModeSetting(this.id, mode);
   }
 
   getPrimaryMode() {
+    if (this.props.draftMode) return this.primaryMode$.value;
     return this.docsStore.getDocPrimaryModeSetting(this.id);
   }
 

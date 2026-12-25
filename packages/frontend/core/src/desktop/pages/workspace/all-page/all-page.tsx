@@ -13,10 +13,19 @@ import {
 } from '@affine/core/modules/collection';
 import { CollectionRulesService } from '@affine/core/modules/collection-rules';
 import type { FilterParams } from '@affine/core/modules/collection-rules/types';
-import { WorkspaceLocalState } from '@affine/core/modules/workspace';
+import { DocsService } from '@affine/core/modules/doc';
+import {
+  WorkspaceLocalState,
+  WorkspaceService,
+} from '@affine/core/modules/workspace';
+import {
+  byLastModified,
+  groupByLastModified,
+} from '@affine/core/selfhost/document-discovery';
 import { useI18n } from '@affine/i18n';
 import { useLiveData, useService } from '@toeverything/infra';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { combineLatest, map } from 'rxjs';
 
 import {
   ViewBody,
@@ -40,7 +49,7 @@ export const AllPage = () => {
     setViewMode,
     selectedCollectionId,
     setSelectedCollectionId,
-    displayPreference,
+    displayPreference: savedDisplayPreference,
     setDisplayPreference,
   } = useAllDocsOptions();
 
@@ -93,6 +102,21 @@ export const AllPage = () => {
   const selectedCollectionInfo = useLiveData(
     selectedCollection ? selectedCollection.info$ : null
   );
+  const fixedOrder = !selectedCollectionId && !BUILD_CONFIG.isElectron;
+  const displayPreference = useMemo<ExplorerDisplayPreference>(
+    () =>
+      fixedOrder
+        ? {
+            ...savedDisplayPreference,
+            orderBy: { type: 'system', key: 'updatedAt', desc: true },
+            groupBy:
+              viewMode === 'list'
+                ? { type: 'system', key: 'updatedAt' }
+                : undefined,
+          }
+        : savedDisplayPreference,
+    [fixedOrder, savedDisplayPreference, viewMode]
+  );
 
   const [tempFilters, setTempFilters] = useState<FilterParams[] | null>(null);
   const [tempFiltersInitial, setTempFiltersInitial] =
@@ -112,75 +136,98 @@ export const AllPage = () => {
   const { openPromptModal } = usePromptModal();
 
   const collectionRulesService = useService(CollectionRulesService);
+  const docsService = useService(DocsService);
+  const engine = useService(WorkspaceService).workspace.engine;
   useEffect(() => {
-    const subscription = collectionRulesService
-      .watch(
-        selectedCollectionInfo
-          ? {
-              filters: selectedCollectionInfo.rules.filters,
-              groupBy,
-              orderBy,
-              extraAllowList: selectedCollectionInfo.allowList,
-              extraFilters: [
-                {
-                  type: 'system',
-                  key: 'empty-journal',
-                  method: 'is',
-                  value: 'false',
-                },
-                {
-                  type: 'system',
-                  key: 'trash',
-                  method: 'is',
-                  value: 'false',
-                },
-              ],
-            }
-          : {
-              filters:
-                tempFilters && tempFilters.length > 0
-                  ? tempFilters
-                  : [
-                      // if no filters are present, match all non-trash documents
-                      {
-                        type: 'system',
-                        key: 'trash',
-                        method: 'is',
-                        value: 'false',
-                      },
-                    ],
-              groupBy,
-              orderBy,
-              extraFilters: [
-                {
-                  type: 'system',
-                  key: 'empty-journal',
-                  method: 'is',
-                  value: 'false',
-                },
-                {
-                  type: 'system',
-                  key: 'trash',
-                  method: 'is',
-                  value: 'false',
-                },
-              ],
-            }
-      )
-      .subscribe({
-        next: result => {
-          explorerContextValue.groups$.next(result.groups);
-        },
-        error: error => {
-          console.error(error);
-        },
-      });
+    const results = collectionRulesService.watch(
+      selectedCollectionInfo
+        ? {
+            filters: selectedCollectionInfo.rules.filters,
+            groupBy: fixedOrder ? undefined : groupBy,
+            orderBy: fixedOrder ? undefined : orderBy,
+            extraAllowList: selectedCollectionInfo.allowList,
+            extraFilters: [
+              {
+                type: 'system',
+                key: 'empty-journal',
+                method: 'is',
+                value: 'false',
+              },
+              {
+                type: 'system',
+                key: 'trash',
+                method: 'is',
+                value: 'false',
+              },
+            ],
+          }
+        : {
+            filters:
+              tempFilters && tempFilters.length > 0
+                ? tempFilters
+                : [
+                    // if no filters are present, match all non-trash documents
+                    {
+                      type: 'system',
+                      key: 'trash',
+                      method: 'is',
+                      value: 'false',
+                    },
+                  ],
+            groupBy: fixedOrder ? undefined : groupBy,
+            orderBy: fixedOrder ? undefined : orderBy,
+            extraFilters: [
+              {
+                type: 'system',
+                key: 'empty-journal',
+                method: 'is',
+                value: 'false',
+              },
+              {
+                type: 'system',
+                key: 'trash',
+                method: 'is',
+                value: 'false',
+              },
+            ],
+          }
+    );
+    const subscription = (
+      fixedOrder
+        ? combineLatest([
+            results,
+            byLastModified(
+              docsService,
+              engine.usesWorkspaceState ? engine.doc.workspaceState$ : undefined
+            ),
+          ]).pipe(
+            map(([result, modified]) => ({
+              ...result,
+              groups: groupByLastModified(
+                result.groups.flatMap(group => group.items),
+                modified,
+                !!groupBy
+              ),
+            }))
+          )
+        : results
+    ).subscribe({
+      next: result => {
+        explorerContextValue.groups$.next(result.groups);
+      },
+      error: error => {
+        console.error(error);
+      },
+    });
     return () => {
       subscription.unsubscribe();
     };
   }, [
     collectionRulesService,
+    docsService,
+    engine,
     explorerContextValue,
+    fixedOrder,
     groupBy,
     orderBy,
     selectedCollection,
@@ -288,6 +335,7 @@ export const AllPage = () => {
       <ViewIcon icon="allDocs" />
       <ViewHeader>
         <AllDocsHeader
+          fixedOrder={fixedOrder}
           displayPreference={displayPreference}
           onDisplayPreferenceChange={handleDisplayPreferenceChange}
           view={viewMode}

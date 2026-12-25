@@ -1,0 +1,73 @@
+name: Build native self-hosted AFFiNE
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Deployment platform
+        type: choice
+        default: linux-x64
+        options:
+          - linux-x64
+          - linux-arm64
+          - darwin-arm64
+          - darwin-x64
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-22.04","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","darwin-x64":"macos-15-intel"}')[inputs.platform] }}
+    timeout-minutes: 50
+    env:
+      BUILD_TYPE: canary
+      PUBLIC_PATH: /
+      HUSKY: '0'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      SENTRYCLI_SKIP_DOWNLOAD: '1'
+      PRISMA_SKIP_POSTINSTALL_GENERATE: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - name: Install dependencies
+        run: |
+          corepack enable
+          yarn install --immutable
+          yarn workspace @affine/server prisma generate
+      - name: Build the server native addon
+        uses: ./.github/actions/build-rust
+        env:
+          AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY: ${{ secrets.AFFINE_COMMUNITY_DEFAULT_PUBLIC_KEY_V2 }}
+          AFFINE_PRO_PUBLIC_KEY: ${{ secrets.AFFINE_PRO_PUBLIC_KEY }}
+          AFFINE_PRO_LICENSE_AES_KEY: ${{ secrets.AFFINE_PRO_LICENSE_AES_KEY }}
+        with:
+          package: '@affine/server-native'
+          target: ${{ fromJSON('{"linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","darwin-arm64":"aarch64-apple-darwin","darwin-x64":"x86_64-apple-darwin"}')[inputs.platform] }}
+      - name: Build the server and web assets
+        run: |
+          yarn workspace @affine/server build
+          yarn affine build -p @affine/web
+          yarn affine build -p @affine/mobile
+          yarn affine build -p @affine/admin
+      - name: Build OpenCode
+        working-directory: extensions/opencode-worker
+        run: |
+          npm ci --ignore-scripts
+          bun run build
+      - name: Package production dependencies and binaries
+        run: |
+          yarn workspaces focus @affine/server --production
+          yarn workspace @affine/server prisma generate
+          bash extensions/selfhost-deploy/package.sh "$RUNNER_TEMP/affine-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: affine-selfhost-${{ inputs.platform }}
+          path: ${{ runner.temp }}/affine-release/*
+          if-no-files-found: error

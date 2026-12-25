@@ -354,7 +354,8 @@ export class StoreConsumer {
       'awarenessStorage.waitForConnected': (_, ctx) =>
         this.awarenessStorage.connection.waitForConnected(ctx.signal),
       'docSync.workspaceState': () => this.docSync.workspaceState$,
-      'docSync.createDoc': docId => this.docSync.createDoc(docId),
+      'docSync.createDoc': ({ docId, initialUpdate }) =>
+        this.docSync.createDoc(docId, initialUpdate),
       'docSync.refreshWorkspaceState': () =>
         this.docSync.refreshWorkspaceState(),
       'docSync.state': () => this.docSync.state$,

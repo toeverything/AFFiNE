@@ -32,7 +32,7 @@ export const PureWorkspaceCard = forwardRef<
   ) => {
     const information = useWorkspaceInfo(workspaceMetadata);
 
-    const name = information?.name ?? UNTITLED_WORKSPACE_NAME;
+    const name = information?.name?.trim() || UNTITLED_WORKSPACE_NAME;
 
     return (
       <div
@@ -62,7 +62,7 @@ export const PureWorkspaceCard = forwardRef<
           )}
           <div className={styles.workspaceTitleContainer}>
             {information ? (
-              <span className={styles.workspaceName}>{information.name}</span>
+              <span className={styles.workspaceName}>{name}</span>
             ) : (
               <Skeleton width={100} />
             )}

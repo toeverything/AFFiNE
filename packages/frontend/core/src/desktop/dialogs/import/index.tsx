@@ -1,5 +1,6 @@
 import {
   Button,
+  ConfirmModal,
   IconButton,
   Modal,
   startViewTransition,
@@ -12,16 +13,22 @@ import {
   GlobalDialogService,
   type WORKSPACE_DIALOG_SCHEMA,
 } from '@affine/core/modules/dialogs';
+import { DocsService } from '@affine/core/modules/doc';
 import {
   type ImportRunContext,
   ImportService,
 } from '@affine/core/modules/import';
+import { GuardService } from '@affine/core/modules/permissions';
 import { UrlService } from '@affine/core/modules/url';
 import {
   getAFFiNEWorkspaceSchema,
   type WorkspaceMetadata,
   WorkspaceService,
 } from '@affine/core/modules/workspace';
+import {
+  isReplacementFormat,
+  replaceDocument,
+} from '@affine/core/selfhost/replace-document';
 import { DebugLogger } from '@affine/debug';
 import { useI18n } from '@affine/i18n';
 import track from '@affine/track';
@@ -467,8 +474,10 @@ const ImportOptionItem = ({
 
 const ImportOptions = ({
   onImport,
+  replace,
 }: {
   onImport: (type: ImportType) => void;
+  replace?: boolean;
 }) => {
   const t = useI18n();
 
@@ -476,34 +485,36 @@ const ImportOptions = ({
     <>
       <div className={style.importModalTitle}>{t['Import']()}</div>
       <div className={style.importModalContent}>
-        {importOptions.map(
-          ({
-            key,
-            label,
-            prefixIcon,
-            suffixIcon,
-            suffixTooltip,
-            testId,
-            type,
-          }) => {
-            const disabled = Boolean(
-              importConfigs[type].nativeOnly && !BUILD_CONFIG.isElectron
-            );
-            return (
-              <ImportOptionItem
-                key={key}
-                prefixIcon={prefixIcon}
-                suffixIcon={suffixIcon}
-                suffixTooltip={suffixTooltip}
-                label={label}
-                type={type}
-                onImport={onImport}
-                disabled={disabled}
-                data-testid={testId}
-              />
-            );
-          }
-        )}
+        {importOptions
+          .filter(option => !replace || isReplacementFormat(option.type))
+          .map(
+            ({
+              key,
+              label,
+              prefixIcon,
+              suffixIcon,
+              suffixTooltip,
+              testId,
+              type,
+            }) => {
+              const disabled = Boolean(
+                importConfigs[type].nativeOnly && !BUILD_CONFIG.isElectron
+              );
+              return (
+                <ImportOptionItem
+                  key={key}
+                  prefixIcon={prefixIcon}
+                  suffixIcon={suffixIcon}
+                  suffixTooltip={suffixTooltip}
+                  label={label}
+                  type={type}
+                  onImport={onImport}
+                  disabled={disabled}
+                  data-testid={testId}
+                />
+              );
+            }
+          )}
       </div>
       <div className={style.importModalTip}>
         {t['com.affine.import.modal.tip']()}{' '}
@@ -641,11 +652,15 @@ const ErrorStatus = ({
 
 export const ImportDialog = ({
   close,
+  targetDocId,
 }: DialogComponentProps<WORKSPACE_DIALOG_SCHEMA['import']>) => {
   const t = useI18n();
   const [status, setStatus] = useState<Status>('idle');
   const [importError, setImportError] = useState<ImportErrorState | null>(null);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const [confirmReplace, setConfirmReplace] = useState<
+    ((confirmed: boolean) => void) | null
+  >(null);
   const [importProgress, setImportProgress] = useState<{
     completed: number;
     total: number;
@@ -654,6 +669,8 @@ export const ImportDialog = ({
   const workspace = useService(WorkspaceService).workspace;
   const docCollection = workspace.docCollection;
   const importService = useService(ImportService);
+  const docs = useService(DocsService);
+  const permissions = useService(GuardService);
 
   const globalDialogService = useService(GlobalDialogService);
 
@@ -714,14 +731,28 @@ export const ImportDialog = ({
               ? await openDirectory({
                   fileSystemAccess: false,
                 })
-              : await openFilesWith(acceptType, multiple, {
-                  fileSystemAccess: false,
-                });
+              : await openFilesWith(
+                  acceptType,
+                  targetDocId ? false : multiple,
+                  {
+                    fileSystemAccess: false,
+                  }
+                );
 
         if (!files || (files.length === 0 && acceptType !== 'Skip')) {
           throw new Error(
             t['com.affine.import.status.failed.message.no-file-selected']()
           );
+        }
+
+        if (targetDocId && (files.length !== 1 || !isReplacementFormat(type))) {
+          throw new Error('Select one Markdown, HTML, or Word document.');
+        }
+        if (targetDocId) {
+          const confirmed = await new Promise<boolean>(resolve => {
+            setConfirmReplace(() => resolve);
+          });
+          if (!confirmed) return;
         }
 
         if (acceptType !== 'Skip') {
@@ -741,18 +772,28 @@ export const ImportDialog = ({
           rootFolderId,
           importedWorkspace,
           warnings,
-        } = await importConfig.importFunction({
-          docCollection,
-          files,
-          importAffineFile: handleImportAffineFile,
-          importService,
-          context: {
-            signal: abortController.signal,
-            onProgress: progress => {
-              setImportProgress(progress);
-            },
-          },
-        });
+        } =
+          targetDocId && isReplacementFormat(type)
+            ? ((await replaceDocument({
+                docs,
+                permissions,
+                targetId: targetDocId,
+                source: files[0],
+                format: type,
+                signal: abortController.signal,
+              })) as ImportResult)
+            : await importConfig.importFunction({
+                docCollection,
+                files,
+                importAffineFile: handleImportAffineFile,
+                importService,
+                context: {
+                  signal: abortController.signal,
+                  onProgress: progress => {
+                    setImportProgress(progress);
+                  },
+                },
+              });
         importAbortControllerRef.current = null;
 
         setImportResult({
@@ -771,9 +812,8 @@ export const ImportDialog = ({
             docCount: docIds.length,
           },
         });
-        track.$.importModal.$.createDoc({
-          control: 'import',
-        });
+        if (!targetDocId)
+          track.$.importModal.$.createDoc({ control: 'import' });
       } catch (error) {
         importAbortControllerRef.current = null;
         const structuredError = toImportErrorState(error);
@@ -787,7 +827,15 @@ export const ImportDialog = ({
         logger.error('Failed to import', error);
       }
     },
-    [docCollection, handleImportAffineFile, importService, t]
+    [
+      docCollection,
+      docs,
+      handleImportAffineFile,
+      importService,
+      permissions,
+      t,
+      targetDocId,
+    ]
   );
 
   const finishImport = useCallback(() => {
@@ -819,7 +867,7 @@ export const ImportDialog = ({
   }, []);
 
   const statusComponents = {
-    idle: <ImportOptions onImport={handleImport} />,
+    idle: <ImportOptions onImport={handleImport} replace={!!targetDocId} />,
     importing: (
       <ImportingStatus progress={importProgress} onCancel={handleCancel} />
     ),
@@ -864,6 +912,24 @@ export const ImportDialog = ({
       <div className={style.importModalContainer} data-testid="import-dialog">
         {statusComponents[status]}
       </div>
+      <ConfirmModal
+        open={!!confirmReplace}
+        title={t['com.affine.import.replace-current.title']()}
+        description={t['com.affine.import.replace-current.description']()}
+        confirmText={t['Confirm']()}
+        cancelText={t['Cancel']()}
+        autoFocusConfirm={false}
+        onConfirm={() => {
+          confirmReplace?.(true);
+          setConfirmReplace(null);
+        }}
+        onOpenChange={open => {
+          if (!open) {
+            confirmReplace?.(false);
+            setConfirmReplace(null);
+          }
+        }}
+      />
     </Modal>
   );
 };

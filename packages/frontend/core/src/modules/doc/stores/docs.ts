@@ -34,12 +34,12 @@ export class DocsStore extends Store {
     return this.workspaceService.workspace.docCollection;
   }
 
-  createDoc(docId?: string) {
+  createDoc(docId?: string, initialUpdate?: Uint8Array) {
     const id = docId ?? nanoid();
     const workspace = this.workspaceService.workspace;
     if (workspace.engine.usesWorkspaceState) {
       workspace.engine.doc
-        .createDoc(id)
+        .createDoc(id, initialUpdate)
         .catch(error =>
           console.error('Failed to save document creation', error)
         );

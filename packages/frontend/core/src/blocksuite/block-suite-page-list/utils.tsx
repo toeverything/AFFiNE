@@ -11,6 +11,7 @@ import { getAFFiNEWorkspaceSchema } from '@affine/core/modules/workspace';
 import { type DocMode } from '@blocksuite/affine/model';
 import type { Workspace } from '@blocksuite/affine/store';
 import { LiveData, useLiveData, useServices } from '@toeverything/infra';
+import { nanoid } from 'nanoid';
 import { useCallback, useMemo } from 'react';
 
 export const usePageHelper = (docCollection: Workspace) => {
@@ -89,6 +90,23 @@ export const usePageHelper = (docCollection: Workspace) => {
     [createPageAndOpen]
   );
 
+  const openBlankPage = useCallback(
+    (
+      mode: DocMode = 'page',
+      options?: { at?: 'new-tab' | 'tail' | 'active'; folderId?: string }
+    ) => {
+      if (BUILD_CONFIG.isElectron) {
+        createPageAndOpen(mode, options);
+        return;
+      }
+      appSidebar.setHovering(false);
+      const query = new URLSearchParams({ draft: mode });
+      if (options?.folderId) query.set('folder', options.folderId);
+      workbench.open(`/${nanoid()}?${query}`, options);
+    },
+    [appSidebar, createPageAndOpen, workbench]
+  );
+
   const importFileAndOpen = useMemo(
     () => async () => {
       const { showImportModal } =
@@ -144,7 +162,13 @@ export const usePageHelper = (docCollection: Workspace) => {
         }
       ) => createPageAndOpen(mode, options),
       createEdgeless: createEdgelessAndOpen,
+      openBlankPage,
       importFile: importFileAndOpen,
     };
-  }, [createEdgelessAndOpen, createPageAndOpen, importFileAndOpen]);
+  }, [
+    createEdgelessAndOpen,
+    createPageAndOpen,
+    importFileAndOpen,
+    openBlankPage,
+  ]);
 };

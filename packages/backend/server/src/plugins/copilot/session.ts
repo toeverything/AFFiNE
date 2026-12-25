@@ -19,6 +19,7 @@ import {
   type UpdateChatSession,
   UpdateChatSessionOptions,
 } from '../../models';
+import { selfhostModelOptions } from '../../selfhost/opencode';
 import { ConversationPolicy } from './conversation/policy';
 import { ConversationStore } from './conversation/store';
 import { type Conversation, promptMessageFromTurn, type Turn } from './core';
@@ -554,6 +555,18 @@ export class ChatSessionService {
 
       const promptContent =
         this.conversationPolicy.buildTitlePromptContent(turns);
+      if (selfhostModelOptions(stored.promptName)) {
+        const first = turns.find(turn => turn.role === 'user')?.content.trim();
+        if (first) {
+          await this.models.copilotSession.setTitleIfAbsent({
+            userId: conversation.userId,
+            sessionId,
+            workspaceId: conversation.workspaceId,
+            title: Array.from(first.replace(/\s+/g, ' ')).slice(0, 72).join(''),
+          });
+        }
+        return;
+      }
       const generatedTitle = this.stripNullBytes(
         await this.promptRuntime.runText(
           'Summary as title',

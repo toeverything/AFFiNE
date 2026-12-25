@@ -433,8 +433,8 @@ class WorkerDocSync implements DocSync {
   get workspaceState$() {
     return this.client.ob$('docSync.workspaceState');
   }
-  createDoc(docId: string) {
-    return this.client.call('docSync.createDoc', docId);
+  createDoc(docId: string, initialUpdate?: Uint8Array) {
+    return this.client.call('docSync.createDoc', { docId, initialUpdate });
   }
   refreshWorkspaceState() {
     return this.client.call('docSync.refreshWorkspaceState');

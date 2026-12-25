@@ -96,7 +96,7 @@ interface GroupedWorkerOps {
 
   docSync: {
     workspaceState: [void, PeerWorkspaceState | null];
-    createDoc: [string, DocClock];
+    createDoc: [{ docId: string; initialUpdate?: Uint8Array }, DocClock];
     refreshWorkspaceState: [void, void];
     state: [void, DocSyncState];
     docState: [string, DocSyncDocState];

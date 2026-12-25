@@ -1,3 +1,5 @@
+import { SelfhostDocuments } from '../../selfhost/documents';
+import { OpenCodeRuntime } from '../../selfhost/opencode';
 import { CopilotAccessService } from './access';
 import { ByokEntitlementPolicy, WorkspaceByokResolver } from './byok';
 import { HistoryAttachmentUrlProjector } from './compat/history-attachment-url-projector';
@@ -80,6 +82,9 @@ export const COPILOT_RUNTIME_PROVIDERS = [
   PromptRuntime,
   ConversationHost,
   CapabilityRuntime,
+  OpenCodeRuntime,
+  SelfhostDocuments,
+  WorkspaceMcpProvider,
   { provide: EMBEDDING_RERANK_RUNTIME, useExisting: CapabilityRuntime },
   ToolRuntime,
   AttachmentMaterializer,
@@ -120,8 +125,6 @@ export const COPILOT_RESOLVER_PROVIDERS = [
 
 export const COPILOT_JOB_PROVIDERS = [CopilotCronJobs];
 
-export const COPILOT_MCP_PROVIDERS = [WorkspaceMcpProvider];
-
 export const COPILOT_KERNEL_PROVIDERS = [
   ...COPILOT_PROVIDER_PROVIDERS,
   ...COPILOT_RUNTIME_PROVIDERS,
@@ -133,7 +136,4 @@ export const COPILOT_FEATURE_PROVIDERS = [
   ...COPILOT_WORKSPACE_PROVIDERS,
 ];
 
-export const COPILOT_API_PROVIDERS = [
-  ...COPILOT_RESOLVER_PROVIDERS,
-  ...COPILOT_MCP_PROVIDERS,
-];
+export const COPILOT_API_PROVIDERS = [...COPILOT_RESOLVER_PROVIDERS];

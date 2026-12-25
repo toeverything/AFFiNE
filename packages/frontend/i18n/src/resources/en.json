@@ -61,6 +61,8 @@
   "Heading": "Heading {{number}}",
   "Image": "Image",
   "Import": "Import",
+  "com.affine.import.replace-current.title": "Replace this document’s contents?",
+  "com.affine.import.replace-current.description": "The imported file will replace the current contents of this document. You can undo this after importing.",
   "Info": "Info",
   "Invitation sent": "Invitation sent",
   "Invitation sent hint": "Invited members have been notified with email to join this Workspace.",

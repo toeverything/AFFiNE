@@ -61,6 +61,8 @@
   "Heading": "标题 {{number}}",
   "Image": "图像",
   "Import": "导入",
+  "com.affine.import.replace-current.title": "覆盖当前文档？",
+  "com.affine.import.replace-current.description": "导入的文件将替换当前文档的内容。导入后可以撤销。",
   "Info": "信息",
   "Invitation sent": "邀请已发送",
   "Invitation sent hint": "已通过电子邮件通知受邀成员加入此工作区。",

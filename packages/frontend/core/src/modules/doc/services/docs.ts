@@ -1,15 +1,18 @@
+import type { IconData } from '@affine/component';
 import { DebugLogger } from '@affine/debug';
 import { Unreachable } from '@affine/env/constant';
+import type { DocMode } from '@blocksuite/affine/model';
 import { replaceIdMiddleware } from '@blocksuite/affine/shared/adapters';
 import type { AffineTextAttributes } from '@blocksuite/affine/shared/types';
-import type { DeltaInsert } from '@blocksuite/affine/store';
+import type { DeltaInsert, Store } from '@blocksuite/affine/store';
 import { Slice, Text, Transformer } from '@blocksuite/affine/store';
-import { ObjectPool, Service } from '@toeverything/infra';
+import { LiveData, ObjectPool, Service } from '@toeverything/infra';
 import { combineLatest, map } from 'rxjs';
 
 import { initDocFromProps } from '../../../blocksuite/initialization';
 import { getAFFiNEWorkspaceSchema } from '../../workspace/global-schema';
 import type { Doc } from '../entities/doc';
+import { DocRecord } from '../entities/record';
 import { DocRecordList } from '../entities/record-list';
 import { DocCreated, DocInitialized } from '../events';
 import type { DocCreateMiddleware } from '../providers/doc-create-middleware';
@@ -24,6 +27,7 @@ const logger = new DebugLogger('DocsService');
 
 export class DocsService extends Service {
   list = this.framework.createEntity(DocRecordList);
+  private readonly drafts = new Map<string, Doc>();
 
   pool = new ObjectPool<string, Doc>({
     onDelete(obj) {
@@ -105,6 +109,8 @@ export class DocsService extends Service {
   open(docId: string) {
     const docRecord = this.list.doc$(docId).value;
     if (!docRecord) {
+      const draft = this.drafts.get(docId);
+      if (draft) return { doc: draft, release: () => {} };
       throw new Error('Doc record not found');
     }
     const blockSuiteDoc = this.store.getBlockSuiteDoc(docId);
@@ -141,13 +147,39 @@ export class DocsService extends Service {
     return { doc: obj, release };
   }
 
+  openDraft(store: Store, mode: DocMode) {
+    const record = this.framework.createEntity(DocRecord, {
+      id: store.id,
+      draftMode: mode,
+    });
+    const scope = this.framework.createScope(DocScope, {
+      docId: store.id,
+      blockSuiteDoc: store,
+      record,
+      draft: {
+        icon$: new LiveData<IconData | undefined>(undefined),
+        favorite$: new LiveData(false),
+      },
+    });
+    const doc = scope.get(DocService).doc;
+    this.drafts.set(store.id, doc);
+    return {
+      doc,
+      dispose: () => {
+        if (this.drafts.get(store.id) === doc) this.drafts.delete(store.id);
+        scope.dispose();
+        record.dispose();
+      },
+    };
+  }
+
   createDoc(options: DocCreateOptions = {}) {
     for (const middleware of this.docCreateMiddlewares) {
       options = middleware.beforeCreate
         ? middleware.beforeCreate(options)
         : options;
     }
-    const id = this.store.createDoc(options.id);
+    const id = this.store.createDoc(options.id, options.initialUpdate);
     const docStore = this.store.getBlockSuiteDoc(id);
     if (!docStore) {
       throw new Error('Failed to create doc');

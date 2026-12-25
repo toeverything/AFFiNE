@@ -1,9 +1,14 @@
 import { FavoriteTag } from '@affine/core/components/page-list';
+import { DocService } from '@affine/core/modules/doc';
 import { CompatibleFavoriteItemsAdapter } from '@affine/core/modules/favorite';
 import { toast } from '@affine/core/utils';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
-import { useLiveData, useService } from '@toeverything/infra';
+import {
+  useLiveData,
+  useService,
+  useServiceOptional,
+} from '@toeverything/infra';
 import { useCallback } from 'react';
 
 export interface FavoriteButtonProps {
@@ -13,17 +18,22 @@ export interface FavoriteButtonProps {
 export const useFavorite = (pageId: string) => {
   const t = useI18n();
   const favAdapter = useService(CompatibleFavoriteItemsAdapter);
+  const doc = useServiceOptional(DocService)?.doc;
+  const draft = doc?.id === pageId ? doc.draft : undefined;
 
-  const favorite = useLiveData(favAdapter.isFavorite$(pageId, 'doc'));
+  const favorite = useLiveData(
+    draft?.favorite$ ?? favAdapter.isFavorite$(pageId, 'doc')
+  );
 
   const toggleFavorite = useCallback(() => {
-    favAdapter.toggle(pageId, 'doc');
+    if (draft) draft.favorite$.next(!favorite);
+    else favAdapter.toggle(pageId, 'doc');
     toast(
       favorite
         ? t['com.affine.toastMessage.removedFavorites']()
         : t['com.affine.toastMessage.addedFavorites']()
     );
-  }, [favorite, pageId, t, favAdapter]);
+  }, [draft, favorite, pageId, t, favAdapter]);
 
   return { favorite, toggleFavorite };
 };

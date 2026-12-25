@@ -1,9 +1,14 @@
 import { IconEditor, IconRenderer } from '@affine/component';
+import { DocService } from '@affine/core/modules/doc';
 import { EditorSettingService } from '@affine/core/modules/editor-setting';
 import { ExplorerIconService } from '@affine/core/modules/explorer-icon/services/explorer-icon';
 import { useI18n } from '@affine/i18n';
 import { SmileSolidIcon } from '@blocksuite/icons/rc';
-import { useLiveData, useService } from '@toeverything/infra';
+import {
+  useLiveData,
+  useService,
+  useServiceOptional,
+} from '@toeverything/infra';
 
 import * as styles from './doc-icon-picker.css';
 
@@ -39,18 +44,22 @@ export const DocIconPicker = ({
   const editorSetting = useService(EditorSettingService).editorSetting;
 
   const icon = useLiveData(explorerIconService.icon$('doc', docId));
+  const doc = useServiceOptional(DocService)?.doc;
+  const draft = doc?.id === docId ? doc.draft : undefined;
+  const draftIcon = useLiveData(draft?.icon$);
+  const iconData = draft ? draftIcon : icon?.icon;
   const settings = useLiveData(editorSetting.settings$);
 
-  const isPlaceholder = !icon?.icon;
+  const isPlaceholder = !iconData;
   const shouldShowAddIconOption = settings.displayAddIconOption;
 
   if (readonly) {
     return isPlaceholder ? null : (
       <div
         className={styles.docIconPickerTrigger}
-        data-icon-type={icon?.icon?.type}
+        data-icon-type={iconData?.type}
       >
-        <IconRenderer data={icon.icon} />
+        <IconRenderer data={iconData} />
       </div>
     );
   }
@@ -62,8 +71,12 @@ export const DocIconPicker = ({
   return (
     <TitleContainer hasIcon={!isPlaceholder}>
       <IconEditor
-        icon={icon?.icon}
+        icon={iconData}
         onIconChange={data => {
+          if (draft) {
+            draft.icon$.next(data);
+            return;
+          }
           explorerIconService.setIcon({
             where: 'doc',
             id: docId,

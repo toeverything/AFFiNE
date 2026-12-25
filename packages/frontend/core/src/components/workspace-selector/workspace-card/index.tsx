@@ -299,7 +299,7 @@ const WorkspaceSyncInfo = ({
       <div className={styles.workspaceInfoSlide}>
         <div className={styles.workspaceInfo} data-type="normal">
           <div className={styles.workspaceName} data-testid="workspace-name">
-            {workspaceProfile.name}
+            {workspaceProfile.name?.trim() || UNTITLED_WORKSPACE_NAME}
           </div>
           {!dense ? (
             <div className={styles.workspaceStatus}>
@@ -406,7 +406,7 @@ export const WorkspaceCard = forwardRef<
     const workspacesService = useService(WorkspacesService);
     const navigate = useNavigateHelper();
 
-    const name = information?.name ?? UNTITLED_WORKSPACE_NAME;
+    const name = information?.name?.trim() || UNTITLED_WORKSPACE_NAME;
 
     const onEnableCloud = useCatchEventCallback(() => {
       onClickEnableCloud?.(workspaceMetadata);
@@ -464,7 +464,7 @@ export const WorkspaceCard = forwardRef<
                   dense={dense}
                 />
               ) : (
-                <span className={styles.workspaceName}>{information.name}</span>
+                <span className={styles.workspaceName}>{name}</span>
               )
             ) : (
               <Skeleton width={100} />

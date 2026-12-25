@@ -1,4 +1,4 @@
-import { Scrollable } from '@affine/component';
+import { Button, Scrollable } from '@affine/component';
 import { PageDetailLoading } from '@affine/component/page-detail-skeleton';
 import { AIAppEvents, type AIChatParams } from '@affine/core/blocksuite/ai';
 import type { AffineEditorContainer } from '@affine/core/blocksuite/block-suite-editor';
@@ -33,8 +33,13 @@ import {
   WorkbenchService,
 } from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
+import {
+  type DraftControls,
+  DraftDocument,
+} from '@affine/core/selfhost/document-draft';
 import { isNewTabTrigger } from '@affine/core/utils';
 import { ServerFeature } from '@affine/graphql';
+import { useI18n } from '@affine/i18n';
 import track from '@affine/track';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
@@ -59,7 +64,7 @@ import {
 import clsx from 'clsx';
 import { nanoid } from 'nanoid';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import type { Subscription } from 'rxjs';
 
 import { PageNotFound } from '../../404';
@@ -73,7 +78,12 @@ import { EditorFramePanel } from './tabs/frame';
 import { EditorJournalPanel } from './tabs/journal';
 import { EditorOutlinePanel } from './tabs/outline';
 
-const DetailPageImpl = memo(function DetailPageImpl() {
+const DetailPageImpl = memo(function DetailPageImpl({
+  draft,
+}: {
+  draft?: DraftControls;
+}) {
+  const t = useI18n();
   const {
     workbenchService,
     viewService,
@@ -340,7 +350,15 @@ const DetailPageImpl = memo(function DetailPageImpl() {
           className={styles.mainContainer}
           data-dynamic-top-border={BUILD_CONFIG.isElectron}
           data-has-scroll-top={hasScrollTop}
+          onCompositionStart={draft?.onCompositionStart}
+          onCompositionEnd={draft?.onCompositionEnd}
         >
+          {draft?.error && (
+            <div role="alert">
+              {draft.error}{' '}
+              <Button onClick={draft.retry}>{t['Retry']()}</Button>
+            </div>
+          )}
           {/* Add a key to force rerender when page changed, to avoid error boundary persisting. */}
           <AffineErrorBoundary key={doc.id}>
             <TopTip pageId={doc.id} workspace={workspace} />
@@ -460,19 +478,33 @@ const DetailPageImpl = memo(function DetailPageImpl() {
 
 export const Component = () => {
   const params = useParams();
+  const [search] = useSearchParams();
+  const draftMode = !BUILD_CONFIG.isElectron ? search.get('draft') : null;
   const recentPages = useService(RecentDocsService);
 
   useEffect(() => {
-    if (params.pageId) {
+    if (params.pageId && !draftMode) {
       const pageId = params.pageId;
       localStorage.setItem('last_page_id', pageId);
 
       recentPages.addRecentDoc(pageId);
     }
-  }, [params, recentPages]);
+  }, [draftMode, params, recentPages]);
 
   const pageId = params.pageId;
   const canAccess = useGuard('Doc_Read', pageId ?? '');
+  if (pageId && (draftMode === 'page' || draftMode === 'edgeless')) {
+    return (
+      <DraftDocument
+        key={pageId}
+        id={pageId}
+        mode={draftMode}
+        folderId={search.get('folder')}
+      >
+        {controls => <DetailPageImpl draft={controls} />}
+      </DraftDocument>
+    );
+  }
 
   return pageId ? (
     <DetailPageWrapper
