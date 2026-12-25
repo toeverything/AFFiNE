@@ -93,9 +93,9 @@ dependencies = [
 
 [[package]]
 name = "affine_doc_loader"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30a1e97d8096c71620edd8977ef2adab1481d1ab7754f96ac5a51f8b7b5ad005"
+checksum = "7a1517405023564353ccdae166ce411d28b44e8e96cac188b5db9ecd52485d25"
 dependencies = [
  "affine_merge",
  "chrono",
@@ -105,7 +105,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "thiserror 2.0.18",
- "y-octo 0.4.3",
+ "y-octo",
 ]
 
 [[package]]
@@ -161,13 +161,13 @@ dependencies = [
 
 [[package]]
 name = "affine_merge"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fca7f8101aea5267b06811532934855020b36c83179ecf05703e73ea3f37095"
+checksum = "f314689126423e4722a4e5402baf82bd5effad1664f1f459ac2ed317c88c0dbe"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
- "y-octo 0.4.3",
+ "y-octo",
 ]
 
 [[package]]
@@ -214,7 +214,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "uuid",
- "y-octo 0.5.1",
+ "y-octo",
  "zip",
 ]
 
@@ -240,7 +240,7 @@ dependencies = [
  "tokio",
  "uniffi",
  "uuid",
- "y-octo 0.5.1",
+ "y-octo",
  "zstd 0.13.3",
 ]
 
@@ -333,7 +333,7 @@ dependencies = [
  "v_htmlescape",
  "webpki-roots 1.0.10",
  "xmlparser",
- "y-octo 0.5.1",
+ "y-octo",
  "zeroize",
 ]
 
@@ -3893,7 +3893,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -11416,30 +11416,6 @@ name = "xxhash-rust"
 version = "0.8.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aee1b19627c7c60102ab80d3a9cbe18de90bfe03bfa6c3715447681f0e8c8af6"
-
-[[package]]
-name = "y-octo"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39f545545da7703535ab0fdce22d6006c91a1e4b159ba863f2f5d3edb90d4d98"
-dependencies = [
- "ahash",
- "arbitrary",
- "async-lock",
- "byteorder",
- "log",
- "loom",
- "nanoid",
- "nom 8.0.0",
- "ordered-float",
- "rand 0.10.1",
- "ryu-js",
- "serde",
- "serde_json",
- "smol_str",
- "thiserror 2.0.18",
- "y-octo-core",
-]
 
 [[package]]
 name = "y-octo"
