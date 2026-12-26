@@ -19,7 +19,7 @@ class ImeReplayControllerTest {
     }
 
     private fun ImeReplayController.regionAt(cursor: Int, editorText: String) =
-        externalRegionForCommit({ cursor }, textBefore(editorText))
+        externalRegionAtCursor({ cursor }, textBefore(editorText))
 
     // HeliBoard after every keystroke: finishComposingText(), then setComposingRegion over the
     // word typed so far. On space it sends commitText(word), on autocorrect commitText(fix),
@@ -76,7 +76,7 @@ class ImeReplayControllerTest {
         replay.markWord("quick", endCursor = 9)
 
         assertNull(replay.regionAt(9, "the quack"))
-        assertNull(replay.externalRegionForCommit({ 9 }) { null })
+        assertNull(replay.externalRegionAtCursor({ 9 }) { null })
     }
 
     @Test
@@ -87,6 +87,23 @@ class ImeReplayControllerTest {
         replay.markWord("quick", endCursor = 9)
         replay.clearExternalRegion()
         assertNull(replay.regionAt(9, "the quick"))
+    }
+
+    // setComposingText only adopts a region at the cursor once the replay heuristics no longer
+    // apply to it, so Gboard's delete replays inside the window keep their existing handling.
+    @Test
+    fun regionLeavesTheReplayWindowAfter500ms() {
+        val replay = controller()
+        assertEquals(false, replay.isExternalRegionPastReplayWindow())
+
+        replay.markWord("Boundary", endCursor = 8)
+        clock += 500L
+        assertEquals(false, replay.isExternalRegionPastReplayWindow())
+        clock += 1L
+        assertEquals(true, replay.isExternalRegionPastReplayWindow())
+
+        replay.clearExternalRegion()
+        assertEquals(false, replay.isExternalRegionPastReplayWindow())
     }
 
     @Test

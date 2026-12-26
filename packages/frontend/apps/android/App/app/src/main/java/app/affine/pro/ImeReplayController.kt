@@ -110,11 +110,11 @@ internal class ImeReplayController(
         return externalRegionText
     }
 
-    // setComposingRegion is not forwarded to the WebView, so a commit the IME means to
-    // replace the region with would be inserted after it instead. Only a region that ended
-    // at the cursor, which has not moved and still has the region's text before it, is safe
-    // to replace.
-    fun externalRegionForCommit(
+    // setComposingRegion is not forwarded to the WebView, so text the IME means to replace
+    // the region with would be inserted after it instead. Only a region that ended at the
+    // cursor, which has not moved and still has the region's text before it, is safe to
+    // replace.
+    fun externalRegionAtCursor(
         cursor: () -> Int,
         textBeforeCursor: (Int) -> CharSequence?,
     ): String? {
@@ -123,6 +123,11 @@ internal class ImeReplayController(
 
         val before = textBeforeCursor(externalRegionText.length)?.toString()
         return externalRegionText.takeIf { before == it }
+    }
+
+    fun isExternalRegionPastReplayWindow(): Boolean {
+        return externalRegionText.isNotEmpty() &&
+            now() - externalRegionAtMs > EXTERNAL_REGION_REPLAY_WINDOW_MS
     }
 
     fun clearExternalRegion() {

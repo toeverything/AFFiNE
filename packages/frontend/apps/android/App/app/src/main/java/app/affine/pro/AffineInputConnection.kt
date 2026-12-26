@@ -47,6 +47,21 @@ internal class AffineInputConnection(
         consumeClearRequest()
         val nextText = text?.toString() ?: ""
 
+        // Past the replay window the heuristics below would drop a region and insert nextText
+        // after it. HeliBoard re-marks a word after a paragraph merge and then shrinks it on
+        // backspace with setComposingText, so replace the region instead.
+        if (!isComposingTextActive && replay.isExternalRegionPastReplayWindow()) {
+            val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
+                super.getTextBeforeCursor(length, 0)
+            }
+            if (regionText != null) {
+                composingText = regionText
+                isComposingTextActive = true
+                replay.clearExternalRegion()
+                return applyComposingText(nextText)
+            }
+        }
+
         if (replay.shouldAdoptExternalRegionForReplacement(nextText)) {
             replay.clearDroppingReplay()
         }
@@ -97,7 +112,7 @@ internal class AffineInputConnection(
         // A commit after setComposingRegion replaces that region. Separators keep their append
         // semantics, as they do for an active composition below.
         if (!isComposingTextActive && !isWordBoundaryCommit(committedText)) {
-            val regionText = replay.externalRegionForCommit(::getCursor) { length ->
+            val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
                 super.getTextBeforeCursor(length, 0)
             }
             if (regionText != null) {
