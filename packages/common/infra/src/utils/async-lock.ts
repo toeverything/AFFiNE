@@ -5,7 +5,9 @@ export class AsyncLock {
     let release: (() => void) | null = null;
     const nextLock = new Promise<void>(resolve => {
       release = () => {
-        this._lock = null;
+        if (this._lock === nextLock) {
+          this._lock = null;
+        }
         resolve();
       };
     });
