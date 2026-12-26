@@ -57,6 +57,16 @@ export class CloudDocStorage extends SnapshotDocStorageBase<CloudDocStorageOptio
 
   readonly localReservedDocIds = this.options.localReservedDocIds ?? [];
 
+  canSyncDoc(docId: string) {
+    if (this.spaceType !== 'workspace' || !docId.startsWith('userdata$')) {
+      return true;
+    }
+
+    // The local ID has the form userdata$accountId$table.
+    const owner = /^userdata\$([\w-]+)\$[^$]+$/.exec(docId)?.[1];
+    return !!owner && owner !== '__local__' && owner === this.options.accountId;
+  }
+
   private readonly inventoryListeners = new Set<() => void>();
 
   subscribeWorkspaceStateInvalidation(callback: () => void) {
