@@ -30,22 +30,19 @@ const evalRef = (
 const compareList = <T>(
   listA: T[],
   listB: T[],
-  compare: (a: T, b: T) => CompareType
+  compare: (a: T | undefined, b: T | undefined) => CompareType
 ) => {
   let i = 0;
   while (i < listA.length && i < listB.length) {
     const a = listA[i];
     const b = listB[i];
-    if (a == null || b == null) {
-      continue;
-    }
     const result = compare(a, b);
     if (result !== 0) {
       return result;
     }
     i++;
   }
-  return 0;
+  return listA.length - listB.length;
 };
 const compareString = (a: unknown, b: unknown): CompareType => {
   const strA = String(a ?? '');
@@ -86,6 +83,9 @@ const compareString = (a: unknown, b: unknown): CompareType => {
   });
 };
 const compareNumber = (a: unknown, b: unknown) => {
+  if (a == null && b == null) {
+    return 0;
+  }
   if (a == null) {
     return Compare.GT;
   }
@@ -102,6 +102,9 @@ const compareBoolean = (a: unknown, b: unknown) => {
   return bA - bB;
 };
 const compareArray = (type: ArrayTypeInstance, a: unknown, b: unknown) => {
+  if (!Array.isArray(a) && !Array.isArray(b)) {
+    return 0;
+  }
   if (!Array.isArray(a)) {
     return Compare.GT;
   }
@@ -112,17 +115,10 @@ const compareArray = (type: ArrayTypeInstance, a: unknown, b: unknown) => {
     return compare(type.element, a, b);
   });
 };
-const compareAny = (a: unknown, b: unknown) => {
-  if (!a) {
-    return Compare.GT;
-  }
-  if (!b) {
-    return Compare.LT;
-  }
-  return Number(a) - Number(b);
-};
-
 const compareTag = (type: DataTypeOf<typeof t.tag>, a: unknown, b: unknown) => {
+  if (a == null && b == null) {
+    return 0;
+  }
   if (a == null) {
     return Compare.GT;
   }
@@ -156,7 +152,7 @@ const compare = (type: TypeInstance, a: unknown, b: unknown): CompareType => {
   if (t.array.is(type)) {
     return compareArray(type, a, b);
   }
-  return compareAny(a, b);
+  return compareNumber(a, b);
 };
 
 export const evalSort = (
