@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 import * as reader from '@affine/reader';
 import { OpClient, OpConsumer } from '@toeverything/infra/op';
-import { BehaviorSubject, firstValueFrom, NEVER } from 'rxjs';
+import { BehaviorSubject, filter, firstValueFrom, NEVER, timeout } from 'rxjs';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
   applyUpdate,
@@ -18,6 +18,7 @@ import {
 
 import { DummyConnection } from '../connection';
 import { DocFrontend } from '../frontend/doc';
+import { CloudDocStorage } from '../impls/cloud/doc';
 import {
   IndexedDBBlobStorage,
   IndexedDBBlobSyncStorage,
@@ -2848,3 +2849,140 @@ test('cloud inventory replaces membership, fences stale installs and preserves e
     body.destroy();
   }
 });
+
+test.each([
+  { source: 'local document', protocolVersion: 1, accountId: 'owner' },
+  { source: 'historical clock', protocolVersion: 1, accountId: 'owner' },
+  {
+    source: 'workspace inventory clock',
+    protocolVersion: 2,
+    accountId: 'owner',
+  },
+  { source: 'local document', protocolVersion: 1, accountId: '' },
+] as const)(
+  'cloud V$protocolVersion skips private $source outside account "$accountId" and syncs eligible documents',
+  async ({ source, protocolVersion, accountId }) => {
+    const options = {
+      id: 'userdata-workspace',
+      flavour: `userdata-${source}-${accountId}`,
+      type: 'workspace' as const,
+    };
+    const ownDocId = 'userdata$owner$favorite';
+    const foreignDocId = 'userdata$owner-other$favorite';
+    const regularDocId = 'userdata-not-reserved';
+    const allowed = accountId ? [regularDocId, ownDocId] : [regularDocId];
+    const skipped = accountId ? foreignDocId : ownDocId;
+
+    const local = new IndexedDBDocStorage(options);
+    const metadata = new IndexedDBDocSyncStorage(options);
+    const remote = new CloudDocStorage({
+      ...options,
+      accountId,
+      protocolVersion,
+      serverBaseUrl: 'https://example.com',
+      isSelfHosted: false,
+      localReservedDocIds: [ownDocId],
+    });
+    const clock = new Date(1);
+    const permissionDenied = Object.assign(new Error('No permission'), {
+      name: 'DOC_ACTION_DENIED',
+    });
+
+    vi.spyOn(remote.connection, 'waitForConnected').mockResolvedValue();
+    vi.spyOn(remote, 'getDocTimestamps').mockResolvedValue({});
+    vi.spyOn(remote, 'getWorkspaceState').mockResolvedValue({
+      docs: [],
+      clocks: { [regularDocId]: clock.getTime(), [skipped]: clock.getTime() },
+    });
+    const pull = vi.spyOn(remote, 'getDocDiff').mockImplementation(async id => {
+      if (id === skipped) throw permissionDenied;
+      return null;
+    });
+    const push = vi
+      .spyOn(remote, 'pushDocUpdate')
+      .mockImplementation(async ({ docId }) => {
+        if (docId === skipped) throw permissionDenied;
+        return { docId, timestamp: clock };
+      });
+
+    const doc = new YDoc();
+    const abort = new AbortController();
+    let running: Promise<void> | undefined;
+
+    try {
+      local.connection.connect();
+      metadata.connection.connect();
+      await Promise.all([
+        local.connection.waitForConnected(),
+        metadata.connection.waitForConnected(),
+      ]);
+      doc.getMap('content').set('value', 'cached');
+      const bin = encodeStateAsUpdate(doc);
+      for (const docId of allowed) {
+        await local.pushDocUpdate({ docId, bin });
+      }
+      if (source === 'local document') {
+        await local.pushDocUpdate({ docId: skipped, bin });
+      } else if (source === 'historical clock') {
+        await metadata.setPeerRemoteClock('cloud', {
+          docId: skipped,
+          timestamp: clock,
+        });
+      }
+
+      const peer = new DocSyncPeer('cloud', local, metadata, remote);
+      const settled = firstValueFrom(
+        peer.peerState$.pipe(
+          filter(
+            state =>
+              push.mock.calls.length >= allowed.length && state.syncing === 0
+          ),
+          timeout(3000)
+        )
+      );
+      running = peer.mainLoop(abort.signal);
+
+      expect(await settled).toMatchObject({
+        synced: true,
+        retrying: false,
+        errorMessage: null,
+      });
+      expect(pull.mock.calls.map(([id]) => id)).not.toContain(skipped);
+      expect(push.mock.calls.map(([update]) => update.docId).sort()).toEqual(
+        [...allowed].sort()
+      );
+    } finally {
+      abort.abort();
+      await running;
+      local.connection.disconnect();
+      metadata.connection.disconnect();
+      doc.destroy();
+    }
+  }
+);
+
+test.each([
+  ['owner', 'userdata$owner$favorite', true],
+  ['new-owner', 'userdata$owner$favorite', false],
+  ['new-owner', 'userdata$new-owner$favorite', true],
+  ['', 'userdata$$favorite', false],
+  ['', 'ordinary-doc', true],
+  ['owner', 'userdata$__local__$favorite', false],
+  ['owner', 'userdata$owner-other$favorite', false],
+  ['owner', 'userdata$owner$', false],
+  ['owner', 'userdata$', false],
+  ['owner', 'userdata', true],
+  ['owner', 'db$folders', true],
+] as const)(
+  'cloud workspace account "%s" eligibility for "%s" is %s',
+  (accountId, docId, expected) => {
+    const remote = new CloudDocStorage({
+      id: 'userdata-workspace',
+      type: 'workspace',
+      accountId,
+      serverBaseUrl: 'https://example.com',
+      isSelfHosted: false,
+    });
+    expect(remote.canSyncDoc(docId)).toBe(expected);
+  }
+);

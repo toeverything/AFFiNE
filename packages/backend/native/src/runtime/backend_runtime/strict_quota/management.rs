@@ -69,7 +69,9 @@ impl BackendRuntime {
       StorageScope::Blob,
       ObjectKey::new(format!("{}/{}", input.workspace_id, input.key))?,
     );
-    let mut operation = StorageOperation::acquire(&pool, &input.workspace_id, Some(locator.key.as_str())).await?;
+    let storage_pool = self.storage_pool().await?;
+    let mut operation =
+      StorageOperation::acquire(&storage_pool, &input.workspace_id, Some(locator.key.as_str())).await?;
     let mut tx = operation
       .connection()
       .begin()
@@ -146,11 +148,12 @@ impl BackendRuntime {
       .map_err(|error| RuntimeError::database("commit managed blob release selection", error))?;
 
     let storage = self.object_storage()?;
+    let storage_pool = self.storage_pool().await?;
     let mut released = 0;
     for row in rows {
       let key: String = row.get("key");
       let locator = ObjectLocator::new(StorageScope::Blob, ObjectKey::new(format!("{workspace_id}/{key}"))?);
-      let mut operation = StorageOperation::acquire(&pool, &workspace_id, Some(locator.key.as_str())).await?;
+      let mut operation = StorageOperation::acquire(&storage_pool, &workspace_id, Some(locator.key.as_str())).await?;
       let deleted = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1 AND key=$2 AND deleted_at IS NOT NULL
          AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM runtime_states
@@ -211,12 +214,12 @@ async fn assert_manage_allowed(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| RuntimeError::database("locate managed blob owner", error))?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE")
       .bind(owner_id)
       .fetch_one(&mut **tx)
       .await
       .map_err(|error| RuntimeError::database("lock managed blob owner", error))?;
-    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR NO KEY UPDATE")
       .bind(workspace_id)
       .fetch_one(&mut **tx)
       .await

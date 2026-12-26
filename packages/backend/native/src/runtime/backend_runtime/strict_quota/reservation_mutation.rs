@@ -39,7 +39,8 @@ async fn mutate_reservation(
   let deployment = runtime.config()?.deployment;
   let authorizer = PermissionAuthorizer::with_telemetry(pool.clone(), deployment, runtime.permission_telemetry.clone());
   let locator = final_storage_locator(&input.kind, &input.workspace_id, input.doc_id.as_deref(), &input.key)?;
-  let mut operation = StorageOperation::acquire(&pool, &input.workspace_id, Some(locator.key.as_str())).await?;
+  let storage_pool = runtime.storage_pool().await?;
+  let mut operation = StorageOperation::acquire(&storage_pool, &input.workspace_id, Some(locator.key.as_str())).await?;
   let mut tx = operation
     .connection()
     .begin()

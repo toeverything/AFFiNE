@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 
 import { OnEvent } from '../../base';
 import { Models } from '../../models';
+import { isOrdinaryWorkspaceDoc } from '../../native';
 import { DocReader } from './reader';
 
 const IGNORED_PRISMA_CODES = new Set(['P2003', 'P2025', 'P2028']);
@@ -38,6 +39,10 @@ export class DocEventsListener {
     blob,
   }: Events['doc.snapshot.updated']) {
     await this.docReader.markDocContentCacheStale(workspaceId, docId);
+    const isDoc = workspaceId !== docId;
+    if (isDoc && !isOrdinaryWorkspaceDoc(workspaceId, docId)) {
+      return;
+    }
     const workspace = await this.models.workspace.get(workspaceId);
     if (!workspace) {
       this.logger.warn(
@@ -45,7 +50,6 @@ export class DocEventsListener {
       );
       return;
     }
-    const isDoc = workspaceId !== docId;
     // update doc content to database
     try {
       if (isDoc) {

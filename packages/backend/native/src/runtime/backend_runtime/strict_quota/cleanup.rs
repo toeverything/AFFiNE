@@ -15,7 +15,7 @@ impl BackendRuntime {
     if limit <= 0 {
       return Err(napi_error("cleanup limit must be positive"));
     }
-    let pool = self.pool().await?;
+    let pool = self.storage_pool().await?;
     let candidates = sqlx::query(
       "SELECT 'blob' AS kind,workspace_id,NULL::varchar AS doc_id,key FROM blobs WHERE
        (deleted_at IS NOT NULL OR (status='pending' AND reservation_expires_at<=clock_timestamp()))

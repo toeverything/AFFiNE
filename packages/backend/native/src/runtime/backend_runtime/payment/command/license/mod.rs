@@ -292,7 +292,7 @@ pub(super) async fn active_license_subscription(
   namespace: &str,
 ) -> RuntimeResult<ActiveLicenseSubscription> {
   let row = sqlx::query(
-    r#"SELECT provider_namespace,provider::text AS provider,plan,trial_end,will_renew,source_identity,metadata,quantity,recurring,period_end,status,gives_access,clock_timestamp() AS now,(SELECT u.email FROM user_stripe_customers c JOIN users u ON u.id=c.user_id
+    r#"SELECT provider_namespace,provider::text AS provider,plan,trial_end,will_renew,source_identity,metadata,quantity,recurring,period_start,period_end,status,gives_access,clock_timestamp() AS now,(SELECT u.email FROM user_stripe_customers c JOIN users u ON u.id=c.user_id
                 WHERE c.provider_namespace=provider_subscriptions.provider_namespace
                   AND c.stripe_customer_id=provider_subscriptions.external_customer_id) AS billing_email
        FROM provider_subscriptions
@@ -306,8 +306,8 @@ pub(super) async fn active_license_subscription(
   .map_err(|error| RuntimeError::database("read license subscription", error))?
   .ok_or_else(|| RuntimeError::invalid_state("license_not_found"))?;
   let facts = sqlx::query(
-    "SELECT object_kind,status,amount,metadata FROM payment_financial_facts WHERE provider_namespace=$1 AND \
-     source_identity=$2",
+    "SELECT object_kind,status,external_id,external_invoice_id,occurred_at,metadata FROM payment_financial_facts \
+     WHERE provider_namespace=$1 AND source_identity=$2",
   )
   .bind(namespace)
   .bind(row.get::<String, _>("source_identity"))

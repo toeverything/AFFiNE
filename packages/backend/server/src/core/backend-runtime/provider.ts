@@ -14,6 +14,7 @@ import {
   type BackendRuntimeHealth,
   ServerConfigHandle,
 } from '../../native';
+import { StorageRuntimeProvider } from '../storage-runtime';
 import { BackendRuntimeOperations } from './copilot-operations';
 import { recordPermissionTelemetry } from './telemetry';
 
@@ -82,7 +83,8 @@ export class BackendRuntimeProvider
   constructor(
     serverConfig: ServerConfigHandle,
     @Optional() private readonly event?: EventBus,
-    @Optional() config?: Config
+    @Optional() config?: Config,
+    @Optional() storage?: StorageRuntimeProvider
   ) {
     const runtime = new BackendRuntime(
       serverConfig,
@@ -98,6 +100,7 @@ export class BackendRuntimeProvider
       }
     );
     super(runtime);
+    storage?.attachBackend(runtime);
     if (config) {
       runtime.setEmbeddingMetricsEnabled(config.metrics.enabled);
     }

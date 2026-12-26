@@ -68,12 +68,12 @@ pub(super) async fn lock_subject(
   .await
   .map_err(|error| RuntimeError::database("load workspace quota owner", error))?
   .ok_or_else(|| RuntimeError::invalid_input("workspace owner not found"))?;
-  sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+  sqlx::query("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE")
     .bind(&owner_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| RuntimeError::database("lock quota owner", error))?;
-  sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+  sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR NO KEY UPDATE")
     .bind(workspace_id)
     .fetch_one(&mut **tx)
     .await

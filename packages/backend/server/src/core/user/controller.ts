@@ -22,7 +22,16 @@ export class UserAvatarController {
       );
     }
 
-    const { body, metadata } = await this.storage.get(id);
+    const { body, metadata } = await this.storage.get(id).catch(error => {
+      if (
+        error instanceof Error &&
+        error.message ===
+          '[affine-runtime:object_storage_error] ObjectStorage invalid input: invalid object key'
+      ) {
+        throw new UserAvatarNotFound();
+      }
+      throw error;
+    });
 
     if (!body) {
       throw new UserAvatarNotFound();

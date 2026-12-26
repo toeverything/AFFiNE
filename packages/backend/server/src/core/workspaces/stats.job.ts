@@ -6,7 +6,8 @@ import { metrics } from '../../base';
 
 const LOCK_NAMESPACE = 97_301;
 const REFRESH_LOCK_KEY = 1;
-const DIRTY_BATCH_SIZE = 500;
+const DIRTY_BATCH_SIZE = 50;
+const MAX_DIRTY_BATCHES = 10;
 const FULL_REFRESH_BATCH_SIZE = 2000;
 const REFRESH_LOCK_RETRY_DELAY_MS = 5_000;
 const REFRESH_LOCK_RETRY_TIMES = 12;
@@ -23,36 +24,43 @@ export class WorkspaceStatsJob {
     const started = Date.now();
 
     try {
-      const result = await this.withRefreshLockRetry(async tx => {
-        const backlog = await this.countDirty(tx);
-        metrics.workspace
-          .gauge('admin_stats_dirty_backlog')
-          .record(Number(backlog));
+      let processed = 0;
+      let backlog = 0;
+      for (let batch = 0; batch < MAX_DIRTY_BATCHES; batch++) {
+        const result = await this.withRefreshLockRetry(async tx => {
+          if (batch === 0) {
+            backlog = await this.countDirty(tx);
+            metrics.workspace
+              .gauge('admin_stats_dirty_backlog')
+              .record(backlog);
+          }
+          const dirty = await this.loadDirty(tx, DIRTY_BATCH_SIZE);
+          if (dirty.length) {
+            await this.upsertStats(tx, dirty);
+            await this.clearDirty(tx, dirty);
+          }
+          return { processed: dirty.length };
+        });
 
-        const dirty = await this.loadDirty(tx, DIRTY_BATCH_SIZE);
-        if (!dirty.length) {
-          return { processed: 0, backlog };
+        if (!result) {
+          this.logger.warn(
+            'Skipped incremental admin stats refresh after retrying lock acquisition'
+          );
+          break;
         }
-
-        await this.upsertStats(tx, dirty);
-        await this.clearDirty(tx, dirty);
-        return { processed: dirty.length, backlog };
-      });
-
-      if (!result) {
-        this.logger.warn(
-          'Skipped incremental admin stats refresh after retrying lock acquisition'
-        );
-        return;
+        if (!result.processed) {
+          break;
+        }
+        processed += result.processed;
       }
 
       metrics.workspace
         .histogram('admin_stats_refresh_duration_ms')
         .record(Date.now() - started, { mode: 'incremental' });
 
-      if (result.processed > 0) {
+      if (processed > 0) {
         this.logger.log(
-          `Refreshed admin stats for ${result.processed} workspace(s); backlog ${result.backlog}`
+          `Refreshed admin stats for ${processed} workspace(s); backlog ${backlog}`
         );
       }
     } catch (error) {
@@ -212,12 +220,26 @@ export class WorkspaceStatsJob {
     tx: Prisma.TransactionClient,
     limit: number
   ): Promise<string[]> {
-    const rows = await tx.$queryRaw<{ workspace_id: string }[]>`
-      SELECT workspace_id
-      FROM workspace_admin_stats_dirty
-      ORDER BY updated_at ASC
+    const candidates = await tx.$queryRaw<{ id: string }[]>`
+      SELECT w.id
+      FROM workspace_admin_stats_dirty d
+      JOIN workspaces w ON w.id = d.workspace_id
+      ORDER BY d.updated_at, d.workspace_id
       LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+      FOR KEY SHARE OF w SKIP LOCKED
+    `;
+    if (!candidates.length) {
+      return [];
+    }
+
+    const rows = await tx.$queryRaw<{ workspace_id: string }[]>`
+      SELECT d.workspace_id
+      FROM workspace_admin_stats_dirty d
+      WHERE d.workspace_id = ANY(ARRAY[${Prisma.join(
+        candidates.map(({ id }) => id)
+      )}]::varchar[])
+      ORDER BY d.workspace_id
+      FOR UPDATE OF d SKIP LOCKED
     `;
 
     return rows.map(row => row.workspace_id);

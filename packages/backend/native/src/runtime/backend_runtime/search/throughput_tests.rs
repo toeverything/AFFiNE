@@ -855,6 +855,7 @@ async fn start_mock_chunk_failure_server(
   is_manticore: bool,
   fail_on_call: usize,
   fail_status: &'static str,
+  mixed_block: bool,
 ) -> Result<(
   String,
   Arc<AtomicUsize>,
@@ -898,7 +899,7 @@ async fn start_mock_chunk_failure_server(
           return;
         }
         let call_num = calls.fetch_add(1, Ordering::Relaxed) + 1;
-        if call_num >= fail_on_call {
+        if call_num >= fail_on_call && !mixed_block {
           let resp = format!(
             "HTTP/1.1 {fail_status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: \
              close\r\n\r\n{{}}"
@@ -907,7 +908,7 @@ async fn start_mock_chunk_failure_server(
           return;
         }
         let text = String::from_utf8_lossy(&body);
-        let items = if is_manticore {
+        let mut items = if is_manticore {
           text
             .lines()
             .filter(|l| !l.trim().is_empty())
@@ -921,7 +922,14 @@ async fn start_mock_chunk_failure_server(
             .map(|_| json!({"index":{"status":200}}))
             .collect::<Vec<_>>()
         };
-        let payload = serde_json::to_vec(&json!({"errors": false, "items": items})).unwrap();
+        let blocked = mixed_block && call_num == fail_on_call;
+        if blocked {
+          items[0] = json!({"index":{
+            "status": 403,
+            "error": {"type":"cluster_block_exception","reason":"read_only_allow_delete"}
+          }});
+        }
+        let payload = serde_json::to_vec(&json!({"errors": blocked, "items": items})).unwrap();
         let header = format!(
           "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
           payload.len()
@@ -965,7 +973,8 @@ async fn multi_chunk_503_marks_unsent_chunks_retryable_and_non_503_propagates() 
   // 1. Manticore 2,100 docs -> 3 chunks (1000, 1000, 100). Chunk 1 succeeds,
   //    chunk 2 returns 503. Chunks 2 + unsent chunk 3 (1,100 docs) MUST be
   //    retryable and NEVER silently succeeded.
-  let (mc_ep, mc_calls, _, mc_handle) = start_mock_chunk_failure_server(true, 2, "503 Service Unavailable").await?;
+  let (mc_ep, mc_calls, _, mc_handle) =
+    start_mock_chunk_failure_server(true, 2, "503 Service Unavailable", false).await?;
   let mc_provider = SearchProvider::new(&SearchRuntimeConfig {
     enabled: true,
     provider: "manticoresearch".into(),
@@ -986,7 +995,7 @@ async fn multi_chunk_503_marks_unsent_chunks_retryable_and_non_503_propagates() 
 
   // 2. Manticore non-503 unexpected HTTP status (e.g. 418) MUST propagate Err
   //    instead of being swallowed.
-  let (mc_err_ep, _, _, mc_err_handle) = start_mock_chunk_failure_server(true, 2, "418 I'm a teapot").await?;
+  let (mc_err_ep, _, _, mc_err_handle) = start_mock_chunk_failure_server(true, 2, "418 I'm a teapot", false).await?;
   let mc_err_provider = SearchProvider::new(&SearchRuntimeConfig {
     enabled: true,
     provider: "manticoresearch".into(),
@@ -1004,7 +1013,7 @@ async fn multi_chunk_503_marks_unsent_chunks_retryable_and_non_503_propagates() 
   //    succeeds, chunk 2 returns 503. Chunks 2 + unsent chunk 3 (1,100 docs)
   //    MUST be retryable and every request must include refresh=wait_for.
   let (es_ep, es_calls, es_lines, es_handle) =
-    start_mock_chunk_failure_server(false, 2, "503 Service Unavailable").await?;
+    start_mock_chunk_failure_server(false, 2, "503 Service Unavailable", false).await?;
   let es_provider = SearchProvider::new(&SearchRuntimeConfig {
     enabled: true,
     provider: "elasticsearch".into(),
@@ -1024,6 +1033,25 @@ async fn multi_chunk_503_marks_unsent_chunks_retryable_and_non_503_propagates() 
   assert!(!es_res.succeeded.contains(&("ws-1".into(), "doc-2099".into())));
   let lines = es_lines.lock().await;
   assert!(lines.iter().all(|l| l.contains("/_bulk?refresh=wait_for")));
+  let (blocked_ep, blocked_calls, blocked_lines, blocked_handle) =
+    start_mock_chunk_failure_server(false, 1, "200 OK", true).await?;
+  let blocked_provider = SearchProvider::new(&SearchRuntimeConfig {
+    enabled: true,
+    provider: "elasticsearch".into(),
+    endpoint: blocked_ep,
+    ..Default::default()
+  })?;
+  let blocked = blocked_provider
+    .apply_multi("idx_doc", "idx_block", &make_changes(2100))
+    .await?;
+  blocked_handle.abort();
+  assert!(blocked.provider_unavailable);
+  assert_eq!(blocked_calls.load(Ordering::Relaxed), 1);
+  assert_eq!(blocked.succeeded.len(), 999);
+  assert_eq!(blocked.retryable_failures.len(), 1101);
+  assert!(blocked.retryable_failures.contains(&("ws-1".into(), "doc-0000".into())));
+  assert!(blocked.retryable_failures.contains(&("ws-1".into(), "doc-2099".into())));
+  assert_eq!(&*blocked_lines.lock().await, &["POST /_bulk?refresh=wait_for HTTP/1.1"]);
   Ok(())
 }
 

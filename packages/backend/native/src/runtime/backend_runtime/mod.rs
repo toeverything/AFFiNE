@@ -131,6 +131,7 @@ pub struct BackendRuntime {
   config: Arc<RwLock<Arc<BackendRuntimeConfig>>>,
   config_reload: Arc<Mutex<()>>,
   pool: Arc<Mutex<Option<PgPool>>>,
+  storage_pool: std::sync::OnceLock<Arc<Mutex<Option<PgPool>>>>,
   embedding_health: Arc<RwLock<EmbeddingHealth>>,
   object_storage: Arc<RwLock<Arc<ObjectStorageService>>>,
   embedding: Arc<Mutex<Option<Arc<embedding::EmbeddingService>>>>,
@@ -176,6 +177,7 @@ impl BackendRuntime {
       config: Arc::new(RwLock::new(Arc::new(config))),
       config_reload: Arc::new(Mutex::new(())),
       pool: Arc::new(Mutex::new(None)),
+      storage_pool: Default::default(),
       embedding_health: Arc::new(RwLock::new(EmbeddingHealth::disabled("runtime_not_started", None))),
       object_storage: Arc::new(RwLock::new(Arc::new(object_storage))),
       embedding: Arc::new(Mutex::new(None)),
@@ -191,6 +193,18 @@ impl BackendRuntime {
       payment: Arc::new(Mutex::new(None)),
       license_health_worker: Arc::new(Mutex::new(None)),
     })
+  }
+
+  async fn storage_pool(&self) -> RuntimeResult<PgPool> {
+    let Some(pool) = self.storage_pool.get() else {
+      return self.pool().await;
+    };
+    pool
+      .lock()
+      .await
+      .as_ref()
+      .cloned()
+      .ok_or_else(|| RuntimeError::invalid_state("StorageRuntime must be started before using storage operations"))
   }
 
   pub(crate) async fn pool(&self) -> RuntimeResult<PgPool> {
@@ -288,6 +302,14 @@ impl BackendRuntime {
       .as_ref()
       .cloned()
       .ok_or_else(|| napi_error("payment_runtime_not_ready"))
+  }
+
+  #[napi]
+  pub fn attach_storage_runtime(&self, runtime: &crate::runtime::storage_runtime::StorageRuntime) -> Result<()> {
+    self
+      .storage_pool
+      .set(runtime.shared_pool())
+      .map_err(|_| napi_error("BackendRuntime storage runtime is already attached"))
   }
 }
 

@@ -100,6 +100,7 @@ export interface DocStorage extends Storage {
   readonly isReadonly: boolean;
   readonly workspaceStateScope?: string;
   readonly localReservedDocIds?: readonly string[];
+  canSyncDoc?(docId: string): boolean;
   getWorkspaceState?(): Promise<WorkspaceState>;
   subscribeWorkspaceStateInvalidation?(callback: () => void): () => void;
   subscribeDocDelete?(callback: (docId: string) => void): () => void;

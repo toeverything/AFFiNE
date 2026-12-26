@@ -94,6 +94,64 @@ test('should create a new workspace, default to private', async t => {
   t.deepEqual(workspace, workspace1);
 });
 
+test('stats refresh skips a busy workspace and keeps its blob update', async t => {
+  const { db, user, workspace } = t.context;
+  const owner = await user.create({ email: 'lin@example.com' });
+  const busy = await workspace.create(owner.id);
+  const idle = await workspace.create(owner.id);
+  const key = 'fixture-blob';
+  await db.blob.create({
+    data: { workspaceId: busy.id, key, size: 1, mime: 'text/plain' },
+  });
+
+  const written = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const writer = db.$transaction(async tx => {
+    await tx.$queryRaw`
+      SELECT id FROM workspaces WHERE id = ${busy.id} FOR NO KEY UPDATE
+    `;
+    await tx.blob.update({
+      where: { workspaceId_key: { workspaceId: busy.id, key } },
+      data: { size: 4 },
+    });
+    written.resolve();
+    await finish.promise;
+  });
+
+  const stats = new WorkspaceStatsJob(db);
+  try {
+    await Promise.race([written.promise, writer]);
+    await stats.refreshDirty();
+    t.is(
+      await db.workspaceAdminStatsDirty.count({
+        where: { workspaceId: idle.id },
+      }),
+      0
+    );
+    t.is(
+      await db.workspaceAdminStatsDirty.count({
+        where: { workspaceId: busy.id },
+      }),
+      1
+    );
+  } finally {
+    finish.resolve();
+    await writer;
+  }
+
+  await stats.refreshDirty();
+  const result = await db.workspaceAdminStats.findUniqueOrThrow({
+    where: { workspaceId: busy.id },
+  });
+  t.is(result.blobSize, 4n);
+  t.is(
+    await db.workspaceAdminStatsDirty.count({
+      where: { workspaceId: busy.id },
+    }),
+    0
+  );
+});
+
 test('should get null for non-exist workspace', async t => {
   const workspace = await t.context.workspace.get('non-exist');
   t.is(workspace, null);

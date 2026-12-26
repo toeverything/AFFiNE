@@ -1,7 +1,7 @@
 import test from 'ava';
 import Sinon from 'sinon';
 
-import { BlobQuotaExceeded } from '../../base';
+import { BlobInvalid, BlobQuotaExceeded } from '../../base';
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { PermissionAccess, PermissionService } from '../../core/permission';
 import { WorkspaceBlobStorage } from '../../core/storage';
@@ -84,8 +84,17 @@ for (const uploadId of ['old-upload', 'current-upload']) {
   });
 }
 
-for (const failure of ['quota', 'runtime']) {
-  test(`blob reservation logs ${failure} failure with upload context`, async t => {
+for (const [failure, expected] of [
+  ['quota', BlobQuotaExceeded],
+  ['storage reservation changed', null],
+  ['blob size mismatch', BlobInvalid],
+  ['blob mime mismatch', BlobInvalid],
+  ['storage key is deleted', BlobInvalid],
+  ['storage key is not reusable', BlobInvalid],
+  ['invalid storage reservation', BlobInvalid],
+  ['storage final object metadata mismatch', BlobInvalid],
+] as const) {
+  test(`blob reservation maps and logs ${failure}`, async t => {
     const permission = Sinon.createStubInstance(PermissionService);
     const runtime = Sinon.createStubInstance(BackendRuntimeProvider);
     const storage = Sinon.createStubInstance(WorkspaceBlobStorage);
@@ -95,7 +104,7 @@ for (const failure of ['quota', 'runtime']) {
       storage,
       new Models()
     );
-    const error = new Error('storage key is deleted');
+    const error = new Error(`[affine-runtime:runtime_error] ${failure}`);
     if (failure === 'quota') {
       runtime.reserveStorageQuotaV1.resolves({
         allowed: false,
@@ -107,10 +116,8 @@ for (const failure of ['quota', 'runtime']) {
     } else {
       runtime.reserveStorageQuotaV1.rejects(error);
     }
-    const log = Sinon.stub(
-      resolver.logger,
-      failure === 'quota' ? 'warn' : 'error'
-    );
+    const warn = Sinon.stub(resolver.logger, 'warn');
+    const logError = Sinon.stub(resolver.logger, 'error');
     try {
       const caught = await t.throwsAsync(
         resolver.createBlobUpload(
@@ -129,9 +136,18 @@ for (const failure of ['quota', 'runtime']) {
           'audio/aac'
         )
       );
-      if (failure === 'quota') t.true(caught instanceof BlobQuotaExceeded);
+      if (expected) t.true(caught instanceof expected);
       else t.is(caught, error);
+      if (caught instanceof BlobInvalid) {
+        t.like(caught.toJSON(), {
+          name: 'BLOB_INVALID',
+          status: 400,
+          message: failure,
+        });
+      }
+      const log = expected ? warn : logError;
       t.true(log.calledOnce);
+      t.false((expected ? logError : warn).called);
       t.like(log.firstCall.args[0], {
         workspaceId: 'workspace',
         key: 'key',
@@ -140,7 +156,8 @@ for (const failure of ['quota', 'runtime']) {
         userId: 'user',
       });
     } finally {
-      log.restore();
+      warn.restore();
+      logError.restore();
     }
   });
 }

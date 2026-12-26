@@ -137,15 +137,11 @@ export class UserResolver {
       throw new ImageFormatNotSupported({ format: contentType });
     }
 
-    const avatarUrl = await this.storage.put(
-      `${user.id}-avatar-${Date.now()}`,
-      processedAvatarBuffer,
-      { contentType: 'image/webp' }
-    );
-
-    if (user.avatarUrl) {
-      await this.storage.delete(user.avatarUrl);
-    }
+    const key = `${user.id}-avatar-${Date.now()}`;
+    const avatarUrl = await this.storage.put(key, processedAvatarBuffer, {
+      contentType: 'image/webp',
+    });
+    await this.storage.deleteOwned(user.id, user.avatarUrl, key);
 
     return this.models.user.updateProfile(user.id, { avatarUrl });
   }

@@ -70,7 +70,7 @@ pub struct StorageUploadUrlConfig {
 pub struct StorageRuntime {
   config: RwLock<StorageRuntimeConfig>,
   server_config: Arc<ServerConfig>,
-  pool: Mutex<Option<PgPool>>,
+  pool: Arc<Mutex<Option<PgPool>>>,
 }
 
 #[napi_derive::napi]
@@ -81,7 +81,7 @@ impl StorageRuntime {
     Ok(Self {
       config: RwLock::new(config),
       server_config: Arc::clone(&server_config.inner),
-      pool: Mutex::new(None),
+      pool: Arc::new(Mutex::new(None)),
     })
   }
 
@@ -508,6 +508,10 @@ impl StorageRuntime {
     let locator = ObjectLocator::new(StorageScope::Blob, ObjectKey::new(key)?);
     let metadata = self.object_storage()?.head(&locator).await?;
     Ok(metadata.map(Into::into))
+  }
+
+  pub(super) fn shared_pool(&self) -> Arc<Mutex<Option<PgPool>>> {
+    Arc::clone(&self.pool)
   }
 
   async fn pool(&self) -> Result<PgPool> {
