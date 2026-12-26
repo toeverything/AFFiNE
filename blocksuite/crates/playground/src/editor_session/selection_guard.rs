@@ -65,8 +65,11 @@ impl PlaygroundView {
             {
                 return None;
             }
-            if self.editor.preedit.is_some() {
-                sel.in_document(snap, &self.active_content_scope())?;
+            if let Some(pre) = self.editor.preedit.as_ref() {
+                let (_, _, _, backward) = sel.in_document(snap, &self.active_content_scope())?;
+                if sel.anchor.block_id != sel.focus.block_id && backward != pre.backward {
+                    return None;
+                }
             }
             let a_max = self
                 .block_text(&sel.anchor.block_id)?

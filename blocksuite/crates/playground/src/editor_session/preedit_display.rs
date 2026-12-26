@@ -136,8 +136,8 @@ pub(crate) struct CachedPreeditSnapshot {
 }
 
 impl PlaygroundView {
-    /// Move a composition whose range lost one end to the end that is left. The typed text
-    /// stays, and its commit replaces no other text.
+    /// Move a composition whose range lost one end or reversed block order to the surviving
+    /// start end. The typed text stays, and its commit replaces no other text.
     pub(crate) fn keep_composition_at_the_end_left(&mut self) -> Option<DocumentSelection> {
         let pre = self.editor.preedit.as_ref()?;
         let mut at = pre.replacement.clone();
@@ -155,7 +155,9 @@ impl PlaygroundView {
             at.anchor = at.focus.clone();
         }
         let caret = self.page()?.resolve_selection_snapshot(&at).ok()??.anchor;
-        self.editor.preedit.as_mut()?.replacement = at;
+        let pre = self.editor.preedit.as_mut()?;
+        pre.replacement = at;
+        pre.backward = false;
         Some(DocumentSelection::caret(DocPoint::new(caret.0, caret.1)))
     }
 

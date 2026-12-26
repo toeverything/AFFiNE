@@ -31,14 +31,35 @@ fn empty_block_placeholder(
 
 impl PlaygroundView {
     pub(super) fn composition_selection(&self) -> Option<DocumentSelection> {
+        let pre = self.editor.preedit.as_ref()?;
         let r = self
             .page()?
-            .resolve_selection_snapshot(&self.editor.preedit.as_ref()?.replacement)
+            .resolve_selection_snapshot(&pre.replacement)
             .ok()??;
-        Some(DocumentSelection {
+        let sel = DocumentSelection {
             anchor: DocPoint::new(r.anchor.0, r.anchor.1),
             focus: DocPoint::new(r.focus.0, r.focus.1),
-        })
+        };
+        if sel.anchor.block_id != sel.focus.block_id
+            && let Some(snapshot) = self.page_snapshot()
+            && sel
+                .in_document(snapshot, &self.active_content_scope())
+                .is_none_or(|(_, _, _, backward)| backward != pre.backward)
+        {
+            let anchor_left =
+                self.is_block_addressable_in_current_mode(snapshot, &sel.anchor.block_id);
+            let focus_left =
+                self.is_block_addressable_in_current_mode(snapshot, &sel.focus.block_id);
+            let point = if anchor_left && !(pre.backward && focus_left) {
+                sel.anchor
+            } else if focus_left {
+                sel.focus
+            } else {
+                return None;
+            };
+            return Some(DocumentSelection::caret(point));
+        }
+        Some(sel)
     }
     pub(crate) fn composition_endpoints(&self) -> Option<(DocPoint, DocPoint)> {
         let sel = self.composition_selection()?;

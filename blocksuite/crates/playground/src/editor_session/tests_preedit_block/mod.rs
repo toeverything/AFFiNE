@@ -4,6 +4,7 @@
 
 mod cross_block;
 mod ranges;
+mod reparent_order;
 
 use std::{
     cell::{Cell, RefCell},

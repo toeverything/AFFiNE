@@ -469,10 +469,10 @@ impl EntityInputHandler for PlaygroundView {
             (text, selected)
         };
         let Some(page) = self.page() else { return };
-        let backward = if let Some(pre) = &self.editor.preedit {
-            pre.backward
-        } else if sel.empty() {
+        let backward = if sel.empty() {
             false
+        } else if let Some(pre) = &self.editor.preedit {
+            pre.backward
         } else {
             let range = self
                 .page_snapshot()
