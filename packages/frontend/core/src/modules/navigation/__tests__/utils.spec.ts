@@ -98,6 +98,46 @@ const testCases: [string, ReturnType<typeof resolveLinkToDoc>][] = [
       elementIds: ['yyyy'],
     },
   ],
+  [
+    'https://evilaffine.pro/workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j',
+    null,
+  ],
+  [
+    'https://notaffine.fail/workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j',
+    null,
+  ],
+  [
+    'https://evilapple.getaffineapp.com/workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j',
+    null,
+  ],
+  [
+    'https://app.affine.pro/workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j',
+    {
+      workspaceId: '48__RTCSwASvWZxyAk3Jw',
+      docId: '-Uge-K6SYcAbcNYfQ5U-j',
+    },
+  ],
+  [
+    'https://affine.fail/workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j',
+    {
+      workspaceId: '48__RTCSwASvWZxyAk3Jw',
+      docId: '-Uge-K6SYcAbcNYfQ5U-j',
+    },
+  ],
+  [
+    'https://apple.getaffineapp.com/workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j',
+    {
+      workspaceId: '48__RTCSwASvWZxyAk3Jw',
+      docId: '-Uge-K6SYcAbcNYfQ5U-j',
+    },
+  ],
+  ['file:///workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j', null],
+  [
+    'data:text/html,/workspace/48__RTCSwASvWZxyAk3Jw/-Uge-K6SYcAbcNYfQ5U-j',
+    null,
+  ],
+  ['javascript:void(0)', null],
+  ['https://', null],
 ];
 
 for (const [input, expected] of testCases) {
