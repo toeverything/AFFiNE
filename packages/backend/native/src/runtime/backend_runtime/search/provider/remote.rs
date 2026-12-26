@@ -206,16 +206,16 @@ impl RemoteProvider {
 
     let chunks = chunk_encoded_items(&encoded);
     for range in chunks {
+      if result.provider_unavailable {
+        retry_elasticsearch_items(&encoded[range.start..], &mut result);
+        break;
+      }
       let slice = &encoded[range.clone()];
       match self.send_elasticsearch_chunk(slice, &mut result).await {
         Ok(()) => {}
         Err(RuntimeError::SearchProviderUnavailable) => {
           result.provider_unavailable = true;
-          for item in &encoded[range.start..] {
-            if !result.permanent_failures.contains_key(&item.key) {
-              result.retryable_failures.insert(item.key.clone());
-            }
-          }
+          retry_elasticsearch_items(&encoded[range.start..], &mut result);
           break;
         }
         Err(error) => return Err(error),
@@ -318,6 +318,7 @@ impl RemoteProvider {
       if response_items.len() != chunk.len() {
         return Err(RuntimeError::invalid_state("provider_apply_failed"));
       }
+      let mut cluster_block = false;
       for (entry, item) in chunk.iter().zip(response_items.iter()) {
         let item_result = item
           .as_object()
@@ -339,6 +340,19 @@ impl RemoteProvider {
             .and_then(|error| error.get("reason"))
             .and_then(Value::as_str)
             .unwrap_or("unknown");
+          let read_only = matches!(item_status, 403 | 429)
+            && (reason.contains("read_only_allow_delete") || reason.contains("read-only / allow delete"));
+          if error_type == Some("cluster_block_exception") || read_only {
+            if !cluster_block {
+              let (error_type, reason) = safe_block_details(error_type, reason);
+              eprintln!(
+                "WARN Elasticsearch bulk write blocked: status={item_status} type={error_type} reason={reason}"
+              );
+            }
+            cluster_block = true;
+            result.retryable_failures.insert(entry.key.clone());
+            continue;
+          }
           let error = provider_item_write_error(item_status, error_type);
           if matches!(error, RuntimeError::SearchProviderUnavailable) {
             result.retryable_failures.insert(entry.key.clone());
@@ -361,6 +375,13 @@ impl RemoteProvider {
             result.retryable_failures.insert(entry.key.clone());
           }
         }
+      }
+      if cluster_block {
+        result.provider_unavailable = true;
+        for pending in stack {
+          retry_elasticsearch_items(pending, result);
+        }
+        break;
       }
     }
     Ok(())
@@ -445,6 +466,33 @@ impl RemoteProvider {
       request = request.basic_auth(&self.username, Some(&self.password));
     }
     request
+  }
+}
+
+fn safe_block_details<'a>(error_type: Option<&'a str>, reason: &str) -> (&'a str, &'static str) {
+  let error_type = error_type
+    .filter(|kind| kind.len() <= 120 && kind.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+    .unwrap_or("unknown");
+  // The text outside the block description can include index or document names.
+  let reason = [
+    "disk usage exceeded flood-stage watermark, index has read-only-allow-delete block",
+    "index read-only / allow delete (api)",
+    "read_only_allow_delete",
+    "read-only / allow delete",
+    "index write (api)",
+    "state not recovered / initialized",
+  ]
+  .into_iter()
+  .find(|description| reason.contains(description))
+  .unwrap_or("[redacted block description]");
+  (error_type, reason)
+}
+
+fn retry_elasticsearch_items(items: &[EncodedBulkItem], result: &mut BulkBatchResult) {
+  for item in items {
+    if !result.permanent_failures.contains_key(&item.key) {
+      result.retryable_failures.insert(item.key.clone());
+    }
   }
 }
 

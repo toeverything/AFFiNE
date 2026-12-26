@@ -118,9 +118,20 @@ async fn shared_config_file_database_schema_and_runtime_harness() -> AnyResult<(
   let mut runtime = BackendRuntime::new(&handle, Some("test-private-key".to_string()), None, None)?;
   runtime.role = ServerRole::Frontend;
   let storage = crate::runtime::storage_runtime::StorageRuntime::new(&handle)?;
+  runtime.attach_storage_runtime(&storage)?;
   let result: AnyResult<()> = async {
     runtime.start().await.map_err(|error| anyhow!(error.to_string()))?;
     storage.start().await.map_err(|error| anyhow!(error.to_string()))?;
+    let storage_pool = runtime.storage_pool().await?;
+    let backend_pool = runtime.pool().await?;
+    ensure!(std::sync::Arc::ptr_eq(
+      &storage_pool.connect_options(),
+      &storage.shared_pool().lock().await.as_ref().unwrap().connect_options(),
+    ));
+    ensure!(!std::sync::Arc::ptr_eq(
+      &storage_pool.connect_options(),
+      &backend_pool.connect_options(),
+    ));
     let backend_health = runtime.health().await?;
     ensure!(backend_health.started && backend_health.database_connected);
     ensure!(!runtime.config()?.copilot.enabled);
@@ -416,6 +427,7 @@ pub(in crate::runtime) async fn runtime_from_database_url() -> AnyResult<Option<
       payment: Default::default(),
     }))),
     config_reload: Arc::new(Mutex::new(())),
+    storage_pool: Default::default(),
     pool: Arc::new(Mutex::new(Some(pool))),
     embedding_health: Arc::new(RwLock::new(super::EmbeddingHealth::disabled("test", None))),
     object_storage: Arc::new(RwLock::new(Arc::new(server_config.object_storage().clone()))),
@@ -699,6 +711,7 @@ async fn runtime_gate_sql_semantics_are_atomic_and_ttl_bound() {
       config: Arc::new(RwLock::new(runtime.config().unwrap())),
       config_reload: Arc::new(Mutex::new(())),
       pool: Arc::new(Mutex::new(Some(runtime.pool().await.unwrap()))),
+      storage_pool: runtime.storage_pool.clone(),
       embedding_health: Arc::new(RwLock::new(super::EmbeddingHealth::disabled("test", None))),
       object_storage: Arc::new(RwLock::new(runtime.object_storage().unwrap())),
       embedding: Arc::new(Mutex::new(None)),
@@ -2441,7 +2454,7 @@ async fn strict_comment_reservation_rejects_hijack_and_cleans_expired_generation
   assert!(mismatch.to_string().contains("storage final object metadata mismatch"));
   assert!(
     sqlx::query_scalar::<_, bool>(
-      "SELECT deleted_at IS NOT NULL FROM comment_attachments WHERE workspace_id=$1 AND doc_id=$2 AND \
+      "SELECT deleted_at IS NULL FROM comment_attachments WHERE workspace_id=$1 AND doc_id=$2 AND \
        key='metadata-mismatch'",
     )
     .bind(workspace_id)
@@ -2457,7 +2470,7 @@ async fn strict_comment_reservation_rejects_hijack_and_cleans_expired_generation
       .head(&mismatched_locator)
       .await
       .unwrap()
-      .is_none()
+      .is_some()
   );
 }
 

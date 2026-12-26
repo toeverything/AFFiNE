@@ -804,6 +804,8 @@ export class DocModel extends BaseModel {
       FROM workspace_pages
       WHERE workspace_id IN (${Prisma.join(workspaceIds)})
         AND page_id <> workspace_id
+        AND page_id NOT LIKE 'db$%'
+        AND page_id NOT LIKE 'userdata$%'
         AND summary IS NULL
         AND lifecycle_state IS NULL
         ${after ? Prisma.sql`AND (workspace_id, page_id) > (${after.workspaceId}, ${after.docId})` : Prisma.empty}

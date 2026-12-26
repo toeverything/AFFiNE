@@ -4,6 +4,7 @@ use affine_core::{
   access_control::{EntitlementStatus, Plan},
   payment::{CollectionPauseChange, FinancialFact, FinancialKind, FinancialStatus, Provider, ProviderLifecycle},
 };
+use chrono::{DateTime, Duration, Utc};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use super::{
@@ -401,6 +402,27 @@ pub(super) async fn load_collection_pauses(
   Ok(history)
 }
 
+fn invoice_created_at(metadata: &serde_json::Value) -> Option<DateTime<Utc>> {
+  metadata.pointer("/invoice/createdAt")?.as_str()?.parse().ok()
+}
+
+fn bears_on_current_period(
+  cutoff: DateTime<Utc>,
+  kind: FinancialKind,
+  status: FinancialStatus,
+  invoice_created_at: Option<DateTime<Utc>>,
+  occurred_at: Option<DateTime<Utc>>,
+) -> bool {
+  let anchor = match (kind, status) {
+    (FinancialKind::Refund, _) => invoice_created_at.or(occurred_at),
+    (FinancialKind::Dispute, FinancialStatus::Lost) => invoice_created_at.max(occurred_at),
+    (FinancialKind::Invoice, FinancialStatus::Uncollectible) => return true,
+    (FinancialKind::Invoice, _) => invoice_created_at.or(occurred_at),
+    _ => return true,
+  };
+  anchor.is_none_or(|anchor| anchor >= cutoff)
+}
+
 pub(super) fn decide_stored_subscription(
   row: &sqlx::postgres::PgRow,
   financial_rows: &[sqlx::postgres::PgRow],
@@ -411,23 +433,51 @@ pub(super) fn decide_stored_subscription(
   affine_core::payment::FinancialRestriction,
 )> {
   use affine_core::payment::{ProviderSubscriptionFacts, SubscriptionRecurring, decide_subscription};
-  let facts = financial_rows
-    .iter()
-    .map(|row| {
-      let kind = FinancialKind::parse(row.get::<String, _>("object_kind").as_str())
-        .ok_or_else(|| RuntimeError::invalid_state("unknown financial kind"))?;
-      let status = FinancialStatus::parse(row.get::<String, _>("status").as_str())
-        .ok_or_else(|| RuntimeError::invalid_state("unknown financial status"))?;
-      let metadata: serde_json::Value = row.get("metadata");
-      let invoice = metadata
-        .get("invoice")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|_| RuntimeError::invalid_state("invalid invoice financial facts"))?;
-      Ok(FinancialFact { kind, status, invoice })
-    })
-    .collect::<RuntimeResult<Vec<_>>>()?;
+  let recurring = SubscriptionRecurring::parse(row.get("recurring"))
+    .ok_or_else(|| RuntimeError::invalid_state("unknown recurring"))?;
+  let cutoff = if recurring == SubscriptionRecurring::Lifetime {
+    None
+  } else {
+    row
+      .get::<Option<DateTime<Utc>>, _>("period_start")
+      .map(|start| start - Duration::hours(1))
+  };
+  let invoice_times: BTreeMap<&str, DateTime<Utc>> = if cutoff.is_some() {
+    financial_rows
+      .iter()
+      .filter(|row| row.get::<&str, _>("object_kind") == FinancialKind::Invoice.as_str())
+      .filter_map(|row| invoice_created_at(&row.get("metadata")).map(|created_at| (row.get("external_id"), created_at)))
+      .collect()
+  } else {
+    BTreeMap::new()
+  };
+  let mut facts = Vec::with_capacity(financial_rows.len());
+  for row in financial_rows {
+    let kind = FinancialKind::parse(row.get("object_kind"))
+      .ok_or_else(|| RuntimeError::invalid_state("unknown financial kind"))?;
+    let status = FinancialStatus::parse(row.get("status"))
+      .ok_or_else(|| RuntimeError::invalid_state("unknown financial status"))?;
+    let metadata: serde_json::Value = row.get("metadata");
+    if let Some(cutoff) = cutoff {
+      let invoice_time = if kind == FinancialKind::Invoice {
+        invoice_created_at(&metadata)
+      } else {
+        row
+          .get::<Option<&str>, _>("external_invoice_id")
+          .and_then(|id| invoice_times.get(id).copied())
+      };
+      if !bears_on_current_period(cutoff, kind, status, invoice_time, row.get("occurred_at")) {
+        continue;
+      }
+    }
+    let invoice = metadata
+      .get("invoice")
+      .cloned()
+      .map(serde_json::from_value)
+      .transpose()
+      .map_err(|_| RuntimeError::invalid_state("invalid invoice financial facts"))?;
+    facts.push(FinancialFact { kind, status, invoice });
+  }
   let source = ProviderSubscriptionFacts {
     collection_pauses,
     provider: Provider::parse(row.get::<String, _>("provider").as_str())
@@ -435,8 +485,7 @@ pub(super) fn decide_stored_subscription(
     source_id: row.get("source_identity"),
     plan: parse_stored_plan(row.get::<String, _>("plan").as_str())
       .ok_or_else(|| RuntimeError::invalid_state("unknown plan"))?,
-    recurring: SubscriptionRecurring::parse(row.get::<String, _>("recurring").as_str())
-      .ok_or_else(|| RuntimeError::invalid_state("unknown recurring"))?,
+    recurring,
     lifecycle: ProviderLifecycle::parse(row.get::<String, _>("status").as_str())
       .ok_or_else(|| RuntimeError::invalid_state("unknown lifecycle"))?,
     gives_access: row.get("gives_access"),
@@ -452,4 +501,43 @@ pub(super) fn decide_stored_subscription(
     now,
   )
   .map_err(|error| RuntimeError::invalid_state(format!("invalid payment source: {error:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{FinancialKind::*, FinancialStatus::*, *};
+
+  #[test]
+  fn financial_period_anchors() {
+    let cutoff = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let old = Some(cutoff - Duration::seconds(1));
+    let edge = Some(cutoff);
+    let recent = Some(cutoff + Duration::seconds(1));
+    for (kind, status, invoice, occurred, expected) in [
+      (Refund, Succeeded, old, recent, false),
+      (Refund, Succeeded, edge, recent, true),
+      (Refund, Succeeded, None, old, false),
+      (Refund, Succeeded, None, recent, true),
+      (Refund, Succeeded, None, None, true),
+      (Dispute, Open, old, old, true),
+      (Dispute, Lost, old, old, false),
+      (Dispute, Lost, old, recent, true),
+      (Dispute, Lost, recent, old, true),
+      (Dispute, Lost, old, None, false),
+      (Dispute, Lost, None, old, false),
+      (Dispute, Lost, None, None, true),
+      (Dispute, Won, old, old, true),
+      (Invoice, Uncollectible, old, old, true),
+      (Invoice, Void, old, recent, false),
+      (Invoice, Void, None, edge, true),
+      (Invoice, Paid, old, None, false),
+      (Invoice, Paid, None, None, true),
+    ] {
+      assert_eq!(
+        bears_on_current_period(cutoff, kind, status, invoice, occurred),
+        expected,
+        "{kind:?} {status:?} {invoice:?} {occurred:?}"
+      );
+    }
+  }
 }

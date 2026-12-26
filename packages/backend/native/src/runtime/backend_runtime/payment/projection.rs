@@ -103,7 +103,8 @@ pub(super) async fn reconcile_cloud_bindings(
   if !rows.is_empty() {
     let (namespaces, sources) = keys(false);
     let fact_rows = sqlx::query(
-      r#"SELECT f.provider_namespace,f.source_identity,f.object_kind,f.status,f.metadata
+      r#"SELECT f.provider_namespace,f.source_identity,f.object_kind,f.status,f.external_id,
+                f.external_invoice_id,f.occurred_at,f.metadata
          FROM unnest($1::text[], $2::text[]) AS s(provider_namespace,source_identity)
          JOIN payment_financial_facts f USING (provider_namespace,source_identity)
          ORDER BY f.provider_namespace,f.source_identity,f.object_kind,f.external_id FOR UPDATE OF f"#,
@@ -215,7 +216,7 @@ pub(super) async fn reconcile_cloud_bindings(
       let paid_from = selected
         .then(|| candidate.paid_ai_from(source.trial_end, now))
         .flatten();
-      upsert(
+      let id = upsert(
         tx,
         EntitlementWrite {
           target: &target,
@@ -245,6 +246,30 @@ pub(super) async fn reconcile_cloud_bindings(
         now,
       )
       .await?;
+      sqlx::query(
+        r#"UPDATE entitlements
+           SET status='expired', updated_at=$4,
+               metadata=metadata || jsonb_build_object(
+                 'supersededFrom', status, 'supersededAt', $4::timestamptz, 'supersededBy', $5::text)
+           WHERE target_type=$1 AND target_id=$2 AND plan=$3
+             AND source='cloud_subscription' AND subject_id NOT LIKE 'payment:%'
+             AND NOT (metadata ? 'providerNamespace') AND status IN ('active', 'grace')
+             AND ((status='active' AND expires_at <= $4)
+               OR (status='grace' AND (grace_until IS NULL OR grace_until <= $4))
+               OR ($6 AND COALESCE(metadata->>'subscriptionId', metadata->>'providerSubscriptionId')=$7
+                 AND (NOT (metadata ?& ARRAY['subscriptionId','providerSubscriptionId'])
+                   OR metadata->>'subscriptionId'=metadata->>'providerSubscriptionId')))"#,
+      )
+      .bind(target_type)
+      .bind(target_id)
+      .bind(subscription.access.plan.as_str())
+      .bind(now)
+      .bind(&id)
+      .bind(selected && !conflicted)
+      .bind(&source.id)
+      .execute(&mut **tx)
+      .await
+      .map_err(|error| RuntimeError::database("expire superseded cloud entitlements", error))?;
     }
   }
   Ok(())

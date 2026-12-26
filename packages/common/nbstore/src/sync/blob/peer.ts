@@ -1,13 +1,22 @@
+import { digest } from 'lib0/hash/sha256';
 import { filter, Observable, ReplaySubject, share, Subject } from 'rxjs';
 
 import type { BlobRecord, BlobSource, BlobStorage } from '../../storage';
 import {
+  BlobInvalidError,
   isSourceScopedBlobStorage,
   OverCapacityError,
   OverSizeError,
 } from '../../storage';
 import type { BlobSyncStorage } from '../../storage/blob-sync';
 import { MANUALLY_STOP, throwIfAborted } from '../../utils/throw-if-aborted';
+
+const UPLOAD_INTERVAL_MS = 15_000;
+const MAX_UPLOAD_RETRY_DELAY_MS = 5 * 60_000;
+
+type UploadFailure =
+  | { mime: string; hash: Uint8Array }
+  | { delay: number; retryAt: number };
 
 export interface BlobSyncPeerState {
   uploading: number;
@@ -27,6 +36,7 @@ export interface BlobSyncPeerBlobState {
 
 export class BlobSyncPeer {
   private readonly status = new BlobSyncPeerStatus();
+  private readonly uploadFailures = new Map<string, UploadFailure>();
 
   get peerState$() {
     return this.status.peerState$;
@@ -192,6 +202,9 @@ export class BlobSyncPeer {
       return existing;
     }
 
+    const previousFailure = this.uploadFailures.get(blob.key);
+    this.uploadFailures.delete(blob.key);
+
     const promise = (async () => {
       this.status.markBlobToUpload(blob.key);
       // mark the blob as uploading
@@ -214,6 +227,26 @@ export class BlobSyncPeer {
       } catch (err) {
         if (err === MANUALLY_STOP) {
           throw err;
+        }
+        if (err instanceof BlobInvalidError && err.permanent) {
+          this.uploadFailures.set(blob.key, {
+            mime: blob.mime,
+            hash: digest(blob.data),
+          });
+        } else if (
+          !(err instanceof OverCapacityError || err instanceof OverSizeError) &&
+          !signal?.aborted
+        ) {
+          const delay = Math.min(
+            previousFailure && 'delay' in previousFailure
+              ? previousFailure.delay * 2
+              : UPLOAD_INTERVAL_MS,
+            MAX_UPLOAD_RETRY_DELAY_MS
+          );
+          this.uploadFailures.set(blob.key, {
+            delay,
+            retryAt: Date.now() + delay,
+          });
         }
         if (err instanceof OverCapacityError) {
           // mark the remote storage as over capacity, this will stop the upload loop
@@ -251,7 +284,7 @@ export class BlobSyncPeer {
         console.warn('Blob full upload error, retry in 15s', err);
       }
       // wait for 15s before next loop
-      await waitForRetry(15000, signal);
+      await waitForRetry(UPLOAD_INTERVAL_MS, signal);
       if (signal?.aborted) {
         return;
       }
@@ -280,10 +313,18 @@ export class BlobSyncPeer {
         blob.key
       );
       if (uploadedAt === null) {
-        needUpload.push(blob.key);
+        const failure = this.uploadFailures.get(blob.key);
+        if (
+          !failure ||
+          !('retryAt' in failure) ||
+          failure.retryAt <= Date.now()
+        ) {
+          needUpload.push(blob.key);
+        }
       } else {
         // if the blob has uploaded, we clear its states flags here.
         // this ensures that the sync status seen by the user is clean.
+        this.uploadFailures.delete(blob.key);
         this.status.blobStateClear(blob.key);
       }
     }
@@ -295,7 +336,10 @@ export class BlobSyncPeer {
     // mark all blobs as will upload
     for (const blobKey of needUpload) {
       this.status.markBlobToUpload(blobKey);
-      this.status.blobWillUpload(blobKey);
+      const failure = this.uploadFailures.get(blobKey);
+      if (!failure || !('hash' in failure)) {
+        this.status.blobWillUpload(blobKey);
+      }
     }
 
     try {
@@ -305,7 +349,18 @@ export class BlobSyncPeer {
         }
         const data = await this.local.get(blobKey);
         throwIfAborted(signal);
-        if (data) {
+        const failure = this.uploadFailures.get(blobKey);
+        if (
+          data &&
+          !(
+            failure &&
+            'hash' in failure &&
+            failure.mime === data.mime &&
+            digest(data.data).every(
+              (byte, index) => byte === failure.hash[index]
+            )
+          )
+        ) {
           try {
             await this.uploadBlob(data, false, signal);
           } catch (err) {

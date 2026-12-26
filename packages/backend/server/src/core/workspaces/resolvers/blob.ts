@@ -431,6 +431,26 @@ export class WorkspaceBlobResolver {
     const reservation = await this.runtime
       .reserveStorageQuotaV1(input)
       .catch(error => {
+        const message = (
+          error instanceof Error ? error.message : String(error)
+        ).replace(/^\[affine-runtime:runtime_error\]\s*/, '');
+        if (
+          [
+            'blob size mismatch',
+            'blob mime mismatch',
+            'storage key is deleted',
+            'storage key is not reusable',
+            'invalid storage reservation',
+            'storage final object metadata mismatch',
+          ].includes(message)
+        ) {
+          this.logger.warn({
+            message: 'Blob upload reservation rejected',
+            ...input,
+            reason: message,
+          });
+          throw new BlobInvalid(message);
+        }
         this.logger.error(
           { message: 'Failed to reserve blob upload', ...input },
           error

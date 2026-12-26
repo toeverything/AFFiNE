@@ -17,7 +17,9 @@ pub(in crate::runtime::backend_runtime) async fn finalize_reservation(
 ) -> RuntimeResult<bool> {
   let pool = runtime.pool().await?;
   let final_locator = final_storage_locator(&input.kind, &input.workspace_id, input.doc_id.as_deref(), &input.key)?;
-  let mut operation = StorageOperation::acquire(&pool, &input.workspace_id, Some(final_locator.key.as_str())).await?;
+  let storage_pool = runtime.storage_pool().await?;
+  let mut operation =
+    StorageOperation::acquire(&storage_pool, &input.workspace_id, Some(final_locator.key.as_str())).await?;
   let deployment = runtime.config()?.deployment;
   let authorizer = PermissionAuthorizer::with_telemetry(pool.clone(), deployment, runtime.permission_telemetry.clone());
   let resource = storage_resource(&input.kind)?;

@@ -137,6 +137,7 @@ export declare class BackendRuntime {
   migrateWorkspaceLifecycleV1(input: WorkspaceLifecycleMigrationInputV1): Promise<boolean>
   getWorkspaceStateV1(workspaceId: string, actorUserId: string): Promise<any>
   constructor(serverConfig: ServerConfigHandle, privateKey?: string | undefined | null, permissionTelemetry?: (((err: Error | null, arg: string) => void)) | undefined | null, invalidationEvents?: (((err: Error | null, arg: string) => void)) | undefined | null)
+  attachStorageRuntime(runtime: StorageRuntime): void
 }
 
 export declare class CopilotStreamHandle {

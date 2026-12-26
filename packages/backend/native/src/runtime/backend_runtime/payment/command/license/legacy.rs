@@ -45,8 +45,7 @@ impl PaymentRuntime {
     license_key: &str,
     validate_key: &str,
   ) -> RuntimeResult<Value> {
-    validate_identity(license_key, "license")?;
-    validate_uuid(validate_key, "license validate key")?;
+    validate_identity(license_key, "license").map_err(|_| RuntimeError::invalid_state("license_not_found"))?;
     let namespace = canonical_namespace(self.stripe()?.namespace())?;
     let connection = license_connection(self, license_key, &namespace).await?;
     connection
@@ -61,12 +60,13 @@ impl PaymentRuntime {
         if license.get::<Option<String>, _>("workspace_id").is_some() {
           return Err(RuntimeError::invalid_state("license_protocol_upgraded"));
         }
-        if license.get::<Option<DateTime<Utc>>, _>("installed_at").is_none()
+        let subscription = active_license_subscription(&mut tx, license_key, &namespace).await?;
+        if validate_uuid(validate_key, "license validate key").is_err()
+          || license.get::<Option<DateTime<Utc>>, _>("installed_at").is_none()
           || license.get::<Option<String>, _>("validate_key").as_deref() != Some(validate_key)
         {
           return Err(RuntimeError::invalid_state("invalid_validate_key"));
         }
-        let subscription = active_license_subscription(&mut tx, license_key, &namespace).await?;
         let response = legacy_response(subscription, validate_key.to_string())?;
         tx.commit()
           .await
@@ -98,7 +98,16 @@ impl PaymentRuntime {
             .await
             .map_err(|error| RuntimeError::database("deactivate legacy license", error))?;
         if updated.rows_affected() != 1 {
-          return Err(RuntimeError::invalid_state("license_protocol_upgraded"));
+          let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM licenses WHERE key=$1)")
+            .bind(license_key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| RuntimeError::database("read legacy license for deactivation", error))?;
+          return Err(RuntimeError::invalid_state(if exists {
+            "license_protocol_upgraded"
+          } else {
+            "license_not_found"
+          }));
         }
         tx.commit()
           .await
@@ -122,4 +131,52 @@ fn legacy_response(subscription: ActiveLicenseSubscription, validate_key: String
       "endAt": end.timestamp_millis(),
     },
   }))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use zeroize::Zeroizing;
+
+  use super::*;
+  use crate::runtime::{Deployment, PaymentRuntimeConfig, StripeRuntimeConfig};
+
+  #[tokio::test]
+  async fn missing_legacy_license_takes_precedence_over_validate_key() -> anyhow::Result<()> {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+      return Ok(());
+    };
+    let fixture = uuid::Uuid::new_v4().to_string();
+    let runtime = PaymentRuntime::new(
+      &database_url,
+      &PaymentRuntimeConfig {
+        enabled: true,
+        stripe: Some(StripeRuntimeConfig {
+          api_key: Arc::new(Zeroizing::new("stripe-secret".to_string())),
+          webhook_key: Arc::new(Zeroizing::new("webhook-secret".to_string())),
+          account_id: format!("acct_fixture_{fixture}"),
+          live: false,
+        }),
+        revenuecat: None,
+      },
+      Deployment::Cloud,
+      "fake-mail-hash-seed",
+    )
+    .await?;
+
+    let placeholder = format!("test-license-{fixture}");
+    for license in [placeholder.as_str(), fixture.as_str()] {
+      for validate_key in ["", "malformed", fixture.as_str()] {
+        let error = runtime
+          .check_legacy_license_health(license, validate_key)
+          .await
+          .unwrap_err();
+        assert_eq!(error.to_string(), "license_not_found");
+      }
+    }
+    let error = runtime.deactivate_legacy_license(&placeholder).await.unwrap_err();
+    assert_eq!(error.to_string(), "license_not_found");
+    Ok(())
+  }
 }

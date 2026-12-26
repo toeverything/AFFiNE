@@ -32,12 +32,12 @@ pub(super) async fn lock_seat_rows(
 ) -> Result<String> {
   let owner_id = workspace_owner(tx, workspace_id).await?;
   let users = user_ids.chain(std::iter::once(owner_id.clone())).collect::<Vec<_>>();
-  sqlx::query("SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR UPDATE")
+  sqlx::query("SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE")
     .bind(users)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| RuntimeError::database("lock workspace seat users", error))?;
-  sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+  sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR NO KEY UPDATE")
     .bind(workspace_id)
     .fetch_one(&mut **tx)
     .await

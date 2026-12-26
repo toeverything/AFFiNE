@@ -559,7 +559,7 @@ mod tests {
     StorageRuntime {
       config: std::sync::RwLock::new(config),
       server_config: Arc::new(crate::runtime::config::ServerConfig::open(&config_path, None).unwrap()),
-      pool: tokio::sync::Mutex::new(None),
+      pool: Arc::new(tokio::sync::Mutex::new(None)),
     }
   }
 

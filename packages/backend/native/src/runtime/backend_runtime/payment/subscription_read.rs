@@ -154,6 +154,7 @@ pub(super) async fn list_subscriptions(
          SELECT e.*, CASE WHEN e.plan='lifetime_pro' THEN 'pro' ELSE e.plan END AS plan_family
          FROM entitlements e
          WHERE e.target_type=$1 AND e.target_id=$2 AND e.source='cloud_subscription'
+           AND NOT (e.status='expired' AND e.metadata ? 'supersededBy')
            AND (($1='user' AND e.plan IN ('pro','lifetime_pro','ai')) OR ($1='workspace' AND e.plan='team'))
        ), bindings AS (
          SELECT plan_family,bound_provider_namespace,bound_source_identity,conflicted

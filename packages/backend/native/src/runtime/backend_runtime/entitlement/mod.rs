@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 mod byok;
 pub(super) use byok::{ByokEntitlementLookup, load_byok_entitlement};
 mod license;
@@ -21,7 +23,7 @@ pub(super) use mutation::{
   EntitlementWrite, RuntimeEntitlementTarget, apply_transitions, change_invalidations, lock_sources, lock_targets,
   publish_changes, transition_before, upsert,
 };
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::{
   BackendRuntime, InvalidationHintV1, RuntimeError, RuntimeResult, entitlement_input_error, parse_quantity,
@@ -45,6 +47,7 @@ pub(super) struct ChargeSubject {
   pub(super) grant: AccessGrant,
 }
 
+#[derive(sqlx::FromRow)]
 struct EntitlementRow {
   source: String,
   status: String,
@@ -61,7 +64,7 @@ async fn entitlement_rows(
   target_type: &str,
   target_id: &str,
 ) -> RuntimeResult<Vec<EntitlementRow>> {
-  let rows = sqlx::query(
+  sqlx::query_as(
     r#"SELECT source, status, plan, quantity, starts_at, expires_at, grace_until, signed_payload FROM entitlements
        WHERE target_type=$1 AND target_id=$2
        ORDER BY updated_at DESC"#,
@@ -70,19 +73,53 @@ async fn entitlement_rows(
   .bind(target_id)
   .fetch_all(&mut **tx)
   .await
-  .map_err(|error| RuntimeError::database("load strict quota entitlement", error))?;
+  .map_err(|error| RuntimeError::database("load strict quota entitlement", error))
+}
+
+pub(super) async fn owner_charged_workspaces(
+  tx: &mut Transaction<'_, Postgres>,
+  deployment: Deployment,
+  subject: &ChargeSubject,
+  now: DateTime<Utc>,
+) -> RuntimeResult<Vec<String>> {
+  #[derive(sqlx::FromRow)]
+  struct WorkspaceEntitlement {
+    target_id: String,
+    #[sqlx(flatten)]
+    entitlement: EntitlementRow,
+  }
+
+  let owned: Vec<String> = sqlx::query_scalar(
+    "SELECT workspace_id FROM workspace_members WHERE user_id=$1 AND role='owner' AND state='active'",
+  )
+  .bind(&subject.owner_id)
+  .fetch_all(&mut **tx)
+  .await
+  .map_err(|error| RuntimeError::database("load owner charge workspaces", error))?;
+  if owned.is_empty() {
+    return Ok(owned);
+  }
+
+  let rows = sqlx::query_as::<_, WorkspaceEntitlement>(
+    "SELECT target_id,source,status,plan,quantity,starts_at,expires_at,grace_until,signed_payload
+     FROM entitlements WHERE target_type='workspace' AND target_id=ANY($1)
+     ORDER BY target_id,updated_at DESC",
+  )
+  .bind(&owned)
+  .fetch_all(&mut **tx)
+  .await
+  .map_err(|error| RuntimeError::database("load owner workspace entitlements", error))?;
+  let mut by_workspace: HashMap<String, Vec<EntitlementRow>> = HashMap::new();
+  for row in rows {
+    by_workspace.entry(row.target_id).or_default().push(row.entitlement);
+  }
   Ok(
-    rows
+    owned
       .into_iter()
-      .map(|row| EntitlementRow {
-        source: row.get("source"),
-        status: row.get("status"),
-        plan: row.get("plan"),
-        quantity: row.get("quantity"),
-        starts_at: row.get("starts_at"),
-        expires_at: row.get("expires_at"),
-        grace_until: row.get("grace_until"),
-        signed_payload: row.get("signed_payload"),
+      .filter(|id| {
+        let rows = by_workspace.get(id).map_or(&[][..], Vec::as_slice);
+        let grant = resolve_grant(deployment, id, rows, now, TargetType::Workspace);
+        resolve_quota_subject(&grant, &subject.grant).subject == QuotaSubject::Owner
       })
       .collect(),
   )

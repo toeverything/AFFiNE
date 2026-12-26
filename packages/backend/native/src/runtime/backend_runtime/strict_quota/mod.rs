@@ -23,8 +23,8 @@ pub(super) use reservation_finalize::finalize_reservation;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::{
-  BackendRuntime, ChargeSubject, RuntimeError, RuntimeResult, invalidation::InvalidationHintV1, load_decision_time,
-  resolve_quota_charge, resolve_workspace_entitlement,
+  BackendRuntime, ChargeSubject, RuntimeError, RuntimeResult, entitlement::owner_charged_workspaces,
+  invalidation::InvalidationHintV1, load_decision_time, resolve_quota_charge,
 };
 
 pub(super) async fn occupied_seats<'e>(executor: impl PgExecutor<'e>, workspace_id: &str) -> RuntimeResult<i64> {
@@ -75,22 +75,7 @@ pub(super) async fn storage_usage(
   let workspaces = if subject.subject == QuotaSubject::Workspace {
     vec![workspace_id.to_string()]
   } else {
-    let owned: Vec<String> = sqlx::query_scalar(
-      "SELECT workspace_id FROM workspace_members WHERE user_id=$1 AND role='owner' AND state='active' ORDER BY \
-       workspace_id",
-    )
-    .bind(&subject.owner_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|e| RuntimeError::database("load owner charge workspaces", e))?;
-    let mut charged = Vec::new();
-    for id in owned {
-      let grant = resolve_workspace_entitlement(tx, deployment, &id, now).await?;
-      if affine_core::access_control::resolve_quota_subject(&grant, &subject.grant).subject == QuotaSubject::Owner {
-        charged.push(id);
-      }
-    }
-    charged
+    owner_charged_workspaces(tx, deployment, subject, now).await?
   };
   storage_usage_for_workspaces(tx, &workspaces, now).await
 }

@@ -557,7 +557,7 @@ mod tests {
         },
       }),
       server_config: Arc::new(ServerConfig::open(&config_path, None)?),
-      pool: Mutex::new(Some(pool.clone())),
+      pool: Arc::new(Mutex::new(Some(pool.clone()))),
     };
     let suffix = Uuid::new_v4().simple().to_string();
     let workspace_id = format!("blob-cleanup-ws-{suffix}");
