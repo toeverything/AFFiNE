@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use ui::{AnyElement, Hsla, PathBuilder, Pixels, Point, canvas, point, prelude::*, px};
 
-use super::{EdgelessCamera, SpatialItemInfo, SpatialItemKind, WorldRect, rotate_point_around};
+use super::{EdgelessCamera, SpatialItemInfo, WorldRect, rotate_point_around};
 
 pub(super) fn paint_hover_outline(
     camera: EdgelessCamera,
@@ -14,10 +14,7 @@ pub(super) fn paint_hover_outline(
 ) -> AnyElement {
     let item = &items[index];
     if item.polyline.len() < 2 {
-        let title = item
-            .title_pill_rect
-            .filter(|_| item.kind == SpatialItemKind::Group);
-        return paint_rect_outline(camera, item.rect, item.rotate_deg, title, 1.0, color);
+        return paint_rect_outline(camera, item.rect, item.rotate_deg, 1.0, color);
     }
     outline_canvas(camera, 1.0, color, move |path, project| {
         let mut points = items[index].polyline.iter().copied().map(project);
@@ -34,7 +31,6 @@ pub(super) fn paint_rect_outline(
     camera: EdgelessCamera,
     rect: WorldRect,
     rotation: f32,
-    title: Option<WorldRect>,
     width: f32,
     color: Hsla,
 ) -> AnyElement {
@@ -43,17 +39,10 @@ pub(super) fn paint_rect_outline(
     let right = rect.right();
     let y = rect.y;
     let bottom = rect.bottom();
-    let padding = width / camera.zoom;
-    let (start, end) = title.map_or((x, x), |title| {
-        (
-            (title.right() + padding).clamp(x, right),
-            (title.x - padding).clamp(x, right),
-        )
-    });
     outline_canvas(camera, width, color, move |path, project| {
         let project = |x, y| project(rotate_point_around(x, y, cx, cy, rotation));
-        path.move_to(project(start, y));
-        for (x, y) in [(right, y), (right, bottom), (x, bottom), (x, y), (end, y)] {
+        path.move_to(project(x, y));
+        for (x, y) in [(right, y), (right, bottom), (x, bottom), (x, y)] {
             path.line_to(project(x, y));
         }
     })

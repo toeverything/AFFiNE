@@ -77,15 +77,10 @@ pub fn build_edgeless_authoring_overlay(
                 .is_some_and(|ed| matches!(ed.target, super::LabelTarget::Connector { .. }));
         let visible_box =
             x0 >= 0.0 && y0 >= 0.0 && x0 + w <= viewport_width && y0 + h <= viewport_height;
-        let title = single
-            .filter(|item| item.kind == SpatialItemKind::Group)
-            .and_then(|item| item.title_pill_rect);
         if !hide_selection_box {
-            let painted_outline = rot_deg.abs() > 1e-3 || title.is_some();
+            let painted_outline = rot_deg.abs() > 1e-3;
             if painted_outline {
-                elements.push(paint_rect_outline(
-                    camera, sel_box, rot_deg, title, 2.0, brand,
-                ));
+                elements.push(paint_rect_outline(camera, sel_box, rot_deg, 2.0, brand));
             }
             let mut box_el = div()
                 .absolute()

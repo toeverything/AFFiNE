@@ -175,7 +175,9 @@ impl Item {
                     label_transform.translate(ui::point(ScaledPixels(dx), ScaledPixels(dy)));
             }
             window.with_paint_transformation(label_transform, |window| {
-                if let Some((pill, color)) = label.pill {
+                if let Some((pill, color)) = label.pill
+                    && !color.is_transparent()
+                {
                     window.paint_quad(ui::fill(pill.ui(), color).corner_radii(px(5.)));
                 }
                 let mut paint = |window: &mut Window| {

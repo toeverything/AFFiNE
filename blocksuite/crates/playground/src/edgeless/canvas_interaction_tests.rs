@@ -119,7 +119,7 @@ pub(super) fn release(position: ui::Point<ui::Pixels>) -> ui::MouseUpEvent {
     }
 }
 
-fn drag(
+pub(super) fn drag(
     v: &mut crate::PlaygroundView,
     w: &mut ui::Window,
     cx: &mut ui::Context<crate::PlaygroundView>,
@@ -374,86 +374,6 @@ fn pasted_urls_create_surface_cards_and_card_actions_follow_pointer_hits() {
         })
     })
     .unwrap();
-}
-
-#[test]
-fn group_title_and_intersecting_empty_frame_select_without_capturing_filled_frames() {
-    let (_, app, win, hw) = start_edgeless_toolbar_view();
-    app.update(|cx| {
-        win.update(cx, |v, w, cx| {
-            for (from, to, id, selected) in [
-                ((1190., 410.), (1120., 465.), "frame-empty", true),
-                ((1160., 75.), (1060., 110.), "frame-outer", false),
-            ] {
-                drag(v, w, cx, from, to);
-                assert_eq!(
-                    v.edgeless.authoring.selection.contains(id),
-                    selected,
-                    "{id}"
-                );
-            }
-            v.edgeless_set_selection(["shape-a".into(), "shape-b".into()], cx);
-            assert!(v.edgeless_group_selection(cx));
-        })
-    })
-    .unwrap();
-    hw.request_frame();
-    let (id, pos) = app
-        .update(|cx| {
-            win.update(cx, |v, w, cx| {
-                let group = v.edgeless.authoring.single_selected().unwrap();
-                let id = group.id.clone();
-                let pos = pointer(v, w, group.title_pill_rect.unwrap().center());
-                v.edgeless_set_selection([], cx);
-                (id, pos)
-            })
-        })
-        .unwrap();
-    let pill_pixels = || {
-        hw.request_frame();
-        app.update(|cx| {
-            win.update(cx, |_, w, _| {
-                let image = w.render_to_image().unwrap();
-                image::imageops::crop_imm(
-                    &image,
-                    f32::from(pos.x) as u32 - 10,
-                    f32::from(pos.y) as u32 - 6,
-                    20,
-                    12,
-                )
-                .to_image()
-            })
-        })
-        .unwrap()
-    };
-    let idle = pill_pixels();
-    app.update(|cx| {
-        win.update(cx, |v, w, cx| {
-            v.on_edgeless_pointer_move(
-                &ui::MouseMoveEvent {
-                    position: pos,
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                },
-                w,
-                cx,
-            );
-            assert_eq!(v.edgeless.authoring.hovered_item.as_ref(), Some(&id));
-        })
-    })
-    .unwrap();
-    assert_ne!(idle, pill_pixels());
-    save_evidence(&app, win, "r30-group-hover.png");
-    app.update(|cx| {
-        win.update(cx, |v, w, cx| {
-            v.on_edgeless_left_down(&press(pos, 1), w, cx);
-            v.on_edgeless_left_up(&release(pos), w, cx);
-            assert_eq!(v.edgeless.authoring.selection.first(), Some(&id));
-        })
-    })
-    .unwrap();
-    frame(&app, win, &hw);
-    save_evidence(&app, win, "r30-group-selected.png");
 }
 
 #[test]

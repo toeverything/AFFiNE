@@ -23,7 +23,9 @@ fn project_frame_obstacles(
 ) -> Vec<ProjectedFrame> {
     let mut frames = Vec::new();
     for item in authoring.painted_items.iter() {
-        if item.kind != SpatialItemKind::Frame {
+        let has_external_title = item.kind == SpatialItemKind::Frame
+            || (item.kind == SpatialItemKind::Group && item.title_pill_rect.is_some());
+        if !has_external_title {
             continue;
         }
         let ftl = camera.world_to_screen(point(px(item.rect.x), px(item.rect.y)), vp_origin);
@@ -282,7 +284,7 @@ fn connector_avoidance_obstacles(
                     obstacles.push(rect);
                 }
             }
-            SpatialItemKind::Frame => {
+            SpatialItemKind::Frame | SpatialItemKind::Group => {
                 if let Some(pill) = item.title_pill_rect {
                     let tl = camera.world_to_screen(point(px(pill.x), px(pill.y)), origin);
                     let br =
@@ -298,7 +300,7 @@ fn connector_avoidance_obstacles(
                     }
                 }
             }
-            SpatialItemKind::Connector | SpatialItemKind::Group => {}
+            SpatialItemKind::Connector => {}
         }
     }
     if let Some(header) = extra_header

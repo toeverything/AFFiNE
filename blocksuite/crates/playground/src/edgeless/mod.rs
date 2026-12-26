@@ -55,6 +55,8 @@ mod element_toolbar_media_actions;
 #[cfg(test)]
 mod frame_title_zorder_tests;
 mod gestures;
+#[cfg(test)]
+mod group_interaction_tests;
 mod group_ops;
 mod inline_edit;
 mod label_hit;

@@ -98,6 +98,16 @@ impl Shell {
         self.update(|_, window, _| window.frame_snapshot().elements.contains_key(id))
     }
 
+    fn scroll_to_block(&self, block_id: &str) {
+        let editor = self.pane_editor();
+        self.update(|_, _, cx| {
+            editor.update(cx, |view, cx| {
+                assert!(view.scroll_to_block(block_id, cx), "missing {block_id}");
+            });
+        });
+        self.frame();
+    }
+
     fn click(&self, id: &str) {
         let center = self.center_of(id);
         self.window.simulate_click(center);
@@ -474,6 +484,7 @@ fn surface_ref_click_selects_block_and_every_open_path_selects_its_target() {
         ] {
             for path in ["active_view", "split_view", "new_tab", "center_peek"] {
                 reset(&ui);
+                ui.scroll_to_block(block);
                 ui.click(&format!("page.block.{block}"));
                 let editor = ui.pane_editor();
                 ui.update(|shell, window, cx| {
@@ -538,6 +549,7 @@ fn surface_ref_click_selects_block_and_every_open_path_selects_its_target() {
 
         // `Copy original link` writes the Edgeless link with the target id.
         reset(&ui);
+        ui.scroll_to_block("sr-group");
         ui.click("page.block.sr-group");
         ui.click("overlay.embed_toolbar.more");
         ui.click("overlay.embed_toolbar.more.copy_link");

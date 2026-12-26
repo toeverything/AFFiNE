@@ -23,7 +23,9 @@ use super::{
 };
 
 const MIN_CARD_HEIGHT: f32 = 96.0;
-const MAX_CARD_HEIGHT: f32 = 560.0;
+/// Safety cap against malformed CRDT bounds (e.g. `1 x 100_000`); normal diagrams follow
+/// BlockSuite `0.27.5` `surface-ref-block.ts:396` (`aspectRatio: w / h`) without a 560 px clamp.
+const MAX_CARD_HEIGHT: f32 = 4096.0;
 const FALLBACK_CARD_HEIGHT: f32 = 160.0;
 const NON_FRAME_PAD: f32 = 20.0;
 const SURFACE_REF_MARGIN: f32 = 10.0;
@@ -575,5 +577,23 @@ impl FlowPass<'_> {
             };
             layers.blocks.push((&spatial.id, Some(prim)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_ref_aspect_height_matches_js_without_560px_clamp_and_caps_malformed_bounds() {
+        // 752 px page width with a 1000 x 757 diagram expects 569 px (JS `aspectRatio = w / h`),
+        // not clamped to 560 px.
+        assert_eq!(aspect_card_height(752.0, 1000.0, 757.0), 569.0);
+        // Normal tall portrait diagram keeps its exact aspect height.
+        assert_eq!(aspect_card_height(752.0, 600.0, 900.0), 1128.0);
+        // Malformed extreme aspect ratio still clamps safely at `MAX_CARD_HEIGHT`.
+        assert_eq!(aspect_card_height(752.0, 2.0, 100_000.0), MAX_CARD_HEIGHT);
+        // Very wide strip clamps at `MIN_CARD_HEIGHT`.
+        assert_eq!(aspect_card_height(752.0, 10_000.0, 10.0), MIN_CARD_HEIGHT);
     }
 }

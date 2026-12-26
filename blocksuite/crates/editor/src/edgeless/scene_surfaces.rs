@@ -246,7 +246,8 @@ fn patch_live_items(
                 let [x, y, w, h] = layout.item_local_xywh(i);
                 geom.0 = match (ov, base.kind) {
                     (Some(o), _) => o.rect,
-                    (None, SpatialItemKind::Connector | SpatialItemKind::Group) => {
+                    (None, SpatialItemKind::Connector) => world_rect(layout.item_bounds(i)),
+                    (None, SpatialItemKind::Group) if layout.group_id(i).is_none() => {
                         world_rect(layout.item_bounds(i))
                     }
                     (None, _) => WorldRect::new(x as f32, y as f32, w as f32, h as f32),
@@ -702,7 +703,11 @@ pub(super) fn resolve_surfaces_and_items(
                         (SpatialItemKind::Highlighter, local_rect)
                     }
                     SurfaceElementKind::Text(_) => (SpatialItemKind::SurfaceText, local_rect),
-                    SurfaceElementKind::Group { .. } | SurfaceElementKind::Mindmap(_) => {
+                    SurfaceElementKind::Group { .. } => {
+                        has_groups = true;
+                        (SpatialItemKind::Group, local_rect)
+                    }
+                    SurfaceElementKind::Mindmap(_) => {
                         has_groups = true;
                         (SpatialItemKind::Group, bounds_rect)
                     }
