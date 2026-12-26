@@ -50,16 +50,12 @@ internal class AffineInputConnection(
         // Past the replay window the heuristics below would drop a region and insert nextText
         // after it. HeliBoard re-marks a word after a paragraph merge and then shrinks it on
         // backspace with setComposingText, so replace the region instead.
-        if (!isComposingTextActive && replay.isExternalRegionPastReplayWindow()) {
-            val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
-                super.getTextBeforeCursor(length, 0)
-            }
-            if (regionText != null) {
-                composingText = regionText
-                isComposingTextActive = true
-                replay.clearExternalRegion()
-                return applyComposingText(nextText)
-            }
+        if (
+            !isComposingTextActive &&
+                replay.isExternalRegionPastReplayWindow() &&
+                adoptExternalRegionAtCursor()
+        ) {
+            return applyComposingText(nextText)
         }
 
         if (replay.shouldAdoptExternalRegionForReplacement(nextText)) {
@@ -111,20 +107,16 @@ internal class AffineInputConnection(
 
         // A commit after setComposingRegion replaces that region. Separators keep their append
         // semantics, as they do for an active composition below.
-        if (!isComposingTextActive && !isWordBoundaryCommit(committedText)) {
-            val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
-                super.getTextBeforeCursor(length, 0)
-            }
-            if (regionText != null) {
-                composingText = regionText
-                isComposingTextActive = true
-                replay.clearExternalRegion()
-                // HeliBoard deletes the last letter of a word with an empty commit.
-                if (committedText.isEmpty()) {
-                    val result = applyComposingText(committedText, newCursorPosition)
-                    resetComposingText()
-                    return result
-                }
+        if (
+            !isComposingTextActive &&
+                !isWordBoundaryCommit(committedText) &&
+                adoptExternalRegionAtCursor()
+        ) {
+            // HeliBoard deletes the last letter of a word with an empty commit.
+            if (committedText.isEmpty()) {
+                val result = applyComposingText(committedText, newCursorPosition)
+                resetComposingText()
+                return result
             }
         }
 
@@ -267,6 +259,18 @@ internal class AffineInputConnection(
             replay.clearExternalRegion()
         }
         return super.sendKeyEvent(event)
+    }
+
+    // Adopts the region from setComposingRegion as the composing text.
+    private fun adoptExternalRegionAtCursor(): Boolean {
+        val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
+            super.getTextBeforeCursor(length, 0)
+        } ?: return false
+
+        composingText = regionText
+        isComposingTextActive = true
+        replay.clearExternalRegion()
+        return true
     }
 
     private fun applyComposingText(nextText: String, newCursorPosition: Int = 1): Boolean {
