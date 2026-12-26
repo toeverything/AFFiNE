@@ -1,6 +1,7 @@
 package app.affine.pro
 
 import android.view.KeyEvent
+import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
@@ -24,12 +25,13 @@ internal class AffineInputConnection(
 
     override fun setComposingRegion(start: Int, end: Int): Boolean {
         consumeClearRequest()
-        val regionText = getTextForRegion(start, end)
+        val region = getRegionSnapshot(start, end)
 
         val nextComposingText = replay.updateComposingRegion(
-            regionText,
+            region.text,
             composingText,
             isComposingTextActive,
+            regionEndCursor = region.endCursor,
         )
         if (nextComposingText != null) {
             composingText = nextComposingText
@@ -90,6 +92,25 @@ internal class AffineInputConnection(
                 return true
             }
             replay.clearExternalRegion()
+        }
+
+        // A commit after setComposingRegion replaces that region. Separators keep their append
+        // semantics, as they do for an active composition below.
+        if (!isComposingTextActive && !isWordBoundaryCommit(committedText)) {
+            val regionText = replay.externalRegionForCommit(::getCursor) { length ->
+                super.getTextBeforeCursor(length, 0)
+            }
+            if (regionText != null) {
+                composingText = regionText
+                isComposingTextActive = true
+                replay.clearExternalRegion()
+                // HeliBoard deletes the last letter of a word with an empty commit.
+                if (committedText.isEmpty()) {
+                    val result = applyComposingText(committedText)
+                    resetComposingText()
+                    return result
+                }
+            }
         }
 
         if (isComposingTextActive && committedText.isNotEmpty()) {
@@ -293,21 +314,40 @@ internal class AffineInputConnection(
         super.finishComposingText()
     }
 
-    private fun getTextForRegion(start: Int, end: Int): String {
-        if (start < 0 || end <= start) return ""
+    private class RegionSnapshot(val text: String, val endCursor: Int)
 
-        val extractedText =
-            try {
-                getExtractedText(ExtractedTextRequest(), 0)
-            } catch (_: Exception) {
-                null
-            } ?: return ""
+    private fun getRegionSnapshot(start: Int, end: Int): RegionSnapshot {
+        val empty = RegionSnapshot("", ImeReplayController.NO_CURSOR)
+        if (start < 0 || end <= start) return empty
+
+        val extractedText = getExtractedTextOrNull() ?: return empty
         val text = extractedText.text?.toString().orEmpty()
         val localStart = start - extractedText.startOffset
         val localEnd = end - extractedText.startOffset
-        if (localStart < 0 || localEnd > text.length) return ""
+        if (localStart < 0 || localEnd > text.length) return empty
 
-        return text.substring(localStart, localEnd)
+        val endCursor = if (getCursor(extractedText) == end) end else ImeReplayController.NO_CURSOR
+        return RegionSnapshot(text.substring(localStart, localEnd), endCursor)
+    }
+
+    private fun getCursor(): Int {
+        val extractedText = getExtractedTextOrNull() ?: return ImeReplayController.NO_CURSOR
+        return getCursor(extractedText)
+    }
+
+    private fun getCursor(extractedText: ExtractedText): Int {
+        if (extractedText.selectionStart != extractedText.selectionEnd) {
+            return ImeReplayController.NO_CURSOR
+        }
+        return extractedText.startOffset + extractedText.selectionEnd
+    }
+
+    private fun getExtractedTextOrNull(): ExtractedText? {
+        return try {
+            getExtractedText(ExtractedTextRequest(), 0)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun recordDeleteIntent(beforeLength: Int, afterLength: Int) {
