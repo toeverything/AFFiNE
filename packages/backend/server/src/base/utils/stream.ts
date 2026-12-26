@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
 
 import { BlobQuotaExceeded, StorageQuotaExceeded } from '../error';
 import { OneKB } from './unit';
@@ -14,41 +14,29 @@ export async function readBuffer(
   readable: Readable,
   checkExceeded: (recvSize: number) => CheckExceededResult
 ): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    const chunks: Uint8Array[] = [];
-    let totalSize = 0;
-    let result: CheckExceededResult;
+  const chunks: Uint8Array[] = [];
+  let totalSize = 0;
 
-    readable.on('data', chunk => {
-      totalSize += chunk.length;
+  for await (const chunk of readable) {
+    totalSize += chunk.length;
+    const result = checkExceeded(totalSize);
+    if (result?.blobQuotaExceeded) {
+      throw new BlobQuotaExceeded();
+    }
+    if (result?.storageQuotaExceeded) {
+      throw new StorageQuotaExceeded();
+    }
+    chunks.push(chunk);
+  }
 
-      // check size after receive each chunk to avoid unnecessary memory usage
-      result = checkExceeded(totalSize);
-      if (result?.blobQuotaExceeded) {
-        reject(new BlobQuotaExceeded());
-      } else if (result?.storageQuotaExceeded) {
-        reject(new StorageQuotaExceeded());
-      }
-
-      if (checkExceeded(totalSize)) {
-        reject(new BlobQuotaExceeded());
-        readable.destroy(new BlobQuotaExceeded());
-        return;
-      }
-      chunks.push(chunk);
-    });
-
-    readable.on('error', reject);
-    readable.on('end', () => {
-      const buffer = Buffer.concat(chunks, totalSize);
-
-      if (checkExceeded(buffer.length)) {
-        reject(new BlobQuotaExceeded());
-      } else {
-        resolve(buffer);
-      }
-    });
-  });
+  const result = checkExceeded(totalSize);
+  if (result?.blobQuotaExceeded) {
+    throw new BlobQuotaExceeded();
+  }
+  if (result?.storageQuotaExceeded) {
+    throw new StorageQuotaExceeded();
+  }
+  return Buffer.concat(chunks, totalSize);
 }
 
 export async function readBufferWithLimit(
