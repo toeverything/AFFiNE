@@ -31,7 +31,8 @@ internal class AffineInputConnection(
             region.text,
             composingText,
             isComposingTextActive,
-            regionEndCursor = region.endCursor,
+            regionStart = region.start,
+            cursor = region.cursor,
         )
         if (nextComposingText != null) {
             composingText = nextComposingText
@@ -261,13 +262,19 @@ internal class AffineInputConnection(
         return super.sendKeyEvent(event)
     }
 
-    // Adopts the region from setComposingRegion as the composing text.
+    // Adopts the region from setComposingRegion as the composing text. Composing text ends at
+    // the cursor, so a cursor inside the region is first moved to its end.
     private fun adoptExternalRegionAtCursor(): Boolean {
-        val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
-            super.getTextBeforeCursor(length, 0)
-        } ?: return false
+        val region = replay.externalRegionAtCursor(
+            cursor = ::getCursor,
+            textBeforeCursor = { length -> super.getTextBeforeCursor(length, 0) },
+            textAfterCursor = { length -> super.getTextAfterCursor(length, 0) },
+        ) ?: return false
+        if (region.cursor != region.end && !super.setSelection(region.end, region.end)) {
+            return false
+        }
 
-        composingText = regionText
+        composingText = region.text
         isComposingTextActive = true
         replay.clearExternalRegion()
         return true
@@ -341,10 +348,10 @@ internal class AffineInputConnection(
         super.finishComposingText()
     }
 
-    private class RegionSnapshot(val text: String, val endCursor: Int)
+    private class RegionSnapshot(val text: String, val start: Int, val cursor: Int)
 
     private fun getRegionSnapshot(start: Int, end: Int): RegionSnapshot {
-        val empty = RegionSnapshot("", ImeReplayController.NO_CURSOR)
+        val empty = RegionSnapshot("", ImeReplayController.NO_CURSOR, ImeReplayController.NO_CURSOR)
         if (start < 0 || end <= start) return empty
 
         val extractedText = getExtractedTextOrNull() ?: return empty
@@ -353,8 +360,7 @@ internal class AffineInputConnection(
         val localEnd = end - extractedText.startOffset
         if (localStart < 0 || localEnd > text.length) return empty
 
-        val endCursor = if (getCursor(extractedText) == end) end else ImeReplayController.NO_CURSOR
-        return RegionSnapshot(text.substring(localStart, localEnd), endCursor)
+        return RegionSnapshot(text.substring(localStart, localEnd), start, getCursor(extractedText))
     }
 
     private fun getCursor(): Int {
