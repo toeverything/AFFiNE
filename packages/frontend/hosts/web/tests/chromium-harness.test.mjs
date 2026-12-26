@@ -1,9 +1,9 @@
 // @ts-check
 
 /**
- * Lifecycle tests for `scripts/chromium-harness.mjs`.
+ * Tests for Chromium launch, DevTools timeouts, and process cleanup.
  *
- * Each test starts this file again as a `runner` process that owns a harness.
+ * The process cleanup scenarios start a `runner` that owns a harness.
  * The harness starts this file as a fake `server`, and the server starts a
  * `grandchild` in its process group. The server and the grandchild each hold a
  * TCP socket of the test open. The kernel closes that socket when its process
@@ -29,7 +29,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createChromiumHarness } from '../scripts/chromium-harness.mjs';
+import {
+  CHROMIUM_LAUNCH_TIMEOUT_MS,
+  connectBrowserTarget,
+  createChromiumHarness,
+  SWIFTSHADER_OPTIONS,
+} from '../scripts/chromium-harness.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 
@@ -427,6 +432,148 @@ const SURVIVOR_PATHS = [
 ];
 
 function registerTests() {
+  void test('Chromium launch arguments and cold start timeout', async t => {
+    const scratch = mkdtempSync(join(tmpdir(), 'affine-harness-chrome-'));
+    t.after(() => rmSync(scratch, { recursive: true, force: true }));
+    const wrapper = join(scratch, 'chrome-wrapper');
+    const argvPath = `${wrapper}.args`;
+    writeFileSync(
+      wrapper,
+      '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n' +
+        'echo "DevTools listening on ws://127.0.0.1:9001/test" >&2\n' +
+        'exec tail -f /dev/null\n',
+      { mode: 0o755 }
+    );
+    const previous = process.env.CHROME_PATH;
+    process.env.CHROME_PATH = wrapper;
+    t.after(() => {
+      if (previous === undefined) delete process.env.CHROME_PATH;
+      else process.env.CHROME_PATH = previous;
+    });
+    assert.equal(CHROMIUM_LAUNCH_TIMEOUT_MS, 45000);
+    assert.equal(SWIFTSHADER_OPTIONS.timeoutMs, 45000);
+
+    const swiftShaderFlag = '--enable-unsafe-swiftshader';
+    const cases = [
+      { name: 'default arguments', count: 1 },
+      {
+        name: 'custom launch timeout',
+        options: { timeoutMs: 1234 },
+        expectedTimeout: 1234,
+        count: 1,
+      },
+      {
+        name: 'GPU disabled',
+        options: { args: ['--disable-gpu'] },
+        count: 0,
+        expectedArgs: ['--disable-gpu'],
+      },
+      {
+        name: 'GPU disabled with a switch value',
+        options: { args: ['--disable-gpu=1'] },
+        count: 0,
+        expectedArgs: ['--disable-gpu=1'],
+      },
+      {
+        name: 'SwiftShader flag supplied by the caller',
+        options: { args: [swiftShaderFlag] },
+        count: 1,
+      },
+      {
+        name: 'SwiftShader options',
+        options: SWIFTSHADER_OPTIONS,
+        count: 1,
+        expectedArgs: [
+          '--use-gl=angle',
+          '--use-angle=swiftshader',
+          '--enable-webgl',
+          '--ignore-gpu-blocklist',
+          '--disable-gpu-sandbox',
+          '--window-size=1280,800',
+        ],
+      },
+    ];
+    for (const {
+      name,
+      options,
+      count,
+      expectedTimeout = 45000,
+      expectedArgs = [],
+    } of cases) {
+      await t.test(name, async st => {
+        const harness = createChromiumHarness({
+          tmpPrefix: 'affine-harness-test-',
+        });
+        try {
+          const schedule = st.mock.method(globalThis, 'setTimeout');
+          const launch = options
+            ? harness.launchChromium(options)
+            : harness.launchChromium();
+          assert.equal(await launch, '9001');
+          assert.deepEqual(
+            schedule.mock.calls.map(call => call.arguments[1]),
+            [expectedTimeout]
+          );
+          const args = readFileSync(argvPath, 'utf8').trimEnd().split('\n');
+          assert.equal(
+            args.filter(arg => arg === swiftShaderFlag).length,
+            count
+          );
+          for (const arg of expectedArgs) assert.ok(args.includes(arg), arg);
+        } finally {
+          await harness.close();
+        }
+      });
+    }
+  });
+
+  void test('the browser debugger connection and RPC each use 15 seconds', async t => {
+    const connectionTimeout = t.mock.method(AbortSignal, 'timeout', () => {
+      return new AbortController().signal;
+    });
+    t.mock.method(globalThis, 'fetch', async () =>
+      Response.json({ webSocketDebuggerUrl: 'ws://127.0.0.1:9001/test' })
+    );
+    void globalThis.WebSocket;
+    const originalWebSocket = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'WebSocket'
+    );
+    assert.ok(originalWebSocket);
+    class FakeWebSocket extends EventTarget {
+      static OPEN = 1;
+      readyState = 1;
+      constructor() {
+        super();
+        queueMicrotask(() => this.dispatchEvent(new Event('open')));
+      }
+      send() {}
+      close() {}
+    }
+    Object.defineProperty(globalThis, 'WebSocket', { value: FakeWebSocket });
+    t.after(() => {
+      Object.defineProperty(globalThis, 'WebSocket', originalWebSocket);
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const schedule = t.mock.method(globalThis, 'setTimeout');
+    const browser = await connectBrowserTarget('9001');
+    t.after(() => browser.close());
+    assert.deepEqual(
+      connectionTimeout.mock.calls.map(call => call.arguments),
+      [[15000]]
+    );
+    const reply = browser.send('Browser.getVersion');
+    const timedOut = assert.rejects(reply, {
+      message: 'Chromium browser debugger timed out on Browser.getVersion',
+    });
+    t.mock.timers.runAll();
+    await timedOut;
+    assert.deepEqual(
+      schedule.mock.calls.map(call => call.arguments[1]),
+      [15000]
+    );
+  });
+
   void test('long temporary path falls back to a short socket directory', async t => {
     const warn = t.mock.method(console, 'warn', () => {});
     const original = process.env.TMPDIR;

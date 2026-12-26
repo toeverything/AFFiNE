@@ -50,11 +50,14 @@ const DEFAULT_LIMITS = {
 const GROUP_PROBE_INTERVAL_MS = 20;
 const SERVER_HEALTH_INTERVAL_MS = 100;
 const DEVTOOLS_TIMEOUT_MS = 15000;
+// Allow 45 seconds for a cold Chromium process to start, including SwiftShader.
+// DevTools requests keep their 15 second timeout.
+// Skip the SwiftShader opt-in when --disable-gpu is present.
+export const CHROMIUM_LAUNCH_TIMEOUT_MS = 45000;
 
 const CHROMIUM_ARGS = [
   '--headless=new',
   '--no-sandbox',
-  '--enable-unsafe-swiftshader',
   '--disable-dev-shm-usage',
   '--disable-background-networking',
   '--no-first-run',
@@ -69,9 +72,8 @@ const CHROMIUM_ARGS = [
   '--remote-debugging-port=0',
 ];
 
-// Allow 45 seconds for a single cold SwiftShader DevTools handshake.
 export const SWIFTSHADER_OPTIONS = {
-  timeoutMs: 45000,
+  timeoutMs: CHROMIUM_LAUNCH_TIMEOUT_MS,
   args: [
     '--use-gl=angle',
     '--use-angle=swiftshader',
@@ -242,9 +244,11 @@ export async function closeBrowserResources(harness, connection, server) {
     Promise.resolve().then(() => connection?.close()),
     Promise.resolve().then(() => harness?.close()),
     server?.listening
-      ? new Promise((resolve, reject) => {
-          server.close(err => (err ? reject(err) : resolve(undefined)));
-        })
+      ? /** @type {Promise<void>} */ (
+          new Promise((resolve, reject) => {
+            server.close(err => (err ? reject(err) : resolve()));
+          })
+        )
       : undefined,
   ]);
   const failures = results.filter(result => result.status === 'rejected');
@@ -598,7 +602,7 @@ export function createChromiumHarness({ tmpPrefix, limits: limitOverrides }) {
    */
   const launchChromium = async ({
     args = [],
-    timeoutMs = DEVTOOLS_TIMEOUT_MS,
+    timeoutMs = CHROMIUM_LAUNCH_TIMEOUT_MS,
   } = {}) => {
     for (const arg of args) {
       if (
@@ -612,11 +616,15 @@ export function createChromiumHarness({ tmpPrefix, limits: limitOverrides }) {
       throw new Error('The Chromium profile is already in use');
     }
     const startedAt = Date.now();
+    const addSwiftShaderFlag = !args.some(arg =>
+      /^--(?:disable-gpu|enable-unsafe-swiftshader)(?:=|$)/.test(arg)
+    );
     const chrome = spawnOwned(
       'Chromium',
       findChromiumBinary(),
       [
         ...CHROMIUM_ARGS,
+        ...(addSwiftShaderFlag ? ['--enable-unsafe-swiftshader'] : []),
         ...args,
         `--user-data-dir=${profileDir}`,
         'about:blank',
