@@ -1,4 +1,5 @@
 import { PriorityQueue } from './priority-queue';
+import { throwIfAborted } from './throw-if-aborted';
 
 export class AsyncPriorityQueue extends PriorityQueue {
   private _resolveUpdate: (() => void) | null = null;
@@ -8,6 +9,8 @@ export class AsyncPriorityQueue extends PriorityQueue {
     minimumPriority?: number,
     abort?: AbortSignal
   ): Promise<string> {
+    throwIfAborted(abort);
+
     const update = this.pop(minimumPriority);
     if (update) {
       return update;
@@ -18,17 +21,20 @@ export class AsyncPriorityQueue extends PriorityQueue {
         });
       }
 
-      await Promise.race([
-        this._waitForUpdate,
-        new Promise((_, reject) => {
-          if (abort?.aborted) {
-            reject(abort?.reason);
-          }
-          abort?.addEventListener('abort', () => {
-            reject(abort.reason);
-          });
-        }),
-      ]);
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          this._waitForUpdate,
+          new Promise((_, reject) => {
+            onAbort = () => reject(abort?.reason);
+            abort?.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) {
+          abort?.removeEventListener('abort', onAbort);
+        }
+      }
 
       return this.asyncPop(minimumPriority, abort);
     }
