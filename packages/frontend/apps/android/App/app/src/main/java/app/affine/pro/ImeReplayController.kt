@@ -11,6 +11,7 @@ internal class ImeReplayController(
     private val now: () -> Long = SystemClock::uptimeMillis,
 ) {
     private var externalRegionText = ""
+    private var externalRegionCursor = NO_CURSOR
     private var externalRegionAtMs = 0L
     private var isDroppingExternalReplay = false
     private var lastExternalReplayTextLength = -1
@@ -28,9 +29,11 @@ internal class ImeReplayController(
         regionText: String,
         composingText: String,
         isComposingTextActive: Boolean,
+        regionEndCursor: Int = NO_CURSOR,
     ): String? {
         if (!isComposingTextActive) {
             externalRegionText = regionText
+            externalRegionCursor = regionEndCursor
             externalRegionAtMs = now()
             isDroppingExternalReplay = false
             lastExternalReplayTextLength = regionText.length
@@ -107,8 +110,29 @@ internal class ImeReplayController(
         return externalRegionText
     }
 
+    // setComposingRegion is not forwarded to the WebView, so text the IME means to replace
+    // the region with would be inserted after it instead. Only a region that ended at the
+    // cursor, which has not moved and still has the region's text before it, is safe to
+    // replace.
+    fun externalRegionAtCursor(
+        cursor: () -> Int,
+        textBeforeCursor: (Int) -> CharSequence?,
+    ): String? {
+        if (externalRegionText.isEmpty()) return null
+        if (externalRegionCursor == NO_CURSOR || cursor() != externalRegionCursor) return null
+
+        val before = textBeforeCursor(externalRegionText.length)?.toString()
+        return externalRegionText.takeIf { before == it }
+    }
+
+    fun isExternalRegionPastReplayWindow(): Boolean {
+        return externalRegionText.isNotEmpty() &&
+            now() - externalRegionAtMs > EXTERNAL_REGION_REPLAY_WINDOW_MS
+    }
+
     fun clearExternalRegion() {
         externalRegionText = ""
+        externalRegionCursor = NO_CURSOR
         externalRegionAtMs = 0L
         isDroppingExternalReplay = false
         lastExternalReplayTextLength = -1
@@ -209,9 +233,10 @@ internal class ImeReplayController(
         }
     }
 
-    private companion object {
-        const val EXTERNAL_REGION_REPLAY_WINDOW_MS = 500L
-        const val SYNTHETIC_EXTERNAL_DELETE_SUPPRESS_WINDOW_MS = 120L
-        const val MIN_REPLACEMENT_COMMON_PREFIX_LENGTH = 2
+    companion object {
+        const val NO_CURSOR = -1
+        private const val EXTERNAL_REGION_REPLAY_WINDOW_MS = 500L
+        private const val SYNTHETIC_EXTERNAL_DELETE_SUPPRESS_WINDOW_MS = 120L
+        private const val MIN_REPLACEMENT_COMMON_PREFIX_LENGTH = 2
     }
 }
