@@ -1,0 +1,348 @@
+//! `DesktopShellView` preference persistence and workspace lifecycle actions.
+
+use affine_client::{HostKind, WorkspaceSession};
+use affine_store::{
+    directory::DocMode,
+    workspace_db::{PendingDocUpdate, WorkspaceDb},
+};
+use blocksuite_playground_doc::try_random_client_id;
+
+use super::{
+    DesktopShellView, SidebarPrefs, editor_prefs, local_workspace, save_language_to, save_sidebar,
+};
+use crate::{
+    doc_store::PageWidth,
+    split_view::{DesktopRoute, DocViewMode, SplitLayout},
+    state::{EditorFontPreferences, ThemePreference},
+};
+
+impl DesktopShellView {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn use_web_chrome(&mut self, host: Option<crate::wasm_entry::WebDesktopHost>) {
+        self.state.web_chrome = true;
+        self.was_split = self.state.split.is_split();
+        self.web_host = host;
+    }
+
+    /// Stores the sidebar choices when they differ from the stored ones.
+    pub(in crate::workbench) fn save_sidebar_if_changed(&mut self) {
+        let prefs = SidebarPrefs::of(&self.state.sidebar, self.docked_sidebar_open);
+        // A failed write keeps the old snapshot, so a later frame writes the choices again.
+        if prefs != self.saved_sidebar
+            && save_sidebar(self.state.prefs_path.as_deref(), self.saved_sidebar, prefs)
+        {
+            self.saved_sidebar = prefs;
+        }
+    }
+
+    pub(crate) fn save_preferences(&self, before: (DocMode, ThemePreference)) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = before;
+        #[cfg(target_arch = "wasm32")]
+        self.save_host_preferences(before);
+    }
+
+    pub(crate) fn save_editor_font_preference(&self, before: &EditorFontPreferences) {
+        let font = &self.state.editor_font;
+        if before == font {
+            return;
+        }
+        editor_prefs::save_editor_font_to(self.state.prefs_path.as_deref(), before, font);
+    }
+
+    pub(crate) fn save_full_width_preference(&self, before: bool) {
+        let full_width = self.state.full_width_layout();
+        if full_width != before {
+            crate::wasm_entry::save_full_width_layout(full_width);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn save_host_preferences(&self, before: (DocMode, ThemePreference)) {
+        if let Some(host) = &self.web_host {
+            let mode = self.state.default_doc_mode;
+            let theme = self.state.theme_preference;
+            let mode = (mode != before.0).then(|| {
+                match mode {
+                    DocMode::Page => "page",
+                    DocMode::Edgeless => "edgeless",
+                }
+                .to_owned()
+            });
+            let theme = (theme != before.1).then(|| {
+                match theme {
+                    ThemePreference::System => "system",
+                    ThemePreference::Light => "light",
+                    ThemePreference::Dark => "dark",
+                }
+                .to_owned()
+            });
+            if mode.is_some() || theme.is_some() {
+                host.save_preferences(mode, theme);
+            }
+        }
+    }
+
+    pub(crate) fn apply_doc_page_width(
+        &mut self,
+        doc_id: &str,
+        width: PageWidth,
+        cx: &mut ui::Context<Self>,
+    ) {
+        self.sync_editors(cx);
+        if self.state.store.set_doc_page_width(doc_id, width) {
+            self.flush_persistence();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn flush_persistence(&mut self) {
+        let _ = self.save_persistence();
+    }
+
+    /// Write the local workspaces and the connected session now, and report a failed write of
+    /// the connected session.
+    pub(crate) fn save_persistence(&mut self) -> affine_client::ClientResult<()> {
+        self.save_local_workspaces();
+        #[cfg(not(target_family = "wasm"))]
+        return self.save_connected_workspace();
+        #[cfg(target_family = "wasm")]
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn set_system_theme(
+        &mut self,
+        theme: ui_tokens::ThemeMode,
+        cx: &mut ui::Context<Self>,
+    ) {
+        let previous = self.state.theme;
+        self.state.set_system_theme(theme);
+        if self.state.theme != previous {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn rename_active_workspace(
+        &mut self,
+        new_name: &str,
+        cx: &mut ui::Context<Self>,
+    ) -> bool {
+        if !self.state.store.rename_workspace(new_name) {
+            return false;
+        }
+        self.flush_persistence();
+        cx.notify();
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_async_local_workspace_delete(
+        &mut self,
+        cx: &mut ui::Context<Self>,
+    ) -> Option<
+        Result<
+            (
+                String,
+                crate::doc_store::WorkspaceArchiveSnapshot,
+                std::rc::Rc<dyn crate::doc_store::WorkspaceArchivePort>,
+            ),
+            (),
+        >,
+    > {
+        if self.state.store.is_readonly_sqlite() {
+            return None;
+        }
+        self.sync_editors(cx);
+        let port = self.state.store.archive_port()?;
+        match self.state.store.prepare_local_workspace_archive() {
+            Ok(Some((ws_id, snapshot))) => Some(Ok((ws_id, snapshot, port))),
+            Ok(None) => None,
+            Err(_) => Some(Err(())),
+        }
+    }
+
+    pub(crate) fn delete_active_workspace(&mut self, cx: &mut ui::Context<Self>) -> bool {
+        let active_id = self.state.store.active_workspace().id.clone();
+        self.finish_delete_workspace_by_id(&active_id, cx)
+    }
+
+    pub fn finish_delete_workspace_by_id(
+        &mut self,
+        workspace_id: &str,
+        cx: &mut ui::Context<Self>,
+    ) -> bool {
+        if !self
+            .state
+            .store
+            .workspaces
+            .iter()
+            .any(|ws| ws.id == workspace_id)
+        {
+            return false;
+        }
+        let is_active = self.state.store.active_workspace().id == workspace_id;
+        if is_active && self.state.store.is_readonly_sqlite() {
+            return false;
+        }
+        if is_active {
+            self.sync_editors(cx);
+        }
+        let doc_ids = self.state.store.workspace_doc_ids_for(workspace_id);
+        let was_last = is_active && self.state.store.workspaces.len() <= 1;
+        if is_active {
+            #[cfg(not(target_family = "wasm"))]
+            if self.disconnect_workspace().is_err() {
+                return false;
+            }
+        }
+        let Some(deleted_id) = self.state.store.commit_delete_workspace_by_id(workspace_id) else {
+            return false;
+        };
+        self.cloud
+            .workspace_avatars
+            .remove_local_workspace(&deleted_id, cx);
+        self.state.parked_layouts.remove(&deleted_id);
+        self.editor_host.clear_workspace_blobs(&deleted_id);
+        if is_active {
+            self.explorer_order_cache.borrow_mut().clear();
+            let next_ws = self.state.store.active_workspace().id.clone();
+            if was_last {
+                self.state.parked_layouts.clear();
+                self.state.split = SplitLayout::single(
+                    self.state.current_scope(),
+                    DesktopRoute::AllDocs,
+                    DocViewMode::Page,
+                );
+            } else {
+                let next_layout = self
+                    .state
+                    .parked_layouts
+                    .remove(&next_ws)
+                    .unwrap_or_else(|| {
+                        let route = self
+                            .state
+                            .store
+                            .visible_docs()
+                            .first()
+                            .map_or(DesktopRoute::AllDocs, |doc| {
+                                DesktopRoute::Doc(doc.id.clone())
+                            });
+                        SplitLayout::single(self.state.current_scope(), route, DocViewMode::Page)
+                    });
+                self.state.split = next_layout;
+            }
+            self.state.peek_view.close();
+            self.state.sidebar.scroll_y = 0.0;
+            self.state.sidebar.expanded_groups.clear();
+            self.state.reconcile_doc_routes();
+        }
+        if let Some(local) = &mut self.local {
+            local.workspaces.sessions.borrow_mut().remove(&deleted_id);
+            for doc_id in &doc_ids {
+                local.workspaces.store.delete_doc(&deleted_id, doc_id);
+            }
+            local.workspaces.store.clear_workspace_blobs(&deleted_id);
+            local.workspaces.store.set_tabs(&deleted_id, "");
+            local.workspaces.store.set_explorer_prefs(&deleted_id, "");
+            if was_last
+                && let Ok(client_id) = try_random_client_id()
+                && let Ok(root_bytes) = self.state.store.directory.db().root().encode_update_v1()
+                && let Ok(mut db) = WorkspaceDb::from_root_update_v1(
+                    &self.state.store.active_workspace().id,
+                    "local-user",
+                    client_id,
+                    &root_bytes,
+                    &[],
+                )
+            {
+                let next_ws = self.state.store.active_workspace().id.clone();
+                let _ = db.drain_pending_updates();
+                let host_kind = if self.state.web_chrome {
+                    HostKind::Web
+                } else {
+                    HostKind::Native
+                };
+                if let Ok(mut session) = WorkspaceSession::from_local_workspace_db(
+                    db,
+                    client_id,
+                    host_kind,
+                    self.state.logical_clock_ms,
+                ) {
+                    session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
+                        doc_id: next_ws.clone(),
+                        update: root_bytes,
+                    }]);
+                    local.workspaces.sessions.borrow_mut().insert(
+                        next_ws,
+                        local_workspace::LocalSession::new(session, Default::default()),
+                    );
+                }
+            }
+            if is_active {
+                local.bound = None;
+            }
+            self.save_local_workspaces();
+            if is_active {
+                self.sync_explorer_prefs(cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn set_display_language(
+        &mut self,
+        code: &str,
+        cx: &mut ui::Context<Self>,
+    ) -> String {
+        let canonical = save_language_to(self.state.prefs_path.as_deref(), code);
+        if self.state.display_language != canonical {
+            self.state.display_language = canonical.clone();
+            #[cfg(target_arch = "wasm32")]
+            crate::wasm_entry::language_pools::request_language_pools(ui_i18n::Locale::parse(
+                &canonical,
+            ));
+            cx.notify();
+        }
+        canonical
+    }
+
+    /// Export the active workspace on this thread.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn export_active_workspace_backup(
+        &mut self,
+        cx: &mut ui::Context<Self>,
+    ) -> anyhow::Result<crate::doc_store::WorkspaceBackup> {
+        let mut export = self.start_active_workspace_export(cx)?;
+        let blobs = self.start_active_workspace_files(&mut export);
+        export.into_backup(Some(&blobs), self.state.logical_clock_ms)
+    }
+
+    /// Copy the active workspace as the memory holds it, with the changes of the open editors.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn start_active_workspace_export(
+        &mut self,
+        cx: &mut ui::Context<Self>,
+    ) -> anyhow::Result<crate::doc_store::WorkspaceExport> {
+        self.sync_editors(cx);
+        crate::doc_store::WorkspaceExport::start(&mut self.state.store)
+    }
+
+    /// Copy the files of the active workspace that the editors hold, and let `export` read the
+    /// stored files of a local workspace later. A cloud workspace has none in the local store.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn start_active_workspace_files(
+        &self,
+        export: &mut crate::doc_store::WorkspaceExport,
+    ) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let ws = self.state.store.active_workspace();
+        if let Some(local) = &self.local
+            && ws.kind == crate::doc_store::WorkspaceKind::Local
+            && export.needs_local_files()
+        {
+            export.set_local_files(local.workspaces.store.blob_reader(&ws.id));
+        }
+        self.editor_host.workspace_blobs_snapshot(&ws.id)
+    }
+}
