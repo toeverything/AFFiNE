@@ -48,6 +48,7 @@ import { useQuery } from '@affine/admin/use-query';
 import {
   adminDashboardQuery,
   adminMailDeliveriesQuery,
+  isFreeSelfhostedOss,
   previewLicenseMutation,
 } from '@affine/graphql';
 import { ROUTES } from '@affine/routes';
@@ -74,6 +75,7 @@ import { Area, CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts';
 import { toast } from 'sonner';
 
 import { useMutateQueryResource } from '../../use-mutation';
+import { useServerConfig } from '../common';
 import { Header } from '../header';
 import { formatBytes } from '../workspaces/utils';
 
@@ -1228,6 +1230,8 @@ function DashboardPageContent() {
   const [copilotWindowDays, setCopilotWindowDays] = useState<number>(7);
   const [sharedLinkWindowDays, setSharedLinkWindowDays] = useState<number>(28);
   const [mailDeliveryHours, setMailDeliveryHours] = useState<number>(24);
+  const serverConfig = useServerConfig();
+  const shouldShowMailDelivery = !isFreeSelfhostedOss(serverConfig);
   const shouldShowTopSharedLinks = !environment.isSelfHosted;
   const revalidateQueryResource = useMutateQueryResource();
 
@@ -1302,7 +1306,11 @@ function DashboardPageContent() {
             isValidating={isValidating}
             onRefresh={() => {
               revalidateQueryResource(adminDashboardQuery).catch(() => {});
-              revalidateQueryResource(adminMailDeliveriesQuery).catch(() => {});
+              if (shouldShowMailDelivery) {
+                revalidateQueryResource(adminMailDeliveriesQuery).catch(
+                  () => {}
+                );
+              }
             }}
           />
         }
@@ -1427,12 +1435,14 @@ function DashboardPageContent() {
           </Card>
         </div>
 
-        <Suspense fallback={<MailDeliveryCardSkeleton />}>
-          <MailDeliverySection
-            hours={mailDeliveryHours}
-            onHoursChange={setMailDeliveryHours}
-          />
-        </Suspense>
+        {shouldShowMailDelivery ? (
+          <Suspense fallback={<MailDeliveryCardSkeleton />}>
+            <MailDeliverySection
+              hours={mailDeliveryHours}
+              onHoursChange={setMailDeliveryHours}
+            />
+          </Suspense>
+        ) : null}
 
         {shouldShowTopSharedLinks ? (
           <Suspense fallback={<TopSharedLinksCardSkeleton />}>

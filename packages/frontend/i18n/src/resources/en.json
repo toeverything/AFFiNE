@@ -1795,6 +1795,8 @@
   "com.affine.settings.workspace.license.learn-more": "Learn more",
   "com.affine.settings.workspace.license.self-host": "Selfhosted workspace",
   "com.affine.settings.workspace.license.self-host-team": "Self-host Team Workspace",
+  "com.affine.settings.workspace.license.self-host-oss.description": "Free open-source edition ({{memberCount}} seats).",
+  "com.affine.settings.workspace.license.self-host-oss.contact-pro": "Contact us to get access to the Pro image.",
   "com.affine.settings.workspace.license.self-host-team.team.description": "This license will expire on {{expirationDate}}, with {{leftDays}} days remaining.",
   "com.affine.settings.workspace.license.self-host-team.team.license": "Activate using the local key from <1>Toeverything.Inc</1>",
   "com.affine.settings.workspace.license.self-host-team.free.description": "Basic version: {{memberCount}} seats. For more, purchase or use activation key.",

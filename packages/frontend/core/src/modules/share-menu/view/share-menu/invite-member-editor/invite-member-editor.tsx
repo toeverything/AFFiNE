@@ -54,9 +54,11 @@ const getRoleName = (role: DocRole, t: ReturnType<typeof useI18n>) => {
 export const InviteMemberEditor = ({
   openPaywallModal,
   hittingPaywall,
+  blockNewMemberGrant = false,
   onClickCancel,
 }: {
   hittingPaywall: boolean;
+  blockNewMemberGrant?: boolean;
   openPaywallModal: () => void;
   onClickCancel: () => void;
 }) => {
@@ -97,6 +99,10 @@ export const InviteMemberEditor = ({
   const workspaceDialogService = useService(WorkspaceDialogService);
 
   const onInvite = useAsyncCallback(async () => {
+    if (blockNewMemberGrant) {
+      openPaywallModal();
+      return;
+    }
     const selectedMemberIds = selectedMembers.map(member => member.id);
     track.$.sharePanel.$.inviteUserDocRole({
       control: 'member list',
@@ -119,9 +125,11 @@ export const InviteMemberEditor = ({
       });
     }
   }, [
+    blockNewMemberGrant,
     docGrantedUsersService,
     inviteDocRoleType,
     onClickCancel,
+    openPaywallModal,
     selectedMembers,
     t,
   ]);

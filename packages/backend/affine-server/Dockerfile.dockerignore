@@ -1,0 +1,23 @@
+# Keep the Docker build context limited to the Rust backend workspace,
+# compile-time SQL/prompt assets, and optional local frontend static bundles.
+*
+
+!packages/backend/Cargo.toml
+!packages/backend/Cargo.lock
+!packages/backend/rust-toolchain.toml
+!packages/backend/affine-server/**
+!packages/backend/server-*/**
+!packages/backend/test-db-harness/**
+!packages/backend/server/migrations/**
+!packages/backend/native/src/runtime/sql/**
+!packages/backend/native/src/llm/assets/prompts/built-in.json
+!packages/backend/native/src/llm/assets/partials/common.json
+!packages/backend/native/assets/prompts/built-in.json
+!packages/backend/native/assets/partials/common.json
+!packages/frontend/apps/web/dist/**
+!packages/frontend/admin/dist/**
+!packages/frontend/apps/mobile/dist/**
+
+packages/backend/target/**
+**/node_modules/**
+**/.DS_Store

@@ -1795,6 +1795,8 @@
   "com.affine.settings.workspace.license.learn-more": "了解更多",
   "com.affine.settings.workspace.license.self-host": "自托管工作区",
   "com.affine.settings.workspace.license.self-host-team": "自托管团队工作区",
+  "com.affine.settings.workspace.license.self-host-oss.description": "免费开源版本（{{memberCount}} 个席位）。",
+  "com.affine.settings.workspace.license.self-host-oss.contact-pro": "请联系我们获得 Pro 镜像访问权限",
   "com.affine.settings.workspace.license.self-host-team.team.description": "该许可证将于 {{expirationDate}} 到期，剩余 {{leftDays}} 天。",
   "com.affine.settings.workspace.license.self-host-team.team.license": "使用<1>Toeverything.Inc</1>提供的本地密钥激活",
   "com.affine.settings.workspace.license.self-host-team.free.description": "基础版本：{{memberCount}} 个席位。更多信息，请购买或使用激活码。",

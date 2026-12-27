@@ -7240,6 +7240,16 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.settings.workspace.license.self-host-team"](): string;
     /**
+      * `Free open-source edition ({{memberCount}} seats).`
+      */
+    ["com.affine.settings.workspace.license.self-host-oss.description"](options: {
+        readonly memberCount: string;
+    }): string;
+    /**
+      * `Contact us to get access to the Pro image.`
+      */
+    ["com.affine.settings.workspace.license.self-host-oss.contact-pro"](): string;
+    /**
       * `This license will expire on {{expirationDate}}, with {{leftDays}} days remaining.`
       */
     ["com.affine.settings.workspace.license.self-host-team.team.description"](options: Readonly<{

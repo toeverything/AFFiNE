@@ -1,6 +1,11 @@
 /**
  * @vitest-environment happy-dom
  */
+import {
+  SelfhostedEditionFeature,
+  ServerDeploymentType,
+  type ServerFeatureLike,
+} from '@affine/graphql';
 import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -193,20 +198,33 @@ const topSharedLinksData = {
   },
 };
 
+const serverConfigData = {
+  serverConfig: {
+    type: ServerDeploymentType.Selfhosted,
+    features: [] as ServerFeatureLike[],
+  },
+};
+
 describe('DashboardPage', () => {
   beforeEach(() => {
     (globalThis as any).environment = {
       isSelfHosted: true,
     };
+    serverConfigData.serverConfig = {
+      type: ServerDeploymentType.Selfhosted,
+      features: [],
+    };
     useQueryMock.mockReset();
     useQueryMock.mockImplementation(
       ({ query }: { query: { id: string; query: string } }) => ({
         data:
-          query.id === 'adminMailDeliveriesQuery'
-            ? mailDeliveryData
-            : query.query.includes('topSharedLinks')
-              ? topSharedLinksData
-              : dashboardData,
+          query.id === 'adminServerConfigQuery'
+            ? serverConfigData
+            : query.id === 'adminMailDeliveriesQuery'
+              ? mailDeliveryData
+              : query.query.includes('topSharedLinks')
+                ? topSharedLinksData
+                : dashboardData,
         isValidating: false,
       })
     );
@@ -283,4 +301,59 @@ describe('DashboardPage', () => {
     expect(getByLabelText('Top shared links range')).toBeTruthy();
     expect(getByText('28d')).toBeTruthy();
   });
+
+  const mailGatingCases = [
+    {
+      name: 'skips adminMailDeliveries query and hides card on SelfhostedOss',
+      serverConfig: {
+        type: ServerDeploymentType.Selfhosted,
+        features: [SelfhostedEditionFeature.SelfhostedOss],
+      },
+      expectMailVisible: false,
+    },
+    {
+      name: 'queries and shows mail delivery card on SelfhostedPro',
+      serverConfig: {
+        type: ServerDeploymentType.Selfhosted,
+        features: [SelfhostedEditionFeature.SelfhostedPro],
+      },
+      expectMailVisible: true,
+    },
+    {
+      name: 'queries and shows mail delivery card on legacy 0.27.5 Selfhosted without edition flags',
+      serverConfig: {
+        type: ServerDeploymentType.Selfhosted,
+        features: [],
+      },
+      expectMailVisible: true,
+    },
+    {
+      name: 'queries and shows mail delivery card on Cloud',
+      serverConfig: {
+        type: ServerDeploymentType.Affine,
+        features: [SelfhostedEditionFeature.SelfhostedOss],
+      },
+      expectMailVisible: true,
+    },
+  ];
+
+  for (const { name, serverConfig, expectMailVisible } of mailGatingCases) {
+    test(name, () => {
+      serverConfigData.serverConfig = serverConfig;
+      const { queryByText } = render(<DashboardPage />);
+
+      const mailQueryCalled = useQueryMock.mock.calls.some(
+        ([arg]) =>
+          (arg as { query: { id: string } }).query.id ===
+          'adminMailDeliveriesQuery'
+      );
+
+      expect(mailQueryCalled).toBe(expectMailVisible);
+      if (expectMailVisible) {
+        expect(queryByText('Email Delivery Trend')).toBeTruthy();
+      } else {
+        expect(queryByText('Email Delivery Trend')).toBeNull();
+      }
+    });
+  }
 });

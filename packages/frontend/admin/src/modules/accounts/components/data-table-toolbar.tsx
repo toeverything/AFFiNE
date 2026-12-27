@@ -1,6 +1,6 @@
 import { Button } from '@affine/admin/components/ui/button';
 import { Input } from '@affine/admin/components/ui/input';
-import type { FeatureType } from '@affine/graphql';
+import { type FeatureType, isFreeSelfhostedOss } from '@affine/graphql';
 import { ExportIcon, ImportIcon, PlusIcon } from '@blocksuite/icons/rc';
 import type { Table } from '@tanstack/react-table';
 import {
@@ -54,6 +54,7 @@ export function DataTableToolbar<TData>({
     setHasDirtyChanges,
   } = useRightPanel();
   const serverConfig = useServerConfig();
+  const isFreeOss = isFreeSelfhostedOss(serverConfig);
   const availableFeatures = serverConfig.availableUserFeatures ?? [];
 
   const openCreateUser = useCallback(() => {
@@ -126,15 +127,17 @@ export function DataTableToolbar<TData>({
   return (
     <div className="flex items-center justify-between gap-y-2 gap-x-4">
       <div className="flex items-center gap-2 flex-wrap">
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 px-2 lg:px-3"
-          onClick={handleImportUsers}
-        >
-          <ImportIcon fontSize={20} />
-          <span className="ml-2 hidden md:inline-block">Import</span>
-        </Button>
+        {!isFreeOss && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 px-2 lg:px-3"
+            onClick={handleImportUsers}
+          >
+            <ImportIcon fontSize={20} />
+            <span className="ml-2 hidden md:inline-block">Import</span>
+          </Button>
+        )}
 
         <Button
           variant="outline"
@@ -157,10 +160,12 @@ export function DataTableToolbar<TData>({
           />
         )}
 
-        <ImportUsersDialog
-          open={importDialogOpen}
-          onOpenChange={setImportDialogOpen}
-        />
+        {!isFreeOss && (
+          <ImportUsersDialog
+            open={importDialogOpen}
+            onOpenChange={setImportDialogOpen}
+          />
+        )}
         {!environment.isSelfHosted && (
           <Button
             variant="outline"

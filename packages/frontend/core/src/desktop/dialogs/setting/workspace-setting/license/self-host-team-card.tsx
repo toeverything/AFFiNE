@@ -5,6 +5,7 @@ import { useAsyncCallback } from '@affine/core/components/hooks/affine-async-hoo
 import { useMutation } from '@affine/core/components/hooks/use-mutation';
 import {
   SelfhostLicenseService,
+  ServerService,
   WorkspaceSubscriptionService,
 } from '@affine/core/modules/cloud';
 import { WorkspacePermissionService } from '@affine/core/modules/permissions';
@@ -14,6 +15,7 @@ import { WorkspaceService } from '@affine/core/modules/workspace';
 import { UserFriendlyError } from '@affine/error';
 import {
   createSelfhostCustomerPortalMutation,
+  isFreeSelfhostedOss,
   SubscriptionVariant,
 } from '@affine/graphql';
 import { Trans, useI18n } from '@affine/i18n';
@@ -29,6 +31,10 @@ export const SelfHostTeamCard = () => {
   const t = useI18n();
 
   const workspace = useService(WorkspaceService).workspace;
+  const serverService = useService(ServerService);
+  const isFreeOss = useLiveData(
+    serverService.server.config$.selector(c => isFreeSelfhostedOss(c))
+  );
   const workspaceQuotaService = useService(WorkspaceQuotaService);
   const workspaceSubscriptionService = useService(WorkspaceSubscriptionService);
 
@@ -50,8 +56,11 @@ export const SelfHostTeamCard = () => {
     permission.revalidate();
     workspaceQuotaService.quota.revalidate();
     workspaceSubscriptionService.subscription.revalidate();
-    selfhostLicenseService.revalidate();
+    if (!isFreeOss) {
+      selfhostLicenseService.revalidate();
+    }
   }, [
+    isFreeOss,
     permission,
     selfhostLicenseService,
     workspaceQuotaService,
@@ -63,6 +72,13 @@ export const SelfHostTeamCard = () => {
   }, [revalidate]);
 
   const description = useMemo(() => {
+    if (isFreeOss) {
+      return t[
+        'com.affine.settings.workspace.license.self-host-oss.description'
+      ]({
+        memberCount: workspaceQuota?.humanReadable.memberLimit || '10',
+      });
+    }
     if (isTeam) {
       return (
         <div>
@@ -96,7 +112,7 @@ export const SelfHostTeamCard = () => {
     ]({
       memberCount: workspaceQuota?.humanReadable.memberLimit || '10',
     });
-  }, [isOneTimePurchase, isTeam, license, t, workspaceQuota]);
+  }, [isFreeOss, isOneTimePurchase, isTeam, license, t, workspaceQuota]);
   const handleClick = useCallback(() => {
     if (isLocalWorkspace) {
       confirmEnableCloud(workspace);
@@ -174,6 +190,45 @@ export const SelfHostTeamCard = () => {
     },
     [hasLicense, onActivate, onDeactivate]
   );
+
+  if (isFreeOss) {
+    return (
+      <div className={styles.planCard} data-testid="self-host-oss-pro-notice">
+        <div className={styles.container}>
+          <div className={styles.currentPlan}>
+            <SettingRow
+              spreadCol={false}
+              name={t['com.affine.settings.workspace.license.self-host']()}
+              desc={description}
+            />
+          </div>
+          <div
+            className={clsx(styles.planPrice, {
+              hidden: isLocalWorkspace || !workspaceQuota,
+            })}
+          >
+            <span className={styles.seat}>
+              {t[
+                'com.affine.settings.workspace.license.self-host-team.seats'
+              ]()}
+            </span>
+            <span>
+              {workspaceQuota
+                ? `${workspaceQuota.memberCount}/${workspaceQuota.memberLimit}`
+                : ''}
+            </span>
+          </div>
+        </div>
+        <div className={clsx(styles.buttonContainer, 'left')}>
+          <span className={styles.tips}>
+            {t[
+              'com.affine.settings.workspace.license.self-host-oss.contact-pro'
+            ]()}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>
