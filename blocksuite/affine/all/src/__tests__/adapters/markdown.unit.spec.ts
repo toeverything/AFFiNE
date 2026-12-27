@@ -8,6 +8,7 @@ import {
   MarkdownTransformer,
   NotionHtmlTransformer,
   ObsidianTransformer,
+  Unzip,
 } from '@blocksuite/affine/widgets/linked-doc';
 import {
   DefaultTheme,
@@ -86,6 +87,23 @@ function zipFixture(entries: Record<string, string | Uint8Array>) {
   new Uint8Array(buffer).set(zipped);
 
   return new Blob([buffer], { type: 'application/zip' });
+}
+
+// Clear the UTF-8 flag of every entry, like the macOS system zip tool does. The
+// name bytes stay UTF-8, but readers can no longer tell.
+function clearUtf8NameFlag(zipped: Uint8Array) {
+  const view = new DataView(zipped.buffer, zipped.byteOffset);
+  const utf8Flag = 0x0800;
+  for (let i = 0; i + 10 <= zipped.length; i++) {
+    const signature = view.getUint32(i, true);
+    const flagOffset =
+      signature === 0x04034b50 ? i + 6 : signature === 0x02014b50 ? i + 8 : 0;
+    if (flagOffset) {
+      const flags = view.getUint16(flagOffset, true);
+      view.setUint16(flagOffset, flags & ~utf8Flag, true);
+    }
+  }
+  return zipped;
 }
 
 async function commitPlannedImport<T extends { batch: ImportBatch }>(
@@ -669,6 +687,69 @@ Hello world
     expect(
       collection.meta.docMetas.some(meta => meta.title === 'ignored')
     ).toBe(false);
+  });
+
+  test.each([
+    'Café.md',
+    'Übung/Straße.md',
+    'Año nuevo.md',
+    'savunması kaç.md',
+    'Tiếng Việt.md',
+    '工作 é.md',
+    'ملاحظات.md',
+  ])('keeps the zip entry name %s', async name => {
+    const zipped = zipBytes({ [name]: 'body' });
+
+    const paths = async (bytes: Uint8Array) => {
+      const unzip = new Unzip();
+      await unzip.load(new Blob([new Uint8Array(bytes)]));
+      return [...unzip].map(entry => entry.path);
+    };
+
+    expect(await paths(zipped)).toEqual([name]);
+    expect(await paths(clearUtf8NameFlag(zipped))).toEqual([name]);
+  });
+
+  test('imports markdown zip with accented page, asset and folder names', async () => {
+    const schema = new Schema().register(AffineSchemas);
+    const collection = new TestWorkspace();
+    collection.storeExtensions = testStoreExtensions;
+    collection.meta.initialize();
+
+    const imported = zipFixture({
+      'Café.md': '![Ä](./Ä.png)\n\n[Übung](./Año/Übung.md)',
+      'Ä.png': new Uint8Array([137, 80, 78, 71]),
+      'Año/Übung.md': 'first folder',
+      'Aüo/Übung.md': 'second folder',
+    });
+
+    const { docIds, folderHierarchy } = await commitPlannedImport(
+      collection,
+      schema,
+      await MarkdownTransformer.planMarkdownZip({
+        collection,
+        schema,
+        imported,
+        extensions: testStoreExtensions,
+      })
+    );
+
+    expect(docIds).toHaveLength(3);
+    expect(collection.meta.docMetas.map(meta => meta.title).sort()).toEqual([
+      'Café',
+      'Übung',
+      'Übung',
+    ]);
+    expect([...(folderHierarchy?.children.keys() ?? [])]).toEqual(
+      expect.arrayContaining(['Año', 'Aüo'])
+    );
+
+    const entry = snapshotDocByTitle(collection, 'Café', titleMap(collection));
+    expect(JSON.stringify(entry)).toContain('"sourceId":"<asset>"');
+    expect(collectSimplifiedDeltas(entry)).toContainEqual({
+      insert: ' ',
+      reference: { type: 'LinkedPage', page: 'Übung', title: 'Übung' },
+    });
   });
 
   test('imports notion markdown zip relative doc links as linked pages', async () => {

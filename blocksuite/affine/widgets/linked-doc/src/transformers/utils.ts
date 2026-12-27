@@ -69,13 +69,13 @@ export class Unzip {
   private fixFileNameEncoding(fileName: string): string {
     try {
       // `fflate` already returns valid Unicode filenames for UTF-8 zip entries.
-      // Only retry decoding for legacy byte-like mojibake strings, otherwise
-      // normal CJK characters can be corrupted by truncating their code points.
+      // Only retry decoding for legacy byte-like mojibake strings, where every
+      // character stands for a single byte. Otherwise normal characters above
+      // U+00FF can be corrupted by truncating their code points.
+      const codes = fileName.split('').map(char => char.charCodeAt(0));
       if (
-        fileName.split('').some(char => {
-          const code = char.charCodeAt(0);
-          return code >= 0x80 && code <= 0xff;
-        })
+        codes.some(code => code >= 0x80) &&
+        codes.every(code => code <= 0xff)
       ) {
         // try different encodings
         const fixedName = this.tryDifferentEncodings(fileName);
@@ -106,7 +106,9 @@ export class Unzip {
 
       for (const encoding of encodings) {
         try {
-          const decoder = new TextDecoder(encoding);
+          // Names like `Café.md` are byte-like too, but they are not valid UTF-8.
+          // Fail on them instead of replacing their characters with U+FFFD.
+          const decoder = new TextDecoder(encoding, { fatal: true });
           const result = decoder.decode(bytes);
 
           // check if decoded result is valid
