@@ -1,0 +1,30 @@
+[package]
+name = "affine-web-desktop-host"
+workspace = "../.."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["entry", "web-webgpu", "web-webgl"]
+entry = []
+web-webgpu = ["ui/web-webgpu"]
+web-webgl = ["ui/web-webgl"]
+
+[lints]
+workspace = true
+
+[dependencies]
+affine-client = { path = "../../client" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+affine-compat-v027 = { path = "../../compat-v027" }
+affine-desktop = { path = "../../desktop" }
+js-sys.workspace = true
+ui = { path = "../../../ui/ui" }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true

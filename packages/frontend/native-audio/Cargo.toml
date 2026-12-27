@@ -1,0 +1,39 @@
+[package]
+name = "affine-native-audio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+workspace = ".."
+
+[lints]
+workspace = true
+
+[dependencies]
+blocksuite-editor = { path = "../../../blocksuite/crates/editor" }
+log.workspace = true
+opus-pure.workspace = true
+parking_lot.workspace = true
+symphonia.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "AVAudioBuffer",
+    "AVAudioChannelLayout",
+    "AVAudioEngine",
+    "AVAudioFormat",
+    "AVAudioIONode",
+    "AVAudioMixerNode",
+    "AVAudioNode",
+    "AVAudioPlayerNode",
+    "AVAudioTime",
+    "AVAudioTypes",
+    "AVAudioUnit",
+    "AVAudioUnitTimeEffect",
+    "AVAudioUnitTimePitch",
+] }
+objc2-foundation.workspace = true

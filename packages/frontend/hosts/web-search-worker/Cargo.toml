@@ -1,0 +1,19 @@
+[package]
+name = "affine-web-search-worker"
+workspace = "../.."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+affine-block-search = { path = "../../block-search", features = ["extract", "index", "pinyin"] }
+blocksuite-playground-doc = { path = "../../../../blocksuite/crates/doc", default-features = false }
+wasm-bindgen.workspace = true
+
