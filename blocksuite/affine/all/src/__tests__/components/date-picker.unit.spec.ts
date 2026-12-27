@@ -4,6 +4,9 @@ import { afterEach, beforeAll, describe, expect, test } from "vitest";
 describe("date picker", () => {
   beforeAll(() => {
     effects();
+    // The picker computes its matrix in `updated`, and Lit warns about it in
+    // development. The Vitest config of this package throws on any log.
+    DatePicker.disableWarning?.("change-in-update");
   });
 
   afterEach(() => {
