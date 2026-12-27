@@ -1,0 +1,446 @@
+use std::ops::Range;
+use std::sync::OnceLock;
+
+use ui::{Pixels, TextAlign};
+
+use super::{
+    Fragment, InlineDecoration, LaidOutRichLine, ParagraphShaper, RichSpan, StyledFragment,
+    is_complex_bidi, is_wide_cjk,
+};
+
+#[derive(Default)]
+pub(super) struct WrapState {
+    pub(super) breaks: Option<Vec<usize>>,
+    pub(super) buf: Vec<usize>,
+    pub(super) prev_fitted: Option<usize>,
+    pub(super) stable_window: bool,
+}
+
+pub(super) const MAX_PROBE_WINDOW: usize = 256;
+pub(super) enum LineFrags<'a> {
+    Empty,
+    One(StyledFragment<'a>),
+    Many(Vec<StyledFragment<'a>>),
+}
+
+impl<'a> LineFrags<'a> {
+    pub(super) fn as_slice(&self) -> &[StyledFragment<'a>] {
+        match self {
+            Self::Empty => &[],
+            Self::One(fragment) => std::slice::from_ref(fragment),
+            Self::Many(fragments) => fragments,
+        }
+    }
+
+    fn push(&mut self, fragment: StyledFragment<'a>) {
+        match self {
+            Self::Empty => *self = Self::One(fragment),
+            Self::Many(fragments) => fragments.push(fragment),
+            Self::One(_) => {
+                if let Self::One(first) = std::mem::replace(self, Self::Empty) {
+                    let mut fragments = Vec::with_capacity(4);
+                    fragments.push(first);
+                    fragments.push(fragment);
+                    *self = Self::Many(fragments);
+                }
+            }
+        }
+    }
+
+    fn for_each(self, mut visit: impl FnMut(StyledFragment<'a>)) {
+        match self {
+            Self::Empty => {}
+            Self::One(fragment) => visit(fragment),
+            Self::Many(fragments) => fragments.into_iter().for_each(visit),
+        }
+    }
+}
+
+impl<'a> FromIterator<StyledFragment<'a>> for LineFrags<'a> {
+    fn from_iter<I: IntoIterator<Item = StyledFragment<'a>>>(iter: I) -> Self {
+        let mut fragments = Self::Empty;
+        for fragment in iter {
+            fragments.push(fragment);
+        }
+        fragments
+    }
+}
+type FitResult<'a> = (usize, Option<LineFrags<'a>>);
+
+pub(super) enum ProbeResult<'a> {
+    Fits(LineFrags<'a>),
+    Overflow(Pixels, StyledFragment<'a>),
+}
+
+pub(super) struct LineSearch<'a, 'b>(
+    pub(super) &'b ParagraphLayout<'a>,
+    pub(super) usize,
+    pub(super) Option<&'b [usize]>,
+);
+
+impl<'a> LineSearch<'a, '_> {
+    fn at(&self, i: usize) -> usize {
+        self.2.map_or(i, |b| b[i])
+    }
+
+    pub(super) fn try_fit(&self, i: usize) -> Option<LineFrags<'a>> {
+        match self.0.probe(self.1, self.at(i)) {
+            ProbeResult::Fits(f) => Some(f),
+            ProbeResult::Overflow(..) => None,
+        }
+    }
+
+    pub(super) fn bisect(
+        &self,
+        r: Range<usize>,
+        mut lf: Option<LineFrags<'a>>,
+        exp: bool,
+    ) -> FitResult<'a> {
+        let (mut lo, mut hi) = (r.start, r.end);
+        let mut step = usize::from(exp);
+        while hi - lo > 1 {
+            let m = if step == 0 {
+                lo + (hi - lo) / 2
+            } else {
+                lo.saturating_add(step).min(hi - 1)
+            };
+            match self.try_fit(m) {
+                Some(f) => (lo, lf, step) = (m, Some(f), step.saturating_mul(2)),
+                None => (hi, step) = (m, 0),
+            }
+        }
+        (self.at(lo), lf)
+    }
+
+    fn retreat(&self, r: Range<usize>) -> Result<FitResult<'a>, usize> {
+        let (lo_min, mut hi, mut step) = (r.start, r.end, 1usize);
+        let first = self.at(lo_min);
+        let force_one = first == self.1 + 1;
+        while hi - lo_min > usize::from(force_one) {
+            let p = hi.saturating_sub(step).max(lo_min);
+            if let Some(f) = self.try_fit(p) {
+                return Ok(self.bisect(p..hi, Some(f), false));
+            }
+            (hi, step) = (p, step.saturating_mul(2));
+        }
+        force_one.then_some((first, None)).ok_or(first)
+    }
+
+    pub(super) fn fit_from(&self, r: Range<usize>, idx: usize) -> Result<FitResult<'a>, usize> {
+        let end = self.at(idx);
+        match self.0.probe(self.1, end) {
+            ProbeResult::Fits(f) => Ok(self.bisect(idx..r.end, Some(f), true)),
+            ProbeResult::Overflow(gp, gf) if idx == r.start && end == self.1 + 1 => {
+                let ok = gp == Pixels::ZERO
+                    && gf.bytes.end == self.0.shaper.paragraph.index.grapheme_byte(self.1 + 1);
+                Ok((self.1 + 1, ok.then_some(LineFrags::One(gf))))
+            }
+            ProbeResult::Overflow(..) => self.retreat(r.start..idx),
+        }
+    }
+}
+
+pub(super) struct ParagraphLayout<'a> {
+    pub(super) shaper: ParagraphShaper<'a>,
+    pub(super) limit: Pixels,
+    pub(super) line_height: Pixels,
+    pub(super) baseline: Pixels,
+}
+
+impl<'a> ParagraphLayout<'a> {
+    pub(super) fn probe(&self, start: usize, end: usize) -> ProbeResult<'a> {
+        let mut acc = Pixels::ZERO;
+        let mut frags = LineFrags::Empty;
+        for frag in self.shaper.fragments(start, end) {
+            let next_acc = acc + frag.width();
+            if !(next_acc <= self.limit) {
+                return ProbeResult::Overflow(acc, frag);
+            }
+            acc = next_acc;
+            frags.push(frag);
+        }
+        ProbeResult::Fits(frags)
+    }
+
+    fn is_ltr_slice(&self, start: usize, hi: usize) -> bool {
+        let p = self.shaper.paragraph;
+        p.index.is_ascii() || {
+            let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(hi)];
+            sl.is_ascii() || !sl.chars().any(is_complex_bidi)
+        }
+    }
+
+    fn probe_window(&self, start: usize, end: usize, prev: Option<usize>) -> usize {
+        let (s, p) = (self.shaper.style, self.shaper.paragraph);
+        if s.letter_spacing < 0.0 {
+            return MAX_PROBE_WINDOW;
+        }
+        let lim = f32::from(self.limit);
+        let mf = s.font_size.min(s.code_font_size).clamp(1.0, 12.0);
+        let cap = ((lim / (mf * 0.20)).ceil() as usize).clamp(24, MAX_PROBE_WINDOW);
+        let ce = start.saturating_add(cap).min(end);
+        if s.gfx_per_delta_rtl || end - start <= 8 || !self.is_ltr_slice(start, ce) {
+            return cap;
+        }
+        if let Some(prev) = prev {
+            return (prev + (prev >> 2) + 4).clamp(8, cap);
+        }
+        let code = p.spans.iter().any(|sp| sp.marks.code);
+        let eff = s
+            .font_size
+            .min(if code { s.code_font_size } else { s.font_size })
+            .max(1.0);
+        if p.index.is_ascii() {
+            return ((lim / (eff * 0.32)).ceil() as usize + 2).clamp(8, cap);
+        }
+        let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(ce)];
+        let n = sl
+            .chars()
+            .scan(0.0_f32, |acc, ch| {
+                *acc += eff * if is_wide_cjk(ch) { 0.85 } else { 0.32 };
+                (*acc <= lim).then_some(())
+            })
+            .count();
+        (n + 3).clamp(8, cap)
+    }
+
+    pub(super) fn guess_fit_end(
+        &self,
+        start: usize,
+        probe_end: usize,
+        prior_width: Pixels,
+        frag: &StyledFragment<'_>,
+    ) -> usize {
+        let index = &self.shaper.paragraph.index;
+        let (min_g, max_g) = (start + 1, probe_end - 1);
+        let boundary = |byte| index.grapheme_at_or_before_byte_in(start..probe_end, byte);
+        if frag.spans.first().is_some_and(|s| s.chip) {
+            return boundary(frag.bytes.start).clamp(min_g, max_g);
+        }
+        let pure_ltr = self.shaper.style.letter_spacing == 0.0
+            && frag.base_rtl != Some(true)
+            && frag.shaped.runs.iter().all(|r| !r.is_rtl());
+        if pure_ltr {
+            let rem =
+                (self.limit - prior_width - frag.inset_start - frag.inset_end).max(Pixels::ZERO);
+            let byte_in_frag = frag
+                .shaped
+                .runs
+                .iter()
+                .flat_map(|r| &r.glyphs)
+                .filter(|g| g.position.x <= rem)
+                .map(|g| g.index)
+                .max()
+                .unwrap_or(0);
+            return boundary(frag.bytes.start + byte_in_frag).clamp(min_g, max_g);
+        }
+
+        let frag_start = boundary(frag.bytes.start);
+        let frag_end = index.grapheme_before_end_byte_in(start..probe_end, frag.bytes.end);
+        let frag_w = f32::from(frag.width());
+        let rem_w = f32::from((self.limit - prior_width).max(Pixels::ZERO));
+        let guess = if frag_w > 0.0 && frag_end > frag_start {
+            frag_start + (((frag_end - frag_start) as f32) * (rem_w / frag_w)).floor() as usize
+        } else {
+            let em = self.shaper.style.font_size.max(1.0) * 0.45;
+            start + (f32::from(self.limit) / em).floor() as usize
+        };
+        guess.clamp(min_g, max_g)
+    }
+
+    pub(super) fn snap(
+        &self,
+        s: usize,
+        end: usize,
+        (fit, f): FitResult<'a>,
+        ws: &mut WrapState,
+    ) -> FitResult<'a> {
+        if fit < end {
+            let p = self.shaper.paragraph;
+            let all = ws.breaks.get_or_insert_with(|| p.break_opportunities());
+            let i = all.partition_point(|&b| b <= p.index.grapheme_byte(fit));
+            if let Some(&byte) = i.checked_sub(1).and_then(|j| all.get(j))
+                && byte > p.index.grapheme_byte(s)
+                && let Some(b) = p.index.exact_grapheme_at_byte(byte)
+            {
+                return (b, (b == fit).then_some(f).flatten());
+            }
+        }
+        (fit, f)
+    }
+
+    fn monotonic_breaks<'b>(
+        &self,
+        s: usize,
+        hi: usize,
+        frag: &StyledFragment<'_>,
+        ws: &'b mut WrapState,
+    ) -> Option<&'b [usize]> {
+        let (st, p) = (self.shaper.style, self.shaper.paragraph);
+        if st.letter_spacing < 0.0
+            || st.gfx_per_delta_rtl
+            || !frag.is_monotonic_ltr_run()
+            || !self.is_ltr_slice(s, hi)
+        {
+            return None;
+        }
+        let all = ws.breaks.get_or_insert_with(|| p.break_opportunities());
+        let lo = all.partition_point(|&b| b <= p.index.grapheme_byte(s));
+        let raw = &all[lo..all.partition_point(|&b| b < p.index.grapheme_byte(hi))];
+        let raw = (!raw.is_empty()).then_some(raw)?;
+        if p.index.is_ascii() {
+            return Some(raw);
+        }
+        ws.buf.clear();
+        for &b in raw {
+            ws.buf.push(p.index.exact_grapheme_at_byte(b)?);
+        }
+        Some(ws.buf.as_slice())
+    }
+
+    /// Finds the wrapped line end in `[start + 1, end]` and returns its shaped fragments when
+    /// already computed to avoid reshaping the line.
+    pub(super) fn fit_wrapped_line(
+        &self,
+        start: usize,
+        end: usize,
+        ws: &mut WrapState,
+    ) -> FitResult<'a> {
+        if end <= start + 1 {
+            return (end, Some(self.shaper.fragments(start, end).collect()));
+        }
+        let pe = start
+            .saturating_add(self.probe_window(start, end, ws.prev_fitted))
+            .min(end);
+        let raw = LineSearch(self, start, None);
+        let (span, res) = match self.probe(start, pe) {
+            ProbeResult::Fits(frags) if pe == end => return (end, Some(frags)),
+            ProbeResult::Fits(frags) => {
+                let (mut lo, mut lf, mut step) = (pe, Some(frags), (pe - start).max(1));
+                loop {
+                    if lo >= end {
+                        return (lo, lf);
+                    }
+                    let hi = lo.saturating_add(step).min(end);
+                    let of = match self.probe(start, hi) {
+                        ProbeResult::Fits(nf) => {
+                            (lo, lf, step) = (hi, Some(nf), step.saturating_mul(2));
+                            continue;
+                        }
+                        ProbeResult::Overflow(_, of) => of,
+                    };
+                    break if let Some(c) = self.monotonic_breaks(start, hi, &of, ws) {
+                        let bs = LineSearch(self, start, Some(c));
+                        let r = match c.partition_point(|&g| g <= lo).checked_sub(1) {
+                            Some(i) => {
+                                bs.bisect(i..c.len(), (c[i] == lo).then_some(lf).flatten(), false)
+                            }
+                            None => bs
+                                .fit_from(0..c.len(), 0)
+                                .unwrap_or_else(|b0| raw.bisect(lo..b0, lf, false)),
+                        };
+                        (r.0.max(lo) - start, r)
+                    } else {
+                        let r = raw.bisect(lo..hi, lf, false);
+                        (r.0 - start, self.snap(start, end, r, ws))
+                    };
+                }
+            }
+            ProbeResult::Overflow(pw, of) => {
+                let g = self.guess_fit_end(start, pe, pw, &of);
+                if let Some(c) = self.monotonic_breaks(start, pe, &of, ws) {
+                    let bs = LineSearch(self, start, Some(c));
+                    let r = match c.partition_point(|&b| b <= g).checked_sub(1) {
+                        None => match raw
+                            .fit_from((start + 1)..(c[0] + 1), g)
+                            .unwrap_or((start + 1, None))
+                        {
+                            (fit, f) if fit == c[0] => bs.bisect(0..c.len(), f, true),
+                            r => r,
+                        },
+                        Some(idx) => bs.fit_from(0..c.len(), idx).unwrap_or_else(|b0| {
+                            raw.retreat((start + 1)..b0).unwrap_or((start + 1, None))
+                        }),
+                    };
+                    ((r.0 - start).max(g - start), r)
+                } else {
+                    let r = raw
+                        .fit_from((start + 1)..pe, g)
+                        .unwrap_or((start + 1, None));
+                    (r.0 - start, self.snap(start, end, r, ws))
+                }
+            }
+        };
+        if !ws.stable_window && self.shaper.paragraph.display.is_none() {
+            ws.prev_fitted = Some(span);
+        }
+        res
+    }
+
+    pub(super) fn line_from_fragments(
+        &self,
+        start: usize,
+        end: usize,
+        top: Pixels,
+        styled_fragments: LineFrags<'a>,
+        decorations: &mut Vec<InlineDecoration>,
+    ) -> LaidOutRichLine {
+        let (index, style) = (&self.shaper.paragraph.index, self.shaper.style);
+        let baseline_y = top + self.baseline;
+        let first_decoration = decorations.len();
+        let mut x = Pixels::ZERO;
+        let mut fragments = Vec::with_capacity(styled_fragments.as_slice().len());
+        styled_fragments.for_each(|fragment| {
+            let right = (x + fragment.width()).min(self.limit);
+            let text_x = (x + fragment.inset_start).min(right);
+            if fragment.spans.iter().any(RichSpan::has_visual_decoration) {
+                let fragment_cells = fragment.cells(index, x, right);
+                fragment.push_decorations(
+                    index,
+                    style,
+                    &fragment_cells,
+                    text_x..right,
+                    (top, baseline_y, self.line_height),
+                    decorations,
+                );
+            }
+            fragments.push(Fragment {
+                x: text_x,
+                shaped: fragment.shaped,
+                math: fragment.math,
+                cell_left: x,
+                cell_right: right,
+                inset_start: fragment.inset_start,
+                bytes: fragment.bytes,
+                is_chip: fragment.spans.first().is_some_and(|s| s.chip),
+                base_rtl: fragment.base_rtl,
+            });
+            x = right;
+        });
+        // The line was laid out from the left edge; move it to its aligned position. An
+        // empty line keeps its caret there too.
+        let free = (self.limit - x).max(Pixels::ZERO);
+        let offset = match style.align {
+            TextAlign::Left => Pixels::ZERO,
+            TextAlign::Center => (free * 0.5).floor(),
+            TextAlign::Right => free.floor(),
+        };
+        if offset > Pixels::ZERO {
+            for fragment in &mut fragments {
+                fragment.x += offset;
+            }
+            for decoration in &mut decorations[first_decoration..] {
+                decoration.bounds.origin.x += offset;
+            }
+        }
+        LaidOutRichLine {
+            source_utf16: index.grapheme_utf16(start)..index.grapheme_utf16(end),
+            x: offset,
+            width: x,
+            baseline_y,
+            top,
+            cells: OnceLock::new(),
+            fragments: fragments.into_boxed_slice(),
+        }
+    }
+}
