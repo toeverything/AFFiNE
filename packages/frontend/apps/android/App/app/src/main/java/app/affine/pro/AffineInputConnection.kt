@@ -275,11 +275,16 @@ internal class AffineInputConnection(
         val deleteCount = previousText.length - prefixLength
         val insertText = nextText.substring(prefixLength)
 
-        if (deleteCount > 0) {
-            super.deleteSurroundingText(deleteCount, 0)
+        if (deleteCount > 0 && !super.deleteSurroundingText(deleteCount, 0)) {
+            // Nothing was removed, so the composing text still describes the editor.
+            return false
         }
-        if (insertText.isNotEmpty()) {
-            super.commitText(insertText, 1)
+        // Until the insertion succeeds the editor holds the common prefix alone.
+        composingText = nextText.substring(0, prefixLength)
+        isComposingTextActive = composingText.isNotEmpty()
+
+        if (insertText.isNotEmpty() && !super.commitText(insertText, 1)) {
+            return false
         }
 
         composingText = nextText
