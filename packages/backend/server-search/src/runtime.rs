@@ -19,7 +19,7 @@ use crate::error::{SearchError, SearchResult};
 use crate::generation::{ActiveGeneration, activate, cleanup_retired_generation, config_hash, ensure, load_active_in};
 use crate::lease::{LOCKLESS_V2_RENEW_INTERVAL, renew_lockless_v2_lease};
 use crate::projection::load_legacy_workspace_in;
-use crate::provider::SearchProvider;
+use crate::provider::{SearchProvider, SearchProviderFactory};
 use crate::query::{compile, compile_aggregate};
 use crate::result_filter::{candidates, retain_visible_nodes};
 use crate::types::{AggregateRequest, SearchQuery, SearchRequest, SearchTable};
@@ -45,25 +45,54 @@ pub struct SearchRuntime {
   pool: PgPool,
   authorizer: SearchAuthorizer,
   embedded: EmbeddedSearchIndex,
-  remote: Option<SearchProvider>,
+  remote: Option<Box<dyn SearchProvider>>,
   config: SearchConfig,
   generation: RwLock<Option<ActiveGeneration>>,
   lifecycle_lock: Mutex<()>,
   observability: SearchObservability,
 }
 
+pub struct ConfiguredSearch {
+  config: SearchConfig,
+  remote: Option<Box<dyn SearchProvider>>,
+}
+
+impl ConfiguredSearch {
+  pub fn new(mut config: SearchConfig, factory: Option<&dyn SearchProviderFactory>) -> SearchResult<Self> {
+    if config.provider == "manticore" {
+      config.provider = "manticoresearch".into();
+    }
+    let remote = if config.provider == "embedded" {
+      None
+    } else {
+      let factory = factory.ok_or_else(|| {
+        if matches!(config.provider.as_str(), "elasticsearch" | "manticoresearch") {
+          SearchError::config(format!(
+            "Search provider '{}' requires the affine-server-pro image.",
+            config.provider
+          ))
+        } else {
+          SearchError::config("unsupported search provider")
+        }
+      })?;
+      Some(factory.create(&config)?)
+    };
+    Ok(Self { config, remote })
+  }
+}
+
 impl SearchRuntime {
   pub fn new(pool: PgPool, quota_gate: Arc<dyn QuotaGate>, config: SearchConfig) -> SearchResult<Self> {
-    if !matches!(
-      config.provider.as_str(),
-      "embedded" | "elasticsearch" | "manticoresearch"
-    ) {
-      return Err(SearchError::config("unsupported search provider"));
-    }
-    let remote = (config.provider != "embedded")
-      .then(|| SearchProvider::new(&config))
-      .transpose()?;
-    Ok(Self {
+    Ok(Self::with_provider(
+      pool,
+      quota_gate,
+      ConfiguredSearch::new(config, None)?,
+    ))
+  }
+
+  pub fn with_provider(pool: PgPool, quota_gate: Arc<dyn QuotaGate>, configured: ConfiguredSearch) -> Self {
+    let ConfiguredSearch { config, remote } = configured;
+    Self {
       authorizer: SearchAuthorizer::new(pool.clone(), quota_gate),
       embedded: EmbeddedSearchIndex::new(),
       remote,
@@ -72,7 +101,7 @@ impl SearchRuntime {
       lifecycle_lock: Mutex::new(()),
       observability: SearchObservability::default(),
       pool,
-    })
+    }
   }
 
   pub fn enabled(&self) -> bool {
@@ -90,9 +119,6 @@ impl SearchRuntime {
   pub async fn initialize(&self) -> SearchResult<()> {
     if !self.config.enabled {
       return Ok(());
-    }
-    if self.config.provider == "manticoresearch" {
-      tracing::warn!("The ManticoreSearch provider is deprecated");
     }
     let _lock = self.lifecycle_lock.lock().await;
     let schema_ready: bool = sqlx::query_scalar("SELECT to_regclass('search_projection.generations') IS NOT NULL")
@@ -176,9 +202,9 @@ impl SearchRuntime {
   }
 
   async fn candidate_or_active(&self) -> SearchResult<ActiveGeneration> {
-    let mut generation = ensure(&self.pool, &self.config, self.remote.as_ref(), false).await?;
+    let mut generation = ensure(&self.pool, &self.config, self.remote.as_deref(), false).await?;
     if self.config.provider == "embedded" && !self.embedded.has_generation(generation.id).await {
-      generation = ensure(&self.pool, &self.config, self.remote.as_ref(), true).await?;
+      generation = ensure(&self.pool, &self.config, self.remote.as_deref(), true).await?;
     }
     if self.config.provider == "embedded" {
       self.embedded.prepare_generation(generation.id).await;
@@ -207,7 +233,7 @@ impl SearchRuntime {
       tracing::warn!(error = %err, "search lockless_v2 lease renewal failed");
     }
 
-    if cleanup_retired_generation(&self.pool, &self.embedded, self.remote.as_ref(), &self.config)
+    if cleanup_retired_generation(&self.pool, &self.embedded, self.remote.as_deref(), &self.config)
       .await
       .is_err()
     {
@@ -269,7 +295,7 @@ impl SearchRuntime {
       match reconcile_workspace(
         &self.pool,
         &self.embedded,
-        self.remote.as_ref(),
+        self.remote.as_deref(),
         &generation,
         &workspace_id,
       )
@@ -281,7 +307,7 @@ impl SearchRuntime {
       }
     }
 
-    if sweep_generation_orphans(&self.pool, &self.embedded, self.remote.as_ref(), &generation)
+    if sweep_generation_orphans(&self.pool, &self.embedded, self.remote.as_deref(), &generation)
       .await
       .is_err()
     {
@@ -879,6 +905,29 @@ fn translate_legacy_query_ids(legacy: &LegacyWorkspace, query: &mut SearchQuery)
   if let Some(queries) = query.queries.as_deref_mut() {
     for q in queries {
       translate_legacy_query_ids(legacy, q);
+    }
+  }
+}
+
+#[cfg(test)]
+mod provider_tests {
+  use super::*;
+
+  #[test]
+  fn standalone_search_supports_embedded_and_refuses_external_providers() {
+    let configured = ConfiguredSearch::new(SearchConfig::default(), None).expect("configure embedded search");
+    assert!(configured.remote.is_none());
+
+    for provider in ["elasticsearch", "manticoresearch", "manticore"] {
+      let config = SearchConfig {
+        provider: provider.into(),
+        enabled: true,
+        ..SearchConfig::default()
+      };
+      let err = ConfiguredSearch::new(config, None)
+        .err()
+        .expect("external search needs a factory");
+      assert!(matches!(err, SearchError::Config(message) if message.contains("affine-server-pro")));
     }
   }
 }

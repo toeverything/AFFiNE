@@ -9,7 +9,7 @@ use super::{DOCUMENT_LEASE_SECONDS, WorkspaceReconcileContext};
 use crate::error::{SearchError, SearchResult};
 use crate::generation::ActiveGeneration;
 use crate::projection::{ProjectionInput, project_document};
-use crate::provider::{BulkItemResult, SearchChange, SearchProvider, projection_external_id};
+use crate::provider::{BulkItemResult, SearchChange, projection_external_id};
 use crate::types::SearchTable;
 use crate::{DOCUMENT_PROJECTION_FAILED, is_ordinary_workspace_doc, provider_payload};
 
@@ -477,7 +477,7 @@ async fn apply_documents(
     generation,
     ..
   } = context;
-  if let Some(provider @ SearchProvider::Elasticsearch(_)) = remote {
+  if let Some(provider) = remote.filter(|provider| provider.supports_bulk()) {
     let changes = documents
       .iter()
       .flat_map(|document| &document.changes)

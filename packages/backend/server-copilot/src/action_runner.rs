@@ -7,8 +7,9 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use super::{
-  CopilotRuntime, StreamTarget, action_result_json_schema, collect_action_text, extract_action_structured_result,
-  generate_and_store_image, render_action_messages, summarize_utf16, tool_loop::update_usage_event_tokens,
+  CopilotRuntime, ImageSourceInput, StreamTarget, action_result_json_schema, collect_action_text,
+  extract_action_structured_result, generate_and_store_image, render_action_messages, render_image_prompt,
+  summarize_utf16, tool_loop::update_usage_event_tokens,
 };
 use server_types::DomainError;
 
@@ -24,6 +25,7 @@ pub(super) struct ActionRunContext {
   pub message_id: String,
   pub prompt_text: String,
   pub user_params: Option<Value>,
+  pub source_images: Vec<ImageSourceInput>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -217,7 +219,7 @@ pub(super) async fn run_action_stream_task(
         }
       }
     } else {
-      ctx.prompt_text.clone()
+      render_image_prompt(&ctx.action_id, &ctx.prompt_text, ctx.user_params.as_ref())
     };
     match generate_and_store_image(
       &runtime,
@@ -225,6 +227,7 @@ pub(super) async fn run_action_stream_task(
       &ctx.workspace_id,
       &ctx.session_id,
       &text,
+      &ctx.source_images,
       &target,
       true,
     )
@@ -366,7 +369,7 @@ pub(super) async fn run_action_stream_task(
       .await;
     return;
   }
-  let proj = match extract_action_structured_result(&raw_text) {
+  let proj = match extract_action_structured_result(&ctx.action_id, &raw_text) {
     Ok(proj) => proj,
     Err(err) => {
       warn!(run_id = %ctx.run_id, error = %err, "action structured output projection failed");

@@ -15,7 +15,7 @@ use axum::body::Body;
 use http::{HeaderValue, Method, Request, StatusCode, header};
 use server_db::{DbConfig, ServerDb};
 use server_http::graphql::{MutationRoot, QueryRoot, build_schema, export_valid_sdl};
-use server_http::{AppState, RuntimeConfig, build_router};
+use server_http::{AppState, RuntimeConfig};
 use server_spi::CommunityExtension;
 use server_types::{DeploymentMode, ServerRole};
 use test_db_harness::{
@@ -406,19 +406,34 @@ fn bidirectional_graphql_sdl_ast_matches_frozen_v0275_oracle_except_edition_feat
   assert_eq!(oracle_queries, 28, "v0.27.5 oracle must have 28 Query fields");
   assert_eq!(oracle_mutations, 107, "v0.27.5 oracle must have 107 Mutation fields");
 
-  // The two edition flags are the only additions to the frozen schema.
-  let edition_features = ["SelfhostedOss", "SelfhostedPro"].map(|v| format!("enum ServerFeature: EXTRA value `{v}`"));
+  // Intentional 0.27.6 / 0.28 additive edition flags and self-hosted license fields.
+  let expected_additions: std::collections::BTreeSet<String> = [
+    "enum ServerFeature: EXTRA value `SelfhostedOss`",
+    "enum ServerFeature: EXTRA value `SelfhostedPro`",
+    "EXTRA type `LicenseActivationMode` in runtime schema (not in v0.27.5 oracle)",
+    "EXTRA type `LicenseScopeKind` in runtime schema (not in v0.27.5 oracle)",
+    "type License: EXTRA field `activationMode`",
+    "type License: EXTRA field `scope`",
+    "type License: EXTRA field `organization`",
+    "type License: EXTRA field `readOnly`",
+    "type Query: EXTRA field `instanceLicense`",
+    "type Query: EXTRA field `selfhostLicenseProof`",
+  ]
+  .into_iter()
+  .map(str::to_owned)
+  .collect();
   let (additions, diffs): (Vec<_>, Vec<_>) = diff_schemas(&oracle_map, &runtime_map)
     .into_iter()
-    .partition(|diff| edition_features.contains(diff));
-  assert_eq!(additions, edition_features);
+    .partition(|diff| expected_additions.contains(diff));
+  let actual_additions: std::collections::BTreeSet<String> = additions.into_iter().collect();
+  assert_eq!(actual_additions, expected_additions);
   assert!(
     diffs.is_empty(),
     "Found {} bidirectional AST diffs between v0.27.5 oracle and community runtime SDL:\n{}",
     diffs.len(),
     diffs.join("\n")
   );
-  assert_eq!(runtime_map.len(), 342);
+  assert_eq!(runtime_map.len(), 344);
 }
 
 struct LeaseGuard(Option<(PgCluster, DbLease)>);
@@ -483,7 +498,13 @@ fn build_mode_router(
   };
 
   let state = AppState::new(db, None, cfg, Arc::new(CommunityExtension::default()));
-  build_router(state)
+  let mut routes = server_http::RouteMountMatrix::allinone(mode);
+  if role == ServerRole::Front {
+    routes.front_static = true;
+    routes.graphql = false;
+    routes.graphql_flavor_api = false;
+  }
+  server_http::build_router_with_routes(state, routes)
 }
 
 fn materialize_route_path(pattern: &str) -> String {
@@ -877,7 +898,7 @@ async fn build_schema_exposes_exact_query_and_mutation_counts() {
   let sdl = export_valid_sdl(&schema);
   let doc = parse_schema(&sdl).expect("parse build_schema sdl");
   let map = canonicalize_document(&doc);
-  assert_eq!(map.len(), 342);
+  assert_eq!(map.len(), 344);
 
   // Real GraphQL Introspection check: Copilot.transcriptTask.deprecationReason matches v0.27.5 byte-for-byte.
   let intro = schema

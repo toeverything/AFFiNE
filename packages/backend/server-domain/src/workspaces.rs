@@ -1098,18 +1098,16 @@ impl WorkspaceService {
       return Ok(InviteAttemptOutcome::RateLimited(rejection));
     }
 
-    let current_occupied_seats = count_occupied_seats_in_tx(&mut tx, workspace_id).await?;
     let requested = candidates.len() as u32;
-    let requested_role = match self
-      .quota_gate
-      .check_seat_admission(
-        &mut tx,
-        workspace_id,
-        current_occupied_seats,
-        candidates.len() as i32,
-        now,
-      )
-      .await
+    let candidate_emails: Vec<String> = candidates.iter().map(|(_, e, _)| e.clone()).collect();
+    let requested_role = match check_seat_admission_for_candidates_in_tx(
+      &mut tx,
+      self.quota_gate.as_ref(),
+      workspace_id,
+      &candidate_emails,
+      now,
+    )
+    .await
     {
       Ok(grant) => self.admitted_role(&grant, requested_role),
       Err(DomainError::QuotaExceeded { kind: "seat_limit", .. }) => {
@@ -1346,13 +1344,10 @@ impl WorkspaceService {
       return Err(DomainError::Conflict(format!("already_in_space:{inv_workspace_id}")));
     }
 
-    let current_occupied_excluding_this =
-      (count_occupied_seats_in_tx(tx.tx_mut(), &inv_workspace_id).await? - 1).max(0);
-    let grant = self
-      .quota_gate
-      .check_seat_admission(tx.tx_mut(), &inv_workspace_id, current_occupied_excluding_this, 1, now)
-      .await
-      .map_err(|err| map_seat_limit_err(&inv_workspace_id, err))?;
+    let grant =
+      check_seat_admission_for_existing_pending_in_tx(tx.tx_mut(), self.quota_gate.as_ref(), &inv_workspace_id, now)
+        .await
+        .map_err(|err| map_seat_limit_err(&inv_workspace_id, err))?;
     let role = self.admitted_role(&grant, role);
 
     let source: String = inv_row.get("kind");
@@ -2471,11 +2466,20 @@ impl WorkspaceService {
     let role = WorkspaceRole::parse(&role_str)?;
     let source: String = inv.get("kind");
 
-    let current_occupied = count_occupied_seats_in_tx(&mut tx, workspace_id).await?;
-    let role = match self
-      .quota_gate
-      .check_seat_admission(&mut tx, workspace_id, current_occupied, 1, now)
+    let target_email: Option<String> = sqlx::query_scalar("SELECT lower(email) FROM users WHERE id = $1")
+      .bind(target_user_id)
+      .fetch_optional(&mut *tx)
       .await
+      .map_err(|e| DomainError::Internal(format!("load target email for approve_member: {e}")))?;
+    let target_emails: Vec<String> = target_email.into_iter().collect();
+    let role = match check_seat_admission_for_candidates_in_tx(
+      &mut tx,
+      self.quota_gate.as_ref(),
+      workspace_id,
+      &target_emails,
+      now,
+    )
+    .await
     {
       Ok(grant) => self.admitted_role(&grant, role),
       Err(DomainError::QuotaExceeded { kind: "seat_limit", .. }) => {
@@ -2853,10 +2857,7 @@ impl WorkspaceService {
         let inviter_user_id: Option<String> = inv.get("inviter_user_id");
         let role = WorkspaceRole::parse(&inv.get::<String, _>("requested_role"))?;
         let source: String = inv.get("kind");
-        let current_occupied_excl = (count_occupied_seats_in_tx(tx.tx_mut(), &ws_id).await? - 1).max(0);
-        let grant = self
-          .quota_gate
-          .check_seat_admission(tx.tx_mut(), &ws_id, current_occupied_excl, 1, now)
+        let grant = check_seat_admission_for_existing_pending_in_tx(tx.tx_mut(), self.quota_gate.as_ref(), &ws_id, now)
           .await
           .map_err(|err| map_seat_limit_err(&ws_id, err))?;
         let role = self.admitted_role(&grant, role);
@@ -3242,7 +3243,8 @@ impl WorkspaceService {
     let used_storage_quota =
       load_effective_storage_usage_in_tx(tx.tx_mut(), self.quota_gate.as_ref(), workspace_id, &grant, now).await?;
 
-    let member_count = count_occupied_seats_in_tx(tx.tx_mut(), workspace_id).await?;
+    let member_count = occupied_seats_for_grant(&mut **tx.tx_mut(), workspace_id, &grant, now).await?;
+    let member_count = i32::try_from(member_count).unwrap_or(i32::MAX);
 
     tx.commit()
       .await
@@ -3412,6 +3414,8 @@ fn extract_trimmed_workspace_root_meta(workspace_id: &str, bin: Option<&[u8]>) -
 /// For `BillingSubject::Owner` (personal cloud workspaces), sums `blobs` and
 /// `comment_attachments` across all personal workspaces owned by the same owner.
 /// For `BillingSubject::Workspace`, sums only `workspace_id`.
+/// For `BillingSubject::Instance`, sums all active blobs and comment attachments
+/// across the whole instance.
 pub async fn load_effective_storage_usage_in_tx(
   tx: &mut Transaction<'_, Postgres>,
   quota_gate: &dyn QuotaGate,
@@ -3419,6 +3423,29 @@ pub async fn load_effective_storage_usage_in_tx(
   grant: &server_types::AccessGrant,
   now: DateTime<Utc>,
 ) -> Result<i64, DomainError> {
+  if grant.billing_subject == server_types::BillingSubject::Instance {
+    return sqlx::query_scalar(
+      r#"SELECT
+           COALESCE(
+             (SELECT SUM(size)::bigint
+              FROM blobs
+              WHERE deleted_at IS NULL
+                AND (status = 'completed' OR (status = 'pending' AND reservation_expires_at > $1))),
+             0
+           )
+           + COALESCE(
+             (SELECT SUM(size)::bigint
+              FROM comment_attachments
+              WHERE deleted_at IS NULL
+                AND (status = 'completed' OR (status = 'pending' AND reservation_expires_at > $1))),
+             0
+           )"#,
+    )
+    .bind(now)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| DomainError::Internal(format!("load instance storage usage: {e}")));
+  }
   if grant.billing_subject == server_types::BillingSubject::Owner {
     let owner_id: Option<String> = sqlx::query_scalar(
       "SELECT user_id FROM workspace_members WHERE workspace_id = $1 AND role = 'owner' AND state = 'active' LIMIT 1",
@@ -3604,6 +3631,219 @@ pub async fn occupied_seats<'e>(executor: impl PgExecutor<'e>, workspace_id: &st
   .fetch_one(executor)
   .await
   .map_err(|e| DomainError::Internal(format!("count occupied workspace seats: {e}")))
+}
+
+const INSTANCE_SEAT_LOCK_KEY: &str = "affine:instance-seat-changes";
+const INSTANCE_STORAGE_LOCK_KEY: &str = "affine:instance-storage-quota";
+
+/// Acquires the instance-wide seat transaction advisory lock so concurrent
+/// invitations, signups, or approvals across workspaces cannot race past
+/// `seat_limit`.
+pub async fn lock_instance_seats_in_tx(tx: &mut Transaction<'_, Postgres>) -> Result<(), DomainError> {
+  sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    .bind(INSTANCE_SEAT_LOCK_KEY)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| DomainError::Internal(format!("lock instance seat changes: {e}")))?;
+  Ok(())
+}
+
+/// Acquires the instance-wide storage quota transaction advisory lock so
+/// concurrent blob and comment attachment reservations across workspaces cannot
+/// overshoot the shared instance storage pool.
+pub async fn lock_instance_storage_quota_in_tx(tx: &mut Transaction<'_, Postgres>) -> Result<(), DomainError> {
+  sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    .bind(INSTANCE_STORAGE_LOCK_KEY)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| DomainError::Internal(format!("lock instance storage quota: {e}")))?;
+  Ok(())
+}
+
+/// Counts deduplicated active natural-person seats across the whole instance:
+/// active/registered non-disabled users plus distinct non-expired pending
+/// invitation emails that do not belong to an already-counted active user.
+pub async fn instance_occupied_seats<'e>(
+  executor: impl PgExecutor<'e>,
+  now: DateTime<Utc>,
+) -> Result<i64, DomainError> {
+  sqlx::query_scalar(
+    r#"WITH active_users AS (
+         SELECT id, lower(email) AS norm_email
+         FROM users
+         WHERE disabled = false
+           AND (
+             registered = true
+             OR EXISTS (
+               SELECT 1
+               FROM workspace_members wm
+               WHERE wm.user_id = users.id
+                 AND wm.state = 'active'
+             )
+           )
+       ),
+       pending_invite_emails AS (
+         SELECT DISTINCT lower(COALESCE(NULLIF(trim(wi.normalized_email), ''), u.email)) AS norm_email
+         FROM workspace_invitations wi
+         LEFT JOIN users u ON u.id = wi.invitee_user_id
+         WHERE wi.status::text = ANY($1)
+           AND (wi.expires_at IS NULL OR wi.expires_at > $2)
+       )
+       SELECT
+         (SELECT COUNT(*) FROM active_users)
+         + (
+           SELECT COUNT(*)
+           FROM pending_invite_emails p
+           WHERE p.norm_email IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM active_users a WHERE a.norm_email = p.norm_email
+             )
+         )"#,
+  )
+  .bind(OCCUPYING_INVITATION_STATUSES.as_slice())
+  .bind(now)
+  .fetch_one(executor)
+  .await
+  .map_err(|e| DomainError::Internal(format!("count occupied instance seats: {e}")))
+}
+
+/// Counts occupied seats using the billing subject of `grant`.
+pub async fn occupied_seats_for_grant<'e>(
+  executor: impl PgExecutor<'e>,
+  workspace_id: &str,
+  grant: &server_types::AccessGrant,
+  now: DateTime<Utc>,
+) -> Result<i64, DomainError> {
+  if grant.billing_subject == server_types::BillingSubject::Instance {
+    instance_occupied_seats(executor, now).await
+  } else {
+    occupied_seats(executor, workspace_id).await
+  }
+}
+
+async fn count_new_instance_seat_emails_in_tx(
+  tx: &mut Transaction<'_, Postgres>,
+  candidate_emails: &[String],
+  now: DateTime<Utc>,
+) -> Result<i32, DomainError> {
+  let mut unique_emails = Vec::with_capacity(candidate_emails.len());
+  let mut seen = std::collections::HashSet::with_capacity(candidate_emails.len());
+  for email in candidate_emails {
+    let lower = email.trim().to_ascii_lowercase();
+    if !lower.is_empty() && seen.insert(lower.clone()) {
+      unique_emails.push(lower);
+    }
+  }
+  if unique_emails.is_empty() {
+    return Ok(0);
+  }
+  let new_count: i64 = sqlx::query_scalar(
+    r#"WITH occupied_emails AS (
+         SELECT lower(email) AS norm_email
+         FROM users
+         WHERE disabled = false
+           AND (
+             registered = true
+             OR EXISTS (
+               SELECT 1
+               FROM workspace_members wm
+               WHERE wm.user_id = users.id
+                 AND wm.state = 'active'
+             )
+           )
+         UNION
+         SELECT lower(COALESCE(NULLIF(trim(wi.normalized_email), ''), u.email)) AS norm_email
+         FROM workspace_invitations wi
+         LEFT JOIN users u ON u.id = wi.invitee_user_id
+         WHERE wi.status::text = ANY($2)
+           AND (wi.expires_at IS NULL OR wi.expires_at > $3)
+       )
+       SELECT COUNT(*)
+       FROM unnest($1::text[]) AS cand(norm_email)
+       WHERE NOT EXISTS (
+         SELECT 1 FROM occupied_emails o WHERE o.norm_email = cand.norm_email
+       )"#,
+  )
+  .bind(&unique_emails)
+  .bind(OCCUPYING_INVITATION_STATUSES.as_slice())
+  .bind(now)
+  .fetch_one(&mut **tx)
+  .await
+  .map_err(|e| DomainError::Internal(format!("count new instance seat emails: {e}")))?;
+  Ok(i32::try_from(new_count).unwrap_or(i32::MAX))
+}
+
+/// Checks instance-wide seat admission inside an existing account write
+/// transaction (magic-link signup, OAuth signup, admin user creation, or
+/// re-enabling a disabled user).
+///
+/// Only enforces when the resolved instance grant uses
+/// `BillingSubject::Instance` (self-hosted community / instance-licensed
+/// servers); cloud and workspace-scoped deployments are unaffected.
+pub async fn check_instance_account_seat_admission_in_tx(
+  tx: &mut Transaction<'_, Postgres>,
+  quota_gate: Option<&Arc<dyn QuotaGate>>,
+  candidate_email: &str,
+  now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+  let Some(quota_gate) = quota_gate else {
+    return Ok(());
+  };
+  let grant = quota_gate.resolve_user_grant(tx, "__instance__", now).await?;
+  if grant.billing_subject != server_types::BillingSubject::Instance {
+    return Ok(());
+  }
+  lock_instance_seats_in_tx(tx).await?;
+  let current = i32::try_from(instance_occupied_seats(&mut **tx, now).await?).unwrap_or(i32::MAX);
+  let candidate = vec![candidate_email.to_owned()];
+  let adding = count_new_instance_seat_emails_in_tx(tx, &candidate, now).await?;
+  let _ = quota_gate
+    .check_seat_admission(tx, "__instance__", current, adding, now)
+    .await?;
+  Ok(())
+}
+
+async fn check_seat_admission_for_candidates_in_tx(
+  tx: &mut Transaction<'_, Postgres>,
+  quota_gate: &dyn QuotaGate,
+  workspace_id: &str,
+  candidate_emails: &[String],
+  now: DateTime<Utc>,
+) -> Result<server_types::AccessGrant, DomainError> {
+  let grant = quota_gate.resolve_workspace_grant(tx, workspace_id, now).await?;
+  if grant.billing_subject == server_types::BillingSubject::Instance {
+    lock_instance_seats_in_tx(tx).await?;
+    let current = i32::try_from(instance_occupied_seats(&mut **tx, now).await?).unwrap_or(i32::MAX);
+    let adding = count_new_instance_seat_emails_in_tx(tx, candidate_emails, now).await?;
+    quota_gate
+      .check_seat_admission(tx, workspace_id, current, adding, now)
+      .await
+  } else {
+    let current = count_occupied_seats_in_tx(tx, workspace_id).await?;
+    let adding = i32::try_from(candidate_emails.len()).unwrap_or(i32::MAX);
+    quota_gate
+      .check_seat_admission(tx, workspace_id, current, adding, now)
+      .await
+  }
+}
+
+async fn check_seat_admission_for_existing_pending_in_tx(
+  tx: &mut Transaction<'_, Postgres>,
+  quota_gate: &dyn QuotaGate,
+  workspace_id: &str,
+  now: DateTime<Utc>,
+) -> Result<server_types::AccessGrant, DomainError> {
+  let grant = quota_gate.resolve_workspace_grant(tx, workspace_id, now).await?;
+  if grant.billing_subject == server_types::BillingSubject::Instance {
+    lock_instance_seats_in_tx(tx).await?;
+    let current = i32::try_from(instance_occupied_seats(&mut **tx, now).await?).unwrap_or(i32::MAX);
+    quota_gate.check_seat_admission(tx, workspace_id, current, 0, now).await
+  } else {
+    let current_excluding_this = (count_occupied_seats_in_tx(tx, workspace_id).await? - 1).max(0);
+    quota_gate
+      .check_seat_admission(tx, workspace_id, current_excluding_this, 1, now)
+      .await
+  }
 }
 
 const SEAT_CHANGES_MAX_CONCURRENT_CONNECTIONS: usize = 16;

@@ -239,8 +239,9 @@ impl AppState {
       ..AuthConfig::default()
     };
     let auth = AuthService::new(db.clone(), sessions, extension.session_policy(), auth_cfg)
-      .with_rate_limit_policy(extension.rate_limit_policy());
-    let users = UserService::new(db.clone());
+      .with_rate_limit_policy(extension.rate_limit_policy())
+      .with_quota_gate(extension.quota_gate());
+    let users = UserService::new(db.clone()).with_quota_gate(extension.quota_gate());
     let noop = Arc::new(NoopEventPublisher::default());
     let invalidation: Arc<dyn InvalidationPublisher> = noop.clone();
     let event_bus: Arc<dyn EventBusPublisher> = noop;
@@ -626,6 +627,7 @@ impl AppState {
 pub(crate) struct RouterState {
   pub(crate) app: Arc<AppState>,
   pub(crate) schema: AppSchema,
+  pub(crate) guarded_auth: bool,
 }
 
 /// Public `/info` JSON payload matching `packages/backend/server/src/app.controller.ts` 1:1.
@@ -1240,8 +1242,7 @@ async fn handle_graphql_get(
   Html(GraphiQLSource::build().endpoint(&endpoint).finish()).into_response()
 }
 
-/// Explicit `(DeploymentMode, ServerRole)` HTTP route mount matrix aligned
-/// 1:1 with `v0.27.5` `app.module.ts`, `core/workspaces/index.ts`, and `env.ts`.
+/// Route groups selected for an HTTP listener.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RouteMountMatrix {
   pub info: bool,
@@ -1260,38 +1261,33 @@ pub struct RouteMountMatrix {
 }
 
 impl RouteMountMatrix {
-  /// Computes the exact mount flags for `(deployment_mode, dev_mode, role)`.
-  pub fn for_mode_and_role(deployment_mode: DeploymentMode, _dev_mode: bool, role: ServerRole) -> Self {
-    let is_http_role = matches!(role, ServerRole::Front | ServerRole::Graphql | ServerRole::Allinone);
+  pub fn allinone(deployment_mode: DeploymentMode) -> Self {
     let is_selfhosted = deployment_mode == DeploymentMode::Selfhosted;
-    let is_api_role = matches!(role, ServerRole::Graphql | ServerRole::Allinone);
-
     Self {
-      info: matches!(
-        role,
-        ServerRole::Front | ServerRole::Graphql | ServerRole::Worker | ServerRole::Allinone
-      ),
-      graphql: is_api_role,
-      auth_and_avatar_api: is_http_role,
-      graphql_flavor_api: is_api_role,
-      selfhost_setup: is_selfhosted && is_http_role,
-      worker_proxy: is_selfhosted && is_http_role,
-      selfhost_static: is_selfhosted && is_http_role,
-      front_static: role == ServerRole::Front,
-      doc_renderer: is_http_role,
-      telemetry: is_http_role,
-      extra_router: is_http_role,
+      info: true,
+      graphql: true,
+      auth_and_avatar_api: true,
+      graphql_flavor_api: true,
+      selfhost_setup: is_selfhosted,
+      worker_proxy: is_selfhosted,
+      selfhost_static: is_selfhosted,
+      front_static: false,
+      doc_renderer: true,
+      telemetry: true,
+      extra_router: true,
     }
   }
 }
 
-/// Builds the role-isolated `axum::Router` for the configured [`AppState`] and
-/// merges any edition-provided [`ServerExtension::extra_router`] on HTTP-serving
-/// roles (`Allinone | Front | Graphql`). The edition routes read the
-/// [`AppState`] through `axum::Extension`.
+/// Builds the Allinone HTTP router.
 pub fn build_router(app: Arc<AppState>) -> Router {
+  let routes = RouteMountMatrix::allinone(app.config.load().deployment_mode);
+  build_router_with_routes(app, routes)
+}
+
+/// Mounts the selected route groups on the shared HTTP transport.
+pub fn build_router_with_routes(app: Arc<AppState>, matrix: RouteMountMatrix) -> Router {
   let cfg = app.config.load();
-  let matrix = RouteMountMatrix::for_mode_and_role(cfg.deployment_mode, cfg.dev_mode, cfg.role);
   let schema = build_schema(Arc::clone(&app));
   let extra = if matrix.extra_router {
     app
@@ -1301,7 +1297,11 @@ pub fn build_router(app: Arc<AppState>) -> Router {
   } else {
     None
   };
-  let state = RouterState { app, schema };
+  let state = RouterState {
+    app,
+    schema,
+    guarded_auth: matrix.graphql_flavor_api,
+  };
 
   let mut router = Router::new()
     .route("/healthz", get(handle_healthz))
@@ -1909,7 +1909,7 @@ mod tests {
   }
 
   #[test]
-  fn role_route_isolation_enforces_endpoint_boundaries() {
+  fn selected_route_groups_enforce_endpoint_boundaries() {
     with_test_db(|db_url| async move {
       let setup_db = test_db(&db_url, ServerRole::Allinone).await;
       sqlx::query(
@@ -1945,7 +1945,17 @@ mod tests {
           cfg,
           Arc::new(ExtraRouteExtension(CommunityExtension::new())),
         );
-        let app = build_router(state);
+        let app = build_router_with_routes(
+          state,
+          RouteMountMatrix {
+            info: true,
+            graphql: expect_graphql,
+            graphql_flavor_api: expect_graphql,
+            auth_and_avatar_api: expect_extra,
+            extra_router: expect_extra,
+            ..RouteMountMatrix::allinone(DeploymentMode::Selfhosted)
+          },
+        );
 
         let health = app
           .clone()
@@ -2057,256 +2067,6 @@ mod tests {
         db.pool().close().await;
       }
     });
-  }
-
-  #[test]
-  fn route_mount_matrix_truth_table_covers_all_mode_and_role_combinations() {
-    type MatrixCase = (
-      DeploymentMode,
-      bool,
-      ServerRole,
-      bool,
-      bool,
-      bool,
-      bool,
-      bool,
-      bool,
-      bool,
-      bool,
-      bool,
-      bool,
-      bool,
-    );
-    let cases: &[MatrixCase] = &[
-      // (mode, dev_mode, role, info, graphql, auth_and_avatar_api, graphql_flavor_api, selfhost_setup, worker_proxy, selfhost_static, front_static, doc_renderer, telemetry, extra_router)
-      (
-        DeploymentMode::Selfhosted,
-        false,
-        ServerRole::Front,
-        true,
-        false,
-        true,
-        false,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-      ),
-      (
-        DeploymentMode::Selfhosted,
-        false,
-        ServerRole::Graphql,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-      ),
-      (
-        DeploymentMode::Selfhosted,
-        false,
-        ServerRole::Worker,
-        true,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-      ),
-      (
-        DeploymentMode::Selfhosted,
-        false,
-        ServerRole::Allinone,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-      ),
-      (
-        DeploymentMode::Cloud,
-        false,
-        ServerRole::Front,
-        true,
-        false,
-        true,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-        true,
-      ),
-      (
-        DeploymentMode::Cloud,
-        false,
-        ServerRole::Graphql,
-        true,
-        true,
-        true,
-        true,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-      ),
-      (
-        DeploymentMode::Cloud,
-        false,
-        ServerRole::Worker,
-        true,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-      ),
-      (
-        DeploymentMode::Cloud,
-        false,
-        ServerRole::Allinone,
-        true,
-        true,
-        true,
-        true,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-      ),
-      // Cloud + dev_mode=true keeps worker_proxy, selfhost_setup, and selfhost_static unmounted.
-      (
-        DeploymentMode::Cloud,
-        true,
-        ServerRole::Front,
-        true,
-        false,
-        true,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-        true,
-      ),
-      (
-        DeploymentMode::Cloud,
-        true,
-        ServerRole::Graphql,
-        true,
-        true,
-        true,
-        true,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-      ),
-      (
-        DeploymentMode::Cloud,
-        true,
-        ServerRole::Worker,
-        true,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-      ),
-      (
-        DeploymentMode::Cloud,
-        true,
-        ServerRole::Allinone,
-        true,
-        true,
-        true,
-        true,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-      ),
-    ];
-
-    for &(
-      mode,
-      dev_mode,
-      role,
-      info,
-      graphql,
-      auth_and_avatar_api,
-      graphql_flavor_api,
-      selfhost_setup,
-      worker_proxy,
-      selfhost_static,
-      front_static,
-      doc_renderer,
-      telemetry,
-      extra_router,
-    ) in cases
-    {
-      let actual = RouteMountMatrix::for_mode_and_role(mode, dev_mode, role);
-      let expected = RouteMountMatrix {
-        info,
-        graphql,
-        auth_and_avatar_api,
-        graphql_flavor_api,
-        selfhost_setup,
-        worker_proxy,
-        selfhost_static,
-        front_static,
-        doc_renderer,
-        telemetry,
-        extra_router,
-      };
-      assert_eq!(actual, expected, "mode={mode:?} dev_mode={dev_mode} role={role:?}");
-    }
   }
 
   #[test]
@@ -2608,7 +2368,14 @@ mod tests {
         },
         Arc::new(CommunityExtension::new()),
       );
-      let front_app = build_router(Arc::clone(&front_state));
+      let front_app = build_router_with_routes(
+        Arc::clone(&front_state),
+        RouteMountMatrix {
+          graphql: false,
+          graphql_flavor_api: false,
+          ..RouteMountMatrix::allinone(DeploymentMode::Selfhosted)
+        },
+      );
       let fallback_front = front_app
         .clone()
         .oneshot(

@@ -137,6 +137,7 @@ pub enum BillingSubject {
   #[default]
   Owner,
   Workspace,
+  Instance,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -153,12 +154,13 @@ pub struct AccessGrant {
 }
 
 impl AccessGrant {
-  /// Fixed grant of the community edition: 10 seats, 100 GiB of storage, 100 MiB
-  /// for each blob, 30 days of history, and BYOK copilot without commercial rights.
+  /// Fixed grant of the community edition: 10 instance seats, 100 GiB of
+  /// instance storage, 100 MiB for each blob, 30 days of history, and BYOK
+  /// copilot without commercial rights.
   pub fn community() -> Self {
     Self {
       tier: LicenseTier::SelfhostDefault,
-      billing_subject: BillingSubject::Owner,
+      billing_subject: BillingSubject::Instance,
       seat_quantity: Some(COMMUNITY_MAX_SEATS),
       expires_at: None,
       limits: Limits {

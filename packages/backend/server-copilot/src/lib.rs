@@ -38,6 +38,7 @@ mod service;
 mod session;
 mod session_ops;
 mod session_types;
+mod slides_projection;
 mod spi_impl;
 mod ssrf;
 mod stream;
@@ -100,7 +101,10 @@ pub use upstream_stream::{
 pub use access_scope::assert_workspace_ai_access;
 use access_scope::{CachedRedisConn, CopilotLockManager};
 use action_runner::{ActionRunContext, insert_action_run_in_tx, run_action_stream_task};
-use attachments::{IMAGE_TRANSCODE_SEM, attachment_storage_key, normalize_image_to_webp, session_attachment_url};
+use attachments::{
+  IMAGE_TRANSCODE_SEM, attachment_storage_key, load_target_user_attachments, normalize_image_to_webp,
+  session_attachment_url, sniff_mime_type,
+};
 use byok_catalog::{
   byok_catalog, definition_fingerprint, definition_from_dto, definition_to_dto, reconcile_validation,
   validation_from_json, validation_to_json,
@@ -115,11 +119,15 @@ use history_messages::{
   load_session_messages, load_sessions_messages_batch, params_has_local_workspace_references, project_prompt_preload,
   validate_compat_message_bounds,
 };
-use image_gen::{generate_and_store_image, run_image_stream_task};
+use image_gen::{ImageSourceInput, generate_and_store_image, preflight_image_turn_attachments, run_image_stream_task};
 use image_stream::run_v2_upstream_stream;
-use image_stream_helpers::{build_upstream_http_client, hydrate_upstream_messages, upstream_client_builder};
+use image_stream_helpers::{
+  AttachmentSource, MAX_ATTACHMENT_HYDRATE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_REQUEST_ATTACHMENT_BYTES,
+  build_upstream_http_client, extract_attachment_source, hydrate_upstream_messages, upstream_client_builder,
+};
 use prompt_catalog::{
   action_result_json_schema, extract_action_structured_result, render_action_messages, render_builtin_prompt,
+  render_image_prompt,
 };
 use prompts::check_session_prompt_compatibility;
 #[cfg(test)]
@@ -131,6 +139,7 @@ use protocol::{
 use server_blob::BlobStorageBackend;
 pub use session_types::message_from_row;
 use session_types::session_from_row;
+use slides_projection::project_slides_outline_markdown;
 use stream::{KNOWN_ACTION_IDS, StreamMode, collect_action_text};
 use submission::{CompatSubmission, CompatSubmissionStore};
 use tool_loop::V2StreamParams;

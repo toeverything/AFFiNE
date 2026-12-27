@@ -316,11 +316,13 @@ impl AuthService {
       .bind(&user_id).bind(&email).bind(now).execute(&mut **tx.tx_mut()).await.map_err(db_err("verify OAuth email"))?;
       (user_id, false)
     } else {
-      let users = sqlx::query("SELECT id, disabled FROM users WHERE lower(email) = lower($1) ORDER BY id FOR UPDATE")
-        .bind(&email)
-        .fetch_all(&mut **tx.tx_mut())
-        .await
-        .map_err(db_err("find OAuth email"))?;
+      let users = sqlx::query(
+        "SELECT id, disabled, registered FROM users WHERE lower(email) = lower($1) ORDER BY id FOR NO KEY UPDATE",
+      )
+      .bind(&email)
+      .fetch_all(&mut **tx.tx_mut())
+      .await
+      .map_err(db_err("find OAuth email"))?;
       if users.is_empty() && !allow_signup_for_oauth {
         return Err(DomainError::Forbidden("sign_up_forbidden".to_owned()));
       }
@@ -329,10 +331,27 @@ impl AuthService {
       }
       let (user_id, created) = if let Some(row) = users.first() {
         let uid: String = row.get("id");
+        let registered: bool = row.get("registered");
+        if !registered {
+          crate::workspaces::check_instance_account_seat_admission_in_tx(
+            tx.tx_mut(),
+            self.quota_gate.as_ref(),
+            &email,
+            now,
+          )
+          .await?;
+        }
         sqlx::query("UPDATE users SET registered = true, email_verified = COALESCE(email_verified, $2), name = COALESCE($3, name), avatar_url = COALESCE($4, avatar_url) WHERE id = $1")
         .bind(&uid).bind(now).bind(&account.name).bind(&account.avatar_url).execute(&mut **tx.tx_mut()).await.map_err(db_err("fulfill OAuth user"))?;
         (uid, false)
       } else {
+        crate::workspaces::check_instance_account_seat_admission_in_tx(
+          tx.tx_mut(),
+          self.quota_gate.as_ref(),
+          &email,
+          now,
+        )
+        .await?;
         let uid = Uuid::new_v4().to_string();
         let name = account
           .name
@@ -347,7 +366,7 @@ impl AuthService {
       .execute(&mut **tx.tx_mut()).await.map_err(db_err("bind OAuth account"))?;
       (user_id, created)
     };
-    let auth_epoch: i32 = sqlx::query_scalar("SELECT auth_epoch FROM users WHERE id = $1 FOR UPDATE")
+    let auth_epoch: i32 = sqlx::query_scalar("SELECT auth_epoch FROM users WHERE id = $1 FOR NO KEY UPDATE")
       .bind(&user_id)
       .fetch_one(&mut **tx.tx_mut())
       .await

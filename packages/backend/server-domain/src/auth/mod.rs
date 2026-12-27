@@ -302,6 +302,7 @@ pub struct AuthService {
   rate_limit_policy: Arc<dyn RateLimitPolicy>,
   domain_verifier: Arc<dyn EmailDomainVerifier>,
   app_config: Option<crate::app_config::AppConfigService>,
+  quota_gate: Option<Arc<dyn server_spi::QuotaGate>>,
   config: AuthConfig,
 }
 
@@ -319,12 +320,18 @@ impl AuthService {
       rate_limit_policy: Arc::new(CommunityRateLimitPolicy),
       domain_verifier: Arc::new(DnsEmailDomainVerifier),
       app_config: None,
+      quota_gate: None,
       config,
     }
   }
 
   pub fn with_app_config(mut self, app_config: crate::app_config::AppConfigService) -> Self {
     self.app_config = Some(app_config);
+    self
+  }
+
+  pub fn with_quota_gate(mut self, quota_gate: Arc<dyn server_spi::QuotaGate>) -> Self {
+    self.quota_gate = Some(quota_gate);
     self
   }
 
@@ -1263,12 +1270,13 @@ impl AuthService {
       .map_err(|e| DomainError::Internal(format!("begin complete_magic_link: {e}")))?;
     lock_email(tx.tx_mut(), &email).await?;
 
-    let users =
-      sqlx::query("SELECT id, disabled, auth_epoch FROM users WHERE lower(email) = lower($1) ORDER BY id FOR UPDATE")
-        .bind(&email)
-        .fetch_all(&mut **tx.tx_mut())
-        .await
-        .map_err(|e| DomainError::Internal(format!("lock magic link completion user: {e}")))?;
+    let users = sqlx::query(
+      "SELECT id, disabled, registered, auth_epoch FROM users WHERE lower(email) = lower($1) ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(&email)
+    .fetch_all(&mut **tx.tx_mut())
+    .await
+    .map_err(|e| DomainError::Internal(format!("lock magic link completion user: {e}")))?;
     if users.len() > 1 {
       return Err(DomainError::Unauthorized("invalid_email_token".to_owned()));
     }
@@ -1343,9 +1351,19 @@ impl AuthService {
     let (user_id, created_user) = if let Some(row) = users.first() {
       let uid: String = row.get("id");
       let disabled: bool = row.get("disabled");
+      let registered: bool = row.get("registered");
       let auth_epoch: i32 = row.get("auth_epoch");
       if disabled || challenge_uid != Some(uid.as_str()) || challenge_epoch != Some(i64::from(auth_epoch)) {
         return Err(DomainError::Unauthorized("invalid_email_token".to_owned()));
+      }
+      if !registered {
+        crate::workspaces::check_instance_account_seat_admission_in_tx(
+          tx.tx_mut(),
+          self.quota_gate.as_ref(),
+          &email,
+          now,
+        )
+        .await?;
       }
       sqlx::query("UPDATE users SET registered = true, email_verified = COALESCE(email_verified, $2) WHERE id = $1")
         .bind(&uid)
@@ -1364,6 +1382,13 @@ impl AuthService {
       if rt.require_email_domain_verification && !domain_precheck_ok {
         self.verify_signup_domain(&email).await?;
       }
+      crate::workspaces::check_instance_account_seat_admission_in_tx(
+        tx.tx_mut(),
+        self.quota_gate.as_ref(),
+        &email,
+        now,
+      )
+      .await?;
       let uid = Uuid::new_v4().to_string();
       let name = email.split('@').next().unwrap_or(&email);
       sqlx::query(

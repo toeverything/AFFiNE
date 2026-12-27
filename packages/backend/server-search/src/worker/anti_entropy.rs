@@ -27,7 +27,7 @@ pub enum OrphanGcFence {
 pub async fn sweep_generation_orphans(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   generation: &ActiveGeneration,
 ) -> SearchResult<()> {
   let (table, cursor): (String, Option<String>) =
@@ -311,7 +311,7 @@ pub(super) async fn reconcile_stale_provider_rows(
 
 async fn gc_provider_document_history(
   embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   generation: &ActiveGeneration,
   table: SearchTable,
   published: ProjectionExpectation<'_>,
@@ -352,7 +352,7 @@ async fn gc_provider_document_history(
 
 async fn provider_document_page(
   embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   generation: &ActiveGeneration,
   workspace_id: &str,
   table: SearchTable,
@@ -405,7 +405,7 @@ fn provider_field_string(node: &Value, field: &str) -> Option<String> {
 
 async fn search_provider(
   embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   generation: &ActiveGeneration,
   table: SearchTable,
   dsl: Value,
@@ -426,7 +426,7 @@ pub(super) struct ProjectionExpectation<'a> {
 pub(super) async fn provider_projection_matches(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   generation: &ActiveGeneration,
   expected: ProjectionExpectation<'_>,
 ) -> SearchResult<bool> {

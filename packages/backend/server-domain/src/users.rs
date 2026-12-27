@@ -1,10 +1,12 @@
 //! Canonical user records, current-user views, and feature lookups.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use server_db::{ServerDb, WorkloadTier};
+use server_spi::QuotaGate;
 use server_types::DomainError;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -159,12 +161,22 @@ pub struct BanUserResult {
 #[derive(Clone)]
 pub struct UserService {
   db: ServerDb,
+  quota_gate: Option<Arc<dyn QuotaGate>>,
   doc_sharing: Option<DocSharingService>,
 }
 
 impl UserService {
   pub fn new(db: ServerDb) -> Self {
-    Self { db, doc_sharing: None }
+    Self {
+      db,
+      quota_gate: None,
+      doc_sharing: None,
+    }
+  }
+
+  pub fn with_quota_gate(mut self, quota_gate: Arc<dyn QuotaGate>) -> Self {
+    self.quota_gate = Some(quota_gate);
+    self
   }
 
   pub fn with_doc_sharing(mut self, doc_sharing: DocSharingService) -> Self {
@@ -788,6 +800,12 @@ impl UserService {
       let _ = tx.rollback().await;
       return Err(DomainError::Conflict(format!("email_already_used:{email}")));
     }
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+      .fetch_one(&mut **tx.tx_mut())
+      .await
+      .map_err(|e| DomainError::Internal(format!("create_user clock: {e}")))?;
+    crate::workspaces::check_instance_account_seat_admission_in_tx(tx.tx_mut(), self.quota_gate.as_ref(), &email, now)
+      .await?;
     let user_id = uuid::Uuid::new_v4().to_string();
     let res = sqlx::query(
       "INSERT INTO users (id, name, email, password, registered, disabled) VALUES ($1, $2, $3, $4, true, false)",
@@ -1209,14 +1227,24 @@ impl UserService {
       .fetch_one(&mut **tx.tx_mut())
       .await
       .map_err(|e| DomainError::Internal(format!("enable_user clock: {e}")))?;
-    let locked: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1 FOR UPDATE")
-      .bind(user_id)
-      .fetch_optional(&mut **tx.tx_mut())
-      .await
-      .map_err(|e| DomainError::Internal(format!("lock user for enable_user: {e}")))?;
-    if locked.is_none() {
+    let locked: Option<(String, String, bool)> =
+      sqlx::query_as("SELECT id, email, disabled FROM users WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(user_id)
+        .fetch_optional(&mut **tx.tx_mut())
+        .await
+        .map_err(|e| DomainError::Internal(format!("lock user for enable_user: {e}")))?;
+    let Some((_, email, disabled)) = locked else {
       let _ = tx.rollback().await;
       return Err(DomainError::NotFound("user_not_found".to_owned()));
+    };
+    if disabled {
+      crate::workspaces::check_instance_account_seat_admission_in_tx(
+        tx.tx_mut(),
+        self.quota_gate.as_ref(),
+        &email,
+        now,
+      )
+      .await?;
     }
     sqlx::query("UPDATE users SET disabled = false, auth_epoch = auth_epoch + 1 WHERE id = $1")
       .bind(user_id)

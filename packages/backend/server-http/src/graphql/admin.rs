@@ -147,7 +147,12 @@ impl ServerConfigType {
   async fn available_upgrade(&self, ctx: &Context<'_>) -> Option<ReleaseVersionType> {
     let state = ctx.data_unchecked::<Arc<AppState>>();
     let cfg = state.config.load();
-    if cfg.deployment_mode != DeploymentMode::Selfhosted {
+    if cfg.deployment_mode != DeploymentMode::Selfhosted || state.extension.is_airgapped_selfhosted() {
+      return None;
+    }
+    if let Some(licenses) = state.extension.license_spi()
+      && licenses.is_airgapped().await
+    {
       return None;
     }
     let channel = match cfg.channel.trim().to_ascii_lowercase().as_str() {

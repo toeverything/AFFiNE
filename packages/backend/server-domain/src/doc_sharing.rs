@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 use server_db::{ServerDb, WorkloadTier};
 use server_spi::QuotaGate;
-use server_types::DomainError;
+use server_types::{AccessGrant, DomainError};
 use sqlx::{Postgres, Row, Transaction};
 use tokio::sync::watch;
 
@@ -495,8 +495,7 @@ impl DocSharingService {
     self.alias_cache.root_doc_loads.load(Ordering::Acquire)
   }
 
-  /// Checks whether the workspace is currently in a readonly/over-quota state
-  /// (seat_limit <= 0, charged seats > seat_limit, or storage > storage_quota_bytes).
+  /// Checks whether the workspace grant is expired or its quotas are exceeded.
   pub async fn is_workspace_readonly_in(
     tx: &mut Transaction<'_, Postgres>,
     quota_gate: &dyn QuotaGate,
@@ -504,16 +503,28 @@ impl DocSharingService {
     now: DateTime<Utc>,
   ) -> Result<bool, DomainError> {
     let grant = quota_gate.resolve_workspace_grant(tx, workspace_id, now).await?;
-    if grant.limits.seat_limit <= 0 {
+    Self::is_workspace_readonly_for_grant_in(tx, quota_gate, workspace_id, &grant, now).await
+  }
+
+  pub async fn is_workspace_readonly_for_grant_in(
+    tx: &mut Transaction<'_, Postgres>,
+    quota_gate: &dyn QuotaGate,
+    workspace_id: &str,
+    grant: &AccessGrant,
+    now: DateTime<Utc>,
+  ) -> Result<bool, DomainError> {
+    if grant.limits.seat_limit <= 0 || grant.expires_at.is_some_and(|exp| now >= exp) {
       return Ok(true);
     }
-    let occupied_seats = crate::workspaces::occupied_seats(&mut **tx, workspace_id).await?;
+    let occupied_seats = crate::workspaces::occupied_seats_for_grant(&mut **tx, workspace_id, grant, now).await?;
     if occupied_seats > i64::from(grant.limits.seat_limit) {
       return Ok(true);
     }
-
+    if grant.limits.storage_quota_bytes < 0 {
+      return Ok(false);
+    }
     let used_storage =
-      crate::workspaces::load_effective_storage_usage_in_tx(tx, quota_gate, workspace_id, &grant, now).await?;
+      crate::workspaces::load_effective_storage_usage_in_tx(tx, quota_gate, workspace_id, grant, now).await?;
     Ok(used_storage > grant.limits.storage_quota_bytes)
   }
 

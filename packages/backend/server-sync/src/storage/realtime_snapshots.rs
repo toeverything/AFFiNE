@@ -324,30 +324,50 @@ impl SyncStorage {
       .resolve_user_grant(tx.tx_mut(), user_id, now)
       .await
       .map_err(|e| SyncError::Internal(format!("resolve user quota grant: {e}")))?;
-    let personal_ws_ids = self
-      .resolve_owner_billed_workspace_ids(tx.tx_mut(), user_id, now)
-      .await?;
-    let used_storage: i64 = if personal_ws_ids.is_empty() {
-      0
-    } else {
+    let used_storage: i64 = if grant.billing_subject == BillingSubject::Instance {
       sqlx::query_scalar(
         "SELECT (
            COALESCE((
              SELECT SUM(b.size)::bigint FROM blobs b
-             WHERE b.workspace_id = ANY($1) AND b.deleted_at IS NULL
-               AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $2))
+             WHERE b.deleted_at IS NULL
+               AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $1))
            ), 0)
            + COALESCE((
              SELECT SUM(ca.size)::bigint FROM comment_attachments ca
-             WHERE ca.workspace_id = ANY($1) AND ca.deleted_at IS NULL
-               AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $2))
+             WHERE ca.deleted_at IS NULL
+               AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $1))
            ), 0)
          )::bigint",
       )
-      .bind(&personal_ws_ids)
       .bind(now)
       .fetch_one(&mut **tx.tx_mut())
       .await?
+    } else {
+      let personal_ws_ids = self
+        .resolve_owner_billed_workspace_ids(tx.tx_mut(), user_id, now)
+        .await?;
+      if personal_ws_ids.is_empty() {
+        0
+      } else {
+        sqlx::query_scalar(
+          "SELECT (
+             COALESCE((
+               SELECT SUM(b.size)::bigint FROM blobs b
+               WHERE b.workspace_id = ANY($1) AND b.deleted_at IS NULL
+                 AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $2))
+             ), 0)
+             + COALESCE((
+               SELECT SUM(ca.size)::bigint FROM comment_attachments ca
+               WHERE ca.workspace_id = ANY($1) AND ca.deleted_at IS NULL
+                 AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $2))
+             ), 0)
+           )::bigint",
+        )
+        .bind(&personal_ws_ids)
+        .bind(now)
+        .fetch_one(&mut **tx.tx_mut())
+        .await?
+      }
     };
     let _ = tx.rollback().await;
     let mut out = serde_json::Map::new();
@@ -403,38 +423,59 @@ impl SyncStorage {
       });
     };
     let uses_owner_quota = grant.billing_subject == BillingSubject::Owner;
-    let storage_ws_ids: Vec<String> = if uses_owner_quota && !owner_user_id.is_empty() {
-      self
-        .resolve_owner_billed_workspace_ids(tx.tx_mut(), &owner_user_id, now)
-        .await?
-    } else {
-      vec![workspace_id.to_owned()]
-    };
-    let used_storage: i64 = if storage_ws_ids.is_empty() {
-      0
-    } else {
+    let used_storage: i64 = if grant.billing_subject == BillingSubject::Instance {
       sqlx::query_scalar(
         "SELECT (
            COALESCE((
              SELECT SUM(b.size)::bigint FROM blobs b
-             WHERE b.workspace_id = ANY($1) AND b.deleted_at IS NULL
-               AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $2))
+             WHERE b.deleted_at IS NULL
+               AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $1))
            ), 0)
            + COALESCE((
              SELECT SUM(ca.size)::bigint FROM comment_attachments ca
-             WHERE ca.workspace_id = ANY($1) AND ca.deleted_at IS NULL
-               AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $2))
+             WHERE ca.deleted_at IS NULL
+               AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $1))
            ), 0)
          )::bigint",
       )
-      .bind(&storage_ws_ids)
       .bind(now)
       .fetch_one(&mut **tx.tx_mut())
       .await?
+    } else {
+      let storage_ws_ids: Vec<String> = if uses_owner_quota && !owner_user_id.is_empty() {
+        self
+          .resolve_owner_billed_workspace_ids(tx.tx_mut(), &owner_user_id, now)
+          .await?
+      } else {
+        vec![workspace_id.to_owned()]
+      };
+      if storage_ws_ids.is_empty() {
+        0
+      } else {
+        sqlx::query_scalar(
+          "SELECT (
+             COALESCE((
+               SELECT SUM(b.size)::bigint FROM blobs b
+               WHERE b.workspace_id = ANY($1) AND b.deleted_at IS NULL
+                 AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $2))
+             ), 0)
+             + COALESCE((
+               SELECT SUM(ca.size)::bigint FROM comment_attachments ca
+               WHERE ca.workspace_id = ANY($1) AND ca.deleted_at IS NULL
+                 AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $2))
+             ), 0)
+           )::bigint",
+        )
+        .bind(&storage_ws_ids)
+        .bind(now)
+        .fetch_one(&mut **tx.tx_mut())
+        .await?
+      }
     };
-    let member_count = server_domain::workspaces::occupied_seats(&mut **tx.tx_mut(), workspace_id)
-      .await
-      .map_err(|e| SyncError::Internal(e.to_string()))?;
+    let member_count =
+      server_domain::workspaces::occupied_seats_for_grant(&mut **tx.tx_mut(), workspace_id, &grant, now)
+        .await
+        .map_err(|e| SyncError::Internal(e.to_string()))?;
     let _ = tx.rollback().await;
     let overcapacity_member_count = if grant.limits.seat_limit >= 0 {
       (member_count - i64::from(grant.limits.seat_limit)).max(0)

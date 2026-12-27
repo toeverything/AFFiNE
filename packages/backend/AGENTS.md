@@ -74,7 +74,7 @@ It excludes `native/` and `server/` and does not join the root `Cargo.toml` work
   Unmodified `v0.27.5` instances skip pre-commit lock checks after a 60s stall, so patch `canary` separately for legacy fencing.
   It isolates `legacy_compat::errors` and bridges Redis `affine:eventbus:v1` and invalidation events.
 
-- `server-search` (library `server_search`): pure-Rust search runtime (`embedded`, `elasticsearch`, and `manticoresearch`) with no `napi` or `affine_doc_loader` dependency.
+- `server-search` (library `server_search`): pure-Rust search runtime with an embedded index and a `SearchProviderFactory` for extension providers. It has no `napi` or `affine_doc_loader` dependency.
   It extracts document titles, blocks, and canvas elements directly with `y-octo` under a `32 MiB` document binary cap.
   It renews the 90s `search_projection_lockless_v2` lease every 15s without global locks. Generation creation and activation serialize on `search-projection-generation` with `v0.27.5` under an `xid8` fence.
   It fences orphan GC per workspace on `search-projection-ws:<workspace_id>`.
@@ -95,8 +95,8 @@ It excludes `native/` and `server/` and does not join the root `Cargo.toml` work
 
 - `server-worker` (library `server_worker`): `SessionRedis`-compatible mutex (`MutexLock:<key>` with atomic Lua lock, renew, fence, and release using millisecond `PX` TTL), `v2:` keyspace helper, `CancellationToken`, `run_with_distributed_lock`, `spawn_locked_periodic_task`, `WorkerSupervisor`, and `maintenance` periodic background workers (workspace lifecycle migrations, notification expiry, mail disabled-recipient skip and anonymization, and `runtime_states`/`runtime_gates` cleanup).
 
-- `affine-server`: single-binary multi-role CLI (`--role front|graphql|worker|allinone`, `migrate` subcommand, `SERVER_FLAVOR`, `AFFINE_SERVER_HOST` FQDN, `LISTEN_ADDR` bind address, `--static-dir`, `--port 0`, `ensure_schema_ready()`, `spawn_mail_delivery_worker`, expired-session cleanup worker, periodic maintenance workers, avatar storage, `/socket.io/`).
-  It exports `build_server`, `run_migrate`, `serve_with_extension`, `serve_with_extension_and_init`, and `build_app_and_serve` for any `Arc<dyn ServerExtension>`.
+- `affine-server`: standalone Allinone CLI (`migrate` subcommand, `AFFINE_SERVER_HOST` FQDN, `LISTEN_ADDR` bind address, `--static-dir`, `--port 0`, `ensure_schema_ready()`, `spawn_mail_delivery_worker`, expired-session cleanup worker, periodic maintenance workers, avatar storage, `/socket.io/`).
+  It exports `serve_with_assembly_and_init` for editions that supply their own `ServerAssembly`. The assembly selects shared services and can supply an external search provider.
   The community binary starts through `build_app_and_serve_community`, rejects the cloud deployment mode before it binds a port, and refuses to start when `installed_licenses` holds a license without an expiry or with a future expiry.
 
 Pin both test images to multi-arch index digests in `test-db-harness/src/pg.rs`, `test-db-harness/src/redis.rs`, `.github/workflows/native-playground.yml`, and `scripts/ci/check-l0-tier-a.mjs`.

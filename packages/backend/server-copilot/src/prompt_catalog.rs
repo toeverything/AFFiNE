@@ -372,6 +372,15 @@ pub(super) fn render_action_messages(
   Ok(messages)
 }
 
+pub(super) fn render_image_prompt(prompt_name: &str, user_content: &str, user_params: Option<&Value>) -> String {
+  let rendered = render_action_messages(prompt_name, user_content, user_params, None);
+  rendered
+    .ok()
+    .and_then(|messages| messages.into_iter().rfind(|msg| msg["role"] == "user"))
+    .and_then(|msg| msg.get("content").and_then(Value::as_str).map(str::to_owned))
+    .map_or_else(|| user_content.trim().to_owned(), |s| s.trim().to_owned())
+}
+
 pub(super) struct ProjectedActionResult {
   pub raw_json: Value,
   pub content: String,
@@ -380,7 +389,10 @@ pub(super) struct ProjectedActionResult {
   pub summary: String,
 }
 
-pub(super) fn extract_action_structured_result(raw: &str) -> Result<ProjectedActionResult, DomainError> {
+pub(super) fn extract_action_structured_result(
+  action_id: &str,
+  raw: &str,
+) -> Result<ProjectedActionResult, DomainError> {
   let trimmed = raw.trim();
   let parsed: Value = serde_json::from_str(trimmed)
     .map_err(|_| DomainError::Internal("action_output_projection_failed:invalid json".to_owned()))?;
@@ -395,6 +407,11 @@ pub(super) fn extract_action_structured_result(raw: &str) -> Result<ProjectedAct
     .filter(|s| !s.trim().is_empty())
     .ok_or_else(|| DomainError::Internal("action_output_projection_failed:missing non-empty result string".to_owned()))?
     .to_owned();
+  let content = if action_id == "slides.outline" {
+    super::project_slides_outline_markdown(&text)
+  } else {
+    text
+  };
 
   let attachments = obj
     .get("attachments")
@@ -415,7 +432,7 @@ pub(super) fn extract_action_structured_result(raw: &str) -> Result<ProjectedAct
 
   Ok(ProjectedActionResult {
     raw_json: parsed,
-    content: text,
+    content,
     attachments,
     metadata,
     summary,

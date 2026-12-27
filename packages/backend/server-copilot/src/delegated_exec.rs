@@ -1,5 +1,5 @@
-//! Delegated frontend editor read-only tool schemas and execution bridge over
-//! [`DelegatedEditorService`].
+//! Delegated frontend editor tool schemas, write tool scoping, and execution
+//! bridge over [`DelegatedEditorService`].
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,12 +74,36 @@ use server_types::DomainError;
 
 const DELEGATED_TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 
+pub(super) const DELEGATED_WRITE_TOOL: &str = "frontend_edit_document";
 pub(super) const DELEGATED_TOOLS: &[&str] = &[
   "frontend_get_editor_state",
   "frontend_read_selection",
   "frontend_read_nodes",
   "frontend_snapshot_document",
+  DELEGATED_WRITE_TOOL,
 ];
+
+impl CopilotRuntime {
+  /// Removes the delegated write tool unless a writable lease owns the document.
+  pub(super) fn retain_delegated_write_tool_if_leased(
+    &self,
+    user_id: &str,
+    session_id: &str,
+    workspace_id: &str,
+    doc_id: Option<&str>,
+    enabled_tools: &mut Vec<String>,
+  ) {
+    let writable_lease = doc_id.is_some()
+      && self.delegated_spi().is_some_and(|spi| {
+        spi
+          .select_active_lease(user_id, session_id, workspace_id, doc_id, DELEGATED_WRITE_TOOL)
+          .is_some()
+      });
+    if !writable_lease {
+      enabled_tools.retain(|t| t != DELEGATED_WRITE_TOOL);
+    }
+  }
+}
 
 pub(super) fn delegated_tool_definitions() -> Vec<Value> {
   vec![
@@ -139,6 +163,60 @@ pub(super) fn delegated_tool_definitions() -> Vec<Value> {
             "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
           },
           "required": ["view"],
+          "additionalProperties": false
+        }
+      }
+    }),
+    json!({
+      "type": "function",
+      "function": {
+        "name": DELEGATED_WRITE_TOOL,
+        "description": "Apply up to 32 edit operations to the focused live document as one undoable step. First call frontend_snapshot_document or frontend_read_selection to get block id values for block_id (never pass doc_id). Supported ops: replace_text {op, block_id, old_text, new_text, occurrence?}, insert_blocks {op, parent_id?, after_block_id? | before_block_id?, markdown? | blocks?}, delete_blocks {op, block_ids}, update_block {op, block_id, props?, convert_to?}. If a block has has_inline_objects: true, replace_text cannot span inline objects (equations/references); prefer editing plain text segments only, as rewriting with insert_blocks + delete_blocks does not preserve existing inline objects. If any operation fails, nothing is written and the error returns message and current block text. Deleting more than 3 blocks (cumulatively in one turn) or a non-empty table/database returns confirmation_required with zero writes so the user can approve locally; do not split deletions across smaller batches to bypass confirmation.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ops": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "op": { "type": "string", "enum": ["replace_text", "insert_blocks", "delete_blocks", "update_block"] },
+                  "block_id": { "type": "string" },
+                  "old_text": { "type": "string" },
+                  "new_text": { "type": "string" },
+                  "occurrence": { "type": "integer", "minimum": 1 },
+                  "parent_id": { "type": "string" },
+                  "after_id": { "type": "string" },
+                  "after_block_id": { "type": "string" },
+                  "before_id": { "type": "string" },
+                  "before_block_id": { "type": "string" },
+                  "markdown": { "type": "string" },
+                  "blocks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": { "type": "string" },
+                        "type": { "type": "string" },
+                        "text": { "type": "string" },
+                        "checked": { "type": "boolean" },
+                        "language": { "type": "string" }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "block_ids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+                  "props": { "type": "object" },
+                  "convert_to": { "type": "string" }
+                },
+                "required": ["op"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["ops"],
           "additionalProperties": false
         }
       }
@@ -254,12 +332,18 @@ pub(super) async fn exec_delegated_tool(
     );
   };
 
+  let action = if tool_call.name == DELEGATED_WRITE_TOOL {
+    "Doc.Update"
+  } else {
+    "Doc.Read"
+  };
   if let Err(err) = verify_delegated_access(
     runtime,
     &lease.user_id,
     &lease.workspace_id,
     &lease.doc_id,
     &lease.session_id,
+    action,
   )
   .await
   {
@@ -331,7 +415,11 @@ pub(super) async fn exec_delegated_tool(
         return json!({ "error": err });
       }
       let result = response.get("result").cloned().unwrap_or(Value::Null);
-      if tool_call.name == "frontend_get_editor_state" || !result.is_object() {
+      if matches!(
+        tool_call.name.as_str(),
+        "frontend_get_editor_state" | DELEGATED_WRITE_TOOL
+      ) || !result.is_object()
+      {
         return result;
       }
       let mut obj = result.as_object().cloned().unwrap_or_default();
@@ -387,6 +475,7 @@ async fn verify_delegated_access(
   workspace_id: &str,
   doc_id: &str,
   session_id: &str,
+  action: &str,
 ) -> Result<(), DomainError> {
   let db = runtime.db()?;
   let mut tx = db
@@ -399,7 +488,7 @@ async fn verify_delegated_access(
       user_id,
       workspace_id,
       Some(doc_id),
-      Some("Doc.Read"),
+      Some(action),
       &[session_id.to_owned()],
     )
     .await?;

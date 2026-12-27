@@ -418,7 +418,7 @@ impl CopilotRuntime {
     if target.using_byok && !valid_template {
       return Err(DomainError::Validation("copilot_prompt_invalid".into()));
     }
-    let (preflight_system_prompt, preflight_prompt_tools, mut preloaded_attachments) =
+    let (preflight_system_prompt, preflight_prompt_tools, mut preloaded_attachments, preflight_source_images) =
       if !matches!(mode, StreamMode::Images | StreamMode::Action) {
         let system = self.provider_system_prompt(&target, &lookup.prompt_name)?;
         let tools = super::tool_scope::load_prompt_configured_tools(&self, &lookup.prompt_name);
@@ -432,9 +432,29 @@ impl CopilotRuntime {
           Some(protocol),
         )
         .await?;
-        (system, tools, preloaded)
+        (system, tools, preloaded, Vec::new())
+      } else if matches!(mode, StreamMode::Images) || is_image_action {
+        let source_images = super::preflight_image_turn_attachments(
+          &self,
+          &input.user_id,
+          &lookup.workspace_id,
+          &input.session_id,
+          &input.query,
+        )
+        .await?;
+        (
+          None,
+          None,
+          super::image_stream_helpers::PreloadedTurnAttachments::new(),
+          source_images,
+        )
       } else {
-        (None, None, super::image_stream_helpers::PreloadedTurnAttachments::new())
+        (
+          None,
+          None,
+          super::image_stream_helpers::PreloadedTurnAttachments::new(),
+          Vec::new(),
+        )
       };
 
     let action_meta = matches!(mode, StreamMode::Action).then_some((action_id.as_str(), action_version.as_str()));
@@ -466,7 +486,11 @@ impl CopilotRuntime {
         .map(|(_, content)| content)
         .ok_or_else(|| DomainError::Validation("copilot_prompt_invalid".into()))?
       } else {
-        turn.user_message.content
+        super::render_image_prompt(
+          &lookup.prompt_name,
+          &turn.user_message.content,
+          turn.user_message.params.as_ref(),
+        )
       };
       tokio::spawn(async move {
         run_image_stream_task(
@@ -476,6 +500,7 @@ impl CopilotRuntime {
           input.session_id,
           mid,
           prompt,
+          preflight_source_images,
           target,
           tx,
         )
@@ -494,6 +519,7 @@ impl CopilotRuntime {
         message_id: message_id.clone(),
         prompt_text: turn.user_message.content,
         user_params: turn.user_message.params,
+        source_images: preflight_source_images,
       };
       tokio::spawn(async move { run_action_stream_task(runtime, ctx, target, tx).await });
     } else {

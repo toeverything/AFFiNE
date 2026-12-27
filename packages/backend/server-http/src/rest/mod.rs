@@ -532,19 +532,14 @@ pub(crate) async fn resolve_request_principal_with_policy(
   resolve_request_principal(&state.app, headers, is_public).await
 }
 
-/// Enforces route-level `@UseNamedGuard('version')` on GraphQL-flavor roles
-/// (`ServerRole::Graphql | ServerRole::Allinone`), matching `v0.27.5`
-/// `app.module.ts:209` and `core/version/guard.ts`.
+/// Enforces the named version guard when the router mounts the GraphQL API.
 pub(crate) async fn enforce_named_version_guard(
   state: &RouterState,
   headers: &HeaderMap,
   pending_cookie_action: &PrincipalCookieAction,
 ) -> Result<(), Box<Response>> {
   let cfg = state.app.config.load();
-  if !matches!(
-    cfg.role,
-    server_types::ServerRole::Graphql | server_types::ServerRole::Allinone
-  ) {
+  if !state.guarded_auth {
     return Ok(());
   }
   let (enabled, required_version) = match state.app.app_config.get_client_version_control().await {

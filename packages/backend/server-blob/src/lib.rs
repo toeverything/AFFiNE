@@ -1062,7 +1062,8 @@ impl BlobService {
     }
 
     let grant = self.quota.resolve_workspace_grant(tx, workspace_id, now).await?;
-    let charged_seats = server_domain::workspaces::occupied_seats(&mut **tx, workspace_id).await?;
+    let charged_seats =
+      server_domain::workspaces::occupied_seats_for_grant(&mut **tx, workspace_id, &grant, now).await?;
     if grant.limits.seat_limit <= 0
       || charged_seats > i64::from(grant.limits.seat_limit)
       || grant.expires_at.is_some_and(|expires_at| now >= expires_at)
@@ -1084,62 +1085,81 @@ impl BlobService {
     if let Some(rid) = resumable_reservation_id {
       return Ok(Admission::Reserved(rid));
     }
-    let charged_workspaces: Vec<String> = if grant.billing_subject == server_types::BillingSubject::Workspace {
-      vec![workspace_id.to_owned()]
-    } else {
-      let mut list = vec![workspace_id.to_owned()];
-      if let Some(owner_id) = locked_owner_id {
-        let owned: Vec<(String, bool)> = sqlx::query_as(
-          r#"SELECT
-               wm.workspace_id,
-               EXISTS (
-                 SELECT 1
-                 FROM entitlements e
-                 WHERE e.target_type = 'workspace'
-                   AND e.target_id = wm.workspace_id
-                   AND e.status IN ('active', 'grace')
-                   AND (e.starts_at IS NULL OR e.starts_at <= $2)
-                   AND (e.expires_at IS NULL OR e.expires_at > $2 OR e.grace_until > $2)
-               ) AS has_candidate_entitlement
-             FROM workspace_members wm
-             WHERE wm.user_id = $1
-               AND wm.role = 'owner'
-               AND wm.state = 'active'
-             ORDER BY wm.workspace_id"#,
-        )
-        .bind(&owner_id)
-        .bind(now)
-        .fetch_all(&mut **tx)
+    let used: i64 = if grant.billing_subject == server_types::BillingSubject::Instance {
+      server_domain::workspaces::lock_instance_storage_quota_in_tx(tx).await?;
+      let usage_now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx)
         .await
-        .map_err(db_error("load owner workspaces for quota"))?;
-        for (wid, has_candidate_entitlement) in owned {
-          if wid == workspace_id {
-            continue;
-          }
-          if !has_candidate_entitlement {
-            list.push(wid);
-            continue;
-          }
-          let other_grant = self.quota.resolve_workspace_grant(tx, &wid, now).await?;
-          if other_grant.billing_subject == server_types::BillingSubject::Owner {
-            list.push(wid);
+        .map_err(db_error("load db clock for instance storage quota"))?;
+      sqlx::query_scalar(
+        r#"SELECT
+          COALESCE((SELECT SUM(size)::bigint FROM blobs WHERE deleted_at IS NULL
+            AND (status='completed' OR (status='pending' AND reservation_expires_at > $1))),0)
+          + COALESCE((SELECT SUM(size)::bigint FROM comment_attachments WHERE deleted_at IS NULL
+            AND (status='completed' OR (status='pending' AND reservation_expires_at > $1))),0)"#,
+      )
+      .bind(usage_now)
+      .fetch_one(&mut **tx)
+      .await
+      .map_err(db_error("load instance storage usage"))?
+    } else {
+      let charged_workspaces: Vec<String> = if grant.billing_subject == server_types::BillingSubject::Workspace {
+        vec![workspace_id.to_owned()]
+      } else {
+        let mut list = vec![workspace_id.to_owned()];
+        if let Some(owner_id) = locked_owner_id {
+          let owned: Vec<(String, bool)> = sqlx::query_as(
+            r#"SELECT
+                 wm.workspace_id,
+                 EXISTS (
+                   SELECT 1
+                   FROM entitlements e
+                   WHERE e.target_type = 'workspace'
+                     AND e.target_id = wm.workspace_id
+                     AND e.status IN ('active', 'grace')
+                     AND (e.starts_at IS NULL OR e.starts_at <= $2)
+                     AND (e.expires_at IS NULL OR e.expires_at > $2 OR e.grace_until > $2)
+                 ) AS has_candidate_entitlement
+               FROM workspace_members wm
+               WHERE wm.user_id = $1
+                 AND wm.role = 'owner'
+                 AND wm.state = 'active'
+               ORDER BY wm.workspace_id"#,
+          )
+          .bind(&owner_id)
+          .bind(now)
+          .fetch_all(&mut **tx)
+          .await
+          .map_err(db_error("load owner workspaces for quota"))?;
+          for (wid, has_candidate_entitlement) in owned {
+            if wid == workspace_id {
+              continue;
+            }
+            if !has_candidate_entitlement {
+              list.push(wid);
+              continue;
+            }
+            let other_grant = self.quota.resolve_workspace_grant(tx, &wid, now).await?;
+            if other_grant.billing_subject == server_types::BillingSubject::Owner {
+              list.push(wid);
+            }
           }
         }
-      }
-      list
+        list
+      };
+      sqlx::query_scalar(
+        r#"SELECT
+          COALESCE((SELECT SUM(size)::bigint FROM blobs WHERE workspace_id=ANY($1) AND deleted_at IS NULL
+            AND (status='completed' OR (status='pending' AND reservation_expires_at > $2))),0)
+          + COALESCE((SELECT SUM(size)::bigint FROM comment_attachments WHERE workspace_id=ANY($1) AND deleted_at IS NULL
+            AND (status='completed' OR (status='pending' AND reservation_expires_at > $2))),0)"#,
+      )
+      .bind(&charged_workspaces)
+      .bind(now)
+      .fetch_one(&mut **tx)
+      .await
+      .map_err(db_error("load workspace storage usage"))?
     };
-    let used: i64 = sqlx::query_scalar(
-      r#"SELECT
-        COALESCE((SELECT SUM(size)::bigint FROM blobs WHERE workspace_id=ANY($1) AND deleted_at IS NULL
-          AND (status='completed' OR (status='pending' AND reservation_expires_at > $2))),0)
-        + COALESCE((SELECT SUM(size)::bigint FROM comment_attachments WHERE workspace_id=ANY($1) AND deleted_at IS NULL
-          AND (status='completed' OR (status='pending' AND reservation_expires_at > $2))),0)"#,
-    )
-    .bind(&charged_workspaces)
-    .bind(now)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_error("load workspace storage usage"))?;
     if used
       .checked_add(size)
       .is_none_or(|projected| projected > grant.limits.storage_quota_bytes)
@@ -1231,10 +1251,21 @@ impl BlobService {
     let Some(mut tx) = locked_tx else {
       return Err(DomainError::Conflict("storage_quota_subject_changed".into()));
     };
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+    let mut now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
       .fetch_one(&mut **tx.tx_mut())
       .await
       .map_err(db_error("load completion db clock"))?;
+    let grant = self
+      .quota
+      .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
+      .await?;
+    if grant.billing_subject == server_types::BillingSubject::Instance {
+      server_domain::workspaces::lock_instance_storage_quota_in_tx(tx.tx_mut()).await?;
+      now = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx.tx_mut())
+        .await
+        .map_err(db_error("reload completion db clock under instance lock"))?;
+    }
     let size: Option<i64> = sqlx::query_scalar(
       "SELECT size::bigint FROM blobs WHERE workspace_id=$1 AND key=$2 AND status='pending' AND deleted_at IS NULL \
        AND reservation_id=$3::uuid AND reservation_expires_at > $4",
@@ -1251,11 +1282,8 @@ impl BlobService {
       return Ok(None);
     };
 
-    let grant = self
-      .quota
-      .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
-      .await?;
-    let charged_seats = server_domain::workspaces::occupied_seats(&mut **tx.tx_mut(), workspace_id).await?;
+    let charged_seats =
+      server_domain::workspaces::occupied_seats_for_grant(&mut **tx.tx_mut(), workspace_id, &grant, now).await?;
     let used = server_domain::workspaces::load_effective_storage_usage_in_tx(
       tx.tx_mut(),
       self.quota.as_ref(),

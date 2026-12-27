@@ -320,53 +320,76 @@ async fn compute_user_quota_and_storage(state: &AppState, user_id: &str) -> Resu
     .await
     .map_err(|e| domain_error_to_graphql(&e))?;
 
-  let owned_workspaces: Vec<String> = sqlx::query_scalar(
-    "SELECT workspace_id FROM workspace_members WHERE user_id = $1 AND role = 'owner' AND state = 'active'",
-  )
-  .bind(user_id)
-  .fetch_all(&mut **tx.tx_mut())
-  .await
-  .map_err(|e| domain_error_to_graphql(&DomainError::Internal(format!("load owned workspaces: {e}"))))?;
-
-  let mut personal_ws_ids = Vec::with_capacity(owned_workspaces.len());
-  for ws_id in owned_workspaces {
-    let ws_grant = state
-      .extension
-      .quota_gate()
-      .resolve_workspace_grant(tx.tx_mut(), &ws_id, now)
-      .await
-      .map_err(|e| domain_error_to_graphql(&e))?;
-    if ws_grant.billing_subject == server_types::BillingSubject::Owner {
-      personal_ws_ids.push(ws_id);
-    }
-  }
-
-  let used_storage_quota: i64 = if personal_ws_ids.is_empty() {
-    0
-  } else {
+  let used_storage_quota: i64 = if grant.billing_subject == server_types::BillingSubject::Instance {
     sqlx::query_scalar(
       r#"SELECT (
            COALESCE((
              SELECT SUM(b.size)::bigint
              FROM blobs b
-             WHERE b.workspace_id = ANY($1)
-               AND b.deleted_at IS NULL
-               AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $2))
+             WHERE b.deleted_at IS NULL
+               AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $1))
            ), 0)
            + COALESCE((
              SELECT SUM(ca.size)::bigint
              FROM comment_attachments ca
-             WHERE ca.workspace_id = ANY($1)
-               AND ca.deleted_at IS NULL
-               AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $2))
+             WHERE ca.deleted_at IS NULL
+               AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $1))
            ), 0)
          )::bigint"#,
     )
-    .bind(&personal_ws_ids)
     .bind(now)
     .fetch_one(&mut **tx.tx_mut())
     .await
-    .map_err(|e| domain_error_to_graphql(&DomainError::Internal(format!("load user storage usage: {e}"))))?
+    .map_err(|e| domain_error_to_graphql(&DomainError::Internal(format!("load instance storage usage: {e}"))))?
+  } else {
+    let owned_workspaces: Vec<String> = sqlx::query_scalar(
+      "SELECT workspace_id FROM workspace_members WHERE user_id = $1 AND role = 'owner' AND state = 'active'",
+    )
+    .bind(user_id)
+    .fetch_all(&mut **tx.tx_mut())
+    .await
+    .map_err(|e| domain_error_to_graphql(&DomainError::Internal(format!("load owned workspaces: {e}"))))?;
+
+    let mut personal_ws_ids = Vec::with_capacity(owned_workspaces.len());
+    for ws_id in owned_workspaces {
+      let ws_grant = state
+        .extension
+        .quota_gate()
+        .resolve_workspace_grant(tx.tx_mut(), &ws_id, now)
+        .await
+        .map_err(|e| domain_error_to_graphql(&e))?;
+      if ws_grant.billing_subject == server_types::BillingSubject::Owner {
+        personal_ws_ids.push(ws_id);
+      }
+    }
+
+    if personal_ws_ids.is_empty() {
+      0
+    } else {
+      sqlx::query_scalar(
+        r#"SELECT (
+             COALESCE((
+               SELECT SUM(b.size)::bigint
+               FROM blobs b
+               WHERE b.workspace_id = ANY($1)
+                 AND b.deleted_at IS NULL
+                 AND (b.status = 'completed' OR (b.status = 'pending' AND b.reservation_expires_at > $2))
+             ), 0)
+             + COALESCE((
+               SELECT SUM(ca.size)::bigint
+               FROM comment_attachments ca
+               WHERE ca.workspace_id = ANY($1)
+                 AND ca.deleted_at IS NULL
+                 AND (ca.status = 'completed' OR (ca.status = 'pending' AND ca.reservation_expires_at > $2))
+             ), 0)
+           )::bigint"#,
+      )
+      .bind(&personal_ws_ids)
+      .bind(now)
+      .fetch_one(&mut **tx.tx_mut())
+      .await
+      .map_err(|e| domain_error_to_graphql(&DomainError::Internal(format!("load user storage usage: {e}"))))?
+    }
   };
   let _ = tx.rollback().await;
   Ok((grant, used_storage_quota))

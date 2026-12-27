@@ -1353,3 +1353,317 @@ fn readable_blob_manifest_fails_fast_when_decode_permits_busy_and_serves_cache_h
     drop(busy_guard_again);
   });
 }
+
+#[test]
+fn concurrent_instance_blob_and_comment_attachment_share_storage_lock() {
+  let lease = leased_0275_database();
+  runtime().block_on(async {
+    let fx = Fixture::new(lease.url()).await;
+
+    // Two distinct owners and workspaces sharing a single Instance storage pool of 15 bytes.
+    let owner_a = "u-inst-storage-a";
+    let owner_b = "u-inst-storage-b";
+    let ws_a = uuid::Uuid::new_v4().to_string();
+    let ws_b = uuid::Uuid::new_v4().to_string();
+    let doc_b = "doc-comment-b";
+    {
+      let mut conn = fx.db.acquire_tiered(WorkloadTier::InteractiveWrite).await.unwrap();
+      for (uid, email) in [(owner_a, "inst-a@example.com"), (owner_b, "inst-b@example.com")] {
+        sqlx::query(
+          "INSERT INTO users (id, name, email, registered, disabled, created_at) VALUES ($1, $1, $2, true, false, now())",
+        )
+        .bind(uid)
+        .bind(email)
+        .execute(conn.as_conn())
+        .await
+        .unwrap();
+      }
+      for (ws, owner) in [(&ws_a, owner_a), (&ws_b, owner_b)] {
+        sqlx::query("INSERT INTO workspaces (id) VALUES ($1)")
+          .bind(ws)
+          .execute(conn.as_conn())
+          .await
+          .unwrap();
+        sqlx::query(
+          "INSERT INTO workspace_members (id, workspace_id, user_id, role, state, source) VALUES ($1, $2, $3, 'owner', 'active', 'legacy')",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(ws)
+        .bind(owner)
+        .execute(conn.as_conn())
+        .await
+        .unwrap();
+      }
+      sqlx::query(
+        "INSERT INTO snapshots (workspace_id, guid, blob, created_at, updated_at) VALUES ($1, $2, $3, now(), now())",
+      )
+      .bind(&ws_b)
+      .bind(doc_b)
+      .bind(&[0u8; 4][..])
+      .execute(conn.as_conn())
+      .await
+      .unwrap();
+    }
+
+    let quota: Arc<dyn QuotaGate> = Arc::new(FixedQuotaGate {
+      blob_limit: 10,
+      storage_quota: 15,
+      seat_limit: 10,
+    });
+    let blob_svc = Arc::new(BlobService::new(
+      fx.db.clone(),
+      fx.storage.clone(),
+      Arc::clone(&quota),
+    ));
+    let noop_events = Arc::new(server_domain::events::NoopEventPublisher::default());
+    let doc_sharing = server_domain::doc_sharing::DocSharingService::new(
+      fx.db.clone(),
+      Arc::clone(&quota),
+      Arc::clone(&noop_events) as Arc<dyn server_domain::events::InvalidationPublisher>,
+      Arc::clone(&noop_events) as Arc<dyn server_domain::events::EventBusPublisher>,
+    );
+    let comment_svc = Arc::new(server_domain::comments::CommentService::new(
+      fx.db.clone(),
+      Arc::clone(&quota),
+      doc_sharing,
+      noop_events,
+    ));
+
+    // Remaining instance pool is 15 bytes; two concurrent 10-byte reservations
+    // (blob in ws_a vs comment attachment in ws_b) must serialize under the
+    // instance storage advisory lock so exactly 1 succeeds and 1 fails with
+    // `storage_quota`.
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let b1 = Arc::clone(&barrier);
+    let blob_svc_c = Arc::clone(&blob_svc);
+    let ws_a_c = ws_a.clone();
+    let blob_task = tokio::spawn(async move {
+      b1.wait().await;
+      blob_svc_c
+        .put_blob(&ws_a_c, "inst-blob-1", "application/octet-stream", vec![1u8; 10])
+        .await
+        .map(|_| ())
+    });
+
+    let b2 = Arc::clone(&barrier);
+    let comment_svc_c = Arc::clone(&comment_svc);
+    let ws_b_c = ws_b.clone();
+    let comment_task = tokio::spawn(async move {
+      b2.wait().await;
+      comment_svc_c
+        .reserve_comment_attachment(server_domain::comments::ReserveCommentAttachmentInput {
+          actor_user_id: owner_b,
+          workspace_id: &ws_b_c,
+          raw_doc_id: doc_b,
+          key: "inst-comment-1",
+          filename: "att.bin",
+          mime: "application/octet-stream",
+          size: 10,
+        })
+        .await
+        .map(|_| ())
+    });
+
+    let (blob_res, comment_res) = tokio::join!(blob_task, comment_task);
+    let blob_res = blob_res.expect("blob task join");
+    let comment_res = comment_res.expect("comment task join");
+    let ok_count = usize::from(blob_res.is_ok()) + usize::from(comment_res.is_ok());
+    assert_eq!(
+      ok_count, 1,
+      "exactly 1 of concurrent blob + comment attachment under 15B instance pool must succeed (blob={blob_res:?}, comment={comment_res:?})"
+    );
+    let failed = blob_res.err().or_else(|| comment_res.err()).unwrap();
+    assert!(
+      matches!(failed, DomainError::QuotaExceeded { kind: "storage_quota", .. }),
+      "loser must fail with storage_quota, got: {failed:?}"
+    );
+  });
+}
+
+#[test]
+fn instance_blob_reservation_stage_rejects_before_object_write_and_completion_blocks_expiry_oversell() {
+  let lease = leased_0275_database();
+  runtime().block_on(async {
+    let fx = Fixture::new(lease.url()).await;
+    let owner_a = "u-inst-r3-a";
+    let owner_b = "u-inst-r3-b";
+    let ws_a = uuid::Uuid::new_v4().to_string();
+    let ws_b = uuid::Uuid::new_v4().to_string();
+    {
+      let mut conn = fx.db.acquire_tiered(WorkloadTier::InteractiveWrite).await.unwrap();
+      for (uid, email) in [(owner_a, "r3-a@example.com"), (owner_b, "r3-b@example.com")] {
+        sqlx::query(
+          "INSERT INTO users (id, name, email, registered, disabled, created_at) VALUES ($1, $1, $2, true, false, now())",
+        )
+        .bind(uid)
+        .bind(email)
+        .execute(conn.as_conn())
+        .await
+        .unwrap();
+      }
+      for (ws, owner) in [(&ws_a, owner_a), (&ws_b, owner_b)] {
+        sqlx::query("INSERT INTO workspaces (id) VALUES ($1)")
+          .bind(ws)
+          .execute(conn.as_conn())
+          .await
+          .unwrap();
+        sqlx::query(
+          "INSERT INTO workspace_members (id, workspace_id, user_id, role, state, source) VALUES ($1, $2, $3, 'owner', 'active', 'legacy')",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(ws)
+        .bind(owner)
+        .execute(conn.as_conn())
+        .await
+        .unwrap();
+      }
+    }
+
+    // 1. Reservation-stage rejection: two concurrent 10B put_blob uploads across
+    //    two owners under a 15B instance pool -> loser fails BEFORE writing to
+    //    object storage, so actual stored object count across both workspaces == 1.
+    let quota: Arc<dyn QuotaGate> = Arc::new(FixedQuotaGate {
+      blob_limit: 10,
+      storage_quota: 15,
+      seat_limit: 10,
+    });
+    let svc = Arc::new(BlobService::new(
+      fx.db.clone(),
+      fx.storage.clone(),
+      Arc::clone(&quota),
+    ));
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let b1 = Arc::clone(&barrier);
+    let s1 = Arc::clone(&svc);
+    let wa1 = ws_a.clone();
+    let t1 = tokio::spawn(async move {
+      b1.wait().await;
+      s1.put_blob(&wa1, "res-a", "application/octet-stream", vec![1u8; 10])
+        .await
+    });
+    let b2 = Arc::clone(&barrier);
+    let s2 = Arc::clone(&svc);
+    let wb2 = ws_b.clone();
+    let t2 = tokio::spawn(async move {
+      b2.wait().await;
+      s2.put_blob(&wb2, "res-b", "application/octet-stream", vec![2u8; 10])
+        .await
+    });
+    let (r1, r2) = tokio::join!(t1, t2);
+    let r1 = r1.unwrap();
+    let r2 = r2.unwrap();
+    assert_eq!(
+      usize::from(r1.is_ok()) + usize::from(r2.is_ok()),
+      1,
+      "exactly 1 concurrent upload must succeed (r1={r1:?}, r2={r2:?})"
+    );
+    let err = r1.err().or_else(|| r2.err()).unwrap();
+    assert!(
+      matches!(err, DomainError::QuotaExceeded { kind: "storage_quota", .. }),
+      "loser must fail at reservation stage with storage_quota, got {err:?}"
+    );
+    let stored_objects =
+      usize::from(fx.has_object(&ws_a, "res-a").await) + usize::from(fx.has_object(&ws_b, "res-b").await);
+    assert_eq!(
+      stored_objects, 1,
+      "loser rejected at reservation stage must not write object bytes to storage"
+    );
+
+    // Clean up part 1 rows for part 2.
+    {
+      let mut conn = fx.db.acquire_tiered(WorkloadTier::InteractiveWrite).await.unwrap();
+      sqlx::query("DELETE FROM blobs").execute(conn.as_conn()).await.unwrap();
+    }
+
+    // 2. Near-expiry completion vs competing owner reservation race:
+    //    Owner A reserves 10B, pauses in storage.put_object while its reservation
+    //    expires and Owner B reserves + completes 10B; when Owner A enters
+    //    complete_reservation, instance lock + refreshed clock_timestamp() must
+    //    prevent overselling past the 15B pool.
+    struct GatedPutStorage {
+      inner: LocalFsBlobStorage,
+      entered: Arc<tokio::sync::Notify>,
+      release: Arc<tokio::sync::Notify>,
+      gate_key: String,
+    }
+    #[async_trait::async_trait]
+    impl BlobStorageBackend for GatedPutStorage {
+      async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<ObjectMetadata, StorageError> {
+        let meta = self.inner.put(key, body, content_type).await?;
+        if key.contains(&self.gate_key) {
+          self.entered.notify_one();
+          self.release.notified().await;
+        }
+        Ok(meta)
+      }
+      async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, ObjectMetadata)>, StorageError> {
+        self.inner.get(key).await
+      }
+      async fn head(&self, key: &str) -> Result<Option<ObjectMetadata>, StorageError> {
+        self.inner.head(key).await
+      }
+      async fn delete(&self, key: &str) -> Result<(), StorageError> {
+        self.inner.delete(key).await
+      }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gated_dir = std::env::temp_dir().join(format!("blob-r3-gated-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&gated_dir).unwrap();
+    let gated_storage = Arc::new(GatedPutStorage {
+      inner: LocalFsBlobStorage::new(gated_dir.to_str().unwrap(), "blobs").unwrap(),
+      entered: Arc::clone(&entered),
+      release: Arc::clone(&release),
+      gate_key: "near-exp-a".to_owned(),
+    });
+    let gated_svc = Arc::new(BlobService::new(
+      fx.db.clone(),
+      gated_storage,
+      Arc::clone(&quota),
+    ));
+
+    let s_a = Arc::clone(&gated_svc);
+    let wa_c = ws_a.clone();
+    let a_handle = tokio::spawn(async move {
+      s_a.put_blob(&wa_c, "near-exp-a", "application/octet-stream", vec![1u8; 10])
+        .await
+    });
+    entered.notified().await;
+
+    // Cross reservation_expires_at for Owner A, then Owner B uploads 10B.
+    {
+      let mut conn = fx.db.acquire_tiered(WorkloadTier::InteractiveWrite).await.unwrap();
+      sqlx::query(
+        "UPDATE blobs SET reservation_expires_at = clock_timestamp() - interval '1 second' WHERE workspace_id = $1 AND key = 'near-exp-a'",
+      )
+      .bind(&ws_a)
+      .execute(conn.as_conn())
+      .await
+      .unwrap();
+    }
+    gated_svc
+      .put_blob(&ws_b, "winner-b", "application/octet-stream", vec![2u8; 10])
+      .await
+      .expect("owner B upload must succeed after owner A reservation expired");
+
+    release.notify_one();
+    let a_res = a_handle.await.unwrap();
+    assert!(
+      a_res.is_err(),
+      "expired owner A completion must fail instead of overselling: {a_res:?}"
+    );
+    let total_completed: i64 = {
+      let mut conn = fx.db.acquire_tiered(WorkloadTier::InteractiveRead).await.unwrap();
+      sqlx::query_scalar("SELECT COALESCE(SUM(size)::bigint, 0) FROM blobs WHERE status = 'completed' AND deleted_at IS NULL")
+        .fetch_one(conn.as_conn())
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+      total_completed, 10,
+      "instance completed storage must stay at 10B (<= 15B pool), never oversell to 20B"
+    );
+    let _ = std::fs::remove_dir_all(&gated_dir);
+  });
+}

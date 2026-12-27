@@ -1,4 +1,5 @@
 use std::{
+  collections::BTreeMap,
   io::Cursor,
   sync::{Arc, LazyLock},
 };
@@ -8,6 +9,7 @@ use image::{
   DynamicImage, GenericImageView as _, ImageDecoder as _, ImageFormat, ImageReader, Limits, imageops::FilterType,
   metadata::Orientation,
 };
+use serde_json::Value;
 use server_db::WorkloadTier;
 use server_spi::{
   CopilotAttachmentObject, CopilotScopeMode, DownloadCopilotAttachmentSpiInput, UploadCopilotAttachmentSpiInput,
@@ -45,6 +47,11 @@ pub(super) fn session_attachment_url(
 
 pub fn attachment_storage_key(workspace_id: &str, user_id: &str, key: &str) -> String {
   format!("{user_id}/{workspace_id}/{key}")
+}
+
+pub(super) fn attachment_checksum_matches(key: &str, bytes: &[u8]) -> bool {
+  let expected_key = URL_SAFE_NO_PAD.encode(Sha256::digest(bytes));
+  key == expected_key || key.strip_suffix('=') == Some(expected_key.as_str())
 }
 
 pub(super) fn sniff_mime_type(bytes: &[u8], declared: Option<&str>) -> String {
@@ -110,6 +117,65 @@ fn is_raster_image_mime(mime: &str) -> bool {
     mime,
     "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/bmp" | "image/x-icon"
   )
+}
+
+pub(super) async fn load_target_user_attachments(
+  runtime: &CopilotRuntime,
+  user_id: &str,
+  workspace_id: &str,
+  session_id: &str,
+  query: &BTreeMap<String, String>,
+) -> Result<Option<Value>, DomainError> {
+  let db = runtime.db()?;
+  let msg_param = query.get("messageId").map(|s| s.trim()).filter(|s| !s.is_empty());
+  if let Some(token) = msg_param {
+    let mut tx = db
+      .begin_tiered(WorkloadTier::InteractiveRead)
+      .await
+      .map_err(|err| DomainError::Internal(format!("begin preflight target attachments: {err}")))?;
+    let row: Option<Option<Value>> = sqlx::query_scalar(
+      "SELECT attachments FROM ai_sessions_messages \
+       WHERE session_id = $1 AND (id = $2 OR compat_submission_id = $2) LIMIT 1",
+    )
+    .bind(session_id)
+    .bind(token)
+    .fetch_optional(&mut **tx.tx_mut())
+    .await
+    .map_err(|err| DomainError::Internal(format!("load preflight target attachments: {err}")))?;
+    let _ = tx.rollback().await;
+    if let Some(found) = row {
+      Ok(found)
+    } else if let Some(pending) = runtime
+      .submissions()
+      .load_pending(runtime.redis(), user_id, token)
+      .await?
+      && pending.session_id == session_id
+      && pending.workspace_id == workspace_id
+    {
+      Ok(
+        (!pending.attachments.is_empty())
+          .then(|| Value::Array(pending.attachments.into_iter().map(Value::String).collect())),
+      )
+    } else {
+      Ok(None)
+    }
+  } else {
+    let mut tx = db
+      .begin_tiered(WorkloadTier::InteractiveRead)
+      .await
+      .map_err(|err| DomainError::Internal(format!("begin preflight latest attachments: {err}")))?;
+    let row: Option<Option<Value>> = sqlx::query_scalar(
+      r#"SELECT attachments FROM ai_sessions_messages
+         WHERE session_id = $1 AND role = 'user'::"AiPromptRole"
+         ORDER BY created_at DESC, id DESC LIMIT 1"#,
+    )
+    .bind(session_id)
+    .fetch_optional(&mut **tx.tx_mut())
+    .await
+    .map_err(|err| DomainError::Internal(format!("load preflight latest attachments: {err}")))?;
+    let _ = tx.rollback().await;
+    Ok(row.flatten())
+  }
 }
 
 impl CopilotRuntime {
@@ -180,8 +246,7 @@ impl CopilotRuntime {
         "bad_request:Copilot attachment exceeds 20 MiB limit".to_owned(),
       ));
     }
-    let expected_key = URL_SAFE_NO_PAD.encode(Sha256::digest(&input.bytes));
-    if input.key != expected_key {
+    if !attachment_checksum_matches(&input.key, &input.bytes) {
       return Err(DomainError::Validation(
         "bad_request:Copilot attachment checksum mismatch".to_owned(),
       ));

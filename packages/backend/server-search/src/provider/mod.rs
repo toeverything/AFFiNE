@@ -1,21 +1,37 @@
-mod elasticsearch;
-mod manticore;
-mod manticore_query;
+use serde_json::Value;
 
-use serde_json::{Value, json};
+use crate::{SearchConfig, SearchError, SearchResult, SearchTable};
 
-use self::{elasticsearch::ElasticsearchProvider, manticore::ManticoreSearchProvider};
-use crate::config::SearchConfig;
-use crate::error::{SearchError, SearchResult};
-use crate::types::SearchTable;
+pub trait SearchProviderFactory: Send + Sync {
+  fn create(&self, config: &SearchConfig) -> SearchResult<Box<dyn SearchProvider>>;
+}
 
-fn retryable_write_error(status: u16, error_type: Option<&str>) -> bool {
-  matches!(status, 401 | 403 | 404 | 408 | 409 | 425 | 429)
-    || !(400..500).contains(&status)
-    || matches!(
-      error_type,
-      Some("cluster_block_exception" | "index_not_found_exception" | "index_closed_exception")
-    )
+#[async_trait::async_trait]
+pub trait SearchProvider: Send + Sync {
+  fn supports_bulk(&self) -> bool;
+
+  async fn search(&self, physical_table: &str, dsl: Value) -> SearchResult<Value>;
+  async fn aggregate(&self, physical_table: &str, dsl: Value) -> SearchResult<Value>;
+  async fn provision(&self, physical_table: &str, table: SearchTable) -> SearchResult<()>;
+  async fn drop_generation_asset(&self, physical_table: &str) -> SearchResult<()>;
+  async fn apply(&self, physical_table: &str, changes: &[SearchChange]) -> SearchResult<()>;
+  async fn apply_bulk(&self, changes: &[(&str, &SearchChange)]) -> SearchResult<Vec<BulkItemResult>>;
+  async fn gc_document_history(
+    &self,
+    physical_table: &str,
+    workspace_id: &str,
+    doc_id: &str,
+    source_version: i64,
+    permission_version: i64,
+    limit: usize,
+  ) -> SearchResult<()>;
+  async fn gc_workspace(
+    &self,
+    physical_table: &str,
+    workspace_id: &str,
+    source_version_high_water: i64,
+    limit: usize,
+  ) -> SearchResult<bool>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,7 +53,7 @@ pub struct SearchChange {
 }
 
 impl SearchChange {
-  pub(super) fn upsert_payload(&self) -> SearchResult<&Value> {
+  pub fn upsert_payload(&self) -> SearchResult<&Value> {
     let payload = &self.payload;
     if payload.get("workspace_id").and_then(Value::as_str) != Some(&self.workspace_id)
       || payload.get("doc_id").and_then(Value::as_str) != Some(&self.doc_id)
@@ -68,182 +84,6 @@ impl SearchChange {
     }
     Ok(payload)
   }
-}
-
-pub enum SearchProvider {
-  Elasticsearch(ElasticsearchProvider),
-  ManticoreSearch(ManticoreSearchProvider),
-}
-
-impl SearchProvider {
-  pub fn new(config: &SearchConfig) -> SearchResult<Self> {
-    match config.provider.as_str() {
-      "elasticsearch" => ElasticsearchProvider::new(config).map(Self::Elasticsearch),
-      "manticoresearch" => ManticoreSearchProvider::new(config).map(Self::ManticoreSearch),
-      _ => Err(SearchError::config("unsupported search provider")),
-    }
-  }
-
-  pub async fn search(&self, physical_table: &str, dsl: Value) -> SearchResult<Value> {
-    match self {
-      Self::Elasticsearch(provider) => provider.search(physical_table, dsl).await,
-      Self::ManticoreSearch(provider) => provider.search(physical_table, dsl).await,
-    }
-  }
-
-  pub async fn aggregate(&self, physical_table: &str, dsl: Value) -> SearchResult<Value> {
-    match self {
-      Self::Elasticsearch(provider) => provider.aggregate(physical_table, dsl).await,
-      Self::ManticoreSearch(provider) => provider.aggregate(physical_table, dsl).await,
-    }
-  }
-
-  pub async fn provision(&self, physical_table: &str, table: SearchTable) -> SearchResult<()> {
-    match self {
-      Self::Elasticsearch(provider) => provider.provision(physical_table, table).await,
-      Self::ManticoreSearch(provider) => provider.provision(physical_table, table).await,
-    }
-  }
-
-  pub async fn drop_generation_asset(&self, physical_table: &str) -> SearchResult<()> {
-    match self {
-      Self::Elasticsearch(provider) => provider.drop_generation_asset(physical_table).await,
-      Self::ManticoreSearch(provider) => provider.drop_generation_asset(physical_table).await,
-    }
-  }
-
-  pub async fn apply(&self, physical_table: &str, changes: &[SearchChange]) -> SearchResult<()> {
-    match self {
-      Self::Elasticsearch(provider) => {
-        let changes = changes
-          .iter()
-          .map(|change| (physical_table, change))
-          .collect::<Vec<_>>();
-        let results = provider.apply_bulk(&changes).await?;
-        if results.contains(&BulkItemResult::Retry) {
-          Err(SearchError::ProviderUnavailable)
-        } else if results.contains(&BulkItemResult::Rejected) {
-          Err(SearchError::SourceInvalid("search provider rejected document".into()))
-        } else {
-          Ok(())
-        }
-      }
-      Self::ManticoreSearch(provider) => provider.apply(physical_table, changes).await,
-    }
-  }
-
-  pub async fn apply_bulk(&self, changes: &[(&str, &SearchChange)]) -> SearchResult<Vec<BulkItemResult>> {
-    match self {
-      Self::Elasticsearch(provider) => provider.apply_bulk(changes).await,
-      Self::ManticoreSearch(_) => Err(SearchError::UnsupportedQuery),
-    }
-  }
-
-  pub async fn gc_document_history(
-    &self,
-    physical_table: &str,
-    workspace_id: &str,
-    doc_id: &str,
-    source_version: i64,
-    permission_version: i64,
-    limit: usize,
-  ) -> SearchResult<()> {
-    match self {
-      Self::Elasticsearch(provider) => {
-        provider
-          .gc_document_history(
-            physical_table,
-            workspace_id,
-            doc_id,
-            source_version,
-            permission_version,
-            limit,
-          )
-          .await
-      }
-      Self::ManticoreSearch(provider) => {
-        provider
-          .gc_document_history(
-            physical_table,
-            workspace_id,
-            doc_id,
-            source_version,
-            permission_version,
-            limit,
-          )
-          .await
-      }
-    }
-  }
-
-  pub async fn gc_workspace(
-    &self,
-    physical_table: &str,
-    workspace_id: &str,
-    source_version_high_water: i64,
-    limit: usize,
-  ) -> SearchResult<bool> {
-    match self {
-      Self::Elasticsearch(provider) => {
-        provider
-          .gc_workspace(physical_table, workspace_id, source_version_high_water, limit)
-          .await
-      }
-      Self::ManticoreSearch(provider) => {
-        provider
-          .gc_workspace(physical_table, workspace_id, source_version_high_water, limit)
-          .await
-      }
-    }
-  }
-}
-
-pub(super) fn mapping(table: SearchTable) -> Value {
-  let text_field = table.text_field();
-  let mut properties = serde_json::Map::from_iter([
-    ("workspace_id".into(), json!({"type": "keyword"})),
-    ("workspace_token".into(), json!({"type": "keyword"})),
-    ("generation_id".into(), json!({"type": "keyword"})),
-    ("source_version".into(), json!({"type": "long"})),
-    ("permission_version".into(), json!({"type": "long"})),
-    ("doc_id".into(), json!({"type": "keyword"})),
-    ("doc_token".into(), json!({"type": "keyword"})),
-    (text_field.into(), json!({"type": "text"})),
-    ("created_at".into(), json!({"type": "date"})),
-    ("updated_at".into(), json!({"type": "date"})),
-    ("created_by_user_id".into(), json!({"type": "keyword"})),
-    ("updated_by_user_id".into(), json!({"type": "keyword"})),
-    ("acl_public_readable".into(), json!({"type": "boolean"})),
-    ("acl_member_default_readable".into(), json!({"type": "boolean"})),
-    ("acl_read_tokens".into(), json!({"type": "keyword"})),
-  ]);
-  if table == SearchTable::Block {
-    for field in [
-      "block_id",
-      "block_token",
-      "unit_id",
-      "source_hash",
-      "visibility",
-      "element_id",
-      "frame_id",
-      "source_block_id",
-      "flavour",
-      "blob",
-      "ref_doc_id",
-      "parent_flavour",
-      "parent_block_id",
-    ] {
-      properties.insert(field.into(), json!({"type": "keyword"}));
-    }
-    properties.insert("projection_version".into(), json!({"type": "integer"}));
-    for field in ["ref", "additional", "markdown_preview"] {
-      properties.insert(field.into(), json!({"type": "text", "index": false}));
-    }
-  } else {
-    properties.insert("summary".into(), json!({"type": "text", "index": false}));
-    properties.insert("journal".into(), json!({"type": "keyword"}));
-  }
-  json!({"mappings": {"properties": properties}})
 }
 
 pub fn projection_external_id(

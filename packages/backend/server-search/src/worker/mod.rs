@@ -20,7 +20,7 @@ const DOCUMENT_LEASE_SECONDS: i64 = 120;
 struct WorkspaceReconcileContext<'a> {
   pub pool: &'a PgPool,
   pub embedded: &'a EmbeddedSearchIndex,
-  pub remote: Option<&'a SearchProvider>,
+  pub remote: Option<&'a dyn SearchProvider>,
   pub generation: &'a ActiveGeneration,
   pub workspace_id: &'a str,
   pub fence: i64,

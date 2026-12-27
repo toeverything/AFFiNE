@@ -541,6 +541,7 @@ pub struct QueryRoot(
   workspace::WorkspaceQuery,
   mcp::McpQuery,
   billing::BillingQuery,
+  license::LicenseQuery,
 );
 
 #[derive(Default)]
@@ -897,6 +898,17 @@ mod tests {
         server_spi::CommunityQuotaGate::new()
           .check_seat_admission(tx, workspace_id, current_active_seats, adding_seats, now)
           .await
+      }
+
+      async fn resolve_user_grant(
+        &self,
+        _tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        _user_id: &str,
+        _now: DateTime<Utc>,
+      ) -> std::result::Result<server_types::AccessGrant, DomainError> {
+        let mut grant = server_types::AccessGrant::community();
+        grant.billing_subject = server_types::BillingSubject::Owner;
+        Ok(grant)
       }
     }
 
@@ -1600,8 +1612,22 @@ mod tests {
         let oracle_canonical = canonical_oracle_defs.get(def_key);
         for sig in actual_members {
           if !base_members.contains(sig) {
-            // Intentional v0.27.6 additive capability flag for Self-Hosted Pro detection.
-            if def_key == "enum ServerFeature" && matches!(sig.as_str(), "SelfhostedPro" | "SelfhostedOss") {
+            // Intentional v0.27.6+ additive capability and self-hosted license fields.
+            if (def_key == "enum ServerFeature" && matches!(sig.as_str(), "SelfhostedPro" | "SelfhostedOss"))
+              || (def_key == "type License"
+                && matches!(
+                  sig.as_str(),
+                  "activationMode: LicenseActivationMode!"
+                    | "scope: LicenseScopeKind!"
+                    | "organization: String"
+                    | "readOnly: Boolean!"
+                ))
+              || (def_key == "type Query"
+                && matches!(
+                  sig.as_str(),
+                  "instanceLicense: License" | "selfhostLicenseProof(workspaceId: String): String"
+                ))
+            {
               continue;
             }
             let canon = canonicalize_sdl_member(sig);
@@ -1612,7 +1638,10 @@ mod tests {
           }
         }
       } else {
-        if def_key == "directive @deprecated" {
+        if matches!(
+          def_key.as_str(),
+          "directive @deprecated" | "enum LicenseActivationMode" | "enum LicenseScopeKind"
+        ) {
           continue;
         }
         let oracle_canonical = canonical_oracle_defs
@@ -1637,6 +1666,7 @@ mod tests {
       "WorkspaceQuery",
       "McpQuery",
       "BillingQuery",
+      "LicenseQuery",
       "CoreMutation",
       "AuthMutation",
       "AdminMutation",

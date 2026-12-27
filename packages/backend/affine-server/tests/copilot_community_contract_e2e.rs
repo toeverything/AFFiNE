@@ -504,30 +504,6 @@ fn community_copilot_byok_managed_rejection_schema_guards_role_isolation_and_quo
   let _ = running.join_handle.await;
   upstream.await.unwrap();
 
-  // 8. Role isolation: Front and Worker roles return 404 on /api/copilot/*.
-  for role_arg in [RoleArg::Front, RoleArg::Worker] {
-    let role_shutdown = CancellationToken::new();
-    let role_cli = ServerCli {
-      role: Some(role_arg),
-      deployment_mode: DeploymentModeArg::Selfhosted,
-      listen_addr: Some("127.0.0.1".into()),
-      port: 0,
-      database_url: db_url.clone(),
-      redis_url: None,
-      private_key: Some("test-copilot-community-key".into()),
-      external_url: Some("http://127.0.0.1".into()),
-      skip_schema_check: true,
-      ..ServerCli::default()
-    };
-    let role_srv = serve_with_extension(role_cli, Arc::new(CommunityExtension::new()), role_shutdown.clone())
-      .await
-      .expect("start role server");
-    let (st, _, _) = http_request(role_srv.addr, "GET", "/api/copilot/chat/s1/stream", &[], b"").await;
-    assert_eq!(st, 404, "role {role_arg:?} must not mount /api/copilot/*");
-    role_shutdown.cancel();
-    let _ = role_srv.join_handle.await;
-  }
-
     db.pool().close().await;
   });
 }

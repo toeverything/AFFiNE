@@ -28,7 +28,7 @@ const DUE_DOCUMENT_PUBLICATION_BATCH_SQL: &str = r#"SELECT doc_id
 pub async fn reconcile_workspace(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   generation: &ActiveGeneration,
   workspace_id: &str,
 ) -> SearchResult<bool> {

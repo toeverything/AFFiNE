@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use server_domain::safe_fetch::{SafeFetchError, SafeFetchPolicy, SafeFetchRequest, safe_fetch};
 use zeroize::Zeroizing;
 
-use super::{PROVIDER_MAX_RESPONSE_BYTES, sanitize_byok_error};
+use super::{MAX_ATTACHMENTS_PER_MESSAGE, PROVIDER_MAX_RESPONSE_BYTES, sanitize_byok_error};
 use server_types::DomainError;
 
 pub const FAL_DEFAULT_BASE_URL: &str = "https://fal.run";
@@ -18,6 +18,7 @@ pub struct FalImageRequest {
   pub api_key: Zeroizing<String>,
   pub model: String,
   pub prompt: String,
+  pub image_urls: Vec<String>,
   pub image_size: Option<String>,
   pub num_images: Option<u32>,
   pub seed: Option<u64>,
@@ -31,6 +32,7 @@ impl std::fmt::Debug for FalImageRequest {
       .field("base_url", &self.base_url)
       .field("api_key", &"[REDACTED]")
       .field("model", &self.model)
+      .field("image_count", &self.image_urls.len())
       .finish()
   }
 }
@@ -74,17 +76,39 @@ pub fn build_fal_image_url(base_url: &str, model: &str) -> Result<String, Domain
 }
 
 pub fn build_fal_image_body(req: &FalImageRequest) -> Result<Value, DomainError> {
-  if req.prompt.trim().is_empty() {
+  let image_urls: Vec<_> = req.image_urls.iter().map(|url| url.trim()).collect();
+  if image_urls.iter().any(|url| url.is_empty()) {
+    return Err(DomainError::Validation("fal image URL must not be empty".into()));
+  }
+  let (array_limit, num_images) = match req.model.trim().trim_start_matches('/') {
+    "fal-ai/flux-2-pro/edit" => (Some(MAX_ATTACHMENTS_PER_MESSAGE), None),
+    "fal-ai/flux-2/edit" | "fal-ai/flux-2/flash/edit" | "fal-ai/flux-2/turbo/edit" => (Some(4), req.num_images),
+    _ => (None, req.num_images),
+  };
+  let limit = array_limit.unwrap_or(1);
+  if image_urls.len() > limit {
+    return Err(DomainError::Validation(format!(
+      "fal model accepts at most {limit} source image(s)"
+    )));
+  }
+  if req.prompt.trim().is_empty() && image_urls.is_empty() {
     return Err(DomainError::Validation("fal image prompt must not be empty".into()));
   }
   let mut payload = json!({
-    "prompt": req.prompt,
     "sync_mode": req.sync_mode,
   });
+  if !req.prompt.trim().is_empty() {
+    payload["prompt"] = Value::String(req.prompt.clone());
+  }
+  if !image_urls.is_empty() && array_limit.is_some() {
+    payload["image_urls"] = json!(image_urls);
+  } else if let [url] = image_urls.as_slice() {
+    payload["image_url"] = Value::String((*url).to_owned());
+  }
   if let Some(size) = req.image_size.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
     payload["image_size"] = Value::String(size.to_owned());
   }
-  if let Some(num) = req.num_images {
+  if let Some(num) = num_images {
     payload["num_images"] = Value::from(num.clamp(1, 4));
   }
   if let Some(seed) = req.seed {
@@ -93,16 +117,39 @@ pub fn build_fal_image_body(req: &FalImageRequest) -> Result<Value, DomainError>
   Ok(payload)
 }
 
+#[derive(Deserialize)]
+struct RawFalImageResponse {
+  #[serde(default)]
+  image: Option<FalGeneratedImage>,
+  #[serde(default)]
+  images: Vec<FalGeneratedImage>,
+  #[serde(default)]
+  seed: Option<u64>,
+  #[serde(default)]
+  prompt: Option<String>,
+  #[serde(default)]
+  has_nsfw_concepts: Option<Vec<bool>>,
+}
+
 pub fn parse_fal_image_response(body: &[u8]) -> Result<FalImageResponse, DomainError> {
-  let parsed: FalImageResponse =
+  let raw: RawFalImageResponse =
     serde_json::from_slice(body).map_err(|e| DomainError::Unavailable(format!("invalid fal response JSON: {e}")))?;
-  if parsed.images.is_empty() {
+  let mut images = raw.images;
+  if let Some(single) = raw.image {
+    images.insert(0, single);
+  }
+  if images.is_empty() {
     return Err(DomainError::Unavailable("fal response contained no images".into()));
   }
-  if parsed.images.iter().any(|img| img.url.trim().is_empty()) {
+  if images.iter().any(|img| img.url.trim().is_empty()) {
     return Err(DomainError::Unavailable("fal response image URL is empty".into()));
   }
-  Ok(parsed)
+  Ok(FalImageResponse {
+    images,
+    seed: raw.seed,
+    prompt: raw.prompt,
+    has_nsfw_concepts: raw.has_nsfw_concepts,
+  })
 }
 
 pub async fn generate_fal_images(req: &FalImageRequest) -> Result<FalImageResponse, DomainError> {

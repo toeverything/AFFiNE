@@ -487,6 +487,12 @@ mod tests {
     let generated_query = extract_gql_type_signatures(&generated_sdl, "Query");
     assert!(!generated_query.is_empty());
     for (field_sig, field_ty) in &generated_query {
+      if matches!(
+        (field_sig.as_str(), field_ty.as_str()),
+        ("instanceLicense", "License") | ("selfhostLicenseProof(workspaceId: String)", "String")
+      ) {
+        continue;
+      }
       assert_eq!(
         oracle_query.get(field_sig),
         Some(field_ty),

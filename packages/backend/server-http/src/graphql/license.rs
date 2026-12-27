@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use async_graphql::{Context, Enum, Result, SimpleObject, Upload};
 use chrono::{DateTime, Utc};
-use server_spi::license::{InstalledLicenseView, LicensePreviewView};
+use server_spi::license::{
+  InstalledLicenseView, LicenseActivationMode as SpiLicenseActivationMode, LicensePreviewView,
+  LicenseScopeKind as SpiLicenseScopeKind,
+};
 use server_spi::{LicenseSpi, pro_edition_required};
 use server_types::{DeploymentMode, DomainError};
 
@@ -114,6 +117,45 @@ impl SubscriptionVariant {
   }
 }
 
+#[derive(Enum, Clone, Copy, Debug, Eq, PartialEq)]
+#[graphql(name = "LicenseActivationMode")]
+pub enum LicenseActivationMode {
+  #[graphql(name = "Online")]
+  Online,
+  #[graphql(name = "Offline")]
+  Offline,
+  #[graphql(name = "Embedded")]
+  Embedded,
+}
+
+impl From<SpiLicenseActivationMode> for LicenseActivationMode {
+  fn from(mode: SpiLicenseActivationMode) -> Self {
+    match mode {
+      SpiLicenseActivationMode::Online => Self::Online,
+      SpiLicenseActivationMode::Offline => Self::Offline,
+      SpiLicenseActivationMode::Embedded => Self::Embedded,
+    }
+  }
+}
+
+#[derive(Enum, Clone, Copy, Debug, Eq, PartialEq)]
+#[graphql(name = "LicenseScopeKind")]
+pub enum LicenseScopeKind {
+  #[graphql(name = "Workspace")]
+  Workspace,
+  #[graphql(name = "Instance")]
+  Instance,
+}
+
+impl From<SpiLicenseScopeKind> for LicenseScopeKind {
+  fn from(scope: SpiLicenseScopeKind) -> Self {
+    match scope {
+      SpiLicenseScopeKind::Workspace => Self::Workspace,
+      SpiLicenseScopeKind::Instance => Self::Instance,
+    }
+  }
+}
+
 #[derive(SimpleObject, Clone, Debug, Eq, PartialEq)]
 #[graphql(name = "License")]
 pub struct License {
@@ -123,6 +165,10 @@ pub struct License {
   pub installed_at: DateTime<Utc>,
   pub validated_at: DateTime<Utc>,
   pub expired_at: Option<DateTime<Utc>>,
+  pub activation_mode: LicenseActivationMode,
+  pub scope: LicenseScopeKind,
+  pub organization: Option<String>,
+  pub read_only: bool,
 }
 
 impl From<InstalledLicenseView> for License {
@@ -138,6 +184,10 @@ impl From<InstalledLicenseView> for License {
       installed_at: v.installed_at,
       validated_at: v.validated_at,
       expired_at: v.expired_at,
+      activation_mode: v.activation_mode.into(),
+      scope: v.scope_kind.into(),
+      organization: v.organization,
+      read_only: v.read_only,
     }
   }
 }
@@ -224,6 +274,39 @@ pub(crate) async fn resolve_workspace_license(ctx: &Context<'_>, workspace_id: &
     .await
     .map_err(|e| domain_error_to_graphql(&e))?;
   Ok(license.map(Into::into))
+}
+
+#[derive(Default)]
+pub struct LicenseQuery;
+
+#[async_graphql::Object]
+impl LicenseQuery {
+  async fn instance_license(&self, ctx: &Context<'_>) -> Result<Option<License>> {
+    let user = require_authenticated_user(ctx).await?;
+    let state = ctx.data_unchecked::<Arc<AppState>>();
+    require_selfhosted(state)?;
+    let Some(licenses) = state.extension.license_spi() else {
+      return Ok(None);
+    };
+    let license = licenses
+      .get_instance_license(&user.id)
+      .await
+      .map_err(|e| domain_error_to_graphql(&e))?;
+    Ok(license.map(Into::into))
+  }
+
+  async fn selfhost_license_proof(&self, ctx: &Context<'_>, workspace_id: Option<String>) -> Result<Option<String>> {
+    let user = require_authenticated_user(ctx).await?;
+    let state = ctx.data_unchecked::<Arc<AppState>>();
+    require_selfhosted(state)?;
+    let Some(licenses) = state.extension.license_spi() else {
+      return Ok(None);
+    };
+    licenses
+      .get_selfhost_license_proof(&user.id, workspace_id.as_deref())
+      .await
+      .map_err(|e| domain_error_to_graphql(&e))
+  }
 }
 
 #[derive(Default)]

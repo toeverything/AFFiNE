@@ -17,10 +17,7 @@
 //!    serialize on `users(U)` without PostgreSQL `40P01` deadlocks.
 
 use std::{
-  sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-  },
+  sync::Arc,
   time::{Duration, Instant},
 };
 
@@ -53,12 +50,11 @@ impl InvalidationPublisher for NoopInvalidation {
   }
 }
 
-/// Pauses `SyncStorage::push_doc_update(creating = true)` on the second
+/// Pauses `SyncStorage::push_doc_update(creating = true)` on the
 /// `resolve_workspace_grant` call, right after `lock_permission_facts_in` has
 /// locked `workspaces(W)` and right before `INSERT INTO doc_grants` and
 /// `INSERT INTO updates(..., created_by = U)`.
 struct PauseAfterWorkspaceLockGate {
-  calls: AtomicUsize,
   ws_locked_tx: Mutex<Option<oneshot::Sender<()>>>,
   release_rx: Mutex<Option<oneshot::Receiver<()>>>,
 }
@@ -71,14 +67,11 @@ impl QuotaGate for PauseAfterWorkspaceLockGate {
     _workspace_id: &str,
     _now: DateTime<Utc>,
   ) -> Result<AccessGrant, DomainError> {
-    let call_idx = self.calls.fetch_add(1, Ordering::SeqCst);
-    if call_idx == 1 {
-      if let Some(tx) = self.ws_locked_tx.lock().await.take() {
-        let _ = tx.send(());
-      }
-      if let Some(rx) = self.release_rx.lock().await.take() {
-        let _ = rx.await;
-      }
+    if let Some(tx) = self.ws_locked_tx.lock().await.take() {
+      let _ = tx.send(());
+    }
+    if let Some(rx) = self.release_rx.lock().await.take() {
+      let _ = rx.await;
     }
     Ok(AccessGrant::community())
   }
@@ -254,7 +247,6 @@ fn push_doc_update_creating_does_not_deadlock_with_user_then_workspace_lock() {
     let (ws_locked_tx, ws_locked_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     let sync_gate = Arc::new(PauseAfterWorkspaceLockGate {
-      calls: AtomicUsize::new(0),
       ws_locked_tx: Mutex::new(Some(ws_locked_tx)),
       release_rx: Mutex::new(Some(release_rx)),
     });
@@ -497,7 +489,6 @@ fn push_doc_update_and_delete_non_owner_member_do_not_deadlock() {
         let (rel_tx, rel_rx) = oneshot::channel();
         release_tx = Some((ws_locked_rx, rel_tx));
         let sync_gate = Arc::new(PauseAfterWorkspaceLockGate {
-          calls: AtomicUsize::new(0),
           ws_locked_tx: Mutex::new(Some(ws_locked_tx)),
           release_rx: Mutex::new(Some(rel_rx)),
         });

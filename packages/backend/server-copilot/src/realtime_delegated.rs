@@ -9,7 +9,8 @@ use uuid::Uuid;
 use super::{
   DelegatedEditorService,
   delegated_exec::{
-    DelegatedToolRespondInput, build_delegated_cancel_event, build_delegated_topic_envelope, check_fields,
+    DELEGATED_TOOLS, DelegatedToolRespondInput, build_delegated_cancel_event, build_delegated_topic_envelope,
+    check_fields,
   },
 };
 use server_types::DomainError;
@@ -18,12 +19,7 @@ pub(super) const DELEGATED_LEASE_TTL_MS: i64 = 30_000;
 pub(super) const MAX_DELEGATED_LEASES: usize = 4_096;
 pub(super) const MAX_DELEGATED_LEASES_PER_USER: usize = 16;
 pub(super) const MAX_DELEGATED_RESULT_BYTES: usize = 512 * 1024;
-pub(super) const ALLOWED_DELEGATED_CAPABILITIES: &[&str] = &[
-  "frontend_get_editor_state",
-  "frontend_read_selection",
-  "frontend_read_nodes",
-  "frontend_snapshot_document",
-];
+pub(super) const ALLOWED_DELEGATED_CAPABILITIES: &[&str] = DELEGATED_TOOLS;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +65,9 @@ pub(super) fn validate_delegated_tool_response_input(input: &Value) -> Result<De
     ("clientId", &parsed.client_id, 128),
     ("editorStateId", &parsed.editor_state_id, 128),
   ])?;
+  if let Some(next) = parsed.result.as_ref().and_then(new_editor_state_id) {
+    check_fields(&[("result.newEditorStateId", next, 128)])?;
+  }
   if parsed.result.is_some() == parsed.error.is_some() {
     return Err(DomainError::Validation(
       "Exactly one of result or error is required.".into(),
@@ -86,6 +85,14 @@ pub(super) fn validate_delegated_tool_response_input(input: &Value) -> Result<De
     return Err(DomainError::Validation("Delegated tool result is too large.".into()));
   }
   Ok(parsed)
+}
+
+/// Returns the editor state id that a write tool result reports after its commit.
+fn new_editor_state_id(result: &Value) -> Option<&str> {
+  result
+    .get("newEditorStateId")
+    .or_else(|| result.get("new_editor_state_id"))
+    .and_then(Value::as_str)
 }
 
 impl DelegatedEditorService {
@@ -181,6 +188,14 @@ impl DelegatedEditorService {
         && result_state_ok
     });
     if matches && let Some(req) = guard.remove(&parsed.request_id) {
+      if let Some(next) = parsed.result.as_ref().and_then(new_editor_state_id)
+        && let Ok(mut leases) = self.leases.lock()
+        && let Some(lease) = leases
+          .get_mut(&format!("{}:{}", req.user_id, req.client_id))
+          .filter(|l| l.editor_state_id == req.editor_state_id)
+      {
+        lease.editor_state_id = next.to_owned();
+      }
       let _ = req.tx.send(raw_input.clone());
       true
     } else {

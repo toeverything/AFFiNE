@@ -307,6 +307,12 @@ pub trait ServerExtension: Send + Sync + 'static {
   fn is_selfhosted_pro(&self) -> bool {
     false
   }
+  /// Whether this self-hosted instance runs in a statically configured
+  /// air-gapped offline or embedded license mode that must make zero outbound
+  /// network calls.
+  fn is_airgapped_selfhosted(&self) -> bool {
+    false
+  }
   fn quota_gate(&self) -> Arc<dyn QuotaGate>;
   fn session_policy(&self) -> Arc<dyn SessionPolicyHook>;
   fn copilot_policy(&self) -> Arc<dyn CopilotPolicySpi>;

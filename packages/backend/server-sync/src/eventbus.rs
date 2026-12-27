@@ -524,45 +524,6 @@ fn disconnected_connection_id(payload: &Value) -> Option<String> {
     .map(ToOwned::to_owned)
 }
 
-/// Receives Copilot events for an API server without a sync gateway.
-pub async fn run_copilot_event_subscriber(
-  client: redis::Client,
-  copilot: Arc<dyn server_spi::CopilotRealtimeSpi>,
-  ready: tokio::sync::oneshot::Sender<()>,
-) {
-  let mut ready = Some(ready);
-  loop {
-    if let Ok(mut pubsub) = client.get_async_pubsub().await
-      && pubsub.subscribe(EVENTBUS_CHANNEL_V1).await.is_ok()
-    {
-      if let Some(tx) = ready.take() {
-        let _ = tx.send(());
-      }
-      let mut stream = pubsub.on_message();
-      while let Some(message) = stream.next().await {
-        let Ok(raw) = message.get_payload::<String>() else {
-          continue;
-        };
-        let Ok(envelope) = serde_json::from_str::<EventBusEnvelope>(&raw) else {
-          continue;
-        };
-        match envelope.event.as_str() {
-          "copilot.delegated.editor.upserted" => copilot.on_remote_delegated_lease_upserted(envelope.payload),
-          "copilot.delegated.editor.released" => copilot.on_remote_delegated_lease_released(envelope.payload),
-          "copilot.delegated.tool.responded" => copilot.on_remote_delegated_tool_responded(envelope.payload),
-          "realtime.connection.disconnected" => {
-            if let Some(id) = disconnected_connection_id(&envelope.payload) {
-              copilot.on_connection_disconnected(&id);
-            }
-          }
-          _ => {}
-        }
-      }
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-  }
-}
-
 async fn run_subscriber_loop(
   client: redis::Client,
   origin_id: String,

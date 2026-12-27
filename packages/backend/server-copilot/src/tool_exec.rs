@@ -71,9 +71,11 @@ pub async fn execute_copilot_tool(
       Some(retrieval) => retrieval.artifact(runtime, ctx, name, &args).await,
       None => json!({ "error": "tool_not_enabled" }),
     },
-    "frontend_get_editor_state" | "frontend_read_selection" | "frontend_read_nodes" | "frontend_snapshot_document" => {
-      super::delegated_exec::exec_delegated_tool(runtime, ctx, tool_call, &args).await
-    }
+    "frontend_get_editor_state"
+    | "frontend_read_selection"
+    | "frontend_read_nodes"
+    | "frontend_snapshot_document"
+    | "frontend_edit_document" => super::delegated_exec::exec_delegated_tool(runtime, ctx, tool_call, &args).await,
     _ => json!({ "error": "unsupported_tool" }),
   }
 }

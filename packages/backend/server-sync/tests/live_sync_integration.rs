@@ -2540,8 +2540,6 @@ fn binary_placeholder_bijection_dos_guards_and_post_lock_grant_refresh() {
 
   struct ToggleableQuotaGate {
     readonly: Arc<AtomicBool>,
-    first_call_seen: Arc<AtomicBool>,
-    first_call_notify: Arc<tokio::sync::Notify>,
   }
 
   #[async_trait::async_trait]
@@ -2555,9 +2553,6 @@ fn binary_placeholder_bijection_dos_guards_and_post_lock_grant_refresh() {
       let mut grant = server_types::AccessGrant::community();
       if self.readonly.load(Ordering::Acquire) {
         grant.limits.seat_limit = 0;
-      }
-      if !self.first_call_seen.swap(true, Ordering::AcqRel) {
-        self.first_call_notify.notify_one();
       }
       Ok(grant)
     }
@@ -2587,17 +2582,10 @@ fn binary_placeholder_bijection_dos_guards_and_post_lock_grant_refresh() {
 
     let (owner_id, owner_session, ws_id) = seed_user_and_workspace(&db).await;
 
-    // 1. Two-transaction concurrent `domain:workspace` lock + post-lock grant refresh:
-    //    Tx 1 holds `domain:workspace:<ws>` while concurrent `push_doc_update(Create)`
-    //    starts with writable quota and blocks waiting for `domain:workspace:<ws>`.
-    //    Tx 1 flips quota to readonly and commits; awakened create MUST fail with QuotaExceeded.
+    // Create waits for the workspace lock while quota changes.
     let readonly = Arc::new(AtomicBool::new(false));
-    let first_call_seen = Arc::new(AtomicBool::new(false));
-    let first_call_notify = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new(ToggleableQuotaGate {
       readonly: Arc::clone(&readonly),
-      first_call_seen: Arc::clone(&first_call_seen),
-      first_call_notify: Arc::clone(&first_call_notify),
     });
     let storage = server_sync::storage::SyncStorage::with_quota_gate(db.clone(), gate);
     let golden = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, GOLDEN_UPDATE_B64).unwrap();
@@ -2610,9 +2598,10 @@ fn binary_placeholder_bijection_dos_guards_and_post_lock_grant_refresh() {
       .await
       .unwrap();
 
-    let first_call_waiter = first_call_notify.notified();
-    tokio::pin!(first_call_waiter);
-    first_call_waiter.as_mut().enable();
+    let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+      .fetch_one(&mut *blocker_tx)
+      .await
+      .unwrap();
 
     let s_clone = storage.clone();
     let ws_clone = ws_id.clone();
@@ -2633,14 +2622,7 @@ fn binary_placeholder_bijection_dos_guards_and_post_lock_grant_refresh() {
         .await
     });
 
-    // Wait deterministically for the first (pre-lock) grant check to return `writable`,
-    // then flip quota to readonly and release the `domain:workspace` lock so the
-    // post-lock grant refresh MUST observe `readonly == true`.
-    if !first_call_seen.load(Ordering::Acquire) {
-      tokio::time::timeout(Duration::from_secs(5), &mut first_call_waiter)
-        .await
-        .expect("pre-lock grant check should fire");
-    }
+    wait_for_sync_lock(&db, blocker_pid).await;
     readonly.store(true, Ordering::Release);
     blocker_tx.commit().await.unwrap();
 
@@ -4218,4 +4200,269 @@ alice.on('connect', () => {
   db.pool().close().await;
   drop(db);
   drop_empty_db_off_runtime(empty).await;
+}
+
+#[test]
+fn community_over_quota_blocks_sync_writes_and_restore_until_cleanup() {
+  use server_sync::{
+    error::SyncError,
+    protocol::{DocLifecycleAction, PushDocIntent, SpaceType},
+    storage::SyncStorage,
+  };
+
+  let cluster = PgCluster::from_env_or_docker().expect("PG16 test cluster");
+  let empty = EmptyDbGuard::create(&cluster, "sync_quota");
+  test_runtime().block_on(async {
+    let db = ServerDb::connect(DbConfig::new(&empty.url)).await.unwrap();
+    db.ensure_schema_ready().await.unwrap();
+    let (owner, _, ws) = seed_user_and_workspace(&db).await;
+    let storage = SyncStorage::new(db.clone());
+    let update = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, GOLDEN_UPDATE_B64).unwrap();
+    let push =
+      |doc, intent| storage.push_doc_update(SpaceType::Workspace, &ws, doc, &update, &owner, intent, None, None);
+    for doc in [
+      "existing-doc",
+      "restorable-doc",
+      "deletable-doc",
+      "second-deletable-doc",
+    ] {
+      push(doc, PushDocIntent::Create).await.unwrap();
+    }
+    let lifecycle = |doc, action| storage.apply_doc_lifecycle(&ws, doc, None, &owner, action);
+    let count_updates = || {
+      sqlx::query_scalar::<_, i64>("SELECT count(*) FROM updates WHERE workspace_id = $1")
+        .bind(&ws)
+        .fetch_one(db.pool())
+    };
+
+    for (overage, cleanup, new_doc, deletable_doc, workspace_storage) in [
+      (
+        "INSERT INTO users(id, name, email, registered)
+         SELECT 'extra-' || n, 'Extra', 'extra-' || n || '@example.com', true FROM generate_series(1, 10) n",
+        "DELETE FROM users WHERE id = 'extra-10'",
+        "seat-cap-new-doc",
+        "deletable-doc",
+        false,
+      ),
+      (
+        "INSERT INTO blobs (workspace_id, key, size, mime, status)
+         SELECT $1, key, size, 'application/octet-stream', 'completed' FROM (
+           SELECT 'large-' || n AS key, 2147483647 AS size FROM generate_series(1, 50) n
+           UNION ALL VALUES ('round-to-cap', 50), ('extra-gib', 1073741824)
+         ) AS usage",
+        "DELETE FROM blobs WHERE workspace_id = $1 AND key = 'extra-gib'",
+        "storage-cap-new-doc",
+        "second-deletable-doc",
+        true,
+      ),
+    ] {
+      let mut seed = sqlx::query(overage);
+      if workspace_storage {
+        seed = seed.bind(&ws);
+      }
+      seed.execute(db.pool()).await.unwrap();
+      lifecycle("restorable-doc", DocLifecycleAction::Trash).await.unwrap();
+
+      let before = count_updates().await.unwrap();
+      for (doc, intent) in [
+        (new_doc, PushDocIntent::Create),
+        ("existing-doc", PushDocIntent::Update),
+      ] {
+        assert!(matches!(push(doc, intent).await, Err(SyncError::QuotaExceeded(_))));
+      }
+      assert!(matches!(
+        lifecycle("restorable-doc", DocLifecycleAction::Restore).await,
+        Err(SyncError::QuotaExceeded(_))
+      ));
+      assert_eq!(count_updates().await.unwrap(), before);
+      assert!(
+        storage
+          .load_doc_diff(SpaceType::Workspace, &ws, "existing-doc", None)
+          .await
+          .unwrap()
+          .is_some()
+      );
+      lifecycle(deletable_doc, DocLifecycleAction::Trash).await.unwrap();
+      lifecycle(deletable_doc, DocLifecycleAction::Delete).await.unwrap();
+
+      let mut cleanup_query = sqlx::query(cleanup);
+      if workspace_storage {
+        cleanup_query = cleanup_query.bind(&ws);
+      }
+      cleanup_query.execute(db.pool()).await.unwrap();
+
+      lifecycle("restorable-doc", DocLifecycleAction::Restore).await.unwrap();
+      push("existing-doc", PushDocIntent::Update).await.unwrap();
+      push(new_doc, PushDocIntent::Create).await.unwrap();
+    }
+  });
+}
+
+async fn wait_for_sync_lock(db: &ServerDb, blocker_pid: i32) {
+  tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+      )
+      .bind(blocker_pid)
+      .fetch_one(db.pool())
+      .await
+      .unwrap();
+      if blocked {
+        return;
+      }
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .expect("sync waits for the PostgreSQL lock");
+}
+
+#[test]
+fn update_and_restore_recheck_license_expiry_after_waiting_for_locks() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+  };
+
+  use chrono::{DateTime, Utc};
+  use server_spi::QuotaGate;
+  use server_sync::{
+    error::SyncError,
+    protocol::{DocLifecycleAction, PushDocIntent, SpaceType},
+    storage::SyncStorage,
+  };
+  use server_types::{AccessGrant, DomainError};
+  use sqlx::{Postgres, Transaction};
+
+  struct ExpiringQuotaGate(AtomicI64);
+
+  #[async_trait::async_trait]
+  impl QuotaGate for ExpiringQuotaGate {
+    async fn resolve_workspace_grant(
+      &self,
+      _: &mut Transaction<'_, Postgres>,
+      _: &str,
+      _: DateTime<Utc>,
+    ) -> Result<AccessGrant, DomainError> {
+      let mut grant = AccessGrant::community();
+      grant.expires_at = DateTime::from_timestamp_micros(self.0.load(Ordering::Acquire));
+      Ok(grant)
+    }
+
+    async fn check_seat_admission(
+      &self,
+      tx: &mut Transaction<'_, Postgres>,
+      workspace_id: &str,
+      _: i32,
+      _: i32,
+      now: DateTime<Utc>,
+    ) -> Result<AccessGrant, DomainError> {
+      self.resolve_workspace_grant(tx, workspace_id, now).await
+    }
+  }
+
+  let cluster = PgCluster::from_env_or_docker().expect("PG16 test cluster");
+  let empty = EmptyDbGuard::create(&cluster, "sync_expiry");
+  test_runtime().block_on(async {
+    let db = ServerDb::connect(DbConfig::new(&empty.url)).await.unwrap();
+    db.ensure_schema_ready().await.unwrap();
+    let (owner, _, ws) = seed_user_and_workspace(&db).await;
+    let update_doc = "update-expiry-doc";
+    let restore_doc = "restore-expiry-doc";
+    let update = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, GOLDEN_UPDATE_B64).unwrap();
+    let gate = Arc::new(ExpiringQuotaGate(AtomicI64::new(i64::MAX)));
+    let storage = SyncStorage::with_quota_gate(db.clone(), gate.clone());
+    for doc in [update_doc, restore_doc] {
+      storage
+        .push_doc_update(
+          SpaceType::Workspace,
+          &ws,
+          doc,
+          &update,
+          &owner,
+          PushDocIntent::Create,
+          None,
+          None,
+        )
+        .await
+        .unwrap();
+    }
+    storage
+      .apply_doc_lifecycle(&ws, restore_doc, None, &owner, DocLifecycleAction::Trash)
+      .await
+      .unwrap();
+    let count_updates = || {
+      sqlx::query_scalar::<_, i64>("SELECT count(*) FROM updates WHERE workspace_id = $1")
+        .bind(&ws)
+        .fetch_one(db.pool())
+    };
+    let before = count_updates().await.unwrap();
+
+    for restore in [false, true] {
+      gate.0.store(i64::MAX, Ordering::Release);
+      let mut blocker = db.pool().begin().await.unwrap();
+      if restore {
+        sqlx::query("SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE")
+          .bind(&ws)
+          .execute(&mut *blocker)
+          .await
+          .unwrap();
+      } else {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+          .bind(format!("workspace-doc-update:{ws}/{update_doc}"))
+          .execute(&mut *blocker)
+          .await
+          .unwrap();
+      }
+      let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+      let storage = storage.clone();
+      let ws = ws.clone();
+      let owner = owner.clone();
+      let update = update.clone();
+      let writer = tokio::spawn(async move {
+        if restore {
+          storage
+            .apply_doc_lifecycle(&ws, restore_doc, None, &owner, DocLifecycleAction::Restore)
+            .await
+            .map(|_| ())
+        } else {
+          storage
+            .push_doc_update(
+              SpaceType::Workspace,
+              &ws,
+              update_doc,
+              &update,
+              &owner,
+              PushDocIntent::Update,
+              None,
+              None,
+            )
+            .await
+            .map(|_| ())
+        }
+      });
+      wait_for_sync_lock(&db, pid).await;
+      let expires_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+      gate.0.store(expires_at.timestamp_micros(), Ordering::Release);
+      blocker.commit().await.unwrap();
+      assert!(matches!(writer.await.unwrap(), Err(SyncError::QuotaExceeded(_))));
+    }
+
+    assert_eq!(count_updates().await.unwrap(), before);
+    let state: String =
+      sqlx::query_scalar("SELECT lifecycle_state::text FROM workspace_pages WHERE workspace_id = $1 AND page_id = $2")
+        .bind(&ws)
+        .bind(restore_doc)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(state, "trashed");
+  });
 }

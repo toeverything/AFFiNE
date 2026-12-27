@@ -10,7 +10,7 @@ use server_spi::CopilotRealtimeSpi;
 
 use super::{
   CopilotRuntime,
-  delegated_exec::{DelegatedEditorReleaseInput, DelegatedEditorUpsertInput, check_fields},
+  delegated_exec::{DELEGATED_WRITE_TOOL, DelegatedEditorReleaseInput, DelegatedEditorUpsertInput, check_fields},
   realtime_delegated::{
     ALLOWED_DELEGATED_CAPABILITIES, DELEGATED_LEASE_TTL_MS, DelegatedEditorLease, MAX_DELEGATED_LEASES,
     MAX_DELEGATED_LEASES_PER_USER, PendingDelegatedRequest, validate_delegated_tool_response_input,
@@ -85,7 +85,7 @@ impl CopilotRealtimeSpi for DelegatedEditorService {
     if user_id.is_empty() || connection_id.is_empty() {
       return Err(DomainError::Validation("INVALID_DELEGATED_EDITOR_SESSION".into()));
     }
-    let parsed: DelegatedEditorUpsertInput =
+    let mut parsed: DelegatedEditorUpsertInput =
       serde_json::from_value(input).map_err(|_| DomainError::Validation("INVALID_DELEGATED_EDITOR_SESSION".into()))?;
     check_fields(&[
       ("clientId", &parsed.client_id, 128),
@@ -95,7 +95,7 @@ impl CopilotRealtimeSpi for DelegatedEditorService {
       ("docId", &parsed.doc_id, 256),
     ])?;
     if !matches!(parsed.mode.as_str(), "page" | "edgeless")
-      || parsed.capabilities.len() > 4
+      || parsed.capabilities.len() > ALLOWED_DELEGATED_CAPABILITIES.len()
       || parsed
         .capabilities
         .iter()
@@ -127,16 +127,44 @@ impl CopilotRealtimeSpi for DelegatedEditorService {
       let _ = tx.rollback().await;
       return Err(DomainError::Validation("INVALID_DELEGATED_EDITOR_SESSION".into()));
     }
-    let mode = runtime
-      .validate_session_resource_in_tx(
-        tx.tx_mut(),
-        user_id,
-        &parsed.workspace_id,
-        Some(&parsed.doc_id),
-        Some("Doc.Read"),
-        std::slice::from_ref(&parsed.session_id),
-      )
-      .await?;
+    if parsed.readonly {
+      parsed.capabilities.retain(|c| c != DELEGATED_WRITE_TOOL);
+    }
+    let session_ids = std::slice::from_ref(&parsed.session_id);
+    let doc = Some(parsed.doc_id.as_str());
+    let mut mode = None;
+    if parsed.capabilities.iter().any(|c| c == DELEGATED_WRITE_TOOL) {
+      match runtime
+        .validate_session_resource_in_tx(
+          tx.tx_mut(),
+          user_id,
+          &parsed.workspace_id,
+          doc,
+          Some("Doc.Update"),
+          session_ids,
+        )
+        .await
+      {
+        Ok(write_mode) => mode = Some(write_mode),
+        Err(DomainError::Forbidden(_)) => parsed.capabilities.retain(|c| c != DELEGATED_WRITE_TOOL),
+        Err(err) => return Err(err),
+      }
+    }
+    let mode = match mode {
+      Some(mode) => mode,
+      None => {
+        runtime
+          .validate_session_resource_in_tx(
+            tx.tx_mut(),
+            user_id,
+            &parsed.workspace_id,
+            doc,
+            Some("Doc.Read"),
+            session_ids,
+          )
+          .await?
+      }
+    };
     if mode == server_spi::CopilotScopeMode::Canonical {
       super::access_scope::assert_workspace_ai_access(tx.tx_mut(), &parsed.workspace_id, user_id).await?;
     }
@@ -174,7 +202,7 @@ impl CopilotRealtimeSpi for DelegatedEditorService {
     if let Ok(val) = serde_json::to_value(&lease) {
       self.publish_event("copilot.delegated.editor.upserted", val).await;
     }
-    Ok(json!({ "ok": true, "expiresAt": expires_at }))
+    Ok(json!({ "ok": true, "expiresAt": expires_at, "capabilities": lease.capabilities }))
   }
 
   async fn delegated_editor_release(&self, user_id: &str, input: Value) -> Result<Value, DomainError> {

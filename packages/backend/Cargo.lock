@@ -4367,9 +4367,9 @@ dependencies = [
 name = "server-search"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "memory-indexer",
- "reqwest",
  "serde",
  "serde_json",
  "server-db",
@@ -4383,7 +4383,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "url",
  "uuid",
  "v_htmlescape",
  "y-octo",

@@ -7,12 +7,15 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
 
-use super::{CopilotMessage, CopilotRuntime, StreamTarget, attachment_storage_key, protocol::UpstreamProtocol};
+use super::{
+  CopilotMessage, CopilotRuntime, StreamTarget, attachment_storage_key, load_target_user_attachments,
+  protocol::UpstreamProtocol,
+};
 use server_types::DomainError;
 
 pub(super) const MAX_ATTACHMENT_HYDRATE_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_REQUEST_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ATTACHMENTS_PER_MESSAGE: usize = 8;
+pub(super) const MAX_ATTACHMENTS_PER_MESSAGE: usize = 8;
 const MAX_HISTORY_INPUT_BYTES: usize = 128 * 1024;
 
 /// Builds clean standard message JSON without non-standard top-level keys.
@@ -77,54 +80,7 @@ pub async fn preflight_target_user_attachments(
   protocol: Option<UpstreamProtocol>,
 ) -> Result<PreloadedTurnAttachments, DomainError> {
   let mut preloaded = PreloadedTurnAttachments::new();
-  let db = runtime.db()?;
-  let msg_param = query.get("messageId").map(|s| s.trim()).filter(|s| !s.is_empty());
-  let attachments: Option<Value> = if let Some(token) = msg_param {
-    let mut tx = db
-      .begin_tiered(server_db::WorkloadTier::InteractiveRead)
-      .await
-      .map_err(|err| DomainError::Internal(format!("begin preflight target attachments: {err}")))?;
-    let row: Option<Option<Value>> = sqlx::query_scalar(
-      "SELECT attachments FROM ai_sessions_messages \
-       WHERE session_id = $1 AND (id = $2 OR compat_submission_id = $2) LIMIT 1",
-    )
-    .bind(session_id)
-    .bind(token)
-    .fetch_optional(&mut **tx.tx_mut())
-    .await
-    .map_err(|err| DomainError::Internal(format!("load preflight target attachments: {err}")))?;
-    let _ = tx.rollback().await;
-    if let Some(found) = row {
-      found
-    } else if let Some(pending) = runtime
-      .submissions()
-      .load_pending(runtime.redis(), user_id, token)
-      .await?
-      && pending.session_id == session_id
-      && pending.workspace_id == workspace_id
-    {
-      (!pending.attachments.is_empty())
-        .then(|| Value::Array(pending.attachments.into_iter().map(Value::String).collect()))
-    } else {
-      None
-    }
-  } else {
-    let mut tx = db
-      .begin_tiered(server_db::WorkloadTier::InteractiveRead)
-      .await
-      .map_err(|err| DomainError::Internal(format!("begin preflight latest attachments: {err}")))?;
-    let row: Option<Option<Value>> = sqlx::query_scalar(
-      r#"SELECT attachments FROM ai_sessions_messages
-         WHERE session_id = $1 AND role = 'user'::"AiPromptRole"
-         ORDER BY created_at DESC, id DESC LIMIT 1"#,
-    )
-    .bind(session_id)
-    .fetch_optional(&mut **tx.tx_mut())
-    .await
-    .map_err(|err| DomainError::Internal(format!("load preflight latest attachments: {err}")))?;
-    let _ = tx.rollback().await;
-    row.flatten()
-  };
+  let attachments = load_target_user_attachments(runtime, user_id, workspace_id, session_id, query).await?;
 
   let Some(arr) = attachments.as_ref().and_then(Value::as_array).filter(|a| !a.is_empty()) else {
     return Ok(preloaded);
@@ -410,7 +366,7 @@ pub async fn hydrate_upstream_messages(
   Ok(out)
 }
 
-enum AttachmentSource {
+pub(super) enum AttachmentSource {
   StorageKey {
     key: String,
     filename: String,
@@ -430,7 +386,7 @@ fn is_safe_attachment_key(key: &str) -> bool {
     && !key.chars().any(char::is_control)
 }
 
-fn extract_attachment_source(
+pub(super) fn extract_attachment_source(
   item: &Value,
   workspace_id: &str,
   user_id: &str,
@@ -465,6 +421,15 @@ fn extract_attachment_source(
     });
   }
   let (path, query) = raw_url.split_once('?').unwrap_or((raw_url, ""));
+  let mut query_filename = None;
+  for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+    if k == "workspaceId" && !v.is_empty() && v != workspace_id {
+      return None;
+    }
+    if query_filename.is_none() && (k == "fileName" || k == "filename") && !v.is_empty() {
+      query_filename = Some(v.into_owned());
+    }
+  }
   let sess_seg = format!("/api/copilot/chat/{session_id}/attachments/");
   let ws_seg = format!("/api/copilot/chat/{workspace_id}/attachments/");
   let key = if let Some((_, rest)) = path.split_once(&sess_seg).or_else(|| path.split_once(&ws_seg)) {
@@ -479,14 +444,7 @@ fn extract_attachment_source(
   if !is_safe_attachment_key(&key) {
     return None;
   }
-  let filename = filename
-    .or_else(|| {
-      url::form_urlencoded::parse(query.as_bytes())
-        .find(|(k, _)| k == "fileName" || k == "filename")
-        .map(|(_, v)| v.into_owned())
-        .filter(|s| !s.is_empty())
-    })
-    .unwrap_or_else(|| "attachment".to_owned());
+  let filename = filename.or(query_filename).unwrap_or_else(|| "attachment".to_owned());
   Some(AttachmentSource::StorageKey { key, filename })
 }
 

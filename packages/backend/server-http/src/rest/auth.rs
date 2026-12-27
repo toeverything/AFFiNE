@@ -577,8 +577,7 @@ pub(crate) async fn handle_sign_in(
     Ok(v) => v,
     Err(resp) => return *resp,
   };
-  let role = state.app.config.load().role;
-  if role != server_types::ServerRole::Front
+  if state.guarded_auth
     && let Err(mut resp) =
       super::captcha::enforce_named_captcha_guard(&state, &headers, peer, &resolved.cookie_action).await
   {

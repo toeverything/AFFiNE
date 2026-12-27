@@ -1,8 +1,7 @@
-//! Multi-role AFFiNE server binary and reusable library entrypoint.
+//! Allinone AFFiNE server and shared startup services.
 //!
 //! Commercial editions (e.g. `affine-server-pro`) depend on this crate and pass
-//! their own `Arc<dyn ServerExtension>` into [`build_app_and_serve`] or
-//! [`serve_with_extension`].
+//! an assembly and their domain extension to [`serve_with_assembly_and_init`].
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -27,7 +26,7 @@ use server_domain::notifications::NotificationService;
 use server_domain::users::UserService;
 use server_domain::workspaces::WorkspaceService;
 pub use server_http;
-use server_http::{AppServices, AppState, RuntimeConfig, build_router};
+use server_http::{AppServices, AppState, RuntimeConfig, build_router_with_routes};
 use server_mail::{
   MailDeliveryOptions, MailWorkerError, SmtpConfig, SmtpMailer, process_ready_mail_deliveries,
   process_ready_mail_deliveries_with_options,
@@ -42,6 +41,11 @@ use server_worker::{
 };
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+
+mod assembly;
+
+use assembly::{AllinoneAssembly, Startup};
+pub use assembly::{RoleServices, ServerAssembly};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum RoleArg {
@@ -1203,7 +1207,8 @@ pub async fn build_server(
   shutdown: CancellationToken,
 ) -> Result<BuiltServer, ServerError> {
   let home = load_home_config_file(cli.config_path.as_deref())?;
-  build_server_with_bound_port(cli, ext, shutdown, None, home).await
+  let startup = Startup::resolve(cli, &home, ext.as_ref(), &AllinoneAssembly)?;
+  build_server_with_bound_port(cli, ext, shutdown, None, home, startup).await
 }
 
 async fn build_server_with_bound_port(
@@ -1212,11 +1217,16 @@ async fn build_server_with_bound_port(
   shutdown: CancellationToken,
   bound_port: Option<u16>,
   home: HomeConfigFile,
+  startup: Startup,
 ) -> Result<BuiltServer, ServerError> {
   let channel = cli.effective_channel();
   let (file_cfg, file_json, file_copilot_storage) = home;
-  let deployment_mode = merge_deployment_mode(&file_cfg, cli.deployment_mode)?;
-  let role = cli.resolve_role_for_deployment(deployment_mode)?;
+  let Startup {
+    deployment_mode,
+    role,
+    services,
+    search,
+  } = startup;
   let listen_addr = cli.effective_listen_addr(&file_json)?;
   let bind_host = listen_addr.ip();
   let effective_port = bound_port.unwrap_or(listen_addr.port());
@@ -1225,7 +1235,7 @@ async fn build_server_with_bound_port(
   // Cloud never reads host self-hosted files and SelfHosted DB keys take precedence.
   let env_private_key = match cli.private_key.as_deref() {
     Some(raw) if raw.trim().is_empty() => {
-      if matches!(role, ServerRole::Allinone | ServerRole::Front | ServerRole::Graphql) {
+      if services.signing_keys {
         return Err(ServerError::InvalidConfig(
           "AFFINE_PRIVATE_KEY must not be empty or whitespace".into(),
         ));
@@ -1693,8 +1703,9 @@ async fn build_server_with_bound_port(
     ext.session_policy(),
     auth_cfg,
   )
-  .with_rate_limit_policy(ext.rate_limit_policy());
-  let users = UserService::new(db.clone());
+  .with_rate_limit_policy(ext.rate_limit_policy())
+  .with_quota_gate(ext.quota_gate());
+  let users = UserService::new(db.clone()).with_quota_gate(ext.quota_gate());
   let workspaces = WorkspaceService::new(db.clone(), ext.quota_gate(), Arc::clone(&invalidation))
     .with_event_bus(Arc::clone(&event_bus))
     .with_base_url(external_url.clone())
@@ -1760,21 +1771,13 @@ async fn build_server_with_bound_port(
           .map_err(|e| ServerError::InvalidConfig(format!("invalid copilot storage config: {e}")))?,
       )
     };
-  let file_indexer = app_config_baseline.file_json.get("indexer").cloned();
   let app_config = AppConfigService::new(db.clone(), app_config_baseline, Arc::clone(&event_bus));
   let blobs = BlobService::new(db.clone(), storage, ext.quota_gate()).with_invalidation(Arc::clone(&invalidation));
-  let env_enabled_set =
-    std::env::var("AFFINE_INDEXER_ENABLED").is_ok() || std::env::var("AFFINE_SEARCH_ENABLED").is_ok();
-  let env_provider_set =
-    std::env::var("AFFINE_INDEXER_PROVIDER").is_ok() || std::env::var("AFFINE_SEARCH_PROVIDER").is_ok();
-  let search_cfg =
-    resolve_search_config_from_cli_and_file(cli, file_indexer.as_ref(), env_enabled_set, env_provider_set);
-  if search_cfg.enabled && search_cfg.provider == "embedded" && role != ServerRole::Allinone {
-    return Err(ServerError::InvalidConfig(
-      "embedded search provider is in-process and only supported with --role allinone; use elasticsearch/manticoresearch or --search-enabled=false for split roles".to_owned(),
-    ));
-  }
-  let search = Arc::new(SearchRuntime::new(db.pool().clone(), ext.quota_gate(), search_cfg)?);
+  let search = Arc::new(SearchRuntime::with_provider(
+    db.pool().clone(),
+    ext.quota_gate(),
+    search,
+  ));
 
   let community_copilot = if ext.uses_community_copilot() {
     let keyring = std::env::var("AFFINE_COPILOT_BYOK_KEYRING")
@@ -1837,8 +1840,8 @@ async fn build_server_with_bound_port(
     runtime.bind_blobs(Arc::clone(&state.copilot_dynamic) as Arc<dyn server_blob::BlobStorageBackend>)?;
   }
 
-  let mut router = build_router(Arc::clone(&state));
-  let sync_server = if matches!(role, ServerRole::Allinone | ServerRole::Front) {
+  let mut router = build_router_with_routes(Arc::clone(&state), services.routes);
+  let sync_server = if services.sync_gateway {
     let mut sync_cfg = SyncConfig::for_deployment_channel(&channel);
     sync_cfg.redis_url = effective_redis_url;
     sync_cfg.session_redis_url = session_redis_url_str;
@@ -1878,7 +1881,7 @@ async fn build_server_with_bound_port(
 
   let supervisor = WorkerSupervisor::new(shutdown);
   if let Some((runtime, _)) = community_copilot
-    && matches!(role, ServerRole::Worker | ServerRole::Allinone)
+    && services.background_workers
   {
     server_copilot::spawn_copilot_cleanup(&supervisor, runtime).await;
   }
@@ -2163,26 +2166,53 @@ pub async fn serve_with_extension(
 pub const OSS_COMMERCIAL_LICENSE_GUARD_MESSAGE: &str =
   "检测到本实例已安装有效商业 License，请切换官方私有 Pro 镜像，联系我们获得 Pro 镜像访问权限";
 
-/// Refuses to start the free self-hosted edition on a database that holds a
-/// license without an expiry or with a future expiry. It reads only the expiry
-/// and runs before any DDL. A database without the table passes.
+/// Refuses to start the free self-hosted edition on a database that holds an
+/// active or unexpired commercial license in `installed_licenses` or an active
+/// self-hosted license projection in `entitlements`. It reads only metadata and
+/// runs before any DDL. A database without those tables passes.
 pub async fn check_oss_commercial_license_downgrade_guard(db: &ServerDb) -> Result<(), ServerError> {
   let check_failed = |err: sqlx::Error| ServerError::InvalidConfig(format!("check installed_licenses: {err}"));
-  let table_exists: bool = sqlx::query_scalar("SELECT to_regclass('public.installed_licenses') IS NOT NULL")
+  let installed_table_exists: bool = sqlx::query_scalar("SELECT to_regclass('public.installed_licenses') IS NOT NULL")
     .fetch_one(db.pool())
     .await
     .map_err(check_failed)?;
-  if !table_exists {
-    return Ok(());
-  }
-  let has_active_license: bool = sqlx::query_scalar(
-    "SELECT EXISTS (SELECT 1 FROM public.installed_licenses \
-     WHERE expired_at IS NULL OR expired_at > clock_timestamp())",
-  )
-  .fetch_one(db.pool())
-  .await
-  .map_err(check_failed)?;
-  if has_active_license {
+  let has_active_installed = if installed_table_exists {
+    sqlx::query_scalar::<_, bool>(
+      "SELECT EXISTS (SELECT 1 FROM public.installed_licenses \
+       WHERE expired_at IS NULL OR expired_at > clock_timestamp())",
+    )
+    .fetch_one(db.pool())
+    .await
+    .map_err(check_failed)?
+  } else {
+    false
+  };
+  let entitlements_table_exists: bool = sqlx::query_scalar("SELECT to_regclass('public.entitlements') IS NOT NULL")
+    .fetch_one(db.pool())
+    .await
+    .map_err(|err| ServerError::InvalidConfig(format!("check entitlements: {err}")))?;
+  let has_active_entitlement = if entitlements_table_exists {
+    sqlx::query_scalar::<_, bool>(
+      "SELECT EXISTS (SELECT 1 FROM public.entitlements \
+       WHERE source = 'selfhost_license' \
+         AND ( \
+           (status = 'active' AND (expires_at IS NULL OR expires_at > clock_timestamp())) \
+           OR ( \
+             status = 'grace' \
+             AND ( \
+               grace_until > clock_timestamp() \
+               OR (grace_until IS NULL AND (expires_at IS NULL OR expires_at > clock_timestamp())) \
+             ) \
+           ) \
+         ))",
+    )
+    .fetch_one(db.pool())
+    .await
+    .map_err(|err| ServerError::InvalidConfig(format!("check entitlements: {err}")))?
+  } else {
+    false
+  };
+  if has_active_installed || has_active_entitlement {
     tracing::error!("{OSS_COMMERCIAL_LICENSE_GUARD_MESSAGE}");
     eprintln!("{OSS_COMMERCIAL_LICENSE_GUARD_MESSAGE}");
     return Err(ServerError::InvalidConfig(
@@ -2270,15 +2300,15 @@ where
   F: FnOnce(&BuiltServer) -> Fut,
   Fut: std::future::Future<Output = Result<(), ServerError>>,
 {
-  serve(cli, ext, shutdown, before_serve).await
+  serve_with_assembly_and_init(cli, ext, shutdown, &AllinoneAssembly, before_serve).await
 }
 
-/// Reads the config file once, enforces the edition's Cloud deployment gate
-/// via [`ServerExtension::allows_cloud_deployment`], then binds and serves.
-async fn serve<F, Fut>(
+/// Starts the selected assembly and runs the extension initializer before requests arrive.
+pub async fn serve_with_assembly_and_init<F, Fut>(
   cli: ServerCli,
   ext: Arc<dyn ServerExtension>,
   shutdown: CancellationToken,
+  assembly: &dyn ServerAssembly,
   before_serve: F,
 ) -> Result<RunningServer, ServerError>
 where
@@ -2291,31 +2321,23 @@ where
     ));
   }
   let home = load_home_config_file(cli.config_path.as_deref())?;
-  let deployment_mode = merge_deployment_mode(&home.0, cli.deployment_mode)?;
-  if deployment_mode == DeploymentMode::Cloud && !ext.allows_cloud_deployment() {
-    return Err(ServerError::InvalidConfig(
-      "the community affine-server does not start in the cloud deployment mode".into(),
-    ));
-  }
+  let startup = Startup::resolve(&cli, &home, ext.as_ref(), assembly)?;
+  let services = startup.services;
   let bind_addr = cli.effective_listen_addr(&home.1)?;
   let listener = TcpListener::bind(bind_addr).await?;
   let local_addr = listener.local_addr()?;
 
-  let built =
-    build_server_with_bound_port(&cli, Arc::clone(&ext), shutdown.clone(), Some(local_addr.port()), home).await?;
+  let built = build_server_with_bound_port(&cli, ext, shutdown.clone(), Some(local_addr.port()), home, startup).await?;
   if !cli.skip_schema_check {
     built
       .state
       .init_blob_storage_from_app_config()
       .await
       .map_err(|e| ServerError::InvalidConfig(format!("invalid blob storage app_config: {e}")))?;
-    if matches!(
-      built.role,
-      ServerRole::Allinone | ServerRole::Front | ServerRole::Graphql
-    ) {
+    if services.signing_keys {
       built.state.auth.ensure_signing_keys().await?;
     }
-    if matches!(built.role, ServerRole::Allinone | ServerRole::Worker)
+    if services.background_workers
       && let Err(error) = built.state.search.initialize().await
     {
       tracing::error!(%error, "Search initialization failed");
@@ -2347,7 +2369,7 @@ where
       .await;
   }
 
-  if matches!(built.role, ServerRole::Allinone | ServerRole::Worker) {
+  if services.background_workers {
     built.state.search.spawn_worker_loop(&built.supervisor).await;
     let cleanup_auth = built.state.auth.clone();
     let cleanup_state = Arc::clone(&built.state);
@@ -2552,7 +2574,7 @@ where
     .await;
   }
 
-  if matches!(built.role, ServerRole::Allinone | ServerRole::Worker) {
+  if services.background_workers {
     let startup_smtp = cli
       .mailer_host
       .as_deref()
@@ -2585,29 +2607,11 @@ where
     .configure_metrics_listener(bind_addr.ip(), cli.metrics_port, true);
   let metrics_addr = match built.state.reconcile_metrics_listener().await {
     Ok(a) => a,
-    Err(e) if cli.skip_schema_check => {
-      tracing::warn!(error = %e, "metrics reconcile skipped");
-      None
-    }
+    Err(_) if cli.skip_schema_check && built.state.app_config.app_configs_table_missing().await? => None,
     Err(e) => return Err(e.into()),
   };
 
-  if built.role == ServerRole::Graphql
-    && let Some(redis) = built.state.redis.clone()
-    && let Some(copilot) = built.state.extension.copilot_realtime_spi()
-  {
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-    built
-      .supervisor
-      .spawn(move |shutdown| async move {
-        tokio::select! {
-          () = shutdown.cancelled() => {}
-          () = server_sync::eventbus::run_copilot_event_subscriber(redis, copilot, ready_tx) => {}
-        }
-      })
-      .await;
-    let _ = tokio::time::timeout(Duration::from_secs(3), ready_rx).await;
-  }
+  assembly.before_listen(&built).await;
 
   tracing::info!(
     addr = %local_addr,
@@ -2675,7 +2679,7 @@ async fn serve_until_shutdown(cli: ServerCli, ext: Arc<dyn ServerExtension>) -> 
   }
 
   let shutdown = CancellationToken::new();
-  let running = serve(cli, ext, shutdown.clone(), |_| async { Ok(()) }).await?;
+  let running = serve_with_extension(cli, ext, shutdown.clone()).await?;
   println!("AFFINE_SERVER_LISTENING={}", running.addr);
 
   let signal_token = shutdown.clone();
@@ -3003,21 +3007,18 @@ mod tests {
     let (dev_channel, dev_mode) = effective_runtime_flags(None, Some("development"));
     assert_eq!(dev_channel, "canary");
     assert!(dev_mode);
-    let dev_matrix =
-      server_http::RouteMountMatrix::for_mode_and_role(DeploymentMode::Cloud, dev_mode, ServerRole::Allinone);
+    let dev_matrix = server_http::RouteMountMatrix::allinone(DeploymentMode::Cloud);
     assert!(!dev_matrix.worker_proxy);
     assert!(!dev_matrix.selfhost_setup);
 
-    let selfhost_matrix =
-      server_http::RouteMountMatrix::for_mode_and_role(DeploymentMode::Selfhosted, false, ServerRole::Allinone);
+    let selfhost_matrix = server_http::RouteMountMatrix::allinone(DeploymentMode::Selfhosted);
     assert!(selfhost_matrix.worker_proxy);
     assert!(selfhost_matrix.selfhost_setup);
 
     let (prod_channel, prod_dev_mode) = effective_runtime_flags(Some("dev"), Some("production"));
     assert_eq!(prod_channel, "dev");
     assert!(!prod_dev_mode);
-    let prod_matrix =
-      server_http::RouteMountMatrix::for_mode_and_role(DeploymentMode::Cloud, prod_dev_mode, ServerRole::Allinone);
+    let prod_matrix = server_http::RouteMountMatrix::allinone(DeploymentMode::Cloud);
     assert!(!prod_matrix.worker_proxy);
     assert!(!prod_matrix.selfhost_setup);
   }
@@ -3084,13 +3085,11 @@ mod tests {
   #[derive(Default)]
   struct RecordingCopilotRealtimeSpi {
     calls: std::sync::Mutex<Vec<String>>,
-    call_recorded: tokio::sync::Notify,
   }
 
   impl RecordingCopilotRealtimeSpi {
     fn record(&self, call: impl Into<String>) {
       self.calls.lock().unwrap().push(call.into());
-      self.call_recorded.notify_one();
     }
 
     fn take_calls(&self) -> Vec<String> {
@@ -3188,119 +3187,6 @@ mod tests {
     fn on_connection_disconnected(&self, connection_id: &str) {
       self.record(format!("on_connection_disconnected:{connection_id}"));
     }
-  }
-
-  struct RecordingCopilotExtension(server_spi::CommunityExtension, Arc<RecordingCopilotRealtimeSpi>);
-
-  impl ServerExtension for RecordingCopilotExtension {
-    fn edition_name(&self) -> &'static str {
-      self.0.edition_name()
-    }
-
-    fn quota_gate(&self) -> Arc<dyn server_spi::QuotaGate> {
-      self.0.quota_gate()
-    }
-
-    fn session_policy(&self) -> Arc<dyn server_spi::SessionPolicyHook> {
-      self.0.session_policy()
-    }
-
-    fn copilot_policy(&self) -> Arc<dyn server_spi::CopilotPolicySpi> {
-      self.0.copilot_policy()
-    }
-
-    fn copilot_realtime_spi(&self) -> Option<Arc<dyn server_spi::CopilotRealtimeSpi>> {
-      Some(self.1.clone())
-    }
-  }
-
-  #[test]
-  fn graphql_delivers_copilot_events_in_order_during_blob_reload() {
-    use test_db_harness::migrations::MigrationSet;
-    use test_db_harness::pg::{DEFAULT_LEASE_TTL, PgCluster};
-    use test_db_harness::redis::TestRedis;
-
-    let cluster = PgCluster::from_env_or_docker().expect("test postgres cluster");
-    let redis = TestRedis::from_env_or_docker().expect("test redis");
-    let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
-    let migrations = MigrationSet::load(&migrations_dir).unwrap();
-    let template = cluster.ensure_template(&migrations).unwrap();
-    let lease = cluster.lease(&template, DEFAULT_LEASE_TTL).unwrap();
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-      .enable_all()
-      .build()
-      .unwrap();
-    runtime.block_on(async {
-      let spi = Arc::new(RecordingCopilotRealtimeSpi::default());
-      let extension = Arc::new(RecordingCopilotExtension(
-        server_spi::CommunityExtension::new(),
-        spi.clone(),
-      ));
-      let shutdown = CancellationToken::new();
-      let running = serve_with_extension(
-        ServerCli {
-          role: Some(RoleArg::Graphql),
-          port: 0,
-          database_url: lease.url().to_owned(),
-          redis_url: Some(redis.url().to_owned()),
-          private_key: Some("copilot-realtime-test-key".into()),
-          skip_schema_check: true,
-          ..Default::default()
-        },
-        extension,
-        shutdown.clone(),
-      )
-      .await
-      .unwrap();
-      let publisher = RedisEventPublisher::new(redis.url(), "production").unwrap();
-
-      let guard = running.state.blobs.write_reload().await;
-      {
-        let mut reload = std::pin::pin!(running.state.reload_blob_storage_from_app_config());
-        std::future::poll_fn(|cx| {
-          use std::future::Future as _;
-          assert!(reload.as_mut().poll(cx).is_pending());
-          std::task::Poll::Ready(())
-        })
-        .await;
-      }
-      let socket_id = uuid::Uuid::new_v4().to_string();
-      for (event, payload) in [
-        (
-          "config.changed.broadcast",
-          serde_json::json!({ "keys": ["storages.blob"] }),
-        ),
-        ("copilot.delegated.editor.upserted", serde_json::json!({})),
-        ("copilot.delegated.tool.responded", serde_json::json!({})),
-        ("copilot.delegated.editor.released", serde_json::json!({})),
-        (
-          "realtime.connection.disconnected",
-          serde_json::json!({ "connectionId": socket_id }),
-        ),
-      ] {
-        publisher.publish_event(event, payload, None).await.unwrap();
-      }
-      let delivered = tokio::time::timeout(Duration::from_secs(3), async {
-        while spi.calls.lock().unwrap().len() < 4 {
-          spi.call_recorded.notified().await;
-        }
-      })
-      .await;
-      drop(guard);
-      shutdown.cancel();
-      running.join_handle.await.unwrap().unwrap();
-      delivered.expect("Copilot events must arrive before the reload lock is released");
-      assert_eq!(
-        spi.take_calls(),
-        [
-          "on_remote_delegated_lease_upserted".to_owned(),
-          "on_remote_delegated_tool_responded".to_owned(),
-          "on_remote_delegated_lease_released".to_owned(),
-          format!("on_connection_disconnected:{socket_id}"),
-        ]
-      );
-    });
   }
 
   /// Runs every Copilot realtime operation and returns one result per operation.

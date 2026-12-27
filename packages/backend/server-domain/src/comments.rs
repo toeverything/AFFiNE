@@ -945,12 +945,21 @@ impl CommentService {
       .quota_gate
       .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
       .await?;
+    let usage_now = if grant.billing_subject == server_types::BillingSubject::Instance {
+      crate::workspaces::lock_instance_storage_quota_in_tx(tx.tx_mut()).await?;
+      sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx.tx_mut())
+        .await
+        .map_err(|e| DomainError::Internal(format!("reserve_comment_attachment instance clock: {e}")))?
+    } else {
+      now
+    };
     let used = crate::workspaces::load_effective_storage_usage_in_tx(
       tx.tx_mut(),
       self.quota_gate.as_ref(),
       workspace_id,
       &grant,
-      now,
+      usage_now,
     )
     .await?;
     if used
@@ -1044,12 +1053,21 @@ impl CommentService {
       .quota_gate
       .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
       .await?;
+    let usage_now = if grant.billing_subject == server_types::BillingSubject::Instance {
+      crate::workspaces::lock_instance_storage_quota_in_tx(tx.tx_mut()).await?;
+      sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut **tx.tx_mut())
+        .await
+        .map_err(|e| DomainError::Internal(format!("finalize_comment_attachment instance clock: {e}")))?
+    } else {
+      now
+    };
     let used = crate::workspaces::load_effective_storage_usage_in_tx(
       tx.tx_mut(),
       self.quota_gate.as_ref(),
       workspace_id,
       &grant,
-      now,
+      usage_now,
     )
     .await?;
     if grant.limits.seat_limit <= 0 || size > grant.limits.blob_limit_bytes || used > grant.limits.storage_quota_bytes {

@@ -47,6 +47,13 @@ pub(super) async fn run_v2_upstream_stream(
     }
   };
 
+  runtime.retain_delegated_write_tool_if_leased(
+    &params.user_id,
+    &params.session_id,
+    &params.workspace_id,
+    params.doc_id.as_deref(),
+    &mut params.enabled_tools,
+  );
   let tools = copilot_tool_definitions(&params.enabled_tools);
   let mut footnotes = ToolLoopFootnotes::default();
   let mut callout = TextStreamCalloutState::default();
@@ -57,11 +64,7 @@ pub(super) async fn run_v2_upstream_stream(
   let mut aborted = false;
 
   for round in 0..MAX_TOOL_ROUNDS {
-    let round_tools = if round + 1 < MAX_TOOL_ROUNDS && !tools.is_empty() {
-      Some(tools.as_slice())
-    } else {
-      None
-    };
+    let round_tools = (round + 1 < MAX_TOOL_ROUNDS && !tools.is_empty()).then_some(tools.as_slice());
     let req =
       match build_upstream_request_with_tools(&client, &params.target, protocol, &params.messages, None, round_tools) {
         Ok(r) => r,

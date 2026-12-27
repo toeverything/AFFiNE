@@ -22,7 +22,7 @@ pub use lease::{
   LOCKLESS_V2_CHECKPOINT_KIND, LOCKLESS_V2_CHECKPOINT_SCOPE, LOCKLESS_V2_LEASE_TTL_SECONDS, LOCKLESS_V2_RENEW_INTERVAL,
   expire_lockless_v2_lease, is_lockless_v2_active, renew_lockless_v2_lease, renew_lockless_v2_lease_for,
 };
-pub use runtime::SearchRuntime;
+pub use runtime::{ConfiguredSearch, SearchRuntime};
 pub use types::{
   AggregateHitsOptions, AggregateOptions, AggregateRequest, SearchHighlight, SearchOptions, SearchPagination,
   SearchQuery, SearchRequest, SearchTable,
@@ -49,7 +49,7 @@ pub(crate) fn exact_token(value: &str) -> String {
 
 /// Reads the `{"offset": N}` cursor that the Elasticsearch-compatible providers return. Other cursor formats
 /// give `None`.
-pub(crate) fn parse_offset_cursor(cursor: &str) -> Option<u64> {
+pub fn parse_offset_cursor(cursor: &str) -> Option<u64> {
   serde_json::from_str::<serde_json::Value>(cursor)
     .ok()
     .and_then(|value| value.get("offset").and_then(serde_json::Value::as_u64))

@@ -1525,3 +1525,292 @@ fn workspace_invite_rollback_error_skips_post_rollback_effect() {
     db.pool().close().await;
   });
 }
+
+#[test]
+fn community_instance_seat_cap_and_storage_pool_across_workspaces() {
+  let cluster = PgCluster::from_env_or_docker().expect("PG16 cluster required for domain_integration");
+  let empty = EmptyDbGuard::create(&cluster, "instcap");
+
+  let rt = test_runtime();
+  rt.block_on(async {
+    let db = ServerDb::connect(DbConfig::new(&empty.url)).await.expect("connect db");
+    db.ensure_schema_ready().await.expect("ensure schema ready");
+
+    let ws_svc = WorkspaceService::new(
+      db.clone(),
+      Arc::new(CommunityQuotaGate::new()),
+      Arc::new(NoopEventPublisher::default()),
+    );
+
+    let owner_a = "u-inst-owner-a";
+    let owner_b = "u-inst-owner-b";
+    for (uid, email) in [(owner_a, "owner-a@example.com"), (owner_b, "owner-b@example.com")] {
+      sqlx::query(
+        "INSERT INTO users (id, name, email, registered, disabled, created_at) VALUES ($1, $1, $2, true, false, now())",
+      )
+      .bind(uid)
+      .bind(email)
+      .execute(db.pool())
+      .await
+      .expect("seed owner");
+    }
+
+    let ws1 = ws_svc
+      .create_workspace(owner_a, Some("WS 1"))
+      .await
+      .expect("create ws1");
+    let ws2 = ws_svc
+      .create_workspace(owner_b, Some("WS 2"))
+      .await
+      .expect("create ws2");
+
+    // 2 active owners exist across the instance -> 2 seats occupied.
+    assert_eq!(
+      server_domain::workspaces::instance_occupied_seats(db.pool(), chrono::Utc::now())
+        .await
+        .expect("count instance seats"),
+      2
+    );
+
+    // Inviting owner_a into ws2 does NOT consume an extra seat (1 natural person = 1 seat).
+    ws_svc
+      .invite_member(owner_b, &ws2.id, "owner-a@example.com", WorkspaceRole::Member)
+      .await
+      .expect("invite existing instance user into second workspace");
+    assert_eq!(
+      server_domain::workspaces::instance_occupied_seats(db.pool(), chrono::Utc::now())
+        .await
+        .expect("count instance seats after cross-ws invite"),
+      2
+    );
+
+    // Fill 7 more distinct seats via invitations to ws1 (total = 9, 1 slot remaining).
+    for i in 1..=7 {
+      ws_svc
+        .invite_member(
+          owner_a,
+          &ws1.id,
+          &format!("member-{i}@example.com"),
+          WorkspaceRole::Member,
+        )
+        .await
+        .expect("invite new email up to 9 seats");
+    }
+    assert_eq!(
+      server_domain::workspaces::instance_occupied_seats(db.pool(), chrono::Utc::now())
+        .await
+        .expect("count instance seats at 9"),
+      9
+    );
+
+    // Expired pending invitation must NOT occupy a seat.
+    sqlx::query(
+      "INSERT INTO workspace_invitations (id, workspace_id, inviter_user_id, normalized_email, requested_role, status, kind, expires_at, created_at, updated_at)
+       VALUES ('inv-expired-1', $1, $2, 'expired-invitee@example.com', 'member', 'pending', 'email', now() - interval '1 hour', now() - interval '2 hours', now() - interval '2 hours')",
+    )
+    .bind(&ws1.id)
+    .bind(owner_a)
+    .execute(db.pool())
+    .await
+    .expect("seed expired pending invitation");
+    assert_eq!(
+      server_domain::workspaces::instance_occupied_seats(db.pool(), chrono::Utc::now())
+        .await
+        .expect("expired pending invite must not consume a seat"),
+      9
+    );
+
+    // At 9 seats, concurrent admin user creation (signup path) and workspace invite
+    // race for the 10th seat: exactly 1 succeeds and 1 fails; total never exceeds 10.
+    let quota_gate: Arc<dyn server_spi::QuotaGate> = Arc::new(CommunityQuotaGate::new());
+    let user_svc = Arc::new(server_domain::users::UserService::new(db.clone()).with_quota_gate(Arc::clone(&quota_gate)));
+    let ws_svc_arc = Arc::new(ws_svc.clone());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+    let b1 = Arc::clone(&barrier);
+    let u1 = Arc::clone(&user_svc);
+    let signup_task = tokio::spawn(async move {
+      b1.wait().await;
+      u1.create_user(
+        &server_domain::users::AdminCreateUserInput {
+          email: "race-signup@example.com".to_owned(),
+          name: Some("Race Signup".to_owned()),
+          password: None,
+        },
+        8,
+        64,
+      )
+      .await
+      .map(|_| ())
+    });
+
+    let b2 = Arc::clone(&barrier);
+    let w2 = Arc::clone(&ws_svc_arc);
+    let ws2_id_clone = ws2.id.clone();
+    let invite_task = tokio::spawn(async move {
+      b2.wait().await;
+      w2.invite_member(owner_b, &ws2_id_clone, "race-invite@example.com", WorkspaceRole::Member)
+        .await
+        .map(|_| ())
+    });
+
+    let (signup_res, invite_res) = tokio::join!(signup_task, invite_task);
+    let signup_res = signup_res.expect("signup task join");
+    let invite_res = invite_res.expect("invite task join");
+    let ok_count = usize::from(signup_res.is_ok()) + usize::from(invite_res.is_ok());
+    assert_eq!(
+      ok_count, 1,
+      "exactly 1 of concurrent signup vs invite at 9/10 seats must succeed (signup={signup_res:?}, invite={invite_res:?})"
+    );
+    assert_eq!(
+      server_domain::workspaces::instance_occupied_seats(db.pool(), chrono::Utc::now())
+        .await
+        .expect("count instance seats after race"),
+      10
+    );
+
+    // Inviting an 11th distinct person into ws2 MUST fail with seat limit even though ws2 only has 2 members!
+    let eleventh = ws_svc
+      .invite_member(owner_b, &ws2.id, "eleventh@example.com", WorkspaceRole::Member)
+      .await;
+    assert!(
+      matches!(eleventh, Err(DomainError::Forbidden(ref msg)) if msg.contains("no_more_seat")),
+      "11th distinct person across instance must be rejected: {eleventh:?}"
+    );
+
+    // Re-enabling a disabled user at 10/10 seats must also be rejected.
+    sqlx::query(
+      "INSERT INTO users (id, name, email, registered, disabled, created_at) VALUES ('u-disabled-11', 'Disabled', 'disabled-11@example.com', true, true, now())",
+    )
+    .execute(db.pool())
+    .await
+    .expect("seed disabled user");
+    let enable_err = user_svc.enable_user("u-disabled-11").await;
+    assert!(
+      matches!(
+        enable_err,
+        Err(DomainError::QuotaExceeded {
+          kind: "seat_limit",
+          ..
+        })
+      ),
+      "re-enabling disabled user at 10/10 cap must be rejected: {enable_err:?}"
+    );
+
+    // Re-inviting an already-pending person (member-1) into ws2 STILL succeeds because it adds 0 new natural persons.
+    ws_svc
+      .invite_member(owner_b, &ws2.id, "member-1@example.com", WorkspaceRole::Member)
+      .await
+      .expect("re-inviting existing pending person into ws2 must succeed");
+
+    // Placeholder promotion (`registered = false -> true`) via Magic Link at 10/10 seats
+    // adds 0 net seats and MUST succeed; concurrent same-email promotion + invite MUST NOT
+    // deadlock (PG 40P01) because users row locks use FOR NO KEY UPDATE.
+    let auth_svc = Arc::new(
+      AuthService::new(
+        db.clone(),
+        Arc::new(TestSqlSessionRepo),
+        Arc::new(CommunitySessionPolicyHook),
+        AuthConfig {
+          private_key: "inst-seat-test-key".to_owned(),
+          ..AuthConfig::default()
+        },
+      )
+      .with_quota_gate(Arc::clone(&quota_gate)),
+    );
+    let ml_m1 = auth_svc
+      .prepare_magic_link(PrepareMagicLinkInput {
+        email: "member-1@example.com".to_owned(),
+        callback_url: "http://localhost:3010/magic-link".to_owned(),
+        client_nonce: Some("nonce-m1".to_owned()),
+        source: None,
+      })
+      .await
+      .expect("prepare magic link for placeholder member-1");
+    let promoted_m1 = auth_svc
+      .complete_magic_link(CompleteMagicLinkInput {
+        email: "member-1@example.com".to_owned(),
+        otp: ml_m1.otp,
+        client_nonce: Some("nonce-m1".to_owned()),
+        existing_session_id: None,
+        client_version: None,
+      })
+      .await
+      .expect("placeholder promotion via magic link at 10/10 seats must succeed (net +0)");
+    assert!(!promoted_m1.created_user);
+    assert_eq!(
+      server_domain::workspaces::instance_occupied_seats(db.pool(), chrono::Utc::now())
+        .await
+        .expect("count seats after placeholder promotion"),
+      10
+    );
+
+    let ml_m2 = auth_svc
+      .prepare_magic_link(PrepareMagicLinkInput {
+        email: "member-2@example.com".to_owned(),
+        callback_url: "http://localhost:3010/magic-link".to_owned(),
+        client_nonce: Some("nonce-m2".to_owned()),
+        source: None,
+      })
+      .await
+      .expect("prepare magic link for placeholder member-2");
+    let race_barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let rb1 = Arc::clone(&race_barrier);
+    let a1 = Arc::clone(&auth_svc);
+    let otp_m2 = ml_m2.otp;
+    let promote_task = tokio::spawn(async move {
+      rb1.wait().await;
+      a1.complete_magic_link(CompleteMagicLinkInput {
+        email: "member-2@example.com".to_owned(),
+        otp: otp_m2,
+        client_nonce: Some("nonce-m2".to_owned()),
+        existing_session_id: None,
+        client_version: None,
+      })
+      .await
+    });
+    let rb2 = Arc::clone(&race_barrier);
+    let w_race = Arc::clone(&ws_svc_arc);
+    let ws2_id_race = ws2.id.clone();
+    let invite_same_email_task = tokio::spawn(async move {
+      rb2.wait().await;
+      w_race
+        .invite_member(owner_b, &ws2_id_race, "member-2@example.com", WorkspaceRole::Member)
+        .await
+    });
+    let (promote_res, invite_same_res) = tokio::join!(promote_task, invite_same_email_task);
+    promote_res
+      .expect("promote task join")
+      .expect("concurrent placeholder promotion must succeed without 40P01 deadlock");
+    invite_same_res
+      .expect("invite same-email task join")
+      .expect("concurrent same-email invite must succeed without 40P01 deadlock");
+    assert_eq!(
+      server_domain::workspaces::instance_occupied_seats(db.pool(), chrono::Utc::now())
+        .await
+        .expect("count seats after concurrent promotion + invite"),
+      10
+    );
+
+    // Instance storage pool sums completed blobs across both workspaces.
+    sqlx::query(
+      "INSERT INTO blobs (workspace_id, key, size, mime, status, created_at)
+       VALUES ($1, 'b1', 4096, 'application/octet-stream', 'completed', now()),
+              ($2, 'b2', 8192, 'application/octet-stream', 'completed', now())",
+    )
+    .bind(&ws1.id)
+    .bind(&ws2.id)
+    .execute(db.pool())
+    .await
+    .expect("seed blobs across two workspaces");
+
+    let usage = ws_svc
+      .load_workspace_usage(&ws2.id)
+      .await
+      .expect("load workspace usage under Instance subject");
+    assert_eq!(usage.used_storage_quota, 4096 + 8192);
+    assert_eq!(usage.member_count, 10);
+
+    db.pool().close().await;
+  });
+}

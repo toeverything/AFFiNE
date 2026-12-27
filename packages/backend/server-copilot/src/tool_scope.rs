@@ -86,6 +86,7 @@ pub(super) fn normalize_tool_name(raw: &str) -> Option<&'static str> {
     "frontend_read_selection" | "frontendReadSelection" => Some("frontend_read_selection"),
     "frontend_read_nodes" | "frontendReadNodes" => Some("frontend_read_nodes"),
     "frontend_snapshot_document" | "frontendSnapshotDocument" => Some("frontend_snapshot_document"),
+    "frontend_edit_document" | "frontendEditDocument" => Some("frontend_edit_document"),
     _ => None,
   }
 }
@@ -122,15 +123,22 @@ fn extract_doc_id_array(arr: &[Value]) -> Vec<String> {
 
 pub(super) fn load_prompt_configured_tools(runtime: &CopilotRuntime, prompt_name: &str) -> Option<Vec<String>> {
   let configured = super::prompt_catalog::builtin_tools(prompt_name)?;
-  Some(
-    configured
+  let mut tools: Vec<String> = configured
+    .iter()
+    .filter_map(|name| normalize_tool_name(name))
+    .filter(|&name| !matches!(name, "artifact_read" | "artifact_search") || runtime.hooks.retrieval.is_some())
+    .filter(|name| !super::delegated_exec::DELEGATED_TOOLS.contains(name) || runtime.delegated_spi().is_some())
+    .map(str::to_owned)
+    .collect();
+  if runtime.delegated_spi().is_some()
+    && tools
       .iter()
-      .filter_map(|name| normalize_tool_name(name))
-      .filter(|&name| !matches!(name, "artifact_read" | "artifact_search") || runtime.hooks.retrieval.is_some())
-      .filter(|name| !super::delegated_exec::DELEGATED_TOOLS.contains(name) || runtime.delegated_spi().is_some())
-      .map(str::to_owned)
-      .collect(),
-  )
+      .any(|t| super::delegated_exec::DELEGATED_TOOLS.contains(&t.as_str()))
+    && !tools.iter().any(|t| t == super::delegated_exec::DELEGATED_WRITE_TOOL)
+  {
+    tools.push(super::delegated_exec::DELEGATED_WRITE_TOOL.to_owned());
+  }
+  Some(tools)
 }
 
 pub fn resolve_tool_scope_sync(

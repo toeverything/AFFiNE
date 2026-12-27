@@ -65,7 +65,7 @@ impl ActiveGeneration {
 pub async fn ensure(
   pool: &PgPool,
   config: &SearchConfig,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   rebuild_embedded: bool,
 ) -> SearchResult<ActiveGeneration> {
   ensure_with_lock_timeout(pool, config, remote, rebuild_embedded, DEFAULT_LOCK_TIMEOUT).await
@@ -74,7 +74,7 @@ pub async fn ensure(
 pub async fn ensure_with_lock_timeout(
   pool: &PgPool,
   config: &SearchConfig,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   rebuild_embedded: bool,
   lock_timeout: Duration,
 ) -> SearchResult<ActiveGeneration> {
@@ -289,7 +289,7 @@ pub async fn load_active_in(
 pub async fn cleanup_retired_generation(
   pool: &PgPool,
   embedded: &EmbeddedSearchIndex,
-  remote: Option<&SearchProvider>,
+  remote: Option<&dyn SearchProvider>,
   config: &SearchConfig,
 ) -> SearchResult<bool> {
   let row = sqlx::query(

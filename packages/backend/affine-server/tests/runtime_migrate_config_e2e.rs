@@ -21,11 +21,10 @@ use affine_server::{
 use serde_json::json;
 use server_db::{DbConfig, ServerDb};
 use server_domain::app_config::{AppConfigService, AppConfigUpdate, RuntimeAppConfigBaseline, ServerRuntimeConfig};
-use server_domain::auth::oauth::OAuthPreflightInput;
 use server_domain::calendar::crypto::{decrypt_token, encrypt_token};
 use server_domain::events::NoopEventPublisher;
 use server_spi::{CommunityExtension, CopilotPolicySpi, QuotaGate, ServerExtension, SessionPolicyHook};
-use server_types::{DeploymentMode, ServerRole};
+use server_types::ServerRole;
 use server_worker::CancellationToken;
 use test_db_harness::migrations::MigrationSet;
 use test_db_harness::pg::{DEFAULT_LEASE_TTL, PgCluster};
@@ -649,207 +648,7 @@ fn migrate_subcommand_readonly_roles_and_runtime_config_guards() {
     pro_srv.join_handle.await.unwrap().unwrap();
     pro_srv.state.db.pool().close().await;
 
-    // 6c. `deployment.type = "cloud"` allowed for Pro extension, rejected for Community;
-    //     Cloud requires explicit split role, ignores unreadable host private.key, and
-    //     keeps OAuth display/login/callback strictly on local file baseline (never DB).
-    let cloud_dir = TempDirGuard::new("affine-p1p2-cloud");
-    let cloud_cfg_path = cloud_dir.0.join("cloud.json");
-    let cloud_unreadable_key = cloud_dir.0.join("private.key");
-    std::fs::write(
-      &cloud_cfg_path,
-      json!({
-        "deployment": { "type": "cloud" },
-        "server": { "host": "beta.affine.pro", "https": true },
-        "oauth": {
-          "providers": {
-            "google": {
-              "clientId": "cloud-file-google-id",
-              "clientSecret": "cloud-file-google-secret"
-            }
-          }
-        },
-        "calendar": {
-          "google": {
-            "clientId": "cloud-file-cal-client",
-            "clientSecret": "cloud-file-cal-secret"
-          }
-        },
-        "captcha": {
-          "enabled": true,
-          "config": {
-            "turnstile": {
-              "siteKey": "cloud-file-turnstile-site-key",
-              "secret": "cloud-file-turnstile-secret"
-            }
-          }
-        }
-      })
-      .to_string(),
-    )
-    .unwrap();
-    std::fs::write(&cloud_unreadable_key, "should-never-be-read-in-cloud").unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&cloud_unreadable_key, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-    // Seed poisoned DB OAuth, calendar.google, and captcha.config rows.
-    for (k, v) in [
-      (
-        "oauth.providers.google",
-        json!({ "clientId": "db-other-google-id", "clientSecret": "db-other-secret" }),
-      ),
-      ("oauth.providers.github", json!({})),
-      (
-        "calendar.google",
-        json!({ "clientId": "db-other-cal-client", "clientSecret": "db-other-cal-secret" }),
-      ),
-      (
-        "captcha.config",
-        json!({ "turnstile": { "siteKey": "db-other-site-key", "secret": "db-other-secret" } }),
-      ),
-    ] {
-      sqlx::query(
-        "INSERT INTO app_configs (id, value, created_at, updated_at) VALUES ($1, $2, now(), now())
-         ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value",
-      )
-      .bind(k)
-      .bind(v)
-      .execute(&admin_pool)
-      .await
-      .expect("seed poisoned cloud oauth rows");
-    }
-
-    let comm_cloud_err = serve_with_extension(
-      ServerCli {
-        role: Some(RoleArg::Graphql),
-        listen_addr: Some("127.0.0.1".into()),
-        port: 0,
-        database_url: db_url.clone(),
-        config_path: Some(cloud_cfg_path.clone()),
-        ..ServerCli::default()
-      },
-      Arc::new(CommunityExtension::new()),
-      CancellationToken::new(),
-    )
-    .await
-    .err()
-    .expect("community must reject deployment.type = cloud");
-    assert!(matches!(comm_cloud_err, ServerError::InvalidConfig(_)));
-
-    // Cloud missing role and Cloud + Allinone both rejected.
-    for bad_role in [None, Some(RoleArg::Allinone)] {
-      let role_err = serve_with_extension(
-        ServerCli {
-          role: bad_role,
-          listen_addr: Some("127.0.0.1".into()),
-          port: 0,
-          database_url: db_url.clone(),
-          config_path: Some(cloud_cfg_path.clone()),
-          ..ServerCli::default()
-        },
-        Arc::clone(&pro_ext) as Arc<dyn ServerExtension>,
-        CancellationToken::new(),
-      )
-      .await
-      .err()
-      .expect("cloud without explicit split role must fail");
-      assert!(matches!(role_err, ServerError::InvalidConfig(_)));
-    }
-
-    let stop_cloud = CancellationToken::new();
-    let cloud_srv = serve_with_extension(
-      ServerCli {
-        role: Some(RoleArg::Graphql),
-        listen_addr: Some("127.0.0.1".into()),
-        port: 0,
-        database_url: db_url.clone(),
-        config_path: Some(cloud_cfg_path.clone()),
-        ..ServerCli::default()
-      },
-      Arc::clone(&pro_ext) as Arc<dyn ServerExtension>,
-      stop_cloud.clone(),
-    )
-    .await
-    .expect("pro extension starts cleanly in deployment.type = cloud despite unreadable private.key");
-    assert_eq!(cloud_srv.state.config.load().deployment_mode, DeploymentMode::Cloud);
-    assert_eq!(cloud_srv.state.config.load().external_url, "https://beta.affine.pro");
-    let cloud_resp = graphql_post(cloud_srv.addr, "{ serverConfig { features oauthProviders } }").await;
-    let cloud_features = cloud_resp["data"]["serverConfig"]["features"].as_array().unwrap();
-    assert!(
-      !cloud_features.iter().any(|f| f.as_str() == Some("SelfhostedPro")),
-      "Cloud mode must not advertise SelfhostedPro: {cloud_features:?}"
-    );
-    assert!(
-      !cloud_features.iter().any(|f| f.as_str() == Some("SelfhostedOss")),
-      "Cloud mode must not advertise SelfhostedOss: {cloud_features:?}"
-    );
-    let gql_oauth: Vec<&str> = cloud_resp["data"]["serverConfig"]["oauthProviders"]
-      .as_array()
-      .unwrap()
-      .iter()
-      .filter_map(|v| v.as_str())
-      .collect();
-    assert_eq!(gql_oauth, vec!["Google"]);
-    assert_eq!(
-      cloud_srv.state.auth.available_oauth_providers().await.unwrap(),
-      vec!["google".to_owned()]
-    );
-    let preflight = cloud_srv
-      .state
-      .auth
-      .oauth_preflight(OAuthPreflightInput {
-        provider: "google".into(),
-        client: "web".into(),
-        client_nonce: "test-nonce-12345678".into(),
-        client_version: None,
-        redirect_uri: Some("https://beta.affine.pro/".into()),
-        callback_url: format!("{}/oauth/callback", cloud_srv.state.config.load().external_url),
-        redirect_base_url: cloud_srv.state.config.load().external_url.clone(),
-        redirect_allowed_origins: vec!["https://beta.affine.pro".into()],
-        redirect_trusted_domains: vec![],
-      })
-      .await
-      .expect("cloud oauth preflight must use local file baseline");
-    assert!(
-      preflight.url.contains("client_id=cloud-file-google-id"),
-      "oauth preflight must use file clientId, not DB override: {}",
-      preflight.url
-    );
-    assert!(
-      preflight
-        .url
-        .contains("redirect_uri=https%3A%2F%2Fbeta.affine.pro%2Foauth%2Fcallback"),
-      "oauth preflight callback must omit internal listening port: {}",
-      preflight.url
-    );
-    // Calendar and Captcha real loaders must also return local file baseline in Cloud mode.
-    let cloud_calendar: serde_json::Value = cloud_srv
-      .state
-      .calendar
-      .load_provider_config("google")
-      .await
-      .expect("load cloud calendar config");
-    assert_eq!(cloud_calendar["clientId"], "cloud-file-cal-client");
-    let cloud_captcha_cfg = server_domain::auth::captcha::load_effective_captcha_config_with_file(
-      &cloud_srv.state.db,
-      Some(&cloud_srv.state.config.load().app_config_baseline.file_json),
-    )
-    .await
-    .expect("load cloud captcha config");
-    assert_eq!(
-      cloud_captcha_cfg.config.turnstile.site_key,
-      "cloud-file-turnstile-site-key"
-    );
-    stop_cloud.cancel();
-    cloud_srv.join_handle.await.unwrap().unwrap();
-    cloud_srv.state.db.pool().close().await;
-    #[cfg(unix)]
-    let _ = std::fs::set_permissions(&cloud_unreadable_key, std::fs::Permissions::from_mode(0o600));
-    sqlx::query("DELETE FROM app_configs")
-      .execute(&admin_pool)
-      .await
-      .expect("cleanup cloud oauth app_configs");
-
-    // 7. The community server starts only when each installed license has expired. A database that
+    // The community server starts only when each installed license has expired. A database that
     //    skips the schema check gets the same guard. A row without a payload counts as a license.
     for (key, expired_at, starts) in [
       ("lic-expired", "clock_timestamp() - interval '1 day'", true),
@@ -897,6 +696,76 @@ fn migrate_subcommand_readonly_roles_and_runtime_config_guards() {
       }
     }
 
+    // 7b. The community downgrade guard also inspects `public.entitlements`
+    //     for active/grace `selfhost_license` projections (even when
+    //     `installed_licenses` is empty, as with instance-scoped licenses).
+    sqlx::query("DELETE FROM installed_licenses")
+      .execute(&admin_pool)
+      .await
+      .expect("clear installed_licenses for entitlements guard check");
+    for (ent_id, status, expires_sql, grace_until_sql, starts) in [
+      ("ent-expired", "active", "clock_timestamp() - interval '1 day'", "NULL", true),
+      ("ent-revoked", "revoked", "clock_timestamp() + interval '30 days'", "NULL", true),
+      ("ent-active-future", "active", "clock_timestamp() + interval '30 days'", "NULL", false),
+      ("ent-grace-perpetual", "grace", "NULL", "NULL", false),
+      (
+        "ent-grace-expired-with-future-grace-until",
+        "grace",
+        "clock_timestamp() - interval '1 day'",
+        "clock_timestamp() + interval '3 days'",
+        false,
+      ),
+      (
+        "ent-grace-expired-with-past-grace-until",
+        "grace",
+        "clock_timestamp() - interval '5 days'",
+        "clock_timestamp() - interval '1 day'",
+        true,
+      ),
+    ] {
+      sqlx::raw_sql(&format!(
+        "DELETE FROM entitlements WHERE source = 'selfhost_license';
+         INSERT INTO entitlements (id, target_type, target_id, source, subject_id, status, plan, expires_at, grace_until, created_at, updated_at)
+         VALUES ('{ent_id}', 'instance', 'instance', 'selfhost_license', 'sub-{ent_id}', '{status}', 'selfhost_team', {expires_sql}, {grace_until_sql}, now(), now())"
+      ))
+      .execute(&admin_pool)
+      .await
+      .expect("insert selfhost_license entitlement");
+      let stop = CancellationToken::new();
+      let started = serve_with_extension(
+        ServerCli {
+          role: Some(RoleArg::Allinone),
+          deployment_mode: DeploymentModeArg::Selfhosted,
+          listen_addr: Some("127.0.0.1".into()),
+          port: 0,
+          database_url: db_url.clone(),
+          config_path: Some(cfg_path.clone()),
+          skip_schema_check: true,
+          ..ServerCli::default()
+        },
+        Arc::new(CommunityExtension::new()),
+        stop.clone(),
+      )
+      .await;
+      match started {
+        Ok(server) => {
+          assert!(starts, "{ent_id} must block community start");
+          stop.cancel();
+          server.join_handle.await.unwrap().unwrap();
+          server.state.db.pool().close().await;
+        }
+        Err(err) => assert!(
+          !starts
+            && matches!(err, ServerError::InvalidConfig(ref msg) if msg.contains(OSS_COMMERCIAL_LICENSE_GUARD_MESSAGE)),
+          "{ent_id}: {err}"
+        ),
+      }
+    }
+    sqlx::query("DELETE FROM entitlements WHERE source = 'selfhost_license'")
+      .execute(&admin_pool)
+      .await
+      .expect("cleanup selfhost_license entitlements");
+
     let stop_pro_lic = CancellationToken::new();
     let pro_lic_srv = serve_with_extension(
       ServerCli {
@@ -941,27 +810,55 @@ fn migrate_cli_enforces_oss_commercial_license_downgrade_guard_before_ddl() {
     .expect("ensure v0.27.5 legacy template");
   let bin = env!("CARGO_BIN_EXE_affine-server");
 
+  enum MigrateGuardSeed {
+    Empty,
+    InstalledLicense(&'static str),
+    GraceEntitlement {
+      expires_sql: &'static str,
+      grace_until_sql: &'static str,
+    },
+  }
+
   let cases = [
     (
       "active_future_license",
-      Some("clock_timestamp() + interval '30 days'"),
+      MigrateGuardSeed::InstalledLicense("clock_timestamp() + interval '30 days'"),
       false,
     ),
-    ("active_null_expiry_license", Some("NULL"), false),
+    (
+      "active_null_expiry_license",
+      MigrateGuardSeed::InstalledLicense("NULL"),
+      false,
+    ),
     (
       "expired_license_only",
-      Some("clock_timestamp() - interval '1 day'"),
+      MigrateGuardSeed::InstalledLicense("clock_timestamp() - interval '1 day'"),
       true,
     ),
-    ("empty_fresh_db", None, true),
+    (
+      "grace_entitlement_future_grace_until",
+      MigrateGuardSeed::GraceEntitlement {
+        expires_sql: "clock_timestamp() - interval '1 day'",
+        grace_until_sql: "clock_timestamp() + interval '3 days'",
+      },
+      false,
+    ),
+    (
+      "grace_entitlement_expired_grace_until",
+      MigrateGuardSeed::GraceEntitlement {
+        expires_sql: "clock_timestamp() - interval '5 days'",
+        grace_until_sql: "clock_timestamp() - interval '1 day'",
+      },
+      true,
+    ),
+    ("empty_fresh_db", MigrateGuardSeed::Empty, true),
   ];
   let leases: Vec<_> = cases
     .iter()
-    .map(|(_, expired_expr, _)| {
-      let tpl = if expired_expr.is_some() {
-        &legacy_template
-      } else {
-        &empty_template
+    .map(|(_, seed, _)| {
+      let tpl = match seed {
+        MigrateGuardSeed::Empty => &empty_template,
+        MigrateGuardSeed::InstalledLicense(_) | MigrateGuardSeed::GraceEntitlement { .. } => &legacy_template,
       };
       cluster.lease(tpl, DEFAULT_LEASE_TTL).expect("lease db")
     })
@@ -974,8 +871,8 @@ fn migrate_cli_enforces_oss_commercial_license_downgrade_guard_before_ddl() {
     .expect("tokio runtime");
 
   rt.block_on(async move {
-    for ((case_name, expired_expr, expect_success), db_url) in cases.into_iter().zip(db_urls) {
-      if expired_expr.is_none() {
+    for ((case_name, seed, expect_success), db_url) in cases.into_iter().zip(db_urls) {
+      if matches!(seed, MigrateGuardSeed::Empty) {
         drop_empty_prisma_table(&db_url).await;
       }
 
@@ -985,39 +882,79 @@ fn migrate_cli_enforces_oss_commercial_license_downgrade_guard_before_ddl() {
         .await
         .expect("connect test db");
 
-      if let Some(expr) = expired_expr {
-        let mut tx = pool.begin().await.expect("begin seed tx");
-        sqlx::raw_sql(
-          "CREATE TABLE IF NOT EXISTS storage_reconciliation_checkpoints (
-             kind TEXT NOT NULL,
-             scope TEXT NOT NULL,
-             status TEXT NOT NULL,
-             cursor JSONB NOT NULL DEFAULT '{}',
-             last_key TEXT,
-             last_sid INTEGER,
-             completed_at TIMESTAMPTZ(3),
-             updated_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-             metadata JSONB NOT NULL DEFAULT '{}',
-             PRIMARY KEY (kind, scope)
-           );
-           INSERT INTO storage_reconciliation_checkpoints (kind, scope, status, completed_at)
-           VALUES ('schema_baseline_0275', 'global', 'completed', now())
-           ON CONFLICT (kind, scope) DO UPDATE SET status = 'completed';",
-        )
-        .execute(&mut *tx)
-        .await
-        .expect("seed schema_baseline_0275 checkpoint");
-        server_db::phase_a_compat::bootstrap::seed_fresh_0275_bootstrap_markers(&mut tx)
+      match seed {
+        MigrateGuardSeed::Empty => {}
+        MigrateGuardSeed::InstalledLicense(expr) => {
+          let mut tx = pool.begin().await.expect("begin seed tx");
+          sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS storage_reconciliation_checkpoints (
+               kind TEXT NOT NULL,
+               scope TEXT NOT NULL,
+               status TEXT NOT NULL,
+               cursor JSONB NOT NULL DEFAULT '{}',
+               last_key TEXT,
+               last_sid INTEGER,
+               completed_at TIMESTAMPTZ(3),
+               updated_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               metadata JSONB NOT NULL DEFAULT '{}',
+               PRIMARY KEY (kind, scope)
+             );
+             INSERT INTO storage_reconciliation_checkpoints (kind, scope, status, completed_at)
+             VALUES ('schema_baseline_0275', 'global', 'completed', now())
+             ON CONFLICT (kind, scope) DO UPDATE SET status = 'completed';",
+          )
+          .execute(&mut *tx)
           .await
-          .expect("seed v0.27.5 baseline markers");
-        sqlx::raw_sql(&format!(
-          "INSERT INTO public.installed_licenses (key, workspace_id, quantity, recurring, installed_at, validate_key, validated_at, expired_at)
-           VALUES ('{case_name}', 'ws-legacy', 20, 'yearly', now(), 'vk', now(), {expr});"
-        ))
-        .execute(&mut *tx)
-        .await
-        .expect("seed installed_licenses row");
-        tx.commit().await.expect("commit seed tx");
+          .expect("seed schema_baseline_0275 checkpoint");
+          server_db::phase_a_compat::bootstrap::seed_fresh_0275_bootstrap_markers(&mut tx)
+            .await
+            .expect("seed v0.27.5 baseline markers");
+          sqlx::raw_sql(&format!(
+            "INSERT INTO public.installed_licenses (key, workspace_id, quantity, recurring, installed_at, validate_key, validated_at, expired_at)
+             VALUES ('{case_name}', 'ws-legacy', 20, 'yearly', now(), 'vk', now(), {expr});"
+          ))
+          .execute(&mut *tx)
+          .await
+          .expect("seed installed_licenses row");
+          tx.commit().await.expect("commit seed tx");
+        }
+        MigrateGuardSeed::GraceEntitlement {
+          expires_sql,
+          grace_until_sql,
+        } => {
+          let mut tx = pool.begin().await.expect("begin seed tx");
+          sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS storage_reconciliation_checkpoints (
+               kind TEXT NOT NULL,
+               scope TEXT NOT NULL,
+               status TEXT NOT NULL,
+               cursor JSONB NOT NULL DEFAULT '{}',
+               last_key TEXT,
+               last_sid INTEGER,
+               completed_at TIMESTAMPTZ(3),
+               updated_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+               metadata JSONB NOT NULL DEFAULT '{}',
+               PRIMARY KEY (kind, scope)
+             );
+             INSERT INTO storage_reconciliation_checkpoints (kind, scope, status, completed_at)
+             VALUES ('schema_baseline_0275', 'global', 'completed', now())
+             ON CONFLICT (kind, scope) DO UPDATE SET status = 'completed';",
+          )
+          .execute(&mut *tx)
+          .await
+          .expect("seed schema_baseline_0275 checkpoint");
+          server_db::phase_a_compat::bootstrap::seed_fresh_0275_bootstrap_markers(&mut tx)
+            .await
+            .expect("seed v0.27.5 baseline markers");
+          sqlx::raw_sql(&format!(
+            "INSERT INTO public.entitlements (id, target_type, target_id, source, subject_id, status, plan, signed_payload, expires_at, grace_until)
+             VALUES ('{case_name}', 'instance', 'instance', 'selfhost_license', 'sub-{case_name}', 'grace', 'selfhost_team', '\\x7b7d'::bytea, {expires_sql}, {grace_until_sql});"
+          ))
+          .execute(&mut *tx)
+          .await
+          .expect("seed grace entitlement row");
+          tx.commit().await.expect("commit seed tx");
+        }
       }
 
       let out = Command::new(bin)
@@ -1151,5 +1088,86 @@ fn server_version_and_channel_propagate_to_info_and_server_config() {
       srv.join_handle.await.unwrap().unwrap();
       srv.state.db.pool().close().await;
     }
+  });
+}
+
+#[test]
+fn airgap_skips_upgrade_probe() {
+  let cluster = PgCluster::from_env_or_docker().expect("PG16 cluster required");
+  let migrations = MigrationSet::from_migrations(Vec::new());
+  let template = cluster.ensure_template(&migrations).expect("ensure empty template");
+  let lease = cluster.lease(&template, DEFAULT_LEASE_TTL).expect("lease db");
+  let db_url = lease.url().to_owned();
+
+  let rt = tokio::runtime::Builder::new_multi_thread()
+    .worker_threads(2)
+    .enable_all()
+    .build()
+    .expect("tokio runtime");
+
+  rt.block_on(async {
+    drop_empty_prisma_table(&db_url).await;
+    let db = ServerDb::connect(DbConfig {
+      database_url: db_url.clone(),
+      channel: "stable".into(),
+      role: ServerRole::Allinone,
+      selfhosted: true,
+      max_connections: 2,
+      statement_timeout_ms: 10_000,
+      tier_permits: [4, 2, 2, 1],
+    })
+    .await
+    .expect("connect db");
+    db.migrate_schema().await.expect("migrate schema");
+    db.pool().close().await;
+
+    // Air-gapped extension short-circuits `serverConfig.availableUpgrade` to null with zero network delay.
+    struct AirgappedTestExtension(CommunityExtension);
+    impl ServerExtension for AirgappedTestExtension {
+      fn edition_name(&self) -> &'static str {
+        "airgapped-test"
+      }
+      fn is_airgapped_selfhosted(&self) -> bool {
+        true
+      }
+      fn quota_gate(&self) -> Arc<dyn QuotaGate> {
+        self.0.quota_gate()
+      }
+      fn session_policy(&self) -> Arc<dyn SessionPolicyHook> {
+        self.0.session_policy()
+      }
+      fn copilot_policy(&self) -> Arc<dyn CopilotPolicySpi> {
+        self.0.copilot_policy()
+      }
+    }
+
+    let stop = CancellationToken::new();
+    let srv = serve_with_extension(
+      ServerCli {
+        role: Some(RoleArg::Allinone),
+        deployment_mode: DeploymentModeArg::Selfhosted,
+        listen_addr: Some("127.0.0.1".into()),
+        port: 0,
+        database_url: db_url.clone(),
+        skip_schema_check: true,
+        ..ServerCli::default()
+      },
+      Arc::new(AirgappedTestExtension(CommunityExtension::new())),
+      stop.clone(),
+    )
+    .await
+    .expect("start airgapped server");
+
+    let started = std::time::Instant::now();
+    let gql = graphql_post(srv.addr, "{ serverConfig { availableUpgrade { version } } }").await;
+    assert_eq!(gql["data"]["serverConfig"]["availableUpgrade"], serde_json::Value::Null);
+    assert!(
+      started.elapsed() < std::time::Duration::from_secs(1),
+      "airgapped availableUpgrade must short-circuit immediately"
+    );
+
+    stop.cancel();
+    srv.join_handle.await.unwrap().unwrap();
+    srv.state.db.pool().close().await;
   });
 }

@@ -10,8 +10,8 @@ use std::{
 use chrono::{DateTime, Duration, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use server_db::{OwnedSemaphorePermit, ServerDb, WorkloadTier};
+use server_domain::doc_sharing::DocSharingService;
 use server_spi::{CommunityQuotaGate, QuotaGate};
-use server_types::AccessGrant;
 use server_worker::{DEFAULT_LOCK_TTL_SECS, RedisLockLease, RedisMutex};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -283,10 +283,6 @@ pub async fn merge_and_diff_doc_async(
   })
   .await
   .map_err(|e| SyncError::Internal(format!("merge/diff task failed: {e}")))?
-}
-
-fn is_grant_readonly(grant: &AccessGrant, now: DateTime<Utc>) -> bool {
-  grant.limits.seat_limit <= 0 || grant.expires_at.is_some_and(|exp| now >= exp)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -626,7 +622,6 @@ impl SyncStorage {
       return self.push_userspace_doc_update(space_id, doc_id, update).await;
     }
 
-    let mut now = Utc::now();
     let mut tx = self.db.begin_tiered(WorkloadTier::InteractiveWrite).await?;
 
     // Exact lock order: storage shared -> doc update exclusive.
@@ -660,18 +655,6 @@ impl SyncStorage {
           return Err(SyncError::BadRequest("Workspace lifecycle migration required.".into()));
         }
       }
-    }
-
-    // Check QuotaGate admission inside the write transaction.
-    let mut grant = self
-      .quota_gate
-      .resolve_workspace_grant(tx.tx_mut(), space_id, now)
-      .await
-      .map_err(|e| SyncError::Internal(format!("quota grant resolution failed: {e}")))?;
-    if is_grant_readonly(&grant, now) {
-      return Err(SyncError::QuotaExceeded(
-        "workspace is in read-only state due to quota or license".into(),
-      ));
     }
 
     // Check blocked flag on workspace_pages.
@@ -748,28 +731,35 @@ impl SyncStorage {
     if creating {
       lock_domain_workspace(tx.tx_mut(), space_id).await?;
       lock_permission_facts_in(tx.tx_mut(), actor_user_id, space_id, Some(doc_id)).await?;
-      // Re-sample DB clock and re-resolve workspace grant AFTER acquiring the
-      // domain:workspace & permission_facts locks so concurrent quota/license
-      // revocations committed while waiting are strictly observed.
-      now = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&mut **tx.tx_mut())
-        .await?;
-      grant = self
-        .quota_gate
-        .resolve_workspace_grant(tx.tx_mut(), space_id, now)
-        .await
-        .map_err(|e| SyncError::Internal(format!("quota grant resolution failed: {e}")))?;
-      if is_grant_readonly(&grant, now) {
-        return Err(SyncError::QuotaExceeded(
-          "workspace is in read-only state due to quota or license".into(),
-        ));
-      }
     }
 
     // When `creating == true`, inserting `doc_grants` fires the PostgreSQL trigger
     // that updates `workspace_sync_permission_generations`. Locking with
     // `FOR NO KEY UPDATE` avoids `40P01` deadlocks under concurrent doc creation.
     lock_permission_generation_in(tx.tx_mut(), space_id, expected_permission_generation, creating).await?;
+
+    let now = sqlx::query_scalar("SELECT clock_timestamp()")
+      .fetch_one(&mut **tx.tx_mut())
+      .await?;
+    let grant = self
+      .quota_gate
+      .resolve_workspace_grant(tx.tx_mut(), space_id, now)
+      .await
+      .map_err(|e| SyncError::Internal(format!("quota grant resolution failed: {e}")))?;
+    if DocSharingService::is_workspace_readonly_for_grant_in(
+      tx.tx_mut(),
+      self.quota_gate.as_ref(),
+      space_id,
+      &grant,
+      now,
+    )
+    .await
+    .map_err(|e| SyncError::Internal(format!("quota usage check failed: {e}")))?
+    {
+      return Err(SyncError::QuotaExceeded(
+        "workspace is in read-only state due to quota or license".into(),
+      ));
+    }
 
     // Verify write authorization inside the same transaction (1:1 with
     // domain_command/mod.rs:199-235):
@@ -1258,7 +1248,6 @@ impl SyncStorage {
       }
     }
 
-    let now = Utc::now();
     let mut tx = self.db.begin_tiered(WorkloadTier::InteractiveWrite).await?;
 
     // Exact lock order: storage_shared -> sorted doc_update -> domain workspace -> permission facts.
@@ -1282,19 +1271,7 @@ impl SyncStorage {
       }
     }
 
-    let grant = self
-      .quota_gate
-      .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
-      .await
-      .map_err(|e| SyncError::Internal(format!("quota grant resolution failed: {e}")))?;
-    if action == DocLifecycleAction::Restore && is_grant_readonly(&grant, now) {
-      return Err(SyncError::QuotaExceeded(
-        "workspace is in read-only state due to quota or license".into(),
-      ));
-    }
-
     lock_permission_facts_in(tx.tx_mut(), actor_user_id, workspace_id, None).await?;
-
     let tombstones: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
       "SELECT page_id, lifecycle_changed_at FROM workspace_pages \
        WHERE workspace_id = $1 AND page_id = ANY($2) AND lifecycle_state = 'deleted'",
@@ -1317,6 +1294,40 @@ impl SyncStorage {
     }
 
     let tombstone_ids: HashSet<&str> = tombstones.iter().map(|(id, _)| id.as_str()).collect();
+    let pending_ids: Vec<String> = doc_ids
+      .iter()
+      .filter(|id| !(deleting && tombstone_ids.contains(id.as_str())))
+      .cloned()
+      .collect();
+
+    for id in &pending_ids {
+      lock_doc_permission_facts_in(tx.tx_mut(), actor_user_id, workspace_id, id).await?;
+    }
+
+    let now = sqlx::query_scalar("SELECT clock_timestamp()")
+      .fetch_one(&mut **tx.tx_mut())
+      .await?;
+    let grant = self
+      .quota_gate
+      .resolve_workspace_grant(tx.tx_mut(), workspace_id, now)
+      .await
+      .map_err(|e| SyncError::Internal(format!("quota grant resolution failed: {e}")))?;
+    if action == DocLifecycleAction::Restore
+      && DocSharingService::is_workspace_readonly_for_grant_in(
+        tx.tx_mut(),
+        self.quota_gate.as_ref(),
+        workspace_id,
+        &grant,
+        now,
+      )
+      .await
+      .map_err(|e| SyncError::Internal(format!("quota usage check failed: {e}")))?
+    {
+      return Err(SyncError::QuotaExceeded(
+        "workspace is in read-only state due to quota or license".into(),
+      ));
+    }
+
     if deleting && !tombstones.is_empty() {
       let member_role_str: Option<String> = sqlx::query_scalar(
         "SELECT role::text FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND state = 'active'",
@@ -1333,16 +1344,6 @@ impl SyncStorage {
           space_id: workspace_id.to_owned(),
         });
       }
-    }
-
-    let pending_ids: Vec<String> = doc_ids
-      .iter()
-      .filter(|id| !(deleting && tombstone_ids.contains(id.as_str())))
-      .cloned()
-      .collect();
-
-    for id in &pending_ids {
-      lock_doc_permission_facts_in(tx.tx_mut(), actor_user_id, workspace_id, id).await?;
     }
 
     let perms = resolve_workspace_doc_permissions_in(

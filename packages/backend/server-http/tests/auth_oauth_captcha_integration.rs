@@ -1032,7 +1032,14 @@ fn oauth_apple_signup_matrix_state_ttl_role_and_strict_throttle_adversarial() {
       },
       Arc::new(CommunityExtension::new()),
     );
-    let front_router = build_router(front_state);
+    let front_router = server_http::build_router_with_routes(
+      front_state,
+      server_http::RouteMountMatrix {
+        graphql: false,
+        graphql_flavor_api: false,
+        ..server_http::RouteMountMatrix::allinone(server_types::DeploymentMode::Selfhosted)
+      },
+    );
     let (st, _, _) = send_json(
       &front_router,
       "POST",
