@@ -1,0 +1,47 @@
+[package]
+name = "server-copilot"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+aes-gcm.workspace = true
+affine_core = "0.0.15"
+affine_doc_loader = "0.5.2"
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+http.workspace = true
+image.workspace = true
+infer = "0.19"
+llm_adapter = { version = "0.6.0", default-features = false }
+rand.workspace = true
+redis.workspace = true
+reqwest = { workspace = true, features = ["json", "query", "stream"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+server-blob.workspace = true
+server-db.workspace = true
+server-domain.workspace = true
+server-spi.workspace = true
+server-types.workspace = true
+server-worker.workspace = true
+sha2.workspace = true
+sqlx = { workspace = true, features = ["derive"] }
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+y-octo.workspace = true
+zeroize.workspace = true
