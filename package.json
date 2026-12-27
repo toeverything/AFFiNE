@@ -122,7 +122,7 @@
     "semver": "^7.7.3",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "unplugin-swc": "^1.5.9",
-    "vite": "^7.3.7",
+    "vite": "^8.0.0",
     "vitest": "^4.1.11"
   },
   "packageManager": "yarn@4.18.0",
@@ -211,7 +211,7 @@
     "protobufjs": "^7.6.4",
     "tar": "^7.5.21",
     "tmp": "^0.2.7",
-    "vite@npm:^5.4.14": "^6.4.3",
+    "vite@npm:^5.4.14": "^8.0.0",
     "ws@npm:^8.18.0": "^8.21.0",
     "ws@npm:^8.18.3": "^8.21.0",
     "ws@npm:^8.19.0": "^8.21.0",
