@@ -1,3 +1,5 @@
+import '../../base/prisma/config';
+
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -5,7 +7,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { Prisma, PrismaClient } from '@prisma/client';
 import test from 'ava';
+
+import { getDefaultConfig } from '../../base/config/register';
 
 const serverRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -137,3 +142,65 @@ test('CLI exits with code 1 without hanging when bootstrap fails on unreachable 
     tempHome.cleanup();
   }
 });
+
+for (const profile of [
+  {
+    id: 'anthropic-default',
+    type: 'anthropic',
+    config: { apiKey: '' },
+    priority: 2,
+  },
+  { id: 'fal-default', type: 'fal', config: {}, priority: 2 },
+]) {
+  test.serial(
+    `CLI admits legacy context blobs with an incomplete ${profile.type} profile`,
+    async t => {
+      const databaseUrl = getDefaultConfig().db.datasourceUrl;
+      const db = new PrismaClient({ datasourceUrl: databaseUrl });
+      const tempHome = createTempSelfHostHome(databaseUrl);
+      t.teardown(async () => {
+        tempHome.cleanup();
+        await db.$disconnect();
+      });
+
+      const id = 'copilot.providers.profiles';
+      const where = { id };
+      const original = await db.appConfig.findUnique({ where });
+      try {
+        await db.appConfig.upsert({
+          where,
+          create: { id, value: [profile] },
+          update: { value: [profile] },
+        });
+
+        const { code, stdout, stderr, timedOut } = await runCliProcess(
+          ['admit-legacy-context-blobs'],
+          {
+            HOME: tempHome.homeDir,
+            DATABASE_URL: databaseUrl,
+            DEPLOYMENT_TYPE: 'selfhosted',
+          },
+          45_000
+        );
+
+        t.false(timedOut, stdout + stderr);
+        t.is(code, 0, stdout + stderr);
+        t.deepEqual((await db.appConfig.findUniqueOrThrow({ where })).value, [
+          { ...profile, enabled: false },
+        ]);
+      } finally {
+        if (original) {
+          await db.appConfig.update({
+            where,
+            data: {
+              value: original.value ?? Prisma.JsonNull,
+              updatedAt: original.updatedAt,
+            },
+          });
+        } else {
+          await db.appConfig.deleteMany({ where });
+        }
+      }
+    }
+  );
+}

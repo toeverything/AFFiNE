@@ -1,11 +1,15 @@
 import { basename } from 'node:path';
 
-import { type INestApplicationContext, Logger } from '@nestjs/common';
+import {
+  type INestApplicationContext,
+  Logger,
+  type Type,
+} from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Command, CommanderError } from 'commander';
 
 import { BackendRuntimeProvider } from './core/backend-runtime';
-import { CliAppModule } from './data/app';
+import { CliAppModule, MigrationCliAppModule } from './data/app';
 import { CreateCommand } from './data/commands/create';
 import { CutoverCommand } from './data/commands/cutover';
 import { ImportConfigCommand } from './data/commands/import';
@@ -18,9 +22,10 @@ function getProgramName() {
 
 async function withCliApp(
   logger: Logger,
-  callback: (app: INestApplicationContext) => Promise<void>
+  callback: (app: INestApplicationContext) => Promise<void>,
+  module: Type<unknown> = CliAppModule
 ) {
-  const app = await NestFactory.createApplicationContext(CliAppModule, {
+  const app = await NestFactory.createApplicationContext(module, {
     logger,
     abortOnError: false,
   });
@@ -54,9 +59,11 @@ function buildProgram(logger: Logger) {
     .command('run')
     .description('Run all pending data migrations')
     .action(async () => {
-      await withCliApp(logger, async app => {
-        await app.get(RunCommand).execute();
-      });
+      await withCliApp(
+        logger,
+        app => app.get(RunCommand).execute(),
+        MigrationCliAppModule
+      );
     });
 
   program
@@ -65,9 +72,11 @@ function buildProgram(logger: Logger) {
       'Admit legacy context blobs before the cleanup schema migration'
     )
     .action(async () => {
-      await withCliApp(logger, async app => {
-        await app.get(RunCommand).admitLegacyContextBlobs();
-      });
+      await withCliApp(
+        logger,
+        app => app.get(RunCommand).admitLegacyContextBlobs(),
+        MigrationCliAppModule
+      );
     });
 
   program
