@@ -435,17 +435,22 @@ export const IntegrationsPanel = ({
 
       setLinking(true);
       try {
+        let redirectUri: string | undefined;
+        if (!BUILD_CONFIG.isElectron) {
+          redirectUri = canOpenCalendarSetting
+            ? buildWorkspaceSettingsRedirectUri(window.location.href, {
+                tab: 'workspace:integrations',
+                scrollAnchor: CALENDAR_INTEGRATION_SCROLL_ANCHOR,
+              })
+            : window.location.href;
+        }
+
         const data = await gqlService.gql({
           query: linkCalendarAccountMutation,
           variables: {
             input: {
               provider,
-              redirectUri: canOpenCalendarSetting
-                ? buildWorkspaceSettingsRedirectUri(window.location.href, {
-                    tab: 'workspace:integrations',
-                    scrollAnchor: CALENDAR_INTEGRATION_SCROLL_ANCHOR,
-                  })
-                : window.location.href,
+              redirectUri,
             },
           },
         });

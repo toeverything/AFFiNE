@@ -224,6 +224,7 @@ describe('IntegrationsPanel', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   test('opens calendar workspace settings from an account row in cloud workspaces', () => {
@@ -278,6 +279,32 @@ describe('IntegrationsPanel', () => {
 
     expect(onChangeSettingState).not.toHaveBeenCalled();
   });
+
+  test.each(['local', 'cloud'])(
+    'opens calendar authorization without a renderer redirect in Electron %s workspaces',
+    async flavour => {
+      vi.stubGlobal('BUILD_CONFIG', { ...BUILD_CONFIG, isElectron: true });
+      workspaceState.flavour = flavour;
+      queryState.providers = [CalendarProviderType.Google];
+      const authUrl = 'https://calendar.example.com/oauth';
+      gqlMock.mockResolvedValue({ linkCalendarAccount: authUrl });
+
+      render(<IntegrationsPanel />);
+      fireEvent.click(screen.getByText('Google Calendar'));
+
+      expect(gqlMock).toHaveBeenCalledWith({
+        query: linkCalendarAccountMutation,
+        variables: {
+          input: {
+            provider: CalendarProviderType.Google,
+          },
+        },
+      });
+      await waitFor(() => {
+        expect(openExternal).toHaveBeenCalledWith(authUrl);
+      });
+    }
+  );
 
   test('keeps the current page as oauth redirect in local workspaces', async () => {
     workspaceState.flavour = 'local';
