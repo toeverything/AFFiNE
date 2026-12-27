@@ -121,7 +121,7 @@ internal class AffineInputConnection(
                 replay.clearExternalRegion()
                 // HeliBoard deletes the last letter of a word with an empty commit.
                 if (committedText.isEmpty()) {
-                    val result = applyComposingText(committedText)
+                    val result = applyComposingText(committedText, newCursorPosition)
                     resetComposingText()
                     return result
                 }
@@ -135,7 +135,7 @@ internal class AffineInputConnection(
                 return super.commitText(text, newCursorPosition)
             }
 
-            val result = applyComposingText(committedText)
+            val result = applyComposingText(committedText, newCursorPosition)
             resetComposingText()
             return result
         }
@@ -269,17 +269,25 @@ internal class AffineInputConnection(
         return super.sendKeyEvent(event)
     }
 
-    private fun applyComposingText(nextText: String): Boolean {
+    private fun applyComposingText(nextText: String, newCursorPosition: Int = 1): Boolean {
         val previousText = composingText
-        val prefixLength = commonPrefixLength(previousText, nextText)
+        // Only a commit carries a cursor position, and the common prefix is left in place,
+        // so a replacement asking for anything but the default is re-committed whole.
+        val prefixLength =
+            if (newCursorPosition == 1) commonPrefixLength(previousText, nextText) else 0
         val deleteCount = previousText.length - prefixLength
         val insertText = nextText.substring(prefixLength)
 
-        if (deleteCount > 0) {
-            super.deleteSurroundingText(deleteCount, 0)
+        if (deleteCount > 0 && !super.deleteSurroundingText(deleteCount, 0)) {
+            // Nothing was removed, so the composing text still describes the editor.
+            return false
         }
-        if (insertText.isNotEmpty()) {
-            super.commitText(insertText, 1)
+        // Until the insertion succeeds the editor holds the common prefix alone.
+        composingText = nextText.substring(0, prefixLength)
+        isComposingTextActive = composingText.isNotEmpty()
+
+        if (insertText.isNotEmpty() && !super.commitText(insertText, newCursorPosition)) {
+            return false
         }
 
         composingText = nextText
