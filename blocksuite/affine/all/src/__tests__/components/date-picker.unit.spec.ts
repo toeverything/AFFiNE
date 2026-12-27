@@ -1,7 +1,7 @@
-import { DatePicker, effects } from '@blocksuite/affine-components/date-picker';
-import { afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { DatePicker, effects } from "@blocksuite/affine-components/date-picker";
+import { afterEach, beforeAll, describe, expect, test } from "vitest";
 
-describe('date picker', () => {
+describe("date picker", () => {
   beforeAll(() => {
     effects();
   });
@@ -20,53 +20,54 @@ describe('date picker', () => {
       picker.shadowRoot?.querySelector<HTMLElement>(selector)?.click();
       await picker.updateComplete;
     };
-    const shown = () => `${picker.monthLabel} ${picker.yearLabel}`;
+    const shown = () =>
+      `${picker.monthLabel} ${picker.date}, ${picker.yearLabel}`;
 
     return { picker, click, shown };
   }
 
-  test('next month does not skip a shorter month', async () => {
+  test("next month does not skip a shorter month", async () => {
     const { click, shown } = await createDatePicker(new Date(2027, 0, 31));
 
     await click('[aria-label="next month"]');
-    expect(shown()).toBe('Feb 2027');
+    expect(shown()).toBe("Feb 28, 2027");
     await click('[aria-label="next month"]');
-    expect(shown()).toBe('Mar 2027');
+    expect(shown()).toBe("Mar 28, 2027");
   });
 
-  test('previous month moves to a shorter month', async () => {
+  test("previous month moves to a shorter month", async () => {
     const { click, shown } = await createDatePicker(new Date(2026, 11, 31));
 
     await click('[aria-label="previous month"]');
-    expect(shown()).toBe('Nov 2026');
+    expect(shown()).toBe("Nov 30, 2026");
   });
 
-  test('next month moves across the year', async () => {
+  test("next month moves across the year", async () => {
     const { click, shown } = await createDatePicker(new Date(2026, 11, 31));
 
     await click('[aria-label="next month"]');
-    expect(shown()).toBe('Jan 2027');
+    expect(shown()).toBe("Jan 31, 2027");
   });
 
-  test('selects a shorter month in the month selector', async () => {
+  test("selects a shorter month in the month selector", async () => {
     const { picker, click, shown } = await createDatePicker(
-      new Date(2026, 11, 31)
+      new Date(2026, 11, 31),
     );
 
     picker.toggleMonthSelector();
     await picker.updateComplete;
     await click('.month-cell[aria-label="Feb"]');
-    expect(shown()).toBe('Feb 2026');
+    expect(shown()).toBe("Feb 28, 2026");
   });
 
-  test('keeps February when selecting a non-leap year', async () => {
+  test("keeps February when selecting a non-leap year", async () => {
     const { picker, click, shown } = await createDatePicker(
-      new Date(2028, 1, 29)
+      new Date(2028, 1, 29),
     );
 
     picker.toggleYearSelector();
     await picker.updateComplete;
     await click('.year-cell[aria-label="2027"]');
-    expect(shown()).toBe('Feb 2027');
+    expect(shown()).toBe("Feb 28, 2027");
   });
 });
