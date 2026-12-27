@@ -1,6 +1,7 @@
 import { skipOnboarding, test } from '@affine-test/kit/playwright';
 import {
   createRandomUser,
+  deleteUser,
   enableCloudWorkspaceFromShareButton,
   enableShare,
   loginUser,
@@ -24,6 +25,12 @@ let user: {
 test.beforeEach(async ({ page }) => {
   user = await createRandomUser();
   await loginUser(page, user);
+});
+
+test.afterEach(async () => {
+  if (user?.email) {
+    await deleteUser(user.email);
+  }
 });
 
 test('can enable share page', async ({ page, browser }) => {

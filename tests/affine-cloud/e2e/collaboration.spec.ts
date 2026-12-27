@@ -2,6 +2,7 @@ import { Path, skipOnboarding, test } from '@affine-test/kit/playwright';
 import {
   addUserToWorkspace,
   createRandomUser,
+  deleteUser,
   enableCloudWorkspace,
   loginUser,
 } from '@affine-test/kit/utils/cloud';
@@ -21,10 +22,22 @@ let user: {
   email: string;
   password: string;
 };
+let extraUserEmails: string[] = [];
 
 test.beforeEach(async ({ page }) => {
+  extraUserEmails = [];
   user = await createRandomUser();
   await loginUser(page, user);
+});
+
+test.afterEach(async () => {
+  for (const email of extraUserEmails) {
+    await deleteUser(email);
+  }
+  extraUserEmails = [];
+  if (user?.email) {
+    await deleteUser(user.email);
+  }
 });
 
 // SKIP until BS-671 fix
@@ -46,6 +59,7 @@ test.skip('can collaborate with other user and name should display when editing'
   // format: http://localhost:8080/workspace/${workspaceId}/xxx
   const workspaceId = currentUrl.split('/')[4];
   const userB = await createRandomUser();
+  extraUserEmails.push(userB.email);
   const context = await browser.newContext();
   await skipOnboarding(context);
   const page2 = await context.newPage();

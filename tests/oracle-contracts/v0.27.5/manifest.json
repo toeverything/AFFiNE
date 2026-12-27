@@ -1,6 +1,6 @@
 {
   "version": "0.27.5",
-  "sourceSha256": "21b7663bad6342429e87472d2f6e1898cc56f9eb38f16df39c0decf0486abdb3",
+  "sourceSha256": "9eda4a15becf9f0dc2a95c6c737e4942dc59fd6e2e2d08587fdb37c1c6ceb934",
   "counts": {
     "sdlLines": 3149,
     "sdlDefinitions": 342,
@@ -2195,7 +2195,7 @@
     },
     {
       "file": "packages/common/graphql/src/schema.ts",
-      "sha256": "264d844968f9bc50f4610cda8a3fba5fa496f526200416d641180dac76f24e3b"
+      "sha256": "31868f39979df135efa86de369701dc7b178ef05035c22e0b4d93f915a573033"
     },
     {
       "file": "packages/common/realtime/src/index.ts",
@@ -2221,7 +2221,7 @@
     },
     {
       "file": "schema-audit.json",
-      "sha256": "91574021a768aa07afed7059eae71eb1297830131cd486dd09dd587e6ddd17ab"
+      "sha256": "8762d202e2be0db0e120af5739b58732c76d7ba7876acbc56a2ca475ce8ef849"
     },
     {
       "file": "error-catalog.json",

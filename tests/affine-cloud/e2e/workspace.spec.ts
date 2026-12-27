@@ -1,6 +1,7 @@
 import { test } from '@affine-test/kit/playwright';
 import {
   createRandomUser,
+  deleteUser,
   enableCloudWorkspace,
   loginUser,
 } from '@affine-test/kit/utils/cloud';
@@ -23,6 +24,12 @@ let user: {
 test.beforeEach(async ({ page }) => {
   user = await createRandomUser();
   await loginUser(page, user);
+});
+
+test.afterEach(async () => {
+  if (user?.email) {
+    await deleteUser(user.email);
+  }
 });
 
 test('should transform local favorites data', async ({ page }) => {

@@ -1,6 +1,7 @@
 import { test } from '@affine-test/kit/playwright';
 import {
   createRandomUser,
+  deleteUser,
   enableCloudWorkspace,
   loginUser,
 } from '@affine-test/kit/utils/cloud';
@@ -23,6 +24,12 @@ test.describe('comments', () => {
   test.beforeEach(async ({ page }) => {
     user = await createRandomUser();
     await loginUser(page, user);
+  });
+
+  test.afterEach(async () => {
+    if (user?.email) {
+      await deleteUser(user.email);
+    }
   });
 
   test('can create and display a comment on selected text', async ({

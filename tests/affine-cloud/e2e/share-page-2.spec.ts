@@ -2,6 +2,7 @@ import { skipOnboarding, test } from '@affine-test/kit/playwright';
 import { importAttachment } from '@affine-test/kit/utils/attachment';
 import {
   createRandomUser,
+  deleteUser,
   enableCloudWorkspaceFromShareButton,
   enableShare,
   loginUser,
@@ -27,6 +28,12 @@ let user: {
 test.beforeEach(async ({ page }) => {
   user = await createRandomUser();
   await loginUser(page, user);
+});
+
+test.afterEach(async () => {
+  if (user?.email) {
+    await deleteUser(user.email);
+  }
 });
 
 test('The reference links in the shared page should be accessible normally and can go back and forward', async ({

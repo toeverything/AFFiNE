@@ -104,3 +104,11 @@ storageState.json
 /.playwright-browsers/
 **/.vitest-attachments/
 /blocksuite/framework/std/src/__tests__/gfx/__screenshots__/
+/packages/frontend/target/
+/packages/frontend/artifacts/
+/packages/frontend/hosts/web/assets/*.wasm
+/packages/frontend/hosts/web/assets/fonts/*.ttf
+/blocksuite/crates/playground/web/assets/
+/blocksuite/crates/playground/web/pkg/
+/blocksuite/crates/playground/web/wasm-scalar-rpc.js
+/blocksuite/crates/playground/web/workers/

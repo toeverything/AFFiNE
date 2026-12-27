@@ -1,6 +1,7 @@
 import { test } from '@affine-test/kit/playwright';
 import {
   createRandomUser,
+  deleteUser,
   enableCloudWorkspace,
   loginUser,
 } from '@affine-test/kit/utils/cloud';
@@ -55,6 +56,12 @@ test.describe('login first', () => {
   test.beforeEach(async ({ page }) => {
     user = await createRandomUser();
     await loginUser(page, user);
+  });
+
+  test.afterEach(async () => {
+    if (user?.email) {
+      await deleteUser(user.email);
+    }
   });
 
   test('exit successfully and re-login', async ({ page }) => {
