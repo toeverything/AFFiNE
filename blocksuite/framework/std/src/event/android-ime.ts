@@ -2,6 +2,8 @@ import { IS_ANDROID } from '@blocksuite/global/env';
 
 type AndroidIMEBridge = {
   getProtocolVersion?: () => number;
+  onCompositionStart?: () => void;
+  onCompositionEnd?: () => void;
   finishComposingSession?: () => void;
   finishDeleteSession?: () => void;
   setEditorFocused?: (focused: boolean) => void;

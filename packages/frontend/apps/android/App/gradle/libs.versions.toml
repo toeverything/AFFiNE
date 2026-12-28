@@ -10,6 +10,7 @@ androidx-core-splashscreen     = "1.2.0"
 androidx-datastore-preferences = "1.2.0-alpha02"
 androidx-espresso-core         = "3.7.0"
 androidx-junit                 = "1.3.0"
+androidx-test-rules            = "1.7.0"
 androidx-lifecycle-compose     = "2.9.0"
 androidx-material3             = "1.3.1"
 androidx-navigation            = "2.9.0"
@@ -62,6 +63,7 @@ androidx-core-splashscreen          = { module = "androidx.core:core-splashscree
 androidx-datastore-preferences      = { module = "androidx.datastore:datastore-preferences", version.ref = "androidx-datastore-preferences" }
 androidx-espresso-core              = { module = "androidx.test.espresso:espresso-core", version.ref = "androidx-espresso-core" }
 androidx-junit                      = { module = "androidx.test.ext:junit", version.ref = "androidx-junit" }
+androidx-test-rules                 = { module = "androidx.test:rules", version.ref = "androidx-test-rules" }
 androidx-lifecycle-runtime-compose  = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "androidx-lifecycle-compose" }
 androidx-lifecycle-viewModelCompose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "androidx-lifecycle-compose" }
 androidx-navigation-compose         = { module = "androidx.navigation:navigation-compose", version.ref = "androidx-navigation" }

@@ -11,16 +11,19 @@ class AffineEditorWebView(
     context: Context,
     attrs: AttributeSet,
 ) : CapacitorWebView(context, attrs) {
-    private val imeState = AndroidImeState()
+    @Volatile
+    private var inputConnection: AffineInputConnection? = null
+    @Volatile
+    private var editorFocused = false
     private var imeBridgeInstalled = false
     @Volatile
     private var isTrustedPage = false
 
     private val imeBridge = AffineImeBridge(
         isTrustedPage = { this.isTrustedPage },
-        clearComposingState = { imeState.nextClearRequestGeneration() },
         requestRestartInput = ::requestRestartInput,
-        onEditorFocusedChanged = { focused -> imeState.editorFocused = focused },
+        inputConnection = { inputConnection },
+        onEditorFocusedChanged = { focused -> editorFocused = focused },
     )
 
     fun updateAndroidIMEBridge(url: String?, expectedOrigin: String?) {
@@ -38,43 +41,29 @@ class AffineEditorWebView(
             isTrustedPage = false
             imeBridgeInstalled = false
             removeJavascriptInterface(AFFINE_IME_BRIDGE_NAME)
-            imeState.editorFocused = false
+            editorFocused = false
         }
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
-        val connection = super.onCreateInputConnection(outAttrs) ?: return null
-        return AffineInputConnection(
-            connection,
-            imeState,
-            dispatchDeleteBackward = {
-                dispatchAndroidEditorInput(this, AndroidImeInputType.BACKWARD_DELETE)
-            },
-            dispatchDeleteForward = {
-                dispatchAndroidEditorInput(this, AndroidImeInputType.FORWARD_DELETE)
-            },
-        )
+        removeCallbacks(restartInput)
+        inputConnection = super.onCreateInputConnection(outAttrs)?.let { connection ->
+            AffineInputConnection(connection, { editorFocused }) { direction ->
+                dispatchAndroidEditorInput(this, direction)
+            }
+        }
+        return inputConnection
+    }
+
+    private val restartInput = Runnable {
+        if (isTrustedPage && inputConnection?.composing == false) {
+            val manager = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            manager?.restartInput(this)
+        }
     }
 
     private fun requestRestartInput(delayMs: Long) {
-        val restartGeneration = imeState.nextRestartGeneration()
-        if (delayMs <= 0L) {
-            post { restartInput() }
-            return
-        }
-
-        postDelayed(
-            {
-                if (restartGeneration != imeState.restartInputGeneration) return@postDelayed
-                restartInput()
-            },
-            delayMs,
-        )
-    }
-
-    private fun restartInput() {
-        val inputMethodManager =
-            context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        inputMethodManager?.restartInput(this)
+        removeCallbacks(restartInput)
+        postDelayed(restartInput, delayMs)
     }
 }

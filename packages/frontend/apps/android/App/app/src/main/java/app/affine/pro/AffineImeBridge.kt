@@ -33,8 +33,8 @@ internal fun isTrustedAffineOrigin(url: String?, expectedOrigin: String?): Boole
 
 internal class AffineImeBridge(
     private val isTrustedPage: () -> Boolean,
-    private val clearComposingState: () -> Unit,
     private val requestRestartInput: (Long) -> Unit,
+    private val inputConnection: () -> AffineInputConnection?,
     private val onEditorFocusedChanged: (Boolean) -> Unit,
 ) {
     @JavascriptInterface
@@ -43,9 +43,18 @@ internal class AffineImeBridge(
     }
 
     @JavascriptInterface
+    fun onCompositionStart() {
+        if (isTrustedPage()) inputConnection()?.onCompositionStart()
+    }
+
+    @JavascriptInterface
+    fun onCompositionEnd() {
+        if (isTrustedPage()) inputConnection()?.onCompositionEnd()
+    }
+
+    @JavascriptInterface
     fun finishComposingSession() {
         if (!isTrustedPage()) return
-        clearComposingState()
         requestRestartInput(0L)
     }
 
@@ -58,6 +67,7 @@ internal class AffineImeBridge(
     @JavascriptInterface
     fun setEditorFocused(focused: Boolean) {
         if (isTrustedPage()) {
+            if (!focused) inputConnection()?.onEditorBlurred()
             onEditorFocusedChanged(focused)
         }
     }

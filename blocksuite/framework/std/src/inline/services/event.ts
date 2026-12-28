@@ -6,7 +6,7 @@ import {
   getAndroidIMEBridge,
   isAndroidIME,
 } from '../../event/android-ime.js';
-import { INLINE_ROOT_ATTR } from '../consts.js';
+import { INLINE_ROOT_ATTR, ZERO_WIDTH_FOR_EMPTY_LINE } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
 import type { InlineRange } from '../types.js';
 import {
@@ -33,12 +33,11 @@ declare global {
 }
 
 export class EventService<TextAttributes extends BaseTextAttributes> {
-  private _compositionInlineRange: InlineRange | null = null;
-
-  // Whether _compositionInlineRange came from the composition's target range.
-  private _compositionRangeFromTarget = false;
-
-  private _isComposing = false;
+  private _composition: {
+    selection: InlineRange | null;
+    hasInput: boolean;
+    target?: InlineRange | null;
+  } | null = null;
 
   private _pendingAndroidInput: Promise<void> | null = null;
 
@@ -71,18 +70,14 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }, 0);
   };
 
-  private readonly _finishAndroidBeforeInput = (
-    inputType: string,
-    data: string | null
-  ) => {
+  private readonly _finishAndroidBeforeInput = (inputType: string) => {
     const isDelete =
       inputType === 'deleteContentBackward' ||
       inputType === 'deleteContentForward';
     if (
       isDelete ||
       inputType === 'insertParagraph' ||
-      inputType === 'insertLineBreak' ||
-      (inputType === 'insertText' && (data === ' ' || data === '\n'))
+      inputType === 'insertLineBreak'
     ) {
       this._finishAndroidComposingSession(isDelete);
     }
@@ -130,11 +125,31 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     const rootElement = this.editor.rootElement;
     if (!rootElement) return;
 
+    if (event.isComposing || event.inputType === 'insertCompositionText') {
+      // Only the first event refers to the document before the IME changed the DOM.
+      // Later ranges cover the preedit, even if the first event had no target.
+      if (
+        this._composition &&
+        event.inputType === 'insertCompositionText' &&
+        this._composition.target === undefined &&
+        this._ownsCompositionEvent(event, range)
+      ) {
+        this._composition.target = this._getTargetInlineRange(event);
+        if (
+          !this._composition.selection &&
+          range &&
+          this._isRangeCompletelyInRoot(range)
+        ) {
+          this._composition.selection = this.editor.toInlineRange(range);
+        }
+      }
+      return;
+    }
+    this._clearComposition();
     const androidIME = isAndroidIME();
     if (
       androidIME &&
       this._pendingAndroidInput &&
-      !this._isComposing &&
       event.target instanceof Node &&
       rootElement.contains(event.target) &&
       (!range || this._isRangeCompletelyInRoot(range))
@@ -160,28 +175,6 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       const otherNode = startInRoot ? range.endContainer : range.startContainer;
       const otherRoot = this._getClosestInlineRoot(otherNode);
       if (otherRoot && otherRoot !== rootElement) return;
-    }
-
-    if (this._isComposing) {
-      if (
-        event.inputType === 'insertCompositionText' &&
-        !this._compositionRangeFromTarget
-      ) {
-        // The first insertCompositionText targets the range the composition
-        // replaces, before the DOM has changed. The caret is no substitute:
-        // Gecko keeps it at the end of the composing text.
-        const targetInlineRange = this._getTargetInlineRange(event);
-        if (targetInlineRange) {
-          this._compositionInlineRange = targetInlineRange;
-          this._compositionRangeFromTarget = true;
-        } else if (androidIME) {
-          const compositionInlineRange = this.editor.toInlineRange(range);
-          if (compositionInlineRange) {
-            this._compositionInlineRange = compositionInlineRange;
-          }
-        }
-      }
-      return;
     }
 
     // Always prevent native DOM mutations inside inline editor. Browsers (notably
@@ -283,7 +276,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     const isDelete = isBackward || event.inputType === 'deleteContentForward';
     const apply = () => {
       if (androidBlockHandledInputs.has(event)) {
-        this._finishAndroidBeforeInput(event.inputType, event.data);
+        this._finishAndroidBeforeInput(event.inputType);
         return;
       }
 
@@ -377,7 +370,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     this.editor.slots.inputting.next(event.data ?? '');
 
     if (androidIME) {
-      this._finishAndroidBeforeInput(ctx.raw.inputType, ctx.data);
+      this._finishAndroidBeforeInput(ctx.raw.inputType);
     }
   };
 
@@ -412,8 +405,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     const isOutsideInlineText = (index: number) =>
       index < 0 || index >= this.editor.yTextLength;
 
-    this._isComposing = false;
-    this._compositionInlineRange = null;
+    this._clearComposition();
 
     // Let the Android bridge send a keydown at a text boundary.
     const isEmpty = this.editor.yTextLength === 0;
@@ -494,93 +486,148 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }
   };
 
+  private readonly _ownsCompositionEvent = (
+    event: Event,
+    range: Range | null
+  ) => {
+    const root =
+      event.target instanceof Node && this._getClosestInlineRoot(event.target);
+    return root
+      ? root === this.editor.rootElement
+      : !!range && this._isRangeCompletelyInRoot(range);
+  };
+
+  private readonly _clearComposition = () => {
+    if (!this._composition) return;
+    this._composition = null;
+    this.editor.rootElement
+      ?.querySelectorAll('[data-v-embed="true"]')
+      .forEach(embed => {
+        embed.setAttribute('contenteditable', 'false');
+      });
+    getAndroidIMEBridge()?.onCompositionEnd?.();
+  };
+
+  private readonly _compositionCaret = (range: Range) => {
+    const caret = this.editor.toInlineRange(range);
+    const node = range.startContainer;
+    // A preedit can share the placeholder's text node before the next render.
+    if (
+      caret &&
+      node instanceof Text &&
+      range.startOffset > 0 &&
+      node.length > 1 &&
+      node.data.startsWith(ZERO_WIDTH_FOR_EMPTY_LINE) &&
+      (isInEmptyLine(node) || isInEmbedGap(node))
+    ) {
+      caret.index--;
+    }
+    return caret;
+  };
+
   private readonly _onCompositionEnd = async (event: CompositionEvent) => {
-    this._isComposing = false;
-    const rangeFromTarget = this._compositionRangeFromTarget;
-    this._compositionRangeFromTarget = false;
-    if (!this.editor.rootElement || !this.editor.rootElement.isConnected) {
+    const composition = this._composition;
+    if (!composition) return;
+    const root = this.editor.rootElement;
+    // A shared editing host can deliver the end after selection moved elsewhere.
+    const owner =
+      event.target instanceof Node && this._getClosestInlineRoot(event.target);
+    if (owner && owner !== root) return;
+    this._clearComposition();
+    if (!root?.isConnected || this.editor.isReadonly) return;
+
+    const range = this.editor.getNativeRange();
+    const inRoot = range && this._isRangeCompletelyInRoot(range);
+    const { target, selection, hasInput } = composition;
+    const android = isAndroidIME();
+    if (android && target === undefined && !hasInput) {
+      if (inRoot) this._onSelectionChange();
+      this.editor.slots.inputting.next(event.data);
       return;
     }
 
-    const range = this.editor.rangeService.getNativeRange();
-    if (
-      this.editor.isReadonly ||
-      !range ||
-      !this._isRangeCompletelyInRoot(range)
-    )
-      return;
+    const caret =
+      android && hasInput && inRoot && range.collapsed
+        ? this._compositionCaret(range)
+        : null;
 
-    this.editor.rerenderWholeEditor();
-    await this.editor.waitForUpdate();
+    // Rendering normally restores the model selection. A click or blur owns it now.
+    if (!inRoot) this.editor.rangeService.lockSyncInlineRange();
+    try {
+      this.editor.rerenderWholeEditor();
+      const next = this._commitComposition(event, target, selection, caret);
+      if (inRoot && next) this.editor.setInlineRange(next);
+      this.editor.slots.inputting.next(event.data ?? '');
+      if (!inRoot) await this.editor.waitForUpdate();
+    } finally {
+      if (!inRoot) this.editor.rangeService.unlockSyncInlineRange();
+    }
+  };
 
-    const inlineRange = this._compositionInlineRange;
-    if (!inlineRange) return;
-
-    event.preventDefault();
-
+  private readonly _commitComposition = (
+    event: CompositionEvent,
+    target: InlineRange | null | undefined,
+    selection: InlineRange | null,
+    caret: InlineRange | null
+  ): InlineRange | null => {
+    const inlineRange = target ?? selection;
+    if (!inlineRange) return null;
     const ctx: CompositionEndHookCtx<TextAttributes> = {
       inlineEditor: this.editor,
       raw: event,
-      inlineRange,
+      inlineRange: { ...inlineRange },
       data: event.data,
       attributes: {} as TextAttributes,
     };
     this.editor.hooks.compositionEnd?.(ctx);
-
-    const { inlineRange: newInlineRange, data: newData } = ctx;
-    if (newData && newData.length > 0) {
-      this.editor.insertText(newInlineRange, newData, ctx.attributes);
-      this.editor.setInlineRange({
-        index: newInlineRange.index + newData.length,
-        length: 0,
-      });
-    } else if (rangeFromTarget && newInlineRange.length > 0) {
-      // The IME emptied a composition that had taken over existing text,
-      // e.g. a re-opened word backspaced away.
-      this.editor.deleteText(newInlineRange);
-      this.editor.setInlineRange({ index: newInlineRange.index, length: 0 });
+    const { inlineRange: replacement, data } = ctx;
+    if (!this.editor.isValidInlineRange(replacement)) return null;
+    if (data) {
+      this.editor.insertText(replacement, data, ctx.attributes);
+    } else if (target && replacement.length > 0) {
+      this.editor.deleteText(replacement);
+    } else {
+      return null;
     }
 
-    this.editor.slots.inputting.next(event.data ?? '');
-    this._finishAndroidComposingSession(false);
+    return caret &&
+      data === event.data &&
+      isMaybeInlineRangeEqual(inlineRange, replacement) &&
+      this.editor.isValidInlineRange(caret)
+      ? caret
+      : { index: replacement.index + (data?.length ?? 0), length: 0 };
   };
 
   private readonly _onCompositionStart = (event: CompositionEvent) => {
-    this._isComposing = true;
-    this._compositionRangeFromTarget = false;
-    if (!this.editor.rootElement) return;
-    // embeds is not editable and it will break IME
-    const embeds = this.editor.rootElement.querySelectorAll(
-      '[data-v-embed="true"]'
-    );
-    embeds.forEach(embed => {
+    const root = this.editor.rootElement;
+    const range = this.editor.getNativeRange();
+    if (
+      !root ||
+      this.editor.isReadonly ||
+      !this._ownsCompositionEvent(event, range)
+    )
+      return;
+    root.querySelectorAll('[data-v-embed="true"]').forEach(embed => {
       embed.removeAttribute('contenteditable');
     });
-
-    const range = this.editor.rangeService.getNativeRange();
-    if (range) {
-      this._compositionInlineRange = this.editor.toInlineRange(range);
-    } else {
-      this._compositionInlineRange = null;
-    }
-
+    this._composition = {
+      selection:
+        range && this._isRangeCompletelyInRoot(range)
+          ? this.editor.toInlineRange(range)
+          : null,
+      hasInput: false,
+    };
+    getAndroidIMEBridge()?.onCompositionStart?.();
     this.editor.slots.inputting.next(event.data ?? '');
   };
 
   private readonly _onCompositionUpdate = (event: CompositionEvent) => {
-    if (!this.editor.rootElement || !this.editor.rootElement.isConnected) {
-      return;
-    }
-
-    const range = this.editor.rangeService.getNativeRange();
     if (
-      this.editor.isReadonly ||
-      !range ||
-      !this._isRangeCompletelyInRoot(range)
-    )
-      return;
-
-    this.editor.slots.inputting.next(event.data ?? '');
+      this._composition &&
+      this._ownsCompositionEvent(event, this.editor.getNativeRange())
+    ) {
+      this.editor.slots.inputting.next(event.data ?? '');
+    }
   };
 
   private readonly _onKeyDown = (event: KeyboardEvent) => {
@@ -662,7 +709,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     if (!rootElement) return;
 
     const previousInlineRange = this.editor.getInlineRange();
-    if (this._isComposing) {
+    if (this._composition) {
       return;
     }
 
@@ -723,6 +770,14 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       return;
     }
 
+    this.editor.disposables.add({ dispose: this._clearComposition });
+    this.editor.disposables.addFromEvent(eventSource, 'input', event => {
+      if (
+        this._composition &&
+        this._ownsCompositionEvent(event, this.editor.getNativeRange())
+      )
+        this._composition.hasInput = true;
+    });
     this.editor.disposables.addFromEvent(eventSource, 'beforeinput', e => {
       this._onBeforeInput(e).catch(console.error);
     });
@@ -774,7 +829,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
   };
 
   get isComposing() {
-    return this._isComposing;
+    return this._composition !== null;
   }
 
   constructor(readonly editor: InlineEditor<TextAttributes>) {}
