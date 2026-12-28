@@ -15,6 +15,7 @@ internal class AffineInputConnection(
     private var handledClearRequestGeneration = state.clearRequestGeneration
     private var composingText = ""
     private var isComposingTextActive = false
+    private var isCompositionInEditor = false
     private var isConsumingDeleteKeyEvent = false
 
     private val replay = ImeReplayController(
@@ -25,6 +26,7 @@ internal class AffineInputConnection(
 
     override fun setComposingRegion(start: Int, end: Int): Boolean {
         consumeClearRequest()
+        if (isCompositionInEditor) return super.setComposingRegion(start, end)
         val region = getRegionSnapshot(start, end)
 
         val nextComposingText = replay.updateComposingRegion(
@@ -46,6 +48,14 @@ internal class AffineInputConnection(
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         consumeClearRequest()
+        // CJK keyboards abandon a composition the editor does not hold, so pass it through
+        // until it ends.
+        if (isCompositionInEditor || isCjkComposingText(text)) {
+            resetComposingText()
+            replay.clearExternalRegion()
+            isCompositionInEditor = true
+            return super.setComposingText(text, newCursorPosition)
+        }
         val nextText = text?.toString() ?: ""
 
         // Past the replay window the heuristics below would drop a region and insert nextText
@@ -80,6 +90,10 @@ internal class AffineInputConnection(
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         consumeClearRequest()
+        if (isCompositionInEditor) {
+            resetComposingText()
+            return super.commitText(text, newCursorPosition)
+        }
         val committedText = text?.toString() ?: ""
 
         if (
@@ -328,6 +342,7 @@ internal class AffineInputConnection(
     private fun resetComposingText() {
         composingText = ""
         isComposingTextActive = false
+        isCompositionInEditor = false
     }
 
     private fun consumeClearRequest(skipNativeFinish: Boolean = false) {
@@ -422,4 +437,31 @@ internal class AffineInputConnection(
             index
         }
     }
+}
+
+private val FULLWIDTH_FORMS = Character.UnicodeBlock.HALFWIDTH_AND_FULLWIDTH_FORMS
+
+private val CJK_SCRIPTS = setOf(
+    Character.UnicodeScript.HAN,
+    Character.UnicodeScript.HIRAGANA,
+    Character.UnicodeScript.KATAKANA,
+    Character.UnicodeScript.HANGUL,
+    Character.UnicodeScript.BOPOMOFO,
+)
+
+// Gboard and FUTO compose romaji as fullwidth letters.
+internal fun isCjkComposingText(text: CharSequence?): Boolean {
+    if (text == null) return false
+    var i = 0
+    while (i < text.length) {
+        val codePoint = Character.codePointAt(text, i)
+        if (
+            Character.UnicodeScript.of(codePoint) in CJK_SCRIPTS ||
+                Character.UnicodeBlock.of(codePoint) == FULLWIDTH_FORMS
+        ) {
+            return true
+        }
+        i += Character.charCount(codePoint)
+    }
+    return false
 }
