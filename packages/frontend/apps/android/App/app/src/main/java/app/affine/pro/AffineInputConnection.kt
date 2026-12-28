@@ -31,7 +31,8 @@ internal class AffineInputConnection(
             region.text,
             composingText,
             isComposingTextActive,
-            regionEndCursor = region.endCursor,
+            regionStart = region.start,
+            cursor = region.cursor,
         )
         if (nextComposingText != null) {
             composingText = nextComposingText
@@ -50,16 +51,12 @@ internal class AffineInputConnection(
         // Past the replay window the heuristics below would drop a region and insert nextText
         // after it. HeliBoard re-marks a word after a paragraph merge and then shrinks it on
         // backspace with setComposingText, so replace the region instead.
-        if (!isComposingTextActive && replay.isExternalRegionPastReplayWindow()) {
-            val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
-                super.getTextBeforeCursor(length, 0)
-            }
-            if (regionText != null) {
-                composingText = regionText
-                isComposingTextActive = true
-                replay.clearExternalRegion()
-                return applyComposingText(nextText)
-            }
+        if (
+            !isComposingTextActive &&
+                replay.isExternalRegionPastReplayWindow() &&
+                adoptExternalRegionAtCursor()
+        ) {
+            return applyComposingText(nextText)
         }
 
         if (replay.shouldAdoptExternalRegionForReplacement(nextText)) {
@@ -111,20 +108,16 @@ internal class AffineInputConnection(
 
         // A commit after setComposingRegion replaces that region. Separators keep their append
         // semantics, as they do for an active composition below.
-        if (!isComposingTextActive && !isWordBoundaryCommit(committedText)) {
-            val regionText = replay.externalRegionAtCursor(::getCursor) { length ->
-                super.getTextBeforeCursor(length, 0)
-            }
-            if (regionText != null) {
-                composingText = regionText
-                isComposingTextActive = true
-                replay.clearExternalRegion()
-                // HeliBoard deletes the last letter of a word with an empty commit.
-                if (committedText.isEmpty()) {
-                    val result = applyComposingText(committedText, newCursorPosition)
-                    resetComposingText()
-                    return result
-                }
+        if (
+            !isComposingTextActive &&
+                !isWordBoundaryCommit(committedText) &&
+                adoptExternalRegionAtCursor()
+        ) {
+            // HeliBoard deletes the last letter of a word with an empty commit.
+            if (committedText.isEmpty()) {
+                val result = applyComposingText(committedText, newCursorPosition)
+                resetComposingText()
+                return result
             }
         }
 
@@ -269,6 +262,24 @@ internal class AffineInputConnection(
         return super.sendKeyEvent(event)
     }
 
+    // Adopts the region from setComposingRegion as the composing text. Composing text ends at
+    // the cursor, so a cursor inside the region is first moved to its end.
+    private fun adoptExternalRegionAtCursor(): Boolean {
+        val region = replay.externalRegionAtCursor(
+            cursor = ::getCursor,
+            textBeforeCursor = { length -> super.getTextBeforeCursor(length, 0) },
+            textAfterCursor = { length -> super.getTextAfterCursor(length, 0) },
+        ) ?: return false
+        if (region.cursor != region.end && !super.setSelection(region.end, region.end)) {
+            return false
+        }
+
+        composingText = region.text
+        isComposingTextActive = true
+        replay.clearExternalRegion()
+        return true
+    }
+
     private fun applyComposingText(nextText: String, newCursorPosition: Int = 1): Boolean {
         val previousText = composingText
         // Only a commit carries a cursor position, and the common prefix is left in place,
@@ -337,10 +348,10 @@ internal class AffineInputConnection(
         super.finishComposingText()
     }
 
-    private class RegionSnapshot(val text: String, val endCursor: Int)
+    private class RegionSnapshot(val text: String, val start: Int, val cursor: Int)
 
     private fun getRegionSnapshot(start: Int, end: Int): RegionSnapshot {
-        val empty = RegionSnapshot("", ImeReplayController.NO_CURSOR)
+        val empty = RegionSnapshot("", ImeReplayController.NO_CURSOR, ImeReplayController.NO_CURSOR)
         if (start < 0 || end <= start) return empty
 
         val extractedText = getExtractedTextOrNull() ?: return empty
@@ -349,8 +360,7 @@ internal class AffineInputConnection(
         val localEnd = end - extractedText.startOffset
         if (localStart < 0 || localEnd > text.length) return empty
 
-        val endCursor = if (getCursor(extractedText) == end) end else ImeReplayController.NO_CURSOR
-        return RegionSnapshot(text.substring(localStart, localEnd), endCursor)
+        return RegionSnapshot(text.substring(localStart, localEnd), start, getCursor(extractedText))
     }
 
     private fun getCursor(): Int {
