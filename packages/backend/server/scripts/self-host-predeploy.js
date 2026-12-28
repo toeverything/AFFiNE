@@ -43,16 +43,37 @@ function prepare() {
   }
 }
 
-function runStep(command, label, exec) {
+export function getPrismaMigrationDatabaseUrl(databaseUrl) {
+  const url = new URL(databaseUrl);
+  const sslmode = url.searchParams.get('sslmode');
+
+  if (sslmode !== 'verify-full') {
+    return databaseUrl;
+  }
+
+  url.searchParams.set('sslmode', 'require');
+  url.searchParams.set('sslaccept', 'strict');
+
+  const sslrootcert = url.searchParams.get('sslrootcert');
+
+  if (sslrootcert && !url.searchParams.has('sslcert')) {
+    url.searchParams.set('sslcert', sslrootcert);
+    url.searchParams.delete('sslrootcert');
+  }
+
+  return url.toString();
+}
+
+function runStep(command, label, exec, env = process.env) {
   console.log(label);
   exec(command, {
     encoding: 'utf-8',
-    env: process.env,
+    env,
     stdio: 'inherit',
   });
 }
 
-function fixFailedMigrations(exec) {
+function fixFailedMigrations(exec, env = process.env) {
   console.log('fixing failed migrations.');
   const maybeFailedMigrations = [
     '20250521083048_fix_workspace_embedding_chunk_primary_key',
@@ -62,7 +83,7 @@ function fixFailedMigrations(exec) {
     try {
       exec(`yarn prisma migrate resolve --rolled-back ${migration}`, {
         encoding: 'utf-8',
-        env: process.env,
+        env,
         stdio: 'pipe',
       });
       console.log(`migration [${migration}] has been rolled back.`);
@@ -94,13 +115,25 @@ export function runSelfHostPredeploy({
   exec = execSync,
 } = {}) {
   prepareConfig();
-  fixFailedMigrations(exec);
+  const prismaMigrationEnv = { ...process.env };
+
+  if (prismaMigrationEnv.DATABASE_URL) {
+    prismaMigrationEnv.DATABASE_URL = getPrismaMigrationDatabaseUrl(
+      prismaMigrationEnv.DATABASE_URL
+    );
+  }
+  fixFailedMigrations(exec, prismaMigrationEnv);
   runStep(
     'yarn cli admit-legacy-context-blobs',
     'admitting legacy context blobs.',
     exec
   );
-  runStep('yarn prisma migrate deploy', 'running prisma migrations.', exec);
+  runStep(
+    'yarn prisma migrate deploy',
+    'running prisma migrations.',
+    exec,
+    prismaMigrationEnv
+  );
   runStep('yarn cli run', 'running data migrations.', exec);
   runStep('yarn cli validate-cutover', 'validating canonical cutover.', exec);
 }
