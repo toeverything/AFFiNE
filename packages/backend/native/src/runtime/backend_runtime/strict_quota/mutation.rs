@@ -38,7 +38,7 @@ pub(in crate::runtime::backend_runtime) async fn load_command_quota_in(
     return Ok(None);
   };
   sqlx::query(if exclusive {
-    "SELECT id FROM users WHERE id=$1 FOR UPDATE"
+    "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE"
   } else {
     "SELECT id FROM users WHERE id=$1 FOR SHARE"
   })
@@ -47,7 +47,7 @@ pub(in crate::runtime::backend_runtime) async fn load_command_quota_in(
   .await
   .map_err(|error| RuntimeError::database("lock command quota owner", error))?;
   let workspace_exists = sqlx::query(if exclusive {
-    "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE"
+    "SELECT id FROM workspaces WHERE id=$1 FOR NO KEY UPDATE"
   } else {
     "SELECT id FROM workspaces WHERE id=$1 FOR SHARE"
   })

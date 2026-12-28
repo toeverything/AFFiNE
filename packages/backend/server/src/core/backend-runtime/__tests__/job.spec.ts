@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { Logger } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PrismaClient } from '@prisma/client';
 import ava, { TestFn } from 'ava';
@@ -22,28 +23,34 @@ import {
   type TestingModule,
 } from '../../../__tests__/utils';
 import {
+  Config,
+  ConfigFactory,
   CopilotSelectedSourcesFailed,
   CopilotSelectedSourcesLimitExceeded,
   CopilotSelectedSourcesProcessing,
   CopilotSelectedSourcesUnavailable,
   DocUpdateInvalid,
   EventBus,
+  metrics,
 } from '../../../base';
 import { Models } from '../../../models';
-import { ServerConfigHandle } from '../../../native';
+import {
+  type RuntimeEmbeddingWorkerMetrics,
+  ServerConfigHandle,
+} from '../../../native';
 import {
   DatabaseDocReader,
   DocStorageModule,
   DocStorageOptions,
 } from '../../doc';
 import { DocJobRunner } from '../../doc-jobs/job';
-import { StorageRuntimeProvider } from '../../storage-runtime';
 import {
   BackendRuntimeModule,
   BackendRuntimeProvider,
   BackendRuntimeWorkerModule,
 } from '../index';
 import {
+  BackendRuntimeEmbeddingJob,
   BackendRuntimeEmbeddingService,
   BackendRuntimeHousekeepingJob,
   BackendRuntimeSearchJob,
@@ -64,6 +71,7 @@ interface Context {
     cleanupExpiredRuntimeGates: Sinon.SinonStub;
     cleanupExpiredRollingQuota: Sinon.SinonStub;
     cleanupUnreferencedArtifacts: Sinon.SinonStub;
+    embeddingEnabled: Sinon.SinonStub;
     embeddingHealth: Sinon.SinonStub;
     syncEmbeddingState: Sinon.SinonStub;
     executeAuthSessionCommandV1: Sinon.SinonStub;
@@ -74,6 +82,85 @@ interface Context {
 }
 
 const test = ava.serial as TestFn<Context>;
+
+test('embedding reports per-Pod deltas and gates only the database sample', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const add = sandbox.stub();
+  const record = sandbox.stub();
+  sandbox.stub(metrics.embedding, 'counter').returns({ add });
+  sandbox.stub(metrics.embedding, 'gauge').returns({ record });
+  const stage = { count: 2, micros: 12000 };
+  const snap: RuntimeEmbeddingWorkerMetrics = {
+    enabled: true,
+    stages: {
+      probe: stage,
+      claim: stage,
+      materialize: stage,
+      provider: stage,
+      commit: stage,
+      gc: stage,
+    },
+    paused: false,
+    activeSlots: 2,
+    documents: 4,
+    chunks: 8,
+    projectionFailures: 0,
+    indexFailures: 1,
+    terminalFailures: 0,
+    errors: 0,
+    timeouts: 0,
+    backpressure: 1,
+  };
+  const rt = {
+    embeddingEnabled: sandbox.stub().returns(true),
+    setEmbeddingMetricsEnabled: sandbox.stub(),
+    embeddingWorkerMetrics: sandbox.stub().returns(snap),
+    putRuntimeGateIfAbsent: sandbox.stub().resolves(false),
+    embeddingQueueSample: sandbox
+      .stub()
+      .resolves({ oldestPendingSeconds: 19n, expiredLeases: 3n }),
+  };
+  const flags = { enabled: false };
+  const pod = () =>
+    new BackendRuntimeEmbeddingJob(
+      { metrics: flags } as Config,
+      rt as unknown as BackendRuntimeProvider
+    );
+  const first = pod();
+  await first.sampleQueue();
+  t.true(rt.setEmbeddingMetricsEnabled.calledOnceWithExactly(false));
+  t.true(
+    rt.embeddingWorkerMetrics.notCalled &&
+      rt.putRuntimeGateIfAbsent.notCalled &&
+      rt.embeddingQueueSample.notCalled
+  );
+
+  flags.enabled = true;
+  await first.sampleQueue();
+  t.true(add.calledWithExactly(2, { stage: 'probe' }));
+  t.true(record.calledWithExactly(6, { stage: 'gc' }));
+  t.true(rt.embeddingQueueSample.notCalled);
+  rt.embeddingWorkerMetrics.returns({
+    ...snap,
+    stages: { ...snap.stages, probe: { ...stage, count: 3, micros: 28000 } },
+  });
+  rt.putRuntimeGateIfAbsent.onSecondCall().resolves(true);
+  await first.sampleQueue();
+  t.true(add.calledWithExactly(1, { stage: 'probe' }));
+  t.true(record.calledWithExactly(16, { stage: 'probe' }));
+  t.true(record.calledWithExactly(19) && record.calledWithExactly(3));
+  add.resetHistory();
+  await pod().sampleQueue();
+  t.true(add.calledWithExactly(3, { stage: 'probe' }));
+  t.true(
+    rt.putRuntimeGateIfAbsent.alwaysCalledWithExactly(
+      'embedding:metrics:queue_counts',
+      25000
+    )
+  );
+  t.true(rt.embeddingQueueSample.calledOnce);
+});
 
 test.before(async t => {
   const snapshot = readFileSync(
@@ -87,6 +174,7 @@ test.before(async t => {
     cleanupExpiredRuntimeGates: Sinon.stub(),
     cleanupExpiredRollingQuota: Sinon.stub(),
     cleanupUnreferencedArtifacts: Sinon.stub(),
+    embeddingEnabled: Sinon.stub().returns(false),
     embeddingHealth: Sinon.stub().resolves({ enabled: true }),
     syncEmbeddingState: Sinon.stub(),
     executeAuthSessionCommandV1: Sinon.stub().resolves({}),
@@ -167,16 +255,383 @@ function createDocRunner(
     models,
     runtime,
     service,
-    module.get(StorageRuntimeProvider),
     module.get(DocStorageOptions),
-    module.get(EventBus)
+    module.get(EventBus),
+    module.get(Config)
   );
   return { runner, service };
 }
 
+test('document and search jobs sample only when metrics are enabled', async t => {
+  const { module, runtime, searchJob } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { runner } = createDocRunner(module, backend);
+  const sandbox = Sinon.createSandbox();
+  const factory = module.get(ConfigFactory);
+  const previous = factory.config.metrics.enabled;
+  t.teardown(() => {
+    factory.override({ metrics: { enabled: previous } });
+    runtime.searchEnabled.returns(false);
+    sandbox.restore();
+  });
+  const work = [
+    sandbox.stub(backend, 'runWorkspaceLifecycleMigrationsV1'),
+    sandbox.stub(runner, 'compactPendingDocUpdates'),
+    sandbox.stub(runner, 'syncEmbeddingDocuments'),
+    sandbox.stub(runner, 'fixEmptySummaries'),
+  ];
+  const count = sandbox.stub(runner, 'recordPendingDocUpdatesCount');
+  runtime.searchEnabled.returns(true);
+  for (const [step, enabled] of [false, true, false].entries()) {
+    factory.override({ metrics: { enabled } });
+    await runner.run();
+    t.true(work.every(stub => stub.callCount === step + 1));
+    t.is(await searchJob.reconcileProjection(7), 2);
+    t.true(runtime.reconcileSearchProjection.alwaysCalledWithExactly(7));
+    t.is(count.callCount, Number(step > 0));
+    t.is(runtime.searchStatus.callCount, Number(step > 0));
+  }
+});
+
+test('search reconciliation logs failure changes and recovery around shared backoff', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const warn = sandbox.stub(Logger.prototype, 'warn');
+  const log = sandbox.stub(Logger.prototype, 'log');
+  const add = sandbox.stub();
+  const record = sandbox.stub();
+  sandbox.stub(metrics.search, 'counter').returns({ add });
+  sandbox.stub(metrics.search, 'gauge').returns({ record });
+  sandbox.stub(metrics.search, 'histogram').returns({ record });
+  const runtime = {
+    searchEnabled: sandbox.stub().returns(true),
+    reconcileSearchProjection: sandbox
+      .stub()
+      .rejects(new Error('temporary\noutage')),
+    searchStatus: sandbox
+      .stub()
+      .resolves({ ready: true, state: 'active', retrying: true }),
+  };
+  const metricFlags = { enabled: true };
+  const job = new BackendRuntimeSearchJob(
+    runtime as unknown as BackendRuntimeProvider,
+    { metrics: metricFlags } as Config
+  );
+
+  t.is(await job.reconcileProjection(), 0);
+  t.true(
+    warn.calledOnceWithExactly(
+      'Search projection reconciliation failed: temporary outage'
+    )
+  );
+  t.true(record.calledWithExactly(1, { state: 'active' }));
+  runtime.searchStatus.rejects(new Error('status failed'));
+  t.is(await job.reconcileProjection(), 0);
+  t.true(warn.calledOnce);
+  t.true(add.alwaysCalledWithExactly(1));
+  t.is(add.callCount, 2);
+
+  runtime.reconcileSearchProjection.rejects(new Error('other error'));
+  t.is(await job.reconcileProjection(), 0);
+  t.true(warn.calledTwice);
+  runtime.reconcileSearchProjection.resolves(0);
+  runtime.searchStatus.resolves({
+    ready: true,
+    state: 'active',
+    retrying: true,
+  });
+  t.is(await job.reconcileProjection(), 0);
+  t.true(log.notCalled);
+  metricFlags.enabled = false;
+  for (const state of ['failed', 'missing']) {
+    runtime.searchStatus.resolves({ ready: false, state, retrying: false });
+    t.is(await job.reconcileProjection(), 0);
+    t.true(log.notCalled);
+  }
+  runtime.searchStatus.resolves({
+    ready: true,
+    state: 'active',
+    retrying: false,
+  });
+  runtime.reconcileSearchProjection.resolves(2);
+  t.is(await job.reconcileProjection(), 2);
+  t.true(
+    log.calledOnceWithExactly('Backend runtime search projection recovered')
+  );
+});
+
+test('search reconciliation continuously drains backlog and stops cleanly on module destroy', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const reconcileSearchProjection = sandbox.stub();
+  reconcileSearchProjection.onCall(0).resolves(5);
+  reconcileSearchProjection.onCall(1).resolves(5);
+  reconcileSearchProjection.onCall(2).resolves(2);
+  const runtime = {
+    searchEnabled: sandbox.stub().returns(true),
+    reconcileSearchProjection,
+    searchStatus: sandbox
+      .stub()
+      .resolves({ ready: false, state: 'building', retrying: false }),
+  };
+  const job = new BackendRuntimeSearchJob(
+    runtime as unknown as BackendRuntimeProvider,
+    { metrics: { enabled: false } } as Config
+  );
+  t.is(await job.reconcileProjection(5), 12);
+  t.is(reconcileSearchProjection.callCount, 3);
+
+  const stopReconcile = sandbox.stub();
+  const stopJob = new BackendRuntimeSearchJob(
+    {
+      searchEnabled: sandbox.stub().returns(true),
+      reconcileSearchProjection: stopReconcile,
+      searchStatus: sandbox.stub().resolves({ ready: false }),
+    } as unknown as BackendRuntimeProvider,
+    { metrics: { enabled: false } } as Config
+  );
+  stopReconcile.callsFake(async () => {
+    stopJob.onModuleDestroy();
+    return 5;
+  });
+  t.is(await stopJob.reconcileProjection(5), 5);
+  t.is(stopReconcile.callCount, 1);
+  t.is(await stopJob.reconcileProjection(5), 0);
+  t.is(stopReconcile.callCount, 1);
+});
+
+test('search reconciliation records throughput, pending workspaces, and bulk metrics', async t => {
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const gauges = new Map<string, Sinon.SinonStub>();
+  sandbox.stub(metrics.search, 'counter').returns({ add: sandbox.stub() });
+  sandbox.stub(metrics.search, 'histogram').returns({ record: sandbox.stub() });
+  sandbox.stub(metrics.search, 'gauge').callsFake((name: string) => {
+    let record = gauges.get(name);
+    if (!record) {
+      record = sandbox.stub();
+      gauges.set(name, record);
+    }
+    return { record };
+  });
+
+  const searchStatus = sandbox.stub().resolves({
+    ready: false,
+    state: 'building',
+    retrying: false,
+    metrics: {
+      scanCursor: 500,
+      scanHighWater: 1000,
+      pendingWorkspaces: 420,
+      pendingPublications: 12,
+      gcBacklog: 0,
+      providerRequests: 33,
+      providerLatencyMicrosAvg: 1200,
+      bulkRequests: 17,
+      bulk413Splits: 2,
+      generationGcFailures: 0,
+      throughput: {
+        workspacesPerHour: 185000,
+        documentsPerSecond: 95.5,
+        etaSeconds: 8,
+      },
+      filterDrops: {
+        missingPublished: 0,
+        projectionMismatch: 0,
+        canonicalPermission: 0,
+      },
+    },
+  });
+  const runtime = {
+    searchEnabled: sandbox.stub().returns(true),
+    reconcileSearchProjection: sandbox.stub().resolves(10),
+    searchStatus,
+  };
+  const job = new BackendRuntimeSearchJob(
+    runtime as unknown as BackendRuntimeProvider,
+    { metrics: { enabled: true } } as Config
+  );
+
+  t.is(await job.reconcileProjection(100), 10);
+  t.true(gauges.get('pending_workspaces')?.calledWithExactly(420));
+  t.true(gauges.get('bulk_requests')?.calledWithExactly(17));
+  t.true(gauges.get('bulk_413_splits')?.calledWithExactly(2));
+  t.true(
+    gauges.get('throughput_workspaces_per_hour')?.calledWithExactly(185000)
+  );
+  t.true(
+    gauges.get('throughput_documents_per_second')?.calledWithExactly(95.5)
+  );
+  t.true(gauges.get('throughput_eta_seconds')?.calledWithExactly(8));
+
+  gauges.get('throughput_eta_seconds')?.resetHistory();
+  searchStatus.resolves({
+    ready: true,
+    state: 'active',
+    retrying: false,
+    metrics: {
+      pendingWorkspaces: 0,
+      throughput: {
+        workspacesPerHour: 0,
+        documentsPerSecond: 0,
+        etaSeconds: null,
+      },
+    },
+  });
+  t.is(await job.reconcileProjection(100), 10);
+  t.true(gauges.get('throughput_eta_seconds')?.notCalled);
+});
+
+test('summary repair batches each sid page and continues after a document error', async t => {
+  const { module } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { runner } = createDocRunner(module, backend);
+  const { workspace, doc } = module.get(Models);
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const page = Array.from({ length: 100 }, (_, i) => ({
+    id: `workspace-${i + 1}`,
+    sid: i + 1,
+  }));
+  const last = { id: 'workspace-101', sid: 101 };
+  const list = sandbox.stub(workspace, 'list');
+  const pages = [page, [last]] as Awaited<ReturnType<typeof workspace.list>>[];
+  list.resolves(pages[0]).onSecondCall().resolves(pages[1]);
+  const sources = [
+    [page[1].id, 'second'],
+    [page[0].id, 'first'],
+    [last.id, 'last'],
+  ].map(([workspaceId, docId]) => ({
+    workspaceId,
+    docId,
+    lifecycleChangedAt: null,
+  }));
+  const find = sandbox.stub(doc, 'findEmptySummaryDocs').resolves([]);
+  find.onFirstCall().resolves(sources.slice(0, 2));
+  find.onSecondCall().resolves(sources.slice(2));
+  const read = sandbox
+    .stub(module.get(DatabaseDocReader), 'getDocContent')
+    .resolves({ title: 'Title', summary: 'Summary' });
+  read.withArgs(page[0].id, 'first').rejects();
+  sandbox
+    .stub(doc, 'fillEmptySummary')
+    .resolves(false)
+    .onFirstCall()
+    .resolves(true);
+  for (const [cursor, workspaces, fixed] of [
+    [0, page, 1],
+    [100, [last], 0],
+    [0, page, 0],
+  ] as const) {
+    t.deepEqual(await runner.fixEmptySummaries(), {
+      scanned: workspaces.length,
+      fixed,
+    });
+    t.deepEqual(list.lastCall.args[0], { sid: { gt: cursor } });
+    t.deepEqual(
+      find.lastCall.args[0],
+      workspaces.map(({ id }) => id)
+    );
+  }
+  t.is(find.callCount, 3);
+  t.deepEqual(read.args, [
+    [page[0].id, 'first'],
+    [page[1].id, 'second'],
+    [last.id, 'last'],
+  ]);
+});
+
+test('compaction rotates past the first hundred failing documents', async t => {
+  const { module } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { runner } = createDocRunner(module, backend);
+  const { doc } = module.get(Models);
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  const first = Array.from({ length: 100 }, (_, index) => ({
+    workspaceId: 'workspace-1',
+    id: `doc-${String(index).padStart(3, '0')}`,
+    _count: 1,
+  }));
+  const last = { workspaceId: 'workspace-1', id: 'doc-100', _count: 1 };
+  const groups = sandbox.stub(doc, 'groupedUpdatesCount');
+  groups.onFirstCall().resolves(first);
+  groups.onSecondCall().resolves([last]);
+  groups.onThirdCall().resolves(first);
+  sandbox.stub(module.get(DocStorageOptions), 'historyMaxAge').resolves(0);
+  sandbox.stub(doc, 'getSnapshot').resolves(null);
+  const compact = sandbox
+    .stub(backend, 'compactPendingDocUpdates')
+    .rejects(new Error('fixture compaction failure'));
+  compact.withArgs(last.workspaceId, last.id).resolves({
+    lockAcquired: true,
+    workspaceId: last.workspaceId,
+    docId: last.id,
+    merged: true,
+    updatesMerged: 1,
+    historyCreated: false,
+  });
+  t.deepEqual(await runner.compactPendingDocUpdates(), {
+    scanned: 100,
+    merged: 0,
+  });
+  t.deepEqual(await runner.compactPendingDocUpdates(), {
+    scanned: 1,
+    merged: 1,
+  });
+  t.deepEqual(await runner.compactPendingDocUpdates(), {
+    scanned: 100,
+    merged: 0,
+  });
+  t.deepEqual(
+    groups.args.map(([, after]) => after?.id),
+    [undefined, 'doc-099', undefined]
+  );
+});
+
+test('background embedding continues after one document read fails', async t => {
+  const { module } = t.context;
+  const backend = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const { service } = createDocRunner(module, backend);
+  const healthy = await t.context.getCurrentWorkspaceDocV1(
+    'workspace-1',
+    'doc-1'
+  );
+  t.truthy(healthy);
+  if (!healthy) return;
+  const sandbox = Sinon.createSandbox();
+  t.teardown(() => sandbox.restore());
+  sandbox
+    .stub(backend, 'embeddingHealth')
+    .resolves(await t.context.runtime.embeddingHealth());
+  const read = sandbox.stub(backend, 'getCurrentWorkspaceDocV1');
+  read
+    .withArgs('workspace-1', 'unreadable')
+    .rejects(new Error('fixture read failure'));
+  read.withArgs('workspace-1', 'doc-1').resolves(healthy);
+  const sync = sandbox.stub(backend, 'syncEmbeddingState').resolves({
+    workspaceId: 'workspace-1',
+    indexEpoch: 1,
+    runtimeState: 'active',
+  });
+  t.is(
+    await service.syncDocuments('workspace-1', [
+      { docId: 'unreadable', revision: '1' },
+      { docId: 'doc-1', revision: healthy.timestamp.toString() },
+    ]),
+    1
+  );
+  t.deepEqual(
+    sync.firstCall.args[0].documents?.map(doc => doc.docId),
+    ['doc-1']
+  );
+});
+
 test('embedding skips a broken legacy workspace before the batch limit and retries it after repair', async t => {
   const { module } = t.context;
-  const runtime = new BackendRuntimeProvider(module.get(ServerConfigHandle));
+  const config = module.get(ServerConfigHandle);
+  const runtime = new BackendRuntimeProvider(config);
+  const restartedRuntime = new BackendRuntimeProvider(config);
   const db = module.get(PrismaClient);
   const broken = randomUUID();
   const healthy = randomUUID();
@@ -196,31 +651,38 @@ test('embedding skips a broken legacy workspace before the batch limit and retri
     await db.$executeRaw`INSERT INTO snapshots(workspace_id,guid,blob,updated_at)
       SELECT ${broken},'doc-'||i::text,${body.bin},to_timestamp(1) FROM generate_series(1,100) i`;
     const { runner, service } = createDocRunner(module, runtime);
-    const sync = Sinon.spy(service, 'syncDocument');
+    const sync = Sinon.spy(service, 'syncDocuments');
     t.deepEqual(await runner.syncEmbeddingDocuments(), {
       scannedDocuments: 100,
       syncedDocuments: 0,
     });
     t.is(sync.callCount, 1);
-    t.deepEqual(await runner.syncEmbeddingDocuments(), {
+    const [quarantine] = await db.$queryRaw<
+      { revision: string; code: string }[]
+    >`
+      SELECT metadata->>'rootRevision' AS revision, metadata->>'errorCode' AS code
+      FROM storage_reconciliation_checkpoints
+      WHERE kind='legacy_root_quarantine' AND scope=${broken} AND status='failed'
+    `;
+    t.deepEqual(quarantine, {
+      revision: '1000000:1:0:0',
+      code: 'invalid_binary',
+    });
+    await runtime.stop();
+    await restartedRuntime.start();
+    const restarted = createDocRunner(module, restartedRuntime).runner;
+    t.deepEqual(await restarted.syncEmbeddingDocuments(), {
       scannedDocuments: 1,
       syncedDocuments: 1,
     });
-    t.is(sync.lastCall.args[0], healthy);
 
-    const retryTime = Date.now() + 5 * 60_000 + 1;
-    const now = Sinon.stub(Date, 'now').returns(retryTime);
-    try {
-      t.deepEqual(await runner.syncEmbeddingDocuments(), {
-        scannedDocuments: 0,
-        syncedDocuments: 0,
-      });
-    } finally {
-      now.restore();
-    }
+    t.deepEqual(await restarted.syncEmbeddingDocuments(), {
+      scannedDocuments: 0,
+      syncedDocuments: 0,
+    });
     await db.$executeRaw`UPDATE snapshots SET blob=${root.bin},updated_at=to_timestamp(3)
       WHERE workspace_id=${broken} AND guid=${broken}`;
-    t.deepEqual(await runner.syncEmbeddingDocuments(), {
+    t.deepEqual(await restarted.syncEmbeddingDocuments(), {
       scannedDocuments: 100,
       syncedDocuments: 100,
     });
@@ -230,7 +692,10 @@ test('embedding skips a broken legacy workspace before the batch limit and retri
     t.is(rows.length, 2);
     t.true(rows.every(row => row.reason === null));
   } finally {
+    await restartedRuntime.stop();
     await runtime.stop();
+    await db.$executeRaw`DELETE FROM storage_reconciliation_checkpoints
+      WHERE kind='legacy_root_quarantine' AND scope IN (${broken},${healthy})`;
     await db.$executeRaw`DELETE FROM embedding_sources WHERE workspace_id IN (${broken},${healthy})`;
     await db.$executeRaw`DELETE FROM embedding_workspace_states WHERE workspace_id IN (${broken},${healthy})`;
     await db.$executeRaw`DELETE FROM snapshots WHERE workspace_id IN (${broken},${healthy})`;

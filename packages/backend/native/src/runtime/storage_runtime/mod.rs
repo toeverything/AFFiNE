@@ -3,7 +3,7 @@ mod blob_reconciliation;
 mod capabilities;
 mod config;
 mod current_doc;
-mod doc_blob_refs;
+pub(super) mod doc_blob_refs;
 mod workspace_cleanup;
 mod workspace_cleanup_checkpoint;
 mod workspace_cleanup_namespace;
@@ -14,8 +14,8 @@ use capabilities::storage_provider_capabilities;
 pub(in crate::runtime) use config::StorageRuntimeConfig;
 pub(super) use current_doc::load_current_doc;
 pub(in crate::runtime) use current_doc::{
-  CurrentDoc, CurrentDocUpdate, load_current_doc_in, load_current_doc_parts, load_current_doc_parts_in,
-  merge_current_doc,
+  CurrentDoc, CurrentDocUpdate, load_current_doc_bounded_in, load_current_doc_in, merge_current_doc,
+  merge_current_doc_with_limits, merge_current_updates_with_limits,
 };
 use napi::bindgen_prelude::Buffer;
 use serde_json::Value;
@@ -23,8 +23,7 @@ use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 use tokio::sync::Mutex;
 
 pub(super) use super::{
-  RuntimeError, RuntimeResult, blob_ref_projection_error_code, extract_blob_refs, load_workspace_doc_states_in,
-  lock_current_doc_read,
+  RuntimeError, RuntimeResult, blob_ref_projection_error_code, load_workspace_doc_states_in, lock_current_doc_read,
   migrations::migrate_runtime_tables,
   napi_error, to_napi_error,
   types::{
@@ -71,7 +70,7 @@ pub struct StorageUploadUrlConfig {
 pub struct StorageRuntime {
   config: RwLock<StorageRuntimeConfig>,
   server_config: Arc<ServerConfig>,
-  pool: Mutex<Option<PgPool>>,
+  pool: Arc<Mutex<Option<PgPool>>>,
 }
 
 #[napi_derive::napi]
@@ -82,7 +81,7 @@ impl StorageRuntime {
     Ok(Self {
       config: RwLock::new(config),
       server_config: Arc::clone(&server_config.inner),
-      pool: Mutex::new(None),
+      pool: Arc::new(Mutex::new(None)),
     })
   }
 
@@ -145,6 +144,20 @@ impl StorageRuntime {
   #[napi]
   pub async fn health(&self) -> napi::Result<StorageRuntimeHealth> {
     self.health_inner().await.map_err(to_napi_error)
+  }
+
+  #[napi]
+  pub fn blob_provider(&self) -> napi::Result<Option<String>> {
+    self
+      .config()
+      .map(|config| {
+        config
+          .object_storage
+          .backends
+          .get("blob")
+          .map(|backend| backend.provider().to_string())
+      })
+      .map_err(to_napi_error)
   }
 
   async fn health_inner(&self) -> RuntimeResult<StorageRuntimeHealth> {
@@ -283,13 +296,10 @@ impl StorageRuntime {
     metadata: Option<RuntimeObjectStoragePutOptions>,
   ) -> napi::Result<Option<RuntimePresignedObjectRequest>> {
     let locator = ObjectLocator::new_writer(&scope, key)?;
-    let operation = self.acquire_object_operation(&locator, true).await?;
-    let result = self
+    self
       .object_storage()?
       .presign_put(&locator, metadata.map(Into::into).unwrap_or_default())
-      .await;
-    operation.release().await?;
-    result
+      .await
       .map_err(to_napi_error)?
       .map(TryInto::try_into)
       .transpose()
@@ -335,13 +345,10 @@ impl StorageRuntime {
     part_number: i32,
   ) -> napi::Result<Option<RuntimePresignedObjectRequest>> {
     let locator = ObjectLocator::new_writer(&scope, key)?;
-    let operation = self.acquire_object_operation(&locator, true).await?;
-    let result = self
+    self
       .object_storage()?
       .presign_upload_part(&locator, &upload_id, part_number)
-      .await;
-    operation.release().await?;
-    result
+      .await
       .map_err(to_napi_error)?
       .map(TryInto::try_into)
       .transpose()
@@ -503,6 +510,10 @@ impl StorageRuntime {
     Ok(metadata.map(Into::into))
   }
 
+  pub(super) fn shared_pool(&self) -> Arc<Mutex<Option<PgPool>>> {
+    Arc::clone(&self.pool)
+  }
+
   async fn pool(&self) -> Result<PgPool> {
     self
       .pool
@@ -511,5 +522,66 @@ impl StorageRuntime {
       .as_ref()
       .cloned()
       .ok_or_else(|| RuntimeError::invalid_state("StorageRuntime must be started before using postgres operations"))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn presign_and_blob_provider_run_without_postgres() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_path = temp.path().join("config.json");
+    std::fs::write(
+      &config_path,
+      r#"{
+        "deployment": { "type": "cloud" },
+        "storages": {
+          "blob.storage": {
+            "provider": "aws-s3",
+            "bucket": "test-bucket",
+            "config": {
+              "region": "us-east-1",
+              "endpoint": "https://s3.us-east-1.amazonaws.com",
+              "credentials": {
+                "accessKeyId": "key",
+                "secretAccessKey": "secret"
+              }
+            }
+          }
+        }
+      }"#,
+    )
+    .unwrap();
+    let handle = ServerConfigHandle {
+      inner: Arc::new(ServerConfig::open(&config_path, None).unwrap()),
+    };
+    let runtime = StorageRuntime::new(&handle).unwrap();
+    assert_eq!(runtime.blob_provider().unwrap().as_deref(), Some("aws-s3"));
+
+    let put = runtime
+      .presign_put("blob".to_string(), "ws-1/.reservations/res-1/key-1".to_string(), None)
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(put.url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+
+    let part = runtime
+      .presign_upload_part(
+        "blob".to_string(),
+        "ws-1/.reservations/res-1/key-1".to_string(),
+        "upload-1".to_string(),
+        1,
+      )
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(part.url.contains("partNumber=1"));
+
+    let mut updated = runtime.config().unwrap();
+    updated.object_storage.backends.remove("blob");
+    runtime.update_config(updated).unwrap();
+    assert_eq!(runtime.blob_provider().unwrap(), None);
   }
 }

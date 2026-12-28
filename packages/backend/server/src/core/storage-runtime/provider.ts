@@ -16,6 +16,7 @@ import type {
 import { OnEvent } from '../../base';
 import { wrapCallMetric } from '../../base/metrics';
 import {
+  type BackendRuntime,
   type RuntimeObjectGetResult,
   type RuntimeObjectMetadata,
   type RuntimePresignedObjectRequest,
@@ -37,6 +38,10 @@ export class StorageRuntimeProvider
 
   constructor(serverConfig: ServerConfigHandle) {
     this.runtime = new StorageRuntime(serverConfig);
+  }
+
+  attachBackend(backend: InstanceType<typeof BackendRuntime>) {
+    backend.attachStorageRuntime(this.runtime);
   }
 
   async onApplicationBootstrap() {
@@ -81,6 +86,10 @@ export class StorageRuntimeProvider
 
   async health(): Promise<StorageRuntimeHealth> {
     return await this.runtime.health();
+  }
+
+  blobProvider(): string | null {
+    return this.runtime.blobProvider();
   }
 
   async runMigrations() {

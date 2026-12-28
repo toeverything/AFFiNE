@@ -2,6 +2,19 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{IndexProbeClaim, ProjectionClaim, RuntimeError, RuntimeResult};
 
+macro_rules! with_pause_gate {
+  ($before:literal, $after:literal $(,)?) => {
+    concat!(
+      $before,
+      "NOT EXISTS (SELECT 1 FROM runtime_states WHERE purpose='embedding:control' AND token_hash='pause'        AND \
+       consumed_at IS NULL AND expires_at>statement_timestamp())",
+      $after,
+    )
+  };
+}
+pub(super) use with_pause_gate;
+pub(super) const SQL_NOT_PAUSED: &str = with_pause_gate!("SELECT ", "");
+
 async fn begin_claim(pool: &PgPool) -> RuntimeResult<Transaction<'_, Postgres>> {
   let mut transaction = pool
     .begin()
@@ -16,7 +29,7 @@ async fn begin_claim(pool: &PgPool) -> RuntimeResult<Transaction<'_, Postgres>> 
 
 pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResult<Option<ProjectionClaim>> {
   let mut transaction = begin_claim(pool).await?;
-  let claim = sqlx::query_as(
+  let claim = sqlx::query_as(with_pause_gate!(
     r#"WITH RECURSIVE busy_workspaces AS MATERIALIZED (
       SELECT DISTINCT idx.workspace_id
       FROM embedding_projections r
@@ -28,6 +41,8 @@ pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResul
         SELECT p.priority,p.index_id
         FROM embedding_projections p
         WHERE p.status IN ('pending','retry_wait','running')
+          AND "#,
+    r#"
         ORDER BY p.priority DESC,p.index_id ASC
         LIMIT 1
       )
@@ -70,7 +85,9 @@ pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResul
           ON state.workspace_id=index_fact.workspace_id
           AND state.active_index_id=index_fact.id
           AND state.runtime_state='active'
-        WHERE index_fact.id=bucket.index_id AND index_fact.health_status='ready'
+        WHERE index_fact.id=bucket.index_id
+          AND (index_fact.health_status='ready'
+            OR (index_fact.route_source='managed' AND index_fact.health_status='pending'))
           AND NOT EXISTS (
             SELECT 1 FROM busy_workspaces busy
             WHERE busy.workspace_id=index_fact.workspace_id
@@ -113,11 +130,12 @@ pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResul
       source.storage_scope,source.storage_key,source.file_name,source.mime_type,
       source.document_projection::text AS document_projection,
       claimed.lease_token,claimed.lease_until,index_fact.fingerprint AS index_fingerprint,
+      index_fact.route_source AS index_route_source,
       index_fact.provider AS index_provider,index_fact.model_id AS index_model_id
     FROM claimed JOIN embedding_sources source ON source.id=claimed.source_id
     JOIN embedding_workspace_states state ON state.workspace_id=source.workspace_id
     JOIN embedding_indexes index_fact ON index_fact.id=claimed.index_id"#,
-  )
+  ))
   .bind(owner)
   .fetch_optional(&mut *transaction)
   .await
@@ -129,28 +147,60 @@ pub(super) async fn claim_projection(pool: &PgPool, owner: &str) -> RuntimeResul
   Ok(claim)
 }
 
-pub(super) async fn claim_index_probe(pool: &PgPool, owner: &str) -> RuntimeResult<Option<IndexProbeClaim>> {
-  let mut transaction = begin_claim(pool).await?;
-  let claim = sqlx::query_as(
-    r#"WITH candidate AS(
+pub(super) const CLAIM_INDEX_PROBE_SQL: &str = with_pause_gate!(
+  r#"WITH candidate AS (
       SELECT index_fact.id FROM embedding_indexes index_fact
-      JOIN embedding_workspace_states state ON state.active_index_id=index_fact.id
-      WHERE state.runtime_state='active'
-        AND (index_fact.probe_lease_until IS NULL OR index_fact.probe_lease_until<=statement_timestamp()) AND(
-        index_fact.health_status='pending'
-        OR index_fact.health_status='retry_wait' AND index_fact.next_probe_at<=statement_timestamp()
-        OR index_fact.probe_lease_until<=statement_timestamp())
-      ORDER BY index_fact.next_probe_at NULLS FIRST,index_fact.updated_at
+      JOIN (
+        WITH ranked AS MATERIALIZED (
+          SELECT index_fact.id,index_fact.route_source,index_fact.health_status,index_fact.next_probe_at,
+            bool_or(coalesce(index_fact.probe_lease_until>statement_timestamp(),false)) OVER managed_route AS leased,
+            row_number() OVER (
+              managed_route ORDER BY index_fact.next_probe_at NULLS FIRST,index_fact.failure_count,
+                index_fact.updated_at,index_fact.id
+            ) AS position
+          FROM embedding_indexes index_fact
+          LEFT JOIN embedding_workspace_states state ON state.workspace_id=index_fact.workspace_id
+            AND state.active_index_id=index_fact.id
+          WHERE ((index_fact.route_source='byok' AND index_fact.health_status='pending')
+              OR index_fact.health_status='retry_wait')
+            AND (
+              (index_fact.route_source='managed' AND index_fact.probe_lease_until>statement_timestamp())
+              OR (state.runtime_state='active'
+                AND (index_fact.probe_lease_until IS NULL OR index_fact.probe_lease_until<=statement_timestamp())
+                AND ((index_fact.route_source='byok' AND index_fact.health_status='pending')
+                  OR (index_fact.health_status='retry_wait'
+                    AND (index_fact.next_probe_at IS NULL OR index_fact.next_probe_at<=statement_timestamp()))))
+            )
+          WINDOW managed_route AS (PARTITION BY index_fact.route_source,index_fact.fingerprint)
+        )
+        SELECT id,health_status,next_probe_at FROM ranked
+        WHERE route_source='byok' OR (position=1 AND NOT leased)
+      ) ranked ON ranked.id=index_fact.id
+      WHERE index_fact.inactive_at IS NULL
+        AND "#,
+  r#"
+        AND index_fact.health_status=ranked.health_status
+        AND index_fact.next_probe_at IS NOT DISTINCT FROM ranked.next_probe_at
+        AND (index_fact.probe_lease_until IS NULL OR index_fact.probe_lease_until<=statement_timestamp())
+      ORDER BY index_fact.next_probe_at NULLS FIRST,index_fact.updated_at,index_fact.id
       FOR UPDATE OF index_fact SKIP LOCKED LIMIT 1
     ) UPDATE embedding_indexes index_fact SET probe_lease_owner=$1,
       probe_lease_until=clock_timestamp()+interval '2 minutes',updated_at=now()
     FROM candidate WHERE index_fact.id=candidate.id
-    RETURNING index_fact.id,index_fact.workspace_id,index_fact.fingerprint,index_fact.probe_lease_owner"#,
-  )
-  .bind(owner)
-  .fetch_optional(&mut *transaction)
-  .await
-  .map_err(|error| RuntimeError::database("claim embedding index probe failed", error))?;
+    RETURNING index_fact.id,index_fact.workspace_id,index_fact.fingerprint,index_fact.route_source,
+      index_fact.probe_lease_owner"#
+);
+
+pub(super) async fn claim_index_probe(pool: &PgPool, owner: &str) -> RuntimeResult<Option<IndexProbeClaim>> {
+  let mut transaction = begin_claim(pool).await?;
+  // Workers must contend for the same due row when several workspaces share a
+  // managed route.
+  // Keep the locking SELECT near the start so it appears in pg_stat_activity.
+  let claim = sqlx::query_as(CLAIM_INDEX_PROBE_SQL)
+    .bind(owner)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|error| RuntimeError::database("claim embedding index probe failed", error))?;
   transaction
     .commit()
     .await
@@ -161,7 +211,8 @@ pub(super) async fn claim_index_probe(pool: &PgPool, owner: &str) -> RuntimeResu
 pub(super) async fn release_index_probe(pool: &PgPool, claim: &IndexProbeClaim) -> RuntimeResult<()> {
   let mut transaction = begin_claim(pool).await?;
   sqlx::query(
-    "UPDATE embedding_indexes SET probe_lease_owner=NULL,probe_lease_until=now() WHERE id=$1 AND probe_lease_owner=$2",
+    "UPDATE embedding_indexes SET probe_lease_owner=NULL,probe_lease_until=NULL
+     WHERE id=$1 AND probe_lease_owner=$2 AND probe_lease_until>statement_timestamp()",
   )
   .bind(claim.id)
   .bind(&claim.probe_lease_owner)

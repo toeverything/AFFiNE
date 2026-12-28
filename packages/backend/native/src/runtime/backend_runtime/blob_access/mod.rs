@@ -43,7 +43,7 @@ const DEFAULT_PAGE_LIMIT: u32 = 25;
 const MAX_PAGE_LIMIT: u32 = 100;
 const SOURCE_PAGE_LIMIT: i64 = 32;
 const KEY_BATCH_LIMIT: usize = 256;
-const STREAM_CHUNK_BYTES: usize = 256 * 1024;
+const STREAM_CHUNK_BYTES: usize = 1024 * 1024;
 const MAX_ACTIVE_STREAMS: usize = 512;
 const MAX_CURRENT_DOC_RETRIES: usize = 2;
 
@@ -351,6 +351,26 @@ impl BlobAccessService {
       .await
       .map_err(|error| RuntimeError::database("commit blob authorization verification", error))?;
     Ok(metadata)
+  }
+
+  async fn verify_stream_live(
+    &self,
+    actor_user_id: Option<&str>,
+    source: &SourceIdentity,
+    key: &str,
+    expected_size: i64,
+  ) -> RuntimeResult<()> {
+    let mut transaction = self.store.begin_snapshot().await?;
+    self.authorize_source(&mut transaction, actor_user_id, source).await?;
+    let size = BlobAccessStore::live_blob_size(&mut transaction, source.workspace_id(), key).await?;
+    transaction
+      .commit()
+      .await
+      .map_err(|error| RuntimeError::database("commit blob stream verification", error))?;
+    if size != Some(expected_size) {
+      return Err(RuntimeError::invalid_input("blob_not_completed"));
+    }
+    Ok(())
   }
 
   async fn authorize_source(

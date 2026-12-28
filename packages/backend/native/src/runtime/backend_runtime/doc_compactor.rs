@@ -1,5 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
-use sqlx::{FromRow, PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 #[cfg(test)]
 use y_octo::Doc;
 
@@ -8,14 +8,12 @@ use super::{
   types::RuntimeDocCompactionResult,
 };
 
-#[derive(FromRow)]
 struct SnapshotRow {
   blob: Vec<u8>,
   updated_at: DateTime<Utc>,
   updated_by: Option<String>,
 }
 
-#[derive(FromRow)]
 struct UpdateRow {
   blob: Vec<u8>,
   created_at: DateTime<Utc>,
@@ -60,12 +58,6 @@ fn is_empty_doc(bin: &[u8]) -> bool {
   bin.is_empty() || (bin.len() == 1 && bin[0] == 0) || (bin.len() == 2 && bin[0] == 0 && bin[1] == 0)
 }
 
-fn merge_updates(updates: impl IntoIterator<Item = Vec<u8>>) -> RuntimeResult<Vec<u8>> {
-  y_octo::merge_updates_v1(updates)
-    .and_then(|update| update.encode_v1())
-    .map_err(|error| RuntimeError::invalid_state(format!("DocCompactor merge failed: {error}")))
-}
-
 fn checked_milliseconds(value: i64, field: &str) -> RuntimeResult<Duration> {
   Duration::try_milliseconds(value)
     .ok_or_else(|| RuntimeError::invalid_input(format!("DocCompactor {field} is too large")))
@@ -80,19 +72,24 @@ async fn load_snapshot(
   workspace_id: &str,
   doc_id: &str,
 ) -> RuntimeResult<Option<SnapshotRow>> {
-  sqlx::query_as::<_, SnapshotRow>(
-    r#"
-    SELECT blob, updated_at, updated_by
-    FROM snapshots
-    WHERE workspace_id = $1 AND guid = $2
-    FOR UPDATE
-    "#,
+  sqlx::query_as::<_, (Option<Vec<u8>>, DateTime<Utc>, Option<String>)>(
+    "SELECT CASE WHEN octet_length(blob)<=$3 THEN blob END, updated_at, updated_by
+     FROM snapshots WHERE workspace_id=$1 AND guid=$2 FOR UPDATE",
   )
   .bind(workspace_id)
   .bind(doc_id)
+  .bind(crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS.max_input_bytes as i64)
   .fetch_optional(&mut **tx)
   .await
-  .map_err(|err| RuntimeError::database("DocCompactor load snapshot failed", err))
+  .map_err(|err| RuntimeError::database("DocCompactor load snapshot failed", err))?
+  .map(|(blob, updated_at, updated_by)| {
+    Ok(SnapshotRow {
+      blob: blob.ok_or(RuntimeError::CurrentDocLimit)?,
+      updated_at,
+      updated_by,
+    })
+  })
+  .transpose()
 }
 
 async fn load_updates(
@@ -100,23 +97,44 @@ async fn load_updates(
   workspace_id: &str,
   doc_id: &str,
   batch_limit: i64,
+  snapshot_bytes: i64,
 ) -> RuntimeResult<Vec<UpdateRow>> {
-  sqlx::query_as::<_, UpdateRow>(
+  sqlx::query_as::<_, (Option<Vec<u8>>, DateTime<Utc>, Option<String>)>(
     r#"
-    SELECT blob, created_at, created_by
-    FROM updates
-    WHERE workspace_id = $1 AND guid = $2
-    ORDER BY created_at ASC
-    LIMIT $3
-    FOR UPDATE
+    WITH candidates AS (
+      SELECT created_at, octet_length(blob) AS bytes
+      FROM updates WHERE workspace_id=$1 AND guid=$2
+      ORDER BY created_at LIMIT $3
+    ), budget AS (
+      SELECT created_at, sum(bytes) OVER (ORDER BY created_at) AS total_bytes,
+        row_number() OVER (ORDER BY created_at) AS position
+      FROM candidates
+    )
+    -- An oversized first row must report the limit without returning its blob.
+    SELECT CASE WHEN budget.total_bytes + $4 <= $5 THEN u.blob END,u.created_at,u.created_by
+    FROM budget JOIN updates u USING (created_at)
+    WHERE u.workspace_id=$1 AND u.guid=$2 AND (budget.total_bytes + $4 <= 67108864 OR budget.position=1)
+    ORDER BY u.created_at
+    FOR UPDATE OF u
     "#,
   )
   .bind(workspace_id)
   .bind(doc_id)
   .bind(batch_limit)
+  .bind(snapshot_bytes)
+  .bind(crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS.max_input_bytes as i64)
   .fetch_all(&mut **tx)
   .await
-  .map_err(|err| RuntimeError::database("DocCompactor load updates failed", err))
+  .map_err(|err| RuntimeError::database("DocCompactor load updates failed", err))?
+  .into_iter()
+  .map(|(blob, created_at, created_by)| {
+    Ok(UpdateRow {
+      blob: blob.ok_or(RuntimeError::CurrentDocLimit)?,
+      created_at,
+      created_by,
+    })
+  })
+  .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -222,7 +240,7 @@ async fn create_history(
   let expired_at = Utc::now()
     .checked_add_signed(max_age)
     .ok_or_else(|| RuntimeError::invalid_input("DocCompactor history max age is out of range"))?;
-  sqlx::query(
+  sqlx::query_scalar::<_, bool>(
     r#"
     INSERT INTO snapshot_histories
       (workspace_id, guid, timestamp, blob, expired_at, created_by)
@@ -230,6 +248,7 @@ async fn create_history(
       ($1, $2, $3, $4, $5, $6)
     ON CONFLICT (workspace_id, guid, timestamp)
     DO UPDATE SET expired_at = EXCLUDED.expired_at
+    RETURNING xmax = 0
     "#,
   )
   .bind(workspace_id)
@@ -238,11 +257,9 @@ async fn create_history(
   .bind(&snapshot.blob)
   .bind(expired_at)
   .bind(snapshot.updated_by.as_deref())
-  .execute(&mut **tx)
+  .fetch_one(&mut **tx)
   .await
-  .map_err(|err| RuntimeError::database("DocCompactor create history failed", err))?;
-
-  Ok(true)
+  .map_err(|err| RuntimeError::database("DocCompactor create history failed", err))
 }
 
 async fn delete_updates(
@@ -269,7 +286,7 @@ async fn delete_updates(
   Ok(result.rows_affected() as i64)
 }
 
-async fn compact_doc(
+pub(in crate::runtime) async fn compact_doc(
   pool: PgPool,
   workspace_id: &str,
   doc_id: &str,
@@ -293,7 +310,8 @@ async fn compact_doc(
 
   ensure_doc_not_deleted_in(&mut tx, workspace_id, doc_id).await?;
   let snapshot = load_snapshot(&mut tx, workspace_id, doc_id).await?;
-  let updates = load_updates(&mut tx, workspace_id, doc_id, batch_limit).await?;
+  let snapshot_bytes = snapshot.as_ref().map_or(0, |snapshot| snapshot.blob.len() as i64);
+  let updates = load_updates(&mut tx, workspace_id, doc_id, batch_limit, snapshot_bytes).await?;
   if updates.is_empty() {
     tx.commit()
       .await
@@ -301,19 +319,17 @@ async fn compact_doc(
     return Ok(Some((0, false)));
   }
 
-  super::domain_command::invalidate_doc_blob_projection(&mut tx, workspace_id, doc_id, embedding_schema_ready).await?;
-
   let last = updates.last().expect("updates is not empty");
-  let mut merge_inputs = Vec::with_capacity(updates.len() + usize::from(snapshot.is_some()));
-  if let Some(snapshot) = &snapshot {
-    merge_inputs.push(snapshot.blob.clone());
-  }
-  merge_inputs.extend(updates.iter().map(|update| update.blob.clone()));
-
-  let final_blob = if merge_inputs.len() == 1 {
-    merge_inputs.remove(0)
+  let final_blob = if snapshot.is_none() && updates.len() == 1 {
+    std::borrow::Cow::Borrowed(last.blob.as_slice())
   } else {
-    merge_updates(merge_inputs)?
+    std::borrow::Cow::Owned(crate::runtime::storage_runtime::merge_current_updates_with_limits(
+      snapshot
+        .iter()
+        .map(|snapshot| snapshot.blob.as_slice())
+        .chain(updates.iter().map(|update| update.blob.as_slice())),
+      &crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS,
+    )?)
   };
 
   let mut timestamp = snapshot
@@ -321,7 +337,7 @@ async fn compact_doc(
     .map_or(last.created_at, |snapshot| snapshot.updated_at.max(last.created_at));
   if snapshot
     .as_ref()
-    .is_some_and(|snapshot| snapshot.updated_at >= last.created_at && snapshot.blob != final_blob)
+    .is_some_and(|snapshot| snapshot.updated_at >= last.created_at && snapshot.blob != final_blob.as_ref())
   {
     timestamp = super::domain_command::next_workspace_doc_update_timestamp(&mut tx, workspace_id, doc_id).await?;
   }
@@ -385,6 +401,18 @@ async fn compact_doc(
   }
 
   let timestamps = updates.iter().map(|update| update.created_at).collect::<Vec<_>>();
+  super::domain_command::invalidate_doc_blob_projection_with_history(
+    &mut tx,
+    workspace_id,
+    doc_id,
+    embedding_schema_ready,
+    snapshot
+      .as_ref()
+      .filter(|_| history_created)
+      .map(|snapshot| snapshot.updated_at.timestamp_micros()),
+  )
+  .await?;
+
   let deleted = delete_updates(&mut tx, workspace_id, doc_id, &timestamps).await?;
 
   tx.commit()

@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use affine_core::access_control::DocAction;
 use chrono::NaiveDate;
 use napi::Result;
-use y_octo::{Any, Doc, ReadDoc, Value};
+use y_octo::{ReadDoc, ReadValue};
 
 use super::{
   BackendRuntime, RuntimeError, is_ordinary_workspace_doc,
-  legacy_workspace::{load_workspace_root_in, project_legacy_workspace, workspace_spaces},
+  legacy_workspace::{QuarantineMode, field, load_root, project_legacy_root, root_maps, root_revision},
   load_current_doc_in, load_doc_states_in,
   permission::PermissionAuthorizer,
   workspace_lifecycle_active_in,
@@ -23,32 +23,20 @@ fn valid_date(date: &str) -> bool {
   date.len() == 10 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|d| d.to_string() == date)
 }
 
-fn legacy_journal_date(page: Value) -> Option<String> {
-  let mut field = page;
-  for key in ["system", "journal", "value"] {
-    field = match field {
-      Value::Map(map) => map.get(key)?,
-      Value::Any(Any::Object(mut object)) => Value::Any(object.remove(key)?),
-      _ => return None,
-    };
-  }
-  match field {
-    Value::Any(Any::String(date)) => Some(date),
-    _ => None,
-  }
-}
-
-fn legacy_dates(root: &Doc) -> BTreeMap<String, String> {
-  let Some(Value::Map(pages)) = root
-    .get_map("affine:workspace-properties")
-    .ok()
+fn legacy_dates(root: &ReadDoc) -> BTreeMap<String, String> {
+  let Some(ReadValue::Map(pages)) = root
+    .map("affine:workspace-properties")
     .and_then(|map| map.get("pageProperties"))
   else {
     return BTreeMap::new();
   };
   pages
     .iter()
-    .filter_map(|(id, page)| Some((id, legacy_journal_date(page)?)))
+    .filter_map(|(id, page)| {
+      let value = ["system", "journal", "value"].into_iter().try_fold(page, field)?;
+      let date = value.as_any()?.as_str()?;
+      valid_date(date).then(|| (id.to_owned(), date.to_owned()))
+    })
     .collect()
 }
 
@@ -90,6 +78,38 @@ impl BackendRuntime {
       return Err(napi::Error::from_reason("Invalid journal search date or limit"));
     }
     let pool = self.pool().await?;
+    // The bounded root loader uses its own snapshot. Verify the revision and
+    // lifecycle again before using its aliases for permission and AI checks.
+    let migrated = {
+      let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| RuntimeError::database("acquire journal lookup", e))?;
+      workspace_lifecycle_active_in(&mut conn).await?
+    };
+    let root = load_root(
+      &pool,
+      &workspace_id,
+      true,
+      QuarantineMode::Full,
+      move |doc, workspace_id| {
+        let mut aliases = BTreeMap::new();
+        let legacy = if migrated {
+          if let Some(spaces) = root_maps(doc)?.1 {
+            for (id, value) in spaces.iter() {
+              if let ReadValue::Doc { guid, .. } = value {
+                aliases.insert(id.to_owned(), guid.to_owned());
+              }
+            }
+          }
+          None
+        } else {
+          Some(project_legacy_root(doc, workspace_id)?)
+        };
+        Ok((legacy, legacy_dates(doc), aliases))
+      },
+    )
+    .await;
     let mut tx = pool
       .begin()
       .await
@@ -110,22 +130,18 @@ impl BackendRuntime {
     let properties_id = format!("db${workspace_id}$docProperties");
     let properties = load_current_doc_in(&mut tx, &workspace_id, &properties_id).await?;
     let (legacy, dates) = {
-      let (root, revision) = match load_workspace_root_in(&mut tx, &workspace_id).await {
-        Ok(root) => root,
+      if migrated != lifecycle_active {
+        return Err(RuntimeError::invalid_state("workspace_lifecycle_status_changed").into());
+      }
+      let (legacy, mut dates, aliases) = match root {
+        Ok(Some((data, revision))) if root_revision(&mut tx, &workspace_id).await? == revision.layout_revision => data,
+        Ok(_) => return Err(RuntimeError::invalid_state("workspace_root_changed").into()),
         // Migrated workspaces can use current properties alone unless exclusions need the alias map.
-        Err(RuntimeError::InvalidState(_) | RuntimeError::SearchSourceInvalid(_))
-          if lifecycle_active && ignored.is_empty() =>
-        {
-          (Doc::new(), String::new())
+        Err(RuntimeError::SearchSourceInvalid(_)) if lifecycle_active && ignored.is_empty() => {
+          (None, BTreeMap::new(), BTreeMap::new())
         }
         Err(error) => return Err(error.into()),
       };
-      let legacy = if lifecycle_active {
-        None
-      } else {
-        Some(project_legacy_workspace(&root, &workspace_id, revision)?)
-      };
-      let mut dates = legacy_dates(&root);
       let mut current = if let Some(properties) = properties {
         let properties = ReadDoc::from_update_v1(properties.blob)
           .map_err(|e| RuntimeError::invalid_state(format!("workspace properties projection failed: {e}")))?;
@@ -139,19 +155,17 @@ impl BackendRuntime {
         let canonicalize = |(id, date): (String, String)| (workspace.aliases.get(&id).cloned().unwrap_or(id), date);
         dates = dates.into_iter().map(canonicalize).collect();
         current = current.into_iter().map(canonicalize).collect();
-      } else if let Some(spaces) = workspace_spaces(&root)? {
-        for (id, value) in spaces.iter() {
-          let Value::Doc(doc) = value else { continue };
-          let guid = doc.guid();
-          if current.contains_key(guid) {
+      } else {
+        for (id, guid) in aliases {
+          if current.contains_key(&guid) {
             dates.remove(&id);
           }
           if current.contains_key(&id) {
-            dates.remove(guid);
+            dates.remove(&guid);
           }
-          if ignored.contains(guid) || ignored.contains(&id) {
+          if ignored.contains(&guid) || ignored.contains(&id) {
             ignored.insert(id);
-            ignored.insert(guid.to_owned());
+            ignored.insert(guid);
           }
         }
       }

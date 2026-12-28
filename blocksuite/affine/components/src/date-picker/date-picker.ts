@@ -276,8 +276,7 @@ export class DatePicker extends WithDisposable(LitElement) {
             aria-label=${month}
             class=${classes}
             @click=${() => {
-              this._cursor.setMonth(index);
-              this._cursor.setFullYear(this._monthPickYearCursor);
+              this._setCursorMonth(this._monthPickYearCursor, index);
               this._mode = 'date';
               this._getMatrix();
             }}
@@ -298,7 +297,7 @@ export class DatePicker extends WithDisposable(LitElement) {
   }
 
   private _moveMonth(offset: number) {
-    this._cursor.setMonth(this._cursor.getMonth() + offset);
+    this._setCursorMonth(this.year, this.month + offset);
     this._clampCursorYear();
     this._getMatrix();
   }
@@ -345,6 +344,15 @@ export class DatePicker extends WithDisposable(LitElement) {
     emit && this.onChange?.(date);
   }
 
+  /**
+   * Keep the day of the cursor within the target month, otherwise e.g. Jan 31
+   * would overflow to March when moving to February.
+   */
+  private _setCursorMonth(year: number, month: number) {
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    this._cursor.setFullYear(year, month, Math.min(this.date, lastDay));
+  }
+
   private _switchMode<T>(map: Record<typeof this._mode, T>) {
     return (map[this._mode] as T) ?? nothing;
   }
@@ -383,7 +391,7 @@ export class DatePicker extends WithDisposable(LitElement) {
             aria-label=${year}
             class=${classes}
             @click=${() => {
-              this._cursor.setFullYear(year);
+              this._setCursorMonth(year, this.month);
               this._mode = 'date';
               this._getMatrix();
             }}

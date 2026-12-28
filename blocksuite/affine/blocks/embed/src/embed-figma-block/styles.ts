@@ -15,11 +15,13 @@ export const styles = css`
 
     background: ${unsafeCSSVarV2('layer/background/primary')};
     user-select: none;
+    overflow: hidden;
   }
 
   .affine-embed-figma {
     flex-grow: 1;
     width: 100%;
+    min-height: 0;
   }
 
   .affine-embed-figma img,

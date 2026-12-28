@@ -27,18 +27,14 @@ impl BackendRuntime {
   #[napi]
   pub async fn get_sync_permission_generation_v1(&self, workspace_id: String) -> Result<i64> {
     let pool = self.pool().await?;
-    sqlx::query(
-      "INSERT INTO workspace_sync_permission_generations(workspace_id,generation) VALUES($1,0) ON CONFLICT DO NOTHING",
+    sqlx::query_scalar(
+      "SELECT COALESCE(g.generation, 0) FROM workspaces w LEFT JOIN workspace_sync_permission_generations g ON \
+       g.workspace_id = w.id WHERE w.id = $1",
     )
-    .bind(&workspace_id)
-    .execute(&pool)
+    .bind(workspace_id)
+    .fetch_one(&pool)
     .await
-    .map_err(|error| napi_error(format!("initialize sync permission generation: {error}")))?;
-    sqlx::query_scalar("SELECT generation FROM workspace_sync_permission_generations WHERE workspace_id=$1")
-      .bind(workspace_id)
-      .fetch_one(&pool)
-      .await
-      .map_err(|error| napi_error(format!("load sync permission generation: {error}")))
+    .map_err(|error| napi_error(format!("load sync permission generation: {error}")))
   }
 
   #[napi]

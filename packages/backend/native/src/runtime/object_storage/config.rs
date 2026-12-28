@@ -1,4 +1,9 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+  fmt,
+  panic::AssertUnwindSafe,
+  sync::{Arc, OnceLock},
+  time::{SystemTime, UNIX_EPOCH},
+};
 
 use base64::{
   Engine as _,
@@ -20,6 +25,17 @@ use super::{
 
 type HmacSha256 = Hmac<Sha256>;
 
+#[derive(Clone, Default)]
+pub(crate) struct CachedObjectStorageClient(Arc<OnceLock<AssertUnwindSafe<Arc<ObjectStorageClient>>>>);
+
+impl fmt::Debug for CachedObjectStorageClient {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("CachedObjectStorageClient")
+      .field("initialized", &self.0.get().is_some())
+      .finish()
+  }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ObjectStorageConfig {
   pub(crate) provider: String,
@@ -40,6 +56,7 @@ pub(crate) struct ObjectStorageConfig {
   pub(crate) proxy_sign_key: Option<String>,
   pub(crate) custom_get_url_prefix: Option<String>,
   pub(crate) custom_get_sign_key: Option<String>,
+  pub(crate) cached_client: CachedObjectStorageClient,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -199,6 +216,7 @@ impl ObjectStorageConfig {
       proxy_sign_key,
       custom_get_url_prefix: None,
       custom_get_sign_key: None,
+      cached_client: CachedObjectStorageClient::default(),
     }))
   }
 
@@ -241,6 +259,7 @@ impl ObjectStorageConfig {
       proxy_sign_key,
       custom_get_url_prefix,
       custom_get_sign_key,
+      cached_client: CachedObjectStorageClient::default(),
     }))
   }
 
@@ -337,6 +356,21 @@ impl ObjectStorageConfig {
         .unwrap_or(i64::MAX)
         .saturating_mul(1000),
     }))
+  }
+
+  pub(crate) fn client(&self) -> ObjectStorageResult<Arc<ObjectStorageClient>> {
+    if let Some(client) = self.cached_client.0.get() {
+      return Ok(Arc::clone(&client.0));
+    }
+    let client = Arc::new(self.build_client()?);
+    let _ = self.cached_client.0.set(AssertUnwindSafe(Arc::clone(&client)));
+    Ok(
+      self
+        .cached_client
+        .0
+        .get()
+        .map_or(client, |cached| Arc::clone(&cached.0)),
+    )
   }
 
   pub(crate) fn build_client(&self) -> ObjectStorageResult<ObjectStorageClient> {

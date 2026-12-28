@@ -181,7 +181,12 @@ export class DocSyncPeer {
   private signal?: AbortSignal;
 
   private eligible(docId: string) {
-    if (this.options.isDeleted?.(docId)) return false;
+    if (
+      this.options.isDeleted?.(docId) ||
+      this.remote.canSyncDoc?.(docId) === false
+    ) {
+      return false;
+    }
     const state = this.workspaceState$.value;
     return (
       !this.remote.workspaceStateScope ||

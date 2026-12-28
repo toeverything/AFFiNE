@@ -1127,9 +1127,11 @@ test('batch sync routes active updates and only broadcasts invalidation to contr
 });
 
 test('partial roots accept edits and ordinary creation uses persisted identity', async t => {
+  const db = app.get(PrismaClient);
+  // Create these legacy fixtures before the background sweep can migrate them.
+  await db.$executeRaw`DELETE FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' AND scope='global'`;
   const { user, cookieHeader } = await login(app);
   const workspace = await app.get(Models).workspace.create(user.id);
-  const db = app.get(PrismaClient);
   const root = new Doc();
   const pages = new YArray<{ id: string }>();
   root.getMap('meta').set('pages', pages);
@@ -1213,7 +1215,6 @@ test('partial roots accept edits and ordinary creation uses persisted identity',
     collaborator.id,
     DocRole.Reader
   );
-  await db.$executeRaw`DELETE FROM storage_reconciliation_checkpoints WHERE kind='workspace_doc_lifecycle_activation' AND scope='global'`;
   await runtime.ensureWorkspaceLifecycleV1(workspace.id);
   const [checkpoint] = await db.$queryRaw<
     { count: bigint }[]

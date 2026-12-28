@@ -38,6 +38,7 @@ pub(super) struct ProjectionClaim {
   pub(super) lease_token: i64,
   pub(super) lease_until: DateTime<Utc>,
   pub(super) index_fingerprint: String,
+  pub(super) index_route_source: String,
   pub(super) index_provider: String,
   pub(super) index_model_id: String,
 }
@@ -47,6 +48,7 @@ pub(super) struct IndexProbeClaim {
   pub(super) id: uuid::Uuid,
   pub(super) workspace_id: String,
   pub(super) fingerprint: String,
+  pub(super) route_source: String,
   pub(super) probe_lease_owner: String,
 }
 
@@ -87,26 +89,12 @@ pub(super) struct EmbeddingFailure {
   pub(super) class: FailureClass,
 }
 
-#[derive(Clone, Debug, FromRow)]
-pub(in crate::runtime::backend_runtime) struct EmbeddingQueueCounts {
-  pub(in crate::runtime::backend_runtime) pending: i64,
-  pub(in crate::runtime::backend_runtime) running: i64,
-  pub(in crate::runtime::backend_runtime) retry_wait: i64,
-  pub(in crate::runtime::backend_runtime) ready: i64,
-  pub(in crate::runtime::backend_runtime) failed: i64,
-  pub(in crate::runtime::backend_runtime) expired_leases: i64,
-  pub(in crate::runtime::backend_runtime) oldest_pending_seconds: i64,
-  pub(in crate::runtime::backend_runtime) active_vector_rows: i64,
-  pub(in crate::runtime::backend_runtime) inactive_vector_rows: i64,
-  pub(in crate::runtime::backend_runtime) index_bytes: i64,
-  pub(in crate::runtime::backend_runtime) retrying_indexes: i64,
-  pub(in crate::runtime::backend_runtime) max_index_retry_seconds: i64,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct EmbeddingGcResult {
   pub(super) indexes: u64,
   pub(super) chunks: u64,
+  pub(super) normalized: Option<u64>,
+  pub(super) backlog: bool,
 }
 
 pub(super) fn validate_vectors(chunks: &[MaterializedChunk]) -> bool {
@@ -118,7 +106,7 @@ pub(super) fn validate_vectors(chunks: &[MaterializedChunk]) -> bool {
 pub(super) fn failure_class(code: &str) -> FailureClass {
   match code {
     "provider_unavailable" | "provider_unauthorized" | "provider_rate_limited" => FailureClass::RetryableIndex,
-    "object_not_found" | "object_changed" | "storage_unavailable" | "commit_failed" => {
+    "object_not_found" | "object_changed" | "storage_unavailable" | "commit_failed" | "lease_expired" => {
       FailureClass::RetryableProjection
     }
     _ => FailureClass::Terminal,

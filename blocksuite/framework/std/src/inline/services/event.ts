@@ -15,6 +15,7 @@ import {
   isInEmptyLine,
 } from '../utils/index.js';
 import { isMaybeInlineRangeEqual } from '../utils/inline-range.js';
+import { isIMEKeyEvent } from '../utils/keyboard.js';
 import { transformInput } from '../utils/transform-input.js';
 import type { BeforeinputHookCtx, CompositionEndHookCtx } from './hook.js';
 
@@ -33,6 +34,9 @@ declare global {
 
 export class EventService<TextAttributes extends BaseTextAttributes> {
   private _compositionInlineRange: InlineRange | null = null;
+
+  // Whether _compositionInlineRange came from the composition's target range.
+  private _compositionRangeFromTarget = false;
 
   private _isComposing = false;
 
@@ -81,6 +85,21 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       (inputType === 'insertText' && (data === ' ' || data === '\n'))
     ) {
       this._finishAndroidComposingSession(isDelete);
+    }
+  };
+
+  private readonly _getTargetInlineRange = (
+    event: InputEvent
+  ): InlineRange | null => {
+    try {
+      const staticRange = event.getTargetRanges()[0];
+      if (!staticRange) return null;
+      const targetRange = document.createRange();
+      targetRange.setStart(staticRange.startContainer, staticRange.startOffset);
+      targetRange.setEnd(staticRange.endContainer, staticRange.endOffset);
+      return this.editor.toInlineRange(targetRange);
+    } catch {
+      return null;
     }
   };
 
@@ -144,10 +163,22 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }
 
     if (this._isComposing) {
-      if (androidIME && event.inputType === 'insertCompositionText') {
-        const compositionInlineRange = this.editor.toInlineRange(range);
-        if (compositionInlineRange) {
-          this._compositionInlineRange = compositionInlineRange;
+      if (
+        event.inputType === 'insertCompositionText' &&
+        !this._compositionRangeFromTarget
+      ) {
+        // The first insertCompositionText targets the range the composition
+        // replaces, before the DOM has changed. The caret is no substitute:
+        // Gecko keeps it at the end of the composing text.
+        const targetInlineRange = this._getTargetInlineRange(event);
+        if (targetInlineRange) {
+          this._compositionInlineRange = targetInlineRange;
+          this._compositionRangeFromTarget = true;
+        } else if (androidIME) {
+          const compositionInlineRange = this.editor.toInlineRange(range);
+          if (compositionInlineRange) {
+            this._compositionInlineRange = compositionInlineRange;
+          }
         }
       }
       return;
@@ -158,26 +189,10 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     // will crash subsequent Lit updates with `ChildPart has no parentNode`.
     event.preventDefault();
 
-    let inlineRange = this.editor.toInlineRange(range);
-    if (!inlineRange) {
-      // Some browsers may report selection points on non-text nodes inside
-      // `contenteditable`. Prefer the target range if available.
-      try {
-        const targetRanges = event.getTargetRanges();
-        if (targetRanges.length > 0) {
-          const staticRange = targetRanges[0];
-          const targetRange = document.createRange();
-          targetRange.setStart(
-            staticRange.startContainer,
-            staticRange.startOffset
-          );
-          targetRange.setEnd(staticRange.endContainer, staticRange.endOffset);
-          inlineRange = this.editor.toInlineRange(targetRange);
-        }
-      } catch {
-        // ignore
-      }
-    }
+    // Some browsers may report selection points on non-text nodes inside
+    // `contenteditable`. Prefer the target range if available.
+    let inlineRange =
+      this.editor.toInlineRange(range) ?? this._getTargetInlineRange(event);
     if (!inlineRange && startInRoot !== endInRoot) {
       // Clamp a partially-outside selection to this editor so native editing
       // won't touch Lit marker nodes.
@@ -481,6 +496,8 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
 
   private readonly _onCompositionEnd = async (event: CompositionEvent) => {
     this._isComposing = false;
+    const rangeFromTarget = this._compositionRangeFromTarget;
+    this._compositionRangeFromTarget = false;
     if (!this.editor.rootElement || !this.editor.rootElement.isConnected) {
       return;
     }
@@ -517,6 +534,11 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
         index: newInlineRange.index + newData.length,
         length: 0,
       });
+    } else if (rangeFromTarget && newInlineRange.length > 0) {
+      // The IME emptied a composition that had taken over existing text,
+      // e.g. a re-opened word backspaced away.
+      this.editor.deleteText(newInlineRange);
+      this.editor.setInlineRange({ index: newInlineRange.index, length: 0 });
     }
 
     this.editor.slots.inputting.next(event.data ?? '');
@@ -525,6 +547,7 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
 
   private readonly _onCompositionStart = (event: CompositionEvent) => {
     this._isComposing = true;
+    this._compositionRangeFromTarget = false;
     if (!this.editor.rootElement) return;
     // embeds is not editable and it will break IME
     const embeds = this.editor.rootElement.querySelectorAll(
@@ -561,6 +584,21 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
   };
 
   private readonly _onKeyDown = (event: KeyboardEvent) => {
+    // A key can arrive before the browser reports the caret it acts on.
+    // The inline range is newer than the native one until rendering completes.
+    if (
+      !this.editor.inlineRangeProviderOverride &&
+      !this.editor.renderService.rendering &&
+      !isIMEKeyEvent(event) &&
+      // Editors can share an event source. Skip those without a caret.
+      (this.editor.getInlineRange() ||
+        this.editor.rootElement?.contains(
+          document.getSelection()?.focusNode ?? null
+        ))
+    ) {
+      this._onSelectionChange();
+    }
+
     const inlineRange = this.editor.getInlineRange();
     if (!inlineRange) return;
 

@@ -1,6 +1,6 @@
 import { getEventListeners } from 'node:events';
 
-import { UserFriendlyError } from '@affine/error';
+import { GraphQLError, UserFriendlyError } from '@affine/error';
 import {
   abortBlobUploadMutation,
   BlobUploadMethod,
@@ -16,7 +16,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { CloudBlobStorage } from '../impls/cloud/blob';
 import { BlobSourceRegistry } from '../impls/cloud/blob-source-registry';
 import { CloudDocStorage } from '../impls/cloud/doc';
-import { OverSizeError } from '../storage';
+import { BlobInvalidError, OverSizeError } from '../storage';
 import { createIdConverter } from '../utils/id-converter';
 
 const originalBuildConfig = globalThis.BUILD_CONFIG;
@@ -45,7 +45,7 @@ function createStorage() {
   });
 }
 
-test('refreshes the blob limit after upgrading and uses graphql upload', async () => {
+test('refreshes a rejected blob limit and shares the new quota across uploads', async () => {
   const storage = createStorage();
   let upgraded = false;
   const gqlMock = vi.fn(async ({ query }) => {
@@ -94,19 +94,39 @@ test('refreshes the blob limit after upgrading and uses graphql upload', async (
     mime: 'text/plain',
   });
 
+  await storage.set({
+    key: 'another-blob',
+    data: new Uint8Array([4]),
+    mime: 'text/plain',
+  });
+
   const queries = gqlMock.mock.calls.map(call => call[0].query);
-  expect(queries).toContain(createBlobUploadMutation);
-  expect(queries).toContain(setBlobMutation);
+  expect(
+    queries.filter(query => query === workspaceBlobQuotaQuery)
+  ).toHaveLength(2);
+  expect(
+    queries.filter(query => query === createBlobUploadMutation)
+  ).toHaveLength(2);
+  expect(queries.filter(query => query === setBlobMutation)).toHaveLength(2);
 });
 
 test.each(
   [BlobUploadMethod.PRESIGNED, BlobUploadMethod.MULTIPART].flatMap(method =>
-    ['500', '413', 'complete-413', 'abort', 'abort-string', 'pre-abort'].map(
-      failure => ({ method, failure })
-    )
+    [
+      '403',
+      '500',
+      '501',
+      '413',
+      'complete-413',
+      'complete-invalid',
+      'complete-invalid-code',
+      'abort',
+      'abort-string',
+      'pre-abort',
+    ].map(failure => ({ method, failure }))
   )
 )(
-  'handles $method upload failure $failure without retrying terminal errors',
+  'handles $method upload failure $failure and falls back only when unsupported',
   async ({ method, failure }) => {
     const storage = createStorage();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -144,6 +164,14 @@ test.each(
       }
       if (query === setBlobMutation) return { setBlob: 'blob-key' };
       if (query === completeBlobUploadMutation) {
+        if (failure.startsWith('complete-invalid')) {
+          throw new GraphQLError('blob size mismatch', {
+            extensions:
+              failure === 'complete-invalid'
+                ? { name: 'BLOB_INVALID', message: 'blob size mismatch' }
+                : { code: 'BLOB_INVALID' },
+          });
+        }
         throw new UserFriendlyError({
           status: 413,
           code: 'CONTENT_TOO_LARGE',
@@ -164,7 +192,7 @@ test.each(
         throw init?.signal?.reason;
       }
       return new Response('', {
-        status: failure === 'complete-413' ? 200 : Number(failure),
+        status: failure.startsWith('complete-') ? 200 : Number(failure),
         headers: { etag: 'part-etag' },
       });
     });
@@ -179,8 +207,16 @@ test.each(
       },
       controller.signal
     );
-    if (failure === '500') {
+    if (failure === '501') {
       await expect(uploading).resolves.toBeUndefined();
+    } else if (failure === '403' || failure === '500') {
+      await expect(uploading).rejects.toThrow(`upload failed`);
+    } else if (failure.startsWith('complete-invalid')) {
+      await expect(uploading).rejects.toBeInstanceOf(BlobInvalidError);
+      await expect(uploading).rejects.toMatchObject({
+        message: 'blob size mismatch',
+        permanent: true,
+      });
     } else if (failure.includes('413')) {
       await expect(uploading).rejects.toBeInstanceOf(OverSizeError);
     } else {
@@ -206,7 +242,7 @@ test.each(
       );
     }
     const queries = new Set(gqlMock.mock.calls.map(call => call[0].query));
-    expect(queries.has(setBlobMutation)).toBe(failure === '500');
+    expect(queries.has(setBlobMutation)).toBe(failure === '501');
     expect(queries.has(abortBlobUploadMutation)).toBe(
       method === BlobUploadMethod.MULTIPART && failure !== 'pre-abort'
     );

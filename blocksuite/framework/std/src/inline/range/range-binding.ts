@@ -1,8 +1,9 @@
 import type { BaseSelection, BlockModel } from '@blocksuite/store';
 import throttle from 'lodash-es/throttle';
 
-import { TextSelection } from '../../selection/index.js';
+import { SurfaceSelection, TextSelection } from '../../selection/index.js';
 import { EditorHost } from '../../view/index.js';
+import { isIMEKeyEvent } from '../utils/keyboard.js';
 import { isActiveInEditor } from './active.js';
 import { RANGE_SYNC_EXCLUDE_ATTR } from './consts.js';
 import type { RangeManager } from './range-manager.js';
@@ -165,6 +166,32 @@ export class RangeBinding {
     };
   };
 
+  private _hasNonTextSelection() {
+    return this.selectionManager.value.some(selection => {
+      if (selection.group === 'note') {
+        return !selection.is(TextSelection);
+      }
+      return selection.is(SurfaceSelection) && !selection.editing;
+    });
+  }
+
+  /**
+   * The browser reports a selection change asynchronously, so a key can arrive
+   * before `selectionchange`. Key handlers must see the caret the key acts on.
+   */
+  private readonly _onKeyDown = (event: KeyboardEvent) => {
+    if (this.isComposing || isIMEKeyEvent(event)) return;
+    // The model is newer than the native selection until it is written back.
+    if (this._pendingModelSyncs > 0) return;
+    if (this._hasNonTextSelection()) return;
+    if (!isActiveInEditor(this.host)) return;
+
+    const synced = this._syncedNativeSelection;
+    if (getNativeSelectionPoints().some((v, i) => v !== synced[i])) {
+      this._syncNativeSelection();
+    }
+  };
+
   private readonly _onNativeSelectionChanged = async () => {
     if (this.isComposing) return;
     if (!this.host) return; // Unstable when switching views, card <-> embed
@@ -174,7 +201,11 @@ export class RangeBinding {
     }
 
     await this.host.updateComplete;
+    this._syncNativeSelection();
+  };
 
+  private _syncNativeSelection() {
+    this._syncedNativeSelection = getNativeSelectionPoints();
     const selection = document.getSelection();
     if (!selection) {
       this.selectionManager.clear(['text']);
@@ -239,7 +270,10 @@ export class RangeBinding {
     const inlineEditor = this.rangeManager?.getClosestInlineEditor(
       range.commonAncestorContainer
     );
-    if (inlineEditor?.isComposing) return;
+    if (inlineEditor?.isComposing) {
+      this._syncedNativeSelection = [];
+      return;
+    }
 
     const isRangeReversed =
       !!selection.anchorNode &&
@@ -267,7 +301,7 @@ export class RangeBinding {
       path: this._computePath(model.id),
     };
     this.rangeManager?.syncRangeToTextSelection(range, isRangeReversed);
-  };
+  }
 
   private readonly _onStdSelectionChanged = (selections: BaseSelection[]) => {
     // TODO(@mirone): this is a trade-off, we need to use separate awareness store for every store to make sure the selection is isolated.
@@ -299,6 +333,11 @@ export class RangeBinding {
     if (text === this._prevTextSelection) {
       return;
     }
+    // A selection that came from the native one needs no write back.
+    const isModelNewer = !(
+      text && this._prevTextSelection?.selection.equals(text)
+    );
+    if (isModelNewer) this._pendingModelSyncs++;
     // wait for lit updated
     this.host.updateComplete
       .then(() => {
@@ -327,9 +366,18 @@ export class RangeBinding {
         } else {
           this.rangeManager?.clear();
         }
+        this._syncedNativeSelection = getNativeSelectionPoints();
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        if (isModelNewer) this._pendingModelSyncs--;
+      });
   };
+
+  private _pendingModelSyncs = 0;
+
+  /** The native selection that the text selection was last synced with. */
+  private _syncedNativeSelection: unknown[] = [];
 
   private _prevTextSelection: {
     selection: TextSelection;
@@ -363,6 +411,10 @@ export class RangeBinding {
       }, 10)
     );
 
+    this.host.disposables.addFromEvent(this.host, 'keydown', this._onKeyDown, {
+      capture: true,
+    });
+
     this.host.disposables.add(
       this.host.event.add('beforeInput', ctx => {
         const event = ctx.get('defaultState').event as InputEvent;
@@ -384,6 +436,16 @@ export class RangeBinding {
       }
     );
   }
+}
+
+function getNativeSelectionPoints(): unknown[] {
+  const selection = document.getSelection();
+  return [
+    selection?.anchorNode,
+    selection?.anchorOffset,
+    selection?.focusNode,
+    selection?.focusOffset,
+  ];
 }
 
 function getElement(node: Node): Element | null {

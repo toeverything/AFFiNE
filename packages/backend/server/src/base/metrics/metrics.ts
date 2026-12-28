@@ -66,6 +66,7 @@ export type KnownMetricScopes =
   | 'quota'
   | 'license'
   | 'invalidation'
+  | 'embedding'
   | 'search'
   | 'workspace';
 

@@ -15,6 +15,9 @@ pub(crate) enum RuntimeError {
   #[error("{0}")]
   InvalidState(String),
 
+  #[error("current document exceeds the source size or update count limit")]
+  CurrentDocLimit,
+
   #[error("workspace access denied")]
   SearchWorkspaceDenied,
 
@@ -124,6 +127,7 @@ impl RuntimeError {
       Self::Config(_) => "config_error".to_string(),
       Self::InvalidInput(message) => message_code(message).unwrap_or("invalid_input").to_string(),
       Self::InvalidState(message) => message_code(message).unwrap_or("invalid_state").to_string(),
+      Self::CurrentDocLimit => "source_too_large".to_string(),
       Self::SearchWorkspaceDenied => "workspace_denied".to_string(),
       Self::SearchPermissionUnavailable => "permission_unavailable".to_string(),
       Self::SearchIndexNotReady => "search_index_not_ready".to_string(),

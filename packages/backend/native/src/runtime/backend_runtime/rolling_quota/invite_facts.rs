@@ -172,12 +172,21 @@ pub(super) const PERSISTED_ABUSE_COLUMNS: &str = r#"
   evidence.reason AS evidence_reason
 "#;
 
+pub(super) const LATEST_ABUSE_EVIDENCE: &str = r#"
+  LEFT JOIN LATERAL (
+    SELECT evidence.* FROM runtime_invite_abuse_evidence evidence
+    WHERE evidence.subject_key = subject.subject_key
+    ORDER BY evidence.id DESC LIMIT 1
+  ) evidence ON true
+"#;
+
+pub(super) const ABUSE_SUBJECT_REQUIRES_VALIDATION: &str =
+  "subject.status <> 'active' OR subject.kind NOT IN ('actor_email', 'workspace', 'source_prefix_domain')";
+
 pub(super) async fn load_active_abuse_subjects(pool: &PgPool) -> RuntimeResult<InviteAbuseFacts> {
   let query = format!(
-    "SELECT {PERSISTED_ABUSE_COLUMNS}, NULL::text AS action_action FROM runtime_invite_abuse_subjects subject LEFT \
-     JOIN LATERAL (SELECT evidence.* FROM runtime_invite_abuse_evidence evidence WHERE evidence.subject_key = \
-     subject.subject_key ORDER BY evidence.id DESC LIMIT 1) evidence ON true WHERE subject.status <> 'active' OR \
-     subject.kind NOT IN ('actor_email', 'workspace', 'source_prefix_domain') ORDER BY subject.subject_key"
+    "SELECT {PERSISTED_ABUSE_COLUMNS}, NULL::text AS action_action FROM runtime_invite_abuse_subjects subject \
+     {LATEST_ABUSE_EVIDENCE} WHERE {ABUSE_SUBJECT_REQUIRES_VALIDATION} ORDER BY subject.subject_key"
   );
   let rows = sqlx::query(&query)
     .fetch_all(pool)

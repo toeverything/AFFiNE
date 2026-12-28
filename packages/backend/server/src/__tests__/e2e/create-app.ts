@@ -23,7 +23,7 @@ import {
   OneMB,
 } from '../../base';
 import { OVERRIDE_CONFIG_TOKEN } from '../../base/config/factory';
-import { getDefaultConfig } from '../../base/config/register';
+import { getDefaultConfig, override } from '../../base/config/register';
 import { ThrottlerStorage } from '../../base/throttler';
 import { SocketIoAdapter } from '../../base/websocket';
 import { AuthGuard, AuthService } from '../../core/auth';
@@ -256,6 +256,12 @@ export async function createApp(
   metadata: TestingAppMetadata = {}
 ): Promise<TestingApp> {
   const config = getDefaultConfig();
+  const { indexer } = JSON.parse(
+    globalThis.env.serverConfigHandle.publicNativeBaselineJson()
+  ) as DeepPartial<AppConfig>;
+  if (indexer) {
+    override(config, { indexer });
+  }
   const runtimeConfig = await createTestRuntimeConfig(
     config.db.datasourceUrl,
     config.indexer

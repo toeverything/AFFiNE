@@ -93,9 +93,9 @@ dependencies = [
 
 [[package]]
 name = "affine_doc_loader"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30a1e97d8096c71620edd8977ef2adab1481d1ab7754f96ac5a51f8b7b5ad005"
+checksum = "7a1517405023564353ccdae166ce411d28b44e8e96cac188b5db9ecd52485d25"
 dependencies = [
  "affine_merge",
  "chrono",
@@ -161,9 +161,9 @@ dependencies = [
 
 [[package]]
 name = "affine_merge"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fca7f8101aea5267b06811532934855020b36c83179ecf05703e73ea3f37095"
+checksum = "f314689126423e4722a4e5402baf82bd5effad1664f1f459ac2ed317c88c0dbe"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -3893,7 +3893,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -11419,9 +11419,9 @@ checksum = "aee1b19627c7c60102ab80d3a9cbe18de90bfe03bfa6c3715447681f0e8c8af6"
 
 [[package]]
 name = "y-octo"
-version = "0.4.3"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39f545545da7703535ab0fdce22d6006c91a1e4b159ba863f2f5d3edb90d4d98"
+checksum = "3ef0d9a9639101440ee8509c482c8ffbb8886d46431eae9287ff2028ae2f6d03"
 dependencies = [
  "ahash",
  "arbitrary",

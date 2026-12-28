@@ -8,6 +8,7 @@ import {
 } from 'yjs';
 
 import {
+  Config,
   InternalServerError,
   InvalidIndexerInput,
   SearchIndexFailed,
@@ -90,7 +91,8 @@ test('does not schedule or run native search reconciliation when disabled', asyn
     searchStatus: Sinon.stub(),
   };
   const job = new BackendRuntimeSearchJob(
-    runtime as unknown as BackendRuntimeProvider
+    runtime as unknown as BackendRuntimeProvider,
+    { metrics: { enabled: false } } as Config
   );
 
   t.is(await job.reconcileProjection(), 0);

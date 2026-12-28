@@ -4,6 +4,12 @@ import android.os.SystemClock
 
 internal const val IME_REPLAY_DELETE_WINDOW_MS = 500L
 
+// A composing region that contains the cursor, in editor offsets; end is exclusive.
+internal class ImeRegion(val text: String, val start: Int, val cursor: Int) {
+    val end: Int
+        get() = start + text.length
+}
+
 internal class ImeReplayController(
     private val deleteBefore: (Int) -> Unit,
     private val recordDeleteIntent: () -> Unit,
@@ -11,6 +17,8 @@ internal class ImeReplayController(
     private val now: () -> Long = SystemClock::uptimeMillis,
 ) {
     private var externalRegionText = ""
+    private var externalRegionStart = NO_CURSOR
+    private var externalRegionCursor = NO_CURSOR
     private var externalRegionAtMs = 0L
     private var isDroppingExternalReplay = false
     private var lastExternalReplayTextLength = -1
@@ -28,9 +36,15 @@ internal class ImeReplayController(
         regionText: String,
         composingText: String,
         isComposingTextActive: Boolean,
+        regionStart: Int = NO_CURSOR,
+        cursor: Int = NO_CURSOR,
     ): String? {
         if (!isComposingTextActive) {
             externalRegionText = regionText
+            externalRegionStart = regionStart
+            val isCursorInRegion =
+                regionStart != NO_CURSOR && cursor in regionStart..regionStart + regionText.length
+            externalRegionCursor = if (isCursorInRegion) cursor else NO_CURSOR
             externalRegionAtMs = now()
             isDroppingExternalReplay = false
             lastExternalReplayTextLength = regionText.length
@@ -107,8 +121,45 @@ internal class ImeReplayController(
         return externalRegionText
     }
 
+    // setComposingRegion is not forwarded to the WebView, so text the IME means to replace
+    // the region with would be inserted at the cursor instead. Only a region that contained
+    // the cursor, which has not moved and still has the region's text around it, is safe to
+    // replace.
+    fun externalRegionAtCursor(
+        cursor: () -> Int,
+        textBeforeCursor: (Int) -> CharSequence?,
+        textAfterCursor: (Int) -> CharSequence?,
+    ): ImeRegion? {
+        if (externalRegionText.isEmpty()) return null
+        if (externalRegionCursor == NO_CURSOR || cursor() != externalRegionCursor) return null
+
+        val split = externalRegionCursor - externalRegionStart
+        val expectedBefore = externalRegionText.substring(0, split)
+        val expectedAfter = externalRegionText.substring(split)
+        if (
+            expectedBefore.isNotEmpty() &&
+                textBeforeCursor(expectedBefore.length)?.toString() != expectedBefore
+        ) {
+            return null
+        }
+        if (
+            expectedAfter.isNotEmpty() &&
+                textAfterCursor(expectedAfter.length)?.toString() != expectedAfter
+        ) {
+            return null
+        }
+        return ImeRegion(externalRegionText, externalRegionStart, externalRegionCursor)
+    }
+
+    fun isExternalRegionPastReplayWindow(): Boolean {
+        return externalRegionText.isNotEmpty() &&
+            now() - externalRegionAtMs > EXTERNAL_REGION_REPLAY_WINDOW_MS
+    }
+
     fun clearExternalRegion() {
         externalRegionText = ""
+        externalRegionStart = NO_CURSOR
+        externalRegionCursor = NO_CURSOR
         externalRegionAtMs = 0L
         isDroppingExternalReplay = false
         lastExternalReplayTextLength = -1
@@ -209,9 +260,10 @@ internal class ImeReplayController(
         }
     }
 
-    private companion object {
-        const val EXTERNAL_REGION_REPLAY_WINDOW_MS = 500L
-        const val SYNTHETIC_EXTERNAL_DELETE_SUPPRESS_WINDOW_MS = 120L
-        const val MIN_REPLACEMENT_COMMON_PREFIX_LENGTH = 2
+    companion object {
+        const val NO_CURSOR = -1
+        private const val EXTERNAL_REGION_REPLAY_WINDOW_MS = 500L
+        private const val SYNTHETIC_EXTERNAL_DELETE_SUPPRESS_WINDOW_MS = 120L
+        private const val MIN_REPLACEMENT_COMMON_PREFIX_LENGTH = 2
     }
 }

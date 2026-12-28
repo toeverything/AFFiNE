@@ -22,6 +22,7 @@ const test = ava as TestFn<Context>;
 test.beforeEach(t => {
   t.context.runtime = {
     health: Sinon.stub().resolves({ provider: 'fs' }),
+    blobProvider: Sinon.stub().returns('fs'),
     reconcileWorkspaceStorage: Sinon.stub().resolves({
       deletedObjects: 0,
       deletedOrphanRows: 0,
@@ -110,10 +111,11 @@ test('completed sweep restarts from the beginning for anti-entropy', async t => 
 });
 
 test('metadata sweep skips provider work when object storage is unavailable', async t => {
-  t.context.runtime.health.resolves({ provider: undefined });
+  t.context.runtime.blobProvider.returns(null);
 
   await t.context.job.backfillBlobMetadata();
 
+  t.false(t.context.runtime.health.called);
   t.false(t.context.db.workspace.findMany.called);
   t.false(t.context.runtime.backfillMissingBlobMetadata.called);
 });

@@ -1,4 +1,5 @@
-use affine_core::access_control::{StorageIntegrityError, validate_storage_object};
+use affine_core::access_control::{StorageIntegrityError, StorageResource, validate_storage_object};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
@@ -6,7 +7,7 @@ use super::{
   storage::storage_resource,
 };
 use crate::runtime::{
-  object_storage::types::{ObjectKey, ObjectLocator, ObjectPutMetadata, StorageScope},
+  object_storage::types::{ObjectKey, ObjectLocator, ObjectPutMetadata, StorageScope, is_sha256_hex},
   types::RuntimeStorageReservationMutation,
 };
 
@@ -25,7 +26,7 @@ pub(super) async fn promote_storage_object(
     reservation_id,
   )?;
   let temporary = storage.get(&temporary_locator).await?;
-  let object = match temporary {
+  let metadata = match temporary {
     Some(object) => {
       validate_promoted_object(input, &object.body, &object.metadata)?;
       if let Some(existing) = storage.get(&final_locator).await? {
@@ -33,32 +34,31 @@ pub(super) async fn promote_storage_object(
         if existing.body != object.body {
           return Err(RuntimeError::invalid_input("storage final object collision"));
         }
-        existing
+        existing.metadata
       } else {
-        let metadata = storage
+        storage
           .put(
             &final_locator,
-            object.body.clone(),
+            object.body,
             ObjectPutMetadata {
               content_type: Some(object.metadata.content_type),
               content_length: Some(object.metadata.content_length),
               checksum_crc32: object.metadata.checksum_crc32,
             },
           )
-          .await?;
-        crate::runtime::object_storage::types::ObjectGetResult {
-          body: object.body,
-          metadata,
-        }
+          .await?
       }
     }
-    None => storage
-      .get(&final_locator)
-      .await?
-      .ok_or_else(|| RuntimeError::invalid_input("storage object not found"))?,
+    None => {
+      let existing = storage
+        .get(&final_locator)
+        .await?
+        .ok_or_else(|| RuntimeError::invalid_input("storage object not found"))?;
+      validate_promoted_object(input, &existing.body, &existing.metadata)?;
+      existing.metadata
+    }
   };
-  validate_promoted_object(input, &object.body, &object.metadata)?;
-  Ok((object.metadata, temporary_locator))
+  Ok((metadata, temporary_locator))
 }
 
 fn validate_promoted_object(
@@ -66,21 +66,31 @@ fn validate_promoted_object(
   body: &[u8],
   metadata: &crate::runtime::object_storage::types::ObjectMetadata,
 ) -> RuntimeResult<()> {
-  validate_storage_object(
-    storage_resource(&input.kind)?,
+  let resource = storage_resource(&input.kind)?;
+  match validate_storage_object(
+    resource,
     &input.key,
     body,
     input.size,
     input.mime.as_deref(),
     metadata.content_length,
     &metadata.content_type,
-  )
-  .map_err(|error| {
-    RuntimeError::invalid_input(match error {
-      StorageIntegrityError::MetadataMismatch => "storage object metadata mismatch",
-      StorageIntegrityError::ChecksumMismatch => "storage object checksum mismatch",
-    })
-  })
+  ) {
+    Ok(()) => Ok(()),
+    Err(StorageIntegrityError::ChecksumMismatch)
+      if resource == StorageResource::Blob
+        && is_sha256_hex(&input.key)
+        && input.key.eq_ignore_ascii_case(&hex::encode(Sha256::digest(body))) =>
+    {
+      Ok(())
+    }
+    Err(StorageIntegrityError::ChecksumMismatch) => {
+      Err(RuntimeError::invalid_input("storage object checksum mismatch"))
+    }
+    Err(StorageIntegrityError::MetadataMismatch) => {
+      Err(RuntimeError::invalid_input("storage object metadata mismatch"))
+    }
+  }
 }
 
 pub(super) fn temporary_storage_locator(
@@ -126,10 +136,75 @@ pub(super) fn final_storage_locator(
 mod tests {
   use std::sync::Arc;
 
-  use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-  use sha2::{Digest, Sha256};
+  use base64::{
+    Engine as _,
+    engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+  };
 
   use super::*;
+
+  #[test]
+  fn blob_promotion_checks_digest_and_metadata_for_both_key_formats() {
+    use crate::runtime::object_storage::types::ObjectMetadata;
+
+    let body = b"immutable blob";
+    let digest = Sha256::digest(body);
+    let hex = hex::encode(digest);
+    let metadata = ObjectMetadata {
+      content_type: "text/plain".to_string(),
+      content_length: body.len() as i64,
+      last_modified_ms: 0,
+      checksum_crc32: None,
+    };
+    for (key, content, mime, expected) in [
+      (URL_SAFE_NO_PAD.encode(digest), body, "text/plain", None),
+      (URL_SAFE.encode(digest), body, "text/plain", None),
+      (hex.clone(), body, "text/plain", None),
+      (hex.to_ascii_uppercase(), body, "text/plain", None),
+      (
+        hex.clone(),
+        b"tampered blob!",
+        "text/plain",
+        Some("storage object checksum mismatch"),
+      ),
+      (
+        hex[..63].to_string(),
+        body,
+        "text/plain",
+        Some("storage object checksum mismatch"),
+      ),
+      (
+        format!("g{}", &hex[1..]),
+        body,
+        "text/plain",
+        Some("storage object checksum mismatch"),
+      ),
+      (
+        hex,
+        body,
+        "application/octet-stream",
+        Some("storage object metadata mismatch"),
+      ),
+    ] {
+      let input = RuntimeStorageReservationMutation {
+        workspace_id: "workspace".to_string(),
+        user_id: "user".to_string(),
+        key,
+        reservation_id: Uuid::nil().to_string(),
+        kind: "blob".to_string(),
+        doc_id: None,
+        size: Some(body.len() as i64),
+        mime: Some(mime.to_string()),
+      };
+      assert_eq!(
+        validate_promoted_object(&input, content, &metadata)
+          .err()
+          .map(|error| error.to_string())
+          .as_deref(),
+        expected,
+      );
+    }
+  }
 
   #[tokio::test]
   async fn promotes_valid_blob_and_rejects_late_overwrite() {

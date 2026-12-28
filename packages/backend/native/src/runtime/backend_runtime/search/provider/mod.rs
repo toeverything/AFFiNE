@@ -2,17 +2,104 @@ mod manticore;
 mod manticore_query;
 mod remote;
 
+use std::{
+  collections::{HashMap, HashSet},
+  ops::Range,
+};
+
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use self::{manticore::ManticoreSearchProvider, remote::RemoteProvider};
 use super::{SearchTable, webpki_tls_config};
 use crate::runtime::{RuntimeError, RuntimeResult, SearchRuntimeConfig};
 
+pub(super) const MAX_BULK_ACTIONS: usize = 1_000;
+pub(super) const MAX_BULK_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EXTERNAL_ID_BYTES: usize = 512;
+const MAX_EXTERNAL_ID_SEGMENT_BYTES: usize = 96;
+
+pub(super) struct EncodedBulkItem {
+  pub(super) key: (String, String),
+  pub(super) ndjson: String,
+}
+
+pub(super) fn chunk_encoded_items(items: &[EncodedBulkItem]) -> Vec<Range<usize>> {
+  let mut chunks = Vec::new();
+  let mut start = 0;
+  let mut bytes = 0;
+  for (index, item) in items.iter().enumerate() {
+    let count = index - start;
+    if count > 0 && (count >= MAX_BULK_ACTIONS || bytes + item.ndjson.len() > MAX_BULK_BYTES) {
+      chunks.push(start..index);
+      start = index;
+      bytes = 0;
+    }
+    bytes += item.ndjson.len();
+  }
+  if start < items.len() {
+    chunks.push(start..items.len());
+  }
+  chunks
+}
+
+pub(super) fn split_encoded_chunk(chunk: &[EncodedBulkItem]) -> Option<(&[EncodedBulkItem], &[EncodedBulkItem])> {
+  if chunk.len() <= 1 {
+    return None;
+  }
+  let mid = chunk.len() / 2;
+  let mut split_at = None;
+  for offset in 0..chunk.len() {
+    if mid + offset < chunk.len() && chunk[mid + offset].key != chunk[mid + offset - 1].key {
+      split_at = Some(mid + offset);
+      break;
+    }
+    if offset > 0 && mid > offset && chunk[mid - offset].key != chunk[mid - offset - 1].key {
+      split_at = Some(mid - offset);
+      break;
+    }
+  }
+  Some(chunk.split_at(split_at.unwrap_or(mid)))
+}
+
+#[derive(Default, Debug)]
+pub(super) struct BulkBatchResult {
+  pub(super) succeeded: HashSet<(String, String)>,
+  pub(super) permanent_failures: HashMap<(String, String), (String, String)>,
+  pub(super) retryable_failures: HashSet<(String, String)>,
+  pub(super) bulk_requests: u64,
+  pub(super) bulk_items: u64,
+  pub(super) bulk_413_splits: u64,
+  pub(super) provider_unavailable: bool,
+}
+
 fn provider_write_error(status: u16) -> RuntimeError {
   match status {
-    408 | 429 | 500..=599 => RuntimeError::SearchProviderUnavailable,
-    400..=499 => RuntimeError::SearchGenerationInvalid("search provider rejected projection".to_string()),
+    300..=399 | 401 | 403 | 404 | 408 | 409 | 425 | 429 | 500..=599 => RuntimeError::SearchProviderUnavailable,
     _ => RuntimeError::invalid_state("provider_apply_failed"),
+  }
+}
+
+fn is_transient_index_error(error_type: Option<&str>) -> bool {
+  matches!(
+    error_type,
+    Some("cluster_block_exception" | "index_not_found_exception" | "index_closed_exception")
+  )
+}
+
+fn provider_item_write_error(status: u16, error_type: Option<&str>) -> RuntimeError {
+  match (status, error_type) {
+    (_, error_type) if is_transient_index_error(error_type) => RuntimeError::SearchProviderUnavailable,
+    (400 | 413 | 422, _) => RuntimeError::SearchSourceInvalid("search provider rejected document".to_string()),
+    _ => provider_write_error(status),
+  }
+}
+
+fn provider_bulk_status_error(status: u16) -> RuntimeError {
+  if matches!(status, 400 | 413 | 422) {
+    provider_item_write_error(status, None)
+  } else {
+    provider_write_error(status)
   }
 }
 
@@ -107,10 +194,15 @@ impl SearchProvider {
     }
   }
 
-  pub(super) async fn apply(&self, physical_table: &str, changes: &[SearchChange]) -> RuntimeResult<()> {
+  pub(super) async fn apply_multi(
+    &self,
+    doc_table: &str,
+    block_table: &str,
+    changes: &[SearchChange],
+  ) -> RuntimeResult<BulkBatchResult> {
     match self {
-      Self::Elasticsearch(provider) => provider.apply(physical_table, changes).await,
-      Self::ManticoreSearch(provider) => provider.apply(physical_table, changes).await,
+      Self::Elasticsearch(provider) => provider.apply_multi(doc_table, block_table, changes).await,
+      Self::ManticoreSearch(provider) => provider.apply_multi(doc_table, block_table, changes).await,
     }
   }
 
@@ -221,6 +313,18 @@ fn mapping(table: SearchTable) -> Value {
   json!({"mappings":{"properties":properties}})
 }
 
+fn shorten_external_id_segment(segment: &str) -> String {
+  if segment.len() <= MAX_EXTERNAL_ID_SEGMENT_BYTES {
+    segment.to_string()
+  } else {
+    let digest: String = Sha256::digest(segment.as_bytes())
+      .iter()
+      .map(|byte| format!("{byte:02x}"))
+      .collect();
+    format!("sha256:{digest}")
+  }
+}
+
 pub(super) fn projection_external_id(
   table: SearchTable,
   generation_id: &str,
@@ -230,15 +334,41 @@ pub(super) fn projection_external_id(
   source_version: i64,
   permission_version: i64,
 ) -> RuntimeResult<String> {
+  let block_id = if table == SearchTable::Block {
+    Some(
+      block_id
+        .filter(|block_id| !block_id.is_empty())
+        .ok_or_else(|| RuntimeError::invalid_input("block projection id requires block_id"))?,
+    )
+  } else {
+    None
+  };
   let mut id = format!("{generation_id}/{workspace_id}/{doc_id}/{source_version}/{permission_version}");
-  if table == SearchTable::Block {
-    let block_id = block_id
-      .filter(|block_id| !block_id.is_empty())
-      .ok_or_else(|| RuntimeError::invalid_input("block projection id requires block_id"))?;
+  if let Some(block_id) = block_id {
     id.push('/');
     id.push_str(block_id);
   }
-  Ok(id)
+  if id.len() <= MAX_EXTERNAL_ID_BYTES {
+    return Ok(id);
+  }
+  let mut compact = format!(
+    "{}/{}/{}/{source_version}/{permission_version}",
+    shorten_external_id_segment(generation_id),
+    shorten_external_id_segment(workspace_id),
+    shorten_external_id_segment(doc_id),
+  );
+  if let Some(block_id) = block_id {
+    compact.push('/');
+    compact.push_str(&shorten_external_id_segment(block_id));
+  }
+  if compact.len() <= MAX_EXTERNAL_ID_BYTES {
+    return Ok(compact);
+  }
+  let digest: String = Sha256::digest(id.as_bytes())
+    .iter()
+    .map(|byte| format!("{byte:02x}"))
+    .collect();
+  Ok(format!("sha256:{digest}"))
 }
 
 #[cfg(test)]
@@ -292,5 +422,32 @@ mod tests {
       }),
     };
     assert!(change.upsert_payload().is_err());
+  }
+
+  #[test]
+  fn projection_ids_exceeding_512_bytes_are_deterministically_hashed_and_validated() {
+    let long_block = "b".repeat(600);
+    let first = projection_external_id(SearchTable::Block, "gen-1", "ws-1", "doc-1", Some(&long_block), 7, 3).unwrap();
+    let second = projection_external_id(SearchTable::Block, "gen-1", "ws-1", "doc-1", Some(&long_block), 7, 3).unwrap();
+    assert_eq!(first, second);
+    assert!(first.len() <= 512);
+    assert!(first.contains("/sha256:"));
+    let change = SearchChange {
+      table: SearchTable::Block,
+      external_id: first,
+      workspace_id: "ws-1".into(),
+      doc_id: "doc-1".into(),
+      source_version: 7,
+      permission_version: 3,
+      payload: json!({
+        "generation_id":"gen-1",
+        "workspace_id":"ws-1",
+        "doc_id":"doc-1",
+        "block_id":long_block,
+        "source_version":7,
+        "permission_version":3
+      }),
+    };
+    assert!(change.upsert_payload().is_ok());
   }
 }

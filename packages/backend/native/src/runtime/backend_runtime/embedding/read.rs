@@ -23,6 +23,7 @@ struct SourceRow {
   file_name: Option<String>,
   mime_type: Option<String>,
   active_generation_token: Option<Uuid>,
+  chunks: Vec<String>,
 }
 
 pub(super) async fn read_source_content(
@@ -40,7 +41,13 @@ pub(super) async fn read_source_content(
   }
   let source = sqlx::query_as::<_, SourceRow>(
     r#"SELECT source.content_revision,source.storage_scope,source.storage_key,
-      source.file_name,source.mime_type,projection.active_generation_token
+      source.file_name,source.mime_type,projection.active_generation_token,ARRAY(
+        SELECT chunk.content FROM embedding_chunks chunk
+        WHERE chunk.generation_token=projection.active_generation_token
+          AND chunk.workspace_id=source.workspace_id AND chunk.index_id=projection.index_id
+          AND chunk.source_id=source.id
+        ORDER BY chunk.chunk_index
+      ) AS chunks
     FROM embedding_sources source
     LEFT JOIN embedding_workspace_states state ON state.workspace_id=source.workspace_id
     LEFT JOIN embedding_projections projection ON projection.source_id=source.id
@@ -65,14 +72,8 @@ pub(super) async fn read_source_content(
   .await
   .map_err(|error| RuntimeError::database("load embedding source content failed", error))?
   .ok_or_else(|| RuntimeError::invalid_input("embedding_source_not_found"))?;
-  let chunks = if let Some(token) = source.active_generation_token {
-    sqlx::query_scalar::<_, String>(
-      "SELECT content FROM embedding_chunks WHERE generation_token=$1 ORDER BY chunk_index",
-    )
-    .bind(token)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| RuntimeError::database("load materialized embedding content failed", error))?
+  let chunks = if source.active_generation_token.is_some() {
+    source.chunks
   } else if input.source_kind == "artifact" {
     extract_artifact(storage, &source).await?
   } else {

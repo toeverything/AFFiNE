@@ -222,6 +222,7 @@ export const MiniAudioPlayer = ({
           size={18}
           variant="plain"
           onClick={handleRewind}
+          aria-label="Rewind 15 seconds"
         />
         <AnimatedPlayIcon
           onClick={handlePlayToggle}
@@ -234,6 +235,7 @@ export const MiniAudioPlayer = ({
           size={18}
           variant="plain"
           onClick={handleForward}
+          aria-label="Forward 30 seconds"
         />
       </div>
       <IconButton
@@ -242,6 +244,7 @@ export const MiniAudioPlayer = ({
         size={16}
         variant="plain"
         onClick={handleClose}
+        aria-label="Close audio player"
       />
       <div className={styles.miniProgressContainer}>
         <AudioWaveform

@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use affine_core::{access_control::Plan, payment::cloud_plan_family};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgPool, Postgres, Transaction, pool::PoolConnection};
+use sqlx::{Connection, PgPool, Postgres, Transaction};
 
-use super::super::{RuntimeError, RuntimeResult};
+use super::super::{RuntimeError, RuntimeResult, session_lock::SessionLockConnection};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct PaymentScope(String);
@@ -102,7 +102,7 @@ pub(super) fn required_scope_expansion(
 }
 
 pub(super) struct PaymentConnection {
-  connection: Option<PoolConnection<Postgres>>,
+  connection: SessionLockConnection,
   scopes: Vec<PaymentScope>,
 }
 
@@ -116,33 +116,23 @@ impl PaymentConnection {
     if scopes.is_empty() {
       return Err(RuntimeError::invalid_input("payment lock set is empty"));
     }
-    let mut connection = pool
+    let connection = pool
       .acquire()
       .await
       .map_err(|error| RuntimeError::database("acquire dedicated payment connection", error))?;
-    connection.close_on_drop();
-    let mut acquired_any = false;
+    let mut connection = SessionLockConnection::new(connection);
     for scope in &scopes {
       let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(scope.advisory_key())
-        .fetch_one(&mut *connection)
+        .fetch_one(connection.connection())
         .await
         .map_err(|error| RuntimeError::database("acquire payment session lock", error))?;
       if !acquired {
-        if acquired_any {
-          let _ = sqlx::query("SELECT pg_advisory_unlock_all()")
-            .execute(&mut *connection)
-            .await;
-        }
-        let _ = connection.close().await;
+        let _ = connection.release().await;
         return Ok(None);
       }
-      acquired_any = true;
     }
-    Ok(Some(Self {
-      connection: Some(connection),
-      scopes,
-    }))
+    Ok(Some(Self { connection, scopes }))
   }
 
   pub(super) fn scopes(&self) -> &[PaymentScope] {
@@ -159,15 +149,10 @@ impl PaymentConnection {
   }
 
   pub(super) async fn release_locks(&mut self) -> RuntimeResult<()> {
-    let Some(mut connection) = self.connection.take() else {
-      return Ok(());
-    };
-    let unlock_res = sqlx::query("SELECT pg_advisory_unlock_all()")
-      .execute(&mut *connection)
-      .await;
-    let _ = connection.close().await;
-    unlock_res
-      .map(|_| ())
+    self
+      .connection
+      .release()
+      .await
       .map_err(|error| RuntimeError::database("release payment session locks", error))
   }
 
@@ -188,7 +173,7 @@ impl PaymentConnection {
   }
 
   pub(super) fn connection(&mut self) -> &mut sqlx::PgConnection {
-    self.connection.as_deref_mut().expect("payment connection is active")
+    self.connection.connection()
   }
 
   pub(super) async fn begin(&mut self) -> RuntimeResult<Transaction<'_, Postgres>> {

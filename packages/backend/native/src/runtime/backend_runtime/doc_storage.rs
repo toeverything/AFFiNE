@@ -3,8 +3,8 @@ use napi::bindgen_prelude::Buffer;
 use sqlx::{Postgres, Row, Transaction};
 
 use super::{
-  BackendRuntime, RuntimeError, RuntimeResult, load_current_doc_parts_in, lock_current_doc_read, merge_current_doc,
-  napi_error, types::RuntimeDocHistoryInput,
+  BackendRuntime, RuntimeError, RuntimeResult, lock_current_doc_read, merge_current_doc, napi_error,
+  types::RuntimeDocHistoryInput,
 };
 
 fn is_empty_doc(bin: &[u8]) -> bool {
@@ -40,6 +40,13 @@ pub struct RuntimeDocRecord {
   pub editor: Option<String>,
 }
 
+fn map_current_doc_limit(error: RuntimeError) -> RuntimeError {
+  match error {
+    RuntimeError::CurrentDocLimit => RuntimeError::invalid_state("doc_update_too_large"),
+    error => error,
+  }
+}
+
 #[napi_derive::napi]
 impl BackendRuntime {
   #[napi]
@@ -54,18 +61,29 @@ impl BackendRuntime {
       .await
       .map_err(|error| RuntimeError::database("begin current document read", error))?;
     lock_current_doc_read(&mut transaction, &workspace_id, &doc_id).await?;
-    let (snapshot, updates) = load_current_doc_parts_in(&mut transaction, &workspace_id, &doc_id).await?;
+    let result = crate::runtime::storage_runtime::load_current_doc_bounded_in(
+      &mut transaction,
+      &workspace_id,
+      &doc_id,
+      crate::doc::WORKSPACE_LIFECYCLE_MIGRATION_READ_LIMITS.max_input_bytes as i64,
+      i64::MAX,
+    )
+    .await;
+    transaction
+      .commit()
+      .await
+      .map_err(|error| RuntimeError::database("commit current document read", error))?;
+    let (snapshot, updates) = result.map_err(map_current_doc_limit)?;
     let result = merge_current_doc(snapshot, updates)
-      .map_err(|_| RuntimeError::invalid_state("doc_update_invalid"))?
+      .map_err(|error| match error {
+        RuntimeError::CurrentDocLimit => map_current_doc_limit(error),
+        _ => RuntimeError::invalid_state("doc_update_invalid"),
+      })?
       .map(|root| RuntimeDocRecord {
         bin: root.blob.into(),
         timestamp: root.updated_at.timestamp_millis(),
         editor: root.updated_by,
       });
-    transaction
-      .commit()
-      .await
-      .map_err(|error| RuntimeError::database("commit current document read", error))?;
     Ok(result)
   }
 
@@ -245,7 +263,7 @@ impl BackendRuntime {
     }
 
     let expired_at = Utc::now() + Duration::milliseconds(input.history_max_age_ms);
-    sqlx::query(
+    let inserted = sqlx::query_scalar::<_, bool>(
       r#"
       INSERT INTO snapshot_histories
         (workspace_id, guid, timestamp, blob, expired_at, created_by)
@@ -253,6 +271,7 @@ impl BackendRuntime {
         ($1, $2, $3, $4, $5, $6)
       ON CONFLICT (workspace_id, guid, timestamp)
       DO UPDATE SET expired_at = EXCLUDED.expired_at
+      RETURNING xmax = 0
       "#,
     )
     .bind(&input.workspace_id)
@@ -261,9 +280,17 @@ impl BackendRuntime {
     .bind(input.blob.as_ref())
     .bind(expired_at)
     .bind(input.editor_id.as_deref())
-    .execute(&mut *transaction)
+    .fetch_one(&mut *transaction)
     .await
     .map_err(|err| RuntimeError::database("DocStorage create history failed", err))?;
+    super::domain_command::invalidate_doc_blob_projection_with_history(
+      &mut transaction,
+      &input.workspace_id,
+      &input.doc_id,
+      false,
+      inserted.then(|| timestamp.timestamp_micros()),
+    )
+    .await?;
     transaction
       .commit()
       .await
@@ -383,7 +410,8 @@ mod tests {
       sqlx::query(
         "INSERT INTO doc_blob_ref_projections(workspace_id,doc_id,source_revision,parser_version,status,indexed_at) \
          VALUES($1,$3,to_timestamp($2::bigint::double precision/1000),1,'fresh',now()) ON \
-         CONFLICT(workspace_id,doc_id) DO UPDATE SET status='fresh',indexed_at=now()",
+         CONFLICT(workspace_id,doc_id) DO UPDATE SET \
+         status='fresh',indexed_at=now(),source_revision=EXCLUDED.source_revision",
       )
       .bind(&workspace_id)
       .bind(timestamp)

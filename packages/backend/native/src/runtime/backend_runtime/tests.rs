@@ -118,9 +118,20 @@ async fn shared_config_file_database_schema_and_runtime_harness() -> AnyResult<(
   let mut runtime = BackendRuntime::new(&handle, Some("test-private-key".to_string()), None, None)?;
   runtime.role = ServerRole::Frontend;
   let storage = crate::runtime::storage_runtime::StorageRuntime::new(&handle)?;
+  runtime.attach_storage_runtime(&storage)?;
   let result: AnyResult<()> = async {
     runtime.start().await.map_err(|error| anyhow!(error.to_string()))?;
     storage.start().await.map_err(|error| anyhow!(error.to_string()))?;
+    let storage_pool = runtime.storage_pool().await?;
+    let backend_pool = runtime.pool().await?;
+    ensure!(std::sync::Arc::ptr_eq(
+      &storage_pool.connect_options(),
+      &storage.shared_pool().lock().await.as_ref().unwrap().connect_options(),
+    ));
+    ensure!(!std::sync::Arc::ptr_eq(
+      &storage_pool.connect_options(),
+      &backend_pool.connect_options(),
+    ));
     let backend_health = runtime.health().await?;
     ensure!(backend_health.started && backend_health.database_connected);
     ensure!(!runtime.config()?.copilot.enabled);
@@ -208,7 +219,14 @@ async fn migrations_enable_embedding_service_and_health_together() -> AnyResult<
     sqlx::query("LOCK TABLE embedding_indexes IN ACCESS EXCLUSIVE MODE")
       .execute(&mut **transaction)
       .await?;
-    worker = Some(embedding::EmbeddingWorker::start(runtime.embedding_service().await?));
+    worker = Some(embedding::start_worker(
+      runtime.embedding_service().await?,
+      embedding::WorkerSettings {
+        concurrency: 1,
+        cold_paused: false,
+      },
+      None,
+    ));
     tokio::time::timeout(Duration::from_secs(4), async {
       loop {
         let waiting: bool = sqlx::query_scalar(
@@ -326,7 +344,7 @@ async fn failed_config_reload_keeps_active_resources() -> AnyResult<()> {
   Ok(())
 }
 
-pub(super) async fn runtime_from_database_url() -> AnyResult<Option<BackendRuntime>> {
+pub(in crate::runtime) async fn runtime_from_database_url() -> AnyResult<Option<BackendRuntime>> {
   let Ok(database_url) = std::env::var("DATABASE_URL") else {
     return Ok(None);
   };
@@ -409,11 +427,13 @@ pub(super) async fn runtime_from_database_url() -> AnyResult<Option<BackendRunti
       payment: Default::default(),
     }))),
     config_reload: Arc::new(Mutex::new(())),
+    storage_pool: Default::default(),
     pool: Arc::new(Mutex::new(Some(pool))),
     embedding_health: Arc::new(RwLock::new(super::EmbeddingHealth::disabled("test", None))),
     object_storage: Arc::new(RwLock::new(Arc::new(server_config.object_storage().clone()))),
     embedding: Arc::new(Mutex::new(None)),
     embedding_worker: Arc::new(Mutex::new(None)),
+    embedding_telemetry: Arc::new(embedding::Telemetry::default()),
     search: Arc::new(Mutex::new(None)),
     managed_token_providers: Arc::new(Default::default()),
     permission_telemetry: Default::default(),
@@ -691,10 +711,12 @@ async fn runtime_gate_sql_semantics_are_atomic_and_ttl_bound() {
       config: Arc::new(RwLock::new(runtime.config().unwrap())),
       config_reload: Arc::new(Mutex::new(())),
       pool: Arc::new(Mutex::new(Some(runtime.pool().await.unwrap()))),
+      storage_pool: runtime.storage_pool.clone(),
       embedding_health: Arc::new(RwLock::new(super::EmbeddingHealth::disabled("test", None))),
       object_storage: Arc::new(RwLock::new(runtime.object_storage().unwrap())),
       embedding: Arc::new(Mutex::new(None)),
       embedding_worker: Arc::new(Mutex::new(None)),
+      embedding_telemetry: Arc::new(embedding::Telemetry::default()),
       search: Arc::new(Mutex::new(None)),
       managed_token_providers: Arc::new(Default::default()),
       permission_telemetry: Default::default(),
@@ -2432,7 +2454,7 @@ async fn strict_comment_reservation_rejects_hijack_and_cleans_expired_generation
   assert!(mismatch.to_string().contains("storage final object metadata mismatch"));
   assert!(
     sqlx::query_scalar::<_, bool>(
-      "SELECT deleted_at IS NOT NULL FROM comment_attachments WHERE workspace_id=$1 AND doc_id=$2 AND \
+      "SELECT deleted_at IS NULL FROM comment_attachments WHERE workspace_id=$1 AND doc_id=$2 AND \
        key='metadata-mismatch'",
     )
     .bind(workspace_id)
@@ -2448,7 +2470,7 @@ async fn strict_comment_reservation_rejects_hijack_and_cleans_expired_generation
       .head(&mismatched_locator)
       .await
       .unwrap()
-      .is_none()
+      .is_some()
   );
 }
 
@@ -2742,6 +2764,63 @@ async fn strict_seat_crossed_owner_target_locks_do_not_deadlock() {
   .expect("crossed owner/target locks must complete");
   assert!(result.0.unwrap());
   assert!(result.1.unwrap());
+}
+
+#[tokio::test]
+async fn invite_abuse_point_checks_isolate_malformed_subjects() {
+  let _guard = pg_test_lock().lock().await;
+  let Some(runtime) = runtime_from_database_url().await.unwrap() else {
+    return;
+  };
+  let pool = runtime.pool().await.unwrap();
+  let marker = format!("rust-test:point:{}", uuid::Uuid::new_v4());
+  let subject = |name: &str| format!("{marker}:{name}");
+  let actor_hash = format!("actor_email_sha256:v1:{}", token_hash(&subject("banned")));
+  sqlx::query(
+    r#"WITH subject AS (
+      INSERT INTO runtime_invite_abuse_subjects(subject_key,kind,user_id,actor_email_hash,email_domain,
+        status,action,action_reason,first_seen_at,last_seen_at)
+      SELECT key,kind,$1 || actor,$2,'example.com',status,action,reason,now(),now() FROM (VALUES
+        ($1 || ':actor','actor_email',':bad','unknown','quarantine_actor','high_risk_domain_burst'),
+        ($1 || ':workspace','workspace',NULL,'unknown','quarantine_workspace','workspace_high_risk_domain_burst'),
+        ($2,'actor_email',':banned','banned','ban_actor','high_risk_domain_burst')
+      ) fixture(key,kind,actor,status,action,reason)
+      RETURNING subject_key,kind,user_id,action,action_reason
+    )
+    INSERT INTO runtime_invite_abuse_evidence(subject_key,workspace_id,user_id,actor_email_hash,
+      target_domains,counters,decision,reason)
+    SELECT subject_key,$1 || CASE kind WHEN 'workspace' THEN ':blocked' ELSE ':clean' END,
+      coalesce(user_id,$1 || ':bad'),$2,'[{"domain":"qq.com","count":1}]','{"requested":1}',action,action_reason
+    FROM subject"#,
+  )
+  .bind(&marker)
+  .bind(&actor_hash)
+  .execute(&pool)
+  .await
+  .unwrap();
+  for (actor, blocked) in [("clean", false), ("banned", true), ("bad", true)] {
+    let actual = runtime
+      .is_invite_abuse_user_quarantined_or_banned(subject(actor))
+      .await
+      .unwrap();
+    assert_eq!(actual, blocked, "{actor}");
+  }
+  for (workspace, blocked) in [("clean", false), ("blocked", true)] {
+    let actual = runtime
+      .is_invite_abuse_workspace_quarantined(subject(workspace))
+      .await
+      .unwrap();
+    assert_eq!(actual, blocked, "{workspace}");
+  }
+  sqlx::query(
+    "WITH evidence AS (DELETE FROM runtime_invite_abuse_evidence WHERE workspace_id LIKE $1)
+     DELETE FROM runtime_invite_abuse_subjects WHERE subject_key LIKE $1 OR subject_key=$2",
+  )
+  .bind(subject("%"))
+  .bind(actor_hash)
+  .execute(&pool)
+  .await
+  .unwrap();
 }
 
 #[tokio::test]

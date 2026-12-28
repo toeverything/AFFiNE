@@ -38,7 +38,9 @@ impl BackendRuntime {
     let deployment = self.config()?.deployment;
     let authorizer = PermissionAuthorizer::with_telemetry(pool.clone(), deployment, self.permission_telemetry.clone());
     let final_locator = final_storage_locator(&input.kind, &input.workspace_id, input.doc_id.as_deref(), &input.key)?;
-    let mut operation = StorageOperation::acquire(&pool, &input.workspace_id, Some(final_locator.key.as_str())).await?;
+    let storage_pool = self.storage_pool().await?;
+    let mut operation =
+      StorageOperation::acquire(&storage_pool, &input.workspace_id, Some(final_locator.key.as_str())).await?;
     let outcome = async {
       let mut completed_metadata: Option<ObjectMetadata> = None;
       let mut completed_rechecked = false;
@@ -242,34 +244,6 @@ impl BackendRuntime {
             });
           }
           Err(StorageReservationError::ObjectMetadataMismatch) => {
-            let deleted = if resource == StorageResource::Blob {
-              sqlx::query(
-                "UPDATE blobs SET deleted_at=COALESCE(deleted_at,clock_timestamp()) WHERE workspace_id=$1 AND key=$2 \
-                 AND status='completed'",
-              )
-              .bind(&input.workspace_id)
-              .bind(&input.key)
-              .execute(&mut *tx)
-              .await
-            } else {
-              sqlx::query(
-                "UPDATE comment_attachments SET deleted_at=COALESCE(deleted_at,clock_timestamp()) WHERE \
-                 workspace_id=$1 AND doc_id=$2 AND key=$3 AND status='completed'",
-              )
-              .bind(&input.workspace_id)
-              .bind(input.doc_id.as_deref())
-              .bind(&input.key)
-              .execute(&mut *tx)
-              .await
-            }
-            .map_err(|error| RuntimeError::database("deny mismatched completed storage object", error))?;
-            if deleted.rows_affected() != 1 {
-              return Err(napi_error("storage reservation changed"));
-            }
-            tx.commit()
-              .await
-              .map_err(|error| RuntimeError::database("commit mismatched storage object denial", error))?;
-            self.object_storage()?.delete(&final_locator).await?;
             return Err(napi_error("storage final object metadata mismatch"));
           }
           Err(error) => {

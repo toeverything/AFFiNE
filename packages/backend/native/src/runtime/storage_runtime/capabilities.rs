@@ -100,6 +100,7 @@ mod tests {
       proxy_sign_key: None,
       custom_get_url_prefix: None,
       custom_get_sign_key: None,
+      cached_client: Default::default(),
     })));
 
     assert!(capabilities.presign_put);
@@ -129,6 +130,7 @@ mod tests {
       proxy_sign_key: Some("key".to_string()),
       custom_get_url_prefix: None,
       custom_get_sign_key: None,
+      cached_client: Default::default(),
     })));
 
     assert!(capabilities.proxy_upload);

@@ -13,6 +13,7 @@ import {
   isValidCacheTtl,
   OnEvent,
   QueryTooLong,
+  SpaceAccessDenied,
   URLHelper,
 } from '../../base';
 import { Models } from '../../models';
@@ -116,11 +117,13 @@ export class WorkspaceAccessRealtimeProvider implements OnModuleInit {
     user: CurrentUser,
     workspaceId: string
   ): Promise<WorkspaceAccessSnapshot> {
-    await this.ac.user(user.id).workspace(workspaceId).assert('Workspace.Read');
     const { role, permissions } = await this.ac
       .user(user.id)
       .workspace(workspaceId)
       .permissions();
+    if (permissions['Workspace.Read'] !== true) {
+      throw new SpaceAccessDenied({ spaceId: workspaceId });
+    }
 
     return {
       role: role ? WorkspaceRole[role] : WorkspaceRole[WorkspaceRole.External],

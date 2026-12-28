@@ -345,16 +345,7 @@ export class BackendRuntimeCoreOperations {
   ensureWorkspaceLifecycleV1(workspaceId: string, protocolVersion?: 1 | 2) {
     return this.measured(
       'ensureWorkspaceLifecycleV1',
-      async () => {
-        const active = await this.getWorkspaceLifecycleActiveV1();
-        if (
-          protocolVersion !== undefined &&
-          active !== (protocolVersion === 2)
-        ) {
-          throw new WorkspaceSyncUnavailable();
-        }
-        if (active) await this.workspaceLifecycle.ensure(workspaceId);
-      },
+      () => this.workspaceLifecycle.ensure(workspaceId, protocolVersion),
       { workspaceId }
     );
   }

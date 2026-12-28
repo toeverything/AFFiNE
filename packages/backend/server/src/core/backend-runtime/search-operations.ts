@@ -26,6 +26,24 @@ export class BackendRuntimeSearchOperations extends BackendRuntimeCoreOperations
     return this.runtime.searchEnabled();
   }
 
+  embeddingEnabled() {
+    return this.runtime.embeddingEnabled();
+  }
+
+  embeddingWorkerMetrics() {
+    return this.runtime.embeddingWorkerMetrics();
+  }
+
+  setEmbeddingMetricsEnabled(enabled: boolean) {
+    this.runtime.setEmbeddingMetricsEnabled(enabled);
+  }
+
+  async putRuntimeGateIfAbsent(key: string, ttlMs: number) {
+    return await this.measured('putRuntimeGateIfAbsent', runtime =>
+      runtime.putRuntimeGateIfAbsent(key, ttlMs)
+    );
+  }
+
   async embeddingHealth(): Promise<EmbeddingHealth> {
     return await this.measured('embeddingHealth', runtime =>
       runtime.embeddingHealth()
@@ -95,9 +113,9 @@ export class BackendRuntimeSearchOperations extends BackendRuntimeCoreOperations
     );
   }
 
-  async embeddingQueueCounts() {
-    return await this.measured('embeddingQueueCounts', runtime =>
-      runtime.embeddingQueueCounts()
+  async embeddingQueueSample() {
+    return await this.measured('embeddingQueueSample', runtime =>
+      runtime.embeddingQueueSample()
     );
   }
 

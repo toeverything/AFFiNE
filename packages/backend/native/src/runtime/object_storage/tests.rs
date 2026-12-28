@@ -35,10 +35,18 @@ fn storage_scope_and_workspace_blob_key_are_closed() {
   assert!(StorageScope::parse("unknown").is_err());
 
   let hash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-  assert!(WorkspaceBlobKey::new("workspace", hash).is_ok());
-  assert!(WorkspaceBlobKey::new("workspace", &format!("{hash}=")).is_ok());
-  for invalid in ["short", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB", "../blob"] {
-    assert!(WorkspaceBlobKey::new("workspace", invalid).is_err(), "{invalid}");
+  for (key, valid) in [
+    (hash.to_string(), true),
+    (format!("{hash}="), true),
+    ("ab01".repeat(16), true),
+    ("AB01".repeat(16), true),
+    ("a".repeat(63), false),
+    ("g".repeat(64), false),
+    ("a".repeat(65), false),
+    ("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB".to_string(), false),
+    ("../blob".to_string(), false),
+  ] {
+    assert_eq!(WorkspaceBlobKey::new("workspace", &key).is_ok(), valid, "{key}");
   }
   assert!(WorkspaceBlobKey::new("../workspace", hash).is_err());
 }
@@ -571,4 +579,33 @@ fn object_storage_orders_completed_multipart_parts_and_trims_etags() {
 fn object_storage_crc32_checksum_uses_s3_base64_format() {
   assert_eq!(checksum_crc32_base64(b"hello"), "NhCmhg==");
   assert_ne!(checksum_crc32_base64(b"hello"), "3610a686");
+}
+
+#[test]
+fn object_storage_config_reuses_client_across_clones_and_rebuilds_on_reload() {
+  let make_config = |secret: &str| {
+    ObjectStorageConfig::from_s3_config(storage_config(
+      "aws-s3",
+      serde_json::json!({
+        "region": "us-east-1",
+        "endpoint": "https://s3.us-east-1.amazonaws.com",
+        "credentials": {
+          "accessKeyId": "key",
+          "secretAccessKey": secret
+        }
+      }),
+    ))
+    .unwrap()
+    .unwrap()
+  };
+
+  let config = make_config("secret-1");
+  let cloned = config.clone();
+  let first = config.client().unwrap();
+  let second = cloned.client().unwrap();
+  assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+  let reloaded = make_config("secret-2");
+  let third = reloaded.client().unwrap();
+  assert!(!std::sync::Arc::ptr_eq(&first, &third));
 }

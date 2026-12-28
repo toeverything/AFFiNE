@@ -963,20 +963,25 @@ async fn blob_stream_is_chunked_and_rechecks_acl_before_first_response_bytes() {
   let stream_id = Uuid::parse_str(&opened.stream_id).unwrap();
   let first = service.read_chunk(stream_id).await.unwrap();
   assert!(!first.done);
-  sqlx::query(
-    "UPDATE snapshots SET updated_at=updated_at + interval '1 millisecond' WHERE workspace_id=$1 AND guid=$2",
-  )
-  .bind(&fixture.workspace_id)
-  .bind(&fixture.doc_id)
-  .execute(&fixture.pool)
-  .await
-  .unwrap();
+  sqlx::query("UPDATE blobs SET deleted_at=now() WHERE workspace_id=$1 AND key=$2")
+    .bind(&fixture.workspace_id)
+    .bind("completed-key")
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+  service.age_stream_verification(stream_id, Duration::from_secs(6)).await;
   storage.delete(&locator).await.unwrap();
   let error = match service.read_chunk(stream_id).await {
-    Ok(_) => panic!("revoked stream must fail before object storage"),
+    Ok(_) => panic!("deleted blob stream must fail before object storage"),
     Err(error) => error,
   };
-  assert_eq!(error.to_string(), "blob_source_changed");
+  assert_eq!(error.to_string(), "blob_not_completed");
+  sqlx::query("UPDATE blobs SET deleted_at=NULL WHERE workspace_id=$1 AND key=$2")
+    .bind(&fixture.workspace_id)
+    .bind("completed-key")
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
   storage
     .put(
       &locator,
@@ -1000,10 +1005,23 @@ async fn blob_stream_is_chunked_and_rechecks_acl_before_first_response_bytes() {
     .unwrap();
   let stream_id = Uuid::parse_str(&opened.stream_id).unwrap();
   let mut streamed = Vec::new();
+  let mut chunk_index = 0_usize;
   loop {
+    if chunk_index == 1 {
+      let collaborative_update = Doc::default().encode_update_v1().unwrap();
+      sqlx::query("INSERT INTO updates(workspace_id,guid,blob,created_at) VALUES($1,$2,$3,now())")
+        .bind(&fixture.workspace_id)
+        .bind(&fixture.doc_id)
+        .bind(collaborative_update)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+      service.age_stream_verification(stream_id, Duration::from_secs(6)).await;
+    }
     let chunk = service.read_chunk(stream_id).await.unwrap();
     assert!(chunk.body.len() <= STREAM_CHUNK_BYTES);
     streamed.extend_from_slice(&chunk.body);
+    chunk_index += 1;
     if chunk.done {
       break;
     }

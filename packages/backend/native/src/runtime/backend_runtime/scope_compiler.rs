@@ -3,15 +3,14 @@ use std::collections::BTreeSet;
 use affine_core::access_control::{
   ReservedDocumentClassification, UserdataTable, classify_reserved_document, userdata_document_id,
 };
-use affine_doc_loader::{
-  apply_favorites, apply_workspace_db, evaluate_collection, project_orm_records, project_workspace_root_facts,
-};
+use affine_doc_loader::{apply_favorites, apply_workspace_db, evaluate_collection, project_orm_records};
 use chrono::Utc;
 use sqlx::{PgPool, Row};
 
 use super::{
-  RuntimeError, RuntimeResult, is_ordinary_workspace_doc, load_current_doc_in, load_doc_states_in,
-  load_legacy_workspace_in, load_workspace_doc_states_in,
+  RuntimeError, RuntimeResult, is_ordinary_workspace_doc,
+  legacy_workspace::load_root_scope_metadata,
+  load_doc_states_in, load_legacy_workspace, load_workspace_doc_states_in,
   permission::{PermissionAuthorizer, PermissionTelemetry},
   types, workspace_lifecycle_active_in,
 };
@@ -50,6 +49,16 @@ impl ScopeCompiler {
         input.preferred_source_ids.unwrap_or_default(),
       ));
     }
+    let collection = input.selectors.iter().any(|selector| selector.kind == "collection");
+    let favorite = collection || input.selectors.iter().any(|selector| selector.kind == "favorite");
+    let metadata = collection || input.selectors.iter().any(|selector| selector.kind == "tag");
+    let projected = if metadata {
+      load_root_scope_metadata(&self.pool, &input.workspace_id)
+        .await
+        .map(Some)
+    } else {
+      load_legacy_workspace(&self.pool, &input.workspace_id).await
+    };
     let mut transaction = self
       .pool
       .begin()
@@ -59,22 +68,24 @@ impl ScopeCompiler {
       .execute(&mut *transaction)
       .await
       .map_err(|error| RuntimeError::database("configure workspace scope snapshot", error))?;
-    let collection = input.selectors.iter().any(|selector| selector.kind == "collection");
-    let favorite = collection || input.selectors.iter().any(|selector| selector.kind == "favorite");
-    let metadata = collection || input.selectors.iter().any(|selector| selector.kind == "tag");
     let inventory_active = workspace_lifecycle_active_in(&mut transaction).await?;
     let (mut facts, aliases) = if inventory_active {
+      let metadata = match projected {
+        Ok(root) => root.map(|root| root.facts),
+        Err(RuntimeError::SearchSourceInvalid(_) | RuntimeError::CurrentDocLimit) => None,
+        Err(error) => return Err(error),
+      };
       (
-        affine_doc_loader::WorkspaceFacts {
+        metadata.unwrap_or_else(|| affine_doc_loader::WorkspaceFacts {
           complete: false,
           documents: Vec::new(),
           tags: Vec::new(),
           collections: Vec::new(),
-        },
+        }),
         std::collections::BTreeMap::new(),
       )
     } else {
-      let legacy = load_legacy_workspace_in(&mut transaction, &input.workspace_id).await?;
+      let legacy = projected?.ok_or_else(|| RuntimeError::invalid_state("workspace_lifecycle_status_changed"))?;
       (legacy.facts, legacy.aliases)
     };
     if inventory_active {
@@ -89,17 +100,6 @@ impl ScopeCompiler {
           .collect::<Vec<_>>();
         load_doc_states_in(&mut transaction, &input.workspace_id, &doc_ids).await?
       };
-      if metadata {
-        match load_current_doc_in(&mut transaction, &input.workspace_id, &input.workspace_id).await {
-          Ok(Some(root)) => {
-            if let Ok(projected) = project_workspace_root_facts(&root.blob) {
-              facts = projected;
-            }
-          }
-          Ok(None) | Err(RuntimeError::InvalidState(_)) => {}
-          Err(error) => return Err(error),
-        }
-      }
       let mut metadata = facts
         .documents
         .into_iter()
@@ -546,6 +546,57 @@ mod tests {
     .execute(&pool)
     .await
     .unwrap();
+    let metadata_root = Value::Any(
+      serde_json::from_value::<y_octo::Any>(serde_json::json!([
+        {"id":doc_id,"tags":["test-tag"]}
+      ]))
+      .unwrap(),
+    );
+    legacy_root
+      .get_or_create_map("meta")
+      .unwrap()
+      .insert("pages".into(), metadata_root)
+      .unwrap();
+    legacy_root
+      .get_or_create_map("meta")
+      .unwrap()
+      .insert(
+        "properties".into(),
+        serde_json::from_value::<y_octo::Any>(serde_json::json!({"tags":{"options":[{"id":"test-tag"}]}})).unwrap(),
+      )
+      .unwrap();
+    legacy_root
+      .get_or_create_map("setting")
+      .unwrap()
+      .insert(
+        "collections".into(),
+        serde_json::from_value::<y_octo::Any>(serde_json::json!([{"id":"test-collection","allowList":[doc_id]}]))
+          .unwrap(),
+      )
+      .unwrap();
+    sqlx::query("UPDATE snapshots SET blob=$2 WHERE workspace_id=$1 AND guid=$1")
+      .bind(&workspace_id)
+      .bind(legacy_root.encode_update_v1().unwrap())
+      .execute(&pool)
+      .await
+      .unwrap();
+    for (kind, id) in [("tag", "test-tag"), ("collection", "test-collection")] {
+      let scope = compiler
+        .compile(types::CompileScopeInput {
+          workspace_id: workspace_id.clone(),
+          user_id: user_id.clone(),
+          selectors: vec![types::ScopeSelectorInput {
+            kind: kind.into(),
+            id: id.into(),
+            name: None,
+            source: "draft".into(),
+          }],
+          preferred_source_ids: None,
+        })
+        .await
+        .unwrap();
+      assert_eq!(scope.required_doc_ids, vec![doc_id.clone()]);
+    }
     let retained_sources: Vec<(String, Vec<u8>)> =
       sqlx::query_as("SELECT guid,blob FROM snapshots WHERE workspace_id=$1 AND guid<>$2")
         .bind(&workspace_id)

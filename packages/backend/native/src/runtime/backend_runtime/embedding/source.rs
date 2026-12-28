@@ -3,9 +3,12 @@ use uuid::Uuid;
 
 use super::{
   RuntimeError, RuntimeResult, extraction_file_name, is_ordinary_workspace_doc, load_doc_states_in,
-  load_legacy_workspace_in, lock_workspace_doc_update, lock_workspace_storage_shared, workspace_lifecycle_active_in,
+  load_legacy_active_doc_ids, lock_workspace_doc_update, lock_workspace_storage_shared, root_revision,
 };
-use crate::runtime::types::{DocumentEmbeddingProjectionInput, RuntimeWorkspaceArtifact};
+use crate::runtime::{
+  types::{DocumentEmbeddingProjectionInput, RuntimeWorkspaceArtifact},
+  workspace_lifecycle_active_in,
+};
 
 const DOCUMENT_RECIPE: &str = "document-projection-v1";
 const ARTIFACT_RECIPE: &str = "artifact-extraction-v1";
@@ -16,6 +19,14 @@ pub(super) async fn sync_documents(
   documents: &[DocumentEmbeddingProjectionInput],
   priority: i32,
 ) -> RuntimeResult<()> {
+  let mut legacy_active = load_legacy_active_doc_ids(pool, workspace_id)
+    .await
+    .map_err(|error| match error {
+      RuntimeError::SearchSourceInvalid(reason) => {
+        RuntimeError::invalid_state(format!("embedding_legacy_root_invalid: {reason}"))
+      }
+      error => error,
+    })?;
   let mut transaction = pool
     .begin()
     .await
@@ -24,22 +35,22 @@ pub(super) async fn sync_documents(
   let mut doc_ids = documents.iter().map(|doc| doc.doc_id.clone()).collect::<Vec<_>>();
   doc_ids.sort_unstable();
   doc_ids.dedup();
-  for doc_id in &doc_ids {
+  let mut lock_ids = doc_ids.iter().map(String::as_str).collect::<Vec<_>>();
+  if legacy_active.is_some() {
+    lock_ids.push(workspace_id);
+    lock_ids.sort_unstable();
+    lock_ids.dedup();
+  }
+  for doc_id in lock_ids {
     lock_workspace_doc_update(&mut transaction, workspace_id, doc_id).await?;
   }
-  let legacy_active = if workspace_lifecycle_active_in(&mut transaction).await? {
-    None
-  } else {
-    let legacy = load_legacy_workspace_in(&mut transaction, workspace_id)
-      .await
-      .map_err(|error| match error {
-        RuntimeError::InvalidState(reason) | RuntimeError::SearchSourceInvalid(reason) => {
-          RuntimeError::invalid_state(format!("embedding_legacy_root_invalid: {reason}"))
-        }
-        error => error,
-      })?;
-    Some((legacy.active_doc_ids(), legacy.revision))
-  };
+  if let Some((_, revision)) = &legacy_active {
+    if workspace_lifecycle_active_in(&mut transaction).await? {
+      legacy_active = None;
+    } else if root_revision(&mut transaction, workspace_id).await? != revision.layout_revision {
+      return Ok(());
+    }
+  }
   let states = load_doc_states_in(&mut transaction, workspace_id, &doc_ids)
     .await?
     .into_iter()
@@ -85,7 +96,7 @@ pub(super) async fn sync_documents(
     .bind(&document.revision)
     .bind(legacy_active.as_ref().map_or_else(
       || document.source_hash.clone(),
-      |(_, revision)| format!("{revision}:{}", document.source_hash),
+      |(_, revision)| format!("{}:{}", revision.descriptor_ms, document.source_hash),
     ))
     .bind(DOCUMENT_RECIPE)
     .bind(projection)
@@ -244,17 +255,18 @@ async fn queue_active_projection(
   Ok(())
 }
 
-pub(super) async fn reconcile_artifacts(pool: &PgPool) -> RuntimeResult<u64> {
+pub(super) async fn reconcile_artifacts(connection: &mut sqlx::PgConnection) -> RuntimeResult<u64> {
   sqlx::query(
     r#"UPDATE embedding_sources source SET deleted_at=now(),updated_at=now()
-    WHERE source.source_kind='artifact' AND source.deleted_at IS NULL AND NOT EXISTS(
+    WHERE source.source_kind='artifact' AND source.deleted_at IS NULL
+      AND NOT EXISTS(
       SELECT 1 FROM workspace_artifacts artifact
       WHERE artifact.workspace_id=source.workspace_id
-        AND artifact.id::text=source.source_key
+        AND artifact.id=CASE WHEN pg_input_is_valid(source.source_key,'uuid') THEN source.source_key::uuid END
         AND artifact.status='ready'
     )"#,
   )
-  .execute(pool)
+  .execute(connection)
   .await
   .map(|result| result.rows_affected())
   .map_err(|error| RuntimeError::database("reconcile artifact embedding sources failed", error))

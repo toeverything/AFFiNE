@@ -1697,6 +1697,49 @@ test('should exclude BYOK provider usage from copilot quota cost', async t => {
   t.is(await copilotSession.countUserMessages(user.id), 1);
 });
 
+test('countUserMessages sums null/empty promptAction including soft-deleted sessions and returns 0 when empty', async t => {
+  const { copilotSession, db } = t.context;
+
+  t.is(await copilotSession.countUserMessages(user.id), 0);
+
+  await db.aiSession.createMany({
+    data: [
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: null,
+        messageCost: 2,
+      },
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: '',
+        messageCost: 3,
+      },
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: null,
+        messageCost: 4,
+        deletedAt: new Date(),
+      },
+      {
+        userId: user.id,
+        workspaceId: workspace.id,
+        promptName: 'Chat With AFFiNE AI',
+        promptAction: '',
+        messageCost: 5,
+        deletedAt: new Date(),
+      },
+    ],
+  });
+
+  t.is(await copilotSession.countUserMessages(user.id), 14);
+});
+
 test('should get sessions for title generation correctly', async t => {
   const { copilotSession, db } = t.context;
 

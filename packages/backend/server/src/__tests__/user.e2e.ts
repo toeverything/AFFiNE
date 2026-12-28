@@ -21,9 +21,6 @@ test.after.always(async () => {
   await app.close();
 });
 
-// TODO(@forehalo): signup test case
-test.skip('should register a user', () => {});
-
 test('should get current user', async t => {
   const user = await app.signupV1('u1@affine.pro');
   const currUser = await currentUser(app);

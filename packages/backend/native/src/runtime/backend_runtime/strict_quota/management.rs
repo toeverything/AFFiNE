@@ -69,7 +69,9 @@ impl BackendRuntime {
       StorageScope::Blob,
       ObjectKey::new(format!("{}/{}", input.workspace_id, input.key))?,
     );
-    let mut operation = StorageOperation::acquire(&pool, &input.workspace_id, Some(locator.key.as_str())).await?;
+    let storage_pool = self.storage_pool().await?;
+    let mut operation =
+      StorageOperation::acquire(&storage_pool, &input.workspace_id, Some(locator.key.as_str())).await?;
     let mut tx = operation
       .connection()
       .begin()
@@ -85,6 +87,13 @@ impl BackendRuntime {
     .execute(&mut *tx)
     .await
     .map_err(|error| RuntimeError::database("deny managed workspace blob", error))?;
+    if result.rows_affected() == 1 {
+      sqlx::query("DELETE FROM runtime_states WHERE purpose='blob_gc_tombstone' AND token_hash=$1")
+        .bind(locator.key.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| RuntimeError::database("clear managed workspace blob tombstone", error))?;
+    }
     tx.commit()
       .await
       .map_err(|error| RuntimeError::database("commit managed blob delete", error))?;
@@ -124,8 +133,10 @@ impl BackendRuntime {
       .map_err(|error| RuntimeError::database("start managed blob release", error))?;
     assert_manage_allowed(&mut tx, &authorizer, &workspace_id, &actor_user_id, true).await?;
     let rows = sqlx::query(
-      "SELECT key FROM blobs WHERE workspace_id=$1 AND deleted_at IS NOT NULL ORDER BY deleted_at,key LIMIT $2 FOR \
-       UPDATE",
+      "SELECT key FROM blobs WHERE workspace_id=$1 AND deleted_at IS NOT NULL
+       AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM runtime_states
+         WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || blobs.key))
+       ORDER BY deleted_at,key LIMIT $2 FOR UPDATE",
     )
     .bind(&workspace_id)
     .bind(limit)
@@ -137,13 +148,16 @@ impl BackendRuntime {
       .map_err(|error| RuntimeError::database("commit managed blob release selection", error))?;
 
     let storage = self.object_storage()?;
+    let storage_pool = self.storage_pool().await?;
     let mut released = 0;
     for row in rows {
       let key: String = row.get("key");
       let locator = ObjectLocator::new(StorageScope::Blob, ObjectKey::new(format!("{workspace_id}/{key}"))?);
-      let mut operation = StorageOperation::acquire(&pool, &workspace_id, Some(locator.key.as_str())).await?;
+      let mut operation = StorageOperation::acquire(&storage_pool, &workspace_id, Some(locator.key.as_str())).await?;
       let deleted = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1 AND key=$2 AND deleted_at IS NOT NULL)",
+        "SELECT EXISTS(SELECT 1 FROM blobs WHERE workspace_id=$1 AND key=$2 AND deleted_at IS NOT NULL
+         AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM runtime_states
+           WHERE purpose='blob_gc_tombstone' AND token_hash=$1 || '/' || $2)))",
       )
       .bind(&workspace_id)
       .bind(&key)
@@ -200,12 +214,12 @@ async fn assert_manage_allowed(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| RuntimeError::database("locate managed blob owner", error))?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE")
       .bind(owner_id)
       .fetch_one(&mut **tx)
       .await
       .map_err(|error| RuntimeError::database("lock managed blob owner", error))?;
-    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR NO KEY UPDATE")
       .bind(workspace_id)
       .fetch_one(&mut **tx)
       .await

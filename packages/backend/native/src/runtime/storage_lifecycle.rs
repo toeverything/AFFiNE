@@ -49,10 +49,6 @@ impl StorageOperation {
     Self::acquire_inner(pool, workspace_id, object_key, object_key.is_some()).await
   }
 
-  pub(super) async fn acquire_shared(pool: &PgPool, workspace_id: &str) -> RuntimeResult<Self> {
-    Self::acquire_inner(pool, workspace_id, None, true).await
-  }
-
   async fn acquire_inner(
     pool: &PgPool,
     workspace_id: &str,

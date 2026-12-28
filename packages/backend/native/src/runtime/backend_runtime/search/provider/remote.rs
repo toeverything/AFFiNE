@@ -1,9 +1,12 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
 
-use super::{SearchChange, SearchTable, provider_write_error, webpki_tls_config};
+use super::{
+  BulkBatchResult, EncodedBulkItem, SearchChange, SearchTable, chunk_encoded_items, is_transient_index_error,
+  provider_bulk_status_error, provider_item_write_error, split_encoded_chunk, webpki_tls_config,
+};
 use crate::runtime::{RuntimeError, RuntimeResult, SearchRuntimeConfig};
 
 const MAX_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
@@ -68,15 +71,12 @@ impl RemoteProvider {
       .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let status = response.status();
     let bytes = read_response(response).await?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     if !status.is_success() {
-      return Err(if status.as_u16() == 400 {
-        RuntimeError::SearchUnsupportedQuery
-      } else {
-        RuntimeError::SearchProviderUnavailable
-      });
+      return Err(search_status_error(status.as_u16(), &value));
     }
-    let value: Value =
-      serde_json::from_slice(&bytes).map_err(|error| RuntimeError::json("invalid search provider response", error))?;
+
+    validate_search_response(&value)?;
     normalize(value)
   }
 
@@ -101,15 +101,12 @@ impl RemoteProvider {
       .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let status = response.status();
     let bytes = read_response(response).await?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     if !status.is_success() {
-      return Err(if status.as_u16() == 400 {
-        RuntimeError::SearchUnsupportedQuery
-      } else {
-        RuntimeError::SearchProviderUnavailable
-      });
+      return Err(search_status_error(status.as_u16(), &value));
     }
-    let value: Value =
-      serde_json::from_slice(&bytes).map_err(|error| RuntimeError::json("invalid search provider response", error))?;
+
+    validate_search_response(&value)?;
     normalize_aggregate(value, skip as usize, limit as usize)
   }
 
@@ -131,21 +128,25 @@ impl RemoteProvider {
       .send()
       .await
       .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
-    if response.status().is_success() {
-      return Ok(());
-    }
     let status = response.status();
-    if status.as_u16() == 400
-      && self
-        .request(reqwest::Method::HEAD, physical_table)
-        .send()
-        .await
-        .is_ok_and(|response| response.status().is_success())
+    let body = read_response(response).await?;
+    if status.is_success() {
+      return validate_index_acknowledgement(&body, Some(physical_table));
+    }
+    let status = status.as_u16();
+    let error = provision_error(status, &body);
+    if status == 400
+      && !error.is_permanent_search_generation()
+      && (provision_error_type(&body).as_deref() == Some("resource_already_exists_exception")
+        || self
+          .request(reqwest::Method::HEAD, physical_table)
+          .send()
+          .await
+          .is_ok_and(|response| response.status().as_u16() == 200))
     {
       return Ok(());
     }
-    let body = read_response(response).await?;
-    Err(provision_error(status.as_u16(), &body))
+    Err(error)
   }
 
   pub(super) async fn drop_generation_asset(&self, physical_table: &str) -> RuntimeResult<()> {
@@ -155,25 +156,35 @@ impl RemoteProvider {
       .await
       .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     let status = response.status();
-    if status.is_success() || status.as_u16() == 404 {
-      Ok(())
-    } else {
-      Err(provider_write_error(status.as_u16()))
-    }
-  }
-
-  pub(super) async fn apply(&self, physical_table: &str, changes: &[SearchChange]) -> RuntimeResult<()> {
-    if changes.is_empty() {
+    if status.as_u16() == 404 {
       return Ok(());
     }
-    self.apply_elasticsearch(physical_table, changes).await
+    if !status.is_success() {
+      return Err(RuntimeError::SearchProviderUnavailable);
+    }
+    validate_index_acknowledgement(&read_response(response).await?, None)
   }
 
-  async fn apply_elasticsearch(&self, physical_table: &str, changes: &[SearchChange]) -> RuntimeResult<()> {
-    let mut body = String::new();
+  pub(super) async fn apply_multi(
+    &self,
+    doc_table: &str,
+    block_table: &str,
+    changes: &[SearchChange],
+  ) -> RuntimeResult<BulkBatchResult> {
+    let mut result = BulkBatchResult::default();
+    if changes.is_empty() {
+      return Ok(result);
+    }
+    let mut encoded = Vec::with_capacity(changes.len());
+    let mut all_docs = HashSet::new();
     for change in changes {
       let payload = change.upsert_payload()?;
-      body.push_str(
+      let physical_table = match change.table {
+        SearchTable::Doc => doc_table,
+        SearchTable::Block => block_table,
+      };
+      let mut line = String::new();
+      line.push_str(
         &serde_json::to_string(&json!({
           "index": {
             "_index": physical_table,
@@ -182,31 +193,198 @@ impl RemoteProvider {
         }))
         .map_err(|error| RuntimeError::json("encode immutable provider upsert", error))?,
       );
-      body.push('\n');
-      body.push_str(
+      line.push('\n');
+      line.push_str(
         &serde_json::to_string(payload)
           .map_err(|error| RuntimeError::json("encode immutable provider document", error))?,
       );
-      body.push('\n');
+      line.push('\n');
+      let key = (change.workspace_id.clone(), change.doc_id.clone());
+      all_docs.insert(key.clone());
+      encoded.push(EncodedBulkItem { key, ndjson: line });
     }
-    if body.is_empty() {
+
+    let chunks = chunk_encoded_items(&encoded);
+    for range in chunks {
+      if result.provider_unavailable {
+        retry_elasticsearch_items(&encoded[range.start..], &mut result);
+        break;
+      }
+      let slice = &encoded[range.clone()];
+      match self.send_elasticsearch_chunk(slice, &mut result).await {
+        Ok(()) => {}
+        Err(RuntimeError::SearchProviderUnavailable) => {
+          result.provider_unavailable = true;
+          retry_elasticsearch_items(&encoded[range.start..], &mut result);
+          break;
+        }
+        Err(error) => return Err(error),
+      }
+    }
+
+    for key in all_docs {
+      if result.permanent_failures.contains_key(&key) || result.retryable_failures.contains(&key) {
+        continue;
+      }
+      result.succeeded.insert(key);
+    }
+    if result.succeeded.is_empty() && !result.retryable_failures.is_empty() {
+      result.provider_unavailable = true;
+    }
+    Ok(result)
+  }
+
+  async fn send_elasticsearch_chunk(
+    &self,
+    items: &[EncodedBulkItem],
+    result: &mut BulkBatchResult,
+  ) -> RuntimeResult<()> {
+    if items.is_empty() {
       return Ok(());
     }
-    let response = self
-      .request(reqwest::Method::POST, "_bulk?refresh=wait_for")
-      .header("content-type", "application/x-ndjson")
-      .body(body)
-      .send()
-      .await
-      .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
-    if !response.status().is_success() {
-      return Err(provider_write_error(response.status().as_u16()));
+    let mut stack: Vec<&[EncodedBulkItem]> = vec![items];
+
+    while let Some(chunk) = stack.pop() {
+      if chunk.is_empty() {
+        continue;
+      }
+      let mut body = String::with_capacity(chunk.iter().map(|item| item.ndjson.len()).sum());
+      for item in chunk {
+        body.push_str(&item.ndjson);
+      }
+      result.bulk_requests += 1;
+      result.bulk_items += chunk.len() as u64;
+      // Always use `refresh=wait_for` on every chunk and split sub-chunk:
+      // single-chunk hot path stays at 1 request with zero extra overhead, and
+      // multi-chunk / 413-split batches guarantee every touched primary shard
+      // is immediately searchable even across multi-shard indices or partial
+      // 503s.
+      let response = self
+        .request(reqwest::Method::POST, "_bulk?refresh=wait_for")
+        .header("content-type", "application/x-ndjson")
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| RuntimeError::SearchProviderUnavailable)?;
+      let status = response.status();
+      let bytes = read_response(response).await?;
+      if status.as_u16() == 413 {
+        if let Some((left, right)) = split_encoded_chunk(chunk) {
+          result.bulk_413_splits += 1;
+          stack.push(right);
+          stack.push(left);
+          continue;
+        }
+        result
+          .permanent_failures
+          .entry(chunk[0].key.clone())
+          .or_insert_with(|| {
+            (
+              "provider_payload_too_large".to_string(),
+              "single bulk action exceeded HTTP 413 payload limit".to_string(),
+            )
+          });
+        continue;
+      }
+      if !status.is_success() {
+        let error = bulk_status_error(status.as_u16(), &bytes);
+        if matches!(error, RuntimeError::SearchProviderUnavailable) {
+          return Err(error);
+        }
+        if error.is_permanent_search_source() {
+          if let Some((left, right)) = split_encoded_chunk(chunk) {
+            stack.push(right);
+            stack.push(left);
+            continue;
+          }
+          result
+            .permanent_failures
+            .entry(chunk[0].key.clone())
+            .or_insert_with(|| {
+              (
+                format!("provider_rejected_{}", status.as_u16()),
+                format!("bulk HTTP status {}", status.as_u16()),
+              )
+            });
+          continue;
+        }
+        return Err(error);
+      }
+      let value: Value = serde_json::from_slice(&bytes).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
+      let response_items = value
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RuntimeError::invalid_state("invalid provider bulk response"))?;
+      if response_items.len() != chunk.len() {
+        return Err(RuntimeError::invalid_state("provider_apply_failed"));
+      }
+      let mut cluster_block = false;
+      for (entry, item) in chunk.iter().zip(response_items.iter()) {
+        let item_result = item
+          .as_object()
+          .and_then(|item| item.values().next())
+          .and_then(Value::as_object)
+          .ok_or_else(|| RuntimeError::invalid_state("provider_apply_failed"))?;
+        let item_status = item_result
+          .get("status")
+          .and_then(Value::as_u64)
+          .and_then(|status| u16::try_from(status).ok())
+          .ok_or_else(|| RuntimeError::invalid_state("provider_apply_failed"))?;
+        if item_result.get("error").is_some() || !(200..300).contains(&item_status) {
+          let error_type = item_result
+            .get("error")
+            .and_then(|error| error.get("type"))
+            .and_then(Value::as_str);
+          let reason = item_result
+            .get("error")
+            .and_then(|error| error.get("reason"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+          let read_only = matches!(item_status, 403 | 429)
+            && (reason.contains("read_only_allow_delete") || reason.contains("read-only / allow delete"));
+          if error_type == Some("cluster_block_exception") || read_only {
+            if !cluster_block {
+              let (error_type, reason) = safe_block_details(error_type, reason);
+              eprintln!(
+                "WARN Elasticsearch bulk write blocked: status={item_status} type={error_type} reason={reason}"
+              );
+            }
+            cluster_block = true;
+            result.retryable_failures.insert(entry.key.clone());
+            continue;
+          }
+          let error = provider_item_write_error(item_status, error_type);
+          if matches!(error, RuntimeError::SearchProviderUnavailable) {
+            result.retryable_failures.insert(entry.key.clone());
+          } else if error.is_permanent_search_source() {
+            let code = if item_status == 413 {
+              "provider_payload_too_large".to_string()
+            } else {
+              format!("provider_rejected_{item_status}")
+            };
+            result.permanent_failures.entry(entry.key.clone()).or_insert_with(|| {
+              (
+                code,
+                format!(
+                  "status={item_status} type={} reason={reason}",
+                  error_type.unwrap_or("unknown")
+                ),
+              )
+            });
+          } else {
+            result.retryable_failures.insert(entry.key.clone());
+          }
+        }
+      }
+      if cluster_block {
+        result.provider_unavailable = true;
+        for pending in stack {
+          retry_elasticsearch_items(pending, result);
+        }
+        break;
+      }
     }
-    let value: Value = response
-      .json()
-      .await
-      .map_err(|error| RuntimeError::invalid_state(format!("invalid provider bulk response: {error}")))?;
-    validate_bulk_response(&value, changes.len())
+    Ok(())
   }
 
   pub(super) async fn gc_document_history(
@@ -228,7 +406,7 @@ impl RemoteProvider {
     let response = self
       .request(
         reqwest::Method::POST,
-        &format!("{physical_table}/_delete_by_query?conflicts=proceed&refresh=true"),
+        &format!("{physical_table}/_delete_by_query?conflicts=proceed"),
       )
       .json(&json!({"query":query,"max_docs":limit.max(1)}))
       .send()
@@ -239,8 +417,7 @@ impl RemoteProvider {
     if !status.is_success() {
       return Err(RuntimeError::SearchProviderUnavailable);
     }
-    let value: Value = serde_json::from_slice(&body)
-      .map_err(|error| RuntimeError::json("invalid provider history GC response", error))?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     validate_delete_response(&value)
   }
 
@@ -272,8 +449,7 @@ impl RemoteProvider {
     if !status.is_success() {
       return Err(RuntimeError::SearchProviderUnavailable);
     }
-    let value: Value = serde_json::from_slice(&body)
-      .map_err(|error| RuntimeError::json("invalid provider workspace GC response", error))?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
     validate_delete_response(&value)?;
     let deleted = value
       .get("deleted")
@@ -293,24 +469,83 @@ impl RemoteProvider {
   }
 }
 
+fn safe_block_details<'a>(error_type: Option<&'a str>, reason: &str) -> (&'a str, &'static str) {
+  let error_type = error_type
+    .filter(|kind| kind.len() <= 120 && kind.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+    .unwrap_or("unknown");
+  // The text outside the block description can include index or document names.
+  let reason = [
+    "disk usage exceeded flood-stage watermark, index has read-only-allow-delete block",
+    "index read-only / allow delete (api)",
+    "read_only_allow_delete",
+    "read-only / allow delete",
+    "index write (api)",
+    "state not recovered / initialized",
+  ]
+  .into_iter()
+  .find(|description| reason.contains(description))
+  .unwrap_or("[redacted block description]");
+  (error_type, reason)
+}
+
+fn retry_elasticsearch_items(items: &[EncodedBulkItem], result: &mut BulkBatchResult) {
+  for item in items {
+    if !result.permanent_failures.contains_key(&item.key) {
+      result.retryable_failures.insert(item.key.clone());
+    }
+  }
+}
+
+fn bulk_status_error(status: u16, body: &[u8]) -> RuntimeError {
+  if status == 400 && is_transient_index_error(provision_error_type(body).as_deref()) {
+    return RuntimeError::SearchProviderUnavailable;
+  }
+  provider_bulk_status_error(status)
+}
+
+fn provision_error_type(body: &[u8]) -> Option<String> {
+  let value: Value = serde_json::from_slice(body).ok()?;
+  value.pointer("/error/type")?.as_str().map(str::to_string)
+}
+
 fn provision_error(status: u16, body: &[u8]) -> RuntimeError {
-  if matches!(status, 401 | 403) {
-    return RuntimeError::config("search provider authentication failed");
+  if status == 400
+    && matches!(
+      provision_error_type(body).as_deref(),
+      Some("mapper_parsing_exception" | "strict_dynamic_mapping_exception")
+    )
+  {
+    RuntimeError::SearchGenerationInvalid("provider schema rejected generation".to_string())
+  } else {
+    RuntimeError::SearchProviderUnavailable
   }
-  if status == 400 {
-    let error_type = serde_json::from_slice::<Value>(body)
-      .ok()
-      .and_then(|value| value.pointer("/error/type").and_then(Value::as_str).map(str::to_string));
-    return if matches!(
-      error_type.as_deref(),
-      Some("mapper_parsing_exception" | "strict_dynamic_mapping_exception" | "illegal_argument_exception")
-    ) {
-      RuntimeError::SearchGenerationInvalid("provider schema rejected generation".to_string())
-    } else {
-      RuntimeError::SearchProviderUnavailable
-    };
+}
+
+fn validate_index_acknowledgement(body: &[u8], physical_table: Option<&str>) -> RuntimeResult<()> {
+  let value: Value = serde_json::from_slice(body).map_err(|_| RuntimeError::SearchProviderUnavailable)?;
+  if value.get("acknowledged").and_then(Value::as_bool) != Some(true)
+    || physical_table.is_some_and(|table| value.get("index").is_some_and(|index| index.as_str() != Some(table)))
+  {
+    return Err(RuntimeError::SearchProviderUnavailable);
   }
-  provider_write_error(status)
+  Ok(())
+}
+
+fn search_status_error(status: u16, value: &Value) -> RuntimeError {
+  if status == 400 && !is_transient_index_error(value.pointer("/error/type").and_then(Value::as_str)) {
+    RuntimeError::SearchUnsupportedQuery
+  } else {
+    RuntimeError::SearchProviderUnavailable
+  }
+}
+
+fn validate_search_response(value: &Value) -> RuntimeResult<()> {
+  if value.get("timed_out").and_then(Value::as_bool) == Some(true)
+    || value.pointer("/_shards/failed").and_then(Value::as_u64).unwrap_or(0) > 0
+  {
+    return Err(RuntimeError::SearchProviderUnavailable);
+  }
+  Ok(())
 }
 
 fn validate_delete_response(value: &Value) -> RuntimeResult<()> {
@@ -320,36 +555,7 @@ fn validate_delete_response(value: &Value) -> RuntimeResult<()> {
       .and_then(Value::as_array)
       .is_some_and(|failures| !failures.is_empty())
   {
-    return Err(RuntimeError::invalid_state("provider_apply_failed"));
-  }
-  Ok(())
-}
-
-fn validate_bulk_response(value: &Value, expected_items: usize) -> RuntimeResult<()> {
-  let items = value
-    .get("items")
-    .and_then(Value::as_array)
-    .ok_or_else(|| RuntimeError::invalid_state("invalid provider bulk response"))?;
-  if items.len() != expected_items {
-    return Err(RuntimeError::invalid_state("provider_apply_failed"));
-  }
-  for item in items {
-    let result = item
-      .as_object()
-      .and_then(|item| item.values().next())
-      .and_then(Value::as_object)
-      .ok_or_else(|| RuntimeError::invalid_state("provider_apply_failed"))?;
-    let status = result
-      .get("status")
-      .and_then(Value::as_u64)
-      .and_then(|status| u16::try_from(status).ok())
-      .ok_or_else(|| RuntimeError::invalid_state("provider_apply_failed"))?;
-    if result.get("error").is_some() || !(200..300).contains(&status) {
-      return Err(provider_write_error(status));
-    }
-  }
-  if value.get("errors").and_then(Value::as_bool) != Some(false) {
-    return Err(RuntimeError::invalid_state("provider_apply_failed"));
+    return Err(RuntimeError::SearchProviderUnavailable);
   }
   Ok(())
 }
@@ -458,9 +664,71 @@ fn normalize_hit(hit: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn index_mutations_require_json_acknowledgement() {
+    for table in [None, Some("expected")] {
+      for body in [r#"<html>maintenance</html>"#, r#"{}"#, r#"{"acknowledged":false}"#] {
+        assert!(matches!(
+          super::validate_index_acknowledgement(body.as_bytes(), table),
+          Err(RuntimeError::SearchProviderUnavailable)
+        ));
+      }
+      assert!(super::validate_index_acknowledgement(br#"{"acknowledged":true}"#, table).is_ok());
+    }
+    assert!(
+      super::validate_index_acknowledgement(br#"{"acknowledged":true,"index":"expected"}"#, Some("expected")).is_ok()
+    );
+    assert!(matches!(
+      super::validate_index_acknowledgement(br#"{"acknowledged":true,"index":"wrong"}"#, Some("expected")),
+      Err(RuntimeError::SearchProviderUnavailable)
+    ));
+  }
+
+  #[test]
+  fn search_and_aggregate_treat_index_errors_as_transient() {
+    for kind in [
+      "index_closed_exception",
+      "cluster_block_exception",
+      "index_not_found_exception",
+    ] {
+      assert!(matches!(
+        super::search_status_error(400, &json!({"error":{"type":kind}})),
+        RuntimeError::SearchProviderUnavailable
+      ));
+    }
+    assert!(matches!(
+      super::search_status_error(400, &json!({"error":{"type":"parsing_exception"}})),
+      RuntimeError::SearchUnsupportedQuery
+    ));
+  }
+
+  #[test]
+  fn bulk_http_failures_distinguish_index_and_source_errors() {
+    for kind in [
+      "cluster_block_exception",
+      "index_closed_exception",
+      "index_not_found_exception",
+    ] {
+      let body = serde_json::to_vec(&json!({"error":{"type":kind}})).unwrap();
+      assert!(matches!(
+        super::bulk_status_error(400, &body),
+        RuntimeError::SearchProviderUnavailable
+      ));
+    }
+    assert!(super::bulk_status_error(400, b"{}").is_permanent_search_source());
+    assert!(super::bulk_status_error(413, b"<html>").is_permanent_search_source());
+    assert!(super::bulk_status_error(422, b"{}").is_permanent_search_source());
+    assert!(matches!(
+      super::bulk_status_error(307, b""),
+      RuntimeError::SearchProviderUnavailable
+    ));
+  }
+
   use serde_json::json;
 
-  use super::{normalize_aggregate, provision_error, validate_bulk_response, validate_delete_response};
+  use super::{
+    normalize_aggregate, provider_item_write_error, provision_error, validate_delete_response, validate_search_response,
+  };
   use crate::runtime::RuntimeError;
 
   #[test]
@@ -471,40 +739,72 @@ mod tests {
   }
 
   #[test]
-  fn bulk_response_requires_every_item_to_succeed() {
-    for (response, expected_items, valid) in [
-      (
-        json!({"errors":false,"items":[{"index":{"status":201}},{"index":{"status":200}}]}),
-        2,
-        true,
-      ),
-      (json!({"errors":false,"items":[{"index":{"status":404}}]}), 1, false),
-      (
-        json!({"errors":true,"items":[{"index":{"status":201}},{"index":{"status":400,"error":{}}}]}),
-        2,
-        false,
-      ),
-      (json!({"errors":false}), 1, false),
+  fn bulk_item_errors_classify_source_vs_transient_correctly() {
+    for (status, error_type, source_invalid) in [
+      (400, "mapper_parsing_exception", true),
+      (400, "cluster_block_exception", false),
+      (400, "index_not_found_exception", false),
+      (413, "", true),
+      (422, "", true),
+      (401, "", false),
+      (403, "cluster_block_exception", false),
+      (404, "", false),
+      (408, "", false),
+      (409, "", false),
+      (425, "", false),
+      (429, "", false),
+      (503, "", false),
     ] {
-      assert_eq!(validate_bulk_response(&response, expected_items).is_ok(), valid);
+      let error = provider_item_write_error(status, (!error_type.is_empty()).then_some(error_type));
+      if source_invalid {
+        assert!(error.is_permanent_search_source(), "{status} {error_type}");
+      } else {
+        assert!(
+          matches!(error, RuntimeError::SearchProviderUnavailable),
+          "{status} {error_type}"
+        );
+      }
     }
-    assert!(matches!(
-      validate_bulk_response(&json!({"errors":true,"items":[{"index":{"status":400,"error":{}}}]}), 1),
-      Err(RuntimeError::SearchGenerationInvalid(_))
-    ));
-    assert!(matches!(
-      validate_bulk_response(&json!({"errors":true,"items":[{"index":{"status":429,"error":{}}}]}), 1),
-      Err(RuntimeError::SearchProviderUnavailable)
-    ));
-    assert!(matches!(
-      provision_error(400, br#"{"error":{"type":"validation_exception"}}"#),
-      RuntimeError::SearchProviderUnavailable
-    ));
-    assert!(matches!(
-      provision_error(400, br#"{"error":{"type":"mapper_parsing_exception"}}"#),
-      RuntimeError::SearchGenerationInvalid(_)
-    ));
-    assert!(matches!(provision_error(401, &[]), RuntimeError::Config(_)));
+  }
+
+  #[test]
+  fn provision_only_rejects_known_schema_errors_permanently() {
+    for (status, body, permanent) in [
+      (400, r#"{"error":{"type":"mapper_parsing_exception"}}"#, true),
+      (400, r#"{"error":{"type":"strict_dynamic_mapping_exception"}}"#, true),
+      (400, r#"{"error":{"type":"illegal_argument_exception"}}"#, false),
+      (400, r#"{"error":{"type":"validation_exception"}}"#, false),
+      (400, "<html>gateway error</html>", false),
+      (400, r#"{"error":{"type":"mapper_parsing_exception""#, false),
+      (401, "", false),
+      (403, "", false),
+      (429, "", false),
+      (503, "", false),
+    ] {
+      let error = provision_error(status, body.as_bytes());
+      if permanent {
+        assert!(error.is_permanent_search_generation(), "{status} {body}");
+      } else {
+        assert!(
+          matches!(error, RuntimeError::SearchProviderUnavailable),
+          "{status} {body}"
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn search_rejects_partial_provider_results() {
+    for response in [
+      json!({"timed_out":true,"_shards":{"failed":0}}),
+      json!({"timed_out":false,"_shards":{"failed":1}}),
+    ] {
+      assert!(matches!(
+        validate_search_response(&response),
+        Err(RuntimeError::SearchProviderUnavailable)
+      ));
+    }
+    assert!(validate_search_response(&json!({"timed_out":false,"_shards":{"failed":0}})).is_ok());
   }
 
   #[test]

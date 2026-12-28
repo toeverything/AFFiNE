@@ -164,9 +164,9 @@ pub(crate) struct WorkspaceBlobKey(ObjectKey);
 impl WorkspaceBlobKey {
   pub(crate) fn new(workspace_id: &str, blob_id: &str) -> ObjectStorageResult<Self> {
     validate_single_segment(workspace_id, "workspace id")?;
-    if !is_sha256_base64url(blob_id) {
+    if !is_sha256_base64url(blob_id) && !is_sha256_hex(blob_id) {
       return Err(ObjectStorageError::InvalidInput(
-        "workspace blob id must be canonical SHA-256 base64url".to_string(),
+        "workspace blob id must be SHA-256 in base64url or hexadecimal".to_string(),
       ));
     }
     ObjectKey::new(format!("{workspace_id}/{blob_id}")).map(Self)
@@ -292,6 +292,10 @@ fn validate_single_segment(value: &str, field: &str) -> ObjectStorageResult<()> 
     return Err(ObjectStorageError::InvalidInput(format!("invalid {field}")));
   }
   Ok(())
+}
+
+pub(in crate::runtime) fn is_sha256_hex(value: &str) -> bool {
+  value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(super) fn is_sha256_base64url(value: &str) -> bool {

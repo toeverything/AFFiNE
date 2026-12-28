@@ -1,29 +1,22 @@
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use chrono::TimeDelta;
 use sqlx::Row;
 
-use super::{PaymentApplyResult, PaymentConnection, PaymentRuntime, PaymentScope, PaymentSnapshot};
+use super::{
+  PaymentApplyResult, PaymentConnection, PaymentRuntime, PaymentScope, PaymentSnapshot, reconcile::ReconcileCursor,
+};
 use crate::runtime::{RuntimeError, RuntimeResult};
 
 const CURSOR_PURPOSE: &str = "payment_reconcile_cursor:financial";
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FinancialCursor {
-  after: Option<String>,
-  overlap_pending: bool,
-  generation: u64,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  last_error: Option<String>,
-}
+const ROUND_COOLDOWN: TimeDelta = TimeDelta::minutes(5);
 
 struct FinancialCandidate {
   namespace: String,
   object_kind: String,
   external_id: String,
   source_id: Option<String>,
-  cursor: FinancialCursor,
-  next_cursor: FinancialCursor,
+  cursor: ReconcileCursor,
+  next_cursor: ReconcileCursor,
 }
 
 pub(super) async fn reconcile_one_financial(runtime: &PaymentRuntime) -> RuntimeResult<Option<PaymentApplyResult>> {
@@ -39,7 +32,15 @@ pub(super) async fn reconcile_one_financial(runtime: &PaymentRuntime) -> Runtime
   };
   let result = reconcile_financial(runtime, &candidate).await;
   candidate.next_cursor.last_error = result.as_ref().err().map(ToString::to_string);
-  advance_cursor(runtime, &candidate).await?;
+  candidate
+    .cursor
+    .advance_if_unchanged(
+      &runtime.pool,
+      CURSOR_PURPOSE,
+      &candidate.namespace,
+      &candidate.next_cursor,
+    )
+    .await?;
   result.map(Some)
 }
 
@@ -130,37 +131,11 @@ async fn recover_financial(runtime: &PaymentRuntime, candidate: &FinancialCandid
 
 async fn financial_candidate(runtime: &PaymentRuntime, namespace: &str) -> RuntimeResult<Option<FinancialCandidate>> {
   let token_hash = super::super::token_hash(namespace);
-  let initial = FinancialCursor {
-    after: None,
-    overlap_pending: false,
-    generation: 0,
-    last_error: None,
+  let Some((mut tx, cursor, now)) =
+    ReconcileCursor::lock_ready(&runtime.pool, CURSOR_PURPOSE, namespace, &token_hash).await?
+  else {
+    return Ok(None);
   };
-  sqlx::query(
-    r#"INSERT INTO runtime_states(purpose,token_hash,lookup_key,payload,expires_at)
-       VALUES($1,$2,$3,$4,clock_timestamp()+INTERVAL '10 years') ON CONFLICT DO NOTHING"#,
-  )
-  .bind(CURSOR_PURPOSE)
-  .bind(&token_hash)
-  .bind(namespace)
-  .bind(json!(initial))
-  .execute(&runtime.pool)
-  .await
-  .map_err(|error| RuntimeError::database("initialize payment financial cursor", error))?;
-  let mut tx = runtime
-    .pool
-    .begin()
-    .await
-    .map_err(|error| RuntimeError::database("begin payment financial cursor", error))?;
-  let payload: serde_json::Value =
-    sqlx::query_scalar("SELECT payload FROM runtime_states WHERE purpose=$1 AND token_hash=$2 FOR UPDATE")
-      .bind(CURSOR_PURPOSE)
-      .bind(&token_hash)
-      .fetch_one(&mut *tx)
-      .await
-      .map_err(|error| RuntimeError::database("lock payment financial cursor", error))?;
-  let cursor: FinancialCursor =
-    serde_json::from_value(payload).map_err(|error| RuntimeError::json("decode payment financial cursor", error))?;
   let key = cursor.after.as_deref().unwrap_or_default();
   let comparison = if cursor.after.is_none() {
     ">"
@@ -199,29 +174,15 @@ async fn financial_candidate(runtime: &PaymentRuntime, namespace: &str) -> Runti
     overlap_pass = false;
   }
   let Some(row) = row else {
-    let wrapped = FinancialCursor {
-      after: None,
-      overlap_pending: false,
-      generation: cursor.generation + 1,
-      last_error: cursor.last_error.clone(),
-    };
-    write_cursor(&mut tx, &token_hash, &wrapped).await?;
-    tx.commit()
-      .await
-      .map_err(|error| RuntimeError::database("commit payment financial cursor wrap", error))?;
+    cursor
+      .wrap(tx, CURSOR_PURPOSE, &token_hash, now + ROUND_COOLDOWN)
+      .await?;
     return Ok(None);
   };
   let object_kind: String = row.get("object_kind");
   let external_id: String = row.get("external_id");
-  let next_cursor = FinancialCursor {
-    after: Some(format!("{object_kind}:{external_id}")),
-    overlap_pending: !overlap_pass,
-    generation: cursor.generation,
-    last_error: None,
-  };
-  tx.commit()
-    .await
-    .map_err(|error| RuntimeError::database("commit payment financial cursor read", error))?;
+  let next_cursor = cursor.next(format!("{object_kind}:{external_id}"), !overlap_pass);
+  ReconcileCursor::commit(tx).await?;
   Ok(Some(FinancialCandidate {
     namespace: namespace.to_string(),
     object_kind,
@@ -230,47 +191,6 @@ async fn financial_candidate(runtime: &PaymentRuntime, namespace: &str) -> Runti
     cursor,
     next_cursor,
   }))
-}
-
-async fn advance_cursor(runtime: &PaymentRuntime, candidate: &FinancialCandidate) -> RuntimeResult<()> {
-  let token_hash = super::super::token_hash(&candidate.namespace);
-  let mut tx = runtime
-    .pool
-    .begin()
-    .await
-    .map_err(|error| RuntimeError::database("begin payment financial cursor advance", error))?;
-  let current: serde_json::Value =
-    sqlx::query_scalar("SELECT payload FROM runtime_states WHERE purpose=$1 AND token_hash=$2 FOR UPDATE")
-      .bind(CURSOR_PURPOSE)
-      .bind(&token_hash)
-      .fetch_one(&mut *tx)
-      .await
-      .map_err(|error| RuntimeError::database("lock payment financial cursor advance", error))?;
-  if current == json!(candidate.cursor) {
-    write_cursor(&mut tx, &token_hash, &candidate.next_cursor).await?;
-  }
-  tx.commit()
-    .await
-    .map_err(|error| RuntimeError::database("commit payment financial cursor advance", error))?;
-  Ok(())
-}
-
-async fn write_cursor(
-  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-  token_hash: &str,
-  cursor: &FinancialCursor,
-) -> RuntimeResult<()> {
-  sqlx::query(
-    "UPDATE runtime_states SET payload=$3,updated_at=clock_timestamp(),expires_at=clock_timestamp()+INTERVAL '10 \
-     years' WHERE purpose=$1 AND token_hash=$2",
-  )
-  .bind(CURSOR_PURPOSE)
-  .bind(token_hash)
-  .bind(json!(cursor))
-  .execute(&mut **tx)
-  .await
-  .map_err(|error| RuntimeError::database("write payment financial cursor", error))?;
-  Ok(())
 }
 
 fn provider_runtime_error(error: super::PaymentProviderError) -> RuntimeError {

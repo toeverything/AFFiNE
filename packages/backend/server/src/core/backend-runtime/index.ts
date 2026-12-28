@@ -1,7 +1,9 @@
 import { Global, Module } from '@nestjs/common';
 
 import { CRYPTO_KEY_SOURCE } from '../../base/helpers/crypto';
+import { StorageRuntimeModule } from '../storage-runtime';
 import {
+  BackendRuntimeEmbeddingJob,
   BackendRuntimeEmbeddingService,
   BackendRuntimeHousekeepingJob,
   BackendRuntimeSearchJob,
@@ -10,6 +12,7 @@ import { BackendRuntimeProvider } from './provider';
 
 @Global()
 @Module({
+  imports: [StorageRuntimeModule],
   providers: [
     BackendRuntimeProvider,
     BackendRuntimeEmbeddingService,
@@ -25,7 +28,11 @@ export class BackendRuntimeModule {}
 
 @Module({
   imports: [BackendRuntimeModule],
-  providers: [BackendRuntimeHousekeepingJob, BackendRuntimeSearchJob],
+  providers: [
+    BackendRuntimeHousekeepingJob,
+    BackendRuntimeSearchJob,
+    BackendRuntimeEmbeddingJob,
+  ],
 })
 export class BackendRuntimeWorkerModule {}
 

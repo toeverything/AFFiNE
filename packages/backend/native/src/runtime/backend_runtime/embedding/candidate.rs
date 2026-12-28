@@ -45,7 +45,9 @@ pub(super) async fn match_candidates(
   let (index_id, fingerprint): (Uuid, String) = sqlx::query_as(
     r#"SELECT index_fact.id,index_fact.fingerprint FROM embedding_workspace_states state
     JOIN embedding_indexes index_fact ON index_fact.id=state.active_index_id
-    WHERE state.workspace_id=$1 AND state.runtime_state='active' AND index_fact.health_status='ready'"#,
+    WHERE state.workspace_id=$1 AND state.runtime_state='active'
+      AND (index_fact.health_status='ready'
+        OR (index_fact.route_source='managed' AND index_fact.health_status='pending'))"#,
   )
   .bind(&input.workspace_id)
   .fetch_optional(pool)
@@ -438,52 +440,19 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(content.content, "visible");
-    for filtered in [false, true] {
-      let start = std::time::Instant::now();
-      for _ in 0..20 {
-        let allowed = if filtered {
-          legacy_document_ids(&pool, &workspace_id).await.unwrap()
-        } else {
-          None
-        };
-        workspace_candidates(&pool, &request, index_id, &vector, 1, allowed.as_deref())
-          .await
-          .unwrap();
-      }
-      eprintln!(
-        "embedding membership filtered={filtered}: {:.3} ms/request (20 requests, 2 documents)",
-        start.elapsed().as_secs_f64() * 1000.0 / 20.0
-      );
+    for (table, key) in [
+      ("embedding_chunks", "workspace_id"),
+      ("embedding_sources", "workspace_id"),
+      ("embedding_workspace_states", "workspace_id"),
+      ("embedding_indexes", "workspace_id"),
+      ("snapshots", "workspace_id"),
+      ("workspaces", "id"),
+    ] {
+      sqlx::query(&format!("DELETE FROM {table} WHERE {key}=$1"))
+        .bind(&workspace_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     }
-    sqlx::query("DELETE FROM embedding_chunks WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_sources WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_workspace_states WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM embedding_indexes WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM snapshots WHERE workspace_id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
-    sqlx::query("DELETE FROM workspaces WHERE id=$1")
-      .bind(&workspace_id)
-      .execute(&pool)
-      .await
-      .unwrap();
   }
 }

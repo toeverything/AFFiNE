@@ -25,7 +25,7 @@ declare global {
     'doc.snapshot.updated': {
       workspaceId: string;
       docId: string;
-      blob: Buffer;
+      blob: Uint8Array;
     };
   }
 }

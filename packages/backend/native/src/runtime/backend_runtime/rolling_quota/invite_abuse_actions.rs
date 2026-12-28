@@ -1,51 +1,58 @@
+use affine_core::rate_limit::InviteAbuseStatus;
 use napi::Result;
 use sqlx::{PgPool, Row};
 
 use super::{
   BackendRuntime, PERSISTED_ABUSE_COLUMNS, RuntimeError, RuntimeInviteAbuseClaimedAction, RuntimeResult,
-  load_active_abuse_subjects, napi_error, persisted_abuse_subject,
+  invite_facts::{ABUSE_SUBJECT_REQUIRES_VALIDATION, LATEST_ABUSE_EVIDENCE},
+  napi_error, persisted_abuse_subject,
 };
 
 pub(super) async fn invite_abuse_user_quarantined_or_banned(pool: &PgPool, user_id: &str) -> RuntimeResult<bool> {
-  if !load_active_abuse_subjects(pool).await?.valid {
-    return Ok(true);
-  }
-  let row: Option<i32> = sqlx::query_scalar(
-    r#"
-    SELECT 1
-    FROM runtime_invite_abuse_subjects
-    WHERE user_id = $1
-      AND status IN ('quarantined', 'banned')
-    LIMIT 1
-    "#,
-  )
-  .bind(user_id)
-  .fetch_optional(pool)
-  .await
-  .map_err(|err| RuntimeError::database("failed to load invite abuse subject by user", err))?;
-  Ok(row.is_some())
+  let query = format!(
+    r#"SELECT {PERSISTED_ABUSE_COLUMNS}, NULL::text AS action_action
+       FROM runtime_invite_abuse_subjects subject
+       {LATEST_ABUSE_EVIDENCE}
+       WHERE subject.user_id = $1 AND ({ABUSE_SUBJECT_REQUIRES_VALIDATION})"#
+  );
+  let rows = sqlx::query(&query)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| RuntimeError::database("failed to load invite abuse subject by user", err))?;
+  Ok(rows.iter().any(|row| {
+    persisted_abuse_subject(row)
+      .map(|subject| {
+        matches!(
+          subject.status,
+          InviteAbuseStatus::Quarantined | InviteAbuseStatus::Banned
+        )
+      })
+      .unwrap_or(true)
+  }))
 }
 
 pub(super) async fn invite_abuse_workspace_quarantined(pool: &PgPool, workspace_id: &str) -> RuntimeResult<bool> {
-  if !load_active_abuse_subjects(pool).await?.valid {
-    return Ok(true);
-  }
-  let row: Option<i32> = sqlx::query_scalar(
-    r#"
-    SELECT 1
-    FROM runtime_invite_abuse_subjects subject
-    JOIN runtime_invite_abuse_evidence evidence ON evidence.subject_key = subject.subject_key
-    WHERE evidence.workspace_id = $1
-      AND subject.kind = 'workspace'
-      AND subject.status = 'quarantined'
-    LIMIT 1
-    "#,
-  )
-  .bind(workspace_id)
-  .fetch_optional(pool)
-  .await
-  .map_err(|err| RuntimeError::database("failed to load invite abuse workspace subject", err))?;
-  Ok(row.is_some())
+  let query = format!(
+    r#"SELECT {PERSISTED_ABUSE_COLUMNS}, NULL::text AS action_action
+       FROM (
+         SELECT DISTINCT subject_key FROM runtime_invite_abuse_evidence WHERE workspace_id = $1
+       ) targets
+       JOIN runtime_invite_abuse_subjects subject ON subject.subject_key = targets.subject_key
+       {LATEST_ABUSE_EVIDENCE}
+       WHERE (subject.kind = 'workspace' OR subject.subject_key LIKE 'workspace:v1:%')
+         AND ({ABUSE_SUBJECT_REQUIRES_VALIDATION})"#
+  );
+  let rows = sqlx::query(&query)
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| RuntimeError::database("failed to load invite abuse workspace subject", err))?;
+  Ok(rows.iter().any(|row| {
+    persisted_abuse_subject(row)
+      .map(|subject| subject.status == InviteAbuseStatus::Quarantined)
+      .unwrap_or(true)
+  }))
 }
 
 async fn claim_invite_abuse_action(pool: &PgPool, action_id: &str, worker_id: &str) -> RuntimeResult<bool> {

@@ -13,6 +13,7 @@ import {
 } from '@affine/graphql';
 
 import {
+  BlobInvalidError,
   type BlobRecord,
   type ListedBlobRecord,
   OverCapacityError,
@@ -21,6 +22,18 @@ import {
 import type { HttpConnection } from './http';
 
 const UPLOAD_REQUEST_TIMEOUT = 0;
+const BLOB_QUOTA_TTL_MS = 60_000;
+
+class DirectUploadUnsupportedError extends Error {}
+
+function isBlobInvalidError(error: unknown) {
+  const friendly = UserFriendlyError.fromAny(error);
+  return (
+    friendly.is('BLOB_INVALID') ||
+    friendly.code === 'BLOB_INVALID' ||
+    (error instanceof Error && error.name === 'BLOB_INVALID')
+  );
+}
 
 function toStrictArrayBuffer(
   data: ArrayBuffer | ArrayBufferLike | ArrayBufferView
@@ -53,7 +66,10 @@ function toStrictArrayBuffer(
 }
 
 export class CloudBlobWriter {
-  private humanReadableBlobSizeLimit: string | null = null;
+  private quota?: {
+    expiresAt: number;
+    value: Promise<{ size: number; label: string }>;
+  };
 
   constructor(
     private readonly connection: HttpConnection,
@@ -62,11 +78,15 @@ export class CloudBlobWriter {
   ) {}
 
   async set(blob: BlobRecord, signal?: AbortSignal) {
+    let sizeLabel: string | null = null;
     try {
       signal?.throwIfAborted();
-      const blobSizeLimit = await this.getBlobSizeLimit(signal);
-      if (blob.data.byteLength > blobSizeLimit) {
-        throw new OverSizeError(this.humanReadableBlobSizeLimit);
+      const { size, label } = await this.getBlobSizeLimit();
+      signal?.throwIfAborted();
+      sizeLabel = label;
+      if (blob.data.byteLength > size) {
+        this.quota = undefined;
+        throw new OverSizeError(label);
       }
 
       const init = await this.connection.gql({
@@ -84,6 +104,11 @@ export class CloudBlobWriter {
       if (upload.alreadyUploaded) {
         return;
       }
+      if (upload.method === BlobUploadMethod.GRAPHQL) {
+        await this.uploadViaGraphql(blob, signal);
+        return;
+      }
+
       try {
         if (upload.method === BlobUploadMethod.PRESIGNED) {
           if (!upload.uploadUrl) {
@@ -116,8 +141,10 @@ export class CloudBlobWriter {
           await this.completeUpload(blob.key, upload.uploadId, parts, signal);
           return;
         }
+        throw new Error('Unsupported blob upload method');
       } catch (error) {
-        if (!signal?.aborted) {
+        const blobInvalid = isBlobInvalidError(error);
+        if (!signal?.aborted && !blobInvalid) {
           console.warn(
             '[blob] direct upload failed',
             {
@@ -135,7 +162,7 @@ export class CloudBlobWriter {
           await this.tryAbortMultipartUpload(blob.key, upload.uploadId);
         }
         signal?.throwIfAborted();
-        if (UserFriendlyError.fromAny(error).is('CONTENT_TOO_LARGE')) {
+        if (!(error instanceof DirectUploadUnsupportedError)) {
           throw error;
         }
       }
@@ -143,11 +170,20 @@ export class CloudBlobWriter {
       await this.uploadViaGraphql(blob, signal);
     } catch (err) {
       const userFriendlyError = UserFriendlyError.fromAny(err);
+      if (isBlobInvalidError(err)) {
+        throw new BlobInvalidError(
+          userFriendlyError.message ||
+            (err instanceof Error ? err.message : ''),
+          { cause: err }
+        );
+      }
       if (userFriendlyError.is('STORAGE_QUOTA_EXCEEDED')) {
+        this.quota = undefined;
         throw new OverCapacityError();
       }
       if (userFriendlyError.is('BLOB_QUOTA_EXCEEDED')) {
-        throw new OverSizeError(this.humanReadableBlobSizeLimit);
+        this.quota = undefined;
+        throw new OverSizeError(sizeLabel);
       }
       if (userFriendlyError.is('CONTENT_TOO_LARGE')) {
         throw new OverSizeError(
@@ -325,6 +361,9 @@ export class CloudBlobWriter {
       new URL(input, this.serverBaseUrl).toString(),
       init
     );
+    if (res.status === 501) {
+      throw new DirectUploadUnsupportedError('Direct upload is not supported');
+    }
     if (res.status === 413) {
       throw new UserFriendlyError({
         status: 413,
@@ -337,14 +376,25 @@ export class CloudBlobWriter {
     return res;
   }
 
-  private async getBlobSizeLimit(signal?: AbortSignal) {
-    const res = await this.connection.gql({
-      query: workspaceBlobQuotaQuery,
-      variables: { id: this.workspaceId },
-      context: { signal },
-    });
-    this.humanReadableBlobSizeLimit =
-      res.workspace.quota.humanReadable.blobLimit;
-    return res.workspace.quota.blobLimit;
+  private getBlobSizeLimit() {
+    if (this.quota && this.quota.expiresAt > Date.now()) {
+      return this.quota.value;
+    }
+
+    const value = this.connection
+      .gql({
+        query: workspaceBlobQuotaQuery,
+        variables: { id: this.workspaceId },
+      })
+      .then(({ workspace: { quota } }) => ({
+        size: quota.blobLimit,
+        label: quota.humanReadable.blobLimit,
+      }))
+      .catch(error => {
+        if (this.quota?.value === value) this.quota = undefined;
+        throw error;
+      });
+    this.quota = { value, expiresAt: Date.now() + BLOB_QUOTA_TTL_MS };
+    return value;
   }
 }

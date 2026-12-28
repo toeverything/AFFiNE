@@ -225,6 +225,15 @@ CREATE TABLE IF NOT EXISTS runtime_invite_abuse_evidence (
   created_at TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE INDEX IF NOT EXISTS runtime_invite_abuse_subjects_user_idx
+  ON runtime_invite_abuse_subjects (user_id) WHERE user_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS runtime_invite_abuse_evidence_workspace_subject_idx
+  ON runtime_invite_abuse_evidence (workspace_id, subject_key) WHERE workspace_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS runtime_invite_abuse_evidence_subject_latest_idx
+  ON runtime_invite_abuse_evidence (subject_key, id DESC);
+
 CREATE TABLE IF NOT EXISTS runtime_invite_abuse_actions (
   id BIGSERIAL PRIMARY KEY,
   subject_key TEXT NOT NULL REFERENCES runtime_invite_abuse_subjects(subject_key),

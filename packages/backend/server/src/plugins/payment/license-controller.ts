@@ -220,12 +220,12 @@ export class LegacyLicenseController {
   async health(
     @Res() response: Response,
     @Param('license') licenseKey: string,
-    @Headers('x-validate-key') validateKey: string
+    @Headers('x-validate-key') validateKey: string | undefined
   ) {
     await this.sendLicense(response, {
       action: 'check_legacy_license_health',
       licenseKey,
-      validateKey,
+      validateKey: validateKey ?? '',
     });
   }
 
@@ -300,7 +300,13 @@ export class LegacyLicenseController {
 
   private async sendLicense(
     response: Response,
-    command: Record<string, unknown>
+    command:
+      | { action: 'activate_legacy_license'; licenseKey: string }
+      | {
+          action: 'check_legacy_license_health';
+          licenseKey: string;
+          validateKey: string;
+        }
   ) {
     try {
       const result = await this.runtime.executePaymentCommandV1<{
@@ -317,7 +323,7 @@ export class LegacyLicenseController {
         .header('x-next-validate-key', result.validateKey)
         .json(result.license);
     } catch (error) {
-      throw licenseError(error);
+      throw licenseError(error, command.action);
     }
   }
 }
@@ -330,8 +336,32 @@ function sendLicense(response: Response, result: LicenseEnvelope) {
     .send(Buffer.from(result.license, 'base64'));
 }
 
-function licenseError(error: unknown) {
+function licenseError(
+  error: unknown,
+  action?: 'activate_legacy_license' | 'check_legacy_license_health'
+) {
   const message = error instanceof Error ? error.message : String(error);
+  if (action === 'check_legacy_license_health') {
+    // v0.27.4 cancels the subscription on errors other than internal_server_error.
+    switch (message) {
+      case 'license_not_found':
+      case 'license_expired':
+        return new LicenseNotFound();
+      case 'invalid_validate_key':
+      case 'license_protocol_upgraded':
+        return new InvalidLicenseToActivate({ reason: message });
+      default:
+        return new InternalServerError(
+          'License service is temporarily unavailable.'
+        );
+    }
+  }
+  if (
+    action === 'activate_legacy_license' &&
+    (message === 'license_not_found' || message === 'payment_busy')
+  ) {
+    return new InvalidLicenseToActivate({ reason: message });
+  }
   if (message === 'license_not_found') return new LicenseNotFound();
   if (message === 'license_expired') return new LicenseExpired();
   if (
@@ -346,6 +376,7 @@ function licenseError(error: unknown) {
   }
   if (
     [
+      'invalid license',
       'invalid_license',
       'invalid_validate_key',
       'license_unbound',

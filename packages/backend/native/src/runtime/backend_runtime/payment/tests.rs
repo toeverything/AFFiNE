@@ -109,6 +109,71 @@ async fn pool() -> Option<PgPool> {
   )
 }
 
+#[tokio::test]
+async fn payment_connections_reuse_only_unlocked_sessions() -> anyhow::Result<()> {
+  let Ok(database_url) = std::env::var("DATABASE_URL") else {
+    return Ok(());
+  };
+  let pool = PgPoolOptions::new().max_connections(1).connect(&database_url).await?;
+  let scope = PaymentScope::source(namespace(), &uuid::Uuid::new_v4().to_string()).unwrap();
+  for release in [true, false] {
+    let mut payment = PaymentConnection::try_acquire(&pool, vec![scope.clone()])
+      .await?
+      .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+      .fetch_one(payment.connection())
+      .await?;
+    if release {
+      payment.release().await?;
+    } else {
+      drop(payment);
+    }
+    let (next_pid, advisory_locks): (i32, i64) = sqlx::query_as(
+      "SELECT pg_backend_pid(), (SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid())",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(advisory_locks, 0);
+    assert_eq!(next_pid == pid, release);
+  }
+  Ok(())
+}
+
+async fn check_and_expire_reconcile_cooldown(
+  runtime: &PaymentRuntime,
+  namespace: &str,
+  purpose: &str,
+  cooldown: chrono::TimeDelta,
+  reconcile: impl AsyncFnOnce(&PaymentRuntime) -> RuntimeResult<Option<PaymentApplyResult>>,
+) {
+  let read_cursor = || {
+    sqlx::query_as::<_, (Value, chrono::DateTime<Utc>)>(
+      "SELECT payload, updated_at FROM runtime_states WHERE purpose=$1 AND lookup_key=$2",
+    )
+    .bind(purpose)
+    .bind(namespace)
+    .fetch_one(&runtime.pool)
+  };
+  let (wrapped, updated_at) = read_cursor().await.unwrap();
+  let resume_at: chrono::DateTime<Utc> = serde_json::from_value(wrapped["resumeAt"].clone()).unwrap();
+  assert!(resume_at > updated_at);
+  // PostgreSQL stores updated_at with millisecond precision.
+  assert!(resume_at - updated_at <= cooldown + chrono::TimeDelta::milliseconds(1));
+  assert_eq!(wrapped["generation"], 1);
+  assert_eq!(wrapped["after"], Value::Null);
+  assert!(reconcile(runtime).await.unwrap().is_none());
+  assert_eq!(read_cursor().await.unwrap(), (wrapped, updated_at));
+  sqlx::query(
+    r#"UPDATE runtime_states SET payload=jsonb_set(payload,'{resumeAt}','"2000-01-01T00:00:00Z"'::jsonb)
+       WHERE purpose=$1 AND lookup_key=$2"#,
+  )
+  .bind(purpose)
+  .bind(namespace)
+  .execute(&runtime.pool)
+  .await
+  .unwrap();
+}
+
 fn namespace() -> &'static str {
   "payment:v1:stripe:test:4:acct"
 }
@@ -2014,6 +2079,14 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
       .unwrap()
       .is_none()
   );
+  check_and_expire_reconcile_cooldown(
+    &reconcile_runtime,
+    &namespace,
+    "payment_reconcile_cursor:source",
+    chrono::TimeDelta::minutes(30),
+    super::reconcile::reconcile_one_source,
+  )
+  .await;
   assert!(
     super::reconcile::reconcile_one_source(&reconcile_runtime)
       .await
@@ -2074,6 +2147,14 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
       .unwrap()
       .is_none()
   );
+  check_and_expire_reconcile_cooldown(
+    &reconcile_runtime,
+    &namespace,
+    "payment_reconcile_cursor:financial",
+    chrono::TimeDelta::minutes(5),
+    super::financial_reconcile::reconcile_one_financial,
+  )
+  .await;
   assert!(
     super::financial_reconcile::reconcile_one_financial(&reconcile_runtime)
       .await
@@ -2361,6 +2442,21 @@ async fn snapshot_commit_is_atomic_and_transfer_moves_the_entitlement() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query("UPDATE payment_financial_facts SET occurred_at=clock_timestamp()-INTERVAL '90 days' WHERE id=$1")
+      .bind(format!("re-{license_source}"))
+      .execute(&pool)
+      .await
+      .unwrap();
+    license_runtime.execute_for_test(if legacy {
+      json!({"action":"check_legacy_license_health","licenseKey":license_key,"validateKey":generation})
+    } else {
+      json!({"action":"check_license_health","licenseKey":license_key,"validateKey":generation,"workspaceId":"remote-workspace"})
+    }).await.unwrap();
+    sqlx::query("UPDATE payment_financial_facts SET occurred_at=NULL WHERE id=$1")
+      .bind(format!("re-{license_source}"))
+      .execute(&pool)
+      .await
+      .unwrap();
     let refunded = license_runtime.execute_for_test(if legacy {
       json!({"action":"check_legacy_license_health","licenseKey":license_key,"validateKey":generation})
     } else {
@@ -4377,7 +4473,7 @@ async fn workspace_payment_freeze_rechecks_owner_after_transfer() {
 
 #[tokio::test]
 async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
-  use std::sync::atomic::{AtomicUsize, Ordering};
+  use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
   use tokio::sync::Notify;
 
@@ -4712,51 +4808,55 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
     .fetch_one(&pool)
   };
 
-  let reconnecting = Arc::new(Notify::new());
-  let resume_reconnect = Arc::new(Notify::new());
-  let release_observer = Arc::new(Notify::new());
+  #[derive(Default)]
+  struct CancelInterleave {
+    lock_pid: AtomicI32,
+    paused: AtomicBool,
+    reads: AtomicUsize,
+    lock_released: Notify,
+    resume_reacquire: Notify,
+    release_observer: Notify,
+  }
+  let interleave = Arc::new(CancelInterleave::default());
   let cancel_pool = PgPoolOptions::new()
     .max_connections(2)
     .acquire_timeout(Duration::from_secs(5))
-    .after_release({
-      let release_observer = Arc::clone(&release_observer);
-      let observation_reads = AtomicUsize::new(0);
-      move |_, _| {
-        // The first complete observation reads missing sources, the user, and
-        // the observed source's owner. Holding the second connection after the
-        // final read forces Cancel to replace its lock session.
-        let hold_observer = observation_reads.fetch_add(1, Ordering::Relaxed) == 2;
-        let release_observer = Arc::clone(&release_observer);
+    .after_connect({
+      let interleave = interleave.clone();
+      move |connection, _| {
+        let interleave = interleave.clone();
         Box::pin(async move {
-          if hold_observer {
-            release_observer.notified().await;
+          let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(connection)
+            .await?;
+          let _ = interleave
+            .lock_pid
+            .compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed);
+          Ok(())
+        })
+      }
+    })
+    .after_release({
+      let interleave = interleave.clone();
+      move |connection, _| {
+        let interleave = interleave.clone();
+        Box::pin(async move {
+          let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(connection)
+            .await?;
+          if pid == interleave.lock_pid.load(Ordering::Relaxed) {
+            if !interleave.paused.swap(true, Ordering::Relaxed) {
+              interleave.lock_released.notify_one();
+              interleave.resume_reacquire.notified().await;
+            }
+          } else if interleave.reads.fetch_add(1, Ordering::Relaxed) == 2 {
+            interleave.release_observer.notified().await;
           }
           Ok(true)
         })
       }
     })
-    .after_connect({
-      let reconnecting = Arc::clone(&reconnecting);
-      let resume_reconnect = Arc::clone(&resume_reconnect);
-      let connections = AtomicUsize::new(0);
-      move |_, _| {
-        // The observer still holds one connection, so the third connection
-        // replaces the original lock session.
-        let replacing_lock_session = connections.fetch_add(1, Ordering::Relaxed) == 2;
-        let reconnecting = Arc::clone(&reconnecting);
-        let resume_reconnect = Arc::clone(&resume_reconnect);
-        Box::pin(async move {
-          if replacing_lock_session {
-            reconnecting.notify_one();
-            resume_reconnect.notified().await;
-          }
-          Ok(())
-        })
-      }
-    })
-    .connect_with(pool.connect_options().as_ref().clone())
-    .await
-    .unwrap();
+    .connect_lazy_with(pool.connect_options().as_ref().clone());
   let cancel_runtime = PaymentRuntime {
     pool: cancel_pool,
     stripe: None,
@@ -4777,8 +4877,8 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
       .unwrap();
     tx.commit().await.unwrap();
   };
-  let submit_during_reconnect = async {
-    reconnecting.notified().await;
+  let submit_during_reacquire = async {
+    interleave.lock_released.notified().await;
     wait_for_family_release().await;
     let submit = app_store("submit", None, attempt_id, Some(transaction));
     assert_eq!(
@@ -4790,16 +4890,16 @@ async fn purchase_attempts_survive_checkout_and_storekit_handoff() {
       ("waiting".into(), Some(transaction.into()))
     );
     wait_for_family_release().await;
-    release_observer.notify_one();
-    resume_reconnect.notify_one();
+    interleave.release_observer.notify_one();
+    interleave.resume_reacquire.notify_one();
   };
   let cancel = app_store("cancel", None, attempt_id, None);
   let (cancel_result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
     wait_for_family_release().await;
-    tokio::join!(cancel_runtime.execute_for_test(cancel), submit_during_reconnect)
+    tokio::join!(cancel_runtime.execute_for_test(cancel), submit_during_reacquire)
   })
   .await
-  .expect("Cancel reconnects after Submit records its transaction");
+  .expect("Cancel reacquires its locks after Submit records its transaction");
   assert_eq!(cancel_result.unwrap()["status"], "processing");
   assert_eq!(
     load_attempt(attempt_id.unwrap()).await.unwrap(),
@@ -5726,5 +5826,470 @@ async fn stripe_team_invites_require_a_committed_seat_increase() {
       }
     }
     cleanup(&pool, &namespace_key, &marker).await;
+  }
+}
+
+#[tokio::test]
+async fn stripe_ai_renewal_uses_current_period_financial_facts() {
+  use affine_core::payment::{InvoiceFinancialFacts, InvoiceReason};
+  use chrono::Duration;
+
+  let _guard = crate::runtime::migrations::DATABASE_TEST_LOCK.lock().await;
+  let Some(pool) = pool().await else {
+    return;
+  };
+  let marker = uuid::Uuid::new_v4().simple().to_string();
+  let provider = provider_namespace(&marker);
+  let namespace = provider.canonical_key().unwrap();
+  let user = insert_user(&pool, &marker).await;
+  let customer = format!("cus-test-{marker}");
+  let source = format!("sub-test-{marker}");
+  let mut connection = PaymentConnection::try_acquire(
+    &pool,
+    vec![
+      PaymentScope::customer(&namespace, &customer).unwrap(),
+      PaymentScope::source(&namespace, &source).unwrap(),
+      PaymentScope::cloud_target("user", &user, Plan::Ai).unwrap(),
+    ],
+  )
+  .await
+  .unwrap()
+  .unwrap();
+
+  let start = Utc::now() - Duration::minutes(5);
+  let previous = start - Duration::days(30);
+  let mut renewal = subscription(&user, &customer, &source);
+  renewal.plan = Plan::Ai;
+  renewal.recurring = SubscriptionRecurring::Yearly;
+  renewal.period_start = Some(start);
+  renewal.will_renew = Some(false);
+  renewal.canceled_at = Some(start);
+  let mut initial = renewal.clone();
+  initial.period_start = Some(previous);
+  let invoice = |id: &str, created_at, total, status| FinancialSnapshot {
+    observed_at: created_at,
+    fact: FinancialFact {
+      invoice: Some(InvoiceFinancialFacts {
+        promotional_grant: false,
+        collection_adjustment: false,
+        total: Some(total),
+        reason: InvoiceReason::SubscriptionCycle,
+        created_at,
+        trial_start: None,
+        trial_end: None,
+      }),
+      kind: FinancialKind::Invoice,
+      status,
+    },
+    external_id: id.into(),
+    source_id: Some(source.clone()),
+    external_invoice_id: Some(id.into()),
+    external_payment_id: None,
+    amount: Some(i32::try_from(total).unwrap()),
+    currency: Some("USD".into()),
+    occurred_at: Some(created_at),
+    metadata: json!({}),
+  };
+  let financial = |(kind, status), id: &str, invoice_id: &str, amount, at| FinancialSnapshot {
+    observed_at: at,
+    fact: FinancialFact {
+      invoice: None,
+      kind,
+      status,
+    },
+    external_id: id.into(),
+    source_id: Some(source.clone()),
+    external_invoice_id: Some(invoice_id.into()),
+    external_payment_id: None,
+    amount: Some(amount),
+    currency: Some("USD".into()),
+    occurred_at: Some(at),
+    metadata: json!({}),
+  };
+  let old_invoice = invoice("in-old", previous, 1000, FinancialStatus::Paid);
+  let paid_invoice = invoice("in-current", start - Duration::minutes(45), 1000, FinancialStatus::Paid);
+  let old_refund = || {
+    financial(
+      (FinancialKind::Refund, FinancialStatus::Succeeded),
+      "re-old",
+      "in-old",
+      1000,
+      start,
+    )
+  };
+  let dispute = |status, at| financial((FinancialKind::Dispute, status), "dp-old", "in-old", 1000, at);
+  for (label, subscription, facts, expected) in [
+    (
+      "original period refunded",
+      initial,
+      vec![old_refund(), old_invoice],
+      "revoked",
+    ),
+    ("renewal", renewal.clone(), vec![paid_invoice], "active"),
+    ("delayed refund replay", renewal.clone(), vec![old_refund()], "active"),
+    (
+      "historical dispute open",
+      renewal.clone(),
+      vec![dispute(FinancialStatus::Open, previous)],
+      "expired",
+    ),
+    (
+      "historical dispute won",
+      renewal.clone(),
+      vec![dispute(FinancialStatus::Won, start)],
+      "active",
+    ),
+    (
+      "stale dispute replay",
+      renewal.clone(),
+      vec![dispute(FinancialStatus::Open, previous)],
+      "active",
+    ),
+    (
+      "historical dispute lost this period",
+      renewal.clone(),
+      vec![dispute(FinancialStatus::Lost, start + Duration::seconds(1))],
+      "revoked",
+    ),
+    (
+      "historical invoice uncollectible",
+      renewal.clone(),
+      vec![
+        dispute(FinancialStatus::Won, start + Duration::seconds(2)),
+        invoice("in-uncollectible", previous, 1000, FinancialStatus::Uncollectible),
+      ],
+      "revoked",
+    ),
+    (
+      "current partial refund",
+      renewal,
+      vec![
+        FinancialSnapshot {
+          observed_at: start,
+          ..invoice("in-uncollectible", previous, 1000, FinancialStatus::Paid)
+        },
+        financial(
+          (FinancialKind::Refund, FinancialStatus::Succeeded),
+          "re-current",
+          "in-current",
+          1,
+          start,
+        ),
+      ],
+      "revoked",
+    ),
+  ] {
+    let mut next = snapshot(
+      provider.clone(),
+      SnapshotCoverage::Single,
+      &customer,
+      vec![subscription],
+    );
+    next.financial_facts = facts;
+    apply_payment_snapshot(&mut connection, next, Deployment::Cloud)
+      .await
+      .unwrap();
+    let (status, paid_from): (String, Option<chrono::DateTime<Utc>>) =
+      sqlx::query_as("SELECT status,(metadata->>'paidFrom')::timestamptz FROM entitlements WHERE subject_id=$1")
+        .bind(super::projection::entitlement_subject(&namespace, &source))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, expected, "{label}");
+    assert_eq!(paid_from.is_some(), expected == "active", "{label}");
+    assert_eq!(
+      has_paid_ai_subscription(&pool, &user).await.unwrap(),
+      expected == "active",
+      "{label}"
+    );
+    if expected == "active" {
+      let billing = list_subscriptions(&pool, Deployment::Cloud, "user", &user)
+        .await
+        .unwrap()
+        .into_value()
+        .unwrap();
+      assert_eq!(billing["subscriptions"].as_array().unwrap().len(), 1);
+      assert!(billing["subscriptions"][0]["nextBillAt"].is_null());
+    }
+  }
+  let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payment_financial_facts WHERE provider_namespace=$1")
+    .bind(&namespace)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+  assert_eq!(count, 6);
+  connection.release().await.unwrap();
+  cleanup(&pool, &namespace, &marker).await;
+}
+
+#[tokio::test]
+async fn cloud_projection_retires_only_safe_legacy_entitlements() {
+  use chrono::Duration;
+
+  let _guard = crate::runtime::migrations::DATABASE_TEST_LOCK.lock().await;
+  let Some(pool) = pool().await else {
+    return;
+  };
+  for (plan, projected_plan) in [(Plan::Pro, "pro"), (Plan::Pro, "lifetime_pro"), (Plan::Team, "team")] {
+    let marker = uuid::Uuid::new_v4().simple().to_string();
+    let provider = provider_namespace(&marker);
+    let namespace = provider.canonical_key().unwrap();
+    let user = insert_user(&pool, &marker).await;
+    let customer = format!("cus-test-{marker}");
+    let target_type = if plan == Plan::Team { "workspace" } else { "user" };
+    let target = if plan == Plan::Team {
+      insert_workspace(&pool, &marker, &user).await
+    } else {
+      user
+    };
+    let source = if projected_plan == "lifetime_pro" {
+      format!("stripe_invoice:in-test-{marker}")
+    } else {
+      format!("sub-test-{marker}")
+    };
+    let mut subscription = if plan == Plan::Team {
+      team_subscription(&target, &customer, &source)
+    } else {
+      subscription(&target, &customer, &source)
+    };
+    if projected_plan == "lifetime_pro" {
+      subscription.recurring = SubscriptionRecurring::Lifetime;
+      subscription.period_end = None;
+    }
+    let mut connection = PaymentConnection::try_acquire(
+      &pool,
+      vec![
+        PaymentScope::customer(&namespace, &customer).unwrap(),
+        PaymentScope::source(&namespace, &source).unwrap(),
+        PaymentScope::cloud_target(target_type, &target, plan).unwrap(),
+      ],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let next = || {
+      snapshot(
+        provider.clone(),
+        SnapshotCoverage::Single,
+        &customer,
+        vec![subscription.clone()],
+      )
+    };
+    apply_payment_snapshot(&mut connection, next(), Deployment::Cloud)
+      .await
+      .unwrap();
+    let (new_id, subscription_id): (String, String) =
+      sqlx::query_as("SELECT id,metadata->>'providerSubscriptionId' FROM entitlements WHERE subject_id=$1")
+        .bind(super::projection::entitlement_subject(&namespace, &source))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    for (name, status, expires, grace, mut metadata, source_type, retire) in [
+      (
+        "ts",
+        "active",
+        None,
+        None,
+        json!({"subscriptionId": subscription_id}),
+        "cloud_subscription",
+        true,
+      ),
+      (
+        "backfill",
+        "grace",
+        None,
+        Some(now + Duration::days(1)),
+        json!({"providerSubscriptionId": subscription_id}),
+        "cloud_subscription",
+        true,
+      ),
+      (
+        "both",
+        "active",
+        None,
+        None,
+        json!({"subscriptionId": subscription_id, "providerSubscriptionId": subscription_id}),
+        "cloud_subscription",
+        true,
+      ),
+      (
+        "expired",
+        "active",
+        Some(now - Duration::days(1)),
+        None,
+        json!({}),
+        "cloud_subscription",
+        true,
+      ),
+      (
+        "elapsed-grace",
+        "grace",
+        None,
+        Some(now - Duration::days(1)),
+        json!({}),
+        "cloud_subscription",
+        true,
+      ),
+      (
+        "absent-grace",
+        "grace",
+        None,
+        None,
+        json!({}),
+        "cloud_subscription",
+        true,
+      ),
+      (
+        "disagree",
+        "active",
+        None,
+        None,
+        json!({"subscriptionId": subscription_id, "providerSubscriptionId": "sub-other"}),
+        "cloud_subscription",
+        false,
+      ),
+      ("unknown", "active", None, None, json!({}), "cloud_subscription", false),
+      (
+        "namespaced",
+        "active",
+        None,
+        None,
+        json!({"providerNamespace": namespace, "subscriptionId": subscription_id}),
+        "cloud_subscription",
+        false,
+      ),
+      (
+        "admin",
+        "active",
+        None,
+        None,
+        json!({"subscriptionId": subscription_id}),
+        "admin_grant",
+        false,
+      ),
+    ] {
+      let id = format!("legacy-test-{marker}-{name}");
+      metadata["fixture"] = json!(name);
+      sqlx::query(
+        "INSERT INTO \
+         entitlements(id,target_type,target_id,source,subject_id,plan,status,quantity,expires_at,grace_until,metadata)
+         VALUES($1,$2,$3,$4,$1,$5,$6,$7,$8,$9,$10)",
+      )
+      .bind(&id)
+      .bind(target_type)
+      .bind(&target)
+      .bind(source_type)
+      .bind(projected_plan)
+      .bind(status)
+      .bind((plan == Plan::Team).then_some(2))
+      .bind(expires)
+      .bind(grace)
+      .bind(&metadata)
+      .execute(&pool)
+      .await
+      .unwrap();
+
+      apply_payment_snapshot(&mut connection, next(), Deployment::Cloud)
+        .await
+        .unwrap();
+      let read_legacy = || {
+        sqlx::query_as::<_, (String, Value, chrono::DateTime<Utc>)>(
+          "SELECT status,metadata,updated_at FROM entitlements WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+      };
+      let stored = read_legacy().await.unwrap();
+      assert_eq!(stored.0, if retire { "expired" } else { status }, "{name}");
+      assert_eq!(stored.1["fixture"], name);
+      for (key, value) in metadata.as_object().unwrap() {
+        assert_eq!(&stored.1[key], value);
+      }
+      if retire {
+        assert_eq!(stored.1["supersededBy"], new_id);
+        assert_eq!(stored.1["supersededFrom"], status);
+        assert!(stored.1["supersededAt"].is_string());
+      } else {
+        assert!(stored.1.get("supersededBy").is_none());
+      }
+      apply_payment_snapshot(&mut connection, next(), Deployment::Cloud)
+        .await
+        .unwrap();
+      assert_eq!(read_legacy().await.unwrap(), stored);
+    }
+    let billing = list_subscriptions(&pool, Deployment::Cloud, target_type, &target)
+      .await
+      .unwrap()
+      .into_value()
+      .unwrap();
+    assert_eq!(billing["subscriptions"].as_array().unwrap().len(), 1);
+    assert_eq!(billing["manageable"], json!([]));
+    if plan == Plan::Team {
+      assert_eq!(billing["subscriptions"][0]["quantity"], 2);
+    }
+
+    let id = format!("legacy-test-{marker}-restricted");
+    sqlx::query(
+      "INSERT INTO entitlements(id,target_type,target_id,source,subject_id,plan,status,metadata)
+       VALUES($1,$2,$3,'cloud_subscription',$1,$4,'active',jsonb_build_object('providerSubscriptionId',$5::text))",
+    )
+    .bind(&id)
+    .bind(target_type)
+    .bind(&target)
+    .bind(projected_plan)
+    .bind(&subscription_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let at = if projected_plan == "lifetime_pro" {
+      now - Duration::days(30)
+    } else {
+      now
+    };
+    let mut refunded = next();
+    refunded.financial_facts.push(FinancialSnapshot {
+      observed_at: now,
+      fact: FinancialFact {
+        invoice: None,
+        kind: FinancialKind::Refund,
+        status: FinancialStatus::Succeeded,
+      },
+      external_id: "re-test".into(),
+      source_id: Some(source.clone()),
+      external_invoice_id: None,
+      external_payment_id: None,
+      amount: Some(1),
+      currency: Some("USD".into()),
+      occurred_at: Some(at),
+      metadata: json!({}),
+    });
+    apply_payment_snapshot(&mut connection, refunded, Deployment::Cloud)
+      .await
+      .unwrap();
+    let states: (String, String) = sqlx::query_as(
+      "SELECT (SELECT status FROM entitlements WHERE id=$1),(SELECT status FROM entitlements WHERE id=$2)",
+    )
+    .bind(&id)
+    .bind(&new_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(states, ("active".into(), "revoked".into()));
+    connection.release().await.unwrap();
+    sqlx::query("DELETE FROM entitlements WHERE id LIKE $1")
+      .bind(format!("legacy-test-{marker}-%"))
+      .execute(&pool)
+      .await
+      .unwrap();
+    if plan == Plan::Team {
+      sqlx::query("DELETE FROM workspaces WHERE id=$1")
+        .bind(&target)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    cleanup(&pool, &namespace, &marker).await;
   }
 }

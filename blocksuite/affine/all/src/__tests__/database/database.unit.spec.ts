@@ -1,6 +1,7 @@
 import {
   addProperty,
   copyCellsByProperty,
+  DatabaseBlockDataSource,
   databaseBlockProperties,
   deleteColumn,
   getCell,
@@ -232,5 +233,29 @@ describe('DatabaseManager', () => {
       columnId: newColId,
       value: [selection[1]],
     });
+  });
+
+  test('pasting repeated names into a multi-select cell', () => {
+    const tagsId = addProperty(
+      db,
+      'end',
+      propertyModelPresets.multiSelectPropertyModelConfig.create('Tags', {
+        options: [selection[0]],
+      })
+    );
+    const source = new DatabaseBlockDataSource(db);
+    const viewId = source.viewManager.viewAdd('table');
+    const tags = source.viewManager
+      .viewGet(viewId)!
+      .propertyGetOrCreate(tagsId);
+
+    tags.valueSetFromString(p1, 'Done, New, New, Done');
+
+    const options = tags.data$.value.options as { id: string; value: string }[];
+    expect(options.map(option => option.value)).toEqual(['Done', 'New']);
+    expect(getCell(db, p1, tagsId)?.value).toEqual([
+      selection[0].id,
+      options[1].id,
+    ]);
   });
 });

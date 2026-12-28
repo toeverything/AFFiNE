@@ -73,7 +73,8 @@ export async function collectAllBlobSizes(app: TestingApp): Promise<number> {
 export async function setBlob(
   app: TestingApp,
   workspaceId: string,
-  buffer: Buffer
+  buffer: Buffer,
+  key = createHash('sha256').update(buffer).digest('base64url')
 ): Promise<string> {
   const res = await app
     .POST('/graphql')
@@ -89,11 +90,7 @@ export async function setBlob(
       })
     )
     .field('map', JSON.stringify({ '0': ['variables.blob'] }))
-    .attach(
-      '0',
-      buffer,
-      createHash('sha256').update(buffer).digest('base64url')
-    )
+    .attach('0', buffer, key)
     .expect(200);
 
   if (res.body.errors?.length) {

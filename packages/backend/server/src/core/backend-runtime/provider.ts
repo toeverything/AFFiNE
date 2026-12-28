@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 
-import { EventBus, OnEvent } from '../../base';
+import { Config, EventBus, OnEvent } from '../../base';
 import { metrics } from '../../base/metrics';
 import {
   type AppConfigCommand,
@@ -14,6 +14,7 @@ import {
   type BackendRuntimeHealth,
   ServerConfigHandle,
 } from '../../native';
+import { StorageRuntimeProvider } from '../storage-runtime';
 import { BackendRuntimeOperations } from './copilot-operations';
 import { recordPermissionTelemetry } from './telemetry';
 
@@ -81,7 +82,9 @@ export class BackendRuntimeProvider
 
   constructor(
     serverConfig: ServerConfigHandle,
-    @Optional() private readonly event?: EventBus
+    @Optional() private readonly event?: EventBus,
+    @Optional() config?: Config,
+    @Optional() storage?: StorageRuntimeProvider
   ) {
     const runtime = new BackendRuntime(
       serverConfig,
@@ -97,6 +100,10 @@ export class BackendRuntimeProvider
       }
     );
     super(runtime);
+    storage?.attachBackend(runtime);
+    if (config) {
+      runtime.setEmbeddingMetricsEnabled(config.metrics.enabled);
+    }
   }
 
   async onApplicationBootstrap() {
@@ -141,6 +148,9 @@ export class BackendRuntimeProvider
 
   @OnEvent('config.changed')
   async onConfigChanged({ updates }: Events['config.changed']) {
+    if (updates.metrics?.enabled !== undefined) {
+      this.runtime.setEmbeddingMetricsEnabled(updates.metrics.enabled);
+    }
     if (
       !updates.copilot &&
       !updates.crypto &&

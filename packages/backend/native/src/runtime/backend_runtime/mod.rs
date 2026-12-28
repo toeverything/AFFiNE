@@ -9,9 +9,13 @@ mod constants;
 mod control_plane;
 mod copilot;
 mod doc_compactor;
+#[cfg(test)]
+pub(in crate::runtime) use doc_compactor::compact_doc;
 mod doc_storage;
 mod doc_writer;
 mod domain_command;
+#[cfg(test)]
+pub(in crate::runtime) use domain_command::invalidate_doc_blob_projection_with_history;
 mod embedding;
 mod embedding_api;
 mod entitlement;
@@ -29,9 +33,10 @@ mod rolling_quota;
 mod runtime_state;
 mod scope_compiler;
 mod search;
+mod session_lock;
 mod strict_quota;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod workspace_state;
 use std::{
   sync::{Arc, RwLock},
@@ -43,7 +48,7 @@ use doc_writer::append_updates_in;
 pub(super) use doc_writer::{lock_permission_generation, validate_doc_updates};
 use embedding::register_artifact_source;
 pub(super) use entitlement::{load_decision_time, resolve_workspace_entitlement};
-pub(super) use legacy_workspace::{LegacyWorkspace, load_legacy_workspace_in};
+pub(super) use legacy_workspace::{LegacyWorkspace, load_legacy_workspace};
 use napi::{Result, Status, bindgen_prelude::Buffer, threadsafe_function::ThreadsafeFunction};
 #[cfg(test)]
 pub(crate) use search::SEARCH_TEST_LOCK;
@@ -73,7 +78,7 @@ pub(super) use super::{
   migrations::{embedding_schema_health, migrate_all_tables},
   napi_error, to_napi_error, webpki_tls_config, workspace_lifecycle_active_in,
 };
-pub(super) use crate::runtime::storage_runtime::{load_current_doc_in, load_current_doc_parts_in, merge_current_doc};
+pub(super) use crate::runtime::storage_runtime::{load_current_doc_in, merge_current_doc};
 use crate::{
   blocking,
   doc::try_validation_slot,
@@ -127,10 +132,12 @@ pub struct BackendRuntime {
   config: Arc<RwLock<Arc<BackendRuntimeConfig>>>,
   config_reload: Arc<Mutex<()>>,
   pool: Arc<Mutex<Option<PgPool>>>,
+  storage_pool: std::sync::OnceLock<Arc<Mutex<Option<PgPool>>>>,
   embedding_health: Arc<RwLock<EmbeddingHealth>>,
   object_storage: Arc<RwLock<Arc<ObjectStorageService>>>,
   embedding: Arc<Mutex<Option<Arc<embedding::EmbeddingService>>>>,
-  embedding_worker: Arc<Mutex<Option<embedding::EmbeddingWorker>>>,
+  embedding_worker: Arc<Mutex<Option<embedding::WorkerHandle>>>,
+  embedding_telemetry: Arc<embedding::Telemetry>,
   search: Arc<Mutex<Option<Arc<SearchRuntime>>>>,
   managed_token_providers: Arc<copilot::ManagedTokenProviderCache>,
   permission_telemetry: permission::PermissionTelemetry,
@@ -155,6 +162,14 @@ impl BackendRuntime {
     let config =
       BackendRuntimeConfig::from_server_config(private_key.clone(), &server_config.inner).map_err(to_napi_error)?;
     let object_storage = server_config.inner.object_storage().clone();
+    let embedding_telemetry = Arc::new(embedding::Telemetry::new(
+      server_config
+        .inner
+        .baseline()
+        .pointer("/metrics/enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false),
+    ));
     Ok(Self {
       server_config: Arc::clone(&server_config.inner),
       bootstrap_private_key: private_key.map(|key| Arc::new(Zeroizing::new(key))),
@@ -163,10 +178,12 @@ impl BackendRuntime {
       config: Arc::new(RwLock::new(Arc::new(config))),
       config_reload: Arc::new(Mutex::new(())),
       pool: Arc::new(Mutex::new(None)),
+      storage_pool: Default::default(),
       embedding_health: Arc::new(RwLock::new(EmbeddingHealth::disabled("runtime_not_started", None))),
       object_storage: Arc::new(RwLock::new(Arc::new(object_storage))),
       embedding: Arc::new(Mutex::new(None)),
       embedding_worker: Arc::new(Mutex::new(None)),
+      embedding_telemetry,
       search: Arc::new(Mutex::new(None)),
       managed_token_providers: Arc::new(Default::default()),
       permission_telemetry: permission::PermissionTelemetry::from_threadsafe_function(permission_telemetry),
@@ -177,6 +194,18 @@ impl BackendRuntime {
       payment: Arc::new(Mutex::new(None)),
       license_health_worker: Arc::new(Mutex::new(None)),
     })
+  }
+
+  async fn storage_pool(&self) -> RuntimeResult<PgPool> {
+    let Some(pool) = self.storage_pool.get() else {
+      return self.pool().await;
+    };
+    pool
+      .lock()
+      .await
+      .as_ref()
+      .cloned()
+      .ok_or_else(|| RuntimeError::invalid_state("StorageRuntime must be started before using storage operations"))
   }
 
   pub(crate) async fn pool(&self) -> RuntimeResult<PgPool> {
@@ -275,6 +304,14 @@ impl BackendRuntime {
       .cloned()
       .ok_or_else(|| napi_error("payment_runtime_not_ready"))
   }
+
+  #[napi]
+  pub fn attach_storage_runtime(&self, runtime: &crate::runtime::storage_runtime::StorageRuntime) -> Result<()> {
+    self
+      .storage_pool
+      .set(runtime.shared_pool())
+      .map_err(|_| napi_error("BackendRuntime storage runtime is already attached"))
+  }
 }
 
 impl BackendRuntime {
@@ -292,7 +329,12 @@ impl BackendRuntime {
           Arc::clone(&self.config),
           Arc::clone(&self.managed_token_providers),
         );
-        *service = Some(embedding::EmbeddingService::new(pool, self.object_storage()?, provider));
+        *service = Some(embedding::EmbeddingService::with_telemetry(
+          pool,
+          self.object_storage()?,
+          provider,
+          Arc::clone(&self.embedding_telemetry),
+        ));
       }
       let embedding = service
         .as_ref()
@@ -301,14 +343,34 @@ impl BackendRuntime {
       drop(service);
 
       let mut worker = self.embedding_worker.lock().await;
-      if worker.is_none()
-        && self.role.owns_background()
-        && (std::env::var("NODE_ENV").as_deref() != Ok("test")
-          || std::env::var("AFFINE_EMBEDDING_WORKER").as_deref() == Ok("1"))
-      {
-        *worker = Some(embedding::EmbeddingWorker::start(embedding));
+      if worker.is_none() && self.role.owns_background() {
+        let settings = embedding::WorkerSettings::from_environment()?;
+        if settings.concurrency > 0 {
+          let config = self.config()?;
+          let deployment = match config.deployment {
+            crate::runtime::Deployment::Cloud => "cloud",
+            crate::runtime::Deployment::SelfHosted => "selfhosted",
+          };
+          let options =
+            crate::runtime::pg_connect_options(&config.database_url, config.deployment, "embedding-worker")?
+              .application_name(&format!("affine:{deployment}:embedding-worker:v4"));
+          let worker_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections((settings.concurrency + 1).clamp(2, 10))
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy_with(options);
+          let provider = copilot::BackgroundEmbeddingProvider::new(
+            worker_pool.clone(),
+            Arc::clone(&self.config),
+            Arc::clone(&self.managed_token_providers),
+          );
+          *worker = Some(embedding::start_worker(
+            embedding.with_worker_pool(worker_pool.clone(), provider),
+            settings,
+            Some(worker_pool),
+          ));
+        }
       }
-      health.worker_running = worker.as_ref().is_some_and(embedding::EmbeddingWorker::is_running);
+      health.worker_running = worker.is_some();
     }
 
     *self
