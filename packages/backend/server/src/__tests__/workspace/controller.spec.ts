@@ -422,6 +422,47 @@ test('should expose filtered public root doc for shared page', async t => {
   }
 });
 
+test('includes only the granted private page in the shared root for a guest', async t => {
+  const { app, db, u1, workspace } = t.context;
+  const workspaceId = 'totally-private';
+  const docId = 'private';
+  const unrelatedDoc = 'another-private-page';
+  const targetUpdate = addDocToRootDoc(
+    Buffer.from([0, 0]),
+    docId,
+    'Shared note'
+  );
+  const unrelatedUpdate = addDocToRootDoc(
+    targetUpdate,
+    unrelatedDoc,
+    'Other note'
+  );
+  workspace.getDoc.withArgs(workspaceId, workspaceId).resolves({
+    spaceId: workspaceId,
+    docId: workspaceId,
+    bin: mergeUpdates([targetUpdate, unrelatedUpdate]),
+    timestamp: Date.now(),
+  });
+  const url = `/api/workspaces/${workspaceId}/public-docs/${docId}/root-doc`;
+
+  await app.GET(url).expect(HttpStatus.FORBIDDEN);
+  await db.docGrant.create({
+    data: {
+      workspaceId,
+      docId,
+      principalId: u1.id,
+      principalType: 'user',
+      role: 'reader',
+    },
+  });
+  const sharedRoot = await app.GET(url).expect(HttpStatus.OK);
+  t.is(sharedRoot.get('cache-control'), 'private, no-store');
+  t.deepEqual(readAllDocIdsFromRootDoc(sharedRoot.body, false), [docId]);
+
+  await app.logout();
+  await app.GET(url).expect(HttpStatus.FORBIDDEN);
+});
+
 test('should expose public doc publish mode through HEAD route', async t => {
   const { app } = t.context;
 

@@ -376,15 +376,24 @@ export class WorkspacesController {
     );
 
     const publicDocs = await this.models.doc.findPublics(workspaceId);
+    const visibleDocs = publicDocs.map(doc => ({
+      id:
+        doc.docId === docId
+          ? requestedDocId
+          : (displayIds.get(doc.docId) ?? doc.docId),
+      title: doc.title ?? undefined,
+    }));
+
+    // The shared viewer discovers the requested page through the root metadata.
+    // Include the authorized page without adding other private pages.
+    if (!visibleDocs.some(doc => doc.id === requestedDocId)) {
+      visibleDocs.push({ id: requestedDocId, title: undefined });
+      res.setHeader('cache-control', 'private, no-store');
+    }
+
     const publicRootDoc = buildPublicRootDoc(
       Buffer.from(rootDoc.bin),
-      publicDocs.map(doc => ({
-        id:
-          doc.docId === docId
-            ? requestedDocId
-            : (displayIds.get(doc.docId) ?? doc.docId),
-        title: doc.title ?? undefined,
-      }))
+      visibleDocs
     );
 
     res.setHeader('content-type', 'application/octet-stream');
