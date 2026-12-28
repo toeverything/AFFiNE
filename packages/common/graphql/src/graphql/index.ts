@@ -65,6 +65,18 @@ export const licenseBodyFragment = `fragment licenseBody on License {
   validatedAt
   variant
 }`;
+export const licenseBodyV028Fragment = `fragment licenseBodyV028 on License {
+  activationMode
+  expiredAt
+  installedAt
+  organization
+  quantity
+  readOnly
+  recurring
+  scope
+  validatedAt
+  variant
+}`;
 export const adminAllSharedLinksQuery = {
   id: 'adminAllSharedLinksQuery' as const,
   op: 'adminAllSharedLinks',
@@ -2288,6 +2300,30 @@ export const deactivateLicenseMutation = {
   query: `mutation deactivateLicense($workspaceId: String!) {
   deactivateLicense(workspaceId: $workspaceId)
 }`,
+};
+
+export const getInstanceLicenseQuery = {
+  id: 'getInstanceLicenseQuery' as const,
+  op: 'getInstanceLicense',
+  query: `query getInstanceLicense {
+  instanceLicense {
+    ...licenseBodyV028
+  }
+}
+${licenseBodyV028Fragment}`,
+};
+
+export const getLicenseV028Query = {
+  id: 'getLicenseV028Query' as const,
+  op: 'getLicenseV028',
+  query: `query getLicenseV028($workspaceId: String!) {
+  workspace(id: $workspaceId) {
+    license {
+      ...licenseBodyV028
+    }
+  }
+}
+${licenseBodyV028Fragment}`,
 };
 
 export const getLicenseQuery = {

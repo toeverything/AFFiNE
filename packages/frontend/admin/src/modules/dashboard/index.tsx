@@ -48,14 +48,19 @@ import { useQuery } from '@affine/admin/use-query';
 import {
   adminDashboardQuery,
   adminMailDeliveriesQuery,
+  getInstanceLicenseQuery,
   isFreeSelfhostedOss,
+  LicenseActivationMode,
+  LicenseScopeKind,
   previewLicenseMutation,
 } from '@affine/graphql';
 import { ROUTES } from '@affine/routes';
 import {
   ChevronDownIcon,
   DatabaseIcon,
+  ExternalLinkIcon,
   FileSearchIcon,
+  KeyRoundIcon,
   MailIcon,
   MessageSquareTextIcon,
   RefreshCwIcon,
@@ -63,6 +68,7 @@ import {
 } from 'lucide-react';
 import {
   type ChangeEvent,
+  Component as ReactComponent,
   type ReactNode,
   Suspense,
   useCallback,
@@ -182,6 +188,8 @@ const SYNC_HOUR_OPTIONS = [1, 6, 12, 24, 48, 72] as const;
 const SHARED_DAY_OPTIONS = [7, 14, 28, 60, 90] as const;
 const COPILOT_DAY_OPTIONS = [1, 7, 14, 28, 60, 90] as const;
 const MAIL_HOUR_OPTIONS = [24, 168] as const;
+const SELFHOST_PURCHASE_URL =
+  'https://app.affine.pro/subscribe?plan=selfhost-team&from_selfhost=1';
 type MailChartMode = 'status' | 'type' | 'outcome';
 
 type DualNumberPoint = {
@@ -649,10 +657,12 @@ function LicensePreviewDialog({
 function DashboardActions({
   updatedAt,
   isValidating,
+  isFreeOss,
   onRefresh,
 }: {
   updatedAt: string;
   isValidating: boolean;
+  isFreeOss: boolean;
   onRefresh: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -716,7 +726,7 @@ function DashboardActions({
 
   const menuItems = useMemo(
     () =>
-      environment.isSelfHosted
+      isFreeOss
         ? []
         : [
             {
@@ -725,7 +735,7 @@ function DashboardActions({
               onSelect: openLicensePicker,
             },
           ],
-    [openLicensePicker]
+    [isFreeOss, openLicensePicker]
   );
 
   return (
@@ -735,6 +745,22 @@ function DashboardActions({
           Updated at {formatDateTime(updatedAt)}
         </span>
         <div className="flex items-center gap-2">
+          {isFreeOss ? (
+            <Button asChild variant="outline" size="sm">
+              <a
+                href={SELFHOST_PURCHASE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="admin-oss-upgrade-cta"
+              >
+                Upgrade to Pro
+                <ExternalLinkIcon
+                  className="h-3.5 w-3.5 ml-1.5"
+                  aria-hidden="true"
+                />
+              </a>
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="sm"
@@ -1224,6 +1250,156 @@ function MailDeliveryCardSkeleton() {
   );
 }
 
+class InstanceLicenseErrorBoundary extends ReactComponent<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  override state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return null;
+    }
+    return this.props.children;
+  }
+}
+
+function activationModeLabel(mode: LicenseActivationMode, readOnly: boolean) {
+  switch (mode) {
+    case LicenseActivationMode.Embedded:
+      return 'Embedded';
+    case LicenseActivationMode.Offline:
+      return readOnly ? 'Offline file' : 'Offline';
+    case LicenseActivationMode.Online:
+      return 'Online';
+    default:
+      return mode;
+  }
+}
+
+function licenseScopeLabel(scope: LicenseScopeKind) {
+  switch (scope) {
+    case LicenseScopeKind.Instance:
+      return 'Instance';
+    case LicenseScopeKind.Workspace:
+      return 'Workspace';
+    default:
+      return scope;
+  }
+}
+
+function InstanceLicenseSection() {
+  const { data } = useQuery(
+    {
+      query: getInstanceLicenseQuery,
+    },
+    {
+      keepPreviousData: true,
+      revalidateOnFocus: false,
+      revalidateIfStale: true,
+      revalidateOnReconnect: true,
+    }
+  );
+
+  const license = data.instanceLicense;
+
+  return (
+    <Card
+      className="border-border/60 bg-card shadow-1"
+      data-testid="admin-instance-license-card"
+    >
+      <CardHeader className="flex flex-col gap-2 pb-3 md:flex-row md:items-center md:justify-between">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <KeyRoundIcon className="h-4 w-4" aria-hidden="true" />
+            Instance License
+          </CardTitle>
+          <CardDescription>
+            Current self-hosted instance license status
+          </CardDescription>
+        </div>
+        {license ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-xs font-medium">
+              {activationModeLabel(license.activationMode, license.readOnly)}
+            </span>
+            <span className="inline-flex items-center rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-xs font-medium">
+              {licenseScopeLabel(license.scope)}
+            </span>
+            {license.readOnly ? (
+              <span className="inline-flex items-center rounded-md border border-border/60 bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                Read-only
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </CardHeader>
+      <CardContent>
+        {license ? (
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div className="rounded-md border border-border/60 bg-muted/15 px-3 py-2">
+              <div className="text-xs text-muted-foreground">Seats</div>
+              <div className="mt-1 text-lg font-semibold tabular-nums">
+                {intFormatter.format(license.quantity)}
+              </div>
+            </div>
+            <div className="rounded-md border border-border/60 bg-muted/15 px-3 py-2">
+              <div className="text-xs text-muted-foreground">Expires</div>
+              <div className="mt-1 text-lg font-semibold tabular-nums">
+                {license.expiredAt
+                  ? formatDate(license.expiredAt)
+                  : 'Never expires'}
+              </div>
+            </div>
+            <div className="rounded-md border border-border/60 bg-muted/15 px-3 py-2">
+              <div className="text-xs text-muted-foreground">Scope</div>
+              <div className="mt-1 text-lg font-semibold">
+                {licenseScopeLabel(license.scope)}
+              </div>
+            </div>
+            {license.organization ? (
+              <div className="rounded-md border border-border/60 bg-muted/15 px-3 py-2">
+                <div className="text-xs text-muted-foreground">
+                  Organization
+                </div>
+                <div className="mt-1 truncate text-lg font-semibold">
+                  {license.organization}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="text-sm text-muted-foreground">
+            No instance license installed
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function InstanceLicenseCardSkeleton() {
+  return (
+    <Card className="border-border/60 bg-card shadow-1">
+      <CardHeader className="pb-3">
+        <Skeleton className="h-5 w-36" />
+        <Skeleton className="h-4 w-64" />
+      </CardHeader>
+      <CardContent>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function DashboardPageContent() {
   const [storageHistoryDays, setStorageHistoryDays] = useState<number>(30);
   const [syncHistoryHours, setSyncHistoryHours] = useState<number>(48);
@@ -1231,7 +1407,9 @@ function DashboardPageContent() {
   const [sharedLinkWindowDays, setSharedLinkWindowDays] = useState<number>(28);
   const [mailDeliveryHours, setMailDeliveryHours] = useState<number>(24);
   const serverConfig = useServerConfig();
-  const shouldShowMailDelivery = !isFreeSelfhostedOss(serverConfig);
+  const isFreeOss = isFreeSelfhostedOss(serverConfig);
+  const shouldShowMailDelivery = !isFreeOss;
+  const shouldShowInstanceLicense = environment.isSelfHosted && !isFreeOss;
   const shouldShowTopSharedLinks = !environment.isSelfHosted;
   const revalidateQueryResource = useMutateQueryResource();
 
@@ -1304,10 +1482,16 @@ function DashboardPageContent() {
           <DashboardActions
             updatedAt={dashboard.generatedAt}
             isValidating={isValidating}
+            isFreeOss={isFreeOss}
             onRefresh={() => {
               revalidateQueryResource(adminDashboardQuery).catch(() => {});
               if (shouldShowMailDelivery) {
                 revalidateQueryResource(adminMailDeliveriesQuery).catch(
+                  () => {}
+                );
+              }
+              if (shouldShowInstanceLicense) {
+                revalidateQueryResource(getInstanceLicenseQuery).catch(
                   () => {}
                 );
               }
@@ -1317,6 +1501,14 @@ function DashboardPageContent() {
       />
 
       <div className="flex-1 overflow-auto p-6 space-y-6">
+        {shouldShowInstanceLicense ? (
+          <InstanceLicenseErrorBoundary>
+            <Suspense fallback={<InstanceLicenseCardSkeleton />}>
+              <InstanceLicenseSection />
+            </Suspense>
+          </InstanceLicenseErrorBoundary>
+        ) : null}
+
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <div className="h-full min-w-0 lg:col-span-5">
             <PrimaryMetricCard

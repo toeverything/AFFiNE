@@ -10,10 +10,11 @@ import { WorkspaceQuotaService } from '@affine/core/modules/quota';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { copyTextToClipboard } from '@affine/core/utils/clipboard';
 import { UserFriendlyError } from '@affine/error';
+import { LicenseActivationMode } from '@affine/graphql';
 import { Trans, useI18n } from '@affine/i18n';
 import { CopyIcon, FileIcon } from '@blocksuite/icons/rc';
-import { useService } from '@toeverything/infra';
-import { useCallback, useEffect, useState } from 'react';
+import { useLiveData, useService } from '@toeverything/infra';
+import { useCallback, useState } from 'react';
 
 import * as styles from './upload-license-modal.css';
 
@@ -28,6 +29,9 @@ export const UploadLicenseModal = ({
   const workspaceService = useService(WorkspaceService);
   const workspace = workspaceService.workspace;
   const licenseService = useService(SelfhostLicenseService);
+  const license = useLiveData(licenseService.license$);
+  const isOfflineMode =
+    license?.activationMode === LicenseActivationMode.Offline;
   const quotaService = useService(WorkspaceQuotaService);
   const workspaceSubscriptionService = useService(WorkspaceSubscriptionService);
   const permission = useService(WorkspacePermissionService).permission;
@@ -119,10 +123,6 @@ export const UploadLicenseModal = ({
       });
   }, [t, workspace.id]);
 
-  useEffect(() => {
-    revalidate();
-  }, [revalidate]);
-
   return (
     <Modal
       width={480}
@@ -142,21 +142,23 @@ export const UploadLicenseModal = ({
               'com.affine.settings.workspace.license.self-host-team.upload-license-file.tips.title'
             ]()}
           </div>
-          <div className={styles.tipsContent}>
-            <Trans
-              i18nKey="com.affine.settings.workspace.license.self-host-team.upload-license-file.tips.content"
-              components={{
-                1: (
-                  <a
-                    href={`${BUILD_CONFIG.requestLicenseUrl}?usp=pp_url&entry.1000023=${workspace.id}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={styles.textLink}
-                  />
-                ),
-              }}
-            />
-          </div>
+          {!isOfflineMode ? (
+            <div className={styles.tipsContent}>
+              <Trans
+                i18nKey="com.affine.settings.workspace.license.self-host-team.upload-license-file.tips.content"
+                components={{
+                  1: (
+                    <a
+                      href={`${BUILD_CONFIG.requestLicenseUrl}?usp=pp_url&entry.1000023=${workspace.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={styles.textLink}
+                    />
+                  ),
+                }}
+              />
+            </div>
+          ) : null}
           <div className={styles.workspaceIdContainer}>
             <div className={styles.workspaceIdLabel}>
               {t[

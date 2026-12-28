@@ -12,12 +12,16 @@ import { useSearchParams } from 'react-router-dom';
 import { PageNotFound } from '../../404';
 import * as styles from './styles.css';
 
+export const PRO_IMAGE_REF = 'ghcr.io/toeverything/affine-pro:stable';
+const SUPPORT_MAILTO = 'mailto:support@toeverything.info';
+
 /**
  * /upgrade-success/self-hosted-team page
  *
  * only on web
  */
 export const Component = () => {
+  const t = useI18n();
   const [params] = useSearchParams();
   const sessionId = params.get('session_id');
   const selfhostGenerateLicenseService = useService(
@@ -44,7 +48,7 @@ export const Component = () => {
   } else {
     return (
       <AuthPageContainer
-        title={'failed to generate license key'}
+        title={t['com.affine.payment.license-success.generate-failed']()}
         subtitle={error?.message}
       ></AuthPageContainer>
     );
@@ -59,9 +63,11 @@ const Success = ({ licenseKey }: { licenseKey: string | null }) => {
     openInAppService.showOpenInAppPage();
   }, [openInAppService]);
 
-  const onCopy = useCallback(() => {
+  const onCopyKey = useCallback(() => {
     if (!licenseKey) {
-      notify.error({ title: 'Copy failed, please try again later' });
+      notify.error({
+        title: t['com.affine.payment.license-success.copy-failed'](),
+      });
       return;
     }
     copyTextToClipboard(licenseKey)
@@ -74,9 +80,28 @@ const Success = ({ licenseKey }: { licenseKey: string | null }) => {
       })
       .catch(err => {
         console.error(err);
-        notify.error({ title: 'Copy failed, please try again later' });
+        notify.error({
+          title: t['com.affine.payment.license-success.copy-failed'](),
+        });
       });
   }, [licenseKey, t]);
+
+  const onCopyImage = useCallback(() => {
+    copyTextToClipboard(PRO_IMAGE_REF)
+      .then(success => {
+        if (success) {
+          notify.success({
+            title: t['com.affine.payment.license-success.copy-image'](),
+          });
+        }
+      })
+      .catch(err => {
+        console.error(err);
+        notify.error({
+          title: t['com.affine.payment.license-success.copy-failed'](),
+        });
+      });
+  }, [t]);
 
   const subtitle = (
     <span className={styles.leftContentText}>
@@ -85,40 +110,122 @@ const Success = ({ licenseKey }: { licenseKey: string | null }) => {
         <Trans
           i18nKey={'com.affine.payment.license-success.text-2'}
           components={{
-            1: (
-              <a
-                href="mailto:support@toeverything.info"
-                className={styles.mail}
-              />
-            ),
+            1: <a href={SUPPORT_MAILTO} className={styles.mail} />,
           }}
         />
       </span>
     </span>
   );
+
   return (
-    <AuthPageContainer
-      title={t['com.affine.payment.license-success.title']()}
-      subtitle={subtitle}
-    >
-      <div className={styles.content}>
-        <div className={styles.licenseKeyContainer}>
-          {licenseKey ? licenseKey : <Loading />}
-          <IconButton
-            icon={<CopyIcon />}
-            className={styles.icon}
-            size="20"
-            tooltip={t['Copy']()}
-            onClick={onCopy}
-          />
+    <div className={styles.pageScrollRoot}>
+      <AuthPageContainer
+        title={t['com.affine.payment.license-success.title']()}
+        subtitle={subtitle}
+      >
+        <div className={styles.content}>
+          <div className={styles.licenseKeyContainer}>
+            {licenseKey ? (
+              <span className={styles.licenseKeyText}>{licenseKey}</span>
+            ) : (
+              <Loading />
+            )}
+            <IconButton
+              icon={<CopyIcon />}
+              className={styles.icon}
+              size="20"
+              disabled={!licenseKey}
+              aria-label={t['Copy']()}
+              tooltip={t['Copy']()}
+              onClick={onCopyKey}
+            />
+          </div>
+
+          <div className={styles.deliverySection}>
+            <h3 className={styles.deliveryHeading}>
+              {t['com.affine.payment.license-success.delivery.title']()}
+            </h3>
+
+            <section
+              className={styles.pathCard}
+              aria-label={t[
+                'com.affine.payment.license-success.path-a.title'
+              ]()}
+            >
+              <h4 className={styles.pathTitle}>
+                {t['com.affine.payment.license-success.path-a.title']()}
+              </h4>
+              <p className={styles.pathDesc}>
+                {t['com.affine.payment.license-success.path-a.image-desc']()}
+              </p>
+              <div className={styles.codeRow}>
+                <code className={styles.codeText}>{PRO_IMAGE_REF}</code>
+                <IconButton
+                  icon={<CopyIcon />}
+                  className={styles.icon}
+                  size="20"
+                  aria-label={t[
+                    'com.affine.payment.license-success.copy-image-tooltip'
+                  ]()}
+                  tooltip={t[
+                    'com.affine.payment.license-success.copy-image-tooltip'
+                  ]()}
+                  onClick={onCopyImage}
+                />
+              </div>
+              <p className={styles.pathDesc}>
+                {t['com.affine.payment.license-success.path-a.activate-desc']()}
+              </p>
+            </section>
+
+            <section
+              className={styles.pathCard}
+              aria-label={t[
+                'com.affine.payment.license-success.path-b.title'
+              ]()}
+            >
+              <h4 className={styles.pathTitle}>
+                {t['com.affine.payment.license-success.path-b.title']()}
+              </h4>
+              <p className={styles.pathDesc}>
+                <Trans
+                  i18nKey={'com.affine.payment.license-success.path-b.desc'}
+                  components={{
+                    1: <a href={SUPPORT_MAILTO} className={styles.mail} />,
+                  }}
+                />
+              </p>
+              <ul className={styles.requirementList}>
+                <li>
+                  {t[
+                    'com.affine.payment.license-success.path-b.req-order-key'
+                  ]()}
+                </li>
+                <li>
+                  {t['com.affine.payment.license-success.path-b.req-org']()}
+                </li>
+                <li>
+                  {t['com.affine.payment.license-success.path-b.req-version']()}
+                </li>
+                <li>
+                  {t['com.affine.payment.license-success.path-b.req-arch']()}
+                </li>
+              </ul>
+              <p className={styles.exclusiveNote}>
+                {t[
+                  'com.affine.payment.license-success.path-b.exclusive-note'
+                ]()}
+              </p>
+            </section>
+          </div>
+
+          <div>
+            <Button variant="primary" size="extraLarge" onClick={openAFFiNE}>
+              {t['com.affine.payment.license-success.open-affine']()}
+            </Button>
+          </div>
         </div>
-        <div>{t['com.affine.payment.license-success.hint']()}</div>
-        <div>
-          <Button variant="primary" size="extraLarge" onClick={openAFFiNE}>
-            {t['com.affine.payment.license-success.open-affine']()}
-          </Button>
-        </div>
-      </div>
-    </AuthPageContainer>
+      </AuthPageContainer>
+    </div>
   );
 };

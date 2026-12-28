@@ -42,6 +42,8 @@ export type ErrorData = {
 export class GraphQLError extends BaseGraphQLError {
   // @ts-expect-error better to be a known type without any type casting
   override extensions!: UserFriendlyErrorResponse;
+  httpStatus?: number;
+  graphqlErrors?: ReadonlyArray<unknown>;
 }
 
 export class UserFriendlyError
@@ -55,6 +57,8 @@ export class UserFriendlyError
   override readonly message = this.response.message;
   readonly data = this.response.data;
   readonly stacktrace = this.response.stacktrace;
+  httpStatus?: number;
+  graphqlErrors?: ReadonlyArray<unknown>;
 
   static fromAny(anything: any): UserFriendlyError {
     if (anything instanceof UserFriendlyError) {
@@ -67,12 +71,29 @@ export class UserFriendlyError
       case 'object': {
         if (anything) {
           if (anything instanceof GraphQLError) {
-            return new UserFriendlyError(anything.extensions);
+            const error =
+              anything.extensions?.type &&
+              anything.extensions.name &&
+              anything.extensions.message
+                ? new UserFriendlyError(anything.extensions)
+                : UnknownError(anything.message);
+            if (typeof anything.httpStatus === 'number') {
+              error.httpStatus = anything.httpStatus;
+            }
+            if (Array.isArray(anything.graphqlErrors)) {
+              error.graphqlErrors = anything.graphqlErrors;
+            }
+            return error;
           } else if (
             Array.isArray(anything.errors) &&
             anything.errors.length > 0
           ) {
-            return UserFriendlyError.fromAny(anything.errors[0]);
+            const error = UserFriendlyError.fromAny(anything.errors[0]);
+            error.graphqlErrors = anything.errors;
+            if (typeof anything.httpStatus === 'number') {
+              error.httpStatus = anything.httpStatus;
+            }
+            return error;
           } else if (
             anything.extensions?.type &&
             anything.extensions.name &&

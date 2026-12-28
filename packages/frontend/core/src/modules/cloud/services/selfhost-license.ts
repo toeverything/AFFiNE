@@ -1,4 +1,3 @@
-import type { License } from '@affine/graphql';
 import {
   catchErrorInto,
   effect,
@@ -13,7 +12,10 @@ import {
 import { tap } from 'rxjs';
 
 import type { WorkspaceService } from '../../workspace';
-import type { SelfhostLicenseStore } from '../stores/selfhost-license';
+import type {
+  SelfhostLicense,
+  SelfhostLicenseStore,
+} from '../stores/selfhost-license';
 
 export class SelfhostLicenseService extends Service {
   constructor(
@@ -22,7 +24,8 @@ export class SelfhostLicenseService extends Service {
   ) {
     super();
   }
-  license$ = new LiveData<License | null>(null);
+  license$ = new LiveData<SelfhostLicense | null>(null);
+  hasLoaded$ = new LiveData(false);
   isRevalidating$ = new LiveData(false);
   error$ = new LiveData<any | null>(null);
 
@@ -36,13 +39,22 @@ export class SelfhostLicenseService extends Service {
         return await this.store.getLicense(currentWorkspaceId, signal);
       }).pipe(
         smartRetry(),
-        tap(data => {
-          if (data) {
-            this.license$.next(data);
-          }
+        tap({
+          next: data => {
+            if (data !== undefined) {
+              this.license$.next(data);
+              this.hasLoaded$.next(true);
+            }
+          },
+          error: () => {
+            this.hasLoaded$.next(false);
+          },
         }),
         catchErrorInto(this.error$),
-        onStart(() => this.isRevalidating$.next(true)),
+        onStart(() => {
+          this.isRevalidating$.next(true);
+          this.error$.next(null);
+        }),
         onComplete(() => this.isRevalidating$.next(false))
       );
     })
@@ -63,5 +75,6 @@ export class SelfhostLicenseService extends Service {
   clear() {
     this.license$.next(null);
     this.error$.next(null);
+    this.hasLoaded$.next(false);
   }
 }

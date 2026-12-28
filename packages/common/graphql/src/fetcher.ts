@@ -218,9 +218,12 @@ export const gqlFetcherFactory = (
         const result = (await res.json()) as ExecutionResult;
         if (res.status >= 400 || result.errors) {
           if (result.errors && result.errors.length > 0) {
-            // throw the first error is enough
+            // throw the first error is enough, preserving full errors for compat inspection
             const firstError = result.errors[0];
-            throw new GraphQLError(firstError.message, firstError);
+            const err = new GraphQLError(firstError.message, firstError);
+            err.httpStatus = res.status;
+            err.graphqlErrors = result.errors;
+            throw err;
           } else {
             throw new GraphQLError('Empty GraphQL error body');
           }

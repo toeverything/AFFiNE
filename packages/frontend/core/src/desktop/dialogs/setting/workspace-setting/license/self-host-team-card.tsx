@@ -16,22 +16,34 @@ import { UserFriendlyError } from '@affine/error';
 import {
   createSelfhostCustomerPortalMutation,
   isFreeSelfhostedOss,
+  LicenseActivationMode,
+  LicenseScopeKind,
   SubscriptionVariant,
 } from '@affine/graphql';
 import { Trans, useI18n } from '@affine/i18n';
 import { useLiveData, useService } from '@toeverything/infra';
 import { cssVarV2 } from '@toeverything/theme/v2';
 import clsx from 'clsx';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 
 import * as styles from './styles.css';
 import { UploadLicenseModal } from './upload-license-modal';
+
+const SELFHOST_PURCHASE_URL =
+  'https://app.affine.pro/subscribe?plan=selfhost-team&from_selfhost=1';
 
 export const SelfHostTeamCard = () => {
   const t = useI18n();
 
   const workspace = useService(WorkspaceService).workspace;
   const serverService = useService(ServerService);
+  const urlService = useService(UrlService);
   const isFreeOss = useLiveData(
     serverService.server.config$.selector(c => isFreeSelfhostedOss(c))
   );
@@ -49,7 +61,14 @@ export const SelfHostTeamCard = () => {
   const [loading, setLoading] = useState(false);
   const selfhostLicenseService = useService(SelfhostLicenseService);
   const license = useLiveData(selfhostLicenseService.license$);
+  const hasLoaded = useLiveData(selfhostLicenseService.hasLoaded$);
+  const licenseError = useLiveData(selfhostLicenseService.error$);
+  const isLicenseConfirmed = hasLoaded && !licenseError;
   const hasLicense = !!license;
+  const isReadOnly = Boolean(license?.readOnly);
+  const isOffline =
+    license?.activationMode === LicenseActivationMode.Offline ||
+    license?.activationMode === LicenseActivationMode.Embedded;
   const isOneTimePurchase = license?.variant === SubscriptionVariant.Onetime;
 
   const revalidate = useCallback(() => {
@@ -79,24 +98,67 @@ export const SelfHostTeamCard = () => {
         memberCount: workspaceQuota?.humanReadable.memberLimit || '10',
       });
     }
-    if (isTeam) {
+    if (isTeam || hasLicense) {
+      const modeLabel =
+        license?.activationMode === LicenseActivationMode.Embedded
+          ? t['com.affine.settings.workspace.license.mode.embedded']()
+          : license?.activationMode === LicenseActivationMode.Offline
+            ? isReadOnly
+              ? t['com.affine.settings.workspace.license.mode.offline-file']()
+              : t['com.affine.settings.workspace.license.mode.offline']()
+            : license?.activationMode === LicenseActivationMode.Online
+              ? t['com.affine.settings.workspace.license.mode.online']()
+              : null;
+      const scopeLabel =
+        license?.scope === LicenseScopeKind.Instance
+          ? t['com.affine.settings.workspace.license.scope.instance']()
+          : license?.scope === LicenseScopeKind.Workspace
+            ? t['com.affine.settings.workspace.license.scope.workspace']()
+            : null;
       return (
         <div>
           <p>
-            {t[
-              'com.affine.settings.workspace.license.self-host-team.team.description'
-            ]({
-              expirationDate: new Date(
-                license?.expiredAt || 0
-              ).toLocaleDateString(),
-              leftDays: Math.floor(
-                // oxlint-disable-next-line react-hooks-js/purity
-                (new Date(license?.expiredAt || 0).getTime() - Date.now()) /
-                  (1000 * 60 * 60 * 24)
-              ).toLocaleString(),
-            })}
+            {license?.expiredAt
+              ? t[
+                  'com.affine.settings.workspace.license.self-host-team.team.description'
+                ]({
+                  expirationDate: new Date(
+                    license.expiredAt
+                  ).toLocaleDateString(),
+                  leftDays: Math.floor(
+                    // oxlint-disable-next-line react-hooks-js/purity
+                    (new Date(license.expiredAt).getTime() - Date.now()) /
+                      (1000 * 60 * 60 * 24)
+                  ).toLocaleString(),
+                })
+              : t['com.affine.settings.workspace.license.never-expires']()}
           </p>
-          {isOneTimePurchase ? (
+          {modeLabel || scopeLabel || isReadOnly ? (
+            <div
+              className={styles.metaBadges}
+              data-testid="self-host-license-meta"
+            >
+              {modeLabel ? (
+                <span className={styles.metaBadge}>{modeLabel}</span>
+              ) : null}
+              {scopeLabel ? (
+                <span className={styles.metaBadge}>{scopeLabel}</span>
+              ) : null}
+              {isReadOnly ? (
+                <span className={styles.metaBadge}>
+                  {t['com.affine.settings.workspace.license.read-only']()}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          {license?.organization ? (
+            <p className={styles.metaOrg}>
+              {t['com.affine.settings.workspace.license.organization']({
+                organization: license.organization,
+              })}
+            </p>
+          ) : null}
+          {isOneTimePurchase && !isReadOnly ? (
             <p>
               <Trans
                 i18nKey="com.affine.settings.workspace.license.self-host-team.team.license"
@@ -112,7 +174,25 @@ export const SelfHostTeamCard = () => {
     ]({
       memberCount: workspaceQuota?.humanReadable.memberLimit || '10',
     });
-  }, [isFreeOss, isOneTimePurchase, isTeam, license, t, workspaceQuota]);
+  }, [
+    hasLicense,
+    isFreeOss,
+    isOneTimePurchase,
+    isReadOnly,
+    isTeam,
+    license,
+    t,
+    workspaceQuota,
+  ]);
+  const handleOssUpgradeClick = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>) => {
+      if (!BUILD_CONFIG.isWeb && !BUILD_CONFIG.isMobileWeb) {
+        event.preventDefault();
+        urlService.openExternal(SELFHOST_PURCHASE_URL);
+      }
+    },
+    [urlService]
+  );
   const handleClick = useCallback(() => {
     if (isLocalWorkspace) {
       confirmEnableCloud(workspace);
@@ -220,11 +300,18 @@ export const SelfHostTeamCard = () => {
           </div>
         </div>
         <div className={clsx(styles.buttonContainer, 'left')}>
-          <span className={styles.tips}>
+          <a
+            href={SELFHOST_PURCHASE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.ossCtaLink}
+            data-testid="self-host-oss-upgrade-cta"
+            onClick={handleOssUpgradeClick}
+          >
             {t[
-              'com.affine.settings.workspace.license.self-host-oss.contact-pro'
+              'com.affine.settings.workspace.license.self-host-oss.upgrade-cta'
             ]()}
-          </span>
+          </a>
         </div>
       </div>
     );
@@ -238,7 +325,7 @@ export const SelfHostTeamCard = () => {
             <SettingRow
               spreadCol={false}
               name={t[
-                `com.affine.settings.workspace.license.self-host${isTeam ? '-team' : ''}`
+                `com.affine.settings.workspace.license.self-host${isTeam || hasLicense ? '-team' : ''}`
               ]()}
               desc={description}
             />
@@ -254,51 +341,67 @@ export const SelfHostTeamCard = () => {
               ]()}
             </span>
             <span>
-              {isTeam && !isOneTimePurchase
-                ? license?.quantity || ''
+              {(isTeam || hasLicense) && license?.quantity
+                ? license.quantity
                 : `${workspaceQuota?.memberCount}/${workspaceQuota?.memberLimit}`}
             </span>
           </div>
         </div>
-        <div
-          className={clsx(styles.buttonContainer, {
-            left: hasLicense || isLocalWorkspace,
-          })}
-        >
-          {!hasLicense && !isLocalWorkspace ? (
+        {!isLicenseConfirmed ? null : isReadOnly ? (
+          <div className={clsx(styles.buttonContainer, 'left')}>
+            <span
+              className={styles.tips}
+              data-testid="self-host-license-readonly-hint"
+            >
+              {t['com.affine.settings.workspace.license.read-only-hint']()}
+            </span>
+          </div>
+        ) : (
+          <div
+            className={clsx(styles.buttonContainer, {
+              left: hasLicense || isLocalWorkspace,
+            })}
+          >
+            {!hasLicense && !isLocalWorkspace ? (
+              <Button
+                variant="plain"
+                className={styles.uploadButton}
+                onClick={handleOpenUploadModal}
+              >
+                {t[
+                  'com.affine.settings.workspace.license.self-host-team.upload-license-file'
+                ]()}
+              </Button>
+            ) : null}
             <Button
-              variant="plain"
-              className={styles.uploadButton}
-              onClick={handleOpenUploadModal}
+              variant="primary"
+              className={styles.activeButton}
+              onClick={handleClick}
             >
               {t[
-                'com.affine.settings.workspace.license.self-host-team.upload-license-file'
+                `com.affine.settings.workspace.license.self-host-team.${hasLicense ? 'deactivate-license' : 'use-purchased-key'}`
               ]()}
             </Button>
-          ) : null}
-          <Button
-            variant="primary"
-            className={styles.activeButton}
-            onClick={handleClick}
-          >
-            {t[
-              `com.affine.settings.workspace.license.self-host-team.${hasLicense ? 'deactivate-license' : 'use-purchased-key'}`
-            ]()}
-          </Button>
-        </div>
+          </div>
+        )}
       </div>
-      <ActionModal
-        open={openModal}
-        onOpenChange={setOpenModal}
-        hasLicense={hasLicense}
-        loading={loading}
-        onConfirm={handleConfirm}
-        isOneTimePurchase={isOneTimePurchase}
-      />
-      <UploadLicenseModal
-        open={openUploadModal}
-        onOpenChange={setOpenUploadModal}
-      />
+      {isLicenseConfirmed && !isReadOnly ? (
+        <>
+          <ActionModal
+            open={openModal}
+            onOpenChange={setOpenModal}
+            hasLicense={hasLicense}
+            loading={loading}
+            onConfirm={handleConfirm}
+            isOneTimePurchase={isOneTimePurchase}
+            isOffline={isOffline}
+          />
+          <UploadLicenseModal
+            open={openUploadModal}
+            onOpenChange={setOpenUploadModal}
+          />
+        </>
+      ) : null}
     </>
   );
 };
@@ -310,12 +413,14 @@ const ActionModal = ({
   onConfirm,
   loading,
   isOneTimePurchase,
+  isOffline,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   hasLicense: boolean;
   loading: boolean;
   isOneTimePurchase: boolean;
+  isOffline: boolean;
   onConfirm: (key: string) => void;
 }) => {
   const t = useI18n();
@@ -362,7 +467,7 @@ const ActionModal = ({
     onOpenChange(false);
   }, [onOpenChange]);
 
-  if (hasLicense && isOneTimePurchase) {
+  if (hasLicense && (isOneTimePurchase || isOffline)) {
     return (
       <ConfirmModal
         width={480}

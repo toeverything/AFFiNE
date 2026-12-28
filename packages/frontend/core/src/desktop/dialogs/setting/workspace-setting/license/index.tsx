@@ -19,6 +19,7 @@ import { UserFriendlyError } from '@affine/error';
 import {
   createSelfhostCustomerPortalMutation,
   isFreeSelfhostedOss,
+  LicenseActivationMode,
   SubscriptionPlan,
   SubscriptionRecurring,
   SubscriptionVariant,
@@ -56,13 +57,15 @@ export const WorkspaceSettingLicense = ({
         title={t['com.affine.settings.workspace.license']()}
         subtitle={t['com.affine.settings.workspace.license.description']()}
       />
-      <SelfHostTeamPlan />
+      {!isFreeOss ? <SelfHostTeamPlan /> : null}
       {workspace.flavour === 'local' ? (
         <EnableCloudPanel onCloseSetting={onCloseSetting} />
+      ) : isFreeOss ? (
+        <SelfHostTeamCard />
       ) : (
         <>
           <SelfHostTeamCard />
-          {!isFreeOss ? <ReplaceLicenseModal /> : null}
+          <ReplaceLicenseModal />
           <TypeFormLink />
           <PaymentMethodUpdater />
         </>
@@ -75,7 +78,13 @@ const ReplaceLicenseModal = () => {
   const t = useI18n();
   const selfhostLicenseService = useService(SelfhostLicenseService);
   const license = useLiveData(selfhostLicenseService.license$);
+  const hasLoaded = useLiveData(selfhostLicenseService.hasLoaded$);
+  const licenseError = useLiveData(selfhostLicenseService.error$);
+  const isLicenseConfirmed = hasLoaded && !licenseError;
   const isOneTimePurchase = license?.variant === SubscriptionVariant.Onetime;
+  const isOfflineEditable =
+    license?.activationMode === LicenseActivationMode.Offline &&
+    !license.readOnly;
   const permission = useService(WorkspacePermissionService).permission;
   const isTeam = useLiveData(permission.isTeam$);
   const [openUploadModal, setOpenUploadModal] = useState(false);
@@ -88,7 +97,13 @@ const ReplaceLicenseModal = () => {
     selfhostLicenseService.revalidate();
   }, [selfhostLicenseService]);
 
-  if (!isTeam || !isOneTimePurchase) {
+  const canReplace =
+    isLicenseConfirmed &&
+    !license?.readOnly &&
+    license?.activationMode !== LicenseActivationMode.Embedded &&
+    (isOfflineEditable || (isTeam && isOneTimePurchase));
+
+  if (!canReplace) {
     return null;
   }
 
@@ -120,14 +135,27 @@ const ReplaceLicenseModal = () => {
 const TypeFormLink = () => {
   const t = useI18n();
   const workspaceSubscriptionService = useService(WorkspaceSubscriptionService);
+  const selfhostLicenseService = useService(SelfhostLicenseService);
   const authService = useService(AuthService);
 
   const workspaceSubscription = useLiveData(
     workspaceSubscriptionService.subscription.subscription$
   );
+  const license = useLiveData(selfhostLicenseService.license$);
+  const hasLoaded = useLiveData(selfhostLicenseService.hasLoaded$);
+  const licenseError = useLiveData(selfhostLicenseService.error$);
+  const isLicenseConfirmed = hasLoaded && !licenseError;
   const account = useLiveData(authService.session.account$);
 
-  if (!account) return null;
+  if (
+    !account ||
+    !isLicenseConfirmed ||
+    license?.readOnly ||
+    license?.activationMode === LicenseActivationMode.Offline ||
+    license?.activationMode === LicenseActivationMode.Embedded
+  ) {
+    return null;
+  }
 
   const link = getUpgradeQuestionnaireLink({
     name: account.info?.name,
@@ -152,6 +180,15 @@ const TypeFormLink = () => {
 
 const PaymentMethodUpdater = () => {
   const workspace = useService(WorkspaceService).workspace;
+  const serverService = useService(ServerService);
+  const isFreeOss = useLiveData(
+    serverService.server.config$.selector(c => isFreeSelfhostedOss(c))
+  );
+  const selfhostLicenseService = useService(SelfhostLicenseService);
+  const license = useLiveData(selfhostLicenseService.license$);
+  const hasLoaded = useLiveData(selfhostLicenseService.hasLoaded$);
+  const licenseError = useLiveData(selfhostLicenseService.error$);
+  const isLicenseConfirmed = hasLoaded && !licenseError;
 
   const permission = useService(WorkspacePermissionService).permission;
   const isTeam = useLiveData(permission.isTeam$);
@@ -178,7 +215,14 @@ const PaymentMethodUpdater = () => {
     });
   }, [trigger, urlService, workspace.id]);
 
-  if (!isTeam) {
+  if (
+    !isTeam ||
+    isFreeOss ||
+    !isLicenseConfirmed ||
+    license?.readOnly ||
+    license?.activationMode === LicenseActivationMode.Offline ||
+    license?.activationMode === LicenseActivationMode.Embedded
+  ) {
     return null;
   }
 

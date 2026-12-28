@@ -1,5 +1,10 @@
 import { Button } from '@affine/component';
+import {
+  SelfhostLicenseService,
+  ServerService,
+} from '@affine/core/modules/cloud';
 import { WorkspacePermissionService } from '@affine/core/modules/permissions';
+import { isFreeSelfhostedOss } from '@affine/graphql';
 import { useI18n } from '@affine/i18n';
 import { DoneIcon } from '@blocksuite/icons/rc';
 import { useLiveData, useService } from '@toeverything/infra';
@@ -14,6 +19,16 @@ const maxFileSize = '500 MB';
 export const SelfHostTeamPlan = () => {
   const t = useI18n();
 
+  const serverService = useService(ServerService);
+  const isFreeOss = useLiveData(
+    serverService.server.config$.selector(c => isFreeSelfhostedOss(c))
+  );
+  const selfhostLicenseService = useService(SelfhostLicenseService);
+  const license = useLiveData(selfhostLicenseService.license$);
+  const hasLoaded = useLiveData(selfhostLicenseService.hasLoaded$);
+  const licenseError = useLiveData(selfhostLicenseService.error$);
+  const isLicenseConfirmed = hasLoaded && !licenseError;
+
   const permission = useService(WorkspacePermissionService).permission;
   const isTeam = useLiveData(permission.isTeam$);
 
@@ -21,7 +36,7 @@ export const SelfHostTeamPlan = () => {
     window.open(BUILD_CONFIG.pricingUrl, '_blank');
   }, []);
 
-  if (isTeam) {
+  if (isFreeOss || !isLicenseConfirmed || isTeam || !!license) {
     return null;
   }
 

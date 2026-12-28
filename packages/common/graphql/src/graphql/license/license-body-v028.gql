@@ -1,0 +1,12 @@
+fragment licenseBodyV028 on License {
+  activationMode
+  expiredAt
+  installedAt
+  organization
+  quantity
+  readOnly
+  recurring
+  scope
+  validatedAt
+  variant
+}

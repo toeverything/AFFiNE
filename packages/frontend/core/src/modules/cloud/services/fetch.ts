@@ -99,7 +99,13 @@ export class FetchService extends Service {
         });
       } else {
         if (res.headers.get('Content-Type')?.startsWith('application/json')) {
-          throw UserFriendlyError.fromAny(await res.json());
+          const body = await res.json();
+          const error = UserFriendlyError.fromAny(body);
+          error.httpStatus = res.status;
+          if (Array.isArray(body?.errors)) {
+            error.graphqlErrors = body.errors;
+          }
+          throw error;
         } else {
           throw UserFriendlyError.fromAny(await res.text());
         }

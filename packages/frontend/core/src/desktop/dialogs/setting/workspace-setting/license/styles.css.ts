@@ -90,3 +90,44 @@ export const rightActions = style({
   display: 'flex',
   gap: '20px',
 });
+
+export const metaBadges = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px',
+  marginTop: '6px',
+});
+
+export const metaBadge = style({
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '2px 8px',
+  borderRadius: '4px',
+  fontSize: cssVar('fontXs'),
+  fontWeight: 500,
+  color: cssVarV2('text/secondary'),
+  backgroundColor: cssVarV2('layer/background/secondary'),
+  border: `1px solid ${cssVarV2('layer/insideBorder/border')}`,
+});
+
+export const metaOrg = style({
+  marginTop: '6px',
+  fontSize: cssVar('fontXs'),
+  color: cssVarV2('text/secondary'),
+});
+
+export const ossCtaLink = style({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  height: '32px',
+  padding: '0 16px',
+  marginTop: '8px',
+  borderRadius: '8px',
+  backgroundColor: cssVarV2('button/primary'),
+  color: cssVarV2('button/pureWhiteText'),
+  fontSize: cssVar('fontSm'),
+  fontWeight: 500,
+  textDecoration: 'none',
+  cursor: 'pointer',
+});

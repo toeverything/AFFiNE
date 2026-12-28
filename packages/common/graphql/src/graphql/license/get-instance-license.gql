@@ -1,0 +1,7 @@
+#import './license-body-v028.gql'
+
+query getInstanceLicense {
+  instanceLicense {
+    ...licenseBodyV028
+  }
+}

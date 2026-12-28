@@ -4975,6 +4975,62 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.payment.license-success.copy"](): string;
     /**
+      * `Copy failed, please try again later`
+      */
+    ["com.affine.payment.license-success.copy-failed"](): string;
+    /**
+      * `Failed to generate license key`
+      */
+    ["com.affine.payment.license-success.generate-failed"](): string;
+    /**
+      * `Copied Pro image reference to clipboard`
+      */
+    ["com.affine.payment.license-success.copy-image"](): string;
+    /**
+      * `Copy Pro image reference`
+      */
+    ["com.affine.payment.license-success.copy-image-tooltip"](): string;
+    /**
+      * `Choose your deployment path`
+      */
+    ["com.affine.payment.license-success.delivery.title"](): string;
+    /**
+      * `Path A: Public Pro Image + Online Activation`
+      */
+    ["com.affine.payment.license-success.path-a.title"](): string;
+    /**
+      * `Replace your container image with the public Pro image below. It reuses your existing PostgreSQL database and storage volumes with zero data migration.`
+      */
+    ["com.affine.payment.license-success.path-a.image-desc"](): string;
+    /**
+      * `After the upgrade, open Settings > Workspace > License > Use purchased key and paste the license key above to finish online activation.`
+      */
+    ["com.affine.payment.license-success.path-a.activate-desc"](): string;
+    /**
+      * `Path B: Air-gapped / Built-in Offline Pro Image`
+      */
+    ["com.affine.payment.license-success.path-b.title"](): string;
+    /**
+      * `Order ID`
+      */
+    ["com.affine.payment.license-success.path-b.req-order-key"](): string;
+    /**
+      * `Organization Name`
+      */
+    ["com.affine.payment.license-success.path-b.req-org"](): string;
+    /**
+      * `Target AFFiNE Version`
+      */
+    ["com.affine.payment.license-success.path-b.req-version"](): string;
+    /**
+      * `CPU Architecture (amd64 / arm64)`
+      */
+    ["com.affine.payment.license-success.path-b.req-arch"](): string;
+    /**
+      * `Online activation and an offline built-in image are mutually exclusive within the same billing cycle. Do not activate online if you plan to request an offline image.`
+      */
+    ["com.affine.payment.license-success.path-b.exclusive-note"](): string;
+    /**
       * `View analytics`
       */
     ["com.affine.doc.analytics.title"](): string;
@@ -7249,6 +7305,52 @@ export function useAFFiNEI18N(): {
       * `Contact us to get access to the Pro image.`
       */
     ["com.affine.settings.workspace.license.self-host-oss.contact-pro"](): string;
+    /**
+      * `Upgrade to Self-Hosted Pro`
+      */
+    ["com.affine.settings.workspace.license.self-host-oss.upgrade-cta"](): string;
+    /**
+      * `Embedded`
+      */
+    ["com.affine.settings.workspace.license.mode.embedded"](): string;
+    /**
+      * `Offline`
+      */
+    ["com.affine.settings.workspace.license.mode.offline"](): string;
+    /**
+      * `Offline file`
+      */
+    ["com.affine.settings.workspace.license.mode.offline-file"](): string;
+    /**
+      * `Online`
+      */
+    ["com.affine.settings.workspace.license.mode.online"](): string;
+    /**
+      * `Read-only`
+      */
+    ["com.affine.settings.workspace.license.read-only"](): string;
+    /**
+      * `Managed by server configuration. Changes are disabled in the UI.`
+      */
+    ["com.affine.settings.workspace.license.read-only-hint"](): string;
+    /**
+      * `Instance-wide license`
+      */
+    ["com.affine.settings.workspace.license.scope.instance"](): string;
+    /**
+      * `Workspace license`
+      */
+    ["com.affine.settings.workspace.license.scope.workspace"](): string;
+    /**
+      * `Organization: {{organization}}`
+      */
+    ["com.affine.settings.workspace.license.organization"](options: {
+        readonly organization: string;
+    }): string;
+    /**
+      * `Never expires`
+      */
+    ["com.affine.settings.workspace.license.never-expires"](): string;
     /**
       * `This license will expire on {{expirationDate}}, with {{leftDays}} days remaining.`
       */
@@ -11049,6 +11151,12 @@ export const TypedTrans: {
       * `If you have any questions, please contact our <1>customer support</1>.`
       */
     ["com.affine.payment.license-success.text-2"]: ComponentType<TypedTransProps<Readonly<{}>, {
+        ["1"]: JSX.Element;
+    }>>;
+    /**
+      * `For air-gapped or offline deployments, email <1>support@toeverything.info</1> with these four required details to request a built-in offline Pro image:`
+      */
+    ["com.affine.payment.license-success.path-b.desc"]: ComponentType<TypedTransProps<Readonly<{}>, {
         ["1"]: JSX.Element;
     }>>;
     /**

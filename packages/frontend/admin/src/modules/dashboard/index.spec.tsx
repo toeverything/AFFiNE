@@ -2,9 +2,13 @@
  * @vitest-environment happy-dom
  */
 import {
+  LicenseActivationMode,
+  LicenseScopeKind,
   SelfhostedEditionFeature,
   ServerDeploymentType,
   type ServerFeatureLike,
+  SubscriptionRecurring,
+  SubscriptionVariant,
 } from '@affine/graphql';
 import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -205,6 +209,23 @@ const serverConfigData = {
   },
 };
 
+let instanceLicenseData: {
+  instanceLicense: {
+    activationMode: LicenseActivationMode;
+    expiredAt: string | null;
+    installedAt: string;
+    organization: string | null;
+    quantity: number;
+    readOnly: boolean;
+    recurring: SubscriptionRecurring;
+    scope: LicenseScopeKind;
+    validatedAt: string;
+    variant: SubscriptionVariant | null;
+  } | null;
+} = {
+  instanceLicense: null,
+};
+
 describe('DashboardPage', () => {
   beforeEach(() => {
     (globalThis as any).environment = {
@@ -214,6 +235,9 @@ describe('DashboardPage', () => {
       type: ServerDeploymentType.Selfhosted,
       features: [],
     };
+    instanceLicenseData = {
+      instanceLicense: null,
+    };
     useQueryMock.mockReset();
     useQueryMock.mockImplementation(
       ({ query }: { query: { id: string; query: string } }) => ({
@@ -222,9 +246,11 @@ describe('DashboardPage', () => {
             ? serverConfigData
             : query.id === 'adminMailDeliveriesQuery'
               ? mailDeliveryData
-              : query.query.includes('topSharedLinks')
-                ? topSharedLinksData
-                : dashboardData,
+              : query.id === 'getInstanceLicenseQuery'
+                ? instanceLicenseData
+                : query.query.includes('topSharedLinks')
+                  ? topSharedLinksData
+                  : dashboardData,
         isValidating: false,
       })
     );
@@ -356,4 +382,95 @@ describe('DashboardPage', () => {
       }
     });
   }
+
+  test('SelfhostedOss shows external upgrade CTA without Preview license or instanceLicense query', () => {
+    serverConfigData.serverConfig = {
+      type: ServerDeploymentType.Selfhosted,
+      features: [SelfhostedEditionFeature.SelfhostedOss],
+    };
+
+    const { getByTestId, queryByLabelText, queryByTestId } = render(
+      <DashboardPage />
+    );
+
+    const cta = getByTestId('admin-oss-upgrade-cta') as HTMLAnchorElement;
+    expect(cta.getAttribute('href')).toBe(
+      'https://app.affine.pro/subscribe?plan=selfhost-team&from_selfhost=1'
+    );
+    expect(cta.getAttribute('target')).toBe('_blank');
+    expect(cta.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(queryByLabelText('Dashboard menu')).toBeNull();
+    expect(queryByTestId('admin-instance-license-card')).toBeNull();
+
+    const instanceLicenseCalled = useQueryMock.mock.calls.some(
+      ([arg]) =>
+        (arg as { query: { id: string } }).query.id ===
+        'getInstanceLicenseQuery'
+    );
+    expect(instanceLicenseCalled).toBe(false);
+  });
+
+  test('SelfhostedPro restores Preview license menu and displays read-only embedded instance license summary', () => {
+    serverConfigData.serverConfig = {
+      type: ServerDeploymentType.Selfhosted,
+      features: [SelfhostedEditionFeature.SelfhostedPro],
+    };
+    instanceLicenseData = {
+      instanceLicense: {
+        activationMode: LicenseActivationMode.Embedded,
+        expiredAt: '2028-01-01T00:00:00.000Z',
+        installedAt: '2026-12-28T00:00:00.000Z',
+        organization: 'Acme Engineering',
+        quantity: 50,
+        readOnly: true,
+        recurring: SubscriptionRecurring.Yearly,
+        scope: LicenseScopeKind.Instance,
+        validatedAt: '2026-12-28T00:00:00.000Z',
+        variant: SubscriptionVariant.Onetime,
+      },
+    };
+
+    const { getByLabelText, getByTestId, getByText, queryByTestId } = render(
+      <DashboardPage />
+    );
+
+    expect(queryByTestId('admin-oss-upgrade-cta')).toBeNull();
+    expect(getByLabelText('Dashboard menu')).toBeTruthy();
+
+    const card = getByTestId('admin-instance-license-card');
+    expect(card.textContent).toContain('Embedded');
+    expect(card.textContent).toContain('Instance');
+    expect(card.textContent).toContain('Read-only');
+    expect(card.textContent).toContain('Acme Engineering');
+    expect(card.textContent).toContain('50');
+    expect(getByText('Instance License')).toBeTruthy();
+  });
+
+  test('SelfhostedPro displays offline mounted read-only instance license summary', () => {
+    serverConfigData.serverConfig = {
+      type: ServerDeploymentType.Selfhosted,
+      features: [SelfhostedEditionFeature.SelfhostedPro],
+    };
+    instanceLicenseData = {
+      instanceLicense: {
+        activationMode: LicenseActivationMode.Offline,
+        expiredAt: null,
+        installedAt: '2026-12-28T00:00:00.000Z',
+        organization: 'Airgap Lab',
+        quantity: 25,
+        readOnly: true,
+        recurring: SubscriptionRecurring.Lifetime,
+        scope: LicenseScopeKind.Instance,
+        validatedAt: '2026-12-28T00:00:00.000Z',
+        variant: SubscriptionVariant.Onetime,
+      },
+    };
+
+    const { getByTestId } = render(<DashboardPage />);
+    const card = getByTestId('admin-instance-license-card');
+    expect(card.textContent).toContain('Offline file');
+    expect(card.textContent).toContain('Read-only');
+    expect(card.textContent).toContain('Airgap Lab');
+    expect(card.textContent).toContain('Never expires');
+  });
 });

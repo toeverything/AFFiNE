@@ -1,0 +1,9 @@
+#import './license-body-v028.gql'
+
+query getLicenseV028($workspaceId: String!) {
+  workspace(id: $workspaceId) {
+    license {
+      ...licenseBodyV028
+    }
+  }
+}

@@ -1677,12 +1677,27 @@ export interface InvoiceType {
   updatedAt: Scalars['DateTime']['output'];
 }
 
+export enum LicenseActivationMode {
+  Embedded = 'Embedded',
+  Offline = 'Offline',
+  Online = 'Online',
+}
+
+export enum LicenseScopeKind {
+  Instance = 'Instance',
+  Workspace = 'Workspace',
+}
+
 export interface License {
   __typename?: 'License';
+  activationMode: LicenseActivationMode;
   expiredAt: Maybe<Scalars['DateTime']['output']>;
   installedAt: Scalars['DateTime']['output'];
+  organization: Maybe<Scalars['String']['output']>;
   quantity: Scalars['Int']['output'];
+  readOnly: Scalars['Boolean']['output'];
   recurring: SubscriptionRecurring;
+  scope: LicenseScopeKind;
   validatedAt: Scalars['DateTime']['output'];
   variant: Maybe<SubscriptionVariant>;
 }
@@ -2711,11 +2726,13 @@ export interface Query {
   error: ErrorDataUnion;
   /** get workspace invitation info */
   getInviteInfo: InvitationType;
+  instanceLicense: Maybe<License>;
   mcpCredentialReadWriteAvailable: Scalars['Boolean']['output'];
   mcpCredentials: Array<McpCredentialType>;
   prices: Array<SubscriptionPrice>;
   /** Get public user by id */
   publicUserById: Maybe<PublicUserType>;
+  selfhostLicenseProof: Maybe<Scalars['String']['output']>;
   /** server config */
   serverConfig: ServerConfigType;
   /** Get user by email */
@@ -2812,6 +2829,10 @@ export interface QueryUsersCountArgs {
 
 export interface QueryValidateAppConfigArgs {
   updates: Array<UpdateAppConfigInput>;
+}
+
+export interface QuerySelfhostLicenseProofArgs {
+  workspaceId?: InputMaybe<Scalars['String']['input']>;
 }
 
 export interface QueryWorkspaceArgs {
@@ -6982,6 +7003,25 @@ export type DeactivateLicenseMutation = {
   deactivateLicense: boolean;
 };
 
+export type GetInstanceLicenseQueryVariables = Exact<{ [key: string]: never }>;
+
+export type GetInstanceLicenseQuery = {
+  __typename?: 'Query';
+  instanceLicense: {
+    __typename?: 'License';
+    activationMode: LicenseActivationMode;
+    expiredAt: string | null;
+    installedAt: string;
+    organization: string | null;
+    quantity: number;
+    readOnly: boolean;
+    recurring: SubscriptionRecurring;
+    scope: LicenseScopeKind;
+    validatedAt: string;
+    variant: SubscriptionVariant | null;
+  } | null;
+};
+
 export type GetLicenseQueryVariables = Exact<{
   workspaceId: Scalars['String']['input'];
 }>;
@@ -6996,6 +7036,30 @@ export type GetLicenseQuery = {
       installedAt: string;
       quantity: number;
       recurring: SubscriptionRecurring;
+      validatedAt: string;
+      variant: SubscriptionVariant | null;
+    } | null;
+  };
+};
+
+export type GetLicenseV028QueryVariables = Exact<{
+  workspaceId: Scalars['String']['input'];
+}>;
+
+export type GetLicenseV028Query = {
+  __typename?: 'Query';
+  workspace: {
+    __typename?: 'WorkspaceType';
+    license: {
+      __typename?: 'License';
+      activationMode: LicenseActivationMode;
+      expiredAt: string | null;
+      installedAt: string;
+      organization: string | null;
+      quantity: number;
+      readOnly: boolean;
+      recurring: SubscriptionRecurring;
+      scope: LicenseScopeKind;
       validatedAt: string;
       variant: SubscriptionVariant | null;
     } | null;
@@ -7026,6 +7090,20 @@ export type LicenseBodyFragment = {
   installedAt: string;
   quantity: number;
   recurring: SubscriptionRecurring;
+  validatedAt: string;
+  variant: SubscriptionVariant | null;
+};
+
+export type LicenseBodyV028Fragment = {
+  __typename?: 'License';
+  activationMode: LicenseActivationMode;
+  expiredAt: string | null;
+  installedAt: string;
+  organization: string | null;
+  quantity: number;
+  readOnly: boolean;
+  recurring: SubscriptionRecurring;
+  scope: LicenseScopeKind;
   validatedAt: string;
   variant: SubscriptionVariant | null;
 };
@@ -8334,9 +8412,19 @@ export type Queries =
       response: InvoicesQuery;
     }
   | {
+      name: 'getInstanceLicenseQuery';
+      variables: GetInstanceLicenseQueryVariables;
+      response: GetInstanceLicenseQuery;
+    }
+  | {
       name: 'getLicenseQuery';
       variables: GetLicenseQueryVariables;
       response: GetLicenseQuery;
+    }
+  | {
+      name: 'getLicenseV028Query';
+      variables: GetLicenseV028QueryVariables;
+      response: GetLicenseV028Query;
     }
   | {
       name: 'listNotificationsQuery';
