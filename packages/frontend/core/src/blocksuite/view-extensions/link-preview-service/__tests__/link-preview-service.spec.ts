@@ -22,7 +22,28 @@ import { Framework } from '@toeverything/infra';
 import { describe, expect, test } from 'vitest';
 
 import { AffineLinkPreviewExtension } from '../index';
-import { resolveImageProxyEndpoint } from '../link-preview-service';
+import {
+  resolveImageProxyEndpoint,
+  resolveLinkPreviewEndpoint,
+} from '../link-preview-service';
+
+function withoutUrlCanParse<T>(fn: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(URL, 'canParse');
+  Object.defineProperty(URL, 'canParse', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    return fn();
+  } finally {
+    if (original) {
+      Object.defineProperty(URL, 'canParse', original);
+    } else {
+      Reflect.deleteProperty(URL, 'canParse');
+    }
+  }
+}
 
 function createSelfHostedFramework(baseUrl: string) {
   const framework = new Framework();
@@ -100,4 +121,33 @@ describe('AffineLinkPreviewExtension', () => {
       expected
     );
   });
+
+  test.each([
+    [
+      'image-proxy',
+      'https://selfhosted.example',
+      '/api/worker/image-proxy',
+      'https://selfhosted.example/api/worker/image-proxy',
+    ],
+    [
+      'link-preview',
+      'https://selfhosted.example',
+      '/api/worker/link-preview',
+      'https://selfhosted.example/api/worker/link-preview',
+    ],
+    ['image-proxy', 'not-a-valid-base', '/api/worker/image-proxy', null],
+    ['link-preview', 'not-a-valid-base', '/api/worker/link-preview', null],
+    ['image-proxy', 'https://selfhosted.example', '   ', null],
+    ['link-preview', 'https://selfhosted.example', '/', null],
+  ])(
+    'resolves %s endpoint without URL.canParse (%j, %j)',
+    (kind, baseUrl, value, expected) => {
+      const result = withoutUrlCanParse(() =>
+        kind === 'link-preview'
+          ? resolveLinkPreviewEndpoint(value, baseUrl)
+          : resolveImageProxyEndpoint(value, baseUrl)
+      );
+      expect(result).toBe(expected);
+    }
+  );
 });

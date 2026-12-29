@@ -18,16 +18,26 @@ import { ServerService } from '../../../modules/cloud/services/server';
 const LINK_PREVIEW_PATH = '/api/worker/link-preview';
 const IMAGE_PROXY_PATH = '/api/worker/image-proxy';
 
+function resolveWorkerEndpoint(
+  value: string,
+  baseUrl: string,
+  pathname: string
+) {
+  if (!value.trim()) return null;
+  try {
+    const endpoint = new URL(value, baseUrl);
+    return endpoint.pathname === pathname ? endpoint.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveLinkPreviewEndpoint(value: string, baseUrl: string) {
-  if (!value.trim() || !URL.canParse(value, baseUrl)) return null;
-  const endpoint = new URL(value, baseUrl);
-  return endpoint.pathname === LINK_PREVIEW_PATH ? endpoint.toString() : null;
+  return resolveWorkerEndpoint(value, baseUrl, LINK_PREVIEW_PATH);
 }
 
 export function resolveImageProxyEndpoint(value: string, baseUrl: string) {
-  if (!value.trim() || !URL.canParse(value, baseUrl)) return null;
-  const endpoint = new URL(value, baseUrl);
-  return endpoint.pathname === IMAGE_PROXY_PATH ? endpoint.toString() : null;
+  return resolveWorkerEndpoint(value, baseUrl, IMAGE_PROXY_PATH);
 }
 
 class AffineLinkPreviewService extends LinkPreviewService {

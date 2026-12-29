@@ -3,7 +3,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import { resolveLinkToDoc, toURLSearchParams } from '../utils';
+import { isLink, resolveLinkToDoc, toURLSearchParams } from '../utils';
 
 vi.mock('@emoji-mart/react', () => ({
   Emoji: () => null,
@@ -194,3 +194,25 @@ const testCases2: [
 for (const [input, expected] of testCases2) {
   defineTestWithToURLSearchParams(input, expected);
 }
+
+test.each([
+  ['https://example.com', true],
+  ['example.com', true],
+  ['not a url', false],
+])('isLink(%j) works without URL.canParse', (input, expected) => {
+  const original = Object.getOwnPropertyDescriptor(URL, 'canParse');
+  Object.defineProperty(URL, 'canParse', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    expect(isLink(input)).toBe(expected);
+  } finally {
+    if (original) {
+      Object.defineProperty(URL, 'canParse', original);
+    } else {
+      Reflect.deleteProperty(URL, 'canParse');
+    }
+  }
+});
