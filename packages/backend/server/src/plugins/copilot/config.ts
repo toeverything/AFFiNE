@@ -50,6 +50,7 @@ declare global {
       }>;
       exa: ConfigItem<{
         key: string;
+        baseURL: string;
       }>;
       storage: ConfigItem<StorageProviderConfig>;
       providers: {
@@ -71,9 +72,10 @@ defineNativeModuleConfig(
       },
     },
     exa: {
-      desc: 'The config for the exa web search key.',
+      desc: 'The config for the exa web search key and an optional Exa-compatible API base URL (empty uses https://api.exa.ai).',
       default: {
         key: '',
+        baseURL: '',
       },
     },
   }

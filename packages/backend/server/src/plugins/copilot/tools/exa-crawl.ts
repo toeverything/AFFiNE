@@ -15,8 +15,8 @@ export const createExaCrawlTool = (config: Config) => {
     }),
     execute: async ({ url }) => {
       try {
-        const { key } = config.copilot.exa;
-        const exa = new Exa(key);
+        const { key, baseURL } = config.copilot.exa;
+        const exa = new Exa(key, baseURL || undefined);
         const result = await exa.getContents([url], {
           livecrawl: 'always',
           text: { maxCharacters: 100000 },

@@ -308,7 +308,7 @@
     },
     "exa": {
       "type": "Object",
-      "desc": "The config for the exa web search key."
+      "desc": "The config for the exa web search key and an optional Exa-compatible API base URL (empty uses https://api.exa.ai)."
     },
     "enabled": {
       "type": "Boolean",

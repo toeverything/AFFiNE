@@ -1668,9 +1668,10 @@
         },
         "exa": {
           "type": "object",
-          "description": "The config for the exa web search key.\n@default {\"key\":\"\"}",
+          "description": "The config for the exa web search key and an optional Exa-compatible API base URL (empty uses https://api.exa.ai).\n@default {\"key\":\"\",\"baseURL\":\"\"}",
           "default": {
-            "key": ""
+            "key": "",
+            "baseURL": ""
           }
         },
         "enabled": {

@@ -17,8 +17,8 @@ export const createExaSearchTool = (config: Config) => {
     }),
     execute: async ({ query, mode }) => {
       try {
-        const { key } = config.copilot.exa;
-        const exa = new Exa(key);
+        const { key, baseURL } = config.copilot.exa;
+        const exa = new Exa(key, baseURL || undefined);
         const result = await exa.search(query, {
           contents: {
             summary: true,
