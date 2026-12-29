@@ -84,6 +84,29 @@ describe('isValidUrl: determining whether a URL is valid is very complicated', (
   test('should allow ip address url when origin is same', () => {
     expect(isValidUrl('http://127.0.0.1', 'http://127.0.0.1')).toEqual(true);
   });
+
+  test.each([
+    ['https://example.com', true],
+    ['example.com', true],
+    ['xxx://www.example.com', false],
+    ['', false],
+  ])('isValidUrl(%j) works without URL.canParse', (input, expected) => {
+    const original = Object.getOwnPropertyDescriptor(URL, 'canParse');
+    Object.defineProperty(URL, 'canParse', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(isValidUrl(input)).toBe(expected);
+    } finally {
+      if (original) {
+        Object.defineProperty(URL, 'canParse', original);
+      } else {
+        Reflect.deleteProperty(URL, 'canParse');
+      }
+    }
+  });
 });
 
 describe('splitTextByUrl', () => {
