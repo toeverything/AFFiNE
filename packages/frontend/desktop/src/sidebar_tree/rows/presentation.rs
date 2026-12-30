@@ -186,34 +186,57 @@ impl RowPresentation<'_> {
             | SidebarSection::Collections => {
                 let show = self.show_actions(&key);
                 self.hover_row(row, key).when(show, |el| {
-                    let (parent_id, icon) = match section {
-                        SidebarSection::Favorites => {
-                            (ui::snap_id!("desktop.sidebar.sec.favorites"), icons::PLUS)
-                        }
+                    let (parent_id, icon, tooltip_key) = match section {
+                        SidebarSection::Favorites => (
+                            ui::snap_id!("desktop.sidebar.sec.favorites"),
+                            icons::PLUS,
+                            Key::ShellWorkbenchNewDoc,
+                        ),
                         SidebarSection::Folders => (
                             ui::snap_id!("desktop.sidebar.sec.folders"),
                             icons::ADD_ORGANIZE,
+                            Key::ShellWorkbenchNewFolder,
                         ),
                         SidebarSection::Collections => (
                             ui::snap_id!("desktop.sidebar.sec.collections"),
                             icons::ADD_COLLECTION,
+                            Key::ShellWorkbenchNewCollection,
                         ),
-                        SidebarSection::Tags => {
-                            (ui::snap_id!("desktop.sidebar.sec.tags"), icons::ADD_TAG)
-                        }
-                        SidebarSection::Others => {
-                            (ui::snap_id!("desktop.sidebar.sec.others"), icons::PLUS)
-                        }
+                        SidebarSection::Tags => (
+                            ui::snap_id!("desktop.sidebar.sec.tags"),
+                            icons::ADD_TAG,
+                            Key::ShellWorkbenchNewTag,
+                        ),
+                        SidebarSection::Others => (
+                            ui::snap_id!("desktop.sidebar.sec.others"),
+                            icons::PLUS,
+                            Key::ShellWorkbenchNewDoc,
+                        ),
                     };
-                    let button =
-                        add_button_el(22.0, icon, palette).snapshot(add_snap_id, Some(parent_id));
-                    el.child(div().flex_1()).child(add_target_action(
+                    let label = tooltip_key.t(self.locale);
+                    let button = add_button_el(22.0, icon, palette)
+                        .snapshot(add_snap_id, Some(parent_id))
+                        .snapshot_text(label);
+                    let button = add_target_action(
                         self.cx,
                         self.readonly,
                         button,
                         TreeTarget::Section(section),
                         palette.hover_overlay,
-                    ))
+                    );
+                    el.child(div().flex_1()).child(
+                        if !self.readonly && self.sidebar.popup.is_none() {
+                            ui::ViewElement::new(super::actions::AddDocTooltip {
+                                button,
+                                label,
+                                theme: self.theme_mode(),
+                                snapshot_id: ui::snap_id!("desktop.sidebar.section.add.tooltip"),
+                            })
+                            .into_any_element()
+                        } else {
+                            button
+                        },
+                    )
                 })
             }
             _ => row,

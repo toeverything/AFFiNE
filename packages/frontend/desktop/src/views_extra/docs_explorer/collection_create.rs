@@ -30,6 +30,10 @@ pub(super) struct CollectionCreate {
 }
 
 impl CollectionCreate {
+    pub(super) fn is_open(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn keyed(
         location: &super::PaneLocation,
         window: &mut Window,

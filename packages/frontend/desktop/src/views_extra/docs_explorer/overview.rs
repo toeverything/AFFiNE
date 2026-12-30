@@ -14,7 +14,7 @@ use super::{
     Controls, Destination, Menu,
     cache::{OverviewOrderCache, favorite_kind, resolve_order},
     collection_create,
-    floating_toolbar::FloatingToolbar,
+    floating_toolbar::{FloatingToolbar, explorer_tooltips_allowed, with_optional_top_tooltip},
     overview_controls::{NameEditor, ROOT, begin_name, name_fields, table_header},
 };
 use crate::{
@@ -40,7 +40,7 @@ pub(super) struct OverviewState {
     pub(super) sort: [Option<bool>; 2],
     pub(super) show_header_create: bool,
     pub(super) editor: Option<NameEditor>,
-    delete: Option<DeletePrompt>,
+    pub(super) delete: Option<DeletePrompt>,
 }
 
 impl OverviewState {
@@ -270,6 +270,7 @@ pub(super) fn render(
             locale,
             palette,
             theme,
+            allow_tooltips: explorer_tooltips_allowed(controls, app),
         }
         .render_with_count(window, app, format_count, |buttons| {
             let close = buttons.button(
@@ -278,6 +279,7 @@ pub(super) fn render(
                     ui::snap_id!("desktop.explorer.overview.selection.close"),
                 ),
                 icons::CLOSE,
+                None,
                 true,
                 controls.change(|state, _| state.leave_selection()),
             );
@@ -288,6 +290,7 @@ pub(super) fn render(
                     ui::snap_id!("desktop.explorer.overview.selection.delete"),
                 ),
                 icons::DELETE,
+                Some(Key::ShellWorkbenchDelete.t(locale)),
                 buttons.has_selection,
                 move |_, window, app| {
                     let ids = rows
@@ -444,7 +447,7 @@ fn render_row(
             .child(row_actions(
                 controls,
                 row,
-                (palette, writable, collection),
+                (palette, theme, writable, collection),
                 app,
             ))
             .on_click(move |event, window, app| {
@@ -491,10 +494,13 @@ fn open_overview_route(controls: &Controls, route: &DesktopRoute, mode: OpenMode
 fn row_actions(
     controls: &Controls,
     row: &OverviewRow,
-    (palette, writable, collection): (DesktopPalette, bool, bool),
+    (palette, theme, writable, collection): (DesktopPalette, ThemeMode, bool, bool),
     app: &App,
 ) -> Stateful<Div> {
     let id = &row.id;
+    let locale = controls.shell.read(app).state.locale();
+    let tip_snap = ui::snap_id!("desktop.explorer.overview.action.tooltip");
+    let allow_tip = writable && explorer_tooltips_allowed(controls, app);
     let icon = if row.favorite {
         icons::FAVORITED
     } else {
@@ -522,15 +528,25 @@ fn row_actions(
         .child(action("favorite", icon, writable).when(writable, |b| {
             b.on_click(row_action(controls, id, RowAction::Favorite))
         }))
-        .child(action("edit", icons::EDIT, writable).when(writable, |b| {
-            b.on_click(row_action(controls, id, RowAction::Rename))
-        }))
+        .child(with_optional_top_tooltip(
+            action("edit", icons::EDIT, writable).when(writable, |b| {
+                b.on_click(row_action(controls, id, RowAction::Rename))
+            }),
+            allow_tip,
+            Key::ShellWorkbenchRename.t(locale),
+            theme,
+            tip_snap.clone(),
+        ))
         .when(collection, |bar| {
-            bar.child(
+            bar.child(with_optional_top_tooltip(
                 action("rules", icons::FILTER, writable).when(writable, |b| {
                     b.on_click(row_action(controls, id, RowAction::Rules))
                 }),
-            )
+                allow_tip,
+                Key::ShellWorkbenchEditCollection.t(locale),
+                theme,
+                tip_snap.clone(),
+            ))
         })
         .child(
             action("more", icons::MORE_VERTICAL, writable || collection)
@@ -617,7 +633,7 @@ pub(super) fn row_action(
     }
 }
 
-struct DeletePrompt {
+pub(super) struct DeletePrompt {
     ids: Vec<String>,
     focus: ConfirmFocus,
     scroll: OverlayScroll,

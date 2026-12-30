@@ -63,6 +63,10 @@ impl TrashPrompt {
         self.from_selection.then_some(self.ids.len())
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        !self.ids.is_empty()
+    }
+
     pub(super) fn open_for(
         prompt: &Entity<Self>,
         (ids, from_selection): (Vec<String>, bool),

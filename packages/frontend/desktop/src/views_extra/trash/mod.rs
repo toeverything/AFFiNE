@@ -528,6 +528,9 @@ impl RenderOnce for TrashView {
                 locale,
                 palette,
                 theme,
+                allow_tooltips: !pending
+                    && !shell.has_open_shell_overlay()
+                    && shell.state.sidebar.popup.is_none(),
             }
             .render(window, app, |buttons| {
                 let leave = controls.action(|selection, _| {
@@ -539,6 +542,7 @@ impl RenderOnce for TrashView {
                 let close = buttons.button(
                     ("selection-close", ui::snap_id!("desktop.trash.select_done")),
                     icons::CLOSE,
+                    None,
                     true,
                     move |event, window, app| {
                         window.focus(&close_focus, app);
@@ -551,6 +555,7 @@ impl RenderOnce for TrashView {
                         ui::snap_id!("desktop.trash.restore_selected"),
                     ),
                     icons::RESET,
+                    Some(Key::ShellWorkbenchRestoreIt.t(locale)),
                     buttons.has_selection,
                     move |event, window, app| {
                         window.focus(&restore_focus, app);
@@ -563,6 +568,7 @@ impl RenderOnce for TrashView {
                         ui::snap_id!("desktop.trash.delete_selected"),
                     ),
                     icons::DELETE_PERMANENTLY,
+                    Some(Key::ShellWorkbenchDeletePermanently.t(locale)),
                     buttons.has_selection,
                     controls.delete(selected_ids(Rc::clone(&keys))),
                 );

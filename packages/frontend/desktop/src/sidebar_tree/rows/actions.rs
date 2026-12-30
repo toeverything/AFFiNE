@@ -66,6 +66,7 @@ impl RowPresentation<'_> {
                         button,
                         label,
                         theme: self.theme_mode(),
+                        snapshot_id: ui::snap_id!("desktop.sidebar.node.add.tooltip"),
                     }))
                 } else {
                     el.child(button)
@@ -108,10 +109,11 @@ impl RowPresentation<'_> {
     }
 }
 
-struct AddDocTooltip {
-    button: AnyElement,
-    label: &'static str,
-    theme: ui_tokens::ThemeMode,
+pub(super) struct AddDocTooltip {
+    pub(super) button: AnyElement,
+    pub(super) label: &'static str,
+    pub(super) theme: ui_tokens::ThemeMode,
+    pub(super) snapshot_id: ui::SnapshotId,
 }
 
 #[derive(Default)]
@@ -124,13 +126,25 @@ impl RenderOnce for AddDocTooltip {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
         let state = window.use_state(app, |_, _| TooltipState::default());
         let visible = state.read(app).visible;
-        let (label, theme) = (self.label, self.theme);
+        let (label, theme, snapshot_id) = (self.label, self.theme, self.snapshot_id);
         let mut trigger = div()
             .id("add-tooltip-anchor")
             .relative()
             .flex_shrink(0.0)
             .child(self.button);
         // Notify the sidebar when the timer fires so a tooltip can skip the shell render.
+        let down_state = state.clone();
+        trigger
+            .interactivity()
+            .on_mouse_down(ui::MouseButton::Left, move |_, _, app| {
+                down_state.update(app, |state, cx| {
+                    state.timer = None;
+                    if state.visible {
+                        state.visible = false;
+                        cx.notify();
+                    }
+                });
+            });
         trigger.interactivity().on_hover(move |hover, _, app| {
             state.update(app, |state, cx| {
                 if *hover {
@@ -165,8 +179,9 @@ impl RenderOnce for AddDocTooltip {
                             .offset(point(px(0.0), px(-TOOLTIP_GAP)))
                             .child(
                                 tooltip_bubble(label, theme)
+                                    .shadow(crate::theme_shadow(theme, "--affine-shadow-1"))
                                     .snapshot(
-                                        ui::snap_id!("desktop.sidebar.node.add.tooltip"),
+                                        snapshot_id.clone(),
                                         Some(ui::snap_id!("desktop.shell.root")),
                                     )
                                     .snapshot_text(label),

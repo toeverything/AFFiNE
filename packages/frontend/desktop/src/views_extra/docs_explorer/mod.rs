@@ -409,6 +409,8 @@ impl RenderOnce for DocsExplorer {
                 locale,
                 palette,
                 theme,
+                allow_tooltips: floating_toolbar::explorer_tooltips_allowed(&controls, app)
+                    && filter_menu.is_none(),
             }
             .render(window, app, |buttons| {
                 let close = buttons.button(
@@ -417,6 +419,7 @@ impl RenderOnce for DocsExplorer {
                         ui::snap_id!("desktop.explorer.selection.close"),
                     ),
                     icons::CLOSE,
+                    None,
                     true,
                     controls.change(|state, _| state.leave_selection()),
                 );
@@ -426,6 +429,7 @@ impl RenderOnce for DocsExplorer {
                 let delete = buttons.button(
                     ("selection-trash", ui::snap_id!("desktop.explorer.trash")),
                     icons::DELETE,
+                    Some(affine_i18n::Key::ShellWorkbenchMoveToTrash.t(locale)),
                     buttons.has_selection,
                     controls.with_selected(order, |controls, ids| controls.trash(ids, true)),
                 );

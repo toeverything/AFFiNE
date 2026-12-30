@@ -477,3 +477,101 @@ fn sidebar_empty_section_actions_create_folders_and_collections() {
         }
     }
 }
+
+#[test]
+fn section_header_add_buttons_show_anchored_tooltips_and_respect_readonly() {
+    use std::time::Duration;
+
+    const TIP: &str = "desktop.sidebar.section.add.tooltip";
+    const CASES: [(&str, &str, &str); 4] = [
+        (
+            "desktop.sidebar.sec.favorites",
+            "desktop.sidebar.sec.favorites.add",
+            "New doc",
+        ),
+        (
+            "desktop.sidebar.sec.folders",
+            "desktop.sidebar.sec.folders.add",
+            "New folder",
+        ),
+        (
+            "desktop.sidebar.sec.tags",
+            "desktop.sidebar.sec.tags.add",
+            "New tag",
+        ),
+        (
+            "desktop.sidebar.sec.collections",
+            "desktop.sidebar.sec.collections.add",
+            "New collection",
+        ),
+    ];
+
+    for readonly in [false, true] {
+        let app = TestShell::new();
+        app.shell(|view, _, cx| {
+            view.state.sidebar.expanded_sections.clear();
+            let store = &mut view.state.store;
+            store.set_workspace_frozen(readonly.then(|| store.active_workspace().id.clone()));
+            assert_eq!(view.is_workspace_readonly(), readonly);
+            cx.notify();
+        });
+        app.frame();
+
+        for (row, add_id, expected_label) in CASES {
+            app.hover(row);
+            app.hover(add_id);
+            app.platform.advance_clock(Duration::from_millis(600));
+            app.frame();
+            app.shell(|_, window, _| {
+                let els = &window.frame_snapshot().elements;
+                let btn = els[add_id].bounds;
+                let tip = els.get(TIP);
+                if readonly {
+                    assert!(
+                        tip.is_none(),
+                        "readonly must not show section add tooltip for {add_id}"
+                    );
+                } else {
+                    let tip =
+                        tip.unwrap_or_else(|| panic!("missing section add tooltip for {add_id}"));
+                    assert_eq!(tip.text.as_deref(), Some(expected_label), "{add_id}");
+                    let tb = tip.bounds;
+                    assert!(
+                        tb.y + tb.height <= btn.y - 4.0,
+                        "{add_id}: tooltip {tb:?} must sit >=4px above button {btn:?}"
+                    );
+                    assert!(
+                        tb.x >= -0.5 && tb.y >= -0.5,
+                        "{add_id}: tooltip {tb:?} must stay inside viewport"
+                    );
+                }
+            });
+            app.hover("desktop.sidebar.all_docs");
+        }
+    }
+}
+
+#[test]
+fn fast_click_section_add_button_cancels_pending_tooltip() {
+    use std::time::Duration;
+
+    const TIP: &str = "desktop.sidebar.section.add.tooltip";
+    const ADD: &str = "desktop.sidebar.sec.folders.add";
+
+    let app = TestShell::new();
+    app.frame();
+    app.hover("desktop.sidebar.sec.folders");
+    app.hover(ADD);
+    app.platform.advance_clock(Duration::from_millis(100));
+    app.frame();
+    app.click(ADD);
+    assert!(app.name_is_open());
+    app.platform.advance_clock(Duration::from_millis(600));
+    app.frame();
+    app.shell(|_, window, _| {
+        assert!(
+            !window.frame_snapshot().elements.contains_key(TIP),
+            "pending section add tooltip must not appear after fast click opens inline input"
+        );
+    });
+}
