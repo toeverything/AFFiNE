@@ -52,64 +52,71 @@ pub(super) fn render_journal_template_setting(
     let writable = !view.is_workspace_readonly();
     let locale = view.state.locale();
     let settings = store.template_settings();
-    let tpl_id = settings.journal_template_id.clone();
+    let tpl_id = settings.journal_template_id.filter(|id| !id.is_empty());
     let tpl_entry = tpl_id.as_deref().and_then(|id| store.get_doc(id));
     let is_deleted = tpl_entry.is_some_and(|e| e.meta.trashed);
-    let label: SharedString = match tpl_entry {
-        Some(entry) if !entry.meta.title.trim().is_empty() => entry.meta.title.clone().into(),
-        Some(_) => SharedString::new_static(Key::DocPageHeaderUntitled.t(locale)),
-        None => SharedString::new_static(Key::ShellMenuJournalTemplate.t(locale)),
+    let label: SharedString = match (&tpl_id, tpl_entry) {
+        (_, Some(entry)) if !entry.meta.title.trim().is_empty() => entry.meta.title.clone().into(),
+        (_, Some(_)) => SharedString::new_static(Key::DocPageHeaderUntitled.t(locale)),
+        (Some(_), None) => SharedString::new_static(Key::ShellWorkbenchPageNotFound.t(locale)),
+        (None, None) => SharedString::new_static(""),
     };
 
     let toggle = menu_state.clone();
-    let mut trigger =
-        div()
-            .id("desktop.inspector.journal.template_setting")
-            .snapshot(
-                ui::snap_id!("desktop.inspector.journal.template_setting"),
-                Some(ui::snap_id!("desktop.inspector")),
-            )
-            .snapshot_text(label.clone())
-            .relative()
-            .child(measure_trigger(bounds.clone()))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(30.0))
-            .px(px(8.0))
-            .rounded(px(6.0))
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if is_deleted {
-                palette.text_muted
-            } else {
-                palette.text_secondary
-            })
-            .child(
-                svg()
-                    .data(icons::TEMPLATE.svg.as_bytes())
-                    .size(px(16.0))
-                    .flex_shrink(0.0)
-                    .text_color(if is_deleted {
-                        palette.text_muted
-                    } else {
-                        palette.text_secondary
+    let mut trigger = div()
+        .id("desktop.inspector.journal.template_setting")
+        .snapshot(
+            ui::snap_id!("desktop.inspector.journal.template_setting"),
+            Some(ui::snap_id!("desktop.inspector")),
+        )
+        .snapshot_text(label.clone())
+        .relative()
+        .child(measure_trigger(bounds.clone()))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(30.0))
+        .min_w_0()
+        .px(px(8.0))
+        .rounded(px(6.0))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if is_deleted {
+            palette.text_muted
+        } else {
+            palette.text_secondary
+        })
+        .child(
+            svg()
+                .data(icons::TEMPLATE.svg.as_bytes())
+                .size(px(16.0))
+                .flex_shrink(0.0)
+                .text_color(if is_deleted {
+                    palette.text_muted
+                } else {
+                    palette.text_secondary
+                }),
+        )
+        .when(!label.is_empty(), |el| {
+            el.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(label)
+                    .when(is_deleted, |mut title| {
+                        title.text_style().strikethrough = Some(StrikethroughStyle {
+                            thickness: px(1.0),
+                            color: Some(palette.text_muted),
+                        });
+                        title
                     }),
             )
-            .child(div().min_w_0().flex_1().truncate().child(label).when(
-                is_deleted,
-                |mut title| {
-                    title.text_style().strikethrough = Some(StrikethroughStyle {
-                        thickness: px(1.0),
-                        color: Some(palette.text_muted),
-                    });
-                    title
-                },
-            ));
+        });
 
     if is_deleted {
         trigger = trigger.child(
             div()
+                .flex_shrink(0.0)
                 .px(px(6.0))
                 .rounded(px(4.0))
                 .bg(palette.bg_pill)
@@ -123,6 +130,7 @@ pub(super) fn render_journal_template_setting(
                 .child(Key::ShellMenuDeleted.t(locale)),
         );
     }
+    trigger.style().max_size.width = Some(ui::relative(1.0).into());
 
     if writable {
         trigger = trigger
@@ -145,6 +153,7 @@ pub(super) fn render_journal_template_setting(
     let mut root = div()
         .flex()
         .flex_col()
+        .items_start()
         .gap(px(6.0))
         .pt(px(8.0))
         .border_t_1()
@@ -267,7 +276,7 @@ pub(super) fn render_journal_template_setting(
         }
         root = root.child(menu_popover(
             bounds,
-            OverlayPlacement::End,
+            OverlayPlacement::Start,
             menu,
             focus,
             move |_, app| {
@@ -280,4 +289,110 @@ pub(super) fn render_journal_template_setting(
     }
 
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{
+        AppContext, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point, px,
+        size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        DesktopAppState, DocInspectorTab, DocViewMode, register_desktop_fonts,
+        workbench::DesktopShellView,
+    };
+
+    #[test]
+    fn unset_journal_template_renders_icon_only_without_placeholder_label() {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut state =
+                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+                        state.open_doc_in_active_pane("doc-sync");
+                        state.split.active_mut().set_mode(DocViewMode::Page);
+                        state.inspector_tab = Some(DocInspectorTab::Journal);
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        let window = platform.windows().into_iter().next().expect("window");
+        window.request_frame();
+        let trigger_bounds = app
+            .update(|cx| {
+                handle.update(cx, |_, window, _| {
+                    let trigger = &window.frame_snapshot().elements
+                        ["desktop.inspector.journal.template_setting"];
+                    assert_eq!(
+                        trigger.text.as_deref(),
+                        Some(""),
+                        "unset journal template button must not show non-JS placeholder text"
+                    );
+                    assert!(
+                        trigger.bounds.width <= 40.0,
+                        "icon-only journal template button must stay compact, got {}px",
+                        trigger.bounds.width
+                    );
+                    trigger.bounds
+                })
+            })
+            .expect("trigger bounds");
+
+        // Opening the menu from the compact icon-only trigger must stay anchored inside the right sidebar.
+        window.simulate_click(point(
+            px(trigger_bounds.x + trigger_bounds.width / 2.0),
+            px(trigger_bounds.y + trigger_bounds.height / 2.0),
+        ));
+        window.request_frame();
+        app.update(|cx| {
+            let _ = handle.update(cx, |_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                let inspector = &elements["desktop.inspector"];
+                let menu = &elements["desktop.inspector.journal.template_menu"];
+                assert!(
+                    menu.bounds.x >= inspector.bounds.x - 4.0,
+                    "template menu must remain anchored inside right sidebar: menu.x={}, inspector.x={}",
+                    menu.bounds.x,
+                    inspector.bounds.x
+                );
+            });
+        });
+
+        // A dangling (deleted/missing) journal template ID must fall back to "Page not found".
+        let _ = app.update(|cx| {
+            handle.update(cx, |view, _, cx| {
+                let mut settings = view.state.store.template_settings();
+                settings.journal_template_id = Some("missing-journal-template-id".into());
+                assert!(view.state.store.set_template_settings(settings));
+                cx.notify();
+            })
+        });
+        window.request_frame();
+        app.update(|cx| {
+            let _ = handle.update(cx, |_, window, _| {
+                let trigger =
+                    &window.frame_snapshot().elements["desktop.inspector.journal.template_setting"];
+                assert_eq!(
+                    trigger.text.as_deref(),
+                    Some("Page not found"),
+                    "dangling journal template ID must fall back to Page not found"
+                );
+            });
+        });
+    }
 }

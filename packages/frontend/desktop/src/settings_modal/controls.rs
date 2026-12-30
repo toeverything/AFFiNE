@@ -442,21 +442,23 @@ pub(super) fn control_row(
     stacked: bool,
     palette: DesktopPalette,
 ) -> Div {
+    let description = description.into();
+    let mut text = div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(4.0))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(label.into()));
+    if !description.is_empty() {
+        text = text.child(description_text(description, palette));
+    }
     let row = div().flex().gap(px(8.0));
     (if stacked {
         row.flex_col().items_start()
     } else {
         row.items_center().justify_between()
     })
-    .child(
-        div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .gap(px(4.0))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(label.into()))
-            .child(description_text(description, palette)),
-    )
+    .child(text)
     .child(control)
 }
 

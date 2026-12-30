@@ -2235,4 +2235,41 @@ mod tests {
         });
         assert!(!storage.0.borrow().contains_key("ws-custom-del"));
     }
+
+    #[test]
+    fn page_template_select_row_omits_non_js_description() {
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        session.click(Page::Preference.id());
+        session.scroll_page(-400.0);
+        let y_without_page_template = session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(!elements.contains_key("desktop.settings.preference.page_template"));
+            elements["desktop.settings.preference.delete_workspace"]
+                .bounds
+                .y
+        });
+
+        session.shell(|view, _, cx| {
+            let mut settings = view.state.store.template_settings();
+            settings.enable_page_template = true;
+            assert!(view.state.store.set_template_settings(settings));
+            cx.notify();
+        });
+        session.window.request_frame();
+        let y_with_page_template = session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(
+                elements.contains_key("desktop.settings.preference.page_template"),
+                "expected Template for new doc select trigger"
+            );
+            elements["desktop.settings.preference.delete_workspace"]
+                .bounds
+                .y
+        });
+        let row_delta = y_with_page_template - y_without_page_template;
+        assert!(
+            row_delta > 24.0 && row_delta <= 58.0,
+            "single-line Template for new doc row without description must add compact height, got {row_delta}px"
+        );
+    }
 }

@@ -302,7 +302,7 @@ impl SettingsModal {
             );
             template_rows.push(control_row(
                 Key::SettingsGeneralSelectPageTemplate.t(locale),
-                Key::SettingsGeneralSelectPageTemplateDesc.t(locale),
+                "",
                 page_picker,
                 stacked,
                 palette,

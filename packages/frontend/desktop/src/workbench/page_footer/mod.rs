@@ -272,8 +272,8 @@ pub(crate) fn slot(
         match &links {
             None => COLLAPSED_HEIGHT,
             Some((backlinks, outgoing)) => {
-                let bl_rows = backlinks.len().max(1);
-                let out_rows = outgoing.len().max(1);
+                let bl_rows = backlinks.len();
+                let out_rows = outgoing.len();
                 let excerpt_rows: usize = backlinks
                     .iter()
                     .filter(|item| expanded_backlink_ids.contains(&item.id))
@@ -568,7 +568,6 @@ fn render_footer(
                     ws_id,
                     doc_id,
                     Key::DocPageHeaderBacklinks.t(locale),
-                    Key::DocPageHeaderNoBacklinks.t(locale),
                     Key::DocPageHeaderUntitled.t(locale),
                     backlinks,
                     expanded_backlink_ids,
@@ -578,7 +577,6 @@ fn render_footer(
                 .child(render_outgoing_group(
                     pane_idx,
                     Key::DocPageHeaderOutgoingLinks.t(locale),
-                    Key::DocPageHeaderNoOutgoingLinks.t(locale),
                     Key::DocPageHeaderUntitled.t(locale),
                     outgoing,
                     ws_id,
@@ -597,7 +595,6 @@ fn render_backlinks_section(
     ws_id: &str,
     doc_id: &str,
     title: &'static str,
-    empty_label: &'static str,
     untitled_label: &'static str,
     links: &[FooterLinkItem],
     expanded_backlink_ids: &[String],
@@ -614,14 +611,7 @@ fn render_backlinks_section(
             .child(format!("{title} · {total_refs}")),
     );
     if links.is_empty() {
-        return section.child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text_muted)
-                .px(px(6.0))
-                .py(px(4.0))
-                .child(empty_label),
-        );
+        return section;
     }
     let Some(shell_entity) = shell.upgrade() else {
         return section;
@@ -646,7 +636,6 @@ fn render_backlinks_section(
 fn render_outgoing_group(
     pane_idx: usize,
     title: &'static str,
-    empty_label: &'static str,
     untitled_label: &'static str,
     links: &[FooterLinkItem],
     ws_id: &str,
@@ -662,14 +651,7 @@ fn render_outgoing_group(
             .child(format!("{title} · {}", links.len())),
     );
     if links.is_empty() {
-        return section.child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text_muted)
-                .px(px(6.0))
-                .py(px(4.0))
-                .child(empty_label),
-        );
+        return section;
     }
     for item in links {
         let id = &item.id;
@@ -1175,6 +1157,133 @@ mod tests {
                 shell.notify_copied_link(cx);
             },
             "Lien copié dans le presse-papier",
+        );
+    }
+
+    #[test]
+    fn empty_bidirectional_links_panel_omits_placeholder_rows() {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        let window = platform.windows().into_iter().next().expect("window");
+        let (doc_id, expected_empty_height) = app
+            .update(|cx| {
+                handle.update(cx, |view, _, cx| {
+                    let doc_id = view.state.create_new_doc(DocMode::Page);
+                    let ws_id = view.state.store.active_workspace().id.clone();
+                    view.state.open_doc_in_active_pane(&doc_id);
+                    view.page_footer_expanded.insert((ws_id, doc_id.clone()));
+                    let palette = crate::palette_for(ThemeMode::Light);
+                    let (slot, _) = view.prepare_page_footer_slot(0, &doc_id, palette, cx);
+                    let height = f32::from_bits(slot.expect("expanded empty footer slot").key.0);
+                    cx.notify();
+                    (doc_id, height)
+                })
+            })
+            .expect("prepare footer slot");
+        window.request_frame();
+
+        // Expected height must NOT reserve 2 * LINK_ROW_HEIGHT for removed placeholder rows.
+        let heading_only_links_height =
+            COLLAPSED_HEIGHT + 16.0 + (SECTION_HEADER_HEIGHT * 2.0) + 12.0;
+        let expected_with_starter = STARTER_BAR_HEIGHT + 8.0 + heading_only_links_height;
+        assert!(
+            (expected_empty_height - heading_only_links_height).abs() < 0.01
+                || (expected_empty_height - expected_with_starter).abs() < 0.01,
+            "empty expanded footer height ({expected_empty_height}) must omit placeholder rows for {doc_id}"
+        );
+
+        app.update(|cx| {
+            let _ = handle.update(cx, |_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                assert!(
+                    elements.contains_key("desktop.page_footer"),
+                    "expected desktop.page_footer in frame snapshot"
+                );
+                assert!(
+                    !elements
+                        .keys()
+                        .any(|k| k.starts_with("desktop.page_footer.backlink.")
+                            || k.starts_with("desktop.page_footer.outgoing.")),
+                    "empty bidirectional links panel must not render any link rows"
+                );
+            });
+        });
+
+        // Single-side empty doc (either backlinks == 0 or outgoing == 0, not both):
+        // must reserve height only for actual non-empty rows, not a placeholder row on the empty side.
+        let (single_side_id, single_side_height, single_side_expected) = app
+            .update(|cx| {
+                handle.update(cx, |view, _, cx| {
+                    let candidate = view
+                        .state
+                        .store
+                        .visible_docs()
+                        .into_iter()
+                        .find_map(|doc| {
+                            if doc.trashed {
+                                return None;
+                            }
+                            let bl = view
+                                .state
+                                .store
+                                .backlinks_for(&doc.id)
+                                .iter()
+                                .filter(|m| !m.trashed)
+                                .count();
+                            let out = doc
+                                .outgoing_refs
+                                .iter()
+                                .filter(|id| {
+                                    view.state
+                                        .store
+                                        .get_doc(id)
+                                        .is_some_and(|e| !e.meta.trashed)
+                                })
+                                .count();
+                            ((bl == 0) ^ (out == 0)).then(|| (doc.id.clone(), bl, out))
+                        })
+                        .expect("showcase should contain at least one single-side-linked doc");
+                    let (target_id, bl_count, out_count) = candidate;
+                    let ws_id = view.state.store.active_workspace().id.clone();
+                    view.state.open_doc_in_active_pane(&target_id);
+                    view.page_footer_expanded.insert((ws_id, target_id.clone()));
+                    let palette = crate::palette_for(ThemeMode::Light);
+                    let (slot, _) = view.prepare_page_footer_slot(0, &target_id, palette, cx);
+                    let height = f32::from_bits(slot.expect("single-side expanded footer").key.0);
+                    let expected = COLLAPSED_HEIGHT
+                        + 16.0
+                        + (SECTION_HEADER_HEIGHT * 2.0)
+                        + ((bl_count + out_count) as f32 * LINK_ROW_HEIGHT)
+                        + 12.0;
+                    cx.notify();
+                    (target_id, height, expected)
+                })
+            })
+            .expect("single-side footer slot");
+        assert!(
+            (single_side_height - single_side_expected).abs() < 0.01
+                || (single_side_height - (STARTER_BAR_HEIGHT + 8.0 + single_side_expected)).abs()
+                    < 0.01,
+            "single-side empty footer height for {single_side_id} ({single_side_height}) must equal exact non-empty rows height ({single_side_expected})"
         );
     }
 }
