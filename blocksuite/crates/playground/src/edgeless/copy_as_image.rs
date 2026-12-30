@@ -674,8 +674,13 @@ mod tests {
         let row = menu_snap
             .elements
             .get("chrome.edgeless_element_toolbar.more.copy_as_image")
-            .expect("More menu must include Copy as image");
-        assert_eq!(row.text.as_deref(), Some("Copy as image"));
+            .expect("More menu must include Copy as Image");
+        assert_eq!(row.text.as_deref(), Some("Copy as Image"));
+        let link_row = menu_snap
+            .elements
+            .get("chrome.edgeless_element_toolbar.more.copy_element_link")
+            .expect("More menu must include Copy link to block");
+        assert_eq!(link_row.text.as_deref(), Some("Copy link to block"));
 
         // Capture full canvas before clicking (contains dot-grid, red overlap, toolbar & More menu).
         let before_canvas = app

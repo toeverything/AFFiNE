@@ -200,9 +200,9 @@ pub enum Key {
     EditorCommonCreateLinkedDoc = 102,
     /// `editor.common.cut`: Cut
     EditorCommonCut = 103,
-    /// `editor.common.default_background`: Default background
+    /// `editor.common.default_background`: Default Background
     EditorCommonDefaultBackground = 104,
-    /// `editor.common.default_color`: Default color
+    /// `editor.common.default_color`: Default Color
     EditorCommonDefaultColor = 105,
     /// `editor.common.delete`: Delete
     EditorCommonDelete = 106,
@@ -1008,9 +1008,9 @@ pub enum Key {
     EditorElementToolbarMoreBringForward = 527,
     /// `editor.element_toolbar.more.bring_to_front`: Bring to Front
     EditorElementToolbarMoreBringToFront = 528,
-    /// `editor.element_toolbar.more.copy_as_image`: Copy as image
+    /// `editor.element_toolbar.more.copy_as_image`: Copy as Image
     EditorElementToolbarMoreCopyAsImage = 529,
-    /// `editor.element_toolbar.more.copy_link_to_element`: Copy link to element
+    /// `editor.element_toolbar.more.copy_link_to_element`: Copy link to block
     EditorElementToolbarMoreCopyLinkToElement = 530,
     /// `editor.element_toolbar.more.create_linked_doc`: Create linked doc
     EditorElementToolbarMoreCreateLinkedDoc = 531,
@@ -1252,7 +1252,7 @@ pub enum Key {
     EditorKeyboardToolbarImage = 656,
     /// `editor.keyboard_toolbar.indent`: Indent
     EditorKeyboardToolbarIndent = 657,
-    /// `editor.keyboard_toolbar.inline_eq`: Inline Eq
+    /// `editor.keyboard_toolbar.inline_eq`: Inline equation
     EditorKeyboardToolbarInlineEq = 658,
     /// `editor.keyboard_toolbar.inline_tex`: InlineTex
     EditorKeyboardToolbarInlineTex = 659,
@@ -2152,8 +2152,8 @@ const TEXT_EN: &str = concat!(
     "Create\0",
     "Create linked doc\0",
     "Cut\0",
-    "Default background\0",
-    "Default color\0",
+    "Default Background\0",
+    "Default Color\0",
     "Delete\0",
     "Done\0",
     "Download\0",
@@ -2577,8 +2577,8 @@ const TEXT_EN: &str = concat!(
     "More\0",
     "Bring Forward\0",
     "Bring to Front\0",
-    "Copy as image\0",
-    "Copy link to element\0",
+    "Copy as Image\0",
+    "Copy link to block\0",
     "Create linked doc\0",
     "Frame section\0",
     "Group section\0",
@@ -2706,7 +2706,7 @@ const TEXT_EN: &str = concat!(
     "Color\0",
     "Image\0",
     "Indent\0",
-    "Inline Eq\0",
+    "Inline equation\0",
     "InlineTex\0",
     "Italic\0",
     "Kanban view\0",

@@ -2455,6 +2455,19 @@ mod tests {
                 last.y >= menu.y && last.y + last.height <= menu.y + menu.height,
                 "{ctx}: last background row {last:?} is cut by the menu {menu:?}"
             );
+            let default_fg = element(&frame, "overlay.format_toolbar.highlight.color.default");
+            assert_eq!(default_fg.text.as_deref(), Some("Default Color"));
+            let default_bg = element(
+                &frame,
+                "overlay.format_toolbar.highlight.background.default",
+            );
+            assert_eq!(default_bg.text.as_deref(), Some("Default Background"));
+            let last_fg = element(&frame, "overlay.format_toolbar.highlight.color.grey").bounds;
+            let section_gap = default_bg.bounds.y - (last_fg.y + last_fg.height);
+            assert!(
+                (section_gap - 22.0).abs() <= 1.0,
+                "{ctx}: Color->Background gap must be heading-only (22px, no 9px divider), got {section_gap}"
+            );
             session.click(&frame, "overlay.format_toolbar.highlight.background.grey");
             assert!(
                 marks_in_range(&session.text(block), 0, 6)

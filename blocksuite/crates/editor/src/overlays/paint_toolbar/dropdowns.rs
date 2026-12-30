@@ -13,6 +13,14 @@ use crate::{
 use super::*;
 
 const DROPDOWN_GAP: f32 = 4.0;
+const HIGHLIGHT_HEADING_HEIGHT: f32 = 22.0;
+
+fn highlight_dropdown_raw_height() -> f32 {
+    let total_rows = HighlightColor::ALL.len() * 2;
+    2.0 * (MENU_PADDING + TOOLBAR_CHROME_BORDER)
+        + 2.0 * HIGHLIGHT_HEADING_HEIGHT
+        + total_rows as f32 * MENU_ROW_HEIGHT
+}
 
 /// Place a dropdown on the taller side of `anchor` without vertically overlapping `anchor` when
 /// either side can hold at least one menu row, returning the placed popover and max scroll.
@@ -245,26 +253,16 @@ pub(super) fn render_highlight_dropdown<V: OverlayHost>(
     palette: &Palette,
     cx: &mut Context<V>,
 ) -> Option<(FlowRect, AnyElement)> {
-    let heading_h = 22.0_f32;
+    let heading_h = HIGHLIGHT_HEADING_HEIGHT;
     let width = 200.0_f32.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(160.0));
-    let total_rows = HighlightColor::ALL.len() * 2;
-    let raw_h = 2.0 * (MENU_PADDING + TOOLBAR_CHROME_BORDER)
-        + 2.0 * heading_h
-        + total_rows as f32 * MENU_ROW_HEIGHT
-        + 9.0;
+    let raw_h = highlight_dropdown_raw_height();
     let (placed, max_scroll) = place_dropdown(button, width, raw_h, viewport);
     let mut content = div().flex_none().flex().flex_col();
     let border = chrome_border_color(palette);
-    for (section_idx, (section_id, heading, is_bg)) in [
+    for (section_id, heading, is_bg) in [
         ("color", Key::EditorCommonColor, false),
         ("background", Key::EditorCommonBackground, true),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if section_idx > 0 {
-            content = content.child(menu_horizontal_separator(palette));
-        }
+    ] {
         content = content.child(
             div()
                 .flex_none()
@@ -619,5 +617,32 @@ mod tests {
                 viewport
             );
         }
+    }
+
+    #[test]
+    fn highlight_dropdown_omits_separator_height_and_matches_v0275_labels() {
+        let expected_h = 2.0 * (MENU_PADDING + TOOLBAR_CHROME_BORDER)
+            + 2.0 * HIGHLIGHT_HEADING_HEIGHT
+            + (HighlightColor::ALL.len() * 2) as f32 * MENU_ROW_HEIGHT;
+        assert_eq!(highlight_dropdown_raw_height(), expected_h);
+
+        let locale = Locale::En;
+        assert_eq!(Key::EditorCommonDefaultColor.t(locale), "Default Color");
+        assert_eq!(
+            Key::EditorCommonDefaultBackground.t(locale),
+            "Default Background"
+        );
+        assert_eq!(
+            Key::EditorElementToolbarMoreCopyAsImage.t(locale),
+            "Copy as Image"
+        );
+        assert_eq!(
+            Key::EditorElementToolbarMoreCopyLinkToElement.t(locale),
+            "Copy link to block"
+        );
+        assert_eq!(
+            Key::EditorKeyboardToolbarInlineEq.t(locale),
+            "Inline equation"
+        );
     }
 }
