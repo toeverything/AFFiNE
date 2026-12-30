@@ -439,15 +439,15 @@ impl PlaygroundView {
             blocksuite_editor::surface::compute_mindmap_layout(&updated_mm, &initial_bounds)
                 .into_iter()
                 .filter_map(|(id, bounds)| {
-                    if !surface_element_unlocked(found.elements, &groups, &id) {
-                        return None;
-                    }
                     let prev = found.node_rects.get(&id)?;
                     let changed = (bounds.xywh[0] - prev[0]).abs() > 1e-3
                         || (bounds.xywh[1] - prev[1]).abs() > 1e-3
                         || (bounds.xywh[2] - prev[2]).abs() > 1e-3
                         || (bounds.xywh[3] - prev[3]).abs() > 1e-3;
-                    changed.then_some((id, bounds.xywh))
+                    if !changed || !surface_element_unlocked(found.elements, &groups, &id) {
+                        return None;
+                    }
+                    Some((id, bounds.xywh))
                 })
                 .collect();
 

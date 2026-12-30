@@ -1957,7 +1957,7 @@ mod tests {
     fn number_search_bulk_hide_preserves_out_of_scope_groups_and_undo() {
         use blocksuite_playground_doc::schema::DatabaseCellSpec;
 
-        let seed_number_table = || {
+        let seed_number_table = |group_properties: serde_json::Value| {
             let mut page = PageDocSession::new("page-num-search", 1).unwrap();
             page.add_block(
                 "p1",
@@ -2004,7 +2004,7 @@ mod tests {
                                 "name": "number",
                                 "hideEmpty": true
                             },
-                            "groupProperties": []
+                            "groupProperties": group_properties
                         }),
                     }],
                     cells: BTreeMap::new(),
@@ -2034,9 +2034,16 @@ mod tests {
         };
 
         // Case 1: Both visible; search "Alpha" -> panel only has ["g:1", "Ungroups"] (no "g:2").
-        // Clicking Hide All must NOT write g:2.hide = true; clearing search keeps Beta visible,
-        // and single-step Undo restores prior state.
-        let mut page1 = seed_number_table();
+        // Clicking Hide All must mark in-scope g:1 and Ungroups hidden, must NOT write g:2.hide = true,
+        // and must preserve out-of-scope g:2's non-empty manuallyCardSort order; clearing search keeps
+        // Beta visible, and single-step Undo restores prior state.
+        let mut page1 = seed_number_table(json!([
+            {
+                "key": "g:2",
+                "hide": false,
+                "manuallyCardSort": ["r-beta", "r-gamma"]
+            }
+        ]));
         let mut flow1 = DatabaseFlowState::default();
         flow1.set_search_query("db1", "Alpha");
         let d1 = db_data(&page1);
@@ -2055,15 +2062,32 @@ mod tests {
         ));
         let _ = page1.stop_capturing();
 
-        // Clear search: Beta (g:2) must still be visible in rendered buckets and GroupSetting!
+        // Clear search: in-scope g:1 and Ungroups are hidden; out-of-scope Beta (g:2) stays visible
+        // with its manuallyCardSort order intact.
         flow1.set_search_query("db1", "");
         let after_hide = db_data(&page1);
+        for key in ["g:1", "Ungroups"] {
+            assert!(
+                after_hide.views[0]
+                    .group_properties
+                    .iter()
+                    .any(|gp| gp.key == key && gp.hide),
+                "in-scope {key} must be marked hidden by Hide All under search"
+            );
+        }
+        let g2_after_hide = after_hide.views[0]
+            .group_properties
+            .iter()
+            .find(|gp| gp.key == "g:2")
+            .expect("out-of-scope g:2 group property must be preserved");
         assert!(
-            !after_hide.views[0]
-                .group_properties
-                .iter()
-                .any(|gp| gp.key == "g:2" && gp.hide),
+            !g2_after_hide.hide,
             "out-of-scope g:2 must not be marked hidden by Hide All under search"
+        );
+        assert_eq!(
+            g2_after_hide.manually_card_sort,
+            vec!["r-beta".to_string(), "r-gamma".to_string()],
+            "out-of-scope g:2 manuallyCardSort must remain intact after Hide All"
         );
         let (_, visible_after, _) = crate::database::resolve_grouped_view_buckets(
             &after_hide.views[0],
@@ -2078,7 +2102,7 @@ mod tests {
             "Beta (g:2) must remain visible after clearing search"
         );
 
-        // Single-step Undo restores g:1 and Ungroups to unhidden.
+        // Single-step Undo restores g:1 and Ungroups to unhidden while keeping g:2's sort order.
         page1.undo().unwrap();
         let after_undo = db_data(&page1);
         assert!(
@@ -2087,21 +2111,27 @@ mod tests {
                 .iter()
                 .all(|gp| !gp.hide)
         );
+        assert_eq!(
+            after_undo.views[0]
+                .group_properties
+                .iter()
+                .find(|gp| gp.key == "g:2")
+                .unwrap()
+                .manually_card_sort,
+            vec!["r-beta".to_string(), "r-gamma".to_string()]
+        );
 
         // Case 2: Only g:2 is explicitly hidden beforehand (with custom card sort).
         // Searching "Alpha" keeps all in-scope panel groups unhidden -> bulk button is Hide All
         // (is_all_shown == true), and neither Hide All nor Show All alters g:2's hide or order.
-        let mut page2 = seed_number_table();
+        let mut page2 = seed_number_table(json!([
+            {
+                "key": "g:2",
+                "hide": true,
+                "manuallyCardSort": ["r-beta", "r-gamma"]
+            }
+        ]));
         let mut flow2 = DatabaseFlowState::default();
-        assert!(dispatch(
-            &mut page2,
-            &mut flow2,
-            Hit::View(DatabaseViewAction::SetGroupHidden {
-                group_key: "g:2".into(),
-                hidden: true,
-            }),
-            100,
-        ));
         flow2.set_search_query("db1", "Alpha");
         let d2 = db_data(&page2);
         let panel2 =
@@ -2119,13 +2149,26 @@ mod tests {
             Hit::View(DatabaseViewAction::SetAllGroupsHidden { hidden: true }),
             210,
         ));
-        assert!(
-            db_data(&page2).views[0]
-                .group_properties
-                .iter()
-                .find(|gp| gp.key == "g:2")
-                .unwrap()
-                .hide
+        let d2_hidden = db_data(&page2);
+        for key in ["g:1", "Ungroups"] {
+            assert!(
+                d2_hidden.views[0]
+                    .group_properties
+                    .iter()
+                    .any(|gp| gp.key == key && gp.hide),
+                "in-scope {key} must be marked hidden by Hide All under search"
+            );
+        }
+        let g2_hidden = d2_hidden.views[0]
+            .group_properties
+            .iter()
+            .find(|gp| gp.key == "g:2")
+            .unwrap();
+        assert!(g2_hidden.hide);
+        assert_eq!(
+            g2_hidden.manually_card_sort,
+            vec!["r-beta".to_string(), "r-gamma".to_string()],
+            "out-of-scope g:2 manuallyCardSort must remain intact after Hide All"
         );
         assert!(dispatch(
             &mut page2,
@@ -2134,14 +2177,28 @@ mod tests {
             220,
         ));
         let d2_final = db_data(&page2);
+        for key in ["g:1", "Ungroups"] {
+            assert!(
+                !d2_final.views[0]
+                    .group_properties
+                    .iter()
+                    .any(|gp| gp.key == key && gp.hide),
+                "in-scope {key} must be unhidden by Show All under search"
+            );
+        }
+        let g2_final = d2_final.views[0]
+            .group_properties
+            .iter()
+            .find(|gp| gp.key == "g:2")
+            .unwrap();
         assert!(
-            d2_final.views[0]
-                .group_properties
-                .iter()
-                .find(|gp| gp.key == "g:2")
-                .unwrap()
-                .hide,
+            g2_final.hide,
             "Show All under search must NOT unhide out-of-scope g:2"
+        );
+        assert_eq!(
+            g2_final.manually_card_sort,
+            vec!["r-beta".to_string(), "r-gamma".to_string()],
+            "out-of-scope g:2 manuallyCardSort must remain intact after Show All"
         );
         // Clearing search & reopening GroupSetting still shows g:2 explicitly hidden.
         flow2.set_search_query("db1", "");

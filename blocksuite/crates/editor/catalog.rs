@@ -1004,9 +1004,9 @@ pub enum Key {
     EditorElementToolbarMindmapLayoutRight = 525,
     /// `editor.element_toolbar.more`: More
     EditorElementToolbarMore = 526,
-    /// `editor.element_toolbar.more.bring_forward`: Bring forward
+    /// `editor.element_toolbar.more.bring_forward`: Bring Forward
     EditorElementToolbarMoreBringForward = 527,
-    /// `editor.element_toolbar.more.bring_to_front`: Bring to front
+    /// `editor.element_toolbar.more.bring_to_front`: Bring to Front
     EditorElementToolbarMoreBringToFront = 528,
     /// `editor.element_toolbar.more.copy_as_image`: Copy as image
     EditorElementToolbarMoreCopyAsImage = 529,
@@ -1028,9 +1028,9 @@ pub enum Key {
     EditorElementToolbarMoreOpenInSplitView = 537,
     /// `editor.element_toolbar.more.open_this_doc`: Open this doc
     EditorElementToolbarMoreOpenThisDoc = 538,
-    /// `editor.element_toolbar.more.send_backward`: Send backward
+    /// `editor.element_toolbar.more.send_backward`: Send Backward
     EditorElementToolbarMoreSendBackward = 539,
-    /// `editor.element_toolbar.more.send_to_back`: Send to back
+    /// `editor.element_toolbar.more.send_to_back`: Send to Back
     EditorElementToolbarMoreSendToBack = 540,
     /// `editor.element_toolbar.more.turn_into_linked_doc`: Turn into linked doc
     EditorElementToolbarMoreTurnIntoLinkedDoc = 541,
@@ -1174,11 +1174,11 @@ pub enum Key {
     EditorImageLightboxZoomIn = 617,
     /// `editor.image_lightbox.zoom_out`: Zoom out
     EditorImageLightboxZoomOut = 618,
-    /// `editor.image_toolbar.align_center`: Align Center
+    /// `editor.image_toolbar.align_center`: Align center
     EditorImageToolbarAlignCenter = 619,
-    /// `editor.image_toolbar.align_left`: Align Left
+    /// `editor.image_toolbar.align_left`: Align left
     EditorImageToolbarAlignLeft = 620,
-    /// `editor.image_toolbar.align_right`: Align Right
+    /// `editor.image_toolbar.align_right`: Align right
     EditorImageToolbarAlignRight = 621,
     /// `editor.image_toolbar.turn_into_card_view`: Turn into card view
     EditorImageToolbarTurnIntoCardView = 622,
@@ -2575,8 +2575,8 @@ const TEXT_EN: &str = concat!(
     "Radial\0",
     "Right\0",
     "More\0",
-    "Bring forward\0",
-    "Bring to front\0",
+    "Bring Forward\0",
+    "Bring to Front\0",
     "Copy as image\0",
     "Copy link to element\0",
     "Create linked doc\0",
@@ -2587,8 +2587,8 @@ const TEXT_EN: &str = concat!(
     "Open in new tab\0",
     "Open in split view\0",
     "Open this doc\0",
-    "Send backward\0",
-    "Send to back\0",
+    "Send Backward\0",
+    "Send to Back\0",
     "Turn into linked doc\0",
     "Box shadow\0",
     "Film shadow\0",
@@ -2667,9 +2667,9 @@ const TEXT_EN: &str = concat!(
     "{percent}%\0",
     "Zoom in\0",
     "Zoom out\0",
-    "Align Center\0",
-    "Align Left\0",
-    "Align Right\0",
+    "Align center\0",
+    "Align left\0",
+    "Align right\0",
     "Turn into card view\0",
     "Attachment\0",
     "Back\0",

@@ -954,7 +954,7 @@ mod tests {
         // Clicking both host contrib and built-in image toolbar chips dismisses the tooltip.
         for (button_id, expected_label) in [
             ("overlay.image_toolbar.contrib.inspect", "Inspect"),
-            ("overlay.image_toolbar.align_center", "Align Center"),
+            ("overlay.image_toolbar.align_center", "Align center"),
         ] {
             let b = element(&selected, button_id).bounds;
             session.pointer(b.x + b.width * 0.5, b.y + b.height * 0.5, false);
