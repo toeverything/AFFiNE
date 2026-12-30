@@ -49,6 +49,7 @@ pub enum EmbedToolbarAction {
     /// Copy the `?mode=edgeless` link to the whiteboard element of an `affine:surface-ref`.
     CopyOriginalLink,
     Duplicate,
+    Reload,
     Delete,
 }
 

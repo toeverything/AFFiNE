@@ -191,7 +191,8 @@ pub(crate) struct MindmapDrag {
 }
 
 pub use overlays::{
-    ImportDocCompletion, ImportDocHandler, MentionInsertedEvent, MentionInsertedHandler,
+    ImportDocCompletion, ImportDocHandler, LinkPreviewCompletion, LinkPreviewHandler,
+    LinkPreviewResult, MentionInsertedEvent, MentionInsertedHandler,
 };
 pub(crate) use touch_interaction::{
     ModalTouchTarget, PopoverFlingTarget, TouchStart, TouchStrokeOwner, TouchStrokes,
@@ -280,6 +281,9 @@ pub struct PlaygroundView {
     pub(crate) on_active_doc_changed: Option<Box<dyn FnMut(&str)>>,
     on_invite_members: Option<InviteMembersHandler>,
     pub(crate) on_import_doc: Option<ImportDocHandler>,
+    pub(crate) on_link_preview: Option<LinkPreviewHandler>,
+    pub(crate) reloading_link_previews: HashMap<String, u64>,
+    pub(crate) link_preview_seq: u64,
     pub(crate) on_mention_inserted: Option<MentionInsertedHandler>,
     on_open_doc_info: Option<Box<dyn FnMut(&str)>>,
     pub(crate) blob_fetches: BTreeMap<String, BlobFetchState>,
@@ -480,6 +484,9 @@ impl PlaygroundView {
             on_active_doc_changed: None,
             on_invite_members: None,
             on_import_doc: None,
+            on_link_preview: None,
+            reloading_link_previews: HashMap::new(),
+            link_preview_seq: 0,
             on_mention_inserted: None,
             on_open_doc_info: None,
             blob_fetches: BTreeMap::new(),

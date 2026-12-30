@@ -54,17 +54,20 @@ use std::{
 use affine_client::{
     host::PlatformKind,
     remote::{
-        BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, PublicDocAddress, PublicDocBlob,
-        PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
+        BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, LinkPreview, LinkPreviewPort,
+        PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
+        RemoteFuture,
     },
 };
-use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind, read_account_avatar};
+use affine_compat_v027::{
+    CompatV027Adapter, CompatV027PublicReader, api_client::ApiClientKind, read_account_avatar,
+};
 use affine_desktop::{
     DesktopShellView,
     cloud::{
-        CatalogPorts, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
+        CanonicalOrigin, CatalogPorts, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
         DesktopCredentialCipher, DesktopFileCredentialVault, DesktopReleaseChannel, DocFactsPorts,
-        StreamPorts,
+        LinkPreviewPorts, StreamPorts,
     },
 };
 use anyhow::{Context as _, Result};
@@ -199,6 +202,17 @@ impl NativeCloud {
         Rc::new(move || Box::new(bearer_ports(&http, &shared)) as Box<dyn CatalogPort>)
     }
 
+    /// Uncredentialed link preview ports for bookmark and external embed reloads.
+    fn link_preview_ports(&self) -> LinkPreviewPorts {
+        let http = self.http.clone();
+        let installation_id = self.shared.installation_id.clone();
+        Rc::new(move || {
+            let adapter =
+                ports::native_adapter(NativeHttp(http.clone()), installation_id.clone(), unix_ms());
+            Box::new(NativeLinkPreviewPort(adapter)) as Box<dyn LinkPreviewPort>
+        })
+    }
+
     /// Give `shell` its cloud accounts, collaboration ports, and replica clock.
     pub fn attach(
         &self,
@@ -261,6 +275,7 @@ impl NativeCloud {
                 })),
                 workspace_blob_ports: Some(blob_ports.clone()),
                 stream_ports: Some(stream_ports),
+                link_preview_ports: Some(self.link_preview_ports()),
                 opaque_events: Some(shared.opaque_events.clone()),
             },
             cx,
@@ -297,6 +312,20 @@ impl NativeCloud {
     /// Write the edits of every cloud workspace and close their replicas.
     pub fn close(&self) -> affine_client::ClientResult<()> {
         self.shared.close_all()
+    }
+}
+
+/// Uncredentialed link preview port over the native desktop HTTP transport.
+struct NativeLinkPreviewPort(CompatV027Adapter<NativeHttp>);
+
+impl LinkPreviewPort for NativeLinkPreviewPort {
+    fn fetch_link_preview<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        url: &'a str,
+    ) -> RemoteFuture<'a, LinkPreview> {
+        self.0.set_now_ms(unix_ms());
+        self.0.fetch_link_preview(origin, url)
     }
 }
 

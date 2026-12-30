@@ -494,6 +494,9 @@ impl PlaygroundView {
                     cx,
                 );
             }
+            EmbedToolbarAction::Reload => {
+                self.reload_link_preview_block(block_id, cx);
+            }
             EmbedToolbarAction::Copy => {
                 let _ = self.execute_block_menu_action(block_id, BlockMenuAction::Copy, window, cx);
             }

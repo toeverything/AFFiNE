@@ -80,6 +80,7 @@ pub(super) fn create_mobile_playground(
         let mut pv = PlaygroundView::with_options(options, cx);
         pv.set_doc_directory(Box::new(MobileShellDocDirectory::new(shared)));
         super::mentions::bind_mention_handler(&mut pv, &shell, &open_shared);
+        super::link_preview::bind_editor_link_preview_handler(&mut pv, &shell);
         super::page_directory::bind_open_doc_events(&mut pv, &shell, open_shared);
         super::notices::bind_editor_notices(&mut pv, scope, shell, cx);
         pv

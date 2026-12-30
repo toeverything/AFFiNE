@@ -35,6 +35,20 @@ pub struct EdgelessMoreDocActions {
     pub scroll_y: f32,
 }
 
+pub(super) fn surface_block_can_reload(
+    kind: SurfaceBlockKind,
+    can_reload_attachment: bool,
+    can_reload_link_preview: bool,
+) -> bool {
+    match kind {
+        SurfaceBlockKind::Attachment => can_reload_attachment,
+        SurfaceBlockKind::Bookmark | SurfaceBlockKind::ExternalEmbed => can_reload_link_preview,
+        SurfaceBlockKind::EmbedLinkedDoc
+        | SurfaceBlockKind::EmbedSyncedDoc
+        | SurfaceBlockKind::Image => false,
+    }
+}
+
 const MENU_MIN_W: f32 = 220.0;
 const ROW_H: f32 = 30.0;
 const TOUCH_ROW_H: f32 = 44.0;
@@ -238,15 +252,7 @@ pub(super) fn build_more_menu<V: EdgelessElementToolbarHost>(
         destructive: false,
     });
     if let Some(sb) = &summary.surface_block {
-        let can_reload = match sb.kind {
-            SurfaceBlockKind::Attachment => can_reload_attachment,
-            SurfaceBlockKind::Bookmark
-            | SurfaceBlockKind::EmbedLinkedDoc
-            | SurfaceBlockKind::EmbedSyncedDoc
-            | SurfaceBlockKind::ExternalEmbed => true,
-            SurfaceBlockKind::Image => false,
-        };
-        if can_reload {
+        if surface_block_can_reload(sb.kind, can_reload_attachment, sb.can_reload_link_preview) {
             clip_section.push(MoreMenuItem {
                 id: "reload",
                 label: Key::EditorCommonReload.t(locale),
@@ -632,5 +638,54 @@ mod tests {
             thumb_y >= MENU_PAD && thumb_y + thumb_h <= 34.0 - MENU_PAD + 0.5,
             "thumb_y={thumb_y}, thumb_h={thumb_h}"
         );
+    }
+
+    #[test]
+    fn surface_block_reload_matrix_matches_js_0275() {
+        assert!(surface_block_can_reload(
+            SurfaceBlockKind::Bookmark,
+            false,
+            true
+        ));
+        assert!(!surface_block_can_reload(
+            SurfaceBlockKind::Bookmark,
+            false,
+            false
+        ));
+        assert!(surface_block_can_reload(
+            SurfaceBlockKind::ExternalEmbed,
+            false,
+            true
+        ));
+        assert!(!surface_block_can_reload(
+            SurfaceBlockKind::ExternalEmbed,
+            false,
+            false
+        ));
+        assert!(!surface_block_can_reload(
+            SurfaceBlockKind::EmbedLinkedDoc,
+            true,
+            true
+        ));
+        assert!(!surface_block_can_reload(
+            SurfaceBlockKind::EmbedSyncedDoc,
+            true,
+            true
+        ));
+        assert!(!surface_block_can_reload(
+            SurfaceBlockKind::Image,
+            true,
+            true
+        ));
+        assert!(!surface_block_can_reload(
+            SurfaceBlockKind::Attachment,
+            false,
+            true
+        ));
+        assert!(surface_block_can_reload(
+            SurfaceBlockKind::Attachment,
+            true,
+            false
+        ));
     }
 }

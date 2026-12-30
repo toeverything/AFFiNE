@@ -18,6 +18,8 @@ mod view_embed_controls;
 mod view_embed_toolbar;
 mod view_format_bar;
 mod view_link_popup;
+mod view_link_preview;
+pub use view_link_preview::{LinkPreviewCompletion, LinkPreviewHandler, LinkPreviewResult};
 mod view_linked_doc;
 pub use view_linked_doc::{
     ImportDocCompletion, ImportDocHandler, MentionInsertedEvent, MentionInsertedHandler,
@@ -63,6 +65,8 @@ mod tests_image_hover_and_loading;
 mod tests_inline_caption_and_code_toolbar;
 #[cfg(test)]
 mod tests_link_popup_and_block_submenus;
+#[cfg(test)]
+mod tests_link_preview_reload;
 #[cfg(test)]
 mod tests_measured_dropdowns;
 #[cfg(test)]

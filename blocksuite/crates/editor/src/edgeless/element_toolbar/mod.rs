@@ -164,6 +164,7 @@ pub struct SurfaceBlockToolbarSummary {
     pub is_embed_view: bool,
     pub can_toggle_view: bool,
     pub can_download: bool,
+    pub can_reload_link_preview: bool,
     pub scale_percent: Option<i32>,
     pub rotate_deg: f32,
 }

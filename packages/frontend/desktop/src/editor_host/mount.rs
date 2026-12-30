@@ -250,6 +250,7 @@ impl DesktopEditorHost {
                 });
             }
             let import_shell = shell.clone();
+            crate::cloud::link_preview_ops::bind_editor_link_preview_handler(view, shell.clone());
             view.set_import_doc_handler(Some(Box::new(move |on_imported, window, app| {
                 let shell = import_shell.clone();
                 window.defer(app, move |window, app| {

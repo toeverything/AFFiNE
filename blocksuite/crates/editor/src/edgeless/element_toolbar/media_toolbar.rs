@@ -190,6 +190,14 @@ pub(super) fn summarize_surface_block(
         ),
         _ => return None,
     };
+    let can_reload_link_preview = match &node.content {
+        BlockContent::Bookmark { url, .. } => !url.trim().is_empty(),
+        BlockContent::ExternalEmbed { kind, url, .. } => {
+            *kind != blocksuite_playground_doc::read::ExternalEmbedKind::Html
+                && !url.trim().is_empty()
+        }
+        _ => false,
+    };
     Some(SurfaceBlockToolbarSummary {
         block_id: node.id.clone(),
         kind,
@@ -200,6 +208,7 @@ pub(super) fn summarize_surface_block(
         is_embed_view,
         can_toggle_view,
         can_download,
+        can_reload_link_preview,
         scale_percent,
         rotate_deg,
     })

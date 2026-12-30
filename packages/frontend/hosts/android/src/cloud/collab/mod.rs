@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use affine_client::remote::{
     AccountProfile, ByteStream, ByteStreamPort, CatalogPort, CommentsPort, DocHistoryPort,
-    DocPublicationPort, NotificationsPort, Quota, RemoteError, RemoteFuture, RemoteWorkspace,
-    ServerProbe, ServerProbePort, StreamRequest, WorkspaceMembersPort,
+    DocPublicationPort, LinkPreview, LinkPreviewPort, NotificationsPort, Quota, RemoteError,
+    RemoteFuture, RemoteWorkspace, ServerProbe, ServerProbePort, StreamRequest,
+    WorkspaceMembersPort,
 };
 use affine_compat_v027::CompatV027Adapter;
 use affine_mobile::state::MobileCloudHost;
@@ -226,6 +227,20 @@ impl ByteStreamPort for AndroidCloudMobileHost {
     }
 }
 
+impl LinkPreviewPort for AndroidCloudMobileHost {
+    fn fetch_link_preview<'a>(
+        &'a mut self,
+        origin: &'a CanonicalOrigin,
+        url: &'a str,
+    ) -> RemoteFuture<'a, LinkPreview> {
+        let origin = origin.clone();
+        let url = url.to_owned();
+        self.run_unscoped(move |adapter| {
+            Box::pin(async move { adapter.fetch_link_preview(&origin, &url).await })
+        })
+    }
+}
+
 /// Builds the default Android collaboration host wired to the active `CloudRuntime`.
 pub fn active_mobile_cloud_host() -> Box<dyn MobileCloudHost> {
     Box::new(AndroidCloudMobileHost::active())
@@ -233,6 +248,11 @@ pub fn active_mobile_cloud_host() -> Box<dyn MobileCloudHost> {
 
 /// Builds a [`ByteStreamPort`] wired to the active `CloudRuntime`.
 pub fn active_byte_stream_port() -> Box<dyn ByteStreamPort> {
+    Box::new(AndroidCloudMobileHost::active())
+}
+
+/// Builds an uncredentialed [`LinkPreviewPort`] wired to the active `CloudRuntime`.
+pub fn active_link_preview_port() -> Box<dyn LinkPreviewPort> {
     Box::new(AndroidCloudMobileHost::active())
 }
 

@@ -118,6 +118,7 @@
   "editor.common.italic": "Italic",
   "editor.common.link": "Link",
   "editor.common.link_copied": "Link copied",
+  "editor.common.link_preview_failed": "Failed to reload link preview",
   "editor.common.loading": "Loading",
   "editor.common.more": "More",
   "editor.common.next": "Next",

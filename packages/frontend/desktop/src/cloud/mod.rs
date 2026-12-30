@@ -21,6 +21,7 @@ mod last_workspace;
 mod last_workspace_tests;
 mod leave_ops;
 mod license_ops;
+pub(crate) mod link_preview_ops;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
 mod members_ops;
@@ -65,7 +66,8 @@ pub(crate) const PRO_CONTACT_URL: &str =
 pub use collab::{
     CatalogPorts, DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
     DocFactsPorts, HistoryModalState, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
-    MembersPanelState, PreparedLocalCopy, SharePublishState, StreamPorts, WorkspaceBlobPorts,
+    LinkPreviewPorts, MembersPanelState, PreparedLocalCopy, SharePublishState, StreamPorts,
+    WorkspaceBlobPorts,
 };
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopSignInAction};
 pub use deployment::DesktopReleaseChannel;

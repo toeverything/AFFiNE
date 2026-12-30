@@ -1,5 +1,6 @@
 //! The `More` menu of `overlay.embed_toolbar`: the block clipboard rows, then `Delete`.
 
+use blocksuite_playground_doc::read::{BlockContent, ExternalEmbedKind};
 use ui::{AnyElement, Context, prelude::*};
 
 use crate::{block_flow::FlowRect, i18n::Key, theme::Palette};
@@ -66,6 +67,35 @@ impl Overlays {
                 palette,
                 cx,
             ));
+        }
+        let can_reload = scene
+            .snapshot
+            .block(block_id)
+            .is_some_and(|node| match &node.content {
+                BlockContent::ExternalEmbed { kind, url, .. } => {
+                    *kind != ExternalEmbedKind::Html && !url.trim().is_empty()
+                }
+                _ => false,
+            });
+        if can_reload {
+            panel = panel
+                .child(menu_horizontal_separator(palette))
+                .child(toolbar_menu_row(
+                    "embed-more-reload",
+                    ui::snap_id!("overlay.embed_toolbar.more.reload"),
+                    ui::snap_id!("overlay.embed_toolbar.more_menu"),
+                    Key::EditorCommonReload.t(scene.locale),
+                    toolbar_menu_icon(&ui_tokens::icons::RESET, MenuActionVariant::Normal, palette),
+                    false,
+                    MenuActionVariant::Normal,
+                    true,
+                    OverlayEvent::EmbedToolbarAction {
+                        block_id: block_id.to_owned(),
+                        action: EmbedToolbarAction::Reload,
+                    },
+                    palette,
+                    cx,
+                ));
         }
         panel = panel.child(menu_horizontal_separator(palette));
         panel = panel.child(toolbar_menu_row(

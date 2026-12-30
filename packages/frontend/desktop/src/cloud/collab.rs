@@ -8,9 +8,9 @@ use affine_client::{
     remote::{
         BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, CommentsPort, DocHistoryEntry,
         DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
-        InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberQuery,
-        NotificationsPort, OpaqueEventHub, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities,
-        WorkspaceMember, WorkspaceMembersPort,
+        InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, LinkPreviewPort,
+        MemberInviteStatus, MemberQuery, NotificationsPort, OpaqueEventHub, PublicDocReader,
+        RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -63,6 +63,9 @@ pub type CatalogPorts = Rc<dyn Fn() -> Box<dyn CatalogPort>>;
 
 /// Makes a workspace blob port for each avatar download.
 pub type WorkspaceBlobPorts = Rc<dyn Fn() -> Box<dyn BlobPort>>;
+
+/// Makes an uncredentialed link preview port for bookmark and external embed reloads.
+pub type LinkPreviewPorts = Rc<dyn Fn() -> Box<dyn LinkPreviewPort>>;
 
 /// The documents and files of a local copy that the shell and its session do not hold.
 #[derive(Default)]
@@ -131,6 +134,8 @@ pub struct DesktopCollabPorts {
     pub workspace_blob_ports: Option<WorkspaceBlobPorts>,
     /// The streamed responses that an app root reads through `WindowContributions`.
     pub stream_ports: Option<StreamPorts>,
+    /// Uncredentialed link preview ports for bookmark and external embed reloads.
+    pub link_preview_ports: Option<LinkPreviewPorts>,
     /// The custom events of the workspace connections, which an app root reads through
     /// `WindowContributions`.
     pub opaque_events: Option<OpaqueEventHub>,
@@ -161,6 +166,7 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) workspace_profile_store: Option<Rc<dyn super::WorkspaceProfileStore>>,
     pub(crate) workspace_blob_ports: Option<WorkspaceBlobPorts>,
     pub(crate) stream_ports: Option<StreamPorts>,
+    pub(crate) link_preview_ports: Option<LinkPreviewPorts>,
     pub(crate) opaque_events: Option<OpaqueEventHub>,
     pub(crate) catalog_changes: BTreeMap<(AccountScope, String), Option<RemoteWorkspace>>,
     pub(crate) catalog_observer: Option<ui::Subscription>,

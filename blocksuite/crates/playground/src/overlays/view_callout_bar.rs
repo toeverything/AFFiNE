@@ -345,6 +345,9 @@ impl PlaygroundView {
                     }
                 }
             }
+            BookmarkToolbarAction::Reload => {
+                self.reload_link_preview_block(block_id, cx);
+            }
             BookmarkToolbarAction::Duplicate => {
                 if !self.page_readonly
                     && let Err(error) = self.execute_block_menu_action(

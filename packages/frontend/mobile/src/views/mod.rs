@@ -24,6 +24,7 @@ pub(crate) mod journal_activity_sheet;
 mod journal_conflicts;
 mod journal_date_strip;
 mod journals;
+mod link_preview;
 mod media_ingest;
 mod members_sheet;
 mod mentions;
@@ -70,6 +71,7 @@ pub(crate) use journals::{
     format_local_ms, journal_day_start_ms, journal_month_viewport_height, month_weeks,
     shift_iso_date, shift_iso_month, week_days_for_date,
 };
+pub use link_preview::LinkPreviewPorts;
 #[cfg(not(target_family = "wasm"))]
 pub use native_media::MAX_PICKED_MEDIA_BYTES;
 pub use page_editor::NativeSelectionUi;
@@ -178,6 +180,7 @@ pub struct MobileShellView {
     pub(in crate::views) journal_swipe: journals::JournalSwipe,
     sheet_gesture: sheet_motion::SheetGesture,
     pub(crate) public_reader: Option<crate::public_reader::SharedPublicReader>,
+    pub(crate) link_preview_ports: Option<LinkPreviewPorts>,
     #[cfg(not(target_family = "wasm"))]
     native_media: native_media::NativeMedia,
     native_export: native_export::NativeExport,
@@ -248,6 +251,7 @@ impl MobileShellView {
             journal_swipe: journals::JournalSwipe::default(),
             sheet_gesture: sheet_motion::SheetGesture::default(),
             public_reader: None,
+            link_preview_ports: None,
             #[cfg(not(target_family = "wasm"))]
             native_media: native_media::NativeMedia::default(),
             native_export: native_export::NativeExport::default(),

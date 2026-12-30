@@ -103,12 +103,19 @@ impl<T: RawStreamTransport> LinkPreviewPort for CompatV027Adapter<T> {
             let now_ms = self.now_ms;
             let mut stream = self.transport.open_stream(request).await?;
             if !(200..300).contains(&stream.status) {
-                let response = RawHttpResponse {
-                    status: stream.status,
-                    headers: std::mem::take(&mut stream.headers),
-                    body: error_body(&mut stream).await,
+                let status = stream.status;
+                let headers = std::mem::take(&mut stream.headers);
+                let body = if matches!(status, 408 | 429 | 500..=599) {
+                    Vec::new()
+                } else {
+                    error_body(&mut stream).await
                 };
                 drop(stream);
+                let response = RawHttpResponse {
+                    status,
+                    headers,
+                    body,
+                };
                 return check_status(&response, now_ms).and(Err(protocol("Remote request failed")));
             }
             let mut body = Vec::new();
@@ -424,10 +431,67 @@ mod tests {
         );
         assert_eq!(
             limited_taken.get(),
-            1,
-            "error_body must stop after first 1 MiB chunk (<= 64 KiB retained)"
+            0,
+            "429 is decided by status/headers without reading body chunks"
         );
         assert!(limited_dropped.get(), "error stream must be dropped");
+
+        // 4. 429 + Retry-After with a never-resolving first chunk must not hang:
+        //    0 chunks read and stream immediately dropped.
+        struct PendingChunks {
+            taken: Rc<Cell<usize>>,
+            dropped: Rc<Cell<bool>>,
+        }
+        impl Drop for PendingChunks {
+            fn drop(&mut self) {
+                self.dropped.set(true);
+            }
+        }
+        impl ChunkSource for PendingChunks {
+            fn next_chunk(&mut self) -> RemoteFuture<'_, Option<Vec<u8>>> {
+                self.taken.set(self.taken.get() + 1);
+                Box::pin(std::future::pending())
+            }
+        }
+        struct Pending429Transport {
+            taken: Rc<Cell<usize>>,
+            dropped: Rc<Cell<bool>>,
+        }
+        impl RawStreamTransport for Pending429Transport {
+            fn open_stream(&mut self, _request: RawHttpRequest) -> RemoteFuture<'_, ByteStream> {
+                let taken = self.taken.clone();
+                let dropped = self.dropped.clone();
+                Box::pin(async move {
+                    Ok(ByteStream::new(
+                        429,
+                        vec![("retry-after".into(), "10".into())],
+                        Box::new(PendingChunks { taken, dropped }),
+                    ))
+                })
+            }
+        }
+        let pending_taken = Rc::new(Cell::new(0));
+        let pending_dropped = Rc::new(Cell::new(false));
+        let mut pending_adapter = CompatV027Adapter::new(
+            Pending429Transport {
+                taken: pending_taken.clone(),
+                dropped: pending_dropped.clone(),
+            },
+            native_client(NativePlatform::Electron),
+            1_000,
+        );
+        let err = pending_adapter
+            .fetch_link_preview(&origin, "https://example.com")
+            .await
+            .expect_err("429 with pending first chunk must resolve immediately");
+        assert_eq!(
+            err,
+            RemoteError::RateLimited {
+                retry_after_ms: Some(10_000),
+            }
+        );
+        assert_eq!(pending_taken.get(), 0);
+        assert!(pending_dropped.get());
     }
 
     #[tokio::test]

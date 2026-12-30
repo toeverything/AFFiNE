@@ -96,6 +96,7 @@ pub enum BookmarkToolbarAction {
     ConvertToEmbed,
     SetStyle(BookmarkCardStyle),
     Caption,
+    Reload,
     Duplicate,
     Delete,
 }
@@ -591,6 +592,30 @@ impl Overlays {
                     palette,
                     cx,
                 ));
+            }
+            if !url.trim().is_empty() {
+                panel = panel
+                    .child(menu_horizontal_separator(palette))
+                    .child(toolbar_menu_row(
+                        "bm-more-reload",
+                        ui::snap_id!("overlay.bookmark_toolbar.reload"),
+                        ui::snap_id!("overlay.bookmark_toolbar.more_menu"),
+                        Key::EditorCommonReload.t(scene.locale),
+                        toolbar_menu_icon(
+                            &ui_tokens::icons::RESET,
+                            MenuActionVariant::Normal,
+                            palette,
+                        ),
+                        false,
+                        MenuActionVariant::Normal,
+                        true,
+                        OverlayEvent::BookmarkToolbarAction {
+                            block_id: block_id_owned.clone(),
+                            action: BookmarkToolbarAction::Reload,
+                        },
+                        palette,
+                        cx,
+                    ));
             }
             panel = panel.child(menu_horizontal_separator(palette));
             panel = panel.child(toolbar_menu_row(

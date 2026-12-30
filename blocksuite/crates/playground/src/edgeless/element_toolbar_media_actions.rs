@@ -480,6 +480,14 @@ impl PlaygroundView {
             cx.notify();
             return;
         }
+        if matches!(
+            &node.content,
+            BlockContent::Bookmark { .. } | BlockContent::ExternalEmbed { .. }
+        ) {
+            self.reload_link_preview_block(block_id, cx);
+            cx.notify();
+            return;
+        }
         let source_id = match &node.content {
             BlockContent::Image { source_id, .. } if !source_id.is_empty() => {
                 Some(source_id.clone())

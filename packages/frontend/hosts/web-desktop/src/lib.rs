@@ -139,19 +139,19 @@ mod mount {
         doc_sync::SyncWake,
         host::PlatformKind,
         remote::{
-            BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, OpaqueEventHub,
-            PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
-            RemoteFuture,
+            BlobManagementPort, BlobPort, ByteStreamPort, CatalogPort, LinkPreview,
+            LinkPreviewPort, OpaqueEventHub, PublicDocAddress, PublicDocBlob, PublicDocBundle,
+            PublicDocHead, PublicDocReader, RemoteFuture,
         },
     };
     use affine_compat_v027::{
-        CompatV027PublicReader, api_client::ApiClientKind, read_account_avatar,
-        sync::is_reserved_event,
+        CompatV027Adapter, CompatV027PublicReader, api_client::ApiClientKind, http::HttpClient,
+        read_account_avatar, sync::is_reserved_event,
     };
     use affine_desktop::{
         cloud::{
             CanonicalOrigin, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
-            DesktopReleaseChannel, DocFactsPorts, StreamPorts,
+            DesktopReleaseChannel, DocFactsPorts, LinkPreviewPorts, StreamPorts,
         },
         wasm_entry::{WebDesktopHost, WebDesktopStore, mount_web_desktop_with_configure},
     };
@@ -169,6 +169,19 @@ mod mount {
     };
 
     struct WebPublicReader(CompatV027PublicReader<WebHttpTransport>);
+
+    struct WebLinkPreviewPort(CompatV027Adapter<crate::http_transport::WebHttp>);
+
+    impl LinkPreviewPort for WebLinkPreviewPort {
+        fn fetch_link_preview<'a>(
+            &'a mut self,
+            origin: &'a CanonicalOrigin,
+            url: &'a str,
+        ) -> RemoteFuture<'a, LinkPreview> {
+            self.0.set_now_ms(js_sys::Date::now() as i64);
+            self.0.fetch_link_preview(origin, url)
+        }
+    }
 
     impl PublicDocReader for WebPublicReader {
         fn head_public_doc<'a>(
@@ -293,6 +306,25 @@ mod mount {
                 let mut doc_facts_ports = None;
                 let mut mention_members_port = None;
                 if let Some(transport) = transport {
+                    if let Ok(preview_origin) = origin.as_ref() {
+                        let omit_transport = transport.clone();
+                        let preview_origin = preview_origin.clone();
+                        let link_preview_ports: LinkPreviewPorts = Rc::new(move || {
+                            let http = crate::http_transport::WebHttp {
+                                transport: omit_transport.clone(),
+                                account: Rc::new(std::cell::RefCell::new(None)),
+                                abort_on_drop: true,
+                            };
+                            Box::new(WebLinkPreviewPort(CompatV027Adapter::new(
+                                http,
+                                HttpClient::Web {
+                                    origin: preview_origin.clone(),
+                                },
+                                js_sys::Date::now() as i64,
+                            ))) as Box<dyn LinkPreviewPort>
+                        });
+                        ports.link_preview_ports = Some(link_preview_ports);
+                    }
                     let reader =
                         CompatV027PublicReader::new(transport, ApiClientKind::Web, now_ms as i64);
                     ports.public_reader = Some(Box::new(WebPublicReader(reader)));

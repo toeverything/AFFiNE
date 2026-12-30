@@ -15,7 +15,9 @@ mod vault;
 
 pub use affine_mobile_cloud::{callback, events};
 pub use callback::{AuthCallback, ParsedCallback, is_auth_callback, parse_auth_callback};
-pub use collab::{IosCloudMobileHost, active_byte_stream_port, active_mobile_cloud_host};
+pub use collab::{
+    IosCloudMobileHost, active_byte_stream_port, active_link_preview_port, active_mobile_cloud_host,
+};
 #[cfg(test)]
 pub(crate) use collab_dispatch::active_cloud_test_guard;
 pub use collab_dispatch::{active_opaque_events, active_public_doc_reader};
