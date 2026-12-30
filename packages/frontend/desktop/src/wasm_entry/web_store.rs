@@ -94,24 +94,19 @@ const WORKSPACE_REGISTRY_KEY: &str = "affine.desktop.workspaceRegistry";
 impl WebDesktopStore {
     /// The update frames that the store held at startup for each of `workspace_ids`.
     pub fn stored_workspaces(&self, workspace_ids: &[String]) -> StoredWorkspaces {
-        let mut stored: StoredWorkspaces = workspace_ids
-            .iter()
-            .map(|ws| {
-                let docs = self
-                    .doc_ids(ws)
-                    .into_iter()
-                    .map(|id| {
+        let mut stored: StoredWorkspaces =
+            affine_client::collect_btree_map(workspace_ids.iter().map(|ws| {
+                let docs =
+                    affine_client::collect_btree_map(self.doc_ids(ws).into_iter().map(|id| {
                         let frames = self
                             .doc_frames(ws, &id)
                             .iter()
                             .map(|f| f.to_vec())
                             .collect();
                         (id, frames)
-                    })
-                    .collect();
+                    }));
                 (ws.clone(), docs)
-            })
-            .collect();
+            }));
         if let Some(raw) = super::web_local_storage_get(WORKSPACE_REGISTRY_KEY) {
             stored.insert(
                 crate::workbench::LOCAL_REGISTRY_WORKSPACE_ID.to_owned(),
@@ -145,13 +140,10 @@ impl LocalDocStore for WebDesktopStore {
     }
 
     fn load_blobs(&self, workspace_id: &str) -> std::collections::BTreeMap<String, Arc<Vec<u8>>> {
-        self.blob_ids(workspace_id)
-            .into_iter()
-            .map(|id| {
-                let bytes = self.blob_bytes(workspace_id, &id).to_vec();
-                (id, Arc::new(bytes))
-            })
-            .collect()
+        affine_client::collect_btree_map(self.blob_ids(workspace_id).into_iter().map(|id| {
+            let bytes = self.blob_bytes(workspace_id, &id).to_vec();
+            (id, Arc::new(bytes))
+        }))
     }
 
     fn put_blob(&self, workspace_id: &str, blob_id: &str, bytes: &[u8]) -> anyhow::Result<()> {

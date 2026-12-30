@@ -218,7 +218,12 @@ fn menu_rows(
                     } else if !fcx.people.1 && store.active_workspace().kind == WorkspaceKind::Cloud
                     {
                         let mut creators: Vec<_> = store.member_labels().collect();
-                        creators.sort_by_key(|(id, label)| (*label, *id));
+                        affine_client::sort_slice_by(
+                            &mut creators,
+                            |(a_id, a_label), (b_id, b_label)| {
+                                (*a_label, *a_id).cmp(&(*b_label, *b_id))
+                            },
+                        );
                         let query = query.to_lowercase();
                         for (id, label) in creators {
                             if label.to_lowercase().contains(&query) {

@@ -237,7 +237,10 @@ impl EnableCloud {
         let remote_id = self.remote_id()?;
         let mut versions = source.doc_versions().await?;
         // The root goes first so that the server knows the pages before their bodies arrive.
-        versions.sort_by_key(|(key, _)| key != &self.local_workspace_id);
+        let local_workspace_id = &self.local_workspace_id;
+        crate::sort_slice_by(&mut versions, |(a, _), (b, _)| {
+            (a != local_workspace_id).cmp(&(b != local_workspace_id))
+        });
         let live: BTreeSet<String> = versions.iter().map(|(key, _)| key.clone()).collect();
         self.delete_removed(peer, &live, &remote_id, now_ms)?;
         let mut pushed = 0;

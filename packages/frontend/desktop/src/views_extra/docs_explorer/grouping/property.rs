@@ -101,7 +101,7 @@ pub(super) fn group_by_property(
         }
     }
     let mut buckets: Vec<_> = buckets.into_iter().collect();
-    buckets.sort_unstable_by_key(|(key, _)| *key);
+    affine_client::sort_slice_by(&mut buckets, |(a_key, _), (b_key, _)| a_key.cmp(b_key));
     let mut out: Vec<ExplorerGroup> = buckets
         .into_iter()
         .map(|(val, doc_ids)| ExplorerGroup {
@@ -112,11 +112,13 @@ pub(super) fn group_by_property(
         })
         .collect();
     if prop_type == "number" {
-        out.sort_by(|a, b| match (a.key.parse::<f64>(), b.key.parse::<f64>()) {
-            (Ok(na), Ok(nb)) => na.total_cmp(&nb).then_with(|| a.key.cmp(&b.key)),
-            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-            (Err(_), Err(_)) => a.key.cmp(&b.key),
+        affine_client::sort_slice_by(&mut out, |a, b| {
+            match (a.key.parse::<f64>(), b.key.parse::<f64>()) {
+                (Ok(na), Ok(nb)) => na.total_cmp(&nb).then_with(|| a.key.cmp(&b.key)),
+                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                (Err(_), Err(_)) => a.key.cmp(&b.key),
+            }
         });
     }
     if !empty.is_empty() {

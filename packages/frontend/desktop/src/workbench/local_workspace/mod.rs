@@ -162,10 +162,11 @@ impl LocalSession {
             session: Arc::new(Mutex::new(session)),
             pending: PendingUpdates::default(),
             blobs: RefCell::new(LocalBlobs {
-                submitted: submitted
-                    .iter()
-                    .map(|(source, bytes)| (source.clone(), Arc::downgrade(bytes)))
-                    .collect(),
+                submitted: affine_client::collect_btree_map(
+                    submitted
+                        .iter()
+                        .map(|(source, bytes)| (source.clone(), Arc::downgrade(bytes))),
+                ),
                 pending: StoredBlobs::new(),
                 paused: false,
             }),

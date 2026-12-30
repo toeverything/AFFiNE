@@ -285,20 +285,20 @@ pub fn property_table_revisions(db: &WorkspaceDb) -> (Option<u64>, Option<u64>) 
 /// Read the custom properties of a workspace and the text value of each document, in one
 /// pass over each table.
 pub fn read_property_columns(db: &WorkspaceDb) -> PropertyColumns {
-    let mut columns: PropertyColumns = db
-        .db_table(WorkspaceDbTableName::DocCustomPropertyInfo)
-        .and_then(|table| table.list_rows::<DocCustomPropertyInfoRow>().ok())
-        .into_iter()
-        .flatten()
-        .filter(|row| row.is_deleted != Some(true))
-        .map(|row| {
-            let column = PropertyColumn {
-                kind: PropertyKind::parse(&row.property_type),
-                values: BTreeMap::new(),
-            };
-            (row.id, column)
-        })
-        .collect();
+    let mut columns: PropertyColumns = crate::collect_btree_map(
+        db.db_table(WorkspaceDbTableName::DocCustomPropertyInfo)
+            .and_then(|table| table.list_rows::<DocCustomPropertyInfoRow>().ok())
+            .into_iter()
+            .flatten()
+            .filter(|row| row.is_deleted != Some(true))
+            .map(|row| {
+                let column = PropertyColumn {
+                    kind: PropertyKind::parse(&row.property_type),
+                    values: BTreeMap::new(),
+                };
+                (row.id, column)
+            }),
+    );
     let Some(table) = db
         .db_table(WorkspaceDbTableName::DocProperties)
         .filter(|_| !columns.is_empty())

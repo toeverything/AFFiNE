@@ -55,7 +55,7 @@ pub(super) struct Activity {
 /// Groups `(id, time, day)` entries by day. Each day lists its documents oldest first, and IDs
 /// break ties.
 fn by_day(mut entries: Vec<(String, i64, i64)>) -> DayIndex {
-    entries.sort_unstable_by(|(a, a_ms, a_day), (b, b_ms, b_day)| {
+    affine_client::sort_slice_by(&mut entries, |(a, a_ms, a_day), (b, b_ms, b_day)| {
         (a_day, a_ms, a).cmp(&(b_day, b_ms, b))
     });
     let mut days = Vec::new();

@@ -400,9 +400,7 @@ pub(super) fn encode(
         },
         blocks,
     };
-    let mut entries: Vec<_> = assets
-        .into_values()
-        .collect::<BTreeMap<_, _>>()
+    let mut entries: Vec<_> = affine_client::collect_btree_map(assets.into_values())
         .into_iter()
         .collect();
     let name = if title.is_empty() { "untitled" } else { title };

@@ -142,12 +142,9 @@ impl WorkspaceSession {
                     Ok(())
                 }
                 PeerSyncEvent::Inventory { timestamps } => {
-                    let timestamps = timestamps
-                        .iter()
-                        .filter_map(|(address, time)| {
-                            self.local_peer_id(address).map(|id| (id, *time))
-                        })
-                        .collect();
+                    let timestamps = crate::collect_btree_map(timestamps.iter().filter_map(
+                        |(address, time)| self.local_peer_id(address).map(|id| (id, *time)),
+                    ));
                     self.catalog_inventory(&timestamps, now_ms);
                     self.handle_doc_timestamps_loaded(&timestamps, now_ms);
                     Ok(())

@@ -195,7 +195,7 @@ impl DesktopDocStore {
         count(|work| work.row_builds += 1);
         let (rows, sources) = self.collect_database_backlinks(doc_id);
         let mut parents: Vec<&str> = rows.iter().map(|row| row.doc_id.as_str()).collect();
-        parents.sort_unstable();
+        affine_client::sort_slice(&mut parents);
         parents.dedup();
         let read = |db: &WorkspaceDb| {
             let mut templates = BTreeSet::new();
@@ -219,7 +219,7 @@ impl DesktopDocStore {
             .filter(|row| !flags.contains(&row.doc_id))
             .map(|row| (NameKey::new(&row.database_name), row))
             .collect();
-        rows.sort_by(|(a_key, _), (b_key, _)| a_key.cmp(b_key));
+        affine_client::sort_slice_by(&mut rows, |(a_key, _), (b_key, _)| a_key.cmp(b_key));
         let rows: Rc<[DatabaseBacklink]> = rows.into_iter().map(|(_, row)| row).collect();
         let keys: BTreeSet<&str> = rows.iter().map(|row| row.key.as_str()).collect();
         cache.cells.retain(|key, _| keys.contains(key.as_str()));

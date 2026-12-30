@@ -243,14 +243,12 @@ impl DesktopDocStore {
                 self.tag_colors = tags.as_ref().map_or_else(
                     || std::mem::take(&mut projection.legacy_colors),
                     |tags: &Vec<WorkspaceTag>| {
-                        tags.iter()
-                            .map(|tag| {
-                                (
-                                    tag.id.clone(),
-                                    resolve_tag_dot_color(&tag.color, &LIGHT_THEME),
-                                )
-                            })
-                            .collect()
+                        affine_client::collect_btree_map(tags.iter().map(|tag| {
+                            (
+                                tag.id.clone(),
+                                resolve_tag_dot_color(&tag.color, &LIGHT_THEME),
+                            )
+                        }))
                     },
                 );
                 projection.tags = tags;

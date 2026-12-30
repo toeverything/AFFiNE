@@ -160,21 +160,22 @@ impl FolderForest {
             }
         }
         let sorted_ids = |mut ids: Vec<(&str, &str)>| -> Vec<String> {
-            ids.sort_unstable();
+            crate::sort_slice(&mut ids);
             ids.into_iter().map(|(_, id)| id.to_owned()).collect()
         };
         let root_folder_ids = sorted_ids(root_ids);
-        let child_folder_ids: BTreeMap<String, Vec<String>> = child_ids
-            .into_iter()
-            .map(|(parent_id, ids)| (parent_id.to_owned(), sorted_ids(ids)))
-            .collect();
+        let child_folder_ids: BTreeMap<String, Vec<String>> = crate::collect_btree_map(
+            child_ids
+                .into_iter()
+                .map(|(parent_id, ids)| (parent_id.to_owned(), sorted_ids(ids))),
+        );
 
         // Collect valid `"doc"` leaf links, deduplicating identical `(parent_id, doc_id)` pairs.
         let mut doc_rows: Vec<&FolderRow> = rows
             .iter()
             .filter(|r| r.folder_type == "doc" && !r.data.trim().is_empty())
             .collect();
-        doc_rows.sort_by(|a, b| {
+        crate::sort_slice_by(&mut doc_rows, |a, b| {
             a.parent_id
                 .cmp(&b.parent_id)
                 .then_with(|| a.index.cmp(&b.index))
@@ -215,15 +216,14 @@ impl FolderForest {
         // Sort each slot before the coordinates are taken, as the sort moves placements.
         let doc_slots: Vec<Vec<FolderPlacement>> = (by_doc.into_values())
             .map(|mut slot| {
-                slot.sort_by(cmp_tree_order);
+                crate::sort_slice_by(&mut slot, cmp_tree_order);
                 slot
             })
             .collect();
-        let placements_by_link: BTreeMap<String, (usize, usize)> = (doc_slots.iter().enumerate())
-            .flat_map(|(d, slot)| {
+        let placements_by_link: BTreeMap<String, (usize, usize)> =
+            crate::collect_btree_map((doc_slots.iter().enumerate()).flat_map(|(d, slot)| {
                 (slot.iter().enumerate()).map(move |(s, p)| (p.link_id.clone(), (d, s)))
-            })
-            .collect();
+            }));
         // `leaves` keeps the `(parent_id, index, id)` order, so each folder list is sorted.
         let mut doc_link_ids_by_folder: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
         for (row, _) in &leaves {
@@ -253,7 +253,9 @@ impl FolderForest {
                 Some((r, kind, parent))
             })
             .collect();
-        link_rows.sort_by(|a, b| (&a.0.index, &a.0.id).cmp(&(&b.0.index, &b.0.id)));
+        crate::sort_slice_by(&mut link_rows, |a, b| {
+            (&a.0.index, &a.0.id).cmp(&(&b.0.index, &b.0.id))
+        });
         for (row, kind, parent) in link_rows {
             if seen_links.insert((parent, kind, row.data.as_str())) {
                 group_links
@@ -311,7 +313,7 @@ impl FolderForest {
     /// Return all valid folder rows in deterministic `(parent_id, index, id)` order.
     pub fn list_valid_folders(&self) -> Vec<&FolderRow> {
         let mut out: Vec<&FolderRow> = self.folders.values().collect();
-        out.sort_by(|a, b| {
+        crate::sort_slice_by(&mut out, |a, b| {
             a.parent_id
                 .cmp(&b.parent_id)
                 .then_with(|| a.index.cmp(&b.index))
@@ -477,7 +479,9 @@ pub fn plan_folder_drop(
     {
         return None;
     }
-    siblings.sort_unstable_by(|a, b| (&a.index, &a.id).cmp(&(&b.index, &b.id)));
+    crate::sort_slice_by(&mut siblings, |a, b| {
+        (&a.index, &a.id).cmp(&(&b.index, &b.id))
+    });
     let at = match anchor {
         Some(anchor) => {
             let at = siblings.iter().position(|row| row.id == anchor)?;

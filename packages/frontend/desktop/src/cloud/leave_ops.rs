@@ -367,10 +367,9 @@ impl DesktopShellView {
                         }
                     }
                 };
-                let types: std::collections::BTreeMap<_, _> = remote_blobs
-                    .into_iter()
-                    .map(|(key, mime, _)| (key, mime))
-                    .collect();
+                let types = affine_client::collect_btree_map(
+                    remote_blobs.into_iter().map(|(key, mime, _)| (key, mime)),
+                );
                 for (key, mime, _) in &mut snapshot.blobs {
                     if let Some(remote_mime) = types.get(key) {
                         mime.clone_from(remote_mime);
@@ -410,11 +409,12 @@ impl DesktopShellView {
                 let copied_idx = local_copy.map(|(copy_id, copy_name, snapshot)| {
                     #[cfg(target_arch = "wasm32")]
                     this.cloud.unbound_web_copies.insert(copy_id.clone());
-                    let blobs = snapshot
-                        .blobs
-                        .into_iter()
-                        .map(|(key, _, bytes)| (key, std::sync::Arc::new(bytes)))
-                        .collect();
+                    let blobs = affine_client::collect_btree_map(
+                        snapshot
+                            .blobs
+                            .into_iter()
+                            .map(|(key, _, bytes)| (key, std::sync::Arc::new(bytes))),
+                    );
                     this.editor_host.seed_workspace_blobs(&copy_id, &blobs);
                     this.state.store.append_local_workspace_with_bucket(
                         copy_id,

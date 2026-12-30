@@ -179,7 +179,7 @@ pub fn shown_cells(data: &DatabaseData, row_id: &str) -> Vec<(DatabaseColumn, Da
             )
         })
         .collect();
-    cells.sort_by(|(a, _), (b, _)| a.cmp(b));
+    crate::sort_slice_by(&mut cells, |(a, _), (b, _)| a.cmp(b));
     cells.into_iter().map(|(_, cell)| cell).collect()
 }
 
@@ -381,7 +381,7 @@ impl DatabaseBacklinkScan {
             .filter(|row| !is_template(&row.doc_id))
             .map(|row| (NameKey::new(&row.database_name), row))
             .collect();
-        rows.sort_by(|(a, _), (b, _)| a.cmp(b));
+        crate::sort_slice_by(&mut rows, |(a, _), (b, _)| a.cmp(b));
         rows.into_iter().map(|(_, row)| row).collect()
     }
 }

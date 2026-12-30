@@ -131,7 +131,7 @@ fn collect_recent_refs<'a>(
         if let Some(pos) = top[..top_len].iter().position(|&(_, cur)| cur == id) {
             if rank < top[pos].0 {
                 top[pos].0 = rank;
-                top[..top_len].sort_unstable_by_key(|&(r, _)| r);
+                affine_client::sort_slice_by(&mut top[..top_len], |a, b| a.0.cmp(&b.0));
             }
             continue;
         }
@@ -145,7 +145,7 @@ fn collect_recent_refs<'a>(
             top_len += 1;
         }
         top[top_len - 1] = (rank, id);
-        top[..top_len].sort_unstable_by_key(|&(r, _)| r);
+        affine_client::sort_slice_by(&mut top[..top_len], |a, b| a.0.cmp(&b.0));
     }
 
     for &(_, id) in &top[..top_len] {
@@ -470,7 +470,7 @@ fn group_matches(
                 ))
             },
         ));
-        collections.sort_by(|a, b| a.0.cmp(&b.0));
+        affine_client::sort_slice_by(&mut collections, |a, b| a.0.cmp(&b.0));
     }
 
     let mut tags: Vec<_> = views
@@ -486,7 +486,7 @@ fn group_matches(
             ))
         })
         .collect();
-    tags.sort_by(|a, b| a.0.cmp(&b.0));
+    affine_client::sort_slice_by(&mut tags, |a, b| a.0.cmp(&b.0));
     (
         collections.into_iter().map(|(_, item)| item).collect(),
         tags.into_iter().map(|(_, item)| item).collect(),

@@ -541,7 +541,9 @@ impl ShellEditors {
     pub fn for_doc(&self, scope: &DocScope, cx: &App) -> Option<EditorHandle> {
         let active = self.active_pane(cx);
         let mut panes = self.pane_ids(cx);
-        panes.sort_by_key(|pane| Some(*pane) != active);
+        affine_client::sort_slice_by(&mut panes, |a, b| {
+            (Some(*a) != active).cmp(&(Some(*b) != active))
+        });
         (panes.into_iter())
             .find_map(|pane| self.pane(pane, cx).filter(|handle| handle.scope() == scope))
     }

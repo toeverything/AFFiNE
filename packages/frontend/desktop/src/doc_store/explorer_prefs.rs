@@ -623,7 +623,9 @@ fn read_pinned_rows_from_db(db: &WorkspaceDb) -> Vec<PinnedCollectionRow> {
         return Vec::new();
     };
     let mut rows = table.list_rows::<PinnedCollectionRow>().unwrap_or_default();
-    rows.sort_by(|a, b| (&a.index, &a.collection_id).cmp(&(&b.index, &b.collection_id)));
+    affine_client::sort_slice_by(&mut rows, |a, b| {
+        (&a.index, &a.collection_id).cmp(&(&b.index, &b.collection_id))
+    });
     rows
 }
 

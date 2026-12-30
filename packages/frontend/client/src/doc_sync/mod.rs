@@ -401,7 +401,7 @@ impl DocSyncCoordinator {
             .filter(above_prefix)
             .chain(early.iter().copied())
             .collect();
-        pending.sort_unstable();
+        crate::sort_slice(&mut pending);
         pending.dedup();
         let highest = pending.last().copied().max(acked_seq).unwrap_or(0);
         entry.last_assigned_seq = entry.last_assigned_seq.max(highest);

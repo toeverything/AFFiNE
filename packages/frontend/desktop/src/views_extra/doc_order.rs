@@ -43,7 +43,7 @@ pub(super) fn order_docs<'a>(
     }
     match order {
         DocOrder::Updated => {
-            docs.sort_by(|a, b| {
+            affine_client::sort_slice_by(&mut docs, |a, b| {
                 let cmp = match (
                     a.updated_date_ms.and_then(normalize_timestamp),
                     b.updated_date_ms.and_then(normalize_timestamp),
@@ -65,7 +65,7 @@ pub(super) fn order_docs<'a>(
                 .into_iter()
                 .map(|doc| (doc, created_at_ms.get(&doc.id).copied()))
                 .collect();
-            keyed.sort_by(|(a, ts_a), (b, ts_b)| {
+            affine_client::sort_slice_by(&mut keyed, |(a, ts_a), (b, ts_b)| {
                 let cmp = ts_a.cmp(ts_b);
                 let cmp = if ascending { cmp } else { cmp.reverse() };
                 cmp.then_with(|| a.id.cmp(&b.id))
@@ -73,7 +73,7 @@ pub(super) fn order_docs<'a>(
             keyed.into_iter().map(|(doc, _)| doc).collect()
         }
         DocOrder::Title => {
-            docs.sort_by(|a, b| {
+            affine_client::sort_slice_by(&mut docs, |a, b| {
                 let cmp = cmp_lowercase(&a.title, &b.title);
                 let cmp = if ascending { cmp } else { cmp.reverse() };
                 cmp.then_with(|| a.id.cmp(&b.id))

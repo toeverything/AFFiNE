@@ -344,15 +344,16 @@ impl WorkspaceSession {
                 .list_pages_shared()
                 .unwrap_or_default()
         };
-        let live_pages: BTreeMap<&str, _> = pages
-            .iter()
-            .filter(|page| {
-                !page.trashed
-                    && !self.doc_sync.is_permanently_deleted(&page.id)
-                    && !self.is_doc_permission_revoked(&page.id)
-            })
-            .map(|page| (page.id.as_str(), page))
-            .collect();
+        let live_pages: BTreeMap<&str, _> = crate::collect_btree_map(
+            pages
+                .iter()
+                .filter(|page| {
+                    !page.trashed
+                        && !self.doc_sync.is_permanently_deleted(&page.id)
+                        && !self.is_doc_permission_revoked(&page.id)
+                })
+                .map(|page| (page.id.as_str(), page)),
+        );
         let mut seen = BTreeSet::new();
         let mut ordered = Vec::new();
         for fav in &favorites {
@@ -368,7 +369,7 @@ impl WorkspaceSession {
             .copied()
             .filter(|page| !seen.contains(page.id.as_str()))
             .collect();
-        rest.sort_by(|a, b| {
+        crate::sort_slice_by(&mut rest, |a, b| {
             let ts_a = a.updated_date_ms.unwrap_or(a.create_date_ms);
             let ts_b = b.updated_date_ms.unwrap_or(b.create_date_ms);
             Reverse(ts_a)

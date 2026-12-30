@@ -198,7 +198,7 @@ impl FetchedBlobs {
             .filter(|key| !self.is_protected(key, local_blobs))
             .map(|key| (self.last_used.get(key).copied().unwrap_or(0), key.clone()))
             .collect();
-        candidates.sort();
+        crate::sort_slice(&mut candidates);
         let mut evicted = Vec::new();
         for (_, key) in candidates {
             if self.total_bytes <= self.budget_bytes {

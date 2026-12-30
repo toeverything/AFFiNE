@@ -185,7 +185,7 @@ impl WorkspaceSession {
             .db_table(INFO)
             .and_then(|table| table.list_rows::<DocCustomPropertyInfoRow>().ok())
             .unwrap_or_default();
-        rows.sort_by(|a, b| {
+        crate::sort_slice_by(&mut rows, |a, b| {
             Self::workspace_property_order_key(a.index.as_deref(), &a.id).cmp(
                 &Self::workspace_property_order_key(b.index.as_deref(), &b.id),
             )
@@ -374,7 +374,7 @@ impl WorkspaceSession {
                 rows.push(Self::workspace_property_order_key(Some(index), id));
             }
         }
-        rows.sort_unstable();
+        crate::sort_slice(&mut rows);
 
         if !rows.iter().any(|&(_, id)| id == source_id)
             || !rows.iter().any(|&(_, id)| id == target_id)

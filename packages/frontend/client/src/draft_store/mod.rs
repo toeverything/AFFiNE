@@ -257,7 +257,7 @@ impl<B: DraftStorageBackend> ComposerDraftStore<B> {
 
     pub fn list_drafts(&self) -> Vec<&ComposerDraft> {
         let mut list: Vec<&ComposerDraft> = self.state.drafts.values().collect();
-        list.sort_by(|a, b| {
+        crate::sort_slice_by(&mut list, |a, b| {
             b.updated_at_ms
                 .cmp(&a.updated_at_ms)
                 .then_with(|| a.draft_id.cmp(&b.draft_id))

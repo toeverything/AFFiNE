@@ -584,15 +584,12 @@ impl MentionMembers {
                 .entry(id.clone())
                 .or_insert(MentionUserState::Loading);
         }
-        let mut menus: BTreeMap<_, _> = self
-            .menus
-            .iter()
-            .map(|(query, search)| {
+        let mut menus: BTreeMap<_, _> =
+            crate::collect_btree_map(self.menus.iter().map(|(query, search)| {
                 let mut visible = search.visible.clone();
                 visible.loading = !search.failed && !search.stopped && search.pages == 0;
                 (query.clone(), visible)
-            })
-            .collect();
+            }));
         if let Some(actor) = &self.actor {
             menus.entry(String::new()).or_default().members.insert(
                 0,

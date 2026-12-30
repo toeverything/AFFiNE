@@ -115,7 +115,7 @@ impl SidebarFolderTree {
         }
         let mut roots = Vec::new();
         for (parent, mut children) in linked {
-            children.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            affine_client::sort_slice_by(&mut children, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
             let children: Vec<_> = children.into_iter().map(|(_, _, child)| child).collect();
             if let Some(parent) = parent {
                 if let Some(node) = nodes.get_mut(parent) {

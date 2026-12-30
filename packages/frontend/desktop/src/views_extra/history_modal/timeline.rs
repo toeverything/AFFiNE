@@ -111,7 +111,9 @@ pub(super) fn render_timeline(
         .pb(px(16.0));
     scroll.style().overflow.y = Some(ui::Overflow::Scroll);
     let today = crate::state::parse_day(&shell.state.today_date);
-    rows.sort_unstable_by_key(|(day, idx, _)| (*day, *idx));
+    affine_client::sort_slice_by(&mut rows, |(a_day, a_idx, _), (b_day, b_idx, _)| {
+        (*a_day, *a_idx).cmp(&(*b_day, *b_idx))
+    });
     let mut groups: Vec<(i64, Vec<ui::AnyElement>)> = Vec::new();
     for (day, _, row) in rows {
         match groups.last_mut() {

@@ -106,7 +106,7 @@ pub(super) fn import(mut bundle: Bundle, now_ms: i64) -> Result<PortableDocBundl
         !bundle.pages.is_empty(),
         "The ZIP contains no Markdown, HTML, or CSV documents."
     );
-    bundle.pages.sort_by(|a, b| {
+    affine_client::sort_slice_by(&mut bundle.pages, |a, b| {
         (a.path.matches('/').count(), &a.path).cmp(&(b.path.matches('/').count(), &b.path))
     });
     let mut ids = HashMap::new();

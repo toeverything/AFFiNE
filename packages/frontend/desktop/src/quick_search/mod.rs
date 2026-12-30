@@ -138,7 +138,7 @@ fn truncate_query(query: &str) -> Cow<'_, str> {
 
 /// Cached Quick Search results paired with cumulative row-end offsets.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct QuickSearchItems {
+pub struct QuickSearchItems {
     items: Rc<[QuickSearchItem]>,
     row_ends: Rc<[f32]>,
 }
@@ -178,7 +178,7 @@ impl IntoIterator for QuickSearchItems {
 }
 
 /// Owned iterator over cached Quick Search items that clones only yielded entries.
-pub(crate) struct QuickSearchItemsIter {
+pub struct QuickSearchItemsIter {
     items: Rc<[QuickSearchItem]>,
     index: usize,
 }
@@ -523,7 +523,7 @@ impl DesktopShellView {
 }
 
 impl DesktopAppState {
-    pub(crate) fn quick_search_items(&self) -> QuickSearchItems {
+    pub fn quick_search_items(&self) -> QuickSearchItems {
         self.quick_search
             .scoped_items(&self.store, &self.split, self.navigation_scope())
     }

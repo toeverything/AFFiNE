@@ -180,7 +180,7 @@ pub(super) fn read_within(
             data,
         });
     }
-    ranges.sort_unstable_by_key(|&(start, end)| (start, end));
+    affine_client::sort_slice(&mut ranges);
     ensure!(
         directory.is_empty() && ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0),
         "The ZIP entry boundaries are invalid."

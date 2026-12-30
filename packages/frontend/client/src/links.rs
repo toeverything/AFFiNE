@@ -294,7 +294,7 @@ impl LinkGraph {
             }
         }
 
-        items.sort_by(|a, b| {
+        crate::sort_slice_by(&mut items, |a, b| {
             a.source_doc_id
                 .cmp(&b.source_doc_id)
                 .then_with(|| a.source_block_id.cmp(&b.source_block_id))

@@ -260,19 +260,18 @@ pub fn web_sign_out_copy_with_cold_docs(
     store.collections.clear();
     store.tag_colors.clear();
     store.load_navigation();
-    let payloads = blobs
-        .iter()
-        .map(|(key, _, bytes)| (key.clone(), bytes.clone()))
-        .collect();
+    let payloads = affine_client::collect_btree_map(
+        blobs
+            .iter()
+            .map(|(key, _, bytes)| (key.clone(), bytes.clone())),
+    );
     let mut snapshot = store
         .snapshot_workspace_for_local_copy_with_cold_docs(
             workspace, &id, session, cold_docs, payloads,
         )
         .map_err(store_error)?;
-    let mimes: std::collections::BTreeMap<_, _> = blobs
-        .into_iter()
-        .map(|(key, mime, _)| (key, mime))
-        .collect();
+    let mimes =
+        affine_client::collect_btree_map(blobs.into_iter().map(|(key, mime, _)| (key, mime)));
     for (key, mime, _) in &mut snapshot.blobs {
         if let Some(value) = mimes.get(key) {
             mime.clone_from(value);
@@ -315,11 +314,11 @@ impl crate::DesktopShellView {
         }
         for copy in copies {
             self.cloud.unbound_web_copies.insert(copy.id.clone());
-            let blobs = copy
-                .blobs
-                .into_iter()
-                .map(|(key, _, bytes)| (key, Arc::new(bytes)))
-                .collect();
+            let blobs = affine_client::collect_btree_map(
+                copy.blobs
+                    .into_iter()
+                    .map(|(key, _, bytes)| (key, Arc::new(bytes))),
+            );
             self.editor_host.seed_workspace_blobs(&copy.id, &blobs);
             self.state
                 .store

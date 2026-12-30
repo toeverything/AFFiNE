@@ -228,7 +228,7 @@ impl DesktopDocStore {
             }
         }
         if out.len() > 1 {
-            out.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+            affine_client::sort_slice_by(&mut out, |a, b| a.id.cmp(&b.id));
             out.dedup_by(|a, b| a.id == b.id);
         }
         out

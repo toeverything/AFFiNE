@@ -51,7 +51,9 @@ impl CommentRows {
                     for reply in replies {
                         upsert_reply(&mut row.replies, reply);
                     }
-                    row.replies.sort_by_key(|reply| reply.entry.created_at_ms);
+                    crate::sort_slice_by(&mut row.replies, |a, b| {
+                        a.entry.created_at_ms.cmp(&b.entry.created_at_ms)
+                    });
                     adopt_early_replies(&mut self.early_replies, row);
                 }
                 None => {
@@ -172,9 +174,9 @@ fn adopt_early_replies(early: &mut HashMap<String, Vec<Reply>>, thread: &mut Com
         for reply in replies {
             upsert_reply(&mut thread.replies, reply);
         }
-        thread
-            .replies
-            .sort_by_key(|reply| reply.entry.created_at_ms);
+        crate::sort_slice_by(&mut thread.replies, |a, b| {
+            a.entry.created_at_ms.cmp(&b.entry.created_at_ms)
+        });
     }
 }
 

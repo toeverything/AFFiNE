@@ -218,7 +218,7 @@ pub(super) async fn read_listed_blobs(
     storage: &SqliteDocStorage,
     listed: &mut [ListedBlob],
 ) -> Result<Vec<(String, String, Vec<u8>)>> {
-    listed.sort_by(|a, b| a.key.cmp(&b.key));
+    affine_client::sort_slice_by(listed, |a, b| a.key.cmp(&b.key));
     let mut out = Vec::with_capacity(listed.len());
     for entry in listed.iter() {
         if let Some(rec) = storage.get_blob(&entry.key).await? {

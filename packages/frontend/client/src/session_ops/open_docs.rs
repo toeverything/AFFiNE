@@ -337,7 +337,7 @@ impl WorkspaceSession {
             .filter(|id| !unsaved.contains(id.as_str()) && self.can_evict_open_doc(id))
             .map(|id| (self.open_marks.get(id).last_used, id))
             .collect();
-        idle.sort_unstable();
+        crate::sort_slice(&mut idle);
         let doc_ids: Vec<String> = idle
             .into_iter()
             .take(excess)

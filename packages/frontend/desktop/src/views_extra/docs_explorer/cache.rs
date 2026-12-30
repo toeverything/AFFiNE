@@ -605,7 +605,7 @@ pub(super) fn resolve_order(
         Destination::Docs => Vec::new(),
     };
     if let Some(ascending) = sort {
-        rows.sort_by(|a, b| {
+        affine_client::sort_slice_by(&mut rows, |a, b| {
             let name = a.title.as_ref().cmp(b.title.as_ref());
             (if ascending { name } else { name.reverse() })
                 .then_with(|| a.id.as_ref().cmp(b.id.as_ref()))
@@ -614,7 +614,12 @@ pub(super) fn resolve_order(
         && let Some(dates) = store.tag_sort_dates()
     {
         // Keep the root order for equal dates and for tags without a date.
-        rows.sort_by_cached_key(|row| std::cmp::Reverse(dates.get(row.id.as_ref()).copied()));
+        let mut keyed: Vec<(Option<i64>, OverviewRow)> = rows
+            .into_iter()
+            .map(|row| (dates.get(row.id.as_ref()).copied(), row))
+            .collect();
+        affine_client::sort_slice_by(&mut keyed, |a, b| b.0.cmp(&a.0));
+        rows = keyed.into_iter().map(|(_, row)| row).collect();
     }
     let keys = Rc::new(
         std::iter::once(DocRowKey::overview_heading())

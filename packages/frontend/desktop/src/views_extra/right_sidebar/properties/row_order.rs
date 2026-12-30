@@ -157,7 +157,7 @@ pub(super) fn merge<'a>(builtins: &[MetadataRow<'a>], custom: &[Row<'a>]) -> Vec
         .map(OrderedRow::Metadata)
         .chain(custom.iter().copied().map(OrderedRow::Custom))
         .collect::<Vec<_>>();
-    rows.sort_by(|a, b| a.key().cmp(&b.key()));
+    affine_client::sort_slice_by(&mut rows, |a, b| a.key().cmp(&b.key()));
     rows
 }
 

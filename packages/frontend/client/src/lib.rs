@@ -40,6 +40,7 @@ pub mod session;
 mod session_ops;
 #[cfg(feature = "cloud-sync")]
 mod session_sync;
+mod sort;
 #[cfg(feature = "cloud-sync")]
 pub mod space_sync;
 #[cfg(not(target_family = "wasm"))]
@@ -106,6 +107,7 @@ pub use server::{
 };
 pub use session::{WorkspaceSession, WorkspaceSyncStatus};
 pub use session_ops::{DEFAULT_MAX_OPEN_DOCS, DocInstanceGen, EvictedOpenDocs};
+pub use sort::{collect_btree_map, sort_slice, sort_slice_by};
 #[cfg(feature = "cloud-sync")]
 pub use space_sync::WorkspaceSyncProgress;
 #[cfg(not(target_family = "wasm"))]

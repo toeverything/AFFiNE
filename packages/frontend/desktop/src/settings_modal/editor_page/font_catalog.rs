@@ -43,7 +43,7 @@ impl FontCatalog {
             .map(|(name, mut full_names)| {
                 let lowercase = name.to_lowercase();
                 full_names.retain(|name| !name.is_empty() && name != &lowercase);
-                full_names.sort_unstable();
+                affine_client::sort_slice(&mut full_names);
                 full_names.dedup();
                 FontFamily {
                     name: name.into(),

@@ -197,7 +197,7 @@ impl CredentialVault for DesktopFileCredentialVault {
                         scopes.push(scope);
                     }
                 }
-                scopes.sort();
+                affine_client::sort_slice(&mut scopes);
                 Ok(scopes)
             })
             .await

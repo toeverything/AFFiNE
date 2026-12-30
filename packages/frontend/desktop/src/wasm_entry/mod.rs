@@ -543,10 +543,11 @@ pub fn mount_web_desktop_with_configure(
         saved_tabs: store
             .as_ref()
             .map(|store| {
-                web_desktop_workspace_ids()
-                    .into_iter()
-                    .filter_map(|id| store.tabs(&id).map(|tabs| (id, tabs)))
-                    .collect()
+                affine_client::collect_btree_map(
+                    web_desktop_workspace_ids()
+                        .into_iter()
+                        .filter_map(|id| store.tabs(&id).map(|tabs| (id, tabs))),
+                )
             })
             .unwrap_or_default(),
     };
@@ -558,10 +559,11 @@ pub fn mount_web_desktop_with_configure(
         Ok((state, sessions)) => {
             let local = store.map(|store| {
                 // Read the startup bytes before JavaScript releases them. Graphics start later.
-                let initial_blobs = sessions
-                    .iter()
-                    .map(|(id, _)| (id.clone(), store.load_blobs(id)))
-                    .collect();
+                let initial_blobs = affine_client::collect_btree_map(
+                    sessions
+                        .iter()
+                        .map(|(id, _)| (id.clone(), store.load_blobs(id))),
+                );
                 (sessions, store, initial_blobs)
             });
             (state, local)

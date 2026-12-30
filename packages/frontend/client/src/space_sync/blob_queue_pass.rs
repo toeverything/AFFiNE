@@ -393,7 +393,9 @@ impl RunningPass {
             })
             .collect();
         // Always preempt Tier-3 prefetch before touching Tier-2 open-doc background downloads.
-        bg.sort_by_key(|a| (!a.1, std::cmp::Reverse(a.2)));
+        crate::sort_slice_by(&mut bg, |a, b| {
+            (!a.1, std::cmp::Reverse(a.2)).cmp(&(!b.1, std::cmp::Reverse(b.2)))
+        });
         let mut chosen = Vec::new();
         let mut rem_len = self.active.len();
         let mut rem_bytes = self.in_flight_bytes;
@@ -402,7 +404,7 @@ impl RunningPass {
             rem_len -= 1;
             rem_bytes = rem_bytes.saturating_sub(bytes);
             if fits(rem_len, rem_bytes) {
-                chosen.sort_unstable_by(|a, b| b.cmp(a));
+                crate::sort_slice_by(&mut chosen, |a, b| b.cmp(a));
                 for pos in chosen {
                     let removed = self.active.swap_remove(pos);
                     self.in_flight_keys.remove(&removed.meta.key);

@@ -159,10 +159,11 @@ pub(super) fn commit_validated_zip_import(
         .meta
         .id
         .clone();
-    let blobs: StoredBlobs = blobs
-        .into_iter()
-        .map(|(key, blob)| (key, Arc::new(blob.bytes)))
-        .collect();
+    let blobs: StoredBlobs = affine_client::collect_btree_map(
+        blobs
+            .into_iter()
+            .map(|(key, blob)| (key, Arc::new(blob.bytes))),
+    );
     let bound = if let Some(result) = store.with_session_mirroring(now_ms, |session| {
         for doc in &docs {
             let root = session.directory().lock_directory();

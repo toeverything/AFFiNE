@@ -1,9 +1,11 @@
 //! Zero-allocation catalog lookup and 1,000-switch non-leak verification.
 
 use affine_desktop::{
-    DesktopAppState, QuickCommandId, locale_format, quick_search::QuickSearchState,
+    DesktopAppState, DesktopRoute, QuickCommandId, locale_format,
+    quick_search::{QuickSearchItem, QuickSearchState},
 };
 use affine_i18n::Key;
+use affine_store::directory::DocMode;
 use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
@@ -120,4 +122,53 @@ fn preferences_json_reloads_saved_display_language() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn quick_search_cached_items_with_recent_history_performs_zero_heap_allocations() {
+    let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-06");
+    let mut visited = Vec::new();
+    for idx in 0..20 {
+        let id = state.store.create_doc(
+            &format!("History Doc {idx:02}"),
+            DocMode::Page,
+            None,
+            1_764_600_000_000 + idx as i64 * 1_000,
+        );
+        state.open_doc_in_active_pane(&id);
+        visited.push(id);
+    }
+    state.navigate_active_pane(DesktopRoute::AllDocs);
+    state.quick_search.open();
+    state.quick_search.set_query("");
+
+    let warmup = state.quick_search_items();
+    assert!(!warmup.is_empty());
+    for doc_id in [
+        visited[19].as_str(),
+        visited[18].as_str(),
+        visited[17].as_str(),
+    ] {
+        assert!(
+            warmup.iter().any(
+                |item| matches!(item, QuickSearchItem::Doc { doc_id: id, .. } if id == doc_id)
+            ),
+            "expected recent doc {doc_id} in Quick Search results"
+        );
+    }
+
+    let (allocs, deallocs, ()) = measure_allocs(|| {
+        for _ in 0..20 {
+            let items = state.quick_search_items();
+            assert_eq!(items.len(), warmup.len());
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "expected 0 heap allocations on Quick Search cache hit with >= 16 history entries"
+    );
+    assert_eq!(
+        deallocs, 0,
+        "expected 0 heap deallocations on Quick Search cache hit with >= 16 history entries"
+    );
 }

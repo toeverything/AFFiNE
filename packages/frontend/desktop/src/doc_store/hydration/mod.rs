@@ -61,9 +61,9 @@ impl MergedWorkspace {
             .filter_map(|table| merged.remove(&table.local_doc_id()).map(|b| (table, b)))
             .collect();
         // User tables of this shell come first, then those of a `0.27.5` local workspace.
-        let mut users: BTreeMap<_, _> = merged
-            .extract_if(.., |id, _| id.starts_with("userdata$"))
-            .collect();
+        let mut users = affine_client::collect_btree_map(
+            merged.extract_if(.., |id, _| id.starts_with("userdata$")),
+        );
         let userdata = if users.is_empty() {
             Vec::new()
         } else {

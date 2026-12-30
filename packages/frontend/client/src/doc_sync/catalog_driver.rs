@@ -400,15 +400,14 @@ impl WorkspaceSession {
         let pages = root.list_pages_shared()?;
         drop(directory);
         let catalog = &self.doc_sync.catalog;
-        let targets = pages
-            .iter()
-            .filter(|page| !page.trashed)
-            .filter_map(|page| {
-                let target = catalog.inventory.as_ref()?.get(&page.id)?;
-                (!self.doc_sync.is_permanently_deleted(&page.id))
-                    .then(|| (page.id.clone(), *target))
-            })
-            .collect();
+        let targets =
+            crate::collect_btree_map(pages.iter().filter(|page| !page.trashed).filter_map(
+                |page| {
+                    let target = catalog.inventory.as_ref()?.get(&page.id)?;
+                    (!self.doc_sync.is_permanently_deleted(&page.id))
+                        .then(|| (page.id.clone(), *target))
+                },
+            ));
         let catalog = &mut self.doc_sync.catalog;
         let trashed = pages
             .iter()

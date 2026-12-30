@@ -276,10 +276,9 @@ impl DesktopDocStore {
                     rules: vec![CollectionRule::ModeIs("edgeless".into())],
                 },
             ],
-            tag_colors: TAG_COLORS
-                .into_iter()
-                .map(|(id, rgb)| (id.into(), rgb))
-                .collect(),
+            tag_colors: affine_client::collect_btree_map(
+                TAG_COLORS.into_iter().map(|(id, rgb)| (id.into(), rgb)),
+            ),
             link_graph: LinkGraph::default(),
             search_engine: WeightedSearchEngine::default(),
             next_seq: 100,

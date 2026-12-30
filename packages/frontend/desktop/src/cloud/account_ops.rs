@@ -79,24 +79,18 @@ fn session_end<T>(result: &Option<Result<T, RemoteError>>) -> Option<RemoteError
 
 impl DesktopCloud {
     pub(super) fn publish_account_security(&self, state: &mut super::DesktopCloudState) {
-        state.session_ids = state
-            .access
-            .keys()
-            .filter_map(|scope| {
+        state.session_ids =
+            affine_client::collect_btree_map(state.access.keys().filter_map(|scope| {
                 self.coordinator
                     .session_id(scope)
                     .map(|id| (scope.clone(), id.to_owned()))
-            })
-            .collect();
-        state.pending_local_cleanup = state
-            .access
-            .keys()
-            .filter_map(|scope| {
+            }));
+        state.pending_local_cleanup =
+            affine_client::collect_btree_map(state.access.keys().filter_map(|scope| {
                 self.coordinator
                     .pending_local_cleanup(scope)
                     .map(|pending| (scope.clone(), pending.epoch))
-            })
-            .collect();
+            }));
         state
             .account_security
             .retain(|scope, _| self.coordinator.access(scope) != AccountAccess::SignedOut);

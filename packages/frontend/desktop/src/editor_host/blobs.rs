@@ -343,7 +343,7 @@ impl DesktopEditorHost {
             return self.broadcast_blobs(Some(store), cx);
         }
 
-        changes.sort_by_key(|(seq, ..)| *seq);
+        affine_client::sort_slice_by(&mut changes, |a, b| a.0.cmp(&b.0));
         let local = self.local_workspaces.upgrade();
         for (_, workspace, source, bytes) in changes {
             let blobs = self

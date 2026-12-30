@@ -88,7 +88,7 @@ impl<'a> Document<'a> {
             .map(|column| {
                 let mut opts = column.select_options();
                 if opts.len() > 1 {
-                    opts.sort_by(|a, b| a.id.cmp(&b.id));
+                    affine_client::sort_slice_by(&mut opts, |a, b| a.id.cmp(&b.id));
                     opts.dedup_by(|a, b| a.id == b.id);
                 }
                 opts
@@ -100,7 +100,7 @@ impl<'a> Document<'a> {
             .enumerate()
             .map(|(idx, col)| (col.id.as_str(), idx))
             .collect();
-        col_slots.sort_unstable_by_key(|&(id, _)| id);
+        affine_client::sort_slice_by(&mut col_slots, |a, b| a.0.cmp(b.0));
         let mut row_vals: Vec<Option<&DatabaseCellValue>> = vec![None; data.columns.len()];
 
         for row in &data.rows {

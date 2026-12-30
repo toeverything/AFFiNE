@@ -54,7 +54,7 @@ fn sorted_tag_key(doc: &DesktopDocMeta, views: &DocViews) -> String {
         .into_iter()
         .map(|tag| tag.definition.id.as_str())
         .collect();
-    ids.sort_unstable();
+    affine_client::sort_slice(&mut ids);
     ids.dedup();
     ids.join(",")
 }
@@ -92,12 +92,12 @@ pub(super) fn order_explorer_docs<'a>(
                 .into_iter()
                 .map(|doc| (doc, sorted_tag_key(doc, views)))
                 .collect();
-            keyed.sort_by(|(_, ka), (_, kb)| dir(ka.cmp(kb), ascending));
+            affine_client::sort_slice_by(&mut keyed, |(_, ka), (_, kb)| dir(ka.cmp(kb), ascending));
             keyed.into_iter().map(|(doc, _)| doc).collect()
         }
         ExplorerOrder::CreatedBy | ExplorerOrder::UpdatedBy => {
             let is_created = matches!(order, ExplorerOrder::CreatedBy);
-            docs.sort_by(|a, b| {
+            affine_client::sort_slice_by(&mut docs, |a, b| {
                 let va = if is_created {
                     builtin_props.doc(&a.id).created_by
                 } else {
@@ -118,7 +118,7 @@ pub(super) fn order_explorer_docs<'a>(
                 EdgelessThemeValue::Light => 1u8,
                 EdgelessThemeValue::System => 2u8,
             };
-            docs.sort_by(|a, b| dir(rank(a).cmp(&rank(b)), ascending));
+            affine_client::sort_slice_by(&mut docs, |a, b| dir(rank(a).cmp(&rank(b)), ascending));
             docs
         }
         ExplorerOrder::PageWidth => {
@@ -126,11 +126,11 @@ pub(super) fn order_explorer_docs<'a>(
                 Some(PageWidth::Full) => 0u8,
                 _ => 1u8,
             };
-            docs.sort_by(|a, b| dir(rank(a).cmp(&rank(b)), ascending));
+            affine_client::sort_slice_by(&mut docs, |a, b| dir(rank(a).cmp(&rank(b)), ascending));
             docs
         }
         ExplorerOrder::Template => {
-            docs.sort_by(|a, b| {
+            affine_client::sort_slice_by(&mut docs, |a, b| {
                 let ta = builtin_props.doc(&a.id).is_template;
                 let tb = builtin_props.doc(&b.id).is_template;
                 dir(ta.cmp(&tb), ascending)
@@ -142,11 +142,11 @@ pub(super) fn order_explorer_docs<'a>(
                 DocMode::Edgeless => 0u8,
                 DocMode::Page => 1u8,
             };
-            docs.sort_by(|a, b| dir(rank(a).cmp(&rank(b)), ascending));
+            affine_client::sort_slice_by(&mut docs, |a, b| dir(rank(a).cmp(&rank(b)), ascending));
             docs
         }
         ExplorerOrder::Journal => {
-            docs.sort_by(|a, b| {
+            affine_client::sort_slice_by(&mut docs, |a, b| {
                 dir(
                     a.journal_date.is_some().cmp(&b.journal_date.is_some()),
                     ascending,
@@ -185,7 +185,7 @@ pub(super) fn order_explorer_docs<'a>(
             }
             match prop_type {
                 "checkbox" => {
-                    docs.sort_by(|a, b| {
+                    affine_client::sort_slice_by(&mut docs, |a, b| {
                         let ca = raw_val(a) == Some("true");
                         let cb = raw_val(b) == Some("true");
                         dir(ca.cmp(&cb), ascending)
@@ -197,10 +197,14 @@ pub(super) fn order_explorer_docs<'a>(
                             .and_then(|v| v.parse::<f64>().ok())
                             .filter(|n| !n.is_nan())
                     };
-                    docs.sort_by(|a, b| cmp_optional_f64(parse_num(a), parse_num(b), ascending));
+                    affine_client::sort_slice_by(&mut docs, |a, b| {
+                        cmp_optional_f64(parse_num(a), parse_num(b), ascending)
+                    });
                 }
                 _ => {
-                    docs.sort_by(|a, b| cmp_optional_str(raw_val(a), raw_val(b), ascending));
+                    affine_client::sort_slice_by(&mut docs, |a, b| {
+                        cmp_optional_str(raw_val(a), raw_val(b), ascending)
+                    });
                 }
             }
             docs
@@ -240,7 +244,9 @@ pub(super) fn group_by_member(
             doc_ids: doc_ids.into(),
         })
         .collect();
-    out.sort_by(|a, b| cmp_lowercase(&a.label, &b.label).then_with(|| a.key.cmp(&b.key)));
+    affine_client::sort_slice_by(&mut out, |a, b| {
+        cmp_lowercase(&a.label, &b.label).then_with(|| a.key.cmp(&b.key))
+    });
     if !missing.is_empty() {
         out.push(ExplorerGroup {
             key: String::new(),

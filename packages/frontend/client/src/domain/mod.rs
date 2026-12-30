@@ -344,7 +344,9 @@ impl WorkspaceDomainService {
                 ));
             }
         })?;
-        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.doc_id.cmp(&b.1.doc_id)));
+        crate::sort_slice_by(&mut items, |a, b| {
+            a.0.cmp(&b.0).then_with(|| a.1.doc_id.cmp(&b.1.doc_id))
+        });
         Ok(items.into_iter().map(|(_, item)| item).collect())
     }
 
@@ -372,7 +374,9 @@ impl WorkspaceDomainService {
                 });
             }
         })?;
-        journals.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.doc_id.cmp(&b.doc_id)));
+        crate::sort_slice_by(&mut journals, |a, b| {
+            a.date.cmp(&b.date).then_with(|| a.doc_id.cmp(&b.doc_id))
+        });
         Ok(journals)
     }
 
@@ -508,7 +512,7 @@ impl WorkspaceDomainService {
                 index: r.index,
             })
             .collect();
-        rows.sort_by(|a, b| {
+        crate::sort_slice_by(&mut rows, |a, b| {
             a.parent_id
                 .cmp(&b.parent_id)
                 .then_with(|| a.index.cmp(&b.index))
@@ -547,7 +551,9 @@ impl WorkspaceDomainService {
                 index: r.index,
             })
             .collect();
-        items.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.key.cmp(&b.key)));
+        crate::sort_slice_by(&mut items, |a, b| {
+            a.index.cmp(&b.index).then_with(|| a.key.cmp(&b.key))
+        });
         Ok(items)
     }
 

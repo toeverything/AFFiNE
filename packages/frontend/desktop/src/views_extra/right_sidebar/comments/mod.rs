@@ -206,11 +206,15 @@ impl RenderOnce for CommentsPanel {
             );
         }
         let pending_delete = state.pending_delete.as_ref().filter(|_| writable && !busy);
-        visible.sort_by_key(|row| {
+        affine_client::sort_slice_by(&mut visible, |a, b| {
             (
-                Some(row.entry.id.as_str()) != focus,
-                Reverse(row.entry.created_at_ms),
+                Some(a.entry.id.as_str()) != focus,
+                Reverse(a.entry.created_at_ms),
             )
+                .cmp(&(
+                    Some(b.entry.id.as_str()) != focus,
+                    Reverse(b.entry.created_at_ms),
+                ))
         });
         for row in visible {
             threads = threads.child(thread::thread(

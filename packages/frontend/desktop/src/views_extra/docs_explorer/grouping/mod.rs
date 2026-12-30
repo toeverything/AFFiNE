@@ -215,8 +215,9 @@ pub(super) fn group_docs(
                     doc_ids: doc_ids.into(),
                 })
                 .collect();
-            tagged
-                .sort_by(|a, b| cmp_lowercase(&a.label, &b.label).then_with(|| a.key.cmp(&b.key)));
+            affine_client::sort_slice_by(&mut tagged, |a, b| {
+                cmp_lowercase(&a.label, &b.label).then_with(|| a.key.cmp(&b.key))
+            });
             if !untagged.is_empty() {
                 tagged.push(ExplorerGroup {
                     key: String::new(),

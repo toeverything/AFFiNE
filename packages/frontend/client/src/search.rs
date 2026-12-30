@@ -116,7 +116,7 @@ impl WeightedSearchEngine {
                     .filter_map(|doc| self.matched_hit(&prepared, doc, &mut scratch))
                     .collect()
             };
-            hits.sort_by(|a, b| {
+            crate::sort_slice_by(&mut hits, |a, b| {
                 b.score
                     .total_cmp(&a.score)
                     .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))

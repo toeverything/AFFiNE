@@ -589,14 +589,13 @@ impl RenderOnce for TrashView {
                 },
             );
             let dates = cached.unwrap_or_else(|| {
-                let index = Rc::new(
+                let index = Rc::new(affine_client::collect_btree_map(
                     root_doc
                         .list_pages()
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|page| (page.id, page.create_date_ms))
-                        .collect(),
-                );
+                        .map(|page| (page.id, page.create_date_ms)),
+                ));
                 dates.replace(Some((revision, Rc::clone(&index))));
                 index
             });

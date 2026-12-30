@@ -221,14 +221,16 @@ impl DocViews {
             .collect();
         let sort_ms =
             |doc: &DesktopDocMeta| stored_ms(doc.updated_at_ms).unwrap_or(doc.updated_at_ms);
-        visible.sort_by(|a, b| sort_ms(b).cmp(&sort_ms(a)).then_with(|| a.id.cmp(&b.id)));
+        affine_client::sort_slice_by(&mut visible, |a, b| {
+            sort_ms(b).cmp(&sort_ms(a)).then_with(|| a.id.cmp(&b.id))
+        });
         let mut trashed: Vec<&DesktopDocMeta> = store
             .docs
             .values()
             .filter(|e| e.meta.trashed)
             .map(|e| &e.meta)
             .collect();
-        trashed.sort_by_key(|a| std::cmp::Reverse(sort_ms(a)));
+        affine_client::sort_slice_by(&mut trashed, |a, b| sort_ms(b).cmp(&sort_ms(a)));
         let (tags, tag_indices) = visible_tags(store, &visible);
         let folders = SidebarFolderTree::build(store.folder_forest().as_deref(), store, &tags);
         let favorites = Self::visible_favorites(store, &folders, &tags);
@@ -246,7 +248,9 @@ impl DocViews {
             }
             visible_ids.push(doc.id.clone());
         }
-        journals.sort_by(|a, b| b.journal_date.cmp(&a.journal_date).then(a.id.cmp(&b.id)));
+        affine_client::sort_slice_by(&mut journals, |a, b| {
+            b.journal_date.cmp(&a.journal_date).then(a.id.cmp(&b.id))
+        });
 
         let visible = Arc::from(visible_ids);
         let explorer = explorer.map_or_else(|| Arc::clone(&visible), Arc::from);
@@ -371,7 +375,7 @@ impl DocViews {
             })
             .collect();
         if matched.len() > 1 {
-            matched.sort_unstable_by_key(|(index, _)| *index);
+            affine_client::sort_slice_by(&mut matched, |a, b| a.0.cmp(&b.0));
             matched.dedup_by_key(|(index, _)| *index);
         }
         matched.into_iter().map(|(_, tag)| tag).collect()

@@ -242,7 +242,7 @@ pub(super) fn build_property_rows(
             ))
         })
         .collect();
-    rows.sort_by(|(a_index, a), (b_index, b)| {
+    affine_client::sort_slice_by(&mut rows, |(a_index, a), (b_index, b)| {
         WorkspaceSession::workspace_property_order_key(Some(a_index), &a.id).cmp(
             &WorkspaceSession::workspace_property_order_key(Some(b_index), &b.id),
         )

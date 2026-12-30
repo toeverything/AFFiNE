@@ -204,7 +204,7 @@ pub(super) fn property_entries(definitions: &[DocCustomPropertyInfoRow]) -> Vec<
             ));
         }
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    affine_client::sort_slice_by(&mut entries, |a, b| a.0.cmp(&b.0));
     entries.into_iter().map(|(_, entry)| entry).collect()
 }
 

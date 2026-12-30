@@ -221,41 +221,37 @@ impl DesktopCloud {
             .cloned()
             .collect();
         let visible = self.coordinator.visible_accounts();
-        state.access = visible
-            .iter()
-            .cloned()
-            .chain(self.accounts.keys().cloned())
-            .chain(state.binding.iter().map(|binding| binding.scope.clone()))
-            .map(|scope| {
-                let access = self.coordinator.access(&scope);
-                (scope, access)
-            })
-            .collect();
-        state.auth_generations = state
-            .access
-            .keys()
-            .filter_map(|scope| {
+        state.access = affine_client::collect_btree_map(
+            visible
+                .iter()
+                .cloned()
+                .chain(self.accounts.keys().cloned())
+                .chain(state.binding.iter().map(|binding| binding.scope.clone()))
+                .map(|scope| {
+                    let access = self.coordinator.access(&scope);
+                    (scope, access)
+                }),
+        );
+        state.auth_generations =
+            affine_client::collect_btree_map(state.access.keys().filter_map(|scope| {
                 self.coordinator
                     .generation(scope)
                     .map(|generation| (scope.clone(), generation))
-            })
-            .collect();
-        state.session_epochs = (state.access.keys())
-            .filter_map(|scope| Some((scope.clone(), self.coordinator.session_epoch(scope)?)))
-            .collect();
+            }));
+        state.session_epochs = affine_client::collect_btree_map(
+            (state.access.keys())
+                .filter_map(|scope| Some((scope.clone(), self.coordinator.session_epoch(scope)?))),
+        );
         self.publish_account_security(state);
         let access = &state.access;
         (state.billing).retain_active(|scope| access.get(scope) == Some(&AccountAccess::Active));
-        state.workspace_access = self
-            .accounts
-            .iter()
-            .flat_map(|(scope, account)| {
+        state.workspace_access =
+            affine_client::collect_btree_map(self.accounts.iter().flat_map(|(scope, account)| {
                 account.workspaces.iter().map(|workspace| {
                     let access = self.coordinator.workspace_access(scope, &workspace.id);
                     ((scope.clone(), workspace.id.clone()), access)
                 })
-            })
-            .collect();
+            }));
         // A cookie names one account of the page: an account that syncs takes over from one
         // whose session ended.
         let active =

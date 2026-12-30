@@ -143,7 +143,7 @@ pub struct DocBlobRefIndex {
 impl DocBlobRefIndex {
     pub fn set_doc_refs(&mut self, doc_id: &str, mut keys: Vec<String>) {
         keys.retain(|k| !k.trim().is_empty());
-        keys.sort_unstable();
+        crate::sort_slice(&mut keys);
         keys.dedup();
         self.scanned_docs.insert(doc_id.to_owned());
         self.local_missing_checked.remove(doc_id);
@@ -171,7 +171,7 @@ impl DocBlobRefIndex {
 
     pub fn stage_cold_refs(&mut self, doc_id: &str, mut keys: Vec<String>) {
         keys.retain(|k| !k.trim().is_empty());
-        keys.sort_unstable();
+        crate::sort_slice(&mut keys);
         keys.dedup();
         self.pending_cold.insert(doc_id.to_owned(), keys);
     }
@@ -598,7 +598,7 @@ pub fn snapshot_image_blob_keys(snapshot: &PageSnapshot) -> Vec<String> {
             _ => None,
         })
         .collect();
-    keys.sort_unstable();
+    crate::sort_slice(&mut keys);
     keys.dedup();
     keys
 }

@@ -360,11 +360,17 @@ impl DesktopDocStore {
             }
             docs
         };
-        let mut docs = self
+        let docs = self
             .try_read_connected_property_db(read)
             .unwrap_or_else(|| read(self.directory.db()));
-        docs.sort_by_cached_key(|meta| (meta.title.to_lowercase(), &meta.id));
-        docs
+        let mut keyed: Vec<(String, &DesktopDocMeta)> = docs
+            .into_iter()
+            .map(|meta| (meta.title.to_lowercase(), meta))
+            .collect();
+        affine_client::sort_slice_by(&mut keyed, |a, b| {
+            a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        keyed.into_iter().map(|(_, meta)| meta).collect()
     }
 
     pub fn template_settings(&self) -> TemplateDocSettings {
