@@ -8,10 +8,9 @@ use crate::theme::IconPaint;
 use ui_tokens::icons;
 
 use super::layout::{ToolbarLayout, zoom_bar_bottom, zoom_bar_start_inset};
-use super::motion::{
-    bind_chrome_button, chrome_motion_for_view, chrome_tooltip_element, chrome_viewport_probe,
-};
+use super::motion::chrome_motion_for_view;
 use super::presets::{ChromeHoverTarget, TooltipOwner};
+use super::tooltip::{bind_chrome_button, chrome_tooltip_element, chrome_viewport_probe};
 use super::zoom_ruler::{RULER_HEIGHT, RULER_WIDTH};
 use super::{
     EDGELESS_VIEWPORT_ID, FlowRect, Palette, PlaygroundTheme, ZOOM_BAR_PAD, ZOOM_BAR_RADIUS,

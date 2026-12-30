@@ -3,7 +3,10 @@ use ui::{
     AnyElement, Context, ElementId, MouseButton, SnapshotId, Stateful, canvas, div, prelude::*, px,
 };
 
-use super::{BAR_PAD, BTN_SIZE, EDGELESS_VIEWPORT_ID, EdgelessToolbarHost, IconPaint, Palette};
+use super::{
+    BAR_PAD, BAR_RADIUS, BTN_SIZE, EDGELESS_VIEWPORT_ID, EdgelessToolbarHost, IconPaint, Palette,
+    active_pill_opacity,
+};
 use crate::{
     edgeless::{
         BRUSH_LINE_WIDTHS, EdgelessColor, EdgelessPropsKey, ShapePreset,
@@ -37,15 +40,20 @@ pub(super) fn panel(
     palette: &Palette,
 ) -> Stateful<ui::Div> {
     let width = content_width.min((viewport_width - 16.0).max(0.0));
+    let left = ((viewport_width - width) * 0.5).max(8.0).round();
+    let panel_bg = palette
+        .theme
+        .css_color("--affine-background-overlay-panel-color")
+        .unwrap_or(palette.panel);
     div()
         .id(id)
         .absolute()
-        .left(px(((viewport_width - width) * 0.5).round()))
-        .bottom(px(bottom))
+        .left(px(left))
+        .bottom(px(bottom.round()))
         .w(px(width))
         .p(px(BAR_PAD))
-        .rounded(px(8.0))
-        .bg(palette.panel)
+        .rounded(px(BAR_RADIUS))
+        .bg(panel_bg)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -66,6 +74,7 @@ pub(in crate::edgeless) fn button(
     palette: &Palette,
 ) -> Stateful<ui::Div> {
     let hover = palette.hover;
+    let active_bg = palette.brand.opacity(active_pill_opacity(palette.theme));
     div()
         .id(id)
         .w(px(width))
@@ -75,7 +84,7 @@ pub(in crate::edgeless) fn button(
         .flex()
         .items_center()
         .justify_center()
-        .when(active, |el| el.bg(hover))
+        .when(active, |el| el.bg(active_bg))
         .when(interactive, |el| {
             el.cursor_pointer().hover(move |el| el.bg(hover))
         })
@@ -113,7 +122,7 @@ pub(super) fn shape_colors<V: EdgelessToolbarHost>(
 }
 
 fn divider(palette: &Palette) -> ui::Div {
-    div().w(px(1.0)).h(px(16.0)).mx(px(2.0)).bg(palette.border)
+    div().w(px(1.0)).h(px(24.0)).mx(px(6.0)).bg(palette.border)
 }
 
 pub(super) fn connector_mode_icon(mode: ConnectorMode) -> &'static str {
@@ -140,13 +149,15 @@ pub(super) fn connector_panel<V: EdgelessToolbarHost>(
     let mut row = panel(
         "edgeless-connector-panel",
         ui::snap_id!("chrome.edgeless_toolbar.connector_panel"),
-        532.0,
+        548.0,
         viewport_width,
         bottom,
         palette,
     )
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .shadow(shadows.into());
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    if !shadows.is_empty() {
+        row = row.shadow(shadows.into());
+    }
     for (id, label, mode) in [
         (
             "curve",

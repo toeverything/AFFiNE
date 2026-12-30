@@ -11,7 +11,7 @@ use crate::theme::IconPaint;
 
 use super::{
     BAR_INNER_INSET, BAR_PAD, BAR_RADIUS, BTN_GAP, BTN_RADIUS, EDGELESS_VIEWPORT_ID, EdgelessTool,
-    EdgelessToolbarHost, Palette,
+    EdgelessToolbarHost, Palette, active_pill_opacity,
 };
 
 /// Styles in the order of `getMindMaps` (`assets.ts`).
@@ -138,7 +138,9 @@ pub(in crate::edgeless) fn mindmap_style_preview(style: MindmapStyle, palette: &
                 })
                 .bg(palette.panel),
             MindmapStyle::Two => node
-                .rounded(px(0.5))
+                .rounded(px(1.5))
+                .border(px(STROKE))
+                .border_color(palette.text_primary)
                 .bg(if root { rgb(0xffc46b) } else { blue }),
             MindmapStyle::Three => node.border(px(STROKE)).border_color(yellow).bg(if root {
                 yellow
@@ -165,12 +167,20 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let count = (MINDMAP_STYLES.len() + 1) as f32;
-    let natural_width =
-        count * MINDMAP_PREVIEW_SIZE.0 + (count - 1.0) * BTN_GAP + 2.0 * BAR_INNER_INSET;
+    let divider_w = 5.0_f32 + BTN_GAP;
+    let natural_width = count * MINDMAP_PREVIEW_SIZE.0
+        + (count - 1.0) * BTN_GAP
+        + divider_w
+        + 2.0 * BAR_INNER_INSET;
     let max_width = (viewport_width - 16.0).max(MINDMAP_PREVIEW_SIZE.0 + 2.0 * BAR_INNER_INSET);
     let width = natural_width.min(max_width);
     let left = ((viewport_width - width) * 0.5).max(8.0).round();
     let hover_bg = palette.hover;
+    let active_bg = palette.brand.opacity(active_pill_opacity(palette.theme));
+    let panel_bg = palette
+        .theme
+        .css_color("--affine-background-overlay-panel-color")
+        .unwrap_or(palette.panel);
     let mut menu = div()
         .absolute()
         .left(px(left))
@@ -178,7 +188,7 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
         .w(px(width))
         .p(px(BAR_PAD))
         .rounded(px(BAR_RADIUS))
-        .bg(palette.panel)
+        .bg(panel_bg)
         .border_1()
         .border_color(palette.border)
         .cursor_default()
@@ -210,7 +220,7 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .when(selected, |el| el.bg(palette.brand.opacity(0.14)))
+            .when(selected, |el| el.bg(active_bg))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -231,6 +241,9 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
         menu = menu.child(item);
     }
 
+    // Thin vertical divider separating mindmap style cards from the Text tool (`mindmap-menu.ts`).
+    menu = menu.child(div().w(px(1.0)).h(px(48.0)).mx(px(2.0)).bg(palette.border));
+
     // Text tool inside the Others/Mindmap menu (matching JS `edgeless-text-menu` slot in `Others`).
     let text_label = Key::EditorEdgelessToolbarToolText.t(locale);
     let text_selected = active_tool == EdgelessTool::Text;
@@ -249,7 +262,7 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
         .justify_center()
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .when(text_selected, |el| el.bg(palette.brand.opacity(0.14)))
+        .when(text_selected, |el| el.bg(active_bg))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {

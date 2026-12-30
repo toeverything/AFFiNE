@@ -9,6 +9,7 @@ mod motion;
 mod presets;
 mod sections;
 mod senior_art;
+mod tooltip;
 mod zoom_bar;
 mod zoom_ruler;
 
@@ -35,10 +36,12 @@ use layout::{
     secondary_panel_bottom,
 };
 pub use layout::{dismiss_edgeless_toolbar_menus, edgeless_bottom_bar_bounds};
-pub(crate) use motion::{EdgelessChromeMotionState, bind_chrome_button};
-use motion::{chrome_motion_for_view, chrome_tooltip_element, chrome_viewport_probe};
+pub(crate) use motion::EdgelessChromeMotionState;
+use motion::chrome_motion_for_view;
 use presets::TooltipOwner;
 pub(crate) use presets::{BRUSH_TOOL_SWATCH_SPECS, ChromeHoverTarget};
+pub(crate) use tooltip::bind_chrome_button;
+use tooltip::{chrome_tooltip_element, chrome_viewport_probe};
 pub use zoom_bar::build_zoom_controls;
 pub use zoom_ruler::build_mobile_zoom_ruler;
 
@@ -254,6 +257,10 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
     };
 
     let shadows = theme.shadows("--affine-toolbar-shadow");
+    let menu_shadows = {
+        let s = theme.shadows("--affine-menu-shadow");
+        if s.is_empty() { shadows.clone() } else { s }
+    };
     let bar_bottom = TOOLBAR_BOTTOM_MARGIN + safe_bottom.max(0.0);
 
     let quick_row = sections::build_quick_row(
@@ -364,7 +371,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                 &motion,
                 palette,
                 theme,
-                shadows.clone(),
+                menu_shadows.clone(),
                 locale,
                 cx,
             )
@@ -378,7 +385,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                 viewport_width,
                 target_bottom,
                 palette,
-                shadows.clone(),
+                menu_shadows.clone(),
                 locale,
                 cx,
             )),
@@ -401,13 +408,15 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
             let mut sub = creation_panel::panel(
                 "edgeless-shape-picker",
                 ui::snap_id!("chrome.edgeless_toolbar.shape_picker"),
-                453.0,
+                461.0,
                 viewport_width,
                 bottom,
                 palette,
             )
-            .opacity(opacity)
-            .shadow(shadows.clone().into());
+            .opacity(opacity);
+            if !menu_shadows.is_empty() {
+                sub = sub.shadow(menu_shadows.clone().into());
+            }
             if picker.interactive {
                 sub = sub.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
             }
@@ -442,8 +451,8 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
                                 icon.paint(bounds, icon_color, window, cx);
                             },
                         )
-                        .w(px(16.0))
-                        .h(px(16.0)),
+                        .w(px(20.0))
+                        .h(px(20.0)),
                     );
                 if active {
                     btn = btn.bg(palette.brand.opacity(active_pill_opacity(theme)));
@@ -486,7 +495,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
             target_bottom,
             palette,
             theme,
-            shadows.clone(),
+            menu_shadows.clone(),
             locale,
             cx,
         )
@@ -496,10 +505,12 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
         menus::build_frame_menu(
             tool,
             viewport_width,
+            viewport_height,
             target_bottom,
+            bar_bottom + layout.height,
             &motion,
             palette,
-            shadows.clone(),
+            menu_shadows.clone(),
             locale,
             cx,
         )
@@ -515,7 +526,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
             target_bottom,
             &motion,
             palette,
-            shadows,
+            menu_shadows,
             locale,
             cx,
         )
@@ -1154,6 +1165,7 @@ mod tests {
     struct ShortToolbarView {
         tool: EdgelessTool,
         touch_mode: bool,
+        direction: Direction,
         safe_bottom: f32,
     }
 
@@ -1215,6 +1227,39 @@ mod tests {
             div()
                 .size_full()
                 .bg(palette.panel)
+                .child(if self.touch_mode {
+                    build_mobile_zoom_ruler(
+                        1.0,
+                        width,
+                        true,
+                        true,
+                        self.direction,
+                        0.0,
+                        self.safe_bottom,
+                        &palette,
+                        theme,
+                        Locale::En,
+                        |_, _, _, _| {},
+                        cx,
+                    )
+                } else {
+                    build_zoom_controls(
+                        1.0,
+                        width,
+                        true,
+                        self.direction,
+                        0.0,
+                        self.safe_bottom,
+                        &palette,
+                        theme,
+                        Locale::En,
+                        |_, _, _, _| {},
+                        |_, _, _, _| {},
+                        |_, _, _, _| {},
+                        |_, _, _, _| {},
+                        cx,
+                    )
+                })
                 .child(build_edgeless_toolbar(
                     self.tool,
                     None,
@@ -1223,28 +1268,12 @@ mod tests {
                     width,
                     height,
                     self.touch_mode,
-                    Direction::Ltr,
+                    self.direction,
                     0.0,
                     self.safe_bottom,
                     &palette,
                     theme,
                     Locale::En,
-                    cx,
-                ))
-                .child(build_zoom_controls(
-                    1.0,
-                    width,
-                    true,
-                    Direction::Ltr,
-                    0.0,
-                    self.safe_bottom,
-                    &palette,
-                    theme,
-                    Locale::En,
-                    |_, _, _, _| {},
-                    |_, _, _, _| {},
-                    |_, _, _, _| {},
-                    |_, _, _, _| {},
                     cx,
                 ))
         }
@@ -1252,9 +1281,32 @@ mod tests {
 
     #[test]
     fn quick_more_menu_stays_unclipped_and_clickable_on_short_narrow_viewports() {
-        for (label, w, h, touch_mode, safe_bottom) in [
-            ("desktop_226x260", 226, 260, false, 0.0),
-            ("touch_240x320_safe34", 240, 320, true, 34.0),
+        for (label, w, h, touch_mode, direction, safe_bottom) in [
+            ("desktop_226x260_ltr", 226, 260, false, Direction::Ltr, 0.0),
+            (
+                "touch_240x320_safe34_ltr",
+                240,
+                320,
+                true,
+                Direction::Ltr,
+                34.0,
+            ),
+            (
+                "touch_160x200_safe34_ltr",
+                160,
+                200,
+                true,
+                Direction::Ltr,
+                34.0,
+            ),
+            (
+                "touch_160x200_safe34_rtl",
+                160,
+                200,
+                true,
+                Direction::Rtl,
+                34.0,
+            ),
         ] {
             let platform = HeadlessPlatform::new(w, h, 1.0);
             let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
@@ -1266,6 +1318,7 @@ mod tests {
                         cx.new(|_| ShortToolbarView {
                             tool: EdgelessTool::Select,
                             touch_mode,
+                            direction,
                             safe_bottom,
                         })
                     })
@@ -1288,8 +1341,8 @@ mod tests {
                             .unwrap_or_else(|| panic!("{label}: missing {id}"))
                             .bounds;
                         assert!(
-                            b.y >= 8.0,
-                            "{label}: {id} clipped near top of viewport: {b:?}"
+                            b.y >= 8.0 && b.x >= 0.0 && b.x + b.width <= w as f32 + 0.5,
+                            "{label}: {id} clipped or out of bounds: {b:?}"
                         );
                     }
                 })
@@ -1320,7 +1373,90 @@ mod tests {
                 EdgelessTool::Present,
                 "{label}: Present must be clickable in compact quick_more_menu"
             );
+
+            if w <= 160 {
+                click_id(&platform, &app, win, "chrome.edgeless_toolbar.quick_more");
+                click_id(
+                    &platform,
+                    &app,
+                    win,
+                    "chrome.edgeless_toolbar.quick_more_menu.note",
+                );
+                assert_eq!(
+                    app.update(|cx| win.update(cx, |v, _, _| v.tool)).unwrap(),
+                    EdgelessTool::Note,
+                    "{label}: second-row Note must be clickable in compact quick_more_menu"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn frame_menu_stays_above_toolbar_and_clickable_on_short_viewport() {
+        let platform = HeadlessPlatform::new(448, 160, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ShortToolbarView {
+                        tool: EdgelessTool::Select,
+                        touch_mode: false,
+                        direction: Direction::Ltr,
+                        safe_bottom: 34.0,
+                    })
+                })
+            })
+            .unwrap();
+
+        click_id(&platform, &app, win, "chrome.edgeless_toolbar.frame");
+        let hw = platform.windows().into_iter().next().unwrap();
+        hw.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let elements = &window.frame_snapshot().elements;
+                let bar = elements["chrome.edgeless_toolbar"].bounds;
+                for id in [
+                    "chrome.edgeless_toolbar.frame_menu.frame",
+                    "chrome.edgeless_toolbar.frame_menu.present",
+                ] {
+                    let b = elements
+                        .get(id)
+                        .unwrap_or_else(|| panic!("448x160: missing {id}"))
+                        .bounds;
+                    assert!(
+                        b.y >= 8.0 && b.y + b.height <= bar.y + 0.5,
+                        "448x160: {id} clipped or overlaps toolbar (menu={b:?}, bar={bar:?})"
+                    );
+                }
+            })
+            .unwrap();
+        });
+
+        click_id(
+            &platform,
+            &app,
+            win,
+            "chrome.edgeless_toolbar.frame_menu.present",
+        );
+        assert_eq!(
+            app.update(|cx| win.update(cx, |v, _, _| v.tool)).unwrap(),
+            EdgelessTool::Present
+        );
+
+        click_id(&platform, &app, win, "chrome.edgeless_toolbar.frame");
+        click_id(
+            &platform,
+            &app,
+            win,
+            "chrome.edgeless_toolbar.frame_menu.frame",
+        );
+        assert_eq!(
+            app.update(|cx| win.update(cx, |v, _, _| v.tool)).unwrap(),
+            EdgelessTool::Frame
+        );
     }
 
     #[test]

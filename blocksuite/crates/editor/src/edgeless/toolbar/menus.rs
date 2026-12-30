@@ -10,9 +10,25 @@ use crate::overlays::toolbar_tooltip_colors;
 
 use super::{
     BAR_PAD, BAR_RADIUS, BTN_RADIUS, EDGELESS_VIEWPORT_ID, EdgelessDefaults, EdgelessTool,
-    EdgelessToolbarHost, FONT_SANS, IconPaint, Palette, ShapePreset, creation_panel,
-    layout::ToolbarLayout, motion::EdgelessChromeMotionState,
+    EdgelessToolbarHost, FONT_SANS, IconPaint, Palette, ShapePreset, active_pill_opacity,
+    creation_panel, layout::ToolbarLayout, motion::EdgelessChromeMotionState,
 };
+
+/// Keep transient menus inside `[8px, viewport_height]` even on ultra-short viewports
+/// (e.g. `160x200` touch panes with `safe_bottom = 34`) by lowering `bottom` when remaining
+/// vertical space above the requested anchor is under `56px`.
+fn clamp_menu_vertical(viewport_height: f32, bottom: f32, min_height: f32) -> (f32, f32) {
+    const TOP_MARGIN: f32 = 8.0;
+    let requested_bottom = bottom.round();
+    let raw_avail = viewport_height - requested_bottom - TOP_MARGIN;
+    if raw_avail >= 56.0 {
+        return (requested_bottom, raw_avail);
+    }
+    let target_h = min_height.min((viewport_height - 2.0 * TOP_MARGIN).max(56.0));
+    let clamped_bottom = (viewport_height - TOP_MARGIN - target_h).max(TOP_MARGIN);
+    let avail_h = (viewport_height - clamped_bottom - TOP_MARGIN).max(56.0);
+    (clamped_bottom, avail_h)
+}
 
 fn menu_row<V: EdgelessToolbarHost>(
     id: &'static str,
@@ -44,7 +60,9 @@ fn menu_row<V: EdgelessToolbarHost>(
         .font_family(FONT_SANS)
         .text_size(px(13.0))
         .text_color(fg)
-        .when(active, |el| el.bg(hover))
+        .when(active, |el| {
+            el.bg(palette.brand.opacity(active_pill_opacity(palette.theme)))
+        })
         .hover(move |s| s.bg(hover))
         .on_mouse_down(
             MouseButton::Left,
@@ -73,19 +91,51 @@ fn menu_row<V: EdgelessToolbarHost>(
 /// Note: Native preserves `Start presentation` here (`chrome.edgeless_toolbar.frame_menu.present`)
 /// connected to `EdgelessTool::Present` so narrow split panes without a topbar Present button keep
 /// presentation reachable (in JS `0.27.5`, Present also lives in `frame-panel-header.ts:130`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_frame_menu<V: EdgelessToolbarHost>(
     active_tool: EdgelessTool,
     viewport_width: f32,
+    viewport_height: f32,
     bottom: f32,
+    bar_top_from_bottom: f32,
     motion: &Entity<EdgelessChromeMotionState>,
     palette: &Palette,
     shadows: Vec<ui::BoxShadow>,
     locale: Locale,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    const TOP_MARGIN: f32 = 8.0;
+    const COMPACT_TOP_MARGIN: f32 = 4.0;
+    const COMPACT_HEIGHT: f32 = 38.0;
+    const NORMAL_MIN_HEIGHT: f32 = 76.0;
+
     let parent = ui::snap_id!("chrome.edgeless_toolbar.frame_menu");
-    let width = 180.0_f32.min((viewport_width - 16.0).max(120.0));
+    let requested_bottom = bottom.round();
+    let floor_bottom = bar_top_from_bottom.round();
+    let raw_avail = viewport_height - requested_bottom - TOP_MARGIN;
+    let above_bar = viewport_height - floor_bottom - TOP_MARGIN;
+    let compact = raw_avail < NORMAL_MIN_HEIGHT && above_bar < NORMAL_MIN_HEIGHT;
+    let (menu_bottom, avail_h) = if raw_avail >= NORMAL_MIN_HEIGHT {
+        (requested_bottom, raw_avail)
+    } else if !compact {
+        let clamped = (viewport_height - TOP_MARGIN - NORMAL_MIN_HEIGHT).max(floor_bottom);
+        (clamped, (viewport_height - clamped - TOP_MARGIN).max(32.0))
+    } else {
+        let clamped = (viewport_height - COMPACT_TOP_MARGIN - COMPACT_HEIGHT)
+            .max(floor_bottom)
+            .min(requested_bottom);
+        (
+            clamped,
+            (viewport_height - clamped - COMPACT_TOP_MARGIN).max(COMPACT_HEIGHT),
+        )
+    };
+    let natural_w = if compact { 80.0_f32 } else { 180.0_f32 };
+    let width = natural_w.min((viewport_width - 16.0).max(72.0));
     let left = ((viewport_width - width) * 0.5).max(8.0).round();
+    let panel_bg = palette
+        .theme
+        .css_color("--affine-background-overlay-panel-color")
+        .unwrap_or(palette.panel);
     let m_frame = motion.clone();
     let m_present = motion.clone();
 
@@ -93,48 +143,86 @@ pub(super) fn build_frame_menu<V: EdgelessToolbarHost>(
         .id("edgeless-frame-menu")
         .absolute()
         .left(px(left))
-        .bottom(px(bottom.round()))
+        .bottom(px(menu_bottom))
         .w(px(width))
-        .p(px(BAR_PAD + 2.0))
+        .p(px(if compact { BAR_PAD } else { BAR_PAD + 2.0 }))
         .rounded(px(BAR_RADIUS))
-        .bg(palette.panel)
+        .bg(panel_bg)
         .border_1()
         .border_color(palette.border)
         .flex()
-        .flex_col()
-        .gap(px(2.0))
+        .when(compact, |el| {
+            el.items_center().justify_center().gap(px(4.0))
+        })
+        .when(!compact, |el| el.flex_col().gap(px(2.0)))
         .cursor_default()
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .snapshot(parent.clone(), Some(ui::snap_id!("{EDGELESS_VIEWPORT_ID}")))
-        .child(menu_row(
-            "edgeless-frame-menu-frame",
-            ui::snap_id!("chrome.edgeless_toolbar.frame_menu.frame"),
-            &parent,
-            Key::EditorEdgelessToolbarToolFrame.t(locale),
-            icons::FRAME.name,
-            active_tool == EdgelessTool::Frame,
-            palette,
-            move |this, window, cx| {
-                m_frame.update(cx, |s, _| s.chrome.close_transient_menus());
-                this.edgeless_select_tool(EdgelessTool::Frame, window, cx);
-            },
-            cx,
-        ))
-        .child(menu_row(
-            "edgeless-frame-menu-present",
-            ui::snap_id!("chrome.edgeless_toolbar.frame_menu.present"),
-            &parent,
-            Key::EditorEdgelessToolbarToolPresent.t(locale),
-            icons::PRESENTATION.name,
-            active_tool == EdgelessTool::Present,
-            palette,
-            move |this, window, cx| {
-                m_present.update(cx, |s, _| s.chrome.close_transient_menus());
-                this.edgeless_select_tool(EdgelessTool::Present, window, cx);
-            },
-            cx,
-        ));
+        .snapshot(parent.clone(), Some(ui::snap_id!("{EDGELESS_VIEWPORT_ID}")));
+
+    if compact {
+        menu = menu
+            .child(compact_icon_btn(
+                "edgeless-frame-menu-frame",
+                ui::snap_id!("chrome.edgeless_toolbar.frame_menu.frame"),
+                &parent,
+                Key::EditorEdgelessToolbarToolFrame.t(locale),
+                icons::FRAME.name,
+                active_tool == EdgelessTool::Frame,
+                palette,
+                move |this, window, cx| {
+                    m_frame.update(cx, |s, _| s.chrome.close_transient_menus());
+                    this.edgeless_select_tool(EdgelessTool::Frame, window, cx);
+                },
+                cx,
+            ))
+            .child(compact_icon_btn(
+                "edgeless-frame-menu-present",
+                ui::snap_id!("chrome.edgeless_toolbar.frame_menu.present"),
+                &parent,
+                Key::EditorEdgelessToolbarToolPresent.t(locale),
+                icons::PRESENTATION.name,
+                active_tool == EdgelessTool::Present,
+                palette,
+                move |this, window, cx| {
+                    m_present.update(cx, |s, _| s.chrome.close_transient_menus());
+                    this.edgeless_select_tool(EdgelessTool::Present, window, cx);
+                },
+                cx,
+            ));
+    } else {
+        menu = menu
+            .child(menu_row(
+                "edgeless-frame-menu-frame",
+                ui::snap_id!("chrome.edgeless_toolbar.frame_menu.frame"),
+                &parent,
+                Key::EditorEdgelessToolbarToolFrame.t(locale),
+                icons::FRAME.name,
+                active_tool == EdgelessTool::Frame,
+                palette,
+                move |this, window, cx| {
+                    m_frame.update(cx, |s, _| s.chrome.close_transient_menus());
+                    this.edgeless_select_tool(EdgelessTool::Frame, window, cx);
+                },
+                cx,
+            ))
+            .child(menu_row(
+                "edgeless-frame-menu-present",
+                ui::snap_id!("chrome.edgeless_toolbar.frame_menu.present"),
+                &parent,
+                Key::EditorEdgelessToolbarToolPresent.t(locale),
+                icons::PRESENTATION.name,
+                active_tool == EdgelessTool::Present,
+                palette,
+                move |this, window, cx| {
+                    m_present.update(cx, |s, _| s.chrome.close_transient_menus());
+                    this.edgeless_select_tool(EdgelessTool::Present, window, cx);
+                },
+                cx,
+            ));
+    }
+    menu.style().max_size.height = Some(px(avail_h).into());
+    menu.style().overflow.y = Some(ui::Overflow::Scroll);
 
     if !shadows.is_empty() {
         menu = menu.shadow(shadows.into());
@@ -166,7 +254,9 @@ fn compact_icon_btn<V: EdgelessToolbarHost>(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(active, |el| el.bg(hover))
+        .when(active, |el| {
+            el.bg(palette.brand.opacity(active_pill_opacity(palette.theme)))
+        })
         .hover(move |s| s.bg(hover))
         .on_mouse_down(
             MouseButton::Left,
@@ -218,18 +308,22 @@ pub(super) fn build_quick_more_menu<V: EdgelessToolbarHost>(
     let parent = ui::snap_id!("chrome.edgeless_toolbar.quick_more_menu");
     let width = 188.0_f32.min((viewport_width - 16.0).max(120.0));
     let left = ((viewport_width - width) * 0.5).max(8.0).round();
-    let avail_h = (viewport_height - bottom.round() - 8.0).max(56.0);
+    let (menu_bottom, avail_h) = clamp_menu_vertical(viewport_height, bottom, 84.0);
     let compact_quick = avail_h < 216.0;
+    let panel_bg = palette
+        .theme
+        .css_color("--affine-background-overlay-panel-color")
+        .unwrap_or(palette.panel);
 
     let mut menu = div()
         .id("edgeless-quick-more-menu")
         .absolute()
         .left(px(left))
-        .bottom(px(bottom.round()))
+        .bottom(px(menu_bottom))
         .w(px(width))
         .p(px(BAR_PAD + 2.0))
         .rounded(px(BAR_RADIUS))
-        .bg(palette.panel)
+        .bg(panel_bg)
         .border_1()
         .border_color(palette.border)
         .flex()
