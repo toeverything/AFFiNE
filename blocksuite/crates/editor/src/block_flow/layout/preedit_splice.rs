@@ -225,7 +225,7 @@ impl BlockFlow {
                 && !self.local_expanded.contains(hid)
                 && self
                     .bodies
-                    .get(hid)
+                    .get(hid.as_str())
                     .is_some_and(|(_, body)| Rc::ptr_eq(body, &old_h.body));
             if !valid {
                 return Err((previous, 0));
@@ -331,7 +331,9 @@ impl BlockFlow {
                     .all(is_exact_f32_int)
                 {
                     match old_body {
-                        Some(entry) => pass.previous.insert(start_id.to_owned(), entry),
+                        Some(entry) => pass
+                            .previous
+                            .insert(ui::SharedString::from(start_id), entry),
                         None => pass.previous.remove(start_id),
                     };
                     if old_mention {

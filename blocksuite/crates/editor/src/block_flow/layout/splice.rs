@@ -147,7 +147,7 @@ impl BlockFlow {
                 && !self.local_expanded.contains(removed_id)
                 && self
                     .bodies
-                    .get(removed_id)
+                    .get(removed_id.as_str())
                     .is_some_and(|(_, body)| Rc::ptr_eq(body, &old_removed.body));
             if !valid {
                 return Err((previous, 0));
@@ -291,7 +291,9 @@ impl BlockFlow {
                     .all(is_exact_f32_int)
                 {
                     match old_body {
-                        Some(entry) => pass.previous.insert(edited_id.to_owned(), entry),
+                        Some(entry) => pass
+                            .previous
+                            .insert(ui::SharedString::from(edited_id), entry),
                         None => pass.previous.remove(edited_id),
                     };
                     if old_mention {
@@ -319,7 +321,7 @@ impl BlockFlow {
             .blocks
             .drain(first_removed_flow_idx..removed_end_flow_idx);
         for removed_id in removed_ids {
-            self.bodies.remove(removed_id);
+            self.bodies.remove(removed_id.as_str());
             self.mention_blocks.remove(removed_id);
             self.local_expanded.remove(removed_id);
         }
@@ -409,7 +411,7 @@ impl BlockFlow {
                 && !self.local_expanded.contains(removed_id)
                 && self
                     .bodies
-                    .get(removed_id)
+                    .get(removed_id.as_str())
                     .is_some_and(|(_, body)| Rc::ptr_eq(body, &old_removed.body));
             if !valid {
                 return Err((previous, 0));
@@ -504,7 +506,7 @@ impl BlockFlow {
         let old_len = layout.blocks.len();
         layout.blocks.drain(first_removed_flow_idx..after_flow_idx);
         for removed_id in removed_ids {
-            self.bodies.remove(removed_id);
+            self.bodies.remove(removed_id.as_str());
             self.mention_blocks.remove(removed_id);
             self.local_expanded.remove(removed_id);
         }
@@ -813,7 +815,10 @@ pub(super) mod tests {
                     );
 
                     for rid in &removed_ids {
-                        assert!(!flow.bodies.contains_key(rid), "{name}: body residue {rid}");
+                        assert!(
+                            !flow.bodies.contains_key(rid.as_str()),
+                            "{name}: body residue {rid}"
+                        );
                         assert!(
                             !flow.mention_blocks.contains(rid),
                             "{name}: mention residue {rid}"
@@ -949,8 +954,8 @@ pub(super) mod tests {
                     .unwrap_or_else(|_| panic!("exclusive splice should succeed"));
                 assert!(flow.mention_blocks.contains(&p1));
                 assert!(!flow.mention_blocks.contains(&p2));
-                assert!(!flow.bodies.contains_key(&p2));
-                assert!(!flow.bodies.contains_key(&p3));
+                assert!(!flow.bodies.contains_key(p2.as_str()));
+                assert!(!flow.bodies.contains_key(p3.as_str()));
                 drop(spliced);
 
                 // 2. Guard matrix: heading, numbered list, preedit, equation draft, surface-ref.
@@ -1312,7 +1317,10 @@ pub(super) mod tests {
                         "{name}: exact_int_y preserved"
                     );
                     for rid in &removed {
-                        assert!(!flow.bodies.contains_key(rid), "{name}: cleaned {rid}");
+                        assert!(
+                            !flow.bodies.contains_key(rid.as_str()),
+                            "{name}: cleaned {rid}"
+                        );
                     }
                     let cold = BlockFlow::new().layout_with_title_slot(
                         &input(&edited, &titles, &images, ui::Direction::Ltr),

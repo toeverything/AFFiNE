@@ -111,7 +111,7 @@ impl BlockFlow {
                 && matches!(node.content, BlockContent::Divider);
             if node.id != *id
                 || !(eligible(node) || divider)
-                || self.bodies.contains_key(id)
+                || self.bodies.contains_key(id.as_str())
                 || !dirty.insert(id.clone())
             {
                 return Err((previous, 0));
@@ -223,11 +223,13 @@ impl BlockFlow {
                 let anchor_mention = pass.mention_blocks.contains(anchor_id);
                 let restore = |pass: &mut super::FlowPass<'_>| {
                     for id in inserted_ids {
-                        pass.previous.remove(id);
+                        pass.previous.remove(id.as_str());
                         pass.mention_blocks.remove(id);
                     }
                     match &anchor_cache {
-                        Some(entry) => pass.previous.insert(anchor_id.to_owned(), entry.clone()),
+                        Some(entry) => pass
+                            .previous
+                            .insert(ui::SharedString::from(anchor_id), entry.clone()),
                         None => pass.previous.remove(anchor_id),
                     };
                     if anchor_mention {
@@ -618,7 +620,10 @@ mod tests {
                     "{label}: splice must not rebuild ids/cull/audio"
                 );
                 for id in &ids {
-                    assert!(flow.bodies.contains_key(id), "{label}: body cache {id}");
+                    assert!(
+                        flow.bodies.contains_key(id.as_str()),
+                        "{label}: body cache {id}"
+                    );
                 }
                 let mut check: Vec<&str> = vec![&anchor_id, &ids[0], &ids[k - 1]];
                 let prev_id = slot.checked_sub(1).map(|s| format!("p{s}"));
@@ -1043,7 +1048,7 @@ mod tests {
             );
             assert_eq!(laid, 0);
             assert_eq!(INSERT_BATCH_SPLICE_HITS.with(|h| h.get()), hits);
-            assert!(ids.iter().all(|id| !flow.bodies.contains_key(id)));
+            assert!(ids.iter().all(|id| !flow.bodies.contains_key(id.as_str())));
             drop(returned);
             let again = full(&mut flow, &edited_input, window);
             assert_matches_cold(
@@ -1093,7 +1098,7 @@ mod tests {
                 Rc::ptr_eq(&flow.bodies["p2"].1, &old_body),
                 "anchor cache restored"
             );
-            assert!(ids.iter().all(|id| !flow.bodies.contains_key(id)));
+            assert!(ids.iter().all(|id| !flow.bodies.contains_key(id.as_str())));
             assert_eq!(flow.mention_blocks, mentions, "mention set restored");
             assert_eq!((returned.blocks.len(), returned.height), (len, height));
             assert!(Rc::ptr_eq(&returned.blocks[3].body, &old_body));
@@ -1132,7 +1137,7 @@ mod tests {
                 );
                 assert_eq!(laid, 0, "{label}");
                 assert!(
-                    ids.iter().all(|id| !flow.bodies.contains_key(id)),
+                    ids.iter().all(|id| !flow.bodies.contains_key(id.as_str())),
                     "{label}"
                 );
             }

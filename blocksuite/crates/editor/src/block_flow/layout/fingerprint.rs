@@ -1579,7 +1579,7 @@ mod tests {
                             },
                             children: vec![
                                 make_node(
-                                    "p1",
+                                    "p1-long-heap-backed-body-cache-key-01",
                                     "affine:paragraph",
                                     BlockContent::Paragraph {
                                         kind: ParagraphType::Text,
@@ -1589,7 +1589,7 @@ mod tests {
                                     },
                                 ),
                                 make_node(
-                                    "p2",
+                                    "p2-long-heap-backed-body-cache-key-02",
                                     "affine:paragraph",
                                     BlockContent::Paragraph {
                                         kind: ParagraphType::Text,
@@ -1627,14 +1627,10 @@ mod tests {
                 let first = flow.layout(&input_a, window);
                 assert_eq!(first.stats.laid_out, 3);
                 assert_eq!(first.stats.reused, 0);
-                let p1_key_ptr_before = flow.bodies.get_key_value("p1").expect("p1").0.as_ptr();
-                let p2_key_ptr_before = flow.bodies.get_key_value("p2").expect("p2").0.as_ptr();
-                let title_key_ptr_before = flow
-                    .bodies
-                    .get_key_value("\u{0}title")
-                    .expect("title")
-                    .0
-                    .as_ptr();
+                let p1_id = "p1-long-heap-backed-body-cache-key-01";
+                let p2_id = "p2-long-heap-backed-body-cache-key-02";
+                let p1_key_ptr_before = flow.bodies.get_key_value(p1_id).expect("p1").0.as_ptr();
+                let p2_key_ptr_before = flow.bodies.get_key_value(p2_id).expect("p2").0.as_ptr();
 
                 let input_b = FlowInput {
                     snapshot: &snap_b,
@@ -1644,23 +1640,18 @@ mod tests {
                 assert_eq!(second.stats.laid_out, 1);
                 assert_eq!(second.stats.reused, 2);
                 assert_eq!(
-                    flow.bodies.get_key_value("p1").expect("p1").0.as_ptr(),
+                    flow.bodies.get_key_value(p1_id).expect("p1").0.as_ptr(),
                     p1_key_ptr_before,
-                    "unchanged block key must move from previous to next without reallocation"
+                    "unchanged heap-backed key must move from previous to next without reallocation"
                 );
                 assert_eq!(
-                    flow.bodies.get_key_value("p2").expect("p2").0.as_ptr(),
+                    flow.bodies.get_key_value(p2_id).expect("p2").0.as_ptr(),
                     p2_key_ptr_before,
-                    "changed block key must also reuse its existing String allocation"
+                    "changed heap-backed key must also reuse its existing SharedString allocation"
                 );
-                assert_eq!(
-                    flow.bodies
-                        .get_key_value("\u{0}title")
-                        .expect("title")
-                        .0
-                        .as_ptr(),
-                    title_key_ptr_before,
-                    "title key must move from previous to next without reallocation"
+                assert!(
+                    flow.bodies.contains_key("\u{0}title"),
+                    "inline title key must be present in next"
                 );
             })
             .expect("update");

@@ -123,7 +123,7 @@ impl BlockFlow {
                 && flow_block.block_id == node.id
                 && self
                     .bodies
-                    .get(&node.id)
+                    .get(node.id.as_str())
                     .is_some_and(|(_, body)| Rc::ptr_eq(body, &flow_block.body))
         };
         let old_inner = &previous.blocks[inner_idx];
@@ -184,7 +184,8 @@ impl BlockFlow {
                     || (!children.is_empty() && new_inner.height != old_inner.body.height)
                 {
                     if let Some(entry) = old_inner_cache {
-                        pass.previous.insert(inner.id.clone(), entry);
+                        pass.previous
+                            .insert(ui::SharedString::from(inner.id.as_str()), entry);
                     }
                     if had_mention {
                         pass.mention_blocks.insert(inner.id.clone());

@@ -155,7 +155,7 @@ impl BlockFlow {
             let old_blk = &previous.blocks[old_flow_idx];
             let body_matches = self
                 .bodies
-                .get(&node.id)
+                .get(node.id.as_str())
                 .is_some_and(|(_, body)| Rc::ptr_eq(body, &old_blk.body));
             if !is_top_level_block(old_blk, &node.id) || !body_matches {
                 return Err((previous, 0));

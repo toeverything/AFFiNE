@@ -24,7 +24,7 @@ use std::{
 use blocksuite_playground_doc::read::{
     BlockContent, BlockNode, RichText, TextAlign as BlockAlign, active_transcription_child,
 };
-use ui::{Hsla, Window, collections::FxHashMap};
+use ui::{Hsla, SharedString, Window, collections::FxHashMap};
 
 use crate::theme::Palette;
 
@@ -38,8 +38,8 @@ use super::{
 /// World-space page layout with per-block reuse across passes.
 #[derive(Default)]
 pub struct BlockFlow {
-    pub(super) bodies: FxHashMap<String, (u64, Rc<BlockBody>)>,
-    bodies_scratch: FxHashMap<String, (u64, Rc<BlockBody>)>,
+    pub(super) bodies: FxHashMap<SharedString, (u64, Rc<BlockBody>)>,
+    bodies_scratch: FxHashMap<SharedString, (u64, Rc<BlockBody>)>,
     database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
     database_accessibility: HashMap<String, crate::database::DatabaseAccessibility>,
     database_authoring_hits: HashMap<String, Vec<crate::database::DatabaseAuthoringHit>>,
@@ -82,13 +82,13 @@ pub(super) struct FlowPass<'a> {
     pub(super) window: &'a Window,
     pub(super) direction: ui::Direction,
     // Incremental passes update this map in place. Full passes move live entries into next.
-    pub(super) previous: FxHashMap<String, (u64, Rc<BlockBody>)>,
+    pub(super) previous: FxHashMap<SharedString, (u64, Rc<BlockBody>)>,
     pub(super) mention_blocks: BTreeSet<String>,
     pub(super) has_embedded_doc: bool,
     pub(super) has_callout: bool,
     /// IDs of the placed blocks that this pass found folded.
     pub(super) folded_ids: BTreeSet<String>,
-    pub(super) next: FxHashMap<String, (u64, Rc<BlockBody>)>,
+    pub(super) next: FxHashMap<SharedString, (u64, Rc<BlockBody>)>,
     pub(super) database_state: &'a crate::database::DatabaseFlowState,
     pub(super) database_hits: HashMap<String, Vec<crate::database::DatabaseHitTarget>>,
     pub(super) database_accessibility: HashMap<String, crate::database::DatabaseAccessibility>,
@@ -286,12 +286,12 @@ impl BlockFlow {
         self.mention_blocks = pass.mention_blocks;
         if dirty.is_none() {
             self.mention_blocks
-                .retain(|id| self.bodies.contains_key(id));
+                .retain(|id| self.bodies.contains_key(id.as_str()));
         }
         self.database_hits = pass.database_hits;
         self.database_accessibility = pass.database_accessibility;
         self.database_accessibility
-            .retain(|id, _| self.bodies.contains_key(id));
+            .retain(|id, _| self.bodies.contains_key(id.as_str()));
         self.database_state
             .snapshots
             .retain(|id| self.bodies.contains_key(id));

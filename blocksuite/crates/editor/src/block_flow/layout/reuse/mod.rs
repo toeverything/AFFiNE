@@ -3,7 +3,8 @@ mod structural_splice;
 use super::{
     BTreeSet, BlockAlign, BlockBody, BlockContent, BlockFlow, BlockNode, BodyArgs, FlowBlock,
     FlowEnvironment, FlowInput, FlowKind, FlowLayout, FlowPass, FlowStats, FlowStructuralSplice,
-    FormFactor, Rc, TextPreedit, Window, is_exact_f32_int, is_folded, node_has_gutter_chevron,
+    FormFactor, Rc, SharedString, TextPreedit, Window, is_exact_f32_int, is_folded,
+    node_has_gutter_chevron,
 };
 
 #[cfg(test)]
@@ -80,7 +81,7 @@ impl SurfaceRefReverseIndex {
 
     pub(super) fn rebuild(
         &mut self,
-        bodies: &ui::collections::FxHashMap<String, (u64, Rc<BlockBody>)>,
+        bodies: &ui::collections::FxHashMap<SharedString, (u64, Rc<BlockBody>)>,
         input: &FlowInput<'_>,
     ) {
         self.projected_notes.clear();
@@ -89,7 +90,8 @@ impl SurfaceRefReverseIndex {
             if body.kind != FlowKind::SurfaceRef {
                 continue;
             }
-            let Some(node) = input.snapshot.block(sr_id) else {
+            let sr_id_str = sr_id.as_ref();
+            let Some(node) = input.snapshot.block(sr_id_str) else {
                 continue;
             };
             let BlockContent::SurfaceRef { reference, .. } = &node.content else {
@@ -99,15 +101,15 @@ impl SurfaceRefReverseIndex {
                 input.snapshot,
                 input.doc_directory,
                 reference,
-                sr_id,
+                sr_id_str,
                 |owner_snapshot, block| {
                     if owner_snapshot.doc_id != input.snapshot.doc_id {
                         return;
                     }
                     if matches!(block.content, BlockContent::Note { .. }) {
                         let entry = self.projected_notes.entry(block.id.clone()).or_default();
-                        if !entry.contains(sr_id) {
-                            entry.push(sr_id.clone());
+                        if !entry.iter().any(|existing| existing == sr_id_str) {
+                            entry.push(sr_id_str.to_owned());
                         }
                     }
                     for descendant in block.walk() {
@@ -115,8 +117,8 @@ impl SurfaceRefReverseIndex {
                             .projected_blocks
                             .entry(descendant.id.clone())
                             .or_default();
-                        if !blk_entry.contains(sr_id) {
-                            blk_entry.push(sr_id.clone());
+                        if !blk_entry.iter().any(|existing| existing == sr_id_str) {
+                            blk_entry.push(sr_id_str.to_owned());
                         }
                     }
                 },
@@ -210,7 +212,7 @@ impl BlockFlow {
         let old = &layout.blocks[idx];
         let shown = self
             .bodies
-            .get(id)
+            .get(id.as_str())
             .is_some_and(|(_, body)| Rc::ptr_eq(body, &old.body));
         let Some(node) = input.snapshot.block(id).filter(|_| shown) else {
             return Err(0);
@@ -244,7 +246,7 @@ impl BlockFlow {
             text_preedit,
             |pass, env_fp| {
                 let env = FlowEnvironment::new(env_fp, phone_calendar_can_add);
-                let old_cache = pass.previous.get(id).cloned();
+                let old_cache = pass.previous.get(id.as_str()).cloned();
                 let had_mention = pass.mention_blocks.contains(id);
                 let body = pass.body_for(node, args, env);
                 let old = &old_body;
@@ -271,8 +273,8 @@ impl BlockFlow {
                     return (Some((body, dy)), pass.stats);
                 }
                 match old_cache {
-                    Some(entry) => pass.previous.insert(id.clone(), entry),
-                    None => pass.previous.remove(id),
+                    Some(entry) => pass.previous.insert(SharedString::from(id.as_str()), entry),
+                    None => pass.previous.remove(id.as_str()),
                 };
                 if had_mention {
                     pass.mention_blocks.insert(id.clone());
@@ -408,7 +410,7 @@ impl FlowPass<'_> {
                     self.stats.reused += 1;
                     return body.clone();
                 }
-                (key.to_string(), None)
+                (SharedString::from(key), None)
             }
         };
         self.stats.laid_out += 1;
@@ -1074,7 +1076,7 @@ mod tests {
                         );
                         if !case.is_split {
                             assert!(
-                                !flow.bodies.contains_key(&second_id),
+                                !flow.bodies.contains_key(second_id.as_str()),
                                 "{}: removed body evicted",
                                 case.name
                             );
@@ -2224,6 +2226,123 @@ mod tests {
                 layout.cull_index().map(|c| c.prefix_bottom.clone()),
                 cold.cull_index().map(|c| c.prefix_bottom.clone())
             );
+        });
+    }
+
+    #[test]
+    fn shared_string_body_cache_handles_inline_and_heap_block_ids_across_reuse_and_splice() {
+        let short_id = "p-inline-16b-id";
+        let short_split_id = "p-inline-split";
+        let long_id = "12345678-1234-4123-8123-123456789abc";
+        let long_split_id = "abcdef01-2345-4678-9abc-def012345678";
+        assert!(short_id.len() <= 23);
+        assert!(short_split_id.len() <= 23);
+        assert_eq!(long_id.len(), 36);
+        assert_eq!(long_split_id.len(), 36);
+
+        let titles = BTreeMap::new();
+        let images = HashMap::new();
+        with_window(|window| {
+            let make_para =
+                |id: &str, text: &str| node(id, "affine:paragraph", paragraph(text), vec![]);
+            let make_page = |children: Vec<BlockNode>| {
+                let mut page = large_page();
+                page.root.as_mut().unwrap().children[0].children = children;
+                page
+            };
+
+            let mut flow = BlockFlow::new();
+            let page_a = make_page(vec![
+                make_para(short_id, "short initial"),
+                make_para(long_id, "long initial"),
+            ]);
+            let first = flow.layout(
+                &input(&page_a, &titles, &images, ui::Direction::Ltr),
+                window,
+            );
+            assert_eq!(first.stats.laid_out, 3);
+            assert_eq!(first.stats.reused, 0);
+            assert!(flow.bodies.contains_key(short_id));
+            assert!(flow.bodies.contains_key(long_id));
+            let short_body = flow.bodies[short_id].1.clone();
+            let long_body = flow.bodies[long_id].1.clone();
+
+            // Reuse hit for both inline and heap-backed keys.
+            let second = flow.layout(
+                &input(&page_a, &titles, &images, ui::Direction::Ltr),
+                window,
+            );
+            assert_eq!(second.stats.laid_out, 0);
+            assert_eq!(second.stats.reused, 3);
+            assert!(Rc::ptr_eq(&flow.bodies[short_id].1, &short_body));
+            assert!(Rc::ptr_eq(&flow.bodies[long_id].1, &long_body));
+
+            // Invalidate only the 36-byte UUID block. The inline key stays reused.
+            let page_b = make_page(vec![
+                make_para(short_id, "short initial"),
+                make_para(long_id, "long updated"),
+            ]);
+            let third = flow.layout(
+                &input(&page_b, &titles, &images, ui::Direction::Ltr),
+                window,
+            );
+            assert_eq!(third.stats.laid_out, 1);
+            assert_eq!(third.stats.reused, 2);
+            assert!(Rc::ptr_eq(&flow.bodies[short_id].1, &short_body));
+            assert!(!Rc::ptr_eq(&flow.bodies[long_id].1, &long_body));
+
+            // Structural split splice on both inline (<=23 B) and heap (>23 B) block IDs.
+            let page_c = make_page(vec![
+                make_para(short_id, "short "),
+                make_para(short_split_id, "initial"),
+                make_para(long_id, "long updated"),
+            ]);
+            let spliced_short = flow
+                .relayout_structural_splice(
+                    Rc::new(third),
+                    &input(&page_c, &titles, &images, ui::Direction::Ltr),
+                    window,
+                    FlowStructuralSplice::Split {
+                        parent_id: "note",
+                        slot: 0,
+                        edited_id: short_id,
+                        new_id: short_split_id,
+                    },
+                    true,
+                    None,
+                )
+                .unwrap_or_else(|(_, laid)| panic!("short split refused after {laid}"));
+            assert!(flow.bodies.contains_key(short_split_id));
+
+            let page_d = make_page(vec![
+                make_para(short_id, "short "),
+                make_para(short_split_id, "initial"),
+                make_para(long_id, "long "),
+                make_para(long_split_id, "updated"),
+            ]);
+            let spliced_long = flow
+                .relayout_structural_splice(
+                    spliced_short,
+                    &input(&page_d, &titles, &images, ui::Direction::Ltr),
+                    window,
+                    FlowStructuralSplice::Split {
+                        parent_id: "note",
+                        slot: 2,
+                        edited_id: long_id,
+                        new_id: long_split_id,
+                    },
+                    true,
+                    None,
+                )
+                .unwrap_or_else(|(_, laid)| panic!("long split refused after {laid}"));
+            assert!(flow.bodies.contains_key(long_split_id));
+
+            let cold = BlockFlow::new().layout(
+                &input(&page_d, &titles, &images, ui::Direction::Ltr),
+                window,
+            );
+            assert_eq!(spliced_long.blocks.len(), cold.blocks.len());
+            assert_eq!(spliced_long.height, cold.height);
         });
     }
 }

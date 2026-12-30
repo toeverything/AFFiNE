@@ -159,7 +159,8 @@ impl BlockFlow {
                 {
                     return (Some((body, y, dy, height)), pass.stats);
                 }
-                pass.previous.insert(block_id.to_owned(), old_cache);
+                pass.previous
+                    .insert(ui::SharedString::from(block_id), old_cache);
                 if was_mentioned {
                     pass.mention_blocks.insert(block_id.to_owned());
                 } else {

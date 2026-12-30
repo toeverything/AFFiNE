@@ -106,7 +106,7 @@ impl BlockFlow {
         // cached body so expanding later lays them out with the updated image slot.
         for id in dirty_ids {
             if !seen_visible.contains(id.as_str()) {
-                self.bodies.remove(id);
+                self.bodies.remove(id.as_str());
             }
         }
 
