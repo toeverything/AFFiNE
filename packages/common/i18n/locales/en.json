@@ -505,7 +505,7 @@
   "mobile.auth.font_style_serif": "Serif",
   "mobile.auth.forgot_password_code": "Forgot password? Sign in with code",
   "mobile.auth.hide_password_label": "Hide",
-  "mobile.auth.local_enable_cloud_desc": "Enable AFFiNE Cloud to publish this document to the web and share a live link.",
+  "mobile.auth.local_enable_cloud_desc": "Sharing docs requires AFFiNE Sync.",
   "mobile.auth.local_enable_cloud_title": "Enable AFFiNE Sync",
   "mobile.auth.local_link_copied": "Link copied",
   "mobile.auth.local_link_mode_heading": "Link view mode",

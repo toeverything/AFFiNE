@@ -1225,7 +1225,7 @@ fn sign_in_modal_switches_en_zh_hans_and_fr_while_keeping_english_snapshot_ids()
             "Email",
             "Rentrer votre adresse mail",
             "Se connecter avec une adresse mail",
-            "Connect to your AFFiNE server",
+            "Se connecter à votre serveur AFFiNE",
             "Démarrer AFFiNE sans compte",
             "Conditions générales d'utilisation",
             "Politique de confidentialité",
@@ -1362,8 +1362,8 @@ fn sign_in_modal_switches_en_zh_hans_and_fr_while_keeping_english_snapshot_ids()
         ),
         (
             "fr",
-            "Self-hosted AFFiNE",
-            "AFFiNE Server URL",
+            "AFFiNE auto-hébergé",
+            "URL du serveur AFFiNE",
             "Se connecter",
             "Retour à l'accueil",
         ),
@@ -1475,7 +1475,7 @@ fn hot_language_switch_preserves_password_code_and_server_drafts_in_place() -> R
     session.set_language("fr")?;
     assert_eq!(
         session.label("desktop.shell.cloud_origin.label")?,
-        "AFFiNE Server URL"
+        "URL du serveur AFFiNE"
     );
     assert_eq!(session.label("Add server")?, "Se connecter");
     assert_eq!(session.label(BACK)?, "Retour à l'accueil");

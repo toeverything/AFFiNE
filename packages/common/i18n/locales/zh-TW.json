@@ -501,7 +501,7 @@
   "mobile.auth.font_style_serif": "襯線",
   "mobile.auth.forgot_password_code": "忘記密碼？使用驗證碼登入",
   "mobile.auth.hide_password_label": "隱藏",
-  "mobile.auth.local_enable_cloud_desc": "啟用 AFFiNE Cloud，即可將此文件發布到網路並分享即時連結。",
+  "mobile.auth.local_enable_cloud_desc": "分享文件需要開啟 AFFiNE 同步。",
   "mobile.auth.local_enable_cloud_title": "啟用 AFFiNE 同步",
   "mobile.auth.local_link_copied": "已複製連結",
   "mobile.auth.local_link_mode_heading": "連結檢視模式",

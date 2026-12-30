@@ -501,7 +501,7 @@
   "mobile.auth.font_style_serif": "Serif",
   "mobile.auth.forgot_password_code": "パスワードをお忘れですか？コードでログイン",
   "mobile.auth.hide_password_label": "非表示",
-  "mobile.auth.local_enable_cloud_desc": "AFFiNE Cloud を有効にすると、このドキュメントをウェブに公開してライブリンクを共有できます。",
+  "mobile.auth.local_enable_cloud_desc": "ドキュメントを共有するにはAFFiNE Syncが必要です。",
   "mobile.auth.local_enable_cloud_title": "AFFiNE Syncを有効にする",
   "mobile.auth.local_link_copied": "リンクをコピーしました",
   "mobile.auth.local_link_mode_heading": "リンクの表示モード",
