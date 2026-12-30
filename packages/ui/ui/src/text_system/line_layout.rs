@@ -1822,6 +1822,107 @@ impl LineLayoutCache {
         self.layout_line_with_direction(text, font_size, runs, force_width, BaseDirection::Ltr)
     }
 
+    #[inline]
+    fn lookup_cached_line(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[FontRun],
+        force_width: Option<Pixels>,
+        base_direction: BaseDirection,
+    ) -> Result<(SharedString, Arc<LineLayout>), usize> {
+        let font_generation = self.clear_if_font_generation_changed();
+        let key = &CacheKeyRef {
+            text,
+            font_size,
+            runs,
+            wrap_width: None,
+            max_lines: None,
+            force_width,
+            base_direction,
+        } as &dyn AsCacheKeyRef;
+
+        let state = self.state.borrow();
+        if let Some((cached_key, layout)) = state.current_frame.lines.get_key_value(key) {
+            return Ok((cached_key.text.clone(), layout.clone()));
+        }
+        drop(state);
+
+        let mut state = self.state.borrow_mut();
+        let LineLayoutCacheState {
+            previous_frame,
+            current_frame,
+        } = &mut *state;
+        if let Some((key, layout)) = previous_frame.lines.remove_entry(key) {
+            let shared_text = key.text.clone();
+            current_frame.lines.insert(key.clone(), layout.clone());
+            current_frame.used_lines.push(key);
+            Ok((shared_text, layout))
+        } else {
+            Err(font_generation)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_line_layout(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[FontRun],
+        force_width: Option<Pixels>,
+        base_direction: BaseDirection,
+        font_generation: usize,
+    ) -> (SharedString, Arc<LineLayout>) {
+        let mut layout =
+            crate::fast::text::shape_line(self, &text, font_size, runs, base_direction);
+        if let Some(force_width) = force_width {
+            apply_force_width_to_layout(&mut layout, force_width);
+        }
+        let layout = Arc::new(layout);
+        if self.clear_if_font_generation_changed() == font_generation {
+            let mut state = self.state.borrow_mut();
+            if self.font_generation.load(Ordering::Acquire) == font_generation {
+                let key = Arc::new(CacheKey {
+                    text: text.clone(),
+                    font_size,
+                    runs: SmallVec::from(runs),
+                    wrap_width: None,
+                    max_lines: None,
+                    force_width,
+                    base_direction,
+                });
+                state
+                    .current_frame
+                    .lines
+                    .insert(key.clone(), layout.clone());
+                state.current_frame.used_lines.push(key);
+            }
+        }
+        (text, layout)
+    }
+
+    pub(crate) fn layout_line_with_text(
+        &self,
+        text: LineText<'_>,
+        font_size: Pixels,
+        runs: &[FontRun],
+        force_width: Option<Pixels>,
+        base_direction: BaseDirection,
+    ) -> (SharedString, Arc<LineLayout>) {
+        match self.lookup_cached_line(text.as_str(), font_size, runs, force_width, base_direction) {
+            Ok(hit) => hit,
+            Err(font_generation) => self.insert_line_layout(
+                text.into_shared(),
+                font_size,
+                runs,
+                force_width,
+                base_direction,
+                font_generation,
+            ),
+        }
+    }
+
     pub fn layout_line_with_direction<Text>(
         &self,
         text: Text,
@@ -1834,54 +1935,19 @@ impl LineLayoutCache {
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
-        let _font_generation = self.clear_if_font_generation_changed();
-        let key = &CacheKeyRef {
-            text: text.as_ref(),
-            font_size,
-            runs,
-            wrap_width: None,
-            max_lines: None,
-            force_width,
-            base_direction,
-        } as &dyn AsCacheKeyRef;
-
-        let state = self.state.borrow();
-        if let Some(layout) = state.current_frame.lines.get(key) {
-            return layout.clone();
-        }
-        drop(state);
-
-        let mut state = self.state.borrow_mut();
-        let LineLayoutCacheState {
-            previous_frame,
-            current_frame,
-        } = &mut *state;
-        if let Some((key, layout)) = previous_frame.lines.remove_entry(key) {
-            current_frame.lines.insert(key.clone(), layout.clone());
-            current_frame.used_lines.push(key);
-            layout
-        } else {
-            let text = SharedString::from(text);
-            let mut layout =
-                crate::fast::text::shape_line(self, &text, font_size, runs, base_direction);
-
-            if let Some(force_width) = force_width {
-                apply_force_width_to_layout(&mut layout, force_width);
+        match self.lookup_cached_line(text.as_ref(), font_size, runs, force_width, base_direction) {
+            Ok((_, layout)) => layout,
+            Err(font_generation) => {
+                self.insert_line_layout(
+                    SharedString::from(text),
+                    font_size,
+                    runs,
+                    force_width,
+                    base_direction,
+                    font_generation,
+                )
+                .1
             }
-
-            let key = Arc::new(CacheKey {
-                text,
-                font_size,
-                runs: SmallVec::from(runs),
-                wrap_width: None,
-                max_lines: None,
-                force_width,
-                base_direction,
-            });
-            let layout = Arc::new(layout);
-            current_frame.lines.insert(key.clone(), layout.clone());
-            current_frame.used_lines.push(key);
-            layout
         }
     }
 
@@ -1929,6 +1995,34 @@ fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
             } else {
                 glyph.position.x = last_base_actual_x + (shaped_x - last_base_shaped_x);
             }
+        }
+    }
+}
+
+/// Borrowed text passed to a line layout lookup before creating a [`SharedString`].
+#[derive(Copy, Clone, Debug)]
+pub enum LineText<'a> {
+    /// Static string slice stored without heap allocation on a cache miss.
+    Static(&'static str),
+    /// Borrowed string slice copied into a [`SharedString`] only on a cache miss.
+    Borrowed(&'a str),
+}
+
+impl LineText<'_> {
+    /// Returns the text as a string slice.
+    #[inline]
+    pub const fn as_str(&self) -> &str {
+        match self {
+            Self::Static(text) => text,
+            Self::Borrowed(text) => text,
+        }
+    }
+
+    #[inline]
+    fn into_shared(self) -> SharedString {
+        match self {
+            Self::Static(text) => SharedString::new_static(text),
+            Self::Borrowed(text) => SharedString::from(text),
         }
     }
 }

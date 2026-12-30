@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ui::{
-    Bounds, FontFallbacks, FontStyle, FontWeight, Hsla, Pixels, RenderImage, ShapedLine,
-    SharedString, Size, TextRun, WindowTextSystem, point, px, size,
+    Bounds, FontFallbacks, FontStyle, FontWeight, Hsla, LineText, Pixels, RenderImage, ShapedLine,
+    Size, TextRun, WindowTextSystem, point, px, size,
 };
 use unicode_bidi::BidiInfo;
 
@@ -558,15 +558,20 @@ impl<'a> ParagraphShaper<'a> {
 
     fn shape_runs(
         &self,
-        text: SharedString,
+        text: LineText<'_>,
         font_size: Pixels,
         runs: &[TextRun],
         base_rtl: Option<bool>,
     ) -> ShapedLine {
         self.shape_calls.set(self.shape_calls.get() + 1);
         if base_rtl == Some(true) {
-            self.ts
-                .shape_line_with_direction(text, font_size, runs, None, ui::BaseDirection::Rtl)
+            self.ts.shape_line_borrowed_with_direction(
+                text,
+                font_size,
+                runs,
+                None,
+                ui::BaseDirection::Rtl,
+            )
         } else {
             self.ts
                 .shape_line_with_spacing(text, font_size, runs, self.style.letter_spacing)
@@ -646,32 +651,30 @@ impl<'a> ParagraphShaper<'a> {
             } else {
                 style.font_size
             };
-            let display_shared = if is_latex {
+            let display_text = if is_latex {
                 if is_latex_error {
-                    SharedString::new_static(Key::EditorEquationError.t(self.paragraph.locale))
+                    LineText::Static(Key::EditorEquationError.t(self.paragraph.locale))
                 } else {
                     let raw_tex = first.marks.latex.as_deref().unwrap_or("").trim();
                     if raw_tex.is_empty() {
-                        SharedString::new_static(
-                            Key::EditorEquationPlaceholder.t(self.paragraph.locale),
-                        )
+                        LineText::Static(Key::EditorEquationPlaceholder.t(self.paragraph.locale))
                     } else {
-                        SharedString::from(text)
+                        LineText::Borrowed(text)
                     }
                 }
             } else {
-                SharedString::from(text)
+                LineText::Borrowed(text)
             };
-            let display_len = display_shared.len();
+            let display_len = display_text.as_str().len();
             let base_rtl = (style.gfx_per_delta_rtl && !first.chip)
-                .then(|| crate::surface::is_gfx_text_rtl(&display_shared));
+                .then(|| crate::surface::is_gfx_text_rtl(display_text.as_str()));
             let make =
                 |s| self.make_text_run(s, &bytes, display_len, is_code, is_latex, is_latex_error);
             let shaped = if let [single] = group {
-                self.shape_runs(display_shared, px(font_size), &[make(single)], base_rtl)
+                self.shape_runs(display_text, px(font_size), &[make(single)], base_rtl)
             } else {
                 let text_runs: Vec<TextRun> = group.iter().map(make).collect();
-                self.shape_runs(display_shared, px(font_size), &text_runs, base_rtl)
+                self.shape_runs(display_text, px(font_size), &text_runs, base_rtl)
             };
             let (inset_start, inset_end) = if first.chip && first.marks.reference.is_some() {
                 (

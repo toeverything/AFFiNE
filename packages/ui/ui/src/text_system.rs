@@ -679,6 +679,29 @@ impl WindowTextSystem {
         Self::paintable_line(text, layout, runs)
     }
 
+    /// Shape a single line with an explicit UAX #9 paragraph base direction.
+    ///
+    /// Allocates a [`SharedString`] only on a line cache miss.
+    pub fn shape_line_borrowed_with_direction(
+        &self,
+        text: LineText<'_>,
+        font_size: Pixels,
+        runs: &[TextRun],
+        force_width: Option<Pixels>,
+        base_direction: BaseDirection,
+    ) -> ShapedLine {
+        let font_runs = self.font_runs(runs);
+        let (text, layout) = self.line_layout_cache.layout_line_with_text(
+            text,
+            font_size,
+            &font_runs,
+            force_width,
+            base_direction,
+        );
+        self.font_runs_buffer.set(font_runs);
+        Self::paintable_line(text, layout, runs)
+    }
+
     /// Layout the given line of text with an explicit UAX #9 paragraph base direction.
     pub fn layout_line_with_direction<Text>(
         &self,
@@ -765,9 +788,11 @@ impl WindowTextSystem {
     }
 
     /// Shape a paintable line with the given pixel tracking per cluster.
+    ///
+    /// Allocates a [`SharedString`] only on a line cache miss.
     pub fn shape_line_with_spacing(
         &self,
-        text: SharedString,
+        text: LineText<'_>,
         font_size: Pixels,
         runs: &[TextRun],
         letter_spacing_px: f32,
@@ -787,9 +812,13 @@ impl WindowTextSystem {
                 });
             }
         }
-        let layout = self
-            .line_layout_cache
-            .layout_line(&text, font_size, &fonts, None);
+        let (text, layout) = self.line_layout_cache.layout_line_with_text(
+            text,
+            font_size,
+            &fonts,
+            None,
+            BaseDirection::Ltr,
+        );
         self.font_runs_buffer.set(fonts);
         let mut line = Self::paintable_line(text, layout, runs);
         if letter_spacing_px != 0.0 {
@@ -1424,5 +1453,268 @@ mod tests {
                 assert_eq!(actual.strikethrough, expected.strikethrough);
             }
         }
+    }
+
+    struct StubTextSystem {
+        layout_calls: AtomicUsize,
+        glyph_step: AtomicUsize,
+        on_layout: Mutex<Option<Box<dyn FnOnce() + Send + Sync>>>,
+    }
+
+    impl StubTextSystem {
+        fn new(glyph_step: usize) -> Self {
+            Self {
+                layout_calls: AtomicUsize::new(0),
+                glyph_step: AtomicUsize::new(glyph_step),
+                on_layout: Mutex::new(None),
+            }
+        }
+    }
+
+    impl PlatformTextSystem for StubTextSystem {
+        fn add_fonts(&self, _: Vec<Cow<'static, [u8]>>) -> Result<()> {
+            Ok(())
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn font_id(&self, font: &Font) -> Result<FontId> {
+            Ok(FontId(usize::from(font.family.as_ref() != "A")))
+        }
+        fn font_metrics(&self, _: FontId) -> FontMetrics {
+            FontMetrics {
+                units_per_em: 1000,
+                ascent: 800.0,
+                descent: -200.0,
+                line_gap: 0.0,
+                underline_position: -100.0,
+                underline_thickness: 50.0,
+                cap_height: 700.0,
+                x_height: 500.0,
+                bounding_box: Bounds::default(),
+            }
+        }
+        fn typographic_bounds(&self, _: FontId, _: GlyphId) -> Result<Bounds<f32>> {
+            Ok(Bounds::default())
+        }
+        fn advance(&self, _: FontId, _: GlyphId) -> Result<Size<f32>> {
+            Ok(Size::default())
+        }
+        fn glyph_for_char(&self, _: FontId, _: char) -> Option<GlyphId> {
+            Some(GlyphId(0))
+        }
+        fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+            Ok(Bounds::default())
+        }
+        fn rasterize_glyph(
+            &self,
+            _: &RenderGlyphParams,
+            _: Bounds<DevicePixels>,
+        ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+            Ok((Size::default(), Vec::new()))
+        }
+        fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+            self.layout_calls.fetch_add(1, Ordering::Relaxed);
+            let step = self.glyph_step.load(Ordering::Relaxed) as f32;
+            if let Some(hook) = self.on_layout.lock().take() {
+                hook();
+            }
+            let font_id = runs.first().map_or(FontId(0), |run| run.font_id);
+            let glyphs = text
+                .char_indices()
+                .enumerate()
+                .map(|(ix, (byte_ix, _))| ShapedGlyph {
+                    id: GlyphId(ix as u32),
+                    position: Point::new(px(ix as f32 * step), px(0.0)),
+                    index: byte_ix,
+                    is_emoji: false,
+                })
+                .collect::<Vec<_>>();
+            let width = px(glyphs.len() as f32 * step);
+            LineLayout {
+                font_size,
+                width,
+                ascent: px(12.0),
+                descent: px(3.0),
+                runs: vec![ShapedRun {
+                    font_id,
+                    glyphs,
+                    bidi_level: 0,
+                }],
+                len: text.len(),
+                base_direction: BaseDirection::Ltr,
+            }
+        }
+        fn recommended_rendering_mode(&self, _: FontId, _: Pixels) -> TextRenderingMode {
+            TextRenderingMode::Subpixel
+        }
+    }
+
+    #[test]
+    fn shape_line_borrowed_reuses_cached_text_isolates_keys_and_applies_spacing() {
+        let platform = Arc::new(StubTextSystem::new(10));
+        let ts = WindowTextSystem::new(Arc::new(TextSystem::new(platform.clone())));
+        let long_zh = String::from("这是一段用于验证缓存命中复用的中文文本");
+        assert!(long_zh.len() > 23);
+        let run_a = [TextRun {
+            len: long_zh.len(),
+            font: font("A"),
+            ..TextRun::default()
+        }];
+        let run_b = [TextRun {
+            len: long_zh.len(),
+            font: font("B"),
+            ..TextRun::default()
+        }];
+
+        // A miss populates the cache. Hits in current_frame and previous_frame reuse the same SharedString.
+        let first =
+            ts.shape_line_with_spacing(LineText::Borrowed(long_zh.as_str()), px(15.0), &run_a, 0.0);
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 1);
+
+        let cur_hit =
+            ts.shape_line_with_spacing(LineText::Borrowed(long_zh.as_str()), px(15.0), &run_a, 0.0);
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(cur_hit.text.as_ptr(), first.text.as_ptr());
+        assert!(Arc::ptr_eq(&cur_hit.layout, &first.layout));
+
+        ts.finish_frame();
+        let prev_hit =
+            ts.shape_line_with_spacing(LineText::Borrowed(long_zh.as_str()), px(15.0), &run_a, 0.0);
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(prev_hit.text.as_ptr(), first.text.as_ptr());
+        assert!(Arc::ptr_eq(&prev_hit.layout, &first.layout));
+
+        // Adjacent runs with one font merge into one FontRun while keeping two decoration runs.
+        let split_at = long_zh.char_indices().nth(3).unwrap().0;
+        let colored_runs = [
+            TextRun {
+                len: split_at,
+                font: font("A"),
+                color: crate::red(),
+                ..TextRun::default()
+            },
+            TextRun {
+                len: long_zh.len() - split_at,
+                font: font("A"),
+                color: crate::blue(),
+                ..TextRun::default()
+            },
+        ];
+        let merged_hit = ts.shape_line_with_spacing(
+            LineText::Borrowed(long_zh.as_str()),
+            px(15.0),
+            &colored_runs,
+            0.0,
+        );
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(merged_hit.text.as_ptr(), first.text.as_ptr());
+        assert!(Arc::ptr_eq(&merged_hit.layout, &first.layout));
+        assert_eq!(merged_hit.decoration_runs.len(), 2);
+
+        // Static text stays static on a miss, and later borrowed lookups reuse it.
+        const STATIC_ZH: &str = "静态中文文本常量用于验证无堆分配缓存路径";
+        assert!(STATIC_ZH.len() > 23);
+        let static_run = [TextRun {
+            len: STATIC_ZH.len(),
+            font: font("A"),
+            ..TextRun::default()
+        }];
+        let static_miss =
+            ts.shape_line_with_spacing(LineText::Static(STATIC_ZH), px(15.0), &static_run, 0.0);
+        assert_eq!(static_miss.text.as_ptr(), STATIC_ZH.as_ptr());
+        let owned_copy = STATIC_ZH.to_owned();
+        let static_hit = ts.shape_line_with_spacing(
+            LineText::Borrowed(owned_copy.as_str()),
+            px(15.0),
+            &static_run,
+            0.0,
+        );
+        assert_eq!(static_hit.text.as_ptr(), STATIC_ZH.as_ptr());
+        assert!(Arc::ptr_eq(&static_hit.layout, &static_miss.layout));
+
+        // Cache keys isolate font_size, runs, force_width, and base_direction.
+        // Fast text shaping caches unforced layouts, so force_width adds zero platform calls.
+        let calls_before = platform.layout_calls.load(Ordering::Relaxed);
+        let cases: [(Pixels, &[TextRun], Option<Pixels>, BaseDirection, usize); 4] = [
+            (px(18.0), &run_a, None, BaseDirection::Ltr, 1),
+            (px(15.0), &run_b, None, BaseDirection::Ltr, 2),
+            (px(15.0), &run_a, Some(px(12.0)), BaseDirection::Ltr, 2),
+            (px(15.0), &run_a, None, BaseDirection::Rtl, 3),
+        ];
+        for (size, runs, force_width, direction, expected_calls) in cases {
+            let shaped = ts.shape_line_borrowed_with_direction(
+                LineText::Borrowed(long_zh.as_str()),
+                size,
+                runs,
+                force_width,
+                direction,
+            );
+            assert!(!Arc::ptr_eq(&shaped.layout, &first.layout));
+            assert_eq!(
+                platform.layout_calls.load(Ordering::Relaxed),
+                calls_before + expected_calls
+            );
+            if force_width.is_some() {
+                assert_ne!(
+                    shaped.runs[0].glyphs[1].position.x,
+                    first.runs[0].glyphs[1].position.x
+                );
+            }
+            if direction == BaseDirection::Rtl {
+                assert_eq!(shaped.layout.base_direction, BaseDirection::Rtl);
+            }
+        }
+
+        // Letter spacing clones the cached layout after a cache hit instead of adding a cache key.
+        let calls_before_spacing = platform.layout_calls.load(Ordering::Relaxed);
+        let spaced =
+            ts.shape_line_with_spacing(LineText::Borrowed(long_zh.as_str()), px(15.0), &run_a, 2.0);
+        assert_eq!(
+            platform.layout_calls.load(Ordering::Relaxed),
+            calls_before_spacing
+        );
+        assert_eq!(spaced.text.as_ptr(), first.text.as_ptr());
+        assert!(!Arc::ptr_eq(&spaced.layout, &first.layout));
+        assert!(spaced.width() > first.width());
+    }
+
+    #[test]
+    fn shape_line_borrowed_skips_stale_cache_write_on_reentrant_font_generation() {
+        let platform = Arc::new(StubTextSystem::new(10));
+        let text_system = Arc::new(TextSystem::new(platform.clone()));
+        let ts = WindowTextSystem::new(text_system.clone());
+        let text = "这是一段用于验证字体代际切换防污染的中文文本";
+        assert!(text.len() > 23);
+        let runs = [TextRun {
+            len: text.len(),
+            font: font("A"),
+            ..TextRun::default()
+        }];
+
+        let platform_for_hook = platform.clone();
+        let text_system_for_hook = text_system.clone();
+        *platform.on_layout.lock() = Some(Box::new(move || {
+            platform_for_hook.glyph_step.store(20, Ordering::Relaxed);
+            text_system_for_hook.add_fonts(Vec::new()).unwrap();
+        }));
+
+        let stale = ts.shape_line_with_spacing(LineText::Borrowed(text), px(15.0), &runs, 0.0);
+        let expected_old_width = px(text.chars().count() as f32 * 10.0);
+        let expected_new_width = px(text.chars().count() as f32 * 20.0);
+        assert_eq!(stale.width(), expected_old_width);
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 1);
+
+        // Next lookup misses the cache because the stale in-flight layout did not enter the new generation.
+        let fresh = ts.shape_line_with_spacing(LineText::Borrowed(text), px(15.0), &runs, 0.0);
+        assert_eq!(fresh.width(), expected_new_width);
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 2);
+        assert!(!Arc::ptr_eq(&fresh.layout, &stale.layout));
+
+        ts.finish_frame();
+        let cached = ts.shape_line_with_spacing(LineText::Borrowed(text), px(15.0), &runs, 0.0);
+        assert_eq!(cached.width(), expected_new_width);
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 2);
+        assert!(Arc::ptr_eq(&cached.layout, &fresh.layout));
     }
 }
