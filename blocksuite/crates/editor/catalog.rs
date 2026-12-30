@@ -84,9 +84,9 @@ pub enum Key {
     EditorCalloutIconPickerNoIcons = 37,
     /// `editor.callout_icon_picker.recent`: Recent
     EditorCalloutIconPickerRecent = 38,
-    /// `editor.callout_icon_picker.search_emoji`: Search emoji
+    /// `editor.callout_icon_picker.search_emoji`: Filter...
     EditorCalloutIconPickerSearchEmoji = 39,
-    /// `editor.callout_icon_picker.search_icons`: Search icons
+    /// `editor.callout_icon_picker.search_icons`: Filter...
     EditorCalloutIconPickerSearchIcons = 40,
     /// `editor.callout_toolbar.add_icon`: Add icon
     EditorCalloutToolbarAddIcon = 41,
@@ -828,46 +828,46 @@ pub enum Key {
     EditorEdgelessPresentEnterFullScreen = 434,
     /// `editor.edgeless_present.exit_full_screen`: Exit Full Screen
     EditorEdgelessPresentExitFullScreen = 435,
-    /// `editor.edgeless_present.fill_screen`: Fill screen
-    EditorEdgelessPresentFillScreen = 436,
     /// `editor.edgeless_present.first_frame`: You have reached the first frame
-    EditorEdgelessPresentFirstFrame = 437,
+    EditorEdgelessPresentFirstFrame = 436,
     /// `editor.edgeless_present.frame_order`: Frame Order
-    EditorEdgelessPresentFrameOrder = 439,
+    EditorEdgelessPresentFrameOrder = 438,
     /// `editor.edgeless_present.hide_toolbar`: Hide toolbar
-    EditorEdgelessPresentHideToolbar = 440,
+    EditorEdgelessPresentHideToolbar = 439,
     /// `editor.edgeless_present.last_frame`: You have reached the last frame
-    EditorEdgelessPresentLastFrame = 441,
+    EditorEdgelessPresentLastFrame = 440,
     /// `editor.edgeless_present.next`: Next
-    EditorEdgelessPresentNext = 442,
+    EditorEdgelessPresentNext = 441,
     /// `editor.edgeless_present.no_frame`: no frame
-    EditorEdgelessPresentNoFrame = 443,
+    EditorEdgelessPresentNoFrame = 442,
     /// `editor.edgeless_present.no_frames`: The presentation requires at least 1 frame. You can firstly create a frame.
-    EditorEdgelessPresentNoFrames = 444,
+    EditorEdgelessPresentNoFrames = 443,
     /// `editor.edgeless_present.playback_settings`: Playback Settings
-    EditorEdgelessPresentPlaybackSettings = 445,
+    EditorEdgelessPresentPlaybackSettings = 444,
     /// `editor.edgeless_present.previous`: Previous
-    EditorEdgelessPresentPrevious = 446,
+    EditorEdgelessPresentPrevious = 445,
     /// `editor.edgeless_present.show_toolbar`: Show toolbar
-    EditorEdgelessPresentShowToolbar = 447,
+    EditorEdgelessPresentShowToolbar = 446,
     /// `editor.edgeless_present.stop`: Stop
-    EditorEdgelessPresentStop = 448,
+    EditorEdgelessPresentStop = 447,
     /// `editor.edgeless_remote_cursor.collaborator`: Unknown
-    EditorEdgelessRemoteCursorCollaborator = 449,
+    EditorEdgelessRemoteCursorCollaborator = 448,
     /// `editor.edgeless_toolbar.line_width`: Line width
-    EditorEdgelessToolbarLineWidth = 451,
+    EditorEdgelessToolbarLineWidth = 450,
     /// `editor.edgeless_toolbar.shape.diamond`: Diamond
-    EditorEdgelessToolbarShapeDiamond = 452,
+    EditorEdgelessToolbarShapeDiamond = 451,
     /// `editor.edgeless_toolbar.shape.ellipse`: Ellipse
-    EditorEdgelessToolbarShapeEllipse = 453,
+    EditorEdgelessToolbarShapeEllipse = 452,
     /// `editor.edgeless_toolbar.shape.rounded_rectangle`: Rounded rectangle
-    EditorEdgelessToolbarShapeRoundedRectangle = 454,
+    EditorEdgelessToolbarShapeRoundedRectangle = 453,
     /// `editor.edgeless_toolbar.shape.square`: Square
-    EditorEdgelessToolbarShapeSquare = 455,
+    EditorEdgelessToolbarShapeSquare = 454,
     /// `editor.edgeless_toolbar.shape.triangle`: Triangle
-    EditorEdgelessToolbarShapeTriangle = 456,
+    EditorEdgelessToolbarShapeTriangle = 455,
     /// `editor.edgeless_toolbar.tool.connector`: Connector
-    EditorEdgelessToolbarToolConnector = 457,
+    EditorEdgelessToolbarToolConnector = 456,
+    /// `editor.edgeless_toolbar.tool.edgeless_text`: Edgeless Text
+    EditorEdgelessToolbarToolEdgelessText = 457,
     /// `editor.edgeless_toolbar.tool.eraser`: Eraser
     EditorEdgelessToolbarToolEraser = 458,
     /// `editor.edgeless_toolbar.tool.frame`: Frame
@@ -924,250 +924,250 @@ pub enum Key {
     EditorElementToolbarAlignVertically = 484,
     /// `editor.element_toolbar.align_objects`: Align objects
     EditorElementToolbarAlignObjects = 485,
+    /// `editor.element_toolbar.alignment`: Alignment
+    EditorElementToolbarAlignment = 486,
     /// `editor.element_toolbar.auto_height`: Auto height
-    EditorElementToolbarAutoHeight = 486,
+    EditorElementToolbarAutoHeight = 487,
     /// `editor.element_toolbar.border_color`: Border color
-    EditorElementToolbarBorderColor = 487,
+    EditorElementToolbarBorderColor = 488,
     /// `editor.element_toolbar.border_dash`: Border: Dash
-    EditorElementToolbarBorderDash = 488,
+    EditorElementToolbarBorderDash = 489,
     /// `editor.element_toolbar.border_none`: Border: None
-    EditorElementToolbarBorderNone = 489,
+    EditorElementToolbarBorderNone = 490,
     /// `editor.element_toolbar.border_solid`: Border: Solid
-    EditorElementToolbarBorderSolid = 490,
+    EditorElementToolbarBorderSolid = 491,
     /// `editor.element_toolbar.border_style.dash`: Dash
-    EditorElementToolbarBorderStyleDash = 491,
+    EditorElementToolbarBorderStyleDash = 492,
     /// `editor.element_toolbar.border_style.none`: None
-    EditorElementToolbarBorderStyleNone = 492,
+    EditorElementToolbarBorderStyleNone = 493,
     /// `editor.element_toolbar.border_style.solid`: Solid
-    EditorElementToolbarBorderStyleSolid = 493,
+    EditorElementToolbarBorderStyleSolid = 494,
     /// `editor.element_toolbar.card_style.horizontal`: Horizontal style
-    EditorElementToolbarCardStyleHorizontal = 494,
+    EditorElementToolbarCardStyleHorizontal = 495,
     /// `editor.element_toolbar.card_style.vertical`: Vertical style
-    EditorElementToolbarCardStyleVertical = 495,
+    EditorElementToolbarCardStyleVertical = 496,
     /// `editor.element_toolbar.click_to_unlock`: Click to unlock
-    EditorElementToolbarClickToUnlock = 496,
+    EditorElementToolbarClickToUnlock = 497,
     /// `editor.element_toolbar.connector_shape`: Connector shape
-    EditorElementToolbarConnectorShape = 497,
+    EditorElementToolbarConnectorShape = 498,
     /// `editor.element_toolbar.customized_height`: Customized height
-    EditorElementToolbarCustomizedHeight = 498,
+    EditorElementToolbarCustomizedHeight = 499,
     /// `editor.element_toolbar.display_in_page`: Display in Page
-    EditorElementToolbarDisplayInPage = 499,
+    EditorElementToolbarDisplayInPage = 500,
     /// `editor.element_toolbar.displayed_in_page`: Displayed in Page
-    EditorElementToolbarDisplayedInPage = 500,
+    EditorElementToolbarDisplayedInPage = 501,
     /// `editor.element_toolbar.draw_connector`: Draw connector
-    EditorElementToolbarDrawConnector = 501,
+    EditorElementToolbarDrawConnector = 502,
     /// `editor.element_toolbar.end_point_style`: End point style
-    EditorElementToolbarEndPointStyle = 502,
+    EditorElementToolbarEndPointStyle = 503,
     /// `editor.element_toolbar.endpoint.arrow`: Arrow
-    EditorElementToolbarEndpointArrow = 503,
+    EditorElementToolbarEndpointArrow = 504,
     /// `editor.element_toolbar.endpoint.circle`: Circle
-    EditorElementToolbarEndpointCircle = 504,
+    EditorElementToolbarEndpointCircle = 505,
     /// `editor.element_toolbar.endpoint.diamond`: Diamond
-    EditorElementToolbarEndpointDiamond = 505,
+    EditorElementToolbarEndpointDiamond = 506,
     /// `editor.element_toolbar.endpoint.none`: None
-    EditorElementToolbarEndpointNone = 506,
+    EditorElementToolbarEndpointNone = 507,
     /// `editor.element_toolbar.endpoint.triangle`: Triangle
-    EditorElementToolbarEndpointTriangle = 507,
+    EditorElementToolbarEndpointTriangle = 508,
     /// `editor.element_toolbar.fill_color`: Fill color
-    EditorElementToolbarFillColor = 508,
+    EditorElementToolbarFillColor = 509,
     /// `editor.element_toolbar.flip_direction`: Flip direction
-    EditorElementToolbarFlipDirection = 509,
+    EditorElementToolbarFlipDirection = 510,
     /// `editor.element_toolbar.font_weight.bold`: Bold
-    EditorElementToolbarFontWeightBold = 510,
+    EditorElementToolbarFontWeightBold = 511,
     /// `editor.element_toolbar.font_weight.light`: Light
-    EditorElementToolbarFontWeightLight = 511,
+    EditorElementToolbarFontWeightLight = 512,
     /// `editor.element_toolbar.font_weight.medium`: Medium
-    EditorElementToolbarFontWeightMedium = 512,
+    EditorElementToolbarFontWeightMedium = 513,
     /// `editor.element_toolbar.font_weight.regular`: Regular
-    EditorElementToolbarFontWeightRegular = 513,
+    EditorElementToolbarFontWeightRegular = 514,
     /// `editor.element_toolbar.font_weight.semibold`: Semibold
-    EditorElementToolbarFontWeightSemibold = 514,
+    EditorElementToolbarFontWeightSemibold = 515,
     /// `editor.element_toolbar.frame`: Frame
-    EditorElementToolbarFrame = 516,
+    EditorElementToolbarFrame = 517,
     /// `editor.element_toolbar.group`: Group
-    EditorElementToolbarGroup = 517,
+    EditorElementToolbarGroup = 518,
     /// `editor.element_toolbar.insert_into_page`: Insert into Page
-    EditorElementToolbarInsertIntoPage = 518,
+    EditorElementToolbarInsertIntoPage = 519,
     /// `editor.element_toolbar.italic`: Italic
-    EditorElementToolbarItalic = 519,
+    EditorElementToolbarItalic = 520,
     /// `editor.element_toolbar.layout`: Layout
-    EditorElementToolbarLayout = 520,
+    EditorElementToolbarLayout = 521,
     /// `editor.element_toolbar.lock`: Lock
-    EditorElementToolbarLock = 521,
+    EditorElementToolbarLock = 522,
     /// `editor.element_toolbar.mindmap_layout.left`: Left
-    EditorElementToolbarMindmapLayoutLeft = 522,
+    EditorElementToolbarMindmapLayoutLeft = 523,
     /// `editor.element_toolbar.mindmap_layout.radial`: Radial
-    EditorElementToolbarMindmapLayoutRadial = 523,
+    EditorElementToolbarMindmapLayoutRadial = 524,
     /// `editor.element_toolbar.mindmap_layout.right`: Right
-    EditorElementToolbarMindmapLayoutRight = 524,
+    EditorElementToolbarMindmapLayoutRight = 525,
     /// `editor.element_toolbar.more`: More
-    EditorElementToolbarMore = 525,
+    EditorElementToolbarMore = 526,
     /// `editor.element_toolbar.more.bring_forward`: Bring Forward
-    EditorElementToolbarMoreBringForward = 526,
+    EditorElementToolbarMoreBringForward = 527,
     /// `editor.element_toolbar.more.bring_to_front`: Bring to Front
-    EditorElementToolbarMoreBringToFront = 527,
+    EditorElementToolbarMoreBringToFront = 528,
     /// `editor.element_toolbar.more.copy_as_image`: Copy as Image
-    EditorElementToolbarMoreCopyAsImage = 528,
+    EditorElementToolbarMoreCopyAsImage = 529,
     /// `editor.element_toolbar.more.copy_link_to_element`: Copy link to block
-    EditorElementToolbarMoreCopyLinkToElement = 529,
+    EditorElementToolbarMoreCopyLinkToElement = 530,
     /// `editor.element_toolbar.more.create_linked_doc`: Create linked doc
-    EditorElementToolbarMoreCreateLinkedDoc = 530,
+    EditorElementToolbarMoreCreateLinkedDoc = 531,
     /// `editor.element_toolbar.more.frame_section`: Frame section
-    EditorElementToolbarMoreFrameSection = 531,
+    EditorElementToolbarMoreFrameSection = 532,
     /// `editor.element_toolbar.more.group_section`: Group section
-    EditorElementToolbarMoreGroupSection = 532,
+    EditorElementToolbarMoreGroupSection = 533,
     /// `editor.element_toolbar.more.info`: Info
-    EditorElementToolbarMoreInfo = 533,
+    EditorElementToolbarMoreInfo = 534,
     /// `editor.element_toolbar.more.open_in_center_peek`: Open in center peek
-    EditorElementToolbarMoreOpenInCenterPeek = 534,
+    EditorElementToolbarMoreOpenInCenterPeek = 535,
     /// `editor.element_toolbar.more.open_in_new_tab`: Open in new tab
-    EditorElementToolbarMoreOpenInNewTab = 535,
+    EditorElementToolbarMoreOpenInNewTab = 536,
     /// `editor.element_toolbar.more.open_in_split_view`: Open in split view
-    EditorElementToolbarMoreOpenInSplitView = 536,
+    EditorElementToolbarMoreOpenInSplitView = 537,
     /// `editor.element_toolbar.more.open_this_doc`: Open this doc
-    EditorElementToolbarMoreOpenThisDoc = 537,
+    EditorElementToolbarMoreOpenThisDoc = 538,
     /// `editor.element_toolbar.more.send_backward`: Send Backward
-    EditorElementToolbarMoreSendBackward = 538,
+    EditorElementToolbarMoreSendBackward = 539,
     /// `editor.element_toolbar.more.send_to_back`: Send to Back
-    EditorElementToolbarMoreSendToBack = 539,
+    EditorElementToolbarMoreSendToBack = 540,
     /// `editor.element_toolbar.more.turn_into_linked_doc`: Turn into linked doc
-    EditorElementToolbarMoreTurnIntoLinkedDoc = 540,
+    EditorElementToolbarMoreTurnIntoLinkedDoc = 541,
     /// `editor.element_toolbar.note_shadow.default`: Box shadow
-    EditorElementToolbarNoteShadowDefault = 541,
+    EditorElementToolbarNoteShadowDefault = 542,
     /// `editor.element_toolbar.note_shadow.film`: Film shadow
-    EditorElementToolbarNoteShadowFilm = 542,
+    EditorElementToolbarNoteShadowFilm = 543,
     /// `editor.element_toolbar.note_shadow.float`: Floating shadow
-    EditorElementToolbarNoteShadowFloat = 543,
+    EditorElementToolbarNoteShadowFloat = 544,
     /// `editor.element_toolbar.note_shadow.no_shadow`: No shadow
-    EditorElementToolbarNoteShadowNoShadow = 544,
+    EditorElementToolbarNoteShadowNoShadow = 545,
     /// `editor.element_toolbar.note_shadow.paper`: Paper shadow
-    EditorElementToolbarNoteShadowPaper = 545,
+    EditorElementToolbarNoteShadowPaper = 546,
     /// `editor.element_toolbar.note_shadow.sticker`: Sticker shadow
-    EditorElementToolbarNoteShadowSticker = 546,
+    EditorElementToolbarNoteShadowSticker = 547,
     /// `editor.element_toolbar.note_style.border`: Border
-    EditorElementToolbarNoteStyleBorder = 547,
+    EditorElementToolbarNoteStyleBorder = 548,
     /// `editor.element_toolbar.note_style.corner_radius`: Corner Radius
-    EditorElementToolbarNoteStyleCornerRadius = 548,
+    EditorElementToolbarNoteStyleCornerRadius = 549,
     /// `editor.element_toolbar.note_style.shadow`: Shadow
-    EditorElementToolbarNoteStyleShadow = 549,
+    EditorElementToolbarNoteStyleShadow = 550,
+    /// `editor.element_toolbar.open_doc`: Open doc
+    EditorElementToolbarOpenDoc = 551,
     /// `editor.element_toolbar.release_from_group`: Release from group
-    EditorElementToolbarReleaseFromGroup = 550,
+    EditorElementToolbarReleaseFromGroup = 552,
     /// `editor.element_toolbar.rough.general`: General
-    EditorElementToolbarRoughGeneral = 551,
+    EditorElementToolbarRoughGeneral = 553,
     /// `editor.element_toolbar.rough.scribbled`: Scribbled
-    EditorElementToolbarRoughScribbled = 552,
+    EditorElementToolbarRoughScribbled = 554,
     /// `editor.element_toolbar.shape.diamond`: Diamond
-    EditorElementToolbarShapeDiamond = 553,
+    EditorElementToolbarShapeDiamond = 555,
     /// `editor.element_toolbar.shape.ellipse`: Ellipse
-    EditorElementToolbarShapeEllipse = 554,
-    /// `editor.element_toolbar.shape.rectangle`: Rectangle
-    EditorElementToolbarShapeRectangle = 555,
+    EditorElementToolbarShapeEllipse = 556,
+    /// `editor.element_toolbar.shape.rectangle`: Square
+    EditorElementToolbarShapeRectangle = 557,
     /// `editor.element_toolbar.shape.rounded_rectangle`: Rounded rectangle
-    EditorElementToolbarShapeRoundedRectangle = 556,
+    EditorElementToolbarShapeRoundedRectangle = 558,
     /// `editor.element_toolbar.shape.triangle`: Triangle
-    EditorElementToolbarShapeTriangle = 557,
+    EditorElementToolbarShapeTriangle = 559,
     /// `editor.element_toolbar.start_point_style`: Start point style
-    EditorElementToolbarStartPointStyle = 558,
+    EditorElementToolbarStartPointStyle = 560,
     /// `editor.element_toolbar.stroke_color`: Stroke color
-    EditorElementToolbarStrokeColor = 559,
+    EditorElementToolbarStrokeColor = 561,
     /// `editor.element_toolbar.style`: Style
-    EditorElementToolbarStyle = 560,
-    /// `editor.element_toolbar.switch_shape`: Switch shape
-    EditorElementToolbarSwitchShape = 561,
-    /// `editor.element_toolbar.text_align_center`: Text align: Center
-    EditorElementToolbarTextAlignCenter = 562,
-    /// `editor.element_toolbar.text_align_left`: Text align: Left
-    EditorElementToolbarTextAlignLeft = 563,
+    EditorElementToolbarStyle = 562,
+    /// `editor.element_toolbar.switch_shape`: Switch shape type
+    EditorElementToolbarSwitchShape = 563,
     /// `editor.element_toolbar.text_align_menu.center`: Align center
     EditorElementToolbarTextAlignMenuCenter = 564,
     /// `editor.element_toolbar.text_align_menu.left`: Align left
     EditorElementToolbarTextAlignMenuLeft = 565,
     /// `editor.element_toolbar.text_align_menu.right`: Align right
     EditorElementToolbarTextAlignMenuRight = 566,
-    /// `editor.element_toolbar.text_align_right`: Text align: Right
-    EditorElementToolbarTextAlignRight = 567,
     /// `editor.element_toolbar.text_color`: Text color
-    EditorElementToolbarTextColor = 568,
+    EditorElementToolbarTextColor = 567,
     /// `editor.element_toolbar.ungroup`: Ungroup
-    EditorElementToolbarUngroup = 569,
+    EditorElementToolbarUngroup = 568,
     /// `editor.embed_linked_doc.deleted`: This linked doc is deleted.
-    EditorEmbedLinkedDocDeleted = 570,
+    EditorEmbedLinkedDocDeleted = 569,
     /// `editor.embed_linked_doc.preview_empty`: Preview of the doc will be displayed here.
-    EditorEmbedLinkedDocPreviewEmpty = 571,
+    EditorEmbedLinkedDocPreviewEmpty = 570,
     /// `editor.equation.error`: Error equation
-    EditorEquationError = 573,
+    EditorEquationError = 572,
     /// `editor.equation.placeholder`: Equation
-    EditorEquationPlaceholder = 574,
+    EditorEquationPlaceholder = 573,
     /// `editor.equation_editor.hint`: Shift Enter to line break
-    EditorEquationEditorHint = 575,
+    EditorEquationEditorHint = 574,
     /// `editor.equation_editor.placeholder`: Enter LaTeX equation
-    EditorEquationEditorPlaceholder = 576,
+    EditorEquationEditorPlaceholder = 575,
     /// `editor.external_drop.rejected`: Some dropped files could not be added
-    EditorExternalDropRejected = 577,
+    EditorExternalDropRejected = 576,
     /// `editor.external_embed.embed`: Embed
-    EditorExternalEmbedEmbed = 578,
+    EditorExternalEmbedEmbed = 577,
     /// `editor.external_embed.html_subtitle`: Sandboxed HTML embed (isolated origin)
-    EditorExternalEmbedHtmlSubtitle = 579,
+    EditorExternalEmbedHtmlSubtitle = 578,
     /// `editor.external_embed.subtitle`: External embed
-    EditorExternalEmbedSubtitle = 580,
+    EditorExternalEmbedSubtitle = 579,
     /// `editor.external_embed.web`: Web
-    EditorExternalEmbedWeb = 581,
+    EditorExternalEmbedWeb = 580,
     /// `editor.find_bar.close`: Close find
-    EditorFindBarClose = 582,
+    EditorFindBarClose = 581,
     /// `editor.find_bar.find_in_edgeless`: Find in Edgeless
-    EditorFindBarFindInEdgeless = 584,
+    EditorFindBarFindInEdgeless = 583,
     /// `editor.find_bar.find_in_page`: Find in page
-    EditorFindBarFindInPage = 585,
+    EditorFindBarFindInPage = 584,
     /// `editor.find_bar.hide_replace`: Hide replace
-    EditorFindBarHideReplace = 586,
+    EditorFindBarHideReplace = 585,
     /// `editor.find_bar.match_case`: Match case
-    EditorFindBarMatchCase = 587,
+    EditorFindBarMatchCase = 586,
     /// `editor.find_bar.match_whole_word`: Match whole word
-    EditorFindBarMatchWholeWord = 588,
+    EditorFindBarMatchWholeWord = 587,
     /// `editor.find_bar.next_match`: Next match
-    EditorFindBarNextMatch = 589,
+    EditorFindBarNextMatch = 588,
     /// `editor.find_bar.no_matches`: No matches
-    EditorFindBarNoMatches = 590,
+    EditorFindBarNoMatches = 589,
     /// `editor.find_bar.previous_match`: Previous match
-    EditorFindBarPreviousMatch = 591,
+    EditorFindBarPreviousMatch = 590,
     /// `editor.find_bar.replace`: Replace
-    EditorFindBarReplace = 592,
+    EditorFindBarReplace = 591,
     /// `editor.find_bar.replace_all`: Replace all
-    EditorFindBarReplaceAll = 593,
+    EditorFindBarReplaceAll = 592,
     /// `editor.find_bar.replace_with`: Replace with
-    EditorFindBarReplaceWith = 597,
+    EditorFindBarReplaceWith = 596,
     /// `editor.find_bar.show_replace`: Show replace
-    EditorFindBarShowReplace = 598,
+    EditorFindBarShowReplace = 597,
     /// `editor.format_toolbar.align`: Align
-    EditorFormatToolbarAlign = 599,
+    EditorFormatToolbarAlign = 598,
     /// `editor.format_toolbar.comment`: Comment
-    EditorFormatToolbarComment = 600,
+    EditorFormatToolbarComment = 599,
     /// `editor.format_toolbar.create_linked_doc`: Create Linked Doc
-    EditorFormatToolbarCreateLinkedDoc = 601,
+    EditorFormatToolbarCreateLinkedDoc = 600,
     /// `editor.format_toolbar.create_table`: Create Table
-    EditorFormatToolbarCreateTable = 602,
+    EditorFormatToolbarCreateTable = 601,
     /// `editor.format_toolbar.display_text`: Display text
-    EditorFormatToolbarDisplayText = 603,
-    /// `editor.format_toolbar.inline_code`: Inline Code
-    EditorFormatToolbarInlineCode = 604,
+    EditorFormatToolbarDisplayText = 602,
+    /// `editor.format_toolbar.inline_code`: Code
+    EditorFormatToolbarInlineCode = 603,
     /// `editor.format_toolbar.inline_equation`: Inline Equation
-    EditorFormatToolbarInlineEquation = 605,
+    EditorFormatToolbarInlineEquation = 604,
     /// `editor.format_toolbar.link_placeholder`: Paste or type a link
-    EditorFormatToolbarLinkPlaceholder = 606,
+    EditorFormatToolbarLinkPlaceholder = 605,
     /// `editor.format_toolbar.turn_into`: Turn into
-    EditorFormatToolbarTurnInto = 607,
+    EditorFormatToolbarTurnInto = 606,
     /// `editor.image.loading`: Loading image
-    EditorImageLoading = 608,
+    EditorImageLoading = 607,
     /// `editor.image.loading_failed`: Image loading failed.
-    EditorImageLoadingFailed = 609,
+    EditorImageLoadingFailed = 608,
     /// `editor.image_lightbox.copy`: Copy to clipboard
-    EditorImageLightboxCopy = 610,
+    EditorImageLightboxCopy = 609,
     /// `editor.image_lightbox.fit`: Fit to screen
-    EditorImageLightboxFit = 611,
+    EditorImageLightboxFit = 610,
     /// `editor.image_lightbox.loading`: Loading image
-    EditorImageLightboxLoading = 612,
+    EditorImageLightboxLoading = 611,
     /// `editor.image_lightbox.loading_failed`: Image loading failed.
-    EditorImageLightboxLoadingFailed = 613,
+    EditorImageLightboxLoadingFailed = 612,
+    /// `editor.image_lightbox.reset_scale`: Reset scale
+    EditorImageLightboxResetScale = 614,
     /// `editor.image_lightbox.zoom_in`: Zoom in
     EditorImageLightboxZoomIn = 616,
     /// `editor.image_lightbox.zoom_out`: Zoom out
@@ -1311,431 +1311,431 @@ pub enum Key {
     /// `editor.linked_doc_menu.mention_members`: Mention Members
     EditorLinkedDocMenuMentionMembers = 690,
     /// `editor.linked_doc_menu.new`: New
-    EditorLinkedDocMenuNew = 693,
+    EditorLinkedDocMenuNew = 697,
     /// `editor.linked_doc_menu.recent`: Recent
-    EditorLinkedDocMenuRecent = 694,
+    EditorLinkedDocMenuRecent = 698,
     /// `editor.linked_doc_title_prompt.message`: Enter a title for the new doc.
-    EditorLinkedDocTitlePromptMessage = 696,
+    EditorLinkedDocTitlePromptMessage = 700,
     /// `editor.media_picker.attachment_too_large`: Attachment exceeds 64 MB limit
-    EditorMediaPickerAttachmentTooLarge = 697,
+    EditorMediaPickerAttachmentTooLarge = 701,
     /// `editor.media_picker.failed`: Could not add one or more files.
-    EditorMediaPickerFailed = 698,
+    EditorMediaPickerFailed = 702,
     /// `editor.media_picker.image_too_large`: Image exceeds 32 MB limit
-    EditorMediaPickerImageTooLarge = 699,
+    EditorMediaPickerImageTooLarge = 703,
     /// `editor.mention.inactive_member`: Inactive Member
-    EditorMentionInactiveMember = 700,
+    EditorMentionInactiveMember = 704,
     /// `editor.mention.loading`: loading...
-    EditorMentionLoading = 701,
+    EditorMentionLoading = 705,
     /// `editor.mention.unknown`: Unknown
-    EditorMentionUnknown = 702,
+    EditorMentionUnknown = 706,
     /// `editor.mention.unknown_member`: Unknown Member
-    EditorMentionUnknownMember = 703,
+    EditorMentionUnknownMember = 707,
     /// `editor.mindmap_style.style_1`: Style 1
-    EditorMindmapStyleStyle1 = 704,
+    EditorMindmapStyleStyle1 = 708,
     /// `editor.mindmap_style.style_2`: Style 2
-    EditorMindmapStyleStyle2 = 705,
+    EditorMindmapStyleStyle2 = 709,
     /// `editor.mindmap_style.style_3`: Style 3
-    EditorMindmapStyleStyle3 = 706,
+    EditorMindmapStyleStyle3 = 710,
     /// `editor.mindmap_style.style_4`: Style 4
-    EditorMindmapStyleStyle4 = 707,
+    EditorMindmapStyleStyle4 = 711,
     /// `editor.mode_switcher.edgeless`: Edgeless
-    EditorModeSwitcherEdgeless = 708,
+    EditorModeSwitcherEdgeless = 712,
     /// `editor.mode_switcher.page`: Page
-    EditorModeSwitcherPage = 709,
+    EditorModeSwitcherPage = 713,
     /// `editor.nav_back.label`: ‹ Back
-    EditorNavBackLabel = 710,
+    EditorNavBackLabel = 714,
     /// `editor.note_header.copy_link`: Copy Link
-    EditorNoteHeaderCopyLink = 711,
+    EditorNoteHeaderCopyLink = 715,
     /// `editor.note_header.fold`: Fold page block
-    EditorNoteHeaderFold = 712,
+    EditorNoteHeaderFold = 716,
     /// `editor.note_header.open_in_page`: Open in Page
-    EditorNoteHeaderOpenInPage = 713,
+    EditorNoteHeaderOpenInPage = 717,
     /// `editor.note_header.view_info`: View Info
-    EditorNoteHeaderViewInfo = 714,
+    EditorNoteHeaderViewInfo = 718,
     /// `editor.note_slicer.split`: Split
-    EditorNoteSlicerSplit = 715,
+    EditorNoteSlicerSplit = 719,
     /// `editor.open_doc_menu.center_peek_shortcut`: ⇧ + click
-    EditorOpenDocMenuCenterPeekShortcut = 716,
+    EditorOpenDocMenuCenterPeekShortcut = 720,
     /// `editor.open_doc_menu.new_tab_shortcut`: ⌘ + click
-    EditorOpenDocMenuNewTabShortcut = 717,
+    EditorOpenDocMenuNewTabShortcut = 721,
     /// `editor.open_doc_menu.open_in_center_peek`: Open in center peek
-    EditorOpenDocMenuOpenInCenterPeek = 718,
+    EditorOpenDocMenuOpenInCenterPeek = 722,
     /// `editor.open_doc_menu.open_in_edgeless`: Open in edgeless
-    EditorOpenDocMenuOpenInEdgeless = 719,
+    EditorOpenDocMenuOpenInEdgeless = 723,
     /// `editor.open_doc_menu.open_in_new_tab`: Open in new tab
-    EditorOpenDocMenuOpenInNewTab = 720,
+    EditorOpenDocMenuOpenInNewTab = 724,
     /// `editor.open_doc_menu.open_in_split_view`: Open in split view
-    EditorOpenDocMenuOpenInSplitView = 721,
+    EditorOpenDocMenuOpenInSplitView = 725,
     /// `editor.open_doc_menu.open_menu`: Open menu
-    EditorOpenDocMenuOpenMenu = 722,
+    EditorOpenDocMenuOpenMenu = 726,
     /// `editor.open_doc_menu.open_this_doc`: Open this doc
-    EditorOpenDocMenuOpenThisDoc = 723,
+    EditorOpenDocMenuOpenThisDoc = 727,
     /// `editor.open_doc_menu.split_view_shortcut`: ⌘ + ⌥ + click
-    EditorOpenDocMenuSplitViewShortcut = 724,
+    EditorOpenDocMenuSplitViewShortcut = 728,
     /// `editor.page.title_placeholder`: Title
-    EditorPageTitlePlaceholder = 725,
+    EditorPageTitlePlaceholder = 729,
     /// `editor.pdf_viewer.loading`: Loading PDF document...
-    EditorPdfViewerLoading = 726,
+    EditorPdfViewerLoading = 730,
     /// `editor.pdf_viewer.render_failed`: Unable to render PDF preview
-    EditorPdfViewerRenderFailed = 729,
+    EditorPdfViewerRenderFailed = 733,
     /// `editor.pdf_viewer.title`: PDF Preview
-    EditorPdfViewerTitle = 730,
+    EditorPdfViewerTitle = 734,
     /// `editor.record_sheet.add_property`: + Add Property
-    EditorRecordSheetAddProperty = 731,
+    EditorRecordSheetAddProperty = 735,
     /// `editor.record_sheet.create_linked_doc`: Click to create a linked doc in center peek.
-    EditorRecordSheetCreateLinkedDoc = 732,
+    EditorRecordSheetCreateLinkedDoc = 736,
     /// `editor.reference.deleted_page`: Deleted page
-    EditorReferenceDeletedPage = 734,
+    EditorReferenceDeletedPage = 738,
     /// `editor.room_status.no_page_detail`: The page appears here as soon as a peer creates it.
-    EditorRoomStatusNoPageDetail = 737,
+    EditorRoomStatusNoPageDetail = 741,
     /// `editor.room_status.no_root`: This document has no page yet
-    EditorRoomStatusNoRoot = 738,
+    EditorRoomStatusNoRoot = 742,
     /// `editor.room_status.no_root_detail`: Add an affine:page root block to see it here.
-    EditorRoomStatusNoRootDetail = 739,
+    EditorRoomStatusNoRootDetail = 743,
     /// `editor.slash_menu.align_center.description`: Center align block text.
-    EditorSlashMenuAlignCenterDescription = 742,
+    EditorSlashMenuAlignCenterDescription = 746,
     /// `editor.slash_menu.align_left.description`: Align block text to the left.
-    EditorSlashMenuAlignLeftDescription = 743,
+    EditorSlashMenuAlignLeftDescription = 747,
     /// `editor.slash_menu.align_right.description`: Align block text to the right.
-    EditorSlashMenuAlignRightDescription = 744,
+    EditorSlashMenuAlignRightDescription = 748,
     /// `editor.slash_menu.attachment`: Attachment
-    EditorSlashMenuAttachment = 745,
+    EditorSlashMenuAttachment = 749,
     /// `editor.slash_menu.attachment.description`: Attach a file to document.
-    EditorSlashMenuAttachmentDescription = 746,
+    EditorSlashMenuAttachmentDescription = 750,
     /// `editor.slash_menu.bold.description`: Make text bold.
-    EditorSlashMenuBoldDescription = 747,
+    EditorSlashMenuBoldDescription = 751,
     /// `editor.slash_menu.bulleted_list`: Bulleted List
-    EditorSlashMenuBulletedList = 748,
+    EditorSlashMenuBulletedList = 752,
     /// `editor.slash_menu.bulleted_list.description`: Create a bulleted list.
-    EditorSlashMenuBulletedListDescription = 749,
+    EditorSlashMenuBulletedListDescription = 753,
     /// `editor.slash_menu.calendar_view`: Calendar View
-    EditorSlashMenuCalendarView = 750,
+    EditorSlashMenuCalendarView = 754,
     /// `editor.slash_menu.calendar_view.description`: Display items by date in a calendar.
-    EditorSlashMenuCalendarViewDescription = 751,
+    EditorSlashMenuCalendarViewDescription = 755,
     /// `editor.slash_menu.callout`: Callout
-    EditorSlashMenuCallout = 752,
+    EditorSlashMenuCallout = 756,
     /// `editor.slash_menu.callout.description`: Let your words stand out.
-    EditorSlashMenuCalloutDescription = 753,
+    EditorSlashMenuCalloutDescription = 757,
     /// `editor.slash_menu.code_block`: Code Block
-    EditorSlashMenuCodeBlock = 754,
+    EditorSlashMenuCodeBlock = 758,
     /// `editor.slash_menu.code_block.description`: Code snippet with formatting.
-    EditorSlashMenuCodeBlockDescription = 755,
+    EditorSlashMenuCodeBlockDescription = 759,
     /// `editor.slash_menu.copy.description`: Copy this line to clipboard.
-    EditorSlashMenuCopyDescription = 756,
+    EditorSlashMenuCopyDescription = 760,
     /// `editor.slash_menu.delete.description`: Remove this line permanently.
-    EditorSlashMenuDeleteDescription = 757,
+    EditorSlashMenuDeleteDescription = 761,
     /// `editor.slash_menu.divider`: Divider
-    EditorSlashMenuDivider = 758,
+    EditorSlashMenuDivider = 762,
     /// `editor.slash_menu.divider.description`: Visually separate content.
-    EditorSlashMenuDividerDescription = 759,
+    EditorSlashMenuDividerDescription = 763,
     /// `editor.slash_menu.duplicate.description`: Create a duplicate of this line.
-    EditorSlashMenuDuplicateDescription = 760,
+    EditorSlashMenuDuplicateDescription = 764,
     /// `editor.slash_menu.embed`: Embed
-    EditorSlashMenuEmbed = 761,
+    EditorSlashMenuEmbed = 765,
     /// `editor.slash_menu.embed.description`: Embed a web page via URL.
-    EditorSlashMenuEmbedDescription = 762,
+    EditorSlashMenuEmbedDescription = 766,
     /// `editor.slash_menu.equation`: Equation
-    EditorSlashMenuEquation = 763,
+    EditorSlashMenuEquation = 767,
     /// `editor.slash_menu.equation.description`: Create a equation block.
-    EditorSlashMenuEquationDescription = 764,
+    EditorSlashMenuEquationDescription = 768,
     /// `editor.slash_menu.figma`: Figma
-    EditorSlashMenuFigma = 765,
+    EditorSlashMenuFigma = 769,
     /// `editor.slash_menu.figma.description`: Embed a Figma design.
-    EditorSlashMenuFigmaDescription = 766,
+    EditorSlashMenuFigmaDescription = 770,
     /// `editor.slash_menu.frame`: Frame
-    EditorSlashMenuFrame = 767,
+    EditorSlashMenuFrame = 771,
     /// `editor.slash_menu.frame.description`: Insert a blank frame
-    EditorSlashMenuFrameDescription = 768,
+    EditorSlashMenuFrameDescription = 772,
     /// `editor.slash_menu.github`: GitHub
-    EditorSlashMenuGithub = 770,
+    EditorSlashMenuGithub = 774,
     /// `editor.slash_menu.github.description`: Embed a GitHub issue or pull request.
-    EditorSlashMenuGithubDescription = 771,
+    EditorSlashMenuGithubDescription = 775,
     /// `editor.slash_menu.group.actions`: Actions
-    EditorSlashMenuGroupActions = 772,
+    EditorSlashMenuGroupActions = 776,
     /// `editor.slash_menu.group.align`: Align
-    EditorSlashMenuGroupAlign = 773,
+    EditorSlashMenuGroupAlign = 777,
     /// `editor.slash_menu.group.basic`: Basic
-    EditorSlashMenuGroupBasic = 774,
+    EditorSlashMenuGroupBasic = 778,
     /// `editor.slash_menu.group.content_and_media`: Content & Media
-    EditorSlashMenuGroupContentAndMedia = 775,
+    EditorSlashMenuGroupContentAndMedia = 779,
     /// `editor.slash_menu.group.database`: Database
-    EditorSlashMenuGroupDatabase = 776,
+    EditorSlashMenuGroupDatabase = 780,
     /// `editor.slash_menu.group.date`: Date
-    EditorSlashMenuGroupDate = 777,
+    EditorSlashMenuGroupDate = 781,
     /// `editor.slash_menu.group.edgeless_element`: Edgeless Element
-    EditorSlashMenuGroupEdgelessElement = 778,
+    EditorSlashMenuGroupEdgelessElement = 782,
     /// `editor.slash_menu.group.list`: List
-    EditorSlashMenuGroupList = 779,
+    EditorSlashMenuGroupList = 783,
     /// `editor.slash_menu.group.page`: Page
-    EditorSlashMenuGroupPage = 780,
+    EditorSlashMenuGroupPage = 784,
     /// `editor.slash_menu.group.style`: Style
-    EditorSlashMenuGroupStyle = 781,
+    EditorSlashMenuGroupStyle = 785,
     /// `editor.slash_menu.heading_1`: Heading 1
-    EditorSlashMenuHeading1 = 783,
+    EditorSlashMenuHeading1 = 787,
     /// `editor.slash_menu.heading_1.description`: Headings in the largest font.
-    EditorSlashMenuHeading1Description = 784,
+    EditorSlashMenuHeading1Description = 788,
     /// `editor.slash_menu.heading_2`: Heading 2
-    EditorSlashMenuHeading2 = 785,
+    EditorSlashMenuHeading2 = 789,
     /// `editor.slash_menu.heading_2.description`: Headings in the 2nd font size.
-    EditorSlashMenuHeading2Description = 786,
+    EditorSlashMenuHeading2Description = 790,
     /// `editor.slash_menu.heading_3`: Heading 3
-    EditorSlashMenuHeading3 = 787,
+    EditorSlashMenuHeading3 = 791,
     /// `editor.slash_menu.heading_3.description`: Headings in the 3rd font size.
-    EditorSlashMenuHeading3Description = 788,
+    EditorSlashMenuHeading3Description = 792,
     /// `editor.slash_menu.heading_4`: Heading 4
-    EditorSlashMenuHeading4 = 789,
+    EditorSlashMenuHeading4 = 793,
     /// `editor.slash_menu.heading_4.description`: Headings in the 4th font size.
-    EditorSlashMenuHeading4Description = 790,
+    EditorSlashMenuHeading4Description = 794,
     /// `editor.slash_menu.heading_5`: Heading 5
-    EditorSlashMenuHeading5 = 791,
+    EditorSlashMenuHeading5 = 795,
     /// `editor.slash_menu.heading_5.description`: Headings in the 5th font size.
-    EditorSlashMenuHeading5Description = 792,
+    EditorSlashMenuHeading5Description = 796,
     /// `editor.slash_menu.heading_6`: Heading 6
-    EditorSlashMenuHeading6 = 793,
+    EditorSlashMenuHeading6 = 797,
     /// `editor.slash_menu.heading_6.description`: Headings in the 6th font size.
-    EditorSlashMenuHeading6Description = 794,
+    EditorSlashMenuHeading6Description = 798,
     /// `editor.slash_menu.image`: Image
-    EditorSlashMenuImage = 795,
+    EditorSlashMenuImage = 799,
     /// `editor.slash_menu.image.description`: Insert an image.
-    EditorSlashMenuImageDescription = 796,
+    EditorSlashMenuImageDescription = 800,
     /// `editor.slash_menu.inline_equation`: Inline equation
-    EditorSlashMenuInlineEquation = 797,
+    EditorSlashMenuInlineEquation = 801,
     /// `editor.slash_menu.inline_equation.description`: Create a inline equation.
-    EditorSlashMenuInlineEquationDescription = 798,
+    EditorSlashMenuInlineEquationDescription = 802,
     /// `editor.slash_menu.italic.description`: Italicize text.
-    EditorSlashMenuItalicDescription = 799,
+    EditorSlashMenuItalicDescription = 803,
     /// `editor.slash_menu.kanban_view`: Kanban View
-    EditorSlashMenuKanbanView = 800,
+    EditorSlashMenuKanbanView = 804,
     /// `editor.slash_menu.kanban_view.description`: Visualize data in a dashboard.
-    EditorSlashMenuKanbanViewDescription = 801,
+    EditorSlashMenuKanbanViewDescription = 805,
     /// `editor.slash_menu.link.description`: Add a bookmark for reference.
-    EditorSlashMenuLinkDescription = 802,
+    EditorSlashMenuLinkDescription = 806,
     /// `editor.slash_menu.linked_doc`: Linked Doc
-    EditorSlashMenuLinkedDoc = 803,
+    EditorSlashMenuLinkedDoc = 807,
     /// `editor.slash_menu.linked_doc.description`: Link to another document.
-    EditorSlashMenuLinkedDocDescription = 804,
+    EditorSlashMenuLinkedDocDescription = 808,
     /// `editor.slash_menu.loom`: Loom
-    EditorSlashMenuLoom = 805,
+    EditorSlashMenuLoom = 809,
     /// `editor.slash_menu.loom.description`: Embed a Loom recording.
-    EditorSlashMenuLoomDescription = 806,
+    EditorSlashMenuLoomDescription = 810,
     /// `editor.slash_menu.mind_map`: Mind Map
-    EditorSlashMenuMindMap = 807,
+    EditorSlashMenuMindMap = 811,
     /// `editor.slash_menu.mind_map.description`: Insert a mind map
-    EditorSlashMenuMindMapDescription = 808,
+    EditorSlashMenuMindMapDescription = 812,
     /// `editor.slash_menu.move_down`: Move Down
-    EditorSlashMenuMoveDown = 809,
+    EditorSlashMenuMoveDown = 813,
     /// `editor.slash_menu.move_down.description`: Shift this line down.
-    EditorSlashMenuMoveDownDescription = 810,
+    EditorSlashMenuMoveDownDescription = 814,
     /// `editor.slash_menu.move_up`: Move Up
-    EditorSlashMenuMoveUp = 811,
+    EditorSlashMenuMoveUp = 815,
     /// `editor.slash_menu.move_up.description`: Shift this line up.
-    EditorSlashMenuMoveUpDescription = 812,
+    EditorSlashMenuMoveUpDescription = 816,
     /// `editor.slash_menu.new_doc`: New Doc
-    EditorSlashMenuNewDoc = 813,
+    EditorSlashMenuNewDoc = 817,
     /// `editor.slash_menu.new_doc.description`: Start a new document.
-    EditorSlashMenuNewDocDescription = 814,
+    EditorSlashMenuNewDocDescription = 818,
     /// `editor.slash_menu.now`: Now
-    EditorSlashMenuNow = 815,
+    EditorSlashMenuNow = 819,
     /// `editor.slash_menu.now.description`: Insert the current date and time.
-    EditorSlashMenuNowDescription = 816,
+    EditorSlashMenuNowDescription = 820,
     /// `editor.slash_menu.numbered_list`: Numbered List
-    EditorSlashMenuNumberedList = 817,
+    EditorSlashMenuNumberedList = 821,
     /// `editor.slash_menu.numbered_list.description`: Create a numbered list.
-    EditorSlashMenuNumberedListDescription = 818,
+    EditorSlashMenuNumberedListDescription = 822,
     /// `editor.slash_menu.other_headings`: Other Headings
-    EditorSlashMenuOtherHeadings = 819,
+    EditorSlashMenuOtherHeadings = 823,
     /// `editor.slash_menu.other_headings.description`: Heading 4, 5, 6.
-    EditorSlashMenuOtherHeadingsDescription = 820,
+    EditorSlashMenuOtherHeadingsDescription = 824,
     /// `editor.slash_menu.pdf`: PDF
-    EditorSlashMenuPdf = 821,
+    EditorSlashMenuPdf = 825,
     /// `editor.slash_menu.pdf.description`: Upload a PDF to document.
-    EditorSlashMenuPdfDescription = 822,
+    EditorSlashMenuPdfDescription = 826,
     /// `editor.slash_menu.query_placeholder`: Type to filter
-    EditorSlashMenuQueryPlaceholder = 823,
+    EditorSlashMenuQueryPlaceholder = 827,
     /// `editor.slash_menu.quote`: Quote
-    EditorSlashMenuQuote = 824,
+    EditorSlashMenuQuote = 828,
     /// `editor.slash_menu.quote.description`: Add a blockquote for emphasis.
-    EditorSlashMenuQuoteDescription = 825,
+    EditorSlashMenuQuoteDescription = 829,
     /// `editor.slash_menu.strikethrough.description`: Strike through text.
-    EditorSlashMenuStrikethroughDescription = 826,
+    EditorSlashMenuStrikethroughDescription = 830,
     /// `editor.slash_menu.table`: Table
-    EditorSlashMenuTable = 827,
+    EditorSlashMenuTable = 831,
     /// `editor.slash_menu.table.description`: Create a simple table.
-    EditorSlashMenuTableDescription = 828,
+    EditorSlashMenuTableDescription = 832,
     /// `editor.slash_menu.table_view`: Table View
-    EditorSlashMenuTableView = 829,
+    EditorSlashMenuTableView = 833,
     /// `editor.slash_menu.table_view.description`: Display items in a table format.
-    EditorSlashMenuTableViewDescription = 830,
+    EditorSlashMenuTableViewDescription = 834,
     /// `editor.slash_menu.text`: Text
-    EditorSlashMenuText = 831,
+    EditorSlashMenuText = 835,
     /// `editor.slash_menu.text.description`: Start typing with plain text.
-    EditorSlashMenuTextDescription = 832,
+    EditorSlashMenuTextDescription = 836,
     /// `editor.slash_menu.to_do_list`: To-do List
-    EditorSlashMenuToDoList = 833,
+    EditorSlashMenuToDoList = 837,
     /// `editor.slash_menu.to_do_list.description`: Add tasks to a to-do list.
-    EditorSlashMenuToDoListDescription = 834,
+    EditorSlashMenuToDoListDescription = 838,
     /// `editor.slash_menu.today.description`: Insert today's date.
-    EditorSlashMenuTodayDescription = 835,
+    EditorSlashMenuTodayDescription = 839,
     /// `editor.slash_menu.tomorrow.description`: Insert tomorrow's date.
-    EditorSlashMenuTomorrowDescription = 836,
+    EditorSlashMenuTomorrowDescription = 840,
     /// `editor.slash_menu.underline.description`: Underline text.
-    EditorSlashMenuUnderlineDescription = 837,
+    EditorSlashMenuUnderlineDescription = 841,
     /// `editor.slash_menu.yesterday.description`: Insert yesterday's date.
-    EditorSlashMenuYesterdayDescription = 838,
+    EditorSlashMenuYesterdayDescription = 842,
     /// `editor.slash_menu.youtube`: YouTube
-    EditorSlashMenuYoutube = 839,
+    EditorSlashMenuYoutube = 843,
     /// `editor.slash_menu.youtube.description`: Embed a YouTube video.
-    EditorSlashMenuYoutubeDescription = 840,
+    EditorSlashMenuYoutubeDescription = 844,
     /// `editor.slash_preview.attachment`: Attachment
-    EditorSlashPreviewAttachment = 841,
+    EditorSlashPreviewAttachment = 845,
     /// `editor.slash_preview.bold_text`: Bold Text
-    EditorSlashPreviewBoldText = 842,
+    EditorSlashPreviewBoldText = 846,
     /// `editor.slash_preview.bulleted_list`: Bulleted List
-    EditorSlashPreviewBulletedList = 843,
+    EditorSlashPreviewBulletedList = 847,
     /// `editor.slash_preview.callout`: Callout
-    EditorSlashPreviewCallout = 844,
+    EditorSlashPreviewCallout = 848,
     /// `editor.slash_preview.code_block`: Code Block
-    EditorSlashPreviewCodeBlock = 845,
+    EditorSlashPreviewCodeBlock = 849,
     /// `editor.slash_preview.copy_or_duplicate`: Copy / Duplicate
-    EditorSlashPreviewCopyOrDuplicate = 846,
+    EditorSlashPreviewCopyOrDuplicate = 850,
     /// `editor.slash_preview.divider`: Divider
-    EditorSlashPreviewDivider = 847,
+    EditorSlashPreviewDivider = 851,
     /// `editor.slash_preview.edgeless`: Edgeless
-    EditorSlashPreviewEdgeless = 848,
+    EditorSlashPreviewEdgeless = 852,
     /// `editor.slash_preview.embed`: Embed
-    EditorSlashPreviewEmbed = 849,
+    EditorSlashPreviewEmbed = 853,
     /// `editor.slash_preview.equation`: Equation
-    EditorSlashPreviewEquation = 850,
+    EditorSlashPreviewEquation = 854,
     /// `editor.slash_preview.frame`: Frame
-    EditorSlashPreviewFrame = 851,
+    EditorSlashPreviewFrame = 855,
     /// `editor.slash_preview.github_repo`: GitHub Repo
-    EditorSlashPreviewGithubRepo = 852,
+    EditorSlashPreviewGithubRepo = 856,
     /// `editor.slash_preview.heading_1`: Heading #1
-    EditorSlashPreviewHeading1 = 853,
+    EditorSlashPreviewHeading1 = 857,
     /// `editor.slash_preview.heading_2`: Heading #2
-    EditorSlashPreviewHeading2 = 854,
+    EditorSlashPreviewHeading2 = 858,
     /// `editor.slash_preview.heading_3`: Heading #3
-    EditorSlashPreviewHeading3 = 855,
+    EditorSlashPreviewHeading3 = 859,
     /// `editor.slash_preview.heading_4`: Heading #4
-    EditorSlashPreviewHeading4 = 856,
+    EditorSlashPreviewHeading4 = 860,
     /// `editor.slash_preview.heading_5`: Heading #5
-    EditorSlashPreviewHeading5 = 857,
+    EditorSlashPreviewHeading5 = 861,
     /// `editor.slash_preview.heading_6`: Heading #6
-    EditorSlashPreviewHeading6 = 858,
+    EditorSlashPreviewHeading6 = 862,
     /// `editor.slash_preview.inline_equation`: Inline equation
-    EditorSlashPreviewInlineEquation = 859,
+    EditorSlashPreviewInlineEquation = 863,
     /// `editor.slash_preview.kanban_view`: Kanban View
-    EditorSlashPreviewKanbanView = 860,
+    EditorSlashPreviewKanbanView = 864,
     /// `editor.slash_preview.link_doc`: Link Doc
-    EditorSlashPreviewLinkDoc = 861,
+    EditorSlashPreviewLinkDoc = 865,
     /// `editor.slash_preview.move_down`: Move Down
-    EditorSlashPreviewMoveDown = 862,
+    EditorSlashPreviewMoveDown = 866,
     /// `editor.slash_preview.move_up`: Move Up
-    EditorSlashPreviewMoveUp = 863,
+    EditorSlashPreviewMoveUp = 867,
     /// `editor.slash_preview.new_doc`: New Doc
-    EditorSlashPreviewNewDoc = 864,
+    EditorSlashPreviewNewDoc = 868,
     /// `editor.slash_preview.now`: Now
-    EditorSlashPreviewNow = 865,
+    EditorSlashPreviewNow = 869,
     /// `editor.slash_preview.numbered_list`: Numbered List
-    EditorSlashPreviewNumberedList = 866,
+    EditorSlashPreviewNumberedList = 870,
     /// `editor.slash_preview.photo`: Photo
-    EditorSlashPreviewPhoto = 867,
+    EditorSlashPreviewPhoto = 871,
     /// `editor.slash_preview.quote`: Quote
-    EditorSlashPreviewQuote = 868,
+    EditorSlashPreviewQuote = 872,
     /// `editor.slash_preview.table`: Table
-    EditorSlashPreviewTable = 869,
+    EditorSlashPreviewTable = 873,
     /// `editor.slash_preview.table_view`: Table View
-    EditorSlashPreviewTableView = 870,
+    EditorSlashPreviewTableView = 874,
     /// `editor.slash_preview.text`: Text
-    EditorSlashPreviewText = 871,
+    EditorSlashPreviewText = 875,
     /// `editor.slash_preview.to_do_list`: To-do List
-    EditorSlashPreviewToDoList = 872,
+    EditorSlashPreviewToDoList = 876,
     /// `editor.slash_preview.youtube_video`: YouTube Video
-    EditorSlashPreviewYoutubeVideo = 873,
+    EditorSlashPreviewYoutubeVideo = 877,
     /// `editor.surface_ref.element`: Canvas Element
-    EditorSurfaceRefElement = 874,
+    EditorSurfaceRefElement = 878,
     /// `editor.surface_ref.frame`: Canvas Frame
-    EditorSurfaceRefFrame = 875,
+    EditorSurfaceRefFrame = 879,
     /// `editor.surface_ref.group`: Canvas Group
-    EditorSurfaceRefGroup = 876,
+    EditorSurfaceRefGroup = 880,
     /// `editor.surface_ref.mindmap`: Canvas Mindmap
-    EditorSurfaceRefMindmap = 877,
+    EditorSurfaceRefMindmap = 881,
     /// `editor.surface_ref.not_found.edgeless`: Edgeless content
-    EditorSurfaceRefNotFoundEdgeless = 879,
+    EditorSurfaceRefNotFoundEdgeless = 883,
     /// `editor.surface_ref.not_found.frame`: Frame
-    EditorSurfaceRefNotFoundFrame = 880,
+    EditorSurfaceRefNotFoundFrame = 884,
     /// `editor.surface_ref.not_found.group`: Group
-    EditorSurfaceRefNotFoundGroup = 881,
+    EditorSurfaceRefNotFoundGroup = 885,
     /// `editor.surface_ref.not_found.mindmap`: Mind map
-    EditorSurfaceRefNotFoundMindmap = 882,
+    EditorSurfaceRefNotFoundMindmap = 886,
     /// `editor.synced_doc.circular_reference`: Circular synced document reference
-    EditorSyncedDocCircularReference = 884,
+    EditorSyncedDocCircularReference = 888,
     /// `editor.synced_doc.depth_limit`: Nested synced document depth limit reached
-    EditorSyncedDocDepthLimit = 885,
+    EditorSyncedDocDepthLimit = 889,
     /// `editor.synced_doc.empty`: Empty document
-    EditorSyncedDocEmpty = 886,
+    EditorSyncedDocEmpty = 890,
     /// `editor.table_axis_menu.background_color`: Background color
-    EditorTableAxisMenuBackgroundColor = 889,
+    EditorTableAxisMenuBackgroundColor = 893,
     /// `editor.table_axis_menu.clear_column`: Clear column contents
-    EditorTableAxisMenuClearColumn = 890,
+    EditorTableAxisMenuClearColumn = 894,
     /// `editor.table_axis_menu.clear_column_style`: Clear column style
-    EditorTableAxisMenuClearColumnStyle = 891,
+    EditorTableAxisMenuClearColumnStyle = 895,
     /// `editor.table_axis_menu.clear_row`: Clear row contents
-    EditorTableAxisMenuClearRow = 892,
+    EditorTableAxisMenuClearRow = 896,
     /// `editor.table_axis_menu.clear_row_style`: Clear row style
-    EditorTableAxisMenuClearRowStyle = 893,
+    EditorTableAxisMenuClearRowStyle = 897,
     /// `editor.table_axis_menu.color.blue`: Blue
-    EditorTableAxisMenuColorBlue = 894,
+    EditorTableAxisMenuColorBlue = 898,
     /// `editor.table_axis_menu.color.default`: Default
-    EditorTableAxisMenuColorDefault = 895,
+    EditorTableAxisMenuColorDefault = 899,
     /// `editor.table_axis_menu.color.green`: Green
-    EditorTableAxisMenuColorGreen = 896,
+    EditorTableAxisMenuColorGreen = 900,
     /// `editor.table_axis_menu.color.grey`: Grey
-    EditorTableAxisMenuColorGrey = 897,
+    EditorTableAxisMenuColorGrey = 901,
     /// `editor.table_axis_menu.color.orange`: Orange
-    EditorTableAxisMenuColorOrange = 898,
+    EditorTableAxisMenuColorOrange = 902,
     /// `editor.table_axis_menu.color.purple`: Purple
-    EditorTableAxisMenuColorPurple = 899,
+    EditorTableAxisMenuColorPurple = 903,
     /// `editor.table_axis_menu.color.red`: Red
-    EditorTableAxisMenuColorRed = 900,
+    EditorTableAxisMenuColorRed = 904,
     /// `editor.table_axis_menu.color.teal`: Teal
-    EditorTableAxisMenuColorTeal = 901,
+    EditorTableAxisMenuColorTeal = 905,
     /// `editor.table_axis_menu.color.yellow`: Yellow
-    EditorTableAxisMenuColorYellow = 902,
+    EditorTableAxisMenuColorYellow = 906,
     /// `editor.table_axis_menu.insert_above`: Insert Above
-    EditorTableAxisMenuInsertAbove = 903,
+    EditorTableAxisMenuInsertAbove = 907,
     /// `editor.table_axis_menu.insert_below`: Insert Below
-    EditorTableAxisMenuInsertBelow = 904,
+    EditorTableAxisMenuInsertBelow = 908,
     /// `editor.table_axis_menu.insert_left`: Insert Left
-    EditorTableAxisMenuInsertLeft = 905,
+    EditorTableAxisMenuInsertLeft = 909,
     /// `editor.table_axis_menu.insert_right`: Insert Right
-    EditorTableAxisMenuInsertRight = 906,
+    EditorTableAxisMenuInsertRight = 910,
     /// `editor.table_axis_menu.move_down`: Move Down
-    EditorTableAxisMenuMoveDown = 907,
+    EditorTableAxisMenuMoveDown = 911,
     /// `editor.table_axis_menu.move_left`: Move Left
-    EditorTableAxisMenuMoveLeft = 908,
+    EditorTableAxisMenuMoveLeft = 912,
     /// `editor.table_axis_menu.move_right`: Move Right
-    EditorTableAxisMenuMoveRight = 909,
+    EditorTableAxisMenuMoveRight = 913,
     /// `editor.table_axis_menu.move_up`: Move Up
-    EditorTableAxisMenuMoveUp = 910,
+    EditorTableAxisMenuMoveUp = 914,
     /// `editor.table_toolbar.add_column`: + Col
-    EditorTableToolbarAddColumn = 911,
+    EditorTableToolbarAddColumn = 915,
     /// `editor.table_toolbar.add_row`: + Row
-    EditorTableToolbarAddRow = 912,
+    EditorTableToolbarAddRow = 916,
     /// `editor.table_toolbar.column`: Column
-    EditorTableToolbarColumn = 913,
+    EditorTableToolbarColumn = 917,
     /// `editor.table_toolbar.delete_column`: - Col
-    EditorTableToolbarDeleteColumn = 914,
+    EditorTableToolbarDeleteColumn = 918,
     /// `editor.table_toolbar.delete_row`: - Row
-    EditorTableToolbarDeleteRow = 915,
+    EditorTableToolbarDeleteRow = 919,
     /// `editor.table_toolbar.row`: Row
-    EditorTableToolbarRow = 916,
+    EditorTableToolbarRow = 920,
     /// `editor.theme_toggle.dark`: Dark
-    EditorThemeToggleDark = 917,
+    EditorThemeToggleDark = 921,
     /// `editor.theme_toggle.light`: Light
-    EditorThemeToggleLight = 918,
+    EditorThemeToggleLight = 922,
     /// `editor.touch_selection.select_all`: Select All
-    EditorTouchSelectionSelectAll = 919,
+    EditorTouchSelectionSelectAll = 923,
 }
 
 impl Key {
@@ -1852,37 +1852,37 @@ pub fn editor_edgeless_link_picker_new_edgeless_named(locale: Locale, query: &dy
 
 /// `editor.edgeless_present.frame_number`: Frame {number}
 pub fn editor_edgeless_present_frame_number(locale: Locale, number: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 438), &[("number", number)])
+    fill(CATALOG.text(locale, 437), &[("number", number)])
 }
 
 /// `editor.edgeless_toolbar.brush_swatch`: {tool}: {color}
 pub fn editor_edgeless_toolbar_brush_swatch(locale: Locale, tool: &dyn Display, color: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 450), &[("tool", tool), ("color", color)])
+    fill(CATALOG.text(locale, 449), &[("tool", tool), ("color", color)])
 }
 
 /// `editor.element_toolbar.font_weight_italic`: {weight} Italic
 pub fn editor_element_toolbar_font_weight_italic(locale: Locale, weight: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 515), &[("weight", weight)])
+    fill(CATALOG.text(locale, 516), &[("weight", weight)])
 }
 
 /// `editor.embed_linked_doc.updated`: Updated {date}
 pub fn editor_embed_linked_doc_updated(locale: Locale, date: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 572), &[("date", date)])
+    fill(CATALOG.text(locale, 571), &[("date", date)])
 }
 
 /// `editor.find_bar.count`: {current} / {total}
 pub fn editor_find_bar_count(locale: Locale, current: &dyn Display, total: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 583), &[("current", current), ("total", total)])
+    fill(CATALOG.text(locale, 582), &[("current", current), ("total", total)])
 }
 
 /// `editor.find_bar.replace_report`: Replaced {replaced}
 pub fn editor_find_bar_replace_report(locale: Locale, replaced: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 594), &[("replaced", replaced)])
+    fill(CATALOG.text(locale, 593), &[("replaced", replaced)])
 }
 
 /// `editor.image_lightbox.position`: {index}/{total}
 pub fn editor_image_lightbox_position(locale: Locale, index: &dyn Display, total: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 614), &[("index", index), ("total", total)])
+    fill(CATALOG.text(locale, 613), &[("index", index), ("total", total)])
 }
 
 /// `editor.image_lightbox.scale`: {percent}%
@@ -1910,84 +1910,84 @@ pub fn editor_linked_doc_menu_journal_date(locale: Locale, month: &dyn Display, 
     fill(CATALOG.text(locale, 689), &[("month", month), ("day", day), ("year", year)])
 }
 
-/// `editor.linked_doc_menu.more_docs_hint`: {count} more docs
-pub fn editor_linked_doc_menu_more_docs_hint(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 691), &[("count", count)])
+/// `editor.linked_doc_menu.more_docs_hint_capped`: {count}+ more docs
+pub fn editor_linked_doc_menu_more_docs_hint_capped(locale: Locale, count: &dyn Display) -> String {
+    fill(CATALOG.text(locale, 693), &[("count", count)])
 }
 
-/// `editor.linked_doc_menu.more_members_hint`: {count} more members
-pub fn editor_linked_doc_menu_more_members_hint(locale: Locale, count: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 692), &[("count", count)])
+/// `editor.linked_doc_menu.more_members_hint_capped`: {count}+ more members
+pub fn editor_linked_doc_menu_more_members_hint_capped(locale: Locale, count: &dyn Display) -> String {
+    fill(CATALOG.text(locale, 696), &[("count", count)])
 }
 
 /// `editor.linked_doc_menu.search_for`: Search for "{query}"
 pub fn editor_linked_doc_menu_search_for(locale: Locale, query: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 695), &[("query", query)])
+    fill(CATALOG.text(locale, 699), &[("query", query)])
 }
 
 /// `editor.pdf_viewer.page_loading`: Loading page {page}...
 pub fn editor_pdf_viewer_page_loading(locale: Locale, page: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 727), &[("page", page)])
+    fill(CATALOG.text(locale, 731), &[("page", page)])
 }
 
 /// `editor.pdf_viewer.page_render_failed`: Unable to render page {page}
 pub fn editor_pdf_viewer_page_render_failed(locale: Locale, page: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 728), &[("page", page)])
+    fill(CATALOG.text(locale, 732), &[("page", page)])
 }
 
 /// `editor.record_sheet.hidden_fields`: Hidden fields ({hidden})
 pub fn editor_record_sheet_hidden_fields(locale: Locale, hidden: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 733), &[("hidden", hidden)])
+    fill(CATALOG.text(locale, 737), &[("hidden", hidden)])
 }
 
 /// `editor.room_status.connecting`: Connecting to room {room}
 pub fn editor_room_status_connecting(locale: Locale, room: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 735), &[("room", room)])
+    fill(CATALOG.text(locale, 739), &[("room", room)])
 }
 
 /// `editor.room_status.no_page`: Room {room} has no page yet
 pub fn editor_room_status_no_page(locale: Locale, room: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 736), &[("room", room)])
+    fill(CATALOG.text(locale, 740), &[("room", room)])
 }
 
 /// `editor.room_status.offline`: Room {room} is offline
 pub fn editor_room_status_offline(locale: Locale, room: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 740), &[("room", room)])
+    fill(CATALOG.text(locale, 744), &[("room", room)])
 }
 
 /// `editor.room_status.syncing`: Syncing room {room}
 pub fn editor_room_status_syncing(locale: Locale, room: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 741), &[("room", room)])
+    fill(CATALOG.text(locale, 745), &[("room", room)])
 }
 
 /// `editor.slash_menu.frame_row`: Frame: {title}
 pub fn editor_slash_menu_frame_row(locale: Locale, title: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 769), &[("title", title)])
+    fill(CATALOG.text(locale, 773), &[("title", title)])
 }
 
 /// `editor.slash_menu.group_row`: Group: {title}
 pub fn editor_slash_menu_group_row(locale: Locale, title: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 782), &[("title", title)])
+    fill(CATALOG.text(locale, 786), &[("title", title)])
 }
 
 /// `editor.surface_ref.not_found.description`: The {kind} is deleted or not in this doc.
 pub fn editor_surface_ref_not_found_description(locale: Locale, kind: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 878), &[("kind", kind)])
+    fill(CATALOG.text(locale, 882), &[("kind", kind)])
 }
 
 /// `editor.surface_ref.not_found.title`: This {kind} not available
 pub fn editor_surface_ref_not_found_title(locale: Locale, kind: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 883), &[("kind", kind)])
+    fill(CATALOG.text(locale, 887), &[("kind", kind)])
 }
 
 /// `editor.table_add_drag.cols`: {cols} col
 pub fn editor_table_add_drag_cols(locale: Locale, cols: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 887), &[("cols", cols)])
+    fill(CATALOG.text(locale, 891), &[("cols", cols)])
 }
 
 /// `editor.table_add_drag.rows`: {rows} row
 pub fn editor_table_add_drag_rows(locale: Locale, rows: &dyn Display) -> String {
-    fill(CATALOG.text(locale, 888), &[("rows", rows)])
+    fill(CATALOG.text(locale, 892), &[("rows", rows)])
 }
 
 /// `editor.clipboard.copied_skipped`: Copied. Skipped {count} files due to clipboard size limits.
@@ -2010,41 +2010,53 @@ pub fn editor_database_rows_copied(locale: Locale, count: u64) -> String {
 
 /// `editor.find_bar.replace_report_skipped`: Replaced {replaced}, skipped {count} formatted or unsupported matches
 pub fn editor_find_bar_replace_report_skipped(locale: Locale, count: u64, replaced: &dyn Display) -> String {
-    const SLOTS: PluralSlots = PluralSlots::new([None, Some(595), None, None, None], 596);
+    const SLOTS: PluralSlots = PluralSlots::new([None, Some(594), None, None, None], 595);
     fill(CATALOG.plural(locale, count, &SLOTS), &[("replaced", replaced), ("count", &count)])
 }
 
-static CATALOG: Catalog = Catalog::new(920, 0x9d732a6112a8f8a8, [
+/// `editor.linked_doc_menu.more_docs_hint`: {count} more docs
+pub fn editor_linked_doc_menu_more_docs_hint(locale: Locale, count: u64) -> String {
+    const SLOTS: PluralSlots = PluralSlots::new([None, Some(691), None, None, None], 692);
+    fill(CATALOG.plural(locale, count, &SLOTS), &[("count", &count)])
+}
+
+/// `editor.linked_doc_menu.more_members_hint`: {count} more members
+pub fn editor_linked_doc_menu_more_members_hint(locale: Locale, count: u64) -> String {
+    const SLOTS: PluralSlots = PluralSlots::new([None, Some(694), None, None, None], 695);
+    fill(CATALOG.plural(locale, count, &SLOTS), &[("count", &count)])
+}
+
+static CATALOG: Catalog = Catalog::new(924, 0x247bfa0ac63c9465, [
     Pool::new(TEXT_EN, &PRESENT_EN),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
-    Pool::new("", &[0; 115]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
+    Pool::new("", &[0; 116]),
 ]);
 
-// en: 920 of 920 texts.
+// en: 924 of 924 texts.
 const TEXT_EN: &str = concat!(
     "Loading PDF...\0",
     "Untitled attachment\0",
@@ -2085,8 +2097,8 @@ const TEXT_EN: &str = concat!(
     "No emoji found\0",
     "No icons found\0",
     "Recent\0",
-    "Search emoji\0",
-    "Search icons\0",
+    "Filter...\0",
+    "Filter...\0",
     "Add icon\0",
     "Blue Background\0",
     "Default Background\0",
@@ -2482,7 +2494,6 @@ const TEXT_EN: &str = concat!(
     "Center current frame\0",
     "Enter Full Screen\0",
     "Exit Full Screen\0",
-    "Fill screen\0",
     "You have reached the first frame\0",
     "Frame {number}\0",
     "Frame Order\0",
@@ -2504,6 +2515,7 @@ const TEXT_EN: &str = concat!(
     "Square\0",
     "Triangle\0",
     "Connector\0",
+    "Edgeless Text\0",
     "Eraser\0",
     "Frame\0",
     "Hand\0",
@@ -2532,6 +2544,7 @@ const TEXT_EN: &str = concat!(
     "Align top\0",
     "Align vertically\0",
     "Align objects\0",
+    "Alignment\0",
     "Auto height\0",
     "Border color\0",
     "Border: Dash\0",
@@ -2596,24 +2609,22 @@ const TEXT_EN: &str = concat!(
     "Border\0",
     "Corner Radius\0",
     "Shadow\0",
+    "Open doc\0",
     "Release from group\0",
     "General\0",
     "Scribbled\0",
     "Diamond\0",
     "Ellipse\0",
-    "Rectangle\0",
+    "Square\0",
     "Rounded rectangle\0",
     "Triangle\0",
     "Start point style\0",
     "Stroke color\0",
     "Style\0",
-    "Switch shape\0",
-    "Text align: Center\0",
-    "Text align: Left\0",
+    "Switch shape type\0",
     "Align center\0",
     "Align left\0",
     "Align right\0",
-    "Text align: Right\0",
     "Text color\0",
     "Ungroup\0",
     "This linked doc is deleted.\0",
@@ -2650,7 +2661,7 @@ const TEXT_EN: &str = concat!(
     "Create Linked Doc\0",
     "Create Table\0",
     "Display text\0",
-    "Inline Code\0",
+    "Code\0",
     "Inline Equation\0",
     "Paste or type a link\0",
     "Turn into\0",
@@ -2661,6 +2672,7 @@ const TEXT_EN: &str = concat!(
     "Loading image\0",
     "Image loading failed.\0",
     "{index}/{total}\0",
+    "Reset scale\0",
     "{percent}%\0",
     "Zoom in\0",
     "Zoom out\0",
@@ -2737,8 +2749,12 @@ const TEXT_EN: &str = concat!(
     "{label}, \0",
     "{month} {day}, {year}\0",
     "Mention Members\0",
+    "{count} more doc\0",
     "{count} more docs\0",
+    "{count}+ more docs\0",
+    "{count} more member\0",
     "{count} more members\0",
+    "{count}+ more members\0",
     "New\0",
     "Recent\0",
     "Search for \"{query}\"\0",
@@ -2967,7 +2983,7 @@ const TEXT_EN: &str = concat!(
     "Light\0",
     "Select All\0",
 );
-const PRESENT_EN: [u8; 115] = [
+const PRESENT_EN: [u8; 116] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -2975,5 +2991,5 @@ const PRESENT_EN: [u8; 115] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0x0f,
 ];

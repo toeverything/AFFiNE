@@ -271,12 +271,20 @@ pub(super) fn append_media_toolbar_items<V: EdgelessElementToolbarHost>(
                 ),
             );
         } else {
+            let open_label = if matches!(
+                sb.kind,
+                SurfaceBlockKind::EmbedLinkedDoc | SurfaceBlockKind::EmbedSyncedDoc
+            ) {
+                Key::EditorElementToolbarOpenDoc.t(locale)
+            } else {
+                Key::EditorCommonOpen.t(locale)
+            };
             row.push(
                 btn_size,
                 icon_action_btn(
                     "el-tb-media-open",
                     ui::snap_id!("chrome.edgeless_element_toolbar.media_open"),
-                    Key::EditorCommonOpen.t(locale),
+                    open_label,
                     icons::EXPAND_FULL.name,
                     btn_size,
                     false,

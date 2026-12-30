@@ -682,7 +682,7 @@ fn image_lightbox_actual_size_zooms_in_and_shields_embeds() {
     }
 }
 
-fn lightbox_image_document(ids: &[&str]) -> DocState {
+pub(super) fn lightbox_image_document(ids: &[&str]) -> DocState {
     let mut state = build_multi_media_doc();
     state
         .blobs

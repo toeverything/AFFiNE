@@ -158,7 +158,7 @@ impl LinkedDocMenuState {
                 || (!self.expanded && self.results.items.len() > LINKED_DOC_MAX_DISPLAY))
     }
 
-    pub fn more_docs_count_text(&self) -> String {
+    pub fn more_docs_remaining_count(&self) -> Option<u64> {
         let remaining = if self.expanded || self.query.trim().is_empty() {
             0
         } else {
@@ -171,9 +171,16 @@ impl LinkedDocMenuState {
             || (self.results.next_cursor.is_some() && remaining >= LINKED_DOC_MORE_COUNT_CAP)
             || (self.expanded && self.results.next_cursor.is_some())
         {
-            format!("{LINKED_DOC_MORE_COUNT_CAP}+")
+            None
         } else {
-            remaining.to_string()
+            Some(remaining as u64)
+        }
+    }
+
+    pub fn more_docs_count_text(&self) -> String {
+        match self.more_docs_remaining_count() {
+            Some(remaining) => remaining.to_string(),
+            None => format!("{LINKED_DOC_MORE_COUNT_CAP}+"),
         }
     }
 
@@ -205,15 +212,22 @@ impl LinkedDocMenuState {
                     > LINKED_DOC_MAX_DISPLAY)
     }
 
-    pub fn more_members_count_text(&self) -> String {
+    pub fn more_members_remaining_count(&self) -> Option<u64> {
         let remaining = self
             .members
             .len()
             .saturating_sub(self.visible_member_count());
         if remaining > LINKED_DOC_MORE_COUNT_CAP {
-            format!("{LINKED_DOC_MORE_COUNT_CAP}+")
+            None
         } else {
-            remaining.to_string()
+            Some(remaining as u64)
+        }
+    }
+
+    pub fn more_members_count_text(&self) -> String {
+        match self.more_members_remaining_count() {
+            Some(remaining) => remaining.to_string(),
+            None => format!("{LINKED_DOC_MORE_COUNT_CAP}+"),
         }
     }
 
@@ -950,6 +964,37 @@ mod tests {
         // 104 docs -> 101 hidden -> "100+".
         let over_100 = make_menu("sync", 104, false, false, false, (now_ms, 0));
         assert_eq!(over_100.more_docs_count_text(), "100+");
+        assert_eq!(over_100.more_docs_remaining_count(), None);
+        assert_eq!(
+            crate::i18n::editor_linked_doc_menu_more_docs_hint(locale, 1),
+            "1 more doc"
+        );
+        assert_eq!(
+            crate::i18n::editor_linked_doc_menu_more_docs_hint(locale, 2),
+            "2 more docs"
+        );
+        assert_eq!(
+            crate::i18n::editor_linked_doc_menu_more_docs_hint_capped(
+                locale,
+                &LINKED_DOC_MORE_COUNT_CAP
+            ),
+            "100+ more docs"
+        );
+        assert_eq!(
+            crate::i18n::editor_linked_doc_menu_more_members_hint(locale, 1),
+            "1 more member"
+        );
+        assert_eq!(
+            crate::i18n::editor_linked_doc_menu_more_members_hint(locale, 3),
+            "3 more members"
+        );
+        assert_eq!(
+            crate::i18n::editor_linked_doc_menu_more_members_hint_capped(
+                locale,
+                &LINKED_DOC_MORE_COUNT_CAP
+            ),
+            "100+ more members"
+        );
         let (search_visual, _) = build_visual_rows(&over_100.rows(), "sync", locale, false);
         assert!(matches!(
             &search_visual[0].0,
@@ -985,5 +1030,38 @@ mod tests {
             }
             assert!(!iso_date_starts_with(days, b"zzzz"));
         }
+    }
+
+    #[test]
+    fn editor_toolbar_and_picker_en_copy_matches_web() {
+        let locale = ui_i18n::Locale::default();
+        assert_eq!(
+            crate::i18n::Key::EditorElementToolbarSwitchShape.t(locale),
+            "Switch shape type"
+        );
+        assert_eq!(
+            crate::i18n::Key::EditorElementToolbarOpenDoc.t(locale),
+            "Open doc"
+        );
+        assert_eq!(
+            crate::i18n::Key::EditorElementToolbarAlignment.t(locale),
+            "Alignment"
+        );
+        assert_eq!(
+            crate::i18n::Key::EditorElementToolbarShapeRectangle.t(locale),
+            "Square"
+        );
+        assert_eq!(
+            crate::i18n::Key::EditorFormatToolbarInlineCode.t(locale),
+            "Code"
+        );
+        assert_eq!(
+            crate::i18n::Key::EditorCalloutIconPickerSearchEmoji.t(locale),
+            "Filter..."
+        );
+        assert_eq!(
+            crate::i18n::Key::EditorCalloutIconPickerSearchIcons.t(locale),
+            "Filter..."
+        );
     }
 }

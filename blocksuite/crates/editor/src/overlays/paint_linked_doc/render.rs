@@ -398,9 +398,15 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                         );
                     }
                     LinkedDocRowKind::More => {
-                        let count_str = menu.more_docs_count_text();
-                        let more_label =
-                            i18n::editor_linked_doc_menu_more_docs_hint(locale, &count_str);
+                        let more_label = match menu.more_docs_remaining_count() {
+                            Some(remaining) => {
+                                i18n::editor_linked_doc_menu_more_docs_hint(locale, remaining)
+                            }
+                            None => i18n::editor_linked_doc_menu_more_docs_hint_capped(
+                                locale,
+                                &super::LINKED_DOC_MORE_COUNT_CAP,
+                            ),
+                        };
                         if fully_visible {
                             row = row
                                 .snapshot(
@@ -525,10 +531,15 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
                         {
                             i18n::Key::EditorCommonMore.t(locale).to_string()
                         } else {
-                            i18n::editor_linked_doc_menu_more_members_hint(
-                                locale,
-                                &menu.more_members_count_text(),
-                            )
+                            match menu.more_members_remaining_count() {
+                                Some(remaining) => i18n::editor_linked_doc_menu_more_members_hint(
+                                    locale, remaining,
+                                ),
+                                None => i18n::editor_linked_doc_menu_more_members_hint_capped(
+                                    locale,
+                                    &super::LINKED_DOC_MORE_COUNT_CAP,
+                                ),
+                            }
                         };
                         if fully_visible {
                             row = row

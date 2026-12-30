@@ -680,6 +680,9 @@ fn toolbar_menu_row_inner<V: OverlayHost>(
         .child(menu_row_label_box(label_str))
 }
 
+mod tooltip;
+pub use tooltip::{ANCHORED_TOOLTIP_GAP, anchored_tooltip_above};
+
 /// Render a hover tooltip above `tooltip.anchor_screen` (`8px` offset, `Placement::Above`).
 pub fn render_toolbar_tooltip(
     tooltip: &ToolbarTooltip,

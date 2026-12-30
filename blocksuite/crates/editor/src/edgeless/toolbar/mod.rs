@@ -1475,4 +1475,170 @@ mod tests {
         let rtl_right = 160.0 - inset;
         assert!(rtl_left >= 0.0 && rtl_right <= 160.0 - 44.0);
     }
+
+    #[test]
+    fn connector_and_mindmap_second_panels_show_anchored_tooltips_above_without_overlap() {
+        use std::time::Duration;
+        use ui::{Modifiers, MouseMoveEvent, PlatformInput, point};
+
+        let hover_assert = |platform: &HeadlessPlatform,
+                            app: &ui::ApplicationHandle,
+                            win: ui::WindowHandle<ToolbarView>,
+                            btn_id: &str,
+                            tip_id: &str,
+                            expected: &str,
+                            win_w: f32,
+                            win_h: f32| {
+            let hw = platform.windows()[0].clone();
+            hw.request_frame();
+            platform.run_until_parked();
+            let btn_bounds = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .get(btn_id)
+                        .unwrap_or_else(|| panic!("missing button {btn_id}"))
+                        .bounds
+                })
+                .unwrap()
+            });
+            let cx_pt = btn_bounds.x + btn_bounds.width * 0.5;
+            let cy_pt = btn_bounds.y + btn_bounds.height * 0.5;
+            hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(cx_pt), px(cy_pt)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+            platform.run_until_parked();
+            platform.advance_clock(Duration::from_millis(600));
+            hw.request_frame();
+            platform.run_until_parked();
+            let tip = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .get(tip_id)
+                        .cloned()
+                        .unwrap_or_else(|| panic!("missing tooltip {tip_id}"))
+                })
+                .unwrap()
+            });
+            assert_eq!(tip.text.as_deref(), Some(expected), "{tip_id}");
+            let gap = btn_bounds.y - (tip.bounds.y + tip.bounds.height);
+            assert!(
+                gap >= 4.0,
+                "{tip_id}: expected >= 4px above button, got gap={gap} (tip={:?}, btn={:?})",
+                tip.bounds,
+                btn_bounds
+            );
+            assert!(
+                tip.bounds.x >= -0.5
+                    && tip.bounds.y >= -0.5
+                    && tip.bounds.x + tip.bounds.width <= win_w + 0.5
+                    && tip.bounds.y + tip.bounds.height <= win_h + 0.5,
+                "{tip_id}: clipped outside {win_w}x{win_h}: {:?}",
+                tip.bounds
+            );
+            // Move away to clear tooltip before next button.
+            hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(2.0), px(2.0)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+            platform.run_until_parked();
+            hw.request_frame();
+            platform.run_until_parked();
+        };
+
+        // 1. Wide 1280x400: Connector mode tooltips (Curve / Elbowed / Straight)
+        //    and Mindmap tooltips (Mind Map M on style_1..style_4, Edgeless Text T on +T).
+        let platform = HeadlessPlatform::new(1280, 400, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ToolbarView {
+                        theme: PlaygroundTheme::Light,
+                        tool: EdgelessTool::Connector,
+                        apply_select: true,
+                    })
+                })
+            })
+            .unwrap();
+
+        for (id, expected) in [
+            ("curve", "Curve"),
+            ("elbow", "Elbowed"),
+            ("straight", "Straight"),
+        ] {
+            hover_assert(
+                &platform,
+                &app,
+                win,
+                &format!("chrome.edgeless_toolbar.connector_mode.{id}"),
+                &format!("chrome.edgeless_toolbar.connector_mode.{id}.tooltip"),
+                expected,
+                1280.0,
+                400.0,
+            );
+        }
+
+        // Open Mindmap menu and verify all 4 style cards + Edgeless Text button.
+        click_id(&platform, &app, win, "chrome.edgeless_toolbar.mindmap");
+        for id in ["style_1", "style_4", "style_3", "style_2"] {
+            hover_assert(
+                &platform,
+                &app,
+                win,
+                &format!("chrome.edgeless_toolbar.mindmap.{id}"),
+                &format!("chrome.edgeless_toolbar.mindmap.{id}.tooltip"),
+                "Mind Map M",
+                1280.0,
+                400.0,
+            );
+        }
+        hover_assert(
+            &platform,
+            &app,
+            win,
+            "chrome.edgeless_toolbar.mindmap.text",
+            "chrome.edgeless_toolbar.mindmap.text.tooltip",
+            "Edgeless Text T",
+            1280.0,
+            400.0,
+        );
+
+        // 2. Narrow 360x400 viewport: Connector tooltips remain viewport-clamped and >= 4px above.
+        let p360 = HeadlessPlatform::new(360, 400, 1.0);
+        let app360 = Application::with_platform(p360.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win360 = app360
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| ToolbarView {
+                        theme: PlaygroundTheme::Dark,
+                        tool: EdgelessTool::Connector,
+                        apply_select: true,
+                    })
+                })
+            })
+            .unwrap();
+        for (id, expected) in [("curve", "Curve"), ("straight", "Straight")] {
+            hover_assert(
+                &p360,
+                &app360,
+                win360,
+                &format!("chrome.edgeless_toolbar.connector_mode.{id}"),
+                &format!("chrome.edgeless_toolbar.connector_mode.{id}.tooltip"),
+                expected,
+                360.0,
+                400.0,
+            );
+        }
+    }
 }

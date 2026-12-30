@@ -62,6 +62,8 @@ mod tests_image_and_slash_media;
 #[cfg(test)]
 mod tests_image_hover_and_loading;
 #[cfg(test)]
+mod tests_image_lightbox_tooltips;
+#[cfg(test)]
 mod tests_inline_caption_and_code_toolbar;
 #[cfg(test)]
 mod tests_link_popup_and_block_submenus;

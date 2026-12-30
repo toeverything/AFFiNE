@@ -642,12 +642,7 @@ pub(super) fn align_action_btn<V: EdgelessElementToolbarHost>(
     cx: &mut Context<V>,
 ) -> ui::Stateful<ui::Div> {
     let icon_color = if active { palette.brand } else { palette.icon };
-    let label = match align {
-        TextAlign::Left => Key::EditorElementToolbarTextAlignLeft,
-        TextAlign::Center => Key::EditorElementToolbarTextAlignCenter,
-        TextAlign::Right => Key::EditorElementToolbarTextAlignRight,
-    }
-    .t(locale);
+    let label = Key::EditorElementToolbarAlignment.t(locale);
     custom_icon_btn(
         "el-tb-text-align",
         ui::snap_id!("chrome.edgeless_element_toolbar.text_align"),

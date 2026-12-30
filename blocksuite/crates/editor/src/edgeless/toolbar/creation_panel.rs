@@ -14,6 +14,7 @@ use crate::{
         element_toolbar::{DEFAULT_PALETTES, PaletteSwatch, color_value_matches_swatch},
     },
     i18n::{Key, Locale},
+    overlays::anchored_tooltip_above,
     theme::PlaygroundTheme,
 };
 
@@ -177,21 +178,28 @@ pub(super) fn connector_panel<V: EdgelessToolbarHost>(
     ] {
         let active = props.mode == mode;
         let color = if active { palette.brand } else { palette.icon };
-        row = row.child(
-            button(id, label.t(locale), BTN_SIZE, active, true, palette)
-                .snapshot(
-                    ui::snap_id!("chrome.edgeless_toolbar.connector_mode.{id}"),
-                    Some(ui::snap_id!("{parent}")),
-                )
-                .child(icon(connector_mode_icon(mode), color))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.edgeless_record_creation_props(
-                        key,
-                        serde_json::json!({ "mode": mode as u8 }),
-                        cx,
-                    );
-                })),
-        );
+        let tip = label.t(locale);
+        let btn = button(id, tip, BTN_SIZE, active, true, palette)
+            .snapshot(
+                ui::snap_id!("chrome.edgeless_toolbar.connector_mode.{id}"),
+                Some(ui::snap_id!("{parent}")),
+            )
+            .child(icon(connector_mode_icon(mode), color))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.edgeless_record_creation_props(
+                    key,
+                    serde_json::json!({ "mode": mode as u8 }),
+                    cx,
+                );
+            }));
+        row = row.child(anchored_tooltip_above(
+            btn,
+            tip,
+            None,
+            palette,
+            ui::snap_id!("chrome.edgeless_toolbar.connector_mode.{id}.tooltip"),
+            Some(ui::snap_id!("{parent}")),
+        ));
     }
     row = row.child(divider(palette));
     for (i, width) in BRUSH_LINE_WIDTHS.into_iter().enumerate() {

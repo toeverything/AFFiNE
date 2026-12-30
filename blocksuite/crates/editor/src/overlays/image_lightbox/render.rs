@@ -94,12 +94,15 @@ impl Overlays {
         let hover = palette.hover;
         let button = |id: &'static str,
                       snap: ui::SnapshotId,
+                      tip_snap: ui::SnapshotId,
                       label: &'static str,
                       glyph: AnyElement,
                       ev: Option<OverlayEvent>,
                       cx: &mut Context<V>| {
+            let enabled = ev.is_some();
+            let show_tooltip = interactive && enabled && image.is_some() && !touch;
             let mut el = div()
-                .id(id)
+                .id((id, usize::from(show_tooltip)))
                 .flex_none()
                 .w(px(target))
                 .h(px(target))
@@ -108,7 +111,7 @@ impl Overlays {
                 .items_center()
                 .justify_center()
                 .snapshot(snap, Some(ui::snap_id!("overlay.image_lightbox")))
-                .snapshot_focused(ev.is_some())
+                .snapshot_focused(enabled)
                 .snapshot_text(label)
                 .child(glyph);
             match ev {
@@ -121,6 +124,16 @@ impl Overlays {
                 }
                 Some(_) => {}
                 None => el = el.opacity(0.4),
+            }
+            if show_tooltip {
+                el = anchored_tooltip_above(
+                    el,
+                    label,
+                    None,
+                    palette,
+                    tip_snap,
+                    Some(ui::snap_id!("overlay.image_lightbox")),
+                );
             }
             el.into_any_element()
         };
@@ -140,6 +153,7 @@ impl Overlays {
             button(
                 "lightbox-prev",
                 ui::snap_id!("overlay.image_lightbox.prev"),
+                ui::snap_id!("overlay.image_lightbox.prev.tooltip"),
                 Key::EditorCommonPrevious.t(scene.locale),
                 named("ArrowLeftSmallIcon", icon_ink),
                 prev.map(OverlayEvent::OpenImageLightbox),
@@ -168,6 +182,7 @@ impl Overlays {
             button(
                 "lightbox-next",
                 ui::snap_id!("overlay.image_lightbox.next"),
+                ui::snap_id!("overlay.image_lightbox.next.tooltip"),
                 Key::EditorCommonNext.t(scene.locale),
                 named("ArrowRightSmallIcon", icon_ink),
                 next.map(OverlayEvent::OpenImageLightbox),
@@ -183,6 +198,7 @@ impl Overlays {
             button(
                 "lightbox-fit",
                 ui::snap_id!("overlay.image_lightbox.fit"),
+                ui::snap_id!("overlay.image_lightbox.fit.tooltip"),
                 Key::EditorImageLightboxFit.t(scene.locale),
                 named(ui_tokens::icons::VIEW_BAR.name, icon_ink),
                 image
@@ -193,6 +209,7 @@ impl Overlays {
             button(
                 "lightbox-zoom-out",
                 ui::snap_id!("overlay.image_lightbox.zoom_out"),
+                ui::snap_id!("overlay.image_lightbox.zoom_out.tooltip"),
                 Key::EditorImageLightboxZoomOut.t(scene.locale),
                 named("MinusIcon", icon_ink),
                 image
@@ -201,8 +218,9 @@ impl Overlays {
                 cx,
             ),
         ]);
+        let show_reset_tooltip = interactive && image.is_some() && !touch;
         let mut reset = div()
-            .id("lightbox-zoom-reset")
+            .id(("lightbox-zoom-reset", usize::from(show_reset_tooltip)))
             .flex_none()
             .min_w(px(50.0))
             .h(px(target))
@@ -228,10 +246,21 @@ impl Overlays {
                     OverlayEvent::ImageLightboxActualSize
                 }));
         }
+        if show_reset_tooltip {
+            reset = anchored_tooltip_above(
+                reset,
+                Key::EditorImageLightboxResetScale.t(scene.locale),
+                None,
+                palette,
+                ui::snap_id!("overlay.image_lightbox.zoom_reset.tooltip"),
+                Some(ui::snap_id!("overlay.image_lightbox")),
+            );
+        }
         actions.push(reset.into_any_element());
         actions.push(button(
             "lightbox-zoom-in",
             ui::snap_id!("overlay.image_lightbox.zoom_in"),
+            ui::snap_id!("overlay.image_lightbox.zoom_in.tooltip"),
             Key::EditorImageLightboxZoomIn.t(scene.locale),
             named("PlusIcon", icon_ink),
             image
@@ -249,6 +278,7 @@ impl Overlays {
             actions.push(button(
                 "lightbox-download",
                 ui::snap_id!("overlay.image_lightbox.download"),
+                ui::snap_id!("overlay.image_lightbox.download.tooltip"),
                 Key::EditorCommonDownload.t(scene.locale),
                 named(ui_tokens::icons::DOWNLOAD.name, icon_ink),
                 image_action(ImageToolbarAction::Download),
@@ -258,6 +288,7 @@ impl Overlays {
         actions.push(button(
             "lightbox-copy",
             ui::snap_id!("overlay.image_lightbox.copy"),
+            ui::snap_id!("overlay.image_lightbox.copy.tooltip"),
             Key::EditorImageLightboxCopy.t(scene.locale),
             named("CopyIcon", icon_ink),
             image.and_then(|_| image_action(ImageToolbarAction::Copy)),
@@ -272,6 +303,7 @@ impl Overlays {
             actions.push(button(
                 "lightbox-delete",
                 ui::snap_id!("overlay.image_lightbox.delete"),
+                ui::snap_id!("overlay.image_lightbox.delete.tooltip"),
                 Key::EditorCommonDelete.t(scene.locale),
                 named("DeleteIcon", danger),
                 image_action(ImageToolbarAction::Delete),

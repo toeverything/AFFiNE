@@ -6,7 +6,7 @@ use ui::{AnyElement, Context, Div, Hsla, MouseButton, canvas, div, prelude::*, p
 use ui_tokens::icons;
 
 use crate::i18n::{Key, Locale};
-use crate::overlays::toolbar_tooltip_colors;
+use crate::overlays::anchored_tooltip_above;
 use crate::theme::IconPaint;
 
 use super::{
@@ -206,11 +206,11 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
     if !shadows.is_empty() {
         menu = menu.shadow(shadows.into());
     }
-    let (tip_bg, tip_fg) = toolbar_tooltip_colors(palette);
+    let mindmap_tip = Key::EditorSlashMenuMindMap.t(locale);
     for (style, id, _, label) in MINDMAP_STYLES {
         let label = label.t(locale);
         let selected = matches!(active_tool, EdgelessTool::Mindmap(_)) && style == active;
-        let mut item = div()
+        let item = div()
             .id(id)
             .w(px(MINDMAP_PREVIEW_SIZE.0))
             .h(px(MINDMAP_PREVIEW_SIZE.1))
@@ -234,25 +234,28 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
             )
             .snapshot_text(label)
             .child(mindmap_style_preview(style, palette));
-        item.interactivity()
-            .tooltip(ui_kit::static_tooltip(move |_, _| {
-                ui_kit::tooltip_bubble(label, tip_bg, tip_fg)
-            }));
-        menu = menu.child(item);
+        menu = menu.child(anchored_tooltip_above(
+            item,
+            mindmap_tip,
+            Some("M"),
+            palette,
+            ui::snap_id!("chrome.edgeless_toolbar.mindmap.{id}.tooltip"),
+            Some(ui::snap_id!("chrome.edgeless_toolbar.mindmap_menu")),
+        ));
     }
 
     // Thin vertical divider separating mindmap style cards from the Text tool (`mindmap-menu.ts`).
     menu = menu.child(div().w(px(1.0)).h(px(48.0)).mx(px(2.0)).bg(palette.border));
 
     // Text tool inside the Others/Mindmap menu (matching JS `edgeless-text-menu` slot in `Others`).
-    let text_label = Key::EditorEdgelessToolbarToolText.t(locale);
+    let text_label = Key::EditorEdgelessToolbarToolEdgelessText.t(locale);
     let text_selected = active_tool == EdgelessTool::Text;
     let text_icon_color = if text_selected {
         palette.brand
     } else {
         palette.icon
     };
-    let mut text_item = div()
+    let text_item = div()
         .id("edgeless-mindmap-menu-text")
         .w(px(MINDMAP_PREVIEW_SIZE.0))
         .h(px(MINDMAP_PREVIEW_SIZE.1))
@@ -289,12 +292,14 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
             )
             .size(px(24.0)),
         );
-    text_item
-        .interactivity()
-        .tooltip(ui_kit::static_tooltip(move |_, _| {
-            ui_kit::tooltip_bubble(text_label, tip_bg, tip_fg)
-        }));
-    menu = menu.child(text_item);
+    menu = menu.child(anchored_tooltip_above(
+        text_item,
+        text_label,
+        Some("T"),
+        palette,
+        ui::snap_id!("chrome.edgeless_toolbar.mindmap.text.tooltip"),
+        Some(ui::snap_id!("chrome.edgeless_toolbar.mindmap_menu")),
+    ));
 
     menu.into_any_element()
 }
