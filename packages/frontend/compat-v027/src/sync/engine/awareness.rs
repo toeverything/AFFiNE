@@ -1,20 +1,11 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{SpaceSyncEngine, SpaceSyncEvent, SpaceType, StoreError, StoreResult};
+use super::{SpaceSyncEngine, SpaceSyncEvent, StoreError, StoreResult};
+use crate::json_decode::{as_object, opt_string, req_space_type, req_str, req_string};
 
 pub(super) const COLLECT_AWARENESS: &str = "space:collect-awareness";
 pub(super) const BROADCAST_AWARENESS: &str = "space:broadcast-awareness-update";
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AwarenessMessage {
-    space_type: SpaceType,
-    space_id: String,
-    doc_id: String,
-    awareness_update: Option<String>,
-}
 
 impl SpaceSyncEngine {
     pub(crate) fn is_subscribed(&self, doc_id: &str) -> bool {
@@ -69,27 +60,32 @@ impl SpaceSyncEngine {
     }
 
     pub(super) fn receive_awareness(&mut self, event: &str, payload: Value) {
-        let Ok(msg) = serde_json::from_value::<AwarenessMessage>(payload) else {
+        let Ok(obj) = as_object(&payload) else {
             return;
         };
-        if msg.space_id != self.config.space_id
-            || msg.space_type != self.config.space_type
+        let (Ok(space_type), Ok(space_id), Ok(wire_doc_id), Ok(awareness_update)) = (
+            req_space_type(obj, "spaceType"),
+            req_str(obj, "spaceId"),
+            req_string(obj, "docId"),
+            opt_string(obj, "awarenessUpdate"),
+        ) else {
+            return;
+        };
+        if space_id != self.config.space_id
+            || space_type != self.config.space_type
             || self.ensure_ready().is_err()
-            || !self.joined_doc_ids.contains(&msg.doc_id)
+            || !self.joined_doc_ids.contains(&wire_doc_id)
         {
             return;
         }
-        let doc_id = self.id_converter.local_storage_key(&msg.doc_id);
-        if self.id_converter.legacy_storage_key(&doc_id) != msg.doc_id {
+        let doc_id = self.id_converter.local_storage_key(&wire_doc_id);
+        if self.id_converter.legacy_storage_key(&doc_id) != wire_doc_id {
             return;
         }
         if event == COLLECT_AWARENESS {
             self.events
                 .push(SpaceSyncEvent::AwarenessRequested { doc_id });
-        } else if let Some(bin) = msg
-            .awareness_update
-            .and_then(|encoded| BASE64.decode(encoded).ok())
-        {
+        } else if let Some(bin) = awareness_update.and_then(|encoded| BASE64.decode(encoded).ok()) {
             self.events.push(SpaceSyncEvent::Awareness {
                 doc_id,
                 update_v1: bin,

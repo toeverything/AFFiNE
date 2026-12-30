@@ -1,7 +1,13 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{StoreError, StoreResult};
+use crate::{
+    error::{StoreError, StoreResult},
+    json_decode::{
+        as_object, default_string_vec, json_decode_err, opt_usize, parse_strict_json_str,
+        req_string, req_u64,
+    },
+};
 
 /// Record separator used by Engine.IO v4 HTTP long-polling multi-packet payloads.
 pub const ENGINE_IO_RS: char = '\x1e';
@@ -68,7 +74,18 @@ impl EngineIoPacket {
         let rest = chars.as_str();
         match tag {
             '0' => {
-                let handshake: EngineIoHandshake = serde_json::from_str(rest)?;
+                let val = parse_strict_json_str(rest)?;
+                let handshake = (|| -> affine_client::remote::RemoteResult<EngineIoHandshake> {
+                    let obj = as_object(&val)?;
+                    Ok(EngineIoHandshake {
+                        sid: req_string(obj, "sid")?,
+                        upgrades: default_string_vec(obj, "upgrades")?,
+                        ping_interval: req_u64(obj, "pingInterval")?,
+                        ping_timeout: req_u64(obj, "pingTimeout")?,
+                        max_payload: opt_usize(obj, "maxPayload")?,
+                    })
+                })()
+                .map_err(json_decode_err)?;
                 Ok(Self::Open(handshake))
             }
             '1' => Ok(Self::Close),

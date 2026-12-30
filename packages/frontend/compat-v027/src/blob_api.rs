@@ -18,8 +18,12 @@ use crate::{
         ApiHttpMethod, GraphqlRequest, build_delete_blob_request, build_list_blobs_request,
     },
     http::{
-        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_json,
+        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_json_value,
         error_name, multipart, protocol, rest, wire_error,
+    },
+    json_decode::{
+        as_object, opt_object, opt_string, req_array, req_i64, req_object, req_str, req_string,
+        req_u32, req_u64,
     },
 };
 
@@ -273,12 +277,48 @@ pub fn build_readable_blob_manifest_request(
     }
 }
 
+fn decode_blob_source_obj(obj: &serde_json::Map<String, Value>) -> RemoteResult<BlobSource> {
+    match req_str(obj, "type")? {
+        "currentDoc" => Ok(BlobSource::CurrentDoc {
+            workspace_id: req_string(obj, "workspaceId")?,
+            doc_id: req_string(obj, "docId")?,
+        }),
+        "history" => Ok(BlobSource::History {
+            workspace_id: req_string(obj, "workspaceId")?,
+            doc_id: req_string(obj, "docId")?,
+            timestamp_ms: req_i64(obj, "timestampMs")?,
+        }),
+        _ => Err(protocol("Invalid blob source type")),
+    }
+}
+
+fn decode_source_blob_record(value: &Value) -> RemoteResult<SourceBlobRecord> {
+    let obj = as_object(value)?;
+    Ok(SourceBlobRecord {
+        key: req_string(obj, "key")?,
+        mime: req_string(obj, "mime")?,
+        size: req_i64(obj, "size")?,
+        created_at: opt_string(obj, "createdAt")?,
+        source: decode_blob_source_obj(req_object(obj, "source")?)?,
+    })
+}
+
 /// Decode `GET /api/workspaces/:id/blob-manifest/v1` and normalize wire `docId`s to local IDs.
 pub fn decode_blob_manifest_v1(
     body: &[u8],
     id_converter: &IdConverter,
 ) -> StoreResult<BlobManifestV1> {
-    let mut manifest: BlobManifestV1 = serde_json::from_slice(body)?;
+    let value = crate::json_decode::parse_strict_json_slice(body)?;
+    let mut manifest = (|| -> RemoteResult<BlobManifestV1> {
+        let obj = as_object(&value)?;
+        let version = req_u32(obj, "version")?;
+        let entries = req_array(obj, "entries")?
+            .iter()
+            .map(decode_source_blob_record)
+            .collect::<RemoteResult<Vec<_>>>()?;
+        Ok(BlobManifestV1 { version, entries })
+    })()
+    .map_err(crate::json_decode::json_decode_err)?;
     normalize_manifest_entries(&mut manifest.entries, id_converter);
     Ok(manifest)
 }
@@ -288,7 +328,22 @@ pub fn decode_readable_blob_manifest_v1(
     body: &[u8],
     id_converter: &IdConverter,
 ) -> StoreResult<ReadableBlobManifestV1> {
-    let mut manifest: ReadableBlobManifestV1 = serde_json::from_slice(body)?;
+    let value = crate::json_decode::parse_strict_json_slice(body)?;
+    let mut manifest = (|| -> RemoteResult<ReadableBlobManifestV1> {
+        let obj = as_object(&value)?;
+        let version = req_u32(obj, "version")?;
+        let entries = req_array(obj, "entries")?
+            .iter()
+            .map(decode_source_blob_record)
+            .collect::<RemoteResult<Vec<_>>>()?;
+        let next_cursor = opt_string(obj, "nextCursor")?;
+        Ok(ReadableBlobManifestV1 {
+            version,
+            entries,
+            next_cursor,
+        })
+    })()
+    .map_err(crate::json_decode::json_decode_err)?;
     normalize_manifest_entries(&mut manifest.entries, id_converter);
     Ok(manifest)
 }
@@ -310,21 +365,24 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         first: u32,
         after: Option<&str>,
     ) -> RemoteResult<Vec<ListedBlob>> {
-        #[derive(Deserialize)]
-        struct Data {
-            workspace: Option<Workspace>,
-        }
-        #[derive(Deserialize)]
-        struct Workspace {
-            blobs: Vec<ListedBlob>,
-        }
         let ctx = self.scoped_context(scope)?;
         let request =
             build_list_blobs_request(&ctx, workspace_id, first, after).map_err(wire_error)?;
-        let data: Data = self.graphql(&scope.origin, request).await?;
-        data.workspace
-            .map(|ws| ws.blobs)
-            .ok_or(RemoteError::PermissionRevoked)
+        let data = self.graphql_value(&scope.origin, request).await?;
+        let obj = as_object(&data)?;
+        let ws = opt_object(obj, "workspace")?.ok_or(RemoteError::PermissionRevoked)?;
+        req_array(ws, "blobs")?
+            .iter()
+            .map(|item| {
+                let b = as_object(item)?;
+                Ok(ListedBlob {
+                    key: req_string(b, "key")?,
+                    size: req_u64(b, "size")?,
+                    mime: req_string(b, "mime")?,
+                    created_at: req_string(b, "createdAt")?,
+                })
+            })
+            .collect()
     }
 
     async fn legacy_history_blob(
@@ -343,7 +401,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             vec![("cache-control".into(), "no-store".into())],
         );
         let response = self.checked(&scope.origin, info).await?;
-        let info: Value = decode_json(&response.body)?;
+        let info = decode_json_value(&response.body)?;
         if info["compatibility"] != "0.27.5-beta.5" {
             return Err(RemoteError::TransientNetwork);
         }
@@ -488,7 +546,7 @@ impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
                 mime,
                 &bytes,
             )?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             if data["setBlob"].as_str() != Some(key) {
                 return Err(protocol("Blob upload has no matching receipt"));
             }
@@ -523,7 +581,7 @@ impl<T: RawHttpTransport> BlobPort for CompatV027Adapter<T> {
             let ctx = self.scoped_context(scope)?;
             let request =
                 build_delete_blob_request(&ctx, workspace_id, key, false).map_err(wire_error)?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             if data["deleteBlob"].as_bool() != Some(true) {
                 return Err(protocol("Blob deletion has no receipt"));
             }

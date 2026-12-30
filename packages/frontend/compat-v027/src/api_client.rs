@@ -2,12 +2,13 @@
 
 use affine_client::remote::{MAX_PAGE_SIZE, Page, PageQuery, RemoteResult};
 use affine_store::AccountScope;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     error::{StoreError, StoreResult},
     http::{CompatV027Adapter, RawHttpTransport, protocol, query},
+    json_decode::{as_object, opt_object, opt_string, opt_u64, req_bool, req_string},
     sync::DEFAULT_CLIENT_VERSION,
 };
 
@@ -199,7 +200,22 @@ pub fn build_get_auth_session_request(ctx: &ApiRequestContext) -> ApiHttpRequest
 
 /// Decode `GET /api/auth/session` response JSON.
 pub fn decode_auth_session_response(body: &[u8]) -> StoreResult<AuthSessionResponse> {
-    Ok(serde_json::from_slice(body)?)
+    let value = crate::json_decode::parse_strict_json_slice(body)?;
+    decode_auth_session_value(&value).map_err(crate::json_decode::json_decode_err)
+}
+
+pub(crate) fn decode_auth_session_value(value: &Value) -> RemoteResult<AuthSessionResponse> {
+    let obj = as_object(value)?;
+    let user = match opt_object(obj, "user")? {
+        Some(user_obj) => Some(AuthSessionUser {
+            id: req_string(user_obj, "id")?,
+            email: opt_string(user_obj, "email")?,
+            name: opt_string(user_obj, "name")?,
+            avatar_url: opt_string(user_obj, "avatarUrl")?,
+        }),
+        None => None,
+    };
+    Ok(AuthSessionResponse { user })
 }
 
 /// Build `POST /api/auth/session/exchange` (native clients only).
@@ -295,7 +311,28 @@ pub fn build_auth_session_revoke_request(
 
 /// Decode token pair JSON from `/api/auth/session/exchange` or `/api/auth/session/refresh`.
 pub fn decode_auth_token_pair_response(body: &[u8]) -> StoreResult<AuthTokenPairResponse> {
-    Ok(serde_json::from_slice(body)?)
+    let value = crate::json_decode::parse_strict_json_slice(body)?;
+    decode_auth_token_pair_value(&value).map_err(crate::json_decode::json_decode_err)
+}
+
+pub(crate) fn decode_auth_token_pair_value(value: &Value) -> RemoteResult<AuthTokenPairResponse> {
+    let obj = as_object(value)?;
+    let session = match opt_object(obj, "session")? {
+        Some(sess) => Some(AuthSessionMeta {
+            id: req_string(sess, "id")?,
+            absolute_expires_at: opt_string(sess, "absoluteExpiresAt")?,
+        }),
+        None => None,
+    };
+    Ok(AuthTokenPairResponse {
+        token_type: opt_string(obj, "tokenType")?,
+        access_token: req_string(obj, "accessToken")?,
+        refresh_token: req_string(obj, "refreshToken")?,
+        expires_in: opt_u64(obj, "expiresIn")?,
+        refresh_expires_at: opt_string(obj, "refreshExpiresAt")?,
+        session,
+        session_id: opt_string(obj, "sessionId")?,
+    })
 }
 
 /// GraphQL request envelope (`POST /graphql`).
@@ -461,7 +498,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
     ) -> RemoteResult<Value> {
         let context = self.scoped_context(scope)?;
         let request = query(&context, operation, document, variables)?;
-        self.graphql(&scope.origin, request).await
+        self.graphql_value(&scope.origin, request).await
     }
 
     pub(crate) async fn scoped_graphql_bool(
@@ -488,13 +525,6 @@ pub(crate) fn pagination(query: &PageQuery, size: u32) -> Value {
     input
 }
 
-pub(crate) fn decode_payload<T: DeserializeOwned>(payload: Option<&mut Value>) -> RemoteResult<T> {
-    let payload = payload.ok_or_else(|| protocol("Missing response fields"))?;
-    serde_json::from_value(payload.take()).map_err(|_| protocol("Invalid response fields"))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct WirePageInfo {
     start_cursor: Option<String>,
     end_cursor: Option<String>,
@@ -502,6 +532,15 @@ pub(crate) struct WirePageInfo {
 }
 
 impl WirePageInfo {
+    pub(crate) fn decode(value: &Value) -> RemoteResult<Self> {
+        let obj = as_object(value)?;
+        Ok(Self {
+            start_cursor: opt_string(obj, "startCursor")?,
+            end_cursor: opt_string(obj, "endCursor")?,
+            has_next_page: req_bool(obj, "hasNextPage")?,
+        })
+    }
+
     pub(crate) fn into_page<T>(self, items: Vec<T>, total_count: u32) -> RemoteResult<Page<T>> {
         if items.len() > MAX_PAGE_SIZE as usize {
             return Err(protocol("The response exceeds the page size limit"));

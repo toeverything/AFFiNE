@@ -6,13 +6,13 @@ use affine_client::{
     remote::ensure_supported_server_version,
 };
 use affine_store::CanonicalOrigin;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::errors::admin_checked;
 use crate::{
     api_client::ApiHttpMethod,
-    http::{CompatV027Adapter, RawHttpTransport, decode_json, protocol, rest},
+    http::{CompatV027Adapter, RawHttpTransport, decode_json_value, protocol, rest},
+    json_decode::{as_object, req_string},
     probe_api::{SERVER_CONFIG, decode_server_deployment},
 };
 
@@ -76,15 +76,11 @@ impl<T: RawHttpTransport> AdminSetupPort for CompatV027Adapter<T> {
                 }
             }
             admin_checked(&response, self.now_ms, None)?;
-            #[derive(Deserialize)]
-            struct Created {
-                id: String,
-                email: String,
-            }
-            let created: Created = decode_json(&response.body)?;
+            let created_val = decode_json_value(&response.body)?;
+            let created = as_object(&created_val)?;
             Ok(InitialAdminCreated {
-                user_id: created.id,
-                email: created.email,
+                user_id: req_string(created, "id")?,
+                email: req_string(created, "email")?,
             })
         })
     }

@@ -14,11 +14,13 @@ use affine_client::{
     remote::OAuthProvider,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::errors::ServerError;
-use crate::http::{CompatV027Adapter, RawHttpTransport, protocol};
+use crate::{
+    http::{CompatV027Adapter, RawHttpTransport, protocol},
+    json_decode::{as_object, opt_str, req_bool, req_field, req_str, val_array},
+};
 
 const APP_CONFIG: &str = "query appConfig { appConfig appConfigMetadata }";
 const VALIDATE: &str = "query validateConfig($updates: [UpdateAppConfigInput!]!) { validateAppConfig(updates: $updates) { module key valid error } }";
@@ -421,16 +423,13 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         &mut self,
         scope: &AccountScope,
     ) -> AdminResult<AdminSettings> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Data {
-            app_config: Value,
-            app_config_metadata: Value,
-        }
-        let data: Data = self
+        let data = self
             .admin_graphql(scope, "appConfig", APP_CONFIG, json!({}))
             .await?;
-        decode_settings(&data.app_config, &data.app_config_metadata)
+        let obj = as_object(&data)?;
+        let app_config = req_field(obj, "appConfig")?;
+        let app_config_metadata = req_field(obj, "appConfigMetadata")?;
+        decode_settings(app_config, app_config_metadata)
     }
 
     /// Send one settings request and turn a refusal of the server into its issues.
@@ -441,7 +440,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         (operation, document): (&str, &str),
     ) -> AdminResult<Result<Value, Vec<ValidationIssue>>> {
         let result = self
-            .admin_graphql_with::<Value>(
+            .admin_graphql_with(
                 scope,
                 (operation, document, json!({ "updates": updates(change) })),
                 Some(&|error: &ServerError<'_>| group_refusal(change, error)),
@@ -459,31 +458,31 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         scope: &AccountScope,
         change: &SettingsChange,
     ) -> AdminResult<Vec<ValidationIssue>> {
-        #[derive(Deserialize)]
-        struct Check {
-            module: String,
-            key: String,
-            valid: bool,
-            error: Option<String>,
-        }
         let local = change.local_issues();
         if !local.is_empty() || updates(change).is_empty() {
             return Ok(local);
         }
-        let mut data = match self
+        let data = match self
             .settings_request(scope, change, ("validateConfig", VALIDATE))
             .await?
         {
             Ok(data) => data,
             Err(issues) => return Ok(issues),
         };
-        let checks: Vec<Check> = serde_json::from_value(data["validateAppConfig"].take())
-            .map_err(|_| AdminError::from(protocol("Invalid validation result")))?;
-        checks
-            .into_iter()
-            .filter(|check| !check.valid)
-            .map(|check| issue_of(&check.module, &check.key, check.error.as_deref()))
-            .collect()
+        let err = || AdminError::from(protocol("Invalid validation result"));
+        let checks = val_array(&data["validateAppConfig"]).map_err(|_| err())?;
+        let mut issues = Vec::new();
+        for item in checks {
+            let obj = as_object(item).map_err(|_| err())?;
+            let module = req_str(obj, "module").map_err(|_| err())?;
+            let key = req_str(obj, "key").map_err(|_| err())?;
+            let valid = req_bool(obj, "valid").map_err(|_| err())?;
+            let error = opt_str(obj, "error").map_err(|_| err())?;
+            if !valid {
+                issues.push(issue_of(module, key, error)?);
+            }
+        }
+        Ok(issues)
     }
 
     /// `0.27` servers store a change and report no effect, so a saved change is

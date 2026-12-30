@@ -5,12 +5,12 @@ use affine_client::remote::{
     RemoteResult, WorkspaceQuota, WorkspaceSettingsPort, WorkspaceSharing, WorkspaceSharingPatch,
 };
 use affine_store::AccountScope;
-use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use crate::{
     api_client::build_delete_blob_request,
     http::{CompatV027Adapter, RawHttpTransport, protocol, wire_error},
+    json_decode::{as_object, req_bool, req_object, req_string, req_u32, req_u64},
     members::parse_time_ms,
 };
 
@@ -23,31 +23,21 @@ pub const BLOB_PAGE: u32 = 1000;
 /// cannot hold the client.
 pub const MAX_BLOB_PAGES: usize = 256;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireSharing {
-    enable_sharing: bool,
-    enable_url_preview: bool,
-}
-
-impl From<WireSharing> for WorkspaceSharing {
-    fn from(wire: WireSharing) -> Self {
-        Self {
-            sharing_enabled: wire.enable_sharing,
-            url_preview_enabled: wire.enable_url_preview,
-        }
-    }
-}
-
 /// Read the object at `field`. The server returns no object for a workspace that the account
 /// cannot read.
-fn workspace_field<D: DeserializeOwned>(data: &mut Value, field: &str) -> RemoteResult<D> {
+fn workspace_obj<'a>(data: &'a Value, field: &str) -> RemoteResult<&'a Map<String, Value>> {
     let value = data
-        .get_mut(field)
-        .map(Value::take)
+        .get(field)
         .filter(|value| !value.is_null())
         .ok_or(RemoteError::PermissionRevoked)?;
-    serde_json::from_value(value).map_err(|_| protocol("Invalid workspace fields"))
+    as_object(value).map_err(|_| protocol("Invalid workspace fields"))
+}
+
+fn decode_sharing(obj: &Map<String, Value>) -> RemoteResult<WorkspaceSharing> {
+    Ok(WorkspaceSharing {
+        sharing_enabled: req_bool(obj, "enableSharing")?,
+        url_preview_enabled: req_bool(obj, "enableUrlPreview")?,
+    })
 }
 
 fn sharing_input(workspace_id: &str, patch: WorkspaceSharingPatch) -> Value {
@@ -71,23 +61,7 @@ impl<T: RawHttpTransport> WorkspaceSettingsPort for CompatV027Adapter<T> {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, WorkspaceQuota> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Workspace {
-                quota: Quota,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Quota {
-                name: String,
-                blob_limit: u64,
-                storage_quota: u64,
-                used_storage_quota: u64,
-                history_period: u64,
-                member_limit: u32,
-                member_count: u32,
-                overcapacity_member_count: u32,
-            }
-            let mut data = self
+            let data = self
                 .scoped_graphql(
                     scope,
                     "getWorkspaceQuota",
@@ -95,16 +69,17 @@ impl<T: RawHttpTransport> WorkspaceSettingsPort for CompatV027Adapter<T> {
                     json!({ "id": workspace_id }),
                 )
                 .await?;
-            let quota = workspace_field::<Workspace>(&mut data, "workspace")?.quota;
+            let ws = workspace_obj(&data, "workspace")?;
+            let quota = req_object(ws, "quota")?;
             Ok(WorkspaceQuota {
-                plan: quota.name,
-                blob_limit_bytes: quota.blob_limit,
-                storage_limit_bytes: quota.storage_quota,
-                storage_used_bytes: quota.used_storage_quota,
-                history_period_seconds: quota.history_period,
-                member_limit: quota.member_limit,
-                member_count: quota.member_count,
-                overcapacity_member_count: quota.overcapacity_member_count,
+                plan: req_string(quota, "name")?,
+                blob_limit_bytes: req_u64(quota, "blobLimit")?,
+                storage_limit_bytes: req_u64(quota, "storageQuota")?,
+                storage_used_bytes: req_u64(quota, "usedStorageQuota")?,
+                history_period_seconds: req_u64(quota, "historyPeriod")?,
+                member_limit: req_u32(quota, "memberLimit")?,
+                member_count: req_u32(quota, "memberCount")?,
+                overcapacity_member_count: req_u32(quota, "overcapacityMemberCount")?,
             })
         })
     }
@@ -116,10 +91,10 @@ impl<T: RawHttpTransport> WorkspaceSettingsPort for CompatV027Adapter<T> {
     ) -> RemoteFuture<'a, WorkspaceSharing> {
         Box::pin(async move {
             let variables = json!({ "id": workspace_id });
-            let mut data = self
+            let data = self
                 .scoped_graphql(scope, "getWorkspaceSharing", SHARING, variables)
                 .await?;
-            Ok(workspace_field::<WireSharing>(&mut data, "workspace")?.into())
+            decode_sharing(workspace_obj(&data, "workspace")?)
         })
     }
 
@@ -131,10 +106,10 @@ impl<T: RawHttpTransport> WorkspaceSettingsPort for CompatV027Adapter<T> {
     ) -> RemoteFuture<'a, WorkspaceSharing> {
         Box::pin(async move {
             let variables = json!({ "input": sharing_input(workspace_id, patch) });
-            let mut data = self
+            let data = self
                 .scoped_graphql(scope, "updateWorkspaceSharing", UPDATE_SHARING, variables)
                 .await?;
-            Ok(workspace_field::<WireSharing>(&mut data, "updateWorkspace")?.into())
+            decode_sharing(workspace_obj(&data, "updateWorkspace")?)
         })
     }
 }
@@ -186,7 +161,7 @@ impl<T: RawHttpTransport> BlobManagementPort for CompatV027Adapter<T> {
             let ctx = self.scoped_context(scope)?;
             let request =
                 build_delete_blob_request(&ctx, workspace_id, key, true).map_err(wire_error)?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             if data["deleteBlob"].as_bool() != Some(true) {
                 return Err(protocol("Blob deletion has no receipt"));
             }

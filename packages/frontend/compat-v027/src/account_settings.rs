@@ -4,12 +4,14 @@ use affine_client::remote::{
     UserSettingsPort,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
     api_client::GraphqlRequest,
     http::{CompatV027Adapter, RawHttpTransport, multipart, protocol, valid_path_segment},
+    json_decode::{
+        as_object, opt_bool, opt_object, opt_string, req_bool, req_object, req_str, req_string,
+    },
 };
 
 const SETTINGS: &str = "query getUserSettings { currentUser { id settings { receiveCommentEmail receiveInvitationEmail receiveMentionEmail } } }";
@@ -126,47 +128,26 @@ pub async fn read_account_avatar(
     Ok(bytes)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireSettings {
-    receive_comment_email: bool,
-    receive_invitation_email: bool,
-    receive_mention_email: bool,
+/// Read the user object at `field`. Missing or `null` means the session expired;
+/// non-object values fail with `Protocol`.
+fn user_obj_for_field<'a>(data: &'a Value, field: &str) -> RemoteResult<&'a Map<String, Value>> {
+    opt_object(as_object(data)?, field)?.ok_or(RemoteError::SessionExpired)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireProfile {
-    id: String,
-    email: Option<String>,
-    name: Option<String>,
-    avatar_url: Option<String>,
-}
-
-/// Read the user object at `field` and check that it belongs to the account of `scope`.
-fn own_user<T: for<'de> Deserialize<'de>>(
-    data: &mut Value,
-    field: &str,
-    scope: &AccountScope,
-) -> RemoteResult<T> {
-    let user = data
-        .get_mut(field)
-        .map(Value::take)
-        .filter(|user| !user.is_null())
-        .ok_or(RemoteError::SessionExpired)?;
-    if user["id"].as_str() != Some(scope.user_id.as_str()) {
+fn profile(data: &Value, field: &str, scope: &AccountScope) -> RemoteResult<AccountProfile> {
+    let user = user_obj_for_field(data, field)?;
+    let id = req_string(user, "id")?;
+    let email = opt_string(user, "email")?;
+    let name = opt_string(user, "name")?;
+    let avatar_url = opt_string(user, "avatarUrl")?;
+    if id != scope.user_id {
         return Err(RemoteError::SessionExpired);
     }
-    serde_json::from_value(user).map_err(|_| protocol("Invalid account fields"))
-}
-
-fn profile(data: &mut Value, field: &str, scope: &AccountScope) -> RemoteResult<AccountProfile> {
-    let user: WireProfile = own_user(data, field, scope)?;
     Ok(AccountProfile {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        avatar_url: user.avatar_url,
+        id,
+        email,
+        name,
+        avatar_url,
     })
 }
 
@@ -204,18 +185,22 @@ fn mail_operation(mail: AccountMail) -> (&'static str, &'static str) {
 impl<T: RawHttpTransport> UserSettingsPort for CompatV027Adapter<T> {
     fn user_settings<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, UserSettings> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct User {
-                settings: WireSettings,
-            }
-            let mut data = self
+            let data = self
                 .scoped_graphql(scope, "getUserSettings", SETTINGS, json!({}))
                 .await?;
-            let settings = own_user::<User>(&mut data, "currentUser", scope)?.settings;
+            let user = user_obj_for_field(&data, "currentUser")?;
+            let id = req_str(user, "id")?;
+            let settings = req_object(user, "settings")?;
+            let receive_comment_email = req_bool(settings, "receiveCommentEmail")?;
+            let receive_invitation_email = req_bool(settings, "receiveInvitationEmail")?;
+            let receive_mention_email = req_bool(settings, "receiveMentionEmail")?;
+            if id != scope.user_id {
+                return Err(RemoteError::SessionExpired);
+            }
             Ok(UserSettings {
-                receive_comment_email: settings.receive_comment_email,
-                receive_invitation_email: settings.receive_invitation_email,
-                receive_mention_email: settings.receive_mention_email,
+                receive_comment_email,
+                receive_invitation_email,
+                receive_mention_email,
             })
         })
     }
@@ -244,21 +229,21 @@ impl<T: RawHttpTransport> AccountPort for CompatV027Adapter<T> {
         scope: &'a AccountScope,
     ) -> RemoteFuture<'a, AccountSecurity> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct User {
-                email: String,
-                email_verified: bool,
-                has_password: Option<bool>,
-            }
-            let mut data = self
+            let data = self
                 .scoped_graphql(scope, "getAccountSecurity", SECURITY, json!({}))
                 .await?;
-            let user: User = own_user(&mut data, "currentUser", scope)?;
+            let user = user_obj_for_field(&data, "currentUser")?;
+            let id = req_str(user, "id")?;
+            let email = req_string(user, "email")?;
+            let email_verified = req_bool(user, "emailVerified")?;
+            let has_password = opt_bool(user, "hasPassword")?.unwrap_or(false);
+            if id != scope.user_id {
+                return Err(RemoteError::SessionExpired);
+            }
             Ok(AccountSecurity {
-                email: user.email,
-                email_verified: user.email_verified,
-                has_password: user.has_password.unwrap_or(false),
+                email,
+                email_verified,
+                has_password,
             })
         })
     }
@@ -273,10 +258,10 @@ impl<T: RawHttpTransport> AccountPort for CompatV027Adapter<T> {
                 return Err(protocol("The account name is empty"));
             }
             let variables = json!({ "input": { "name": name } });
-            let mut data = self
+            let data = self
                 .scoped_graphql(scope, "updateUserProfile", UPDATE_PROFILE, variables)
                 .await?;
-            profile(&mut data, "updateProfile", scope)
+            profile(&data, "updateProfile", scope)
         })
     }
 
@@ -306,8 +291,8 @@ impl<T: RawHttpTransport> AccountPort for CompatV027Adapter<T> {
                 mime,
                 &bytes,
             )?;
-            let mut data: Value = self.graphql(&scope.origin, request).await?;
-            profile(&mut data, "uploadAvatar", scope)
+            let data = self.graphql_value(&scope.origin, request).await?;
+            profile(&data, "uploadAvatar", scope)
         })
     }
 

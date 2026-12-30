@@ -2,7 +2,6 @@ use affine_client::remote::{
     AccountProfile, CatalogPort, Quota, RemoteError, RemoteFuture, RemoteResult, RemoteWorkspace,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
@@ -11,6 +10,10 @@ use crate::{
     http::{
         CompatV027Adapter, RawHttpTransport, check_status, multipart, protocol, query,
         valid_path_segment,
+    },
+    json_decode::{
+        as_object, opt_object, opt_string, req_array, req_bool, req_field, req_object, req_str,
+        req_string,
     },
 };
 
@@ -22,52 +25,23 @@ const PROFILE: &str = "query accountProfile { currentUser { id email name avatar
 const QUOTA: &str =
     "query accountQuota { currentUser { id quota { usedStorageQuota storageQuota } } }";
 
-#[derive(Deserialize)]
-struct Workspace {
-    id: String,
-    role: WorkspaceRole,
-    permissions: Permissions,
-}
-
-#[derive(Deserialize)]
-enum WorkspaceRole {
-    Owner,
-    Admin,
-    Collaborator,
-    External,
-}
-
-#[derive(Deserialize)]
-struct Permissions {
-    #[serde(rename = "Workspace_CreateDoc")]
-    create_doc: bool,
-}
-
-impl Workspace {
-    fn into_remote(self, name: Option<&str>) -> RemoteWorkspace {
-        // Workspace names are stored in the root document (`meta.name`).
-        let name = name.map_or_else(|| self.id.clone(), str::to_owned);
-        RemoteWorkspace {
-            id: self.id,
-            name,
-            read_only: matches!(self.role, WorkspaceRole::External) || !self.permissions.create_doc,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Profile {
-    id: String,
-    email: Option<String>,
-    name: Option<String>,
-    avatar_url: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CurrentUser<T> {
-    current_user: Option<T>,
+fn decode_workspace(value: &Value, name: Option<&str>) -> RemoteResult<RemoteWorkspace> {
+    let obj = as_object(value)?;
+    let id = req_string(obj, "id")?;
+    let is_external = match req_str(obj, "role")? {
+        "Owner" | "Admin" | "Collaborator" => false,
+        "External" => true,
+        _ => return Err(protocol("Invalid workspace role")),
+    };
+    let perms = req_object(obj, "permissions")?;
+    let create_doc = req_bool(perms, "Workspace_CreateDoc")?;
+    // Workspace names are stored in the root document (`meta.name`).
+    let name = name.map_or_else(|| id.clone(), str::to_owned);
+    Ok(RemoteWorkspace {
+        id,
+        name,
+        read_only: is_external || !create_doc,
+    })
 }
 
 impl<T: RawHttpTransport> CatalogPort for CompatV027Adapter<T> {
@@ -76,18 +50,13 @@ impl<T: RawHttpTransport> CatalogPort for CompatV027Adapter<T> {
         scope: &'a AccountScope,
     ) -> RemoteFuture<'a, Vec<RemoteWorkspace>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Listed {
-                workspaces: Vec<Workspace>,
-            }
             let ctx = self.scoped_context(scope)?;
             let request = query(&ctx, "listWorkspaces", WORKSPACES, json!({}))?;
-            let data: Listed = self.graphql(&scope.origin, request).await?;
-            Ok(data
-                .workspaces
-                .into_iter()
-                .map(|ws| ws.into_remote(None))
-                .collect())
+            let data = self.graphql_value(&scope.origin, request).await?;
+            req_array(as_object(&data)?, "workspaces")?
+                .iter()
+                .map(|ws| decode_workspace(ws, None))
+                .collect()
         })
     }
 
@@ -130,11 +99,6 @@ impl<T: RawHttpTransport> CatalogPort for CompatV027Adapter<T> {
         init_update_v1: Option<Vec<u8>>,
     ) -> RemoteFuture<'a, RemoteWorkspace> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Created {
-                create_workspace: Workspace,
-            }
             let ctx = self.scoped_context(scope)?;
             let variables = json!({ "init": null });
             let request = if let Some(bytes) = init_update_v1 {
@@ -153,8 +117,8 @@ impl<T: RawHttpTransport> CatalogPort for CompatV027Adapter<T> {
             } else {
                 query(&ctx, "createWorkspace", CREATE, variables)?
             };
-            let data: Created = self.graphql(&scope.origin, request).await?;
-            Ok(data.create_workspace.into_remote(Some(name)))
+            let data = self.graphql_value(&scope.origin, request).await?;
+            decode_workspace(req_field(as_object(&data)?, "createWorkspace")?, Some(name))
         })
     }
 
@@ -171,7 +135,7 @@ impl<T: RawHttpTransport> CatalogPort for CompatV027Adapter<T> {
                 DELETE,
                 json!({ "id": workspace_id }),
             )?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             if data["deleteWorkspace"].as_bool() != Some(true) {
                 return Err(protocol("Workspace deletion has no receipt"));
             }
@@ -186,47 +150,48 @@ impl<T: RawHttpTransport> CatalogPort for CompatV027Adapter<T> {
         Box::pin(async move {
             let ctx = self.scoped_context(scope)?;
             let request = query(&ctx, "accountProfile", PROFILE, json!({}))?;
-            let data: CurrentUser<Profile> = self.graphql(&scope.origin, request).await?;
-            let user = data
-                .current_user
-                .filter(|user| user.id == scope.user_id)
-                .ok_or(RemoteError::SessionExpired)?;
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let user =
+                opt_object(as_object(&data)?, "currentUser")?.ok_or(RemoteError::SessionExpired)?;
+            let id = req_string(user, "id")?;
+            let email = opt_string(user, "email")?;
+            let name = opt_string(user, "name")?;
+            let avatar_url = opt_string(user, "avatarUrl")?;
+            if id != scope.user_id {
+                return Err(RemoteError::SessionExpired);
+            }
             Ok(AccountProfile {
-                id: user.id,
-                email: user.email,
-                name: user.name,
-                avatar_url: user.avatar_url,
+                id,
+                email,
+                name,
+                avatar_url,
             })
         })
     }
 
     fn quota<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, Quota> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct UserQuota {
-                id: String,
-                quota: WireQuota,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct WireQuota {
-                used_storage_quota: Value,
-                storage_quota: Value,
-            }
             let ctx = self.scoped_context(scope)?;
             let request = query(&ctx, "accountQuota", QUOTA, json!({}))?;
-            let data: CurrentUser<UserQuota> = self.graphql(&scope.origin, request).await?;
-            let user = data
-                .current_user
-                .filter(|user| user.id == scope.user_id)
-                .ok_or(RemoteError::SessionExpired)?;
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let user =
+                opt_object(as_object(&data)?, "currentUser")?.ok_or(RemoteError::SessionExpired)?;
+            let id = req_str(user, "id")?;
+            let quota = req_object(user, "quota")?;
+            let used = req_field(quota, "usedStorageQuota")?;
+            let limit = req_field(quota, "storageQuota")?;
+            let storage_used_bytes = byte_count(used)?;
+            let storage_limit_bytes = if limit.is_null() {
+                None
+            } else {
+                Some(byte_count(limit)?)
+            };
+            if id != scope.user_id {
+                return Err(RemoteError::SessionExpired);
+            }
             Ok(Quota {
-                storage_used_bytes: byte_count(&user.quota.used_storage_quota)?,
-                storage_limit_bytes: if user.quota.storage_quota.is_null() {
-                    None
-                } else {
-                    Some(byte_count(&user.quota.storage_quota)?)
-                },
+                storage_used_bytes,
+                storage_limit_bytes,
             })
         })
     }

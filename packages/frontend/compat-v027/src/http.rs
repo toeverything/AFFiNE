@@ -9,6 +9,7 @@ use crate::api_client::{
     ApiClientKind, ApiHttpMethod, ApiHttpRequest, ApiRequestContext, GraphqlRequest,
     GraphqlResponse, build_graphql_request,
 };
+pub(crate) use crate::json_decode::decode_graphql_envelope;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialsMode {
@@ -228,13 +229,13 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         Ok(response)
     }
 
-    pub(crate) async fn graphql<D: DeserializeOwned>(
+    pub(crate) async fn graphql_value(
         &mut self,
         origin: &CanonicalOrigin,
         request: ApiHttpRequest,
-    ) -> RemoteResult<D> {
+    ) -> RemoteResult<Value> {
         let response = self.checked(origin, request).await?;
-        decode_graphql(&response, self.now_ms)
+        decode_graphql_value(&response, self.now_ms)
     }
 }
 
@@ -288,7 +289,7 @@ fn graphql_errors(response: &RawHttpResponse) -> Option<GraphqlResponse<Value>> 
     {
         return None;
     }
-    decode_json(&response.body).ok()
+    decode_graphql_envelope(&response.body).ok()
 }
 
 fn graphql_auth_error(
@@ -510,11 +511,8 @@ pub(crate) fn check_status(response: &RawHttpResponse, now_ms: i64) -> RemoteRes
     Err(normalize_error(error, response.status, response, now_ms))
 }
 
-pub(crate) fn decode_graphql<D: DeserializeOwned>(
-    response: &RawHttpResponse,
-    now_ms: i64,
-) -> RemoteResult<D> {
-    let envelope: GraphqlResponse<Value> = decode_json(&response.body)?;
+pub(crate) fn decode_graphql_value(response: &RawHttpResponse, now_ms: i64) -> RemoteResult<Value> {
+    let envelope = decode_graphql_envelope(&response.body)?;
     if let Some(error) = envelope.errors.first() {
         return Err(normalize_error(
             error.extensions.as_ref().unwrap_or(&Value::Null),
@@ -523,10 +521,9 @@ pub(crate) fn decode_graphql<D: DeserializeOwned>(
             now_ms,
         ));
     }
-    let data = envelope
+    envelope
         .data
-        .ok_or_else(|| protocol("Missing GraphQL data"))?;
-    serde_json::from_value(data).map_err(|_| protocol("Invalid GraphQL data"))
+        .ok_or_else(|| protocol("Missing GraphQL data"))
 }
 
 /// Return the server error name of a failed REST or GraphQL response.
@@ -626,6 +623,10 @@ fn retry_after(response: &RawHttpResponse, now_ms: i64) -> Option<u64> {
 
 pub(crate) fn protocol(message: &str) -> RemoteError {
     RemoteError::Protocol(message.to_owned())
+}
+
+pub(crate) fn decode_json_value(body: &[u8]) -> RemoteResult<Value> {
+    crate::json_decode::parse_strict_json_slice(body).map_err(|_| protocol("Invalid JSON response"))
 }
 
 pub(crate) fn decode_json<D: DeserializeOwned>(body: &[u8]) -> RemoteResult<D> {

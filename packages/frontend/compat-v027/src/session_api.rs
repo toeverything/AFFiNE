@@ -4,21 +4,24 @@ use affine_client::remote::{
     SessionInfo, SessionPort,
 };
 use affine_store::{AccountScope, CanonicalOrigin, address::ParsedUrl};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     api_client::{
         ApiHttpMethod, ApiHttpRequest, ApiRequestContext, AuthSessionExchangeRequest,
-        AuthTokenPairResponse, build_auth_session_exchange_request,
-        build_auth_session_refresh_request, build_get_auth_session_request,
+        build_auth_session_exchange_request, build_auth_session_refresh_request,
+        build_get_auth_session_request, decode_auth_session_value, decode_auth_token_pair_value,
         is_valid_lowercase_uuid,
     },
     blob_api::encode_uri_component,
     client_auth::StoredAuthTokenPair,
     http::{
-        CompatV027Adapter, HttpClient, RawHttpTransport, decode_json, protocol, require_native,
-        rest, wire_error,
+        CompatV027Adapter, HttpClient, RawHttpTransport, decode_json_value, protocol,
+        require_native, rest, wire_error,
+    },
+    json_decode::{
+        as_object, default_bool, opt_string, req_bool, req_object, req_string, req_string_vec,
+        val_array,
     },
 };
 
@@ -36,50 +39,10 @@ struct PendingOAuth {
     nonce: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LoginReply {
-    id: String,
-    exchange_code: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Availability {
-    available: bool,
-}
-
-#[derive(Deserialize)]
-struct OAuthAvailability {
-    available: bool,
-    providers: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LoginMethods {
-    password: Availability,
-    magic_link: Availability,
-    oauth: OAuthAvailability,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireSession {
-    id: String,
-    #[serde(default)]
-    platform: Option<String>,
-    #[serde(default)]
-    device_name: Option<String>,
-    #[serde(default)]
-    app_version: Option<String>,
-    #[serde(default)]
-    last_seen_at: Option<String>,
-    #[serde(default)]
-    current: bool,
-    #[serde(default)]
-    absolute_expires_at: Option<String>,
-    #[serde(default)]
-    idle_expires_at: Option<String>,
+fn decode_login_reply(body: &[u8]) -> RemoteResult<(String, Option<String>)> {
+    let value = decode_json_value(body)?;
+    let obj = as_object(&value)?;
+    Ok((req_string(obj, "id")?, opt_string(obj, "exchangeCode")?))
 }
 
 impl<T> CompatV027Adapter<T> {
@@ -114,11 +77,8 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         );
         add_captcha(&mut request, captcha);
         let response = self.checked(origin, request).await?;
-        #[derive(Deserialize)]
-        struct CodeReply {
-            email: String,
-        }
-        Ok(decode_json::<CodeReply>(&response.body)?.email)
+        let value = decode_json_value(&response.body)?;
+        req_string(as_object(&value)?, "email")
     }
 
     async fn native_exchange(
@@ -159,7 +119,8 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         expected_user: Option<&str>,
         device_name: Option<String>,
     ) -> RemoteResult<SessionGrant> {
-        let wire: AuthTokenPairResponse = decode_json(body)?;
+        let value = decode_json_value(body)?;
+        let wire = decode_auth_token_pair_value(&value)?;
         let pair = StoredAuthTokenPair::from_wire(wire, self.now_ms)
             .map_err(|_| protocol("Invalid session token pair"))?;
         let context = ApiRequestContext::native(Some(pair.access_token.clone()));
@@ -176,7 +137,8 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         let response = self
             .checked(origin, build_get_auth_session_request(context))
             .await?;
-        let wire: crate::api_client::AuthSessionResponse = decode_json(&response.body)?;
+        let value = decode_json_value(&response.body)?;
+        let wire = decode_auth_session_value(&value)?;
         let user = wire.user.ok_or(RemoteError::SessionExpired)?;
         if user.id.is_empty() || expected.is_some_and(|id| id != user.id) {
             return Err(RemoteError::SessionExpired);
@@ -217,14 +179,12 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         request: ApiHttpRequest,
     ) -> RemoteResult<SessionGrant> {
         let response = self.checked(origin, request).await?;
-        let reply: LoginReply = decode_json(&response.body)?;
+        let (id, exchange_code) = decode_login_reply(&response.body)?;
         match &self.client {
-            HttpClient::Web { .. } => self.cookie_grant(origin, Some(&reply.id)).await,
+            HttpClient::Web { .. } => self.cookie_grant(origin, Some(&id)).await,
             HttpClient::Native(_) => {
-                let code = reply
-                    .exchange_code
-                    .ok_or_else(|| protocol("Missing exchange code"))?;
-                self.native_exchange(origin, code, None, None, Some(&reply.id))
+                let code = exchange_code.ok_or_else(|| protocol("Missing exchange code"))?;
+                self.native_exchange(origin, code, None, None, Some(&id))
                     .await
             }
         }
@@ -246,26 +206,26 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 Some(json!({ "email": login })),
             );
             let response = self.checked(origin, request).await?;
-            #[derive(Deserialize)]
-            struct Preflight {
-                methods: LoginMethods,
-            }
-            let methods = decode_json::<Preflight>(&response.body)?.methods;
+            let value = decode_json_value(&response.body)?;
+            let methods = req_object(as_object(&value)?, "methods")?;
+            let password_available = req_bool(req_object(methods, "password")?, "available")?;
+            let magic_link_available = req_bool(req_object(methods, "magicLink")?, "available")?;
+            let oauth = req_object(methods, "oauth")?;
+            let oauth_available = req_bool(oauth, "available")?;
+            let oauth_providers = req_string_vec(oauth, "providers")?;
             let mut available = Vec::new();
-            if methods.password.available {
+            if password_available {
                 available.push(LoginMethod::Password);
                 if let Some(proof) = captcha {
                     self.set_password_proof(origin.clone(), login.to_owned(), proof);
                 }
             }
-            if methods.magic_link.available {
+            if magic_link_available {
                 available.extend([LoginMethod::VerificationCode, LoginMethod::MagicLink]);
             }
-            if methods.oauth.available {
+            if oauth_available {
                 available.extend(
-                    methods
-                        .oauth
-                        .providers
+                    oauth_providers
                         .into_iter()
                         .map(|provider| LoginMethod::OAuth { provider }),
                 );
@@ -338,12 +298,9 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 Some(body),
             );
             let response = self.checked(origin, request).await?;
-            #[derive(Deserialize)]
-            struct OAuthReply {
-                url: String,
-            }
-            let reply: OAuthReply = decode_json(&response.body)?;
-            let url = ParsedUrl::parse(&reply.url).ok_or_else(|| protocol("Invalid OAuth URL"))?;
+            let reply_val = decode_json_value(&response.body)?;
+            let reply_url = req_string(as_object(&reply_val)?, "url")?;
+            let url = ParsedUrl::parse(&reply_url).ok_or_else(|| protocol("Invalid OAuth URL"))?;
             if !matches!(url.scheme().as_str(), "http" | "https")
                 || url.host().is_none()
                 || url.has_credentials()
@@ -355,11 +312,8 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| protocol("Missing OAuth state"))?;
             let state = if provider == "Apple" && matches!(self.client, HttpClient::Native(_)) {
-                #[derive(Deserialize)]
-                struct AppleState {
-                    state: String,
-                }
-                let AppleState { state } = decode_json(state.as_bytes())?;
+                let apple_val = decode_json_value(state.as_bytes())?;
+                let state = req_string(as_object(&apple_val)?, "state")?;
                 if state.is_empty() {
                     return Err(protocol("Missing OAuth state"));
                 }
@@ -374,7 +328,7 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 nonce,
             });
             Ok(OAuthStart {
-                authorization_url: reply.url,
+                authorization_url: reply_url,
                 state,
             })
         })
@@ -437,17 +391,16 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                             Some(json!({ "code": code })),
                         );
                         let response = self.checked(origin, request).await?;
-                        let reply: LoginReply = decode_json(&response.body)?;
-                        let exchange = reply
-                            .exchange_code
-                            .ok_or_else(|| protocol("Missing exchange code"))?;
+                        let (id, exchange_code) = decode_login_reply(&response.body)?;
+                        let exchange =
+                            exchange_code.ok_or_else(|| protocol("Missing exchange code"))?;
                         return self
                             .native_exchange(
                                 origin,
                                 exchange,
                                 installation_id,
                                 device_name,
-                                Some(&reply.id),
+                                Some(&id),
                             )
                             .await;
                     }
@@ -588,26 +541,35 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 None,
             );
             let response = self.checked(&scope.origin, request).await?;
-            decode_json::<Vec<WireSession>>(&response.body)?
-                .into_iter()
-                .map(|session| {
+            let body = decode_json_value(&response.body)?;
+            val_array(&body)?
+                .iter()
+                .map(|item| {
+                    let obj = as_object(item)?;
+                    let id = req_string(obj, "id")?;
+                    let platform = opt_string(obj, "platform")?;
+                    let device_name = opt_string(obj, "deviceName")?;
+                    let app_version = opt_string(obj, "appVersion")?;
+                    let last_seen_at = opt_string(obj, "lastSeenAt")?;
+                    let current = default_bool(obj, "current")?;
+                    let absolute_expires_at = opt_string(obj, "absoluteExpiresAt")?;
+                    let idle_expires_at = opt_string(obj, "idleExpiresAt")?;
                     let expires_at_ms = match (
-                        parse_time(non_blank_str(session.absolute_expires_at.as_deref()))?,
-                        parse_time(non_blank_str(session.idle_expires_at.as_deref()))?,
+                        parse_time(non_blank_str(absolute_expires_at.as_deref()))?,
+                        parse_time(non_blank_str(idle_expires_at.as_deref()))?,
                     ) {
                         (Some(a), Some(b)) => Some(a.min(b)),
                         (a, b) => a.or(b),
                     };
-                    let last_seen_at_ms =
-                        parse_time(non_blank_str(session.last_seen_at.as_deref()))?;
+                    let last_seen_at_ms = parse_time(non_blank_str(last_seen_at.as_deref()))?;
                     Ok(SessionInfo {
-                        id: session.id,
-                        device_name: non_blank(session.device_name),
-                        platform: non_blank(session.platform),
-                        app_version: non_blank(session.app_version),
+                        id,
+                        device_name: non_blank(device_name),
+                        platform: non_blank(platform),
+                        app_version: non_blank(app_version),
                         last_seen_at_ms,
                         expires_at_ms,
-                        current: session.current,
+                        current,
                     })
                 })
                 .collect()

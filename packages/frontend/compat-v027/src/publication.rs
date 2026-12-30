@@ -3,57 +3,43 @@ use affine_client::remote::{
     RemoteFuture, RemoteResult,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::{
-    http::{CompatV027Adapter, RawHttpTransport, check_status, decode_graphql, error_name, query},
+    http::{
+        CompatV027Adapter, RawHttpTransport, check_status, decode_graphql_value, error_name,
+        protocol, query,
+    },
+    json_decode::{
+        as_object, opt_object, opt_str, req_array, req_bool, req_object, req_str, req_string,
+    },
     members::parse_time_ms,
 };
 
 const DOC_FIELDS: &str = "id mode public permissions { Doc_Publish Doc_Unpublish }";
 
-#[derive(Clone, Copy, Deserialize)]
-enum WireMode {
-    Page,
-    Edgeless,
-}
-
-impl From<WireMode> for PublicDocViewMode {
-    fn from(mode: WireMode) -> Self {
-        match mode {
-            WireMode::Page => Self::Page,
-            WireMode::Edgeless => Self::Edgeless,
-        }
+fn decode_mode(raw: &str) -> RemoteResult<PublicDocViewMode> {
+    match raw {
+        "Page" => Ok(PublicDocViewMode::Page),
+        "Edgeless" => Ok(PublicDocViewMode::Edgeless),
+        _ => Err(protocol("Invalid public doc view mode")),
     }
 }
 
-#[derive(Deserialize)]
-struct WireDoc {
-    mode: WireMode,
-    public: bool,
-    permissions: WirePermissions,
-}
-
-#[derive(Deserialize)]
-struct WirePermissions {
-    #[serde(rename = "Doc_Publish")]
-    publish: bool,
-    #[serde(rename = "Doc_Unpublish")]
-    unpublish: bool,
-}
-
-impl WireDoc {
-    /// Keep the requested ID. The server can answer with the storage ID of an alias.
-    fn into_state(self, doc_id: &str) -> DocShareState {
-        DocShareState {
-            doc_id: doc_id.to_owned(),
-            public: self.public,
-            mode: self.mode.into(),
-            can_publish: self.permissions.publish,
-            can_unpublish: self.permissions.unpublish,
-        }
-    }
+/// Keep the requested ID. The server can answer with the storage ID of an alias.
+fn decode_doc_share_state(obj: &Map<String, Value>, doc_id: &str) -> RemoteResult<DocShareState> {
+    let mode = decode_mode(req_str(obj, "mode")?)?;
+    let public = req_bool(obj, "public")?;
+    let perms = req_object(obj, "permissions")?;
+    let can_publish = req_bool(perms, "Doc_Publish")?;
+    let can_unpublish = req_bool(perms, "Doc_Unpublish")?;
+    Ok(DocShareState {
+        doc_id: doc_id.to_owned(),
+        public,
+        mode,
+        can_publish,
+        can_unpublish,
+    })
 }
 
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
@@ -63,14 +49,6 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         workspace_id: &str,
         doc_id: &str,
     ) -> RemoteResult<DocShareState> {
-        #[derive(Deserialize)]
-        struct Data {
-            workspace: Option<Ws>,
-        }
-        #[derive(Deserialize)]
-        struct Ws {
-            doc: WireDoc,
-        }
         let ctx = self.scoped_context(scope)?;
         let document = format!(
             "query getDocShareState($workspaceId: String!, $docId: String!) {{ workspace(id: $workspaceId) {{ doc(docId: $docId) {{ {DOC_FIELDS} }} }} }}"
@@ -81,9 +59,10 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             &document,
             json!({ "workspaceId": workspace_id, "docId": doc_id }),
         )?;
-        let data: Data = self.graphql(&scope.origin, request).await?;
-        let ws = data.workspace.ok_or(RemoteError::PermissionRevoked)?;
-        Ok(ws.doc.into_state(doc_id))
+        let data = self.graphql_value(&scope.origin, request).await?;
+        let ws =
+            opt_object(as_object(&data)?, "workspace")?.ok_or(RemoteError::PermissionRevoked)?;
+        decode_doc_share_state(req_object(ws, "doc")?, doc_id)
     }
 }
 
@@ -105,11 +84,6 @@ impl<T: RawHttpTransport> DocPublicationPort for CompatV027Adapter<T> {
         mode: PublicDocViewMode,
     ) -> RemoteFuture<'a, DocShareState> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                publish_doc: WireDoc,
-            }
             let mode = match mode {
                 PublicDocViewMode::Page => "Page",
                 PublicDocViewMode::Edgeless => "Edgeless",
@@ -124,8 +98,8 @@ impl<T: RawHttpTransport> DocPublicationPort for CompatV027Adapter<T> {
                 &document,
                 json!({ "workspaceId": workspace_id, "pageId": doc_id, "mode": mode }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            Ok(data.publish_doc.into_state(doc_id))
+            let data = self.graphql_value(&scope.origin, request).await?;
+            decode_doc_share_state(req_object(as_object(&data)?, "publishDoc")?, doc_id)
         })
     }
 
@@ -136,11 +110,6 @@ impl<T: RawHttpTransport> DocPublicationPort for CompatV027Adapter<T> {
         doc_id: &'a str,
     ) -> RemoteFuture<'a, DocShareState> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                revoke_public_doc: WireDoc,
-            }
             let ctx = self.scoped_context(scope)?;
             let document = format!(
                 "mutation revokePublicPage($workspaceId: String!, $pageId: String!) {{ revokePublicDoc(workspaceId: $workspaceId, docId: $pageId) {{ {DOC_FIELDS} }} }}"
@@ -157,8 +126,8 @@ impl<T: RawHttpTransport> DocPublicationPort for CompatV027Adapter<T> {
                 return self.share_state(scope, workspace_id, doc_id).await;
             }
             check_status(&response, self.now_ms)?;
-            let data: Data = decode_graphql(&response, self.now_ms)?;
-            Ok(data.revoke_public_doc.into_state(doc_id))
+            let data = decode_graphql_value(&response, self.now_ms)?;
+            decode_doc_share_state(req_object(as_object(&data)?, "revokePublicDoc")?, doc_id)
         })
     }
 
@@ -168,23 +137,6 @@ impl<T: RawHttpTransport> DocPublicationPort for CompatV027Adapter<T> {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, Vec<PublicDocSummary>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                workspace: Option<Ws>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Ws {
-                public_docs: Vec<Doc>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Doc {
-                id: String,
-                mode: WireMode,
-                updated_at: Option<String>,
-            }
             const PUBLIC_DOCS: &str = "query getWorkspacePublicPages($workspaceId: String!) { workspace(id: $workspaceId) { publicDocs { id mode updatedAt } } }";
             let ctx = self.scoped_context(scope)?;
             let request = query(
@@ -193,15 +145,17 @@ impl<T: RawHttpTransport> DocPublicationPort for CompatV027Adapter<T> {
                 PUBLIC_DOCS,
                 json!({ "workspaceId": workspace_id }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            let ws = data.workspace.ok_or(RemoteError::PermissionRevoked)?;
-            ws.public_docs
-                .into_iter()
-                .map(|doc| {
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let ws = opt_object(as_object(&data)?, "workspace")?
+                .ok_or(RemoteError::PermissionRevoked)?;
+            req_array(ws, "publicDocs")?
+                .iter()
+                .map(|item| {
+                    let doc = as_object(item)?;
                     Ok(PublicDocSummary {
-                        updated_at_ms: doc.updated_at.as_deref().map(parse_time_ms).transpose()?,
-                        doc_id: doc.id,
-                        mode: doc.mode.into(),
+                        updated_at_ms: opt_str(doc, "updatedAt")?.map(parse_time_ms).transpose()?,
+                        doc_id: req_string(doc, "id")?,
+                        mode: decode_mode(req_str(doc, "mode")?)?,
                     })
                 })
                 .collect()

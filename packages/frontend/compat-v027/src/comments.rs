@@ -4,12 +4,15 @@ use affine_client::remote::{
     PageQuery, RemoteError, RemoteFuture, RemoteResult, Reply,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
-    api_client::{WirePageInfo, decode_payload, pagination},
+    api_client::{WirePageInfo, pagination},
     http::{CompatV027Adapter, RawHttpTransport, protocol},
+    json_decode::{
+        as_object, opt_object, opt_string, req_array, req_bool, req_field, req_str, req_string,
+        req_u32,
+    },
     members::parse_time_ms,
 };
 
@@ -28,154 +31,78 @@ const UPDATE_REPLY: &str =
 const DELETE_REPLY: &str =
     include_str!("../../../common/graphql/src/graphql/comment-reply-delete.gql");
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireAuthor {
-    id: String,
-    name: String,
-    avatar_url: Option<String>,
+fn decode_entry(obj: &Map<String, Value>) -> RemoteResult<CommentEntry> {
+    let author = match opt_object(obj, "user")? {
+        Some(user) => Some(CommentAuthor {
+            id: req_string(user, "id")?,
+            name: req_string(user, "name")?,
+            avatar_url: opt_string(user, "avatarUrl")?,
+        }),
+        None => None,
+    };
+    Ok(CommentEntry {
+        id: req_string(obj, "id")?,
+        author,
+        content: req_field(obj, "content")?.clone(),
+        created_at_ms: parse_time_ms(req_str(obj, "createdAt")?)?,
+        updated_at_ms: parse_time_ms(req_str(obj, "updatedAt")?)?,
+    })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireEntry {
-    id: String,
-    content: Value,
-    created_at: String,
-    updated_at: String,
-    user: Option<WireAuthor>,
+fn decode_reply(value: &Value) -> RemoteResult<Reply> {
+    let obj = as_object(value)?;
+    Ok(Reply {
+        entry: decode_entry(obj)?,
+        comment_id: req_string(obj, "commentId")?,
+    })
 }
 
-impl WireEntry {
-    fn into_entry(self) -> RemoteResult<CommentEntry> {
-        Ok(CommentEntry {
-            id: self.id,
-            author: self.user.map(|author| CommentAuthor {
-                id: author.id,
-                name: author.name,
-                avatar_url: author.avatar_url,
-            }),
-            content: self.content,
-            created_at_ms: parse_time_ms(&self.created_at)?,
-            updated_at_ms: parse_time_ms(&self.updated_at)?,
-        })
-    }
+fn decode_thread(value: &Value) -> RemoteResult<Comment> {
+    let obj = as_object(value)?;
+    let entry = decode_entry(obj)?;
+    let resolved = req_bool(obj, "resolved")?;
+    let replies = req_array(obj, "replies")?
+        .iter()
+        .map(decode_reply)
+        .collect::<RemoteResult<Vec<_>>>()?;
+    Ok(Comment {
+        entry,
+        resolved,
+        replies,
+    })
 }
 
-#[derive(Deserialize)]
-struct WireThread {
-    #[serde(flatten)]
-    comment: WireComment,
-    replies: Vec<WireReply>,
-}
-
-#[derive(Deserialize)]
-struct WireComment {
-    #[serde(flatten)]
-    entry: WireEntry,
-    resolved: bool,
-}
-
-impl WireThread {
-    fn into_thread(self) -> RemoteResult<Comment> {
-        Ok(Comment {
-            entry: self.comment.entry.into_entry()?,
-            resolved: self.comment.resolved,
-            replies: self
-                .replies
-                .into_iter()
-                .map(WireReply::into_reply)
-                .collect::<RemoteResult<_>>()?,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireReply {
-    #[serde(flatten)]
-    entry: WireEntry,
-    comment_id: String,
-}
-
-impl WireReply {
-    fn into_reply(self) -> RemoteResult<Reply> {
-        Ok(Reply {
-            entry: self.entry.into_entry()?,
-            comment_id: self.comment_id,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum WireAction {
-    Delete,
-    Update,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireChange {
-    id: String,
-    comment_id: Option<String>,
-    action: WireAction,
-    item: Value,
-}
-
-impl WireChange {
-    fn into_change(mut self) -> RemoteResult<CommentChange> {
-        match (self.action, self.comment_id) {
-            (WireAction::Delete, None) => Ok(CommentChange::DeleteComment { id: self.id }),
-            (WireAction::Delete, Some(comment_id)) => Ok(CommentChange::DeleteReply {
-                id: self.id,
-                comment_id,
-            }),
-            (WireAction::Update, None) => {
-                let comment: WireComment = decode_payload(Some(&mut self.item))?;
-                if comment.entry.id != self.id {
-                    return Err(protocol("Invalid comment change ID"));
-                }
-                Ok(CommentChange::UpdateComment {
-                    entry: comment.entry.into_entry()?,
-                    resolved: comment.resolved,
-                })
+fn decode_change(value: &Value) -> RemoteResult<(Option<String>, CommentChange)> {
+    let obj = as_object(value)?;
+    let id = req_string(obj, "id")?;
+    let comment_id = opt_string(obj, "commentId")?;
+    let action = req_str(obj, "action")?;
+    let item = req_field(obj, "item")?;
+    let change = match (action, comment_id.clone()) {
+        ("delete", None) => CommentChange::DeleteComment { id },
+        ("delete", Some(cid)) => CommentChange::DeleteReply {
+            id,
+            comment_id: cid,
+        },
+        ("update", None) => {
+            let item_obj = as_object(item)?;
+            let entry = decode_entry(item_obj)?;
+            let resolved = req_bool(item_obj, "resolved")?;
+            if entry.id != id {
+                return Err(protocol("Invalid comment change ID"));
             }
-            (WireAction::Update, Some(comment_id)) => {
-                let reply: WireReply = decode_payload(Some(&mut self.item))?;
-                if reply.entry.id != self.id || reply.comment_id != comment_id {
-                    return Err(protocol("Invalid reply change ID"));
-                }
-                Ok(CommentChange::UpdateReply(reply.into_reply()?))
-            }
+            CommentChange::UpdateComment { entry, resolved }
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireCommentPage {
-    edges: Vec<WireCommentEdge>,
-    page_info: WirePageInfo,
-    total_count: u32,
-}
-
-#[derive(Deserialize)]
-struct WireCommentEdge {
-    node: WireThread,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireChangePage {
-    edges: Vec<WireChangeEdge>,
-    page_info: WirePageInfo,
-    total_count: u32,
-}
-
-#[derive(Deserialize)]
-struct WireChangeEdge {
-    node: WireChange,
+        ("update", Some(cid)) => {
+            let reply = decode_reply(item)?;
+            if reply.entry.id != id || reply.comment_id != cid {
+                return Err(protocol("Invalid reply change ID"));
+            }
+            CommentChange::UpdateReply(reply)
+        }
+        _ => return Err(protocol("Invalid comment change action")),
+    };
+    Ok((comment_id, change))
 }
 
 fn doc_variables(target: &CommentTarget, query: &PageQuery, first: u32) -> Value {
@@ -201,7 +128,7 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
         query: &'a PageQuery,
     ) -> RemoteFuture<'a, Page<Comment>> {
         Box::pin(async move {
-            let mut data = self
+            let data = self
                 .scoped_graphql(
                     scope,
                     "listComments",
@@ -209,24 +136,25 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
                     doc_variables(target, query, query.size()),
                 )
                 .await?;
-            let ws = data.get_mut("workspace").filter(|ws| !ws.is_null());
-            let ws = ws.ok_or(RemoteError::PermissionRevoked)?;
-            let payload = ws.get_mut("comments");
-            if payload
-                .as_deref()
-                .and_then(|page| page.get("edges"))
-                .and_then(Value::as_array)
-                .is_some_and(|edges| edges.len() > MAX_PAGE_SIZE as usize)
-            {
+            let ws = data
+                .get("workspace")
+                .filter(|ws| !ws.is_null())
+                .ok_or(RemoteError::PermissionRevoked)?;
+            let page = ws
+                .get("comments")
+                .ok_or_else(|| protocol("Missing response fields"))?;
+            let page_obj = as_object(page)?;
+            let edges = req_array(page_obj, "edges")?;
+            if edges.len() > MAX_PAGE_SIZE as usize {
                 return Err(protocol("The response exceeds the page size limit"));
             }
-            let page: WireCommentPage = decode_payload(payload)?;
-            let items = page
-                .edges
-                .into_iter()
-                .map(|edge| edge.node.into_thread())
-                .collect::<RemoteResult<_>>()?;
-            page.page_info.into_page(items, page.total_count)
+            let page_info = WirePageInfo::decode(req_field(page_obj, "pageInfo")?)?;
+            let total_count = req_u32(page_obj, "totalCount")?;
+            let items = edges
+                .iter()
+                .map(|edge| decode_thread(req_field(as_object(edge)?, "node")?))
+                .collect::<RemoteResult<Vec<_>>>()?;
+            page_info.into_page(items, total_count)
         })
     }
 
@@ -239,7 +167,7 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
         Box::pin(async move {
             // The server applies the limit to comments and replies separately.
             let first = query.size().min(MAX_PAGE_SIZE / 2);
-            let mut data = self
+            let data = self
                 .scoped_graphql(
                     scope,
                     "listCommentChanges",
@@ -247,30 +175,31 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
                     doc_variables(target, query, first),
                 )
                 .await?;
-            let ws = data.get_mut("workspace").filter(|ws| !ws.is_null());
-            let ws = ws.ok_or(RemoteError::PermissionRevoked)?;
-            let payload = ws.get_mut("commentChanges");
-            if payload
-                .as_deref()
-                .and_then(|page| page.get("edges"))
-                .and_then(Value::as_array)
-                .is_some_and(|edges| edges.len() > MAX_PAGE_SIZE as usize)
-            {
+            let ws = data
+                .get("workspace")
+                .filter(|ws| !ws.is_null())
+                .ok_or(RemoteError::PermissionRevoked)?;
+            let page = ws
+                .get("commentChanges")
+                .ok_or_else(|| protocol("Missing response fields"))?;
+            let page_obj = as_object(page)?;
+            let edges = req_array(page_obj, "edges")?;
+            if edges.len() > MAX_PAGE_SIZE as usize {
                 return Err(protocol("The response exceeds the page size limit"));
             }
-            let page: WireChangePage = decode_payload(payload)?;
-            let replies = page
-                .edges
-                .iter()
-                .filter(|edge| edge.node.comment_id.is_some())
-                .count();
-            let comments = page.edges.len() - replies;
-            let items = page
-                .edges
-                .into_iter()
-                .map(|edge| edge.node.into_change())
-                .collect::<RemoteResult<_>>()?;
-            let page = page.page_info.into_page(items, page.total_count)?;
+            let page_info = WirePageInfo::decode(req_field(page_obj, "pageInfo")?)?;
+            let total_count = req_u32(page_obj, "totalCount")?;
+            let mut replies = 0_usize;
+            let mut items = Vec::with_capacity(edges.len());
+            for edge in edges {
+                let (comment_id, change) = decode_change(req_field(as_object(edge)?, "node")?)?;
+                if comment_id.is_some() {
+                    replies += 1;
+                }
+                items.push(change);
+            }
+            let comments = edges.len() - replies;
+            let page = page_info.into_page(items, total_count)?;
             // A full group can hide changes with the same time as its last entry.
             if comments >= first as usize || replies >= first as usize {
                 let resume_after = page
@@ -300,7 +229,7 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
             if let Some(mentions) = &input.mentions {
                 wire_input["mentions"] = json!(mentions);
             }
-            let mut data = self
+            let data = self
                 .scoped_graphql(
                     scope,
                     "createComment",
@@ -308,8 +237,10 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
                     json!({ "input": wire_input }),
                 )
                 .await?;
-            let comment: WireThread = decode_payload(data.get_mut("createComment"))?;
-            comment.into_thread()
+            decode_thread(
+                data.get("createComment")
+                    .ok_or_else(|| protocol("Missing response fields"))?,
+            )
         })
     }
 
@@ -369,7 +300,7 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
             if let Some(mentions) = &input.mentions {
                 wire_input["mentions"] = json!(mentions);
             }
-            let mut data = self
+            let data = self
                 .scoped_graphql(
                     scope,
                     "createReply",
@@ -377,8 +308,10 @@ impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
                     json!({ "input": wire_input }),
                 )
                 .await?;
-            let reply: WireReply = decode_payload(data.get_mut("createReply"))?;
-            reply.into_reply()
+            decode_reply(
+                data.get("createReply")
+                    .ok_or_else(|| protocol("Missing response fields"))?,
+            )
         })
     }
 

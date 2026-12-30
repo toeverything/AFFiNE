@@ -6,13 +6,16 @@ use affine_client::remote::{
     WorkspaceMembersPort, WorkspaceRole,
 };
 use affine_store::AccountScope;
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     http::{
-        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql,
+        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql_value,
         error_name, normalize_error, protocol, query,
+    },
+    json_decode::{
+        as_object, default_bool, opt_bool, opt_i64, opt_object, opt_str, opt_string, opt_value,
+        req_array, req_bool, req_i64, req_object, req_str, req_string,
     },
     probe_api::decode_server_deployment,
 };
@@ -35,73 +38,35 @@ const REVOKE: &str = "mutation revokeMemberPermission($workspaceId: String!, $us
 const LEAVE: &str =
     "mutation leaveWorkspace($workspaceId: String!) { leaveWorkspace(workspaceId: $workspaceId) }";
 
-#[derive(Deserialize)]
-enum WireRole {
-    Owner,
-    Admin,
-    Collaborator,
-    External,
-}
-
-impl From<WireRole> for WorkspaceRole {
-    fn from(role: WireRole) -> Self {
-        match role {
-            WireRole::Owner => Self::Owner,
-            WireRole::Admin => Self::Admin,
-            WireRole::Collaborator => Self::Collaborator,
-            WireRole::External => Self::External,
-        }
+fn decode_role(raw: &str) -> RemoteResult<WorkspaceRole> {
+    match raw {
+        "Owner" => Ok(WorkspaceRole::Owner),
+        "Admin" => Ok(WorkspaceRole::Admin),
+        "Collaborator" => Ok(WorkspaceRole::Collaborator),
+        "External" => Ok(WorkspaceRole::External),
+        _ => Err(protocol("Invalid workspace role")),
     }
 }
 
-#[derive(Deserialize)]
-enum WireStatus {
-    Accepted,
-    Pending,
-    UnderReview,
-    NeedMoreSeat,
-    NeedMoreSeatAndReview,
-    AllocatingSeat,
-}
-
-impl From<WireStatus> for MemberInviteStatus {
-    fn from(status: WireStatus) -> Self {
-        match status {
-            WireStatus::Accepted => Self::Accepted,
-            WireStatus::Pending => Self::Pending,
-            WireStatus::UnderReview => Self::UnderReview,
-            WireStatus::NeedMoreSeat => Self::NeedMoreSeat,
-            WireStatus::NeedMoreSeatAndReview => Self::NeedMoreSeatAndReview,
-            WireStatus::AllocatingSeat => Self::AllocatingSeat,
-        }
+fn decode_status(raw: &str) -> RemoteResult<MemberInviteStatus> {
+    match raw {
+        "Accepted" => Ok(MemberInviteStatus::Accepted),
+        "Pending" => Ok(MemberInviteStatus::Pending),
+        "UnderReview" => Ok(MemberInviteStatus::UnderReview),
+        "NeedMoreSeat" => Ok(MemberInviteStatus::NeedMoreSeat),
+        "NeedMoreSeatAndReview" => Ok(MemberInviteStatus::NeedMoreSeatAndReview),
+        "AllocatingSeat" => Ok(MemberInviteStatus::AllocatingSeat),
+        _ => Err(protocol("Invalid member invite status")),
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireInviteLink {
-    link: String,
-    expire_time: String,
-}
-
-impl WireInviteLink {
-    fn into_info(self) -> RemoteResult<InviteLinkInfo> {
-        Ok(InviteLinkInfo {
-            expire_at_ms: parse_time_ms(&self.expire_time)?,
-            link: self.link,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct Workspace<T> {
-    workspace: Option<T>,
-}
-
-impl<T> Workspace<T> {
-    fn into_inner(self) -> RemoteResult<T> {
-        self.workspace.ok_or(RemoteError::PermissionRevoked)
-    }
+fn decode_invite_link(obj: &Map<String, Value>) -> RemoteResult<InviteLinkInfo> {
+    let link = req_string(obj, "link")?;
+    let expire_time = req_str(obj, "expireTime")?;
+    Ok(InviteLinkInfo {
+        expire_at_ms: parse_time_ms(expire_time)?,
+        link,
+    })
 }
 
 pub(crate) fn parse_time_ms(value: &str) -> RemoteResult<i64> {
@@ -128,10 +93,7 @@ fn invite_error(name: &str) -> Option<RemoteError> {
         .then_some(RemoteError::InvalidOrExpiredInvite)
 }
 
-fn decode_invite_response<D: DeserializeOwned>(
-    response: &RawHttpResponse,
-    now_ms: i64,
-) -> RemoteResult<D> {
+fn decode_invite_response(response: &RawHttpResponse, now_ms: i64) -> RemoteResult<Value> {
     if matches!(response.status, 408 | 429 | 500..=599) {
         return Err(normalize_error(
             &Value::Null,
@@ -148,17 +110,17 @@ fn decode_invite_response<D: DeserializeOwned>(
         return Err(RemoteError::InvalidOrExpiredInvite);
     }
     check_status(response, now_ms)?;
-    decode_graphql(response, now_ms)
+    decode_graphql_value(response, now_ms)
 }
 
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
-    async fn invite_graphql<D: DeserializeOwned>(
+    async fn invite_graphql(
         &mut self,
         scope: &AccountScope,
         operation: &str,
         document: &str,
         variables: Value,
-    ) -> RemoteResult<D> {
+    ) -> RemoteResult<Value> {
         let ctx = self.scoped_context(scope)?;
         let request = query(&ctx, operation, document, variables)?;
         let response = self.send(&scope.origin, request).await?;
@@ -170,29 +132,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         scope: &AccountScope,
         token: &InviteToken,
     ) -> RemoteResult<InvitePreview> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Data {
-            get_invite_info: Info,
-        }
-        #[derive(Deserialize)]
-        struct Info {
-            workspace: Named,
-            user: Option<Named>,
-            invitee: Option<Invitee>,
-            status: Option<WireStatus>,
-        }
-        #[derive(Deserialize)]
-        struct Named {
-            #[serde(default)]
-            id: Option<String>,
-            name: Option<String>,
-        }
-        #[derive(Deserialize)]
-        struct Invitee {
-            email: Option<String>,
-        }
-        let data: Data = self
+        let data = self
             .invite_graphql(
                 scope,
                 "getInviteInfo",
@@ -200,16 +140,29 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                 json!({ "inviteId": token.as_str() }),
             )
             .await?;
-        let info = data.get_invite_info;
+        let info = req_object(as_object(&data)?, "getInviteInfo")?;
+        let ws = req_object(info, "workspace")?;
+        let workspace_id =
+            opt_string(ws, "id")?.ok_or_else(|| protocol("Invitation has no workspace"))?;
+        let workspace_name = opt_string(ws, "name")?.filter(|name| !name.is_empty());
+        let inviter_name = opt_object(info, "user")?
+            .map(|u| {
+                let _ = opt_str(u, "id")?;
+                opt_string(u, "name")
+            })
+            .transpose()?
+            .flatten();
+        let email = opt_object(info, "invitee")?
+            .map(|i| opt_string(i, "email"))
+            .transpose()?
+            .flatten();
+        let status = opt_str(info, "status")?.map(decode_status).transpose()?;
         Ok(InvitePreview {
-            workspace_id: info
-                .workspace
-                .id
-                .ok_or_else(|| protocol("Invitation has no workspace"))?,
-            workspace_name: info.workspace.name.filter(|name| !name.is_empty()),
-            inviter_name: info.user.and_then(|user| user.name),
-            email: info.invitee.and_then(|invitee| invitee.email),
-            status: info.status.map(Into::into),
+            workspace_id,
+            workspace_name,
+            inviter_name,
+            email,
+            status,
         })
     }
 
@@ -223,7 +176,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
     ) -> RemoteResult<()> {
         let ctx = self.scoped_context(scope)?;
         let request = query(&ctx, operation, document, variables)?;
-        let data: Value = self.graphql(&scope.origin, request).await?;
+        let data = self.graphql_value(&scope.origin, request).await?;
         receipt(&data, field)
     }
 
@@ -327,43 +280,6 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, WorkspaceCapabilities> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                server_config: ServerConfig,
-                workspace: Option<Ws>,
-            }
-            #[derive(Deserialize)]
-            struct ServerConfig {
-                #[serde(rename = "type")]
-                kind: String,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Ws {
-                role: WireRole,
-                #[serde(default)]
-                team: bool,
-                member_count: i64,
-                permissions: Permissions,
-                quota: Quota,
-            }
-            #[derive(Deserialize)]
-            struct Permissions {
-                #[serde(rename = "Workspace_Users_Read")]
-                users_read: bool,
-                #[serde(rename = "Workspace_Users_Manage")]
-                users_manage: bool,
-                #[serde(rename = "Workspace_Administrators_Manage")]
-                administrators_manage: bool,
-                #[serde(rename = "Workspace_TransferOwner")]
-                transfer_owner: bool,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Quota {
-                member_limit: Option<i64>,
-            }
             let ctx = self.scoped_context(scope)?;
             let request = query(
                 &ctx,
@@ -371,20 +287,26 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 CAPABILITIES,
                 json!({ "id": workspace_id }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            let ws = data.workspace.ok_or(RemoteError::PermissionRevoked)?;
-            let role = WorkspaceRole::from(ws.role);
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let obj = as_object(&data)?;
+            let server_kind = req_str(req_object(obj, "serverConfig")?, "type")?;
+            let ws = opt_object(obj, "workspace")?.ok_or(RemoteError::PermissionRevoked)?;
+            let role = decode_role(req_str(ws, "role")?)?;
+            let is_team = default_bool(ws, "team")?;
+            let member_count = req_i64(ws, "memberCount")?;
+            let perms = req_object(ws, "permissions")?;
+            let quota = req_object(ws, "quota")?;
             Ok(WorkspaceCapabilities {
-                users_read: ws.permissions.users_read,
-                users_manage: ws.permissions.users_manage,
-                administrators_manage: ws.permissions.administrators_manage,
-                transfer_owner: ws.permissions.transfer_owner,
+                users_read: req_bool(perms, "Workspace_Users_Read")?,
+                users_manage: req_bool(perms, "Workspace_Users_Manage")?,
+                administrators_manage: req_bool(perms, "Workspace_Administrators_Manage")?,
+                transfer_owner: req_bool(perms, "Workspace_TransferOwner")?,
                 is_owner: role == WorkspaceRole::Owner,
                 is_admin: role == WorkspaceRole::Admin,
-                seat_limit: ws.quota.member_limit.map(count).transpose()?,
-                member_count: count(ws.member_count)?,
-                is_team: ws.team,
-                is_selfhosted: decode_server_deployment(&data.server_config.kind)?
+                seat_limit: opt_i64(quota, "memberLimit")?.map(count).transpose()?,
+                member_count: count(member_count)?,
+                is_team,
+                is_selfhosted: decode_server_deployment(server_kind)?
                     == ServerDeployment::Selfhosted,
             })
         })
@@ -397,26 +319,6 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
         member_query: MemberQuery,
     ) -> RemoteFuture<'a, MemberPage> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Ws {
-                member_count: i64,
-                members: Vec<Member>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Member {
-                id: String,
-                name: Option<String>,
-                email: Option<String>,
-                avatar_url: Option<String>,
-                role: WireRole,
-                status: WireStatus,
-                #[serde(default)]
-                created_at: Option<String>,
-                #[serde(default)]
-                has_password: Option<bool>,
-            }
             let skip = i32::try_from(member_query.skip)
                 .map_err(|_| protocol("Member query skip exceeds GraphQL Int"))?;
             let take = member_query.take.clamp(1, MAX_MEMBER_PAGE);
@@ -433,30 +335,52 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                     "query": search,
                 }),
             )?;
-            let data: Workspace<Ws> = self.graphql(&scope.origin, request).await?;
-            let mut ws = data.into_inner()?;
-            let total_count = count(ws.member_count)?;
-            let has_more = ws.members.len() > take as usize;
-            ws.members.truncate(take as usize);
-            let members = ws
-                .members
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let ws = opt_object(as_object(&data)?, "workspace")?
+                .ok_or(RemoteError::PermissionRevoked)?;
+            let total_count = count(req_i64(ws, "memberCount")?)?;
+            let raw_members = req_array(ws, "members")?;
+            let has_more = raw_members.len() > take as usize;
+            let mut validated = Vec::with_capacity(raw_members.len().min(take as usize));
+            for (idx, item) in raw_members.iter().enumerate() {
+                let m = as_object(item)?;
+                let id = req_string(m, "id")?;
+                let email = opt_string(m, "email")?;
+                let name = opt_string(m, "name")?;
+                let avatar_url = opt_string(m, "avatarUrl")?;
+                let role = decode_role(req_str(m, "role")?)?;
+                let status = decode_status(req_str(m, "status")?)?;
+                let created_at = opt_str(m, "createdAt")?;
+                let has_password = opt_bool(m, "hasPassword")?;
+                if idx < take as usize {
+                    validated.push((
+                        id,
+                        email,
+                        name,
+                        avatar_url,
+                        role,
+                        status,
+                        created_at,
+                        has_password,
+                    ));
+                }
+            }
+            let members = validated
                 .into_iter()
-                .map(|member| {
-                    Ok(WorkspaceMember {
-                        user_id: Some(member.id).filter(|id| !id.is_empty()),
-                        email: member.email,
-                        name: member.name,
-                        avatar_url: member.avatar_url,
-                        role: member.role.into(),
-                        status: member.status.into(),
-                        created_at_ms: member
-                            .created_at
-                            .as_deref()
-                            .map(parse_time_ms)
-                            .transpose()?,
-                        has_password: member.has_password,
-                    })
-                })
+                .map(
+                    |(id, email, name, avatar_url, role, status, created_at, has_password)| {
+                        Ok(WorkspaceMember {
+                            user_id: Some(id).filter(|id| !id.is_empty()),
+                            email,
+                            name,
+                            avatar_url,
+                            role,
+                            status,
+                            created_at_ms: created_at.map(parse_time_ms).transpose()?,
+                            has_password,
+                        })
+                    },
+                )
                 .collect::<RemoteResult<_>>()?;
             Ok(MemberPage {
                 members,
@@ -473,18 +397,6 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
         emails: &'a [String],
     ) -> RemoteFuture<'a, Vec<InviteOutcome>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                invite_members: Vec<Entry>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Entry {
-                email: String,
-                invite_id: Option<String>,
-                error: Option<Value>,
-            }
             let ctx = self.scoped_context(scope)?;
             let request = query(
                 &ctx,
@@ -492,30 +404,29 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 INVITE,
                 json!({ "workspaceId": workspace_id, "emails": emails }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            if data.invite_members.len() != emails.len() {
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let entries = req_array(as_object(&data)?, "inviteMembers")?;
+            if entries.len() != emails.len() {
                 return Err(protocol("Invitation results do not match the request"));
             }
             let now_ms = self.now_ms;
-            Ok(data
-                .invite_members
-                .into_iter()
-                .map(|entry| {
-                    let status = match (entry.invite_id, entry.error) {
-                        (_, Some(error)) if !error.is_null() => {
-                            InviteEntryStatus::Failed(entry_error(&error, now_ms))
-                        }
+            entries
+                .iter()
+                .map(|item| {
+                    let entry = as_object(item)?;
+                    let email = req_string(entry, "email")?;
+                    let invite_id = opt_string(entry, "inviteId")?;
+                    let error = opt_value(entry, "error");
+                    let status = match (invite_id, error) {
+                        (_, Some(error)) => InviteEntryStatus::Failed(entry_error(&error, now_ms)),
                         (Some(_), _) => InviteEntryStatus::Invited,
                         (None, _) => {
                             InviteEntryStatus::Failed(protocol("Invitation has no receipt"))
                         }
                     };
-                    InviteOutcome {
-                        email: entry.email,
-                        status,
-                    }
+                    Ok(InviteOutcome { email, status })
                 })
-                .collect())
+                .collect()
         })
     }
 
@@ -525,11 +436,6 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, Option<InviteLinkInfo>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Ws {
-                invite_link: Option<WireInviteLink>,
-            }
             let ctx = self.scoped_context(scope)?;
             let request = query(
                 &ctx,
@@ -537,10 +443,11 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 INVITE_LINK,
                 json!({ "id": workspace_id }),
             )?;
-            let data: Workspace<Ws> = self.graphql(&scope.origin, request).await?;
-            data.into_inner()?
-                .invite_link
-                .map(WireInviteLink::into_info)
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let ws = opt_object(as_object(&data)?, "workspace")?
+                .ok_or(RemoteError::PermissionRevoked)?;
+            opt_object(ws, "inviteLink")?
+                .map(decode_invite_link)
                 .transpose()
         })
     }
@@ -552,11 +459,6 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
         ttl: InviteLinkTtl,
     ) -> RemoteFuture<'a, InviteLinkInfo> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                create_invite_link: WireInviteLink,
-            }
             let expire_time = match ttl {
                 InviteLinkTtl::OneDay => "OneDay",
                 InviteLinkTtl::ThreeDays => "ThreeDays",
@@ -570,8 +472,8 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 CREATE_LINK,
                 json!({ "workspaceId": workspace_id, "expireTime": expire_time }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            data.create_invite_link.into_info()
+            let data = self.graphql_value(&scope.origin, request).await?;
+            decode_invite_link(req_object(as_object(&data)?, "createInviteLink")?)
         })
     }
 
@@ -588,7 +490,7 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 REVOKE_LINK,
                 json!({ "workspaceId": workspace_id }),
             )?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             // The server returns `false` when no link exists, which is the requested state.
             data["revokeInviteLink"]
                 .as_bool()

@@ -2,11 +2,15 @@ use affine_client::admin::{
     AdminError, AdminResult, AdminUser, ImportOutcome, NewUser, UserPage, UserPatch, UserQuery,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{ADMIN_FEATURE, errors::not_self};
-use crate::http::{CompatV027Adapter, RawHttpTransport, protocol};
+use crate::{
+    http::{CompatV027Adapter, RawHttpTransport, protocol},
+    json_decode::{
+        as_object, opt_bool, opt_string, req_bool, req_string, req_string_vec, val_array,
+    },
+};
 
 const LIST_USERS: &str = "query listUsers($filter: ListUserInput!) { users(filter: $filter) { id name email disabled features hasPassword emailVerified avatarUrl } usersCount(filter: $filter) }";
 const USER_BY_EMAIL: &str = "query getUserByEmail($email: String!) { userByEmail(email: $email) { id name email disabled features hasPassword emailVerified avatarUrl } }";
@@ -23,32 +27,20 @@ const SET_FEATURES: &str = "mutation updateAccountFeatures($userId: String!, $fe
 /// The web page that finishes a password change link.
 const PASSWORD_CALLBACK: &str = "/auth/changePassword";
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireUser {
-    id: String,
-    name: String,
-    email: String,
-    disabled: bool,
-    features: Vec<String>,
-    has_password: Option<bool>,
-    email_verified: bool,
-    avatar_url: Option<String>,
-}
-
-impl From<WireUser> for AdminUser {
-    fn from(user: WireUser) -> Self {
-        Self {
-            is_admin: user.features.iter().any(|feature| feature == ADMIN_FEATURE),
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            email_verified: user.email_verified,
-            has_password: user.has_password,
-            avatar_url: user.avatar_url,
-            disabled: user.disabled,
-        }
-    }
+fn decode_admin_user(value: &Value, what: &str) -> AdminResult<AdminUser> {
+    let err = || AdminError::from(protocol(what));
+    let obj = as_object(value).map_err(|_| err())?;
+    let features = req_string_vec(obj, "features").map_err(|_| err())?;
+    Ok(AdminUser {
+        is_admin: features.iter().any(|feature| feature == ADMIN_FEATURE),
+        id: req_string(obj, "id").map_err(|_| err())?,
+        name: req_string(obj, "name").map_err(|_| err())?,
+        email: req_string(obj, "email").map_err(|_| err())?,
+        email_verified: req_bool(obj, "emailVerified").map_err(|_| err())?,
+        has_password: opt_bool(obj, "hasPassword").map_err(|_| err())?,
+        avatar_url: opt_string(obj, "avatarUrl").map_err(|_| err())?,
+        disabled: req_bool(obj, "disabled").map_err(|_| err())?,
+    })
 }
 
 fn user_input(user: &NewUser) -> Value {
@@ -67,10 +59,6 @@ fn user_input(user: &NewUser) -> Value {
     Value::Object(input)
 }
 
-fn decode<D: for<'de> Deserialize<'de>>(value: Value, what: &str) -> AdminResult<D> {
-    serde_json::from_value(value).map_err(|_| AdminError::from(protocol(what)))
-}
-
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
     pub(super) async fn admin_list_users(
         &mut self,
@@ -84,16 +72,20 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         if query.admins_only() {
             filter["features"] = json!([ADMIN_FEATURE]);
         }
-        let mut data: Value = self
+        let data = self
             .admin_graphql(scope, "listUsers", LIST_USERS, json!({ "filter": filter }))
             .await?;
-        let users: Vec<WireUser> = decode(data["users"].take(), "Invalid user list")?;
+        let users = val_array(&data["users"])
+            .map_err(|_| AdminError::from(protocol("Invalid user list")))?
+            .iter()
+            .map(|item| decode_admin_user(item, "Invalid user list"))
+            .collect::<AdminResult<Vec<_>>>()?;
         let total_count = data["usersCount"]
             .as_u64()
             .and_then(|count| u32::try_from(count).ok())
             .ok_or_else(|| AdminError::from(protocol("Invalid user count")))?;
         Ok(UserPage {
-            users: users.into_iter().map(AdminUser::from).collect(),
+            users,
             total_count,
             // `0.27` servers do not report a seat limit for accounts.
             seat_limit: None,
@@ -105,7 +97,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         scope: &AccountScope,
         email: &str,
     ) -> AdminResult<Option<AdminUser>> {
-        let mut data: Value = self
+        let data = self
             .admin_graphql(
                 scope,
                 "getUserByEmail",
@@ -113,8 +105,10 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                 json!({ "email": email }),
             )
             .await?;
-        let user: Option<WireUser> = decode(data["userByEmail"].take(), "Invalid user")?;
-        Ok(user.map(AdminUser::from))
+        match data.get("userByEmail") {
+            None | Some(Value::Null) => Ok(None),
+            Some(user) => Ok(Some(decode_admin_user(user, "Invalid user")?)),
+        }
     }
 
     pub(super) async fn admin_create_user(
@@ -229,7 +223,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             return Ok(Vec::new());
         }
         let rows: Vec<Value> = users.iter().map(user_input).collect();
-        let mut data: Value = self
+        let data = self
             .admin_graphql(
                 scope,
                 "ImportUsers",
@@ -237,7 +231,8 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                 json!({ "input": { "users": rows } }),
             )
             .await?;
-        let results: Vec<Value> = decode(data["importUsers"].take(), "Invalid import result")?;
+        let results = val_array(&data["importUsers"])
+            .map_err(|_| AdminError::from(protocol("Invalid import result")))?;
         if results.len() != users.len() {
             return Err(AdminError::from(protocol(
                 "Import result has another length",

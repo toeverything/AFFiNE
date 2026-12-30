@@ -3,12 +3,14 @@ use affine_client::remote::{
     RemoteFuture, RemoteResult,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::http::{
-    CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql, protocol,
-    query, response_signals_auth,
+use crate::{
+    http::{
+        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql_value,
+        protocol, query, response_signals_auth,
+    },
+    json_decode::{as_object, opt_string, req_string},
 };
 
 const PUBLIC_USER: &str =
@@ -30,7 +32,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                     return Err(RemoteError::SessionExpired);
                 }
                 check_status(&response, self.now_ms)?;
-                let data: Value = decode_graphql(&response, self.now_ms)?;
+                let data = decode_graphql_value(&response, self.now_ms)?;
                 read_public_user(data.get("publicUserById"), id)
             };
             match read.await {
@@ -57,7 +59,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                     "docId": input.doc_id,
                 }),
             )?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             data.pointer("/workspace/doc/permissions/Doc_Users_Manage")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| protocol("Missing document user management permission"))
@@ -86,7 +88,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
                     }
                 }),
             )?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             match data.get("updateDocUserRole").and_then(Value::as_bool) {
                 Some(true) => Ok(()),
                 Some(false) => Err(RemoteError::PermissionRevoked),
@@ -129,28 +131,23 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
 }
 
 fn read_public_user(field: Option<&Value>, id: &str) -> RemoteResult<PublicUserLookup> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct User {
-        id: String,
-        name: Option<String>,
-        avatar_url: Option<String>,
-    }
     let Some(field) = field else {
         return Ok(PublicUserLookup::Unknown);
     };
     if field.is_null() {
         return Ok(PublicUserLookup::Removed);
     }
-    let value: User =
-        serde_json::from_value(field.clone()).map_err(|_| protocol("Invalid public user"))?;
-    if value.id != id {
+    let obj = as_object(field).map_err(|_| protocol("Invalid public user"))?;
+    let user_id = req_string(obj, "id").map_err(|_| protocol("Invalid public user"))?;
+    let name = opt_string(obj, "name").map_err(|_| protocol("Invalid public user"))?;
+    let avatar_url = opt_string(obj, "avatarUrl").map_err(|_| protocol("Invalid public user"))?;
+    if user_id != id {
         return Err(protocol("Public user ID does not match the request"));
     }
     Ok(PublicUserLookup::Found(PublicUser {
-        id: value.id,
-        name: value.name,
-        avatar_url: value.avatar_url,
+        id: user_id,
+        name,
+        avatar_url,
     }))
 }
 
@@ -170,7 +167,7 @@ fn read_mention_outcome(response: &RawHttpResponse, now_ms: i64) -> RemoteResult
         return Ok(MentionOutcome::DocAccessDenied);
     }
     check_status(response, now_ms)?;
-    let data: Value = decode_graphql(response, now_ms)?;
+    let data = decode_graphql_value(response, now_ms)?;
     let id = data
         .get("mentionUser")
         .and_then(Value::as_str)
@@ -214,7 +211,7 @@ mod tests {
                 "errors": [{"message":"Failed"}],
             }),
         );
-        assert!(decode_graphql::<Value>(&mixed_response, 0).is_err());
+        assert!(decode_graphql_value(&mixed_response, 0).is_err());
         Ok(())
     }
 

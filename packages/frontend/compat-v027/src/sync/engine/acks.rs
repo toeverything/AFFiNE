@@ -1,19 +1,111 @@
 use std::collections::BTreeMap;
 
+use affine_client::remote::RemoteResult;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
     DeferredAfterJoin, DeleteProtocol, DocLifecycleAction, DocLifecycleResponse, InFlightRequest,
     JoinSpaceBatchResponse, LoadDocResponse, PushDocUpdateResponse, SPACE_DOC_LIFECYCLE,
     SPACE_JOIN_BATCH, SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS, SPACE_PUSH_DOC_UPDATE,
-    SpaceSyncEngine, SpaceSyncEvent, SpaceSyncState, WebsocketResponse, handlers::deferred_doc_id,
+    SpaceSyncEngine, SpaceSyncEvent, SpaceSyncState, WebsocketErrorBody, WebsocketResponse,
+    handlers::deferred_doc_id,
+};
+use crate::{
+    http::protocol,
+    json_decode::{
+        as_object, default_bool, opt_bool, opt_string, opt_string_vec, opt_u16, opt_value,
+        req_bool, req_i64, req_string, req_u8,
+    },
 };
 
-#[derive(Deserialize)]
 struct DeleteDocAck {
     success: Option<bool>,
+}
+
+fn decode_ws_error(value: &Value) -> RemoteResult<WebsocketErrorBody> {
+    let obj = as_object(value)?;
+    Ok(WebsocketErrorBody {
+        status: opt_u16(obj, "status")?,
+        code: opt_string(obj, "code")?,
+        error_type: opt_string(obj, "type")?,
+        name: req_string(obj, "name")?,
+        message: req_string(obj, "message")?,
+        data: opt_value(obj, "data"),
+    })
+}
+
+fn decode_ws_response<T>(
+    payload: &Value,
+    decode_data: fn(&Value) -> RemoteResult<T>,
+) -> RemoteResult<WebsocketResponse<T>> {
+    let obj = as_object(payload)?;
+    if let Some(raw_data) = obj.get("data")
+        && let Ok(data) = decode_data(raw_data)
+    {
+        return Ok(WebsocketResponse::Ok { data });
+    }
+    if let Some(raw_error) = obj.get("error") {
+        return Ok(WebsocketResponse::Err {
+            error: decode_ws_error(raw_error)?,
+        });
+    }
+    Err(protocol("Invalid websocket response"))
+}
+
+fn decode_join_response(value: &Value) -> RemoteResult<JoinSpaceBatchResponse> {
+    let obj = as_object(value)?;
+    Ok(JoinSpaceBatchResponse {
+        client_id: req_string(obj, "clientId")?,
+        success: req_bool(obj, "success")?,
+        protocol_version: req_u8(obj, "protocolVersion")?,
+        client_version: opt_string(obj, "clientVersion")?,
+    })
+}
+
+fn decode_load_doc_response(value: &Value) -> RemoteResult<LoadDocResponse> {
+    let obj = as_object(value)?;
+    Ok(LoadDocResponse {
+        missing: req_string(obj, "missing")?,
+        state: req_string(obj, "state")?,
+        timestamp: req_i64(obj, "timestamp")?,
+    })
+}
+
+fn decode_push_response(value: &Value) -> RemoteResult<PushDocUpdateResponse> {
+    let obj = as_object(value)?;
+    Ok(PushDocUpdateResponse {
+        accepted: req_bool(obj, "accepted")?,
+        timestamp: req_i64(obj, "timestamp")?,
+        created: default_bool(obj, "created")?,
+    })
+}
+
+fn decode_timestamps_response(value: &Value) -> RemoteResult<BTreeMap<String, i64>> {
+    let obj = as_object(value)?;
+    let mut map = BTreeMap::new();
+    for (k, v) in obj {
+        let ts = v
+            .as_i64()
+            .ok_or_else(|| protocol("Expected JSON integer timestamp"))?;
+        map.insert(k.clone(), ts);
+    }
+    Ok(map)
+}
+
+fn decode_delete_ack(value: &Value) -> RemoteResult<DeleteDocAck> {
+    let obj = as_object(value)?;
+    Ok(DeleteDocAck {
+        success: opt_bool(obj, "success")?,
+    })
+}
+
+fn decode_lifecycle_response(value: &Value) -> RemoteResult<DocLifecycleResponse> {
+    let obj = as_object(value)?;
+    Ok(DocLifecycleResponse {
+        timestamp: req_i64(obj, "timestamp")?,
+        deleted_doc_ids: opt_string_vec(obj, "deletedDocIds")?,
+    })
 }
 
 impl SpaceSyncEngine {
@@ -31,7 +123,7 @@ impl SpaceSyncEngine {
 
         match request {
             InFlightRequest::InitialJoin { root_wire_id } => {
-                match serde_json::from_value::<WebsocketResponse<JoinSpaceBatchResponse>>(payload) {
+                match decode_ws_response(&payload, decode_join_response) {
                     Ok(WebsocketResponse::Ok { data })
                         if data.success
                             && data.protocol_version == self.config.protocol_version =>
@@ -76,83 +168,80 @@ impl SpaceSyncEngine {
             InFlightRequest::JoinDocs {
                 wire_doc_ids,
                 deferred,
-            } => {
-                match serde_json::from_value::<WebsocketResponse<JoinSpaceBatchResponse>>(payload) {
-                    Ok(WebsocketResponse::Ok { data })
-                        if data.success
-                            && data.protocol_version == self.config.protocol_version =>
+            } => match decode_ws_response(&payload, decode_join_response) {
+                Ok(WebsocketResponse::Ok { data })
+                    if data.success && data.protocol_version == self.config.protocol_version =>
+                {
+                    let mut local_ids = Vec::with_capacity(wire_doc_ids.len());
+                    let mut left = Vec::new();
+                    for wire_id in wire_doc_ids {
+                        self.subscription_retries.remove(&wire_id);
+                        if self.left_doc_ids.contains(&wire_id) {
+                            self.joined_doc_ids.insert(wire_id.clone());
+                            left.push(wire_id);
+                        } else if let Some(delete) = self.active_delete_for_wire_mut(&wire_id) {
+                            delete.joined = true;
+                        } else {
+                            local_ids.push(self.id_converter.local_storage_key(&wire_id));
+                            self.joined_doc_ids.insert(wire_id);
+                        }
+                    }
+                    if !local_ids.is_empty() {
+                        self.events
+                            .push(SpaceSyncEvent::DocsJoined { doc_ids: local_ids });
+                    }
+                    if let Some(next_op) = deferred {
+                        self.run_deferred_after_join(next_op, now_ms);
+                    }
+                    for id in &left {
+                        self.joined_doc_ids.remove(id);
+                    }
+                    let _ = self.leave_wire_docs(&left, now_ms);
+                    if self.state == SpaceSyncState::Ready
+                        && !self.waiting_for_id_converter
+                        && self.next_offline_retry_at_ms.is_none()
                     {
-                        let mut local_ids = Vec::with_capacity(wire_doc_ids.len());
-                        let mut left = Vec::new();
-                        for wire_id in wire_doc_ids {
-                            self.subscription_retries.remove(&wire_id);
-                            if self.left_doc_ids.contains(&wire_id) {
-                                self.joined_doc_ids.insert(wire_id.clone());
-                                left.push(wire_id);
-                            } else if let Some(delete) = self.active_delete_for_wire_mut(&wire_id) {
-                                delete.joined = true;
-                            } else {
-                                local_ids.push(self.id_converter.local_storage_key(&wire_id));
-                                self.joined_doc_ids.insert(wire_id);
-                            }
-                        }
-                        if !local_ids.is_empty() {
-                            self.events
-                                .push(SpaceSyncEvent::DocsJoined { doc_ids: local_ids });
-                        }
-                        if let Some(next_op) = deferred {
-                            self.run_deferred_after_join(next_op, now_ms);
-                        }
-                        for id in &left {
-                            self.joined_doc_ids.remove(id);
-                        }
-                        let _ = self.leave_wire_docs(&left, now_ms);
-                        if self.state == SpaceSyncState::Ready
-                            && !self.waiting_for_id_converter
-                            && self.next_offline_retry_at_ms.is_none()
-                        {
-                            self.replay_offline_queue(now_ms);
-                        }
-                    }
-                    Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
-                        self.handle_join_permission_error(
-                            ack_id,
-                            &wire_doc_ids,
-                            deferred,
-                            error,
-                            now_ms,
-                        );
-                    }
-                    Ok(WebsocketResponse::Err { error }) => {
-                        let delay = error.rate_limit_delay_ms();
-                        self.schedule_subscription_retry(&wire_doc_ids, now_ms, delay);
-                        let doc_id = deferred_doc_id(deferred.as_ref());
-                        if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
-                            self.shelve_push_for_retry(entry, delay, now_ms);
-                        }
-                        self.emit_server_request_failed(SPACE_JOIN_BATCH, doc_id, error);
-                    }
-                    _ => {
-                        self.schedule_subscription_retry(&wire_doc_ids, now_ms, None);
-                        let doc_id = deferred_doc_id(deferred.as_ref());
-                        if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
-                            self.shelve_push_for_retry(entry, None, now_ms);
-                        }
-                        self.emit_request_failed(
-                            SPACE_JOIN_BATCH,
-                            doc_id,
-                            "INVALID_RESPONSE".into(),
-                            "space:join-batch rejected".into(),
-                        );
+                        self.replay_offline_queue(now_ms);
                     }
                 }
-            }
+                Ok(WebsocketResponse::Err { error }) if error.is_permission_revoked() => {
+                    self.handle_join_permission_error(
+                        ack_id,
+                        &wire_doc_ids,
+                        deferred,
+                        error,
+                        now_ms,
+                    );
+                }
+                Ok(WebsocketResponse::Err { error }) => {
+                    let delay = error.rate_limit_delay_ms();
+                    self.schedule_subscription_retry(&wire_doc_ids, now_ms, delay);
+                    let doc_id = deferred_doc_id(deferred.as_ref());
+                    if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
+                        self.shelve_push_for_retry(entry, delay, now_ms);
+                    }
+                    self.emit_server_request_failed(SPACE_JOIN_BATCH, doc_id, error);
+                }
+                _ => {
+                    self.schedule_subscription_retry(&wire_doc_ids, now_ms, None);
+                    let doc_id = deferred_doc_id(deferred.as_ref());
+                    if let Some(DeferredAfterJoin::PushDocUpdate { entry, .. }) = deferred {
+                        self.shelve_push_for_retry(entry, None, now_ms);
+                    }
+                    self.emit_request_failed(
+                        SPACE_JOIN_BATCH,
+                        doc_id,
+                        "INVALID_RESPONSE".into(),
+                        "space:join-batch rejected".into(),
+                    );
+                }
+            },
             InFlightRequest::LoadDoc {
                 doc_id,
                 wire_doc_id,
                 state_vector,
                 retried_not_in_space,
-            } => match serde_json::from_value::<WebsocketResponse<LoadDocResponse>>(payload) {
+            } => match decode_ws_response(&payload, decode_load_doc_response) {
                 Ok(WebsocketResponse::Ok { data }) => {
                     match (BASE64.decode(&data.missing), BASE64.decode(&data.state)) {
                         (Ok(missing), Ok(state)) => {
@@ -209,7 +298,7 @@ impl SpaceSyncEngine {
                 wire_doc_id,
                 retried_not_in_space,
             } => {
-                match serde_json::from_value::<WebsocketResponse<PushDocUpdateResponse>>(payload) {
+                match decode_ws_response(&payload, decode_push_response) {
                     Ok(WebsocketResponse::Ok { data }) if data.accepted => {
                         self.offline_retry_attempts = 0;
                         self.events.push(SpaceSyncEvent::DocUpdatePushed {
@@ -276,7 +365,7 @@ impl SpaceSyncEngine {
                 }
             }
             InFlightRequest::LoadDocTimestamps => {
-                match serde_json::from_value::<WebsocketResponse<BTreeMap<String, i64>>>(payload) {
+                match decode_ws_response(&payload, decode_timestamps_response) {
                     Ok(WebsocketResponse::Ok { data }) => {
                         let mut normalized = BTreeMap::new();
                         for (wire_id, ts) in data {
@@ -329,31 +418,27 @@ impl SpaceSyncEngine {
     ) {
         let op = protocol.op();
         match protocol {
-            DeleteProtocol::V1 => {
-                match serde_json::from_value::<WebsocketResponse<DeleteDocAck>>(payload) {
-                    Ok(WebsocketResponse::Ok { data }) => match data.success {
-                        Some(true) => self.acknowledge_deleted_doc(doc_id, now_ms),
-                        Some(false) => {
-                            self.emit_request_failed(
-                                op,
-                                Some(doc_id.clone()),
-                                "DELETE_REJECTED".into(),
-                                "The server rejected deletion".into(),
-                            );
-                            self.restore_failed_delete(&doc_id, now_ms);
-                        }
-                        None => self.reject_invalid_delete_ack(
+            DeleteProtocol::V1 => match decode_ws_response(&payload, decode_delete_ack) {
+                Ok(WebsocketResponse::Ok { data }) => match data.success {
+                    Some(true) => self.acknowledge_deleted_doc(doc_id, now_ms),
+                    Some(false) => {
+                        self.emit_request_failed(
                             op,
-                            doc_id,
-                            "Missing deletion result".into(),
-                        ),
-                    },
-                    Ok(WebsocketResponse::Err { error }) => {
-                        self.handle_delete_error(op, doc_id, error, now_ms);
+                            Some(doc_id.clone()),
+                            "DELETE_REJECTED".into(),
+                            "The server rejected deletion".into(),
+                        );
+                        self.restore_failed_delete(&doc_id, now_ms);
                     }
-                    Err(err) => self.reject_invalid_delete_ack(op, doc_id, err.to_string()),
+                    None => {
+                        self.reject_invalid_delete_ack(op, doc_id, "Missing deletion result".into())
+                    }
+                },
+                Ok(WebsocketResponse::Err { error }) => {
+                    self.handle_delete_error(op, doc_id, error, now_ms);
                 }
-            }
+                Err(err) => self.reject_invalid_delete_ack(op, doc_id, err.to_string()),
+            },
             DeleteProtocol::V2 => {
                 self.handle_doc_lifecycle_ack(doc_id, DocLifecycleAction::Delete, payload, now_ms);
             }
@@ -367,7 +452,7 @@ impl SpaceSyncEngine {
         payload: Value,
         now_ms: i64,
     ) {
-        match serde_json::from_value::<WebsocketResponse<DocLifecycleResponse>>(payload) {
+        match decode_ws_response(&payload, decode_lifecycle_response) {
             Ok(WebsocketResponse::Ok { data }) => {
                 if lifecycle == DocLifecycleAction::Delete {
                     let deleted_docs: Vec<_> = std::iter::once(doc_id.clone())

@@ -11,6 +11,7 @@ pub mod client_auth;
 mod comments;
 mod history;
 pub mod http;
+mod json_decode;
 mod license;
 mod link_preview;
 mod members;

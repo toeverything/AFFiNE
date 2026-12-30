@@ -4,14 +4,19 @@ use serde_json::Value;
 use super::awareness::{BROADCAST_AWARENESS, COLLECT_AWARENESS};
 use super::opaque::is_reserved_event;
 use super::{
-    BroadcastDocInvalidationMessage, BroadcastDocUpdatesMessage, DeferredAfterJoin, EngineIoOutput,
-    InFlightRequest, JoinSpaceBatchEntry, JoinSpaceBatchMessage, LoadDocMessage,
-    OfflinePendingUpdate, PendingAck, SPACE_BROADCAST_DOC_INVALIDATION,
+    DeferredAfterJoin, EngineIoOutput, InFlightRequest, JoinSpaceBatchEntry, JoinSpaceBatchMessage,
+    LoadDocMessage, OfflinePendingUpdate, PendingAck, SPACE_BROADCAST_DOC_INVALIDATION,
     SPACE_BROADCAST_DOC_UPDATES, SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH, SPACE_LOAD_DOC,
     SPACE_LOAD_DOC_TIMESTAMPS, SocketIoEvent, SpaceSyncEngine, SpaceSyncEvent, SpaceSyncOutbound,
     SpaceSyncState, SpaceType,
 };
-use crate::error::StoreResult;
+use crate::{
+    error::StoreResult,
+    json_decode::{
+        as_object, opt_bool, opt_i64, opt_string, req_i64, req_space_type, req_str, req_string,
+        req_string_vec,
+    },
+};
 
 impl SpaceSyncEngine {
     pub(super) fn send_join_docs_batch(
@@ -218,18 +223,34 @@ impl SpaceSyncEngine {
     fn handle_server_event(&mut self, name: &str, payload: Value, ack_id: Option<u64>) {
         match name {
             SPACE_BROADCAST_DOC_UPDATES => {
-                if let Ok(msg) = serde_json::from_value::<BroadcastDocUpdatesMessage>(payload) {
-                    if msg.space_type != self.config.space_type
-                        || msg.space_id != self.config.space_id
-                    {
+                if let Ok(obj) = as_object(&payload)
+                    && let (
+                        Ok(space_type),
+                        Ok(space_id),
+                        Ok(wire_doc_id),
+                        Ok(updates),
+                        Ok(timestamp),
+                        Ok(editor),
+                        Ok(_compressed),
+                    ) = (
+                        req_space_type(obj, "spaceType"),
+                        req_str(obj, "spaceId"),
+                        req_string(obj, "docId"),
+                        req_string_vec(obj, "updates"),
+                        req_i64(obj, "timestamp"),
+                        opt_string(obj, "editor"),
+                        opt_bool(obj, "compressed"),
+                    )
+                {
+                    if space_type != self.config.space_type || space_id != self.config.space_id {
                         return;
                     }
-                    let doc_id = self.id_converter.local_storage_key(&msg.doc_id);
-                    if self.id_converter.legacy_storage_key(&doc_id) != msg.doc_id {
+                    let doc_id = self.id_converter.local_storage_key(&wire_doc_id);
+                    if self.id_converter.legacy_storage_key(&doc_id) != wire_doc_id {
                         return;
                     }
-                    let mut decoded = Vec::with_capacity(msg.updates.len());
-                    for encoded in msg.updates {
+                    let mut decoded = Vec::with_capacity(updates.len());
+                    for encoded in updates {
                         if let Ok(bytes) = BASE64.decode(encoded) {
                             decoded.push(bytes);
                         }
@@ -237,22 +258,26 @@ impl SpaceSyncEngine {
                     self.events.push(SpaceSyncEvent::RemoteDocUpdates {
                         doc_id,
                         updates: decoded,
-                        timestamp: msg.timestamp,
-                        editor: msg.editor,
+                        timestamp,
+                        editor,
                     });
                 }
             }
             SPACE_BROADCAST_DOC_INVALIDATION => {
-                if let Ok(msg) = serde_json::from_value::<BroadcastDocInvalidationMessage>(payload)
+                if let Ok(obj) = as_object(&payload)
+                    && let (Ok(space_type), Ok(space_id), Ok(timestamp), Ok(inventory_changed)) = (
+                        req_space_type(obj, "spaceType"),
+                        req_str(obj, "spaceId"),
+                        opt_i64(obj, "timestamp"),
+                        opt_bool(obj, "inventoryChanged"),
+                    )
                 {
-                    if msg.space_type != self.config.space_type
-                        || msg.space_id != self.config.space_id
-                    {
+                    if space_type != self.config.space_type || space_id != self.config.space_id {
                         return;
                     }
                     self.events.push(SpaceSyncEvent::DocInvalidated {
-                        timestamp: msg.timestamp,
-                        inventory_changed: msg.inventory_changed.unwrap_or(false),
+                        timestamp,
+                        inventory_changed: inventory_changed.unwrap_or(false),
                     });
                 }
             }
@@ -791,6 +816,39 @@ mod tests {
                 connect_rejected: false,
                 ..
             }]
+        ));
+    }
+
+    #[test]
+    fn broadcast_doc_updates_rejects_non_bool_compressed() {
+        let mut engine = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws", false),
+            IdConverter::new("ws"),
+        );
+        engine.connect(1_000);
+        engine.on_ws_open(1_005);
+        engine.on_ws_text(OPEN, 1_010).unwrap();
+        let _ = engine.drain_events();
+
+        // Non-boolean `compressed` values must be silently dropped without emitting RemoteDocUpdates.
+        for bad in [
+            r#"42["space:broadcast-doc-updates",{"spaceType":"workspace","spaceId":"ws","docId":"doc-1","updates":["AQID"],"timestamp":100,"compressed":"false"}]"#,
+            r#"42["space:broadcast-doc-updates",{"spaceType":"workspace","spaceId":"ws","docId":"doc-1","updates":["AQID"],"timestamp":100,"compressed":1}]"#,
+            r#"42["space:broadcast-doc-updates",{"spaceType":"workspace","spaceId":"ws","docId":"doc-1","updates":["AQID"],"timestamp":100,"compressed":{}}]"#,
+        ] {
+            engine.on_ws_text(bad, 1_020).unwrap();
+            assert!(
+                engine.drain_events().is_empty(),
+                "invalid compressed payload must not emit RemoteDocUpdates: {bad}"
+            );
+        }
+
+        // Valid boolean `compressed: true` (matching parent BroadcastDocUpdatesMessage) still emits.
+        let ok_msg = r#"42["space:broadcast-doc-updates",{"spaceType":"workspace","spaceId":"ws","docId":"doc-1","updates":["AQID"],"timestamp":100,"compressed":true}]"#;
+        engine.on_ws_text(ok_msg, 1_030).unwrap();
+        assert!(matches!(
+            engine.drain_events().as_slice(),
+            [SpaceSyncEvent::RemoteDocUpdates { doc_id, timestamp: 100, .. }] if doc_id == "doc-1"
         ));
     }
 }

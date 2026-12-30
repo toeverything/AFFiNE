@@ -19,13 +19,16 @@ use affine_client::{
     remote::ServerDeployment,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use self::errors::{Refine, admin_checked, not_self};
 use crate::{
     billing::{WireLicense, decode_server_license, is_missing_graphql_field},
-    http::{CompatV027Adapter, RawHttpTransport, decode_graphql, protocol, query},
+    http::{CompatV027Adapter, RawHttpTransport, decode_graphql_value, protocol, query},
+    json_decode::{
+        as_object, default_string_vec, opt_object, opt_str, req_bool, req_f64, req_object, req_str,
+        req_string, req_string_vec, req_u32, val_array,
+    },
     members::parse_time_ms,
     probe_api::decode_server_deployment,
 };
@@ -56,38 +59,43 @@ fn signing_key_conflict(error: &errors::ServerError<'_>) -> Option<AdminError> {
         .then(|| AdminError::Conflict(error.message.to_owned()))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireSigningKey {
-    id: String,
-    status: String,
-    source: String,
-    created_at: Option<String>,
-    retired_at: Option<String>,
-    verify_until: Option<String>,
-    can_delete: bool,
-}
-
-fn signing_keys(keys: Vec<WireSigningKey>) -> AdminResult<SigningKeysSummary> {
-    let keys = keys
-        .into_iter()
-        .map(|key| {
+fn decode_signing_keys(value: &Value) -> AdminResult<SigningKeysSummary> {
+    let items = val_array(value).map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+    let keys = items
+        .iter()
+        .map(|item| {
+            let obj =
+                as_object(item).map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+            let id = req_string(obj, "id")
+                .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+            let raw_status = req_str(obj, "status")
+                .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+            let raw_source = req_str(obj, "source")
+                .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+            let created_at = opt_str(obj, "createdAt")
+                .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+            let retired_at = opt_str(obj, "retiredAt")
+                .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+            let verify_until = opt_str(obj, "verifyUntil")
+                .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
+            let can_delete = req_bool(obj, "canDelete")
+                .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
             Ok(SigningKey {
-                status: match key.status.as_str() {
+                status: match raw_status {
                     "active" => SigningKeyStatus::Active,
                     "retiring" => SigningKeyStatus::Retiring,
                     _ => return Err(AdminError::from(protocol("Unknown signing key status"))),
                 },
-                source: match key.source.as_str() {
+                source: match raw_source {
                     "auto" => SigningKeySource::Auto,
                     "admin" => SigningKeySource::Admin,
                     _ => return Err(AdminError::from(protocol("Unknown signing key source"))),
                 },
-                created_at_ms: optional_time(key.created_at.as_deref())?,
-                retired_at_ms: optional_time(key.retired_at.as_deref())?,
-                verify_until_ms: optional_time(key.verify_until.as_deref())?,
-                can_delete: key.can_delete,
-                id: key.id,
+                created_at_ms: optional_time(created_at)?,
+                retired_at_ms: optional_time(retired_at)?,
+                verify_until_ms: optional_time(verify_until)?,
+                can_delete,
+                id,
             })
         })
         .collect::<AdminResult<_>>()?;
@@ -97,26 +105,26 @@ fn signing_keys(keys: Vec<WireSigningKey>) -> AdminResult<SigningKeysSummary> {
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
     /// Send one administration query with the credentials of `scope`. `refine` reads the
     /// server errors of this operation.
-    async fn admin_graphql_with<D: serde::de::DeserializeOwned>(
+    async fn admin_graphql_with(
         &mut self,
         scope: &AccountScope,
         (operation, document, variables): (&str, &str, Value),
         refine: Option<Refine<'_>>,
-    ) -> AdminResult<D> {
+    ) -> AdminResult<Value> {
         let context = self.scoped_context(scope)?;
         let request = query(&context, operation, document, variables)?;
         let response = self.send(&scope.origin, request).await?;
         admin_checked(&response, self.now_ms, refine)?;
-        decode_graphql(&response, self.now_ms).map_err(AdminError::from)
+        decode_graphql_value(&response, self.now_ms).map_err(AdminError::from)
     }
 
-    async fn admin_graphql<D: serde::de::DeserializeOwned>(
+    async fn admin_graphql(
         &mut self,
         scope: &AccountScope,
         operation: &str,
         document: &str,
         variables: Value,
-    ) -> AdminResult<D> {
+    ) -> AdminResult<Value> {
         self.admin_graphql_with(scope, (operation, document, variables), None)
             .await
     }
@@ -128,42 +136,33 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         document: &str,
         variables: Value,
     ) -> AdminResult<SigningKeysSummary> {
-        let mut data: Value = self
+        let data = self
             .admin_graphql_with(
                 scope,
                 (operation, document, variables),
                 Some(&signing_key_conflict),
             )
             .await?;
-        let keys = serde_json::from_value(data[operation].take())
-            .map_err(|_| AdminError::from(protocol("Invalid signing keys")))?;
-        signing_keys(keys)
+        decode_signing_keys(&data[operation])
     }
 }
 
 impl<T: RawHttpTransport> AdminPort for CompatV027Adapter<T> {
     fn viewer<'a>(&'a mut self, scope: &'a AccountScope) -> AdminFuture<'a, AdminViewer> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                current_user: Option<User>,
-            }
-            #[derive(Deserialize)]
-            struct User {
-                id: String,
-                features: Vec<String>,
-            }
-            let data: Data = self
+            let data = self
                 .admin_graphql(scope, "getCurrentUserFeatures", VIEWER, json!({}))
                 .await?;
-            let user = data
-                .current_user
-                .filter(|user| user.id == scope.user_id)
-                .ok_or(AdminError::SessionExpired)?;
+            let user =
+                opt_object(as_object(&data)?, "currentUser")?.ok_or(AdminError::SessionExpired)?;
+            let id = req_string(user, "id")?;
+            let features = req_string_vec(user, "features")?;
+            if id != scope.user_id {
+                return Err(AdminError::SessionExpired);
+            }
             Ok(AdminViewer {
-                is_admin: user.features.iter().any(|feature| feature == ADMIN_FEATURE),
-                user_id: user.id,
+                is_admin: features.iter().any(|feature| feature == ADMIN_FEATURE),
+                user_id: id,
             })
         })
     }
@@ -295,29 +294,7 @@ impl<T: RawHttpTransport> AdminPort for CompatV027Adapter<T> {
         scope: &'a AccountScope,
     ) -> AdminFuture<'a, MailDeliverySummary> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                admin_mail_deliveries: Deliveries,
-            }
-            #[derive(Deserialize)]
-            struct Deliveries {
-                summary: Summary,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Summary {
-                total: u32,
-                sent: u32,
-                failed: u32,
-                skipped: u32,
-                canceled: u32,
-                queued: u32,
-                sending: u32,
-                retry_wait: u32,
-                success_rate: f64,
-            }
-            let data: Data = self
+            let data = self
                 .admin_graphql(
                     scope,
                     "adminMailDeliveries",
@@ -325,18 +302,19 @@ impl<T: RawHttpTransport> AdminPort for CompatV027Adapter<T> {
                     json!({ "input": { "hours": MAIL_WINDOW_HOURS } }),
                 )
                 .await?;
-            let summary = data.admin_mail_deliveries.summary;
+            let deliveries = req_object(as_object(&data)?, "adminMailDeliveries")?;
+            let summary = req_object(deliveries, "summary")?;
             Ok(MailDeliverySummary {
                 window_hours: MAIL_WINDOW_HOURS,
-                total: summary.total,
-                sent: summary.sent,
-                failed: summary.failed,
-                skipped: summary.skipped,
-                canceled: summary.canceled,
-                queued: summary.queued,
-                sending: summary.sending,
-                retry_wait: summary.retry_wait,
-                success_rate: summary.success_rate.clamp(0.0, 1.0),
+                total: req_u32(summary, "total")?,
+                sent: req_u32(summary, "sent")?,
+                failed: req_u32(summary, "failed")?,
+                skipped: req_u32(summary, "skipped")?,
+                canceled: req_u32(summary, "canceled")?,
+                queued: req_u32(summary, "queued")?,
+                sending: req_u32(summary, "sending")?,
+                retry_wait: req_u32(summary, "retryWait")?,
+                success_rate: req_f64(summary, "successRate")?.clamp(0.0, 1.0),
             })
         })
     }
@@ -376,47 +354,21 @@ impl<T: RawHttpTransport> AdminPort for CompatV027Adapter<T> {
 
     fn about<'a>(&'a mut self, scope: &'a AccountScope) -> AdminFuture<'a, ServerAbout> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                server_config: Config,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Config {
-                version: String,
-                #[serde(rename = "type")]
-                kind: String,
-                #[serde(default)]
-                features: Vec<String>,
-                available_upgrade: Option<Release>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Release {
-                version: String,
-                url: String,
-                changelog: String,
-                published_at: Option<String>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct InstanceLicenseData {
-                #[serde(default)]
-                instance_license: Option<WireLicense>,
-            }
-            let data: Data = self
+            let data = self
                 .admin_graphql(scope, "adminServerConfig", ABOUT, json!({}))
                 .await?;
-            let config = data.server_config;
-            let deployment = decode_server_deployment(&config.kind).ok();
-            let is_free_oss = config.features.iter().any(|f| f == "SelfhostedOss");
-            let available_upgrade = match config.available_upgrade {
+            let config = req_object(as_object(&data)?, "serverConfig")?;
+            let server_version = req_string(config, "version")?;
+            let kind = req_str(config, "type")?;
+            let features = default_string_vec(config, "features")?;
+            let deployment = decode_server_deployment(kind).ok();
+            let is_free_oss = features.iter().any(|f| f == "SelfhostedOss");
+            let available_upgrade = match opt_object(config, "availableUpgrade")? {
                 Some(release) => Some(ServerRelease {
-                    published_at_ms: optional_time(release.published_at.as_deref())?,
-                    version: release.version,
-                    url: release.url,
-                    changelog: release.changelog,
+                    published_at_ms: optional_time(opt_str(release, "publishedAt")?)?,
+                    version: req_string(release, "version")?,
+                    url: req_string(release, "url")?,
+                    changelog: req_string(release, "changelog")?,
                 }),
                 None => None,
             };
@@ -443,10 +395,9 @@ impl<T: RawHttpTransport> AdminPort for CompatV027Adapter<T> {
                     None
                 } else {
                     admin_checked(&response, self.now_ms, None)?;
-                    let license_data: InstanceLicenseData = decode_graphql(&response, self.now_ms)?;
-                    license_data
-                        .instance_license
-                        .map(decode_server_license)
+                    let license_data = decode_graphql_value(&response, self.now_ms)?;
+                    opt_object(as_object(&license_data)?, "instanceLicense")?
+                        .map(|obj| WireLicense::decode_obj(obj).and_then(decode_server_license))
                         .transpose()?
                 }
             } else {
@@ -454,7 +405,7 @@ impl<T: RawHttpTransport> AdminPort for CompatV027Adapter<T> {
             };
             Ok(ServerAbout {
                 deployment,
-                server_version: config.version,
+                server_version,
                 available_upgrade,
                 license,
             })

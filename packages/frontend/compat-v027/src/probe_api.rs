@@ -3,12 +3,14 @@ use affine_client::remote::{
     ServerProbe, ServerProbePort, ensure_supported_server_version,
 };
 use affine_store::CanonicalOrigin;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    api_client::GraphqlResponse,
-    http::{CompatV027Adapter, RawHttpTransport, check_status, decode_graphql, protocol, query},
+    http::{
+        CompatV027Adapter, RawHttpTransport, check_status, decode_graphql_envelope,
+        decode_graphql_value, protocol, query,
+    },
+    json_decode::{as_object, req_field},
 };
 
 pub(crate) const SERVER_CONFIG: &str = "query serverConfig { serverConfig { version baseUrl name features type initialized credentialsRequirement { password { minLength maxLength } } } }";
@@ -39,12 +41,6 @@ fn is_missing_version_field(message: &str) -> bool {
         && matches!(named_type, Some(&("ServerConfigType" | "ServerConfig")))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ServerConfigData {
-    server_config: Value,
-}
-
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
     pub(crate) async fn server_config(
         &mut self,
@@ -58,7 +54,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         // Only HTTP 200 and 400 carry GraphQL schema validation failures; 5xx and other HTTP
         // errors must flow through `check_status` as transient or protocol errors.
         if matches!(response.status, 200 | 400)
-            && let Ok(envelope) = serde_json::from_slice::<GraphqlResponse<Value>>(&response.body)
+            && let Ok(envelope) = decode_graphql_envelope(&response.body)
             && envelope
                 .errors
                 .iter()
@@ -67,8 +63,8 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
             return Err(RemoteError::UnsupportedServerVersion);
         }
         check_status(&response, self.now_ms)?;
-        let data: ServerConfigData = decode_graphql(&response, self.now_ms)?;
-        Ok(data.server_config)
+        let data = decode_graphql_value(&response, self.now_ms)?;
+        Ok(req_field(as_object(&data)?, "serverConfig")?.clone())
     }
 }
 

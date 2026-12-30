@@ -4,16 +4,16 @@ use affine_client::remote::{
     validate_workspace_id,
 };
 use affine_store::{AccountScope, CanonicalOrigin};
-use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
     api_client::{ApiHttpRequest, GraphqlRequest},
     billing::{WireLicense, decode_license},
     http::{
-        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql,
+        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql_value,
         multipart, protocol, query,
     },
+    json_decode::{as_object, req_object},
 };
 
 const ACTIVATE_LICENSE: &str = "mutation activateLicense($workspaceId: String!, $license: String!) { activateLicense(workspaceId: $workspaceId, license: $license) { expiredAt installedAt quantity recurring validatedAt variant } }";
@@ -60,17 +60,17 @@ fn extract_license_error(response: &RawHttpResponse) -> Option<LicenseMutationEr
 }
 
 impl<T: RawHttpTransport> CompatV027Adapter<T> {
-    async fn license_graphql<D: DeserializeOwned>(
+    async fn license_graphql(
         &mut self,
         origin: &CanonicalOrigin,
         request: ApiHttpRequest,
-    ) -> LicenseMutationResult<D> {
+    ) -> LicenseMutationResult<Value> {
         let response = self.send(origin, request).await?;
         if let Some(err) = extract_license_error(&response) {
             return Err(err);
         }
         check_status(&response, self.now_ms)?;
-        Ok(decode_graphql(&response, self.now_ms)?)
+        Ok(decode_graphql_value(&response, self.now_ms)?)
     }
 }
 
@@ -82,11 +82,6 @@ impl<T: RawHttpTransport> LicensePort for CompatV027Adapter<T> {
         license_key: &'a str,
     ) -> LicenseMutationFuture<'a, WorkspaceLicense> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                activate_license: WireLicense,
-            }
             let workspace_id = validate_workspace_id(workspace_id)?;
             let license_key = validate_license_key(license_key)?;
             let ctx = self.scoped_context(scope)?;
@@ -96,8 +91,9 @@ impl<T: RawHttpTransport> LicensePort for CompatV027Adapter<T> {
                 ACTIVATE_LICENSE,
                 json!({ "workspaceId": workspace_id, "license": license_key }),
             )?;
-            let data: Data = self.license_graphql(&scope.origin, request).await?;
-            Ok(decode_license(data.activate_license)?)
+            let data = self.license_graphql(&scope.origin, request).await?;
+            let wire = WireLicense::decode_obj(req_object(as_object(&data)?, "activateLicense")?)?;
+            Ok(decode_license(wire)?)
         })
     }
 
@@ -109,11 +105,6 @@ impl<T: RawHttpTransport> LicensePort for CompatV027Adapter<T> {
         license_bytes: &'a [u8],
     ) -> LicenseMutationFuture<'a, WorkspaceLicense> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                install_license: WireLicense,
-            }
             let workspace_id = validate_workspace_id(workspace_id)?;
             validate_license_file(license_bytes)?;
             let filename = sanitize_license_filename(filename);
@@ -130,8 +121,9 @@ impl<T: RawHttpTransport> LicensePort for CompatV027Adapter<T> {
                 "application/octet-stream",
                 license_bytes,
             )?;
-            let data: Data = self.license_graphql(&scope.origin, request).await?;
-            Ok(decode_license(data.install_license)?)
+            let data = self.license_graphql(&scope.origin, request).await?;
+            let wire = WireLicense::decode_obj(req_object(as_object(&data)?, "installLicense")?)?;
+            Ok(decode_license(wire)?)
         })
     }
 
@@ -149,7 +141,7 @@ impl<T: RawHttpTransport> LicensePort for CompatV027Adapter<T> {
                 DEACTIVATE_LICENSE,
                 json!({ "workspaceId": workspace_id }),
             )?;
-            let data: Value = self.license_graphql(&scope.origin, request).await?;
+            let data = self.license_graphql(&scope.origin, request).await?;
             if data["deactivateLicense"].as_bool() != Some(true) {
                 return Err(LicenseMutationError::Remote(protocol(
                     "License deactivation has no receipt",

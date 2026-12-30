@@ -2,13 +2,13 @@ use affine_client::remote::{
     DocHistoryEntry, DocHistoryPage, DocHistoryPort, DocHistorySnapshot, RemoteError, RemoteFuture,
 };
 use affine_store::AccountScope;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     api_client::ApiHttpMethod,
     blob_api::encode_uri_component,
     http::{CompatV027Adapter, RawHttpTransport, protocol, query, rest, valid_path_segment},
+    json_decode::{as_object, opt_object, opt_string, req_array, req_string},
     members::parse_time_ms,
 };
 
@@ -28,25 +28,6 @@ impl<T: RawHttpTransport> DocHistoryPort for CompatV027Adapter<T> {
         take: u32,
     ) -> RemoteFuture<'a, DocHistoryPage> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Data {
-                workspace: Option<Ws>,
-            }
-            #[derive(Deserialize)]
-            struct Ws {
-                histories: Vec<History>,
-            }
-            #[derive(Deserialize)]
-            struct History {
-                timestamp: String,
-                editor: Option<Editor>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Editor {
-                name: Option<String>,
-                avatar_url: Option<String>,
-            }
             if before.is_some_and(|cursor| cursor.trim().is_empty()) {
                 return Err(protocol("Invalid history cursor"));
             }
@@ -63,23 +44,30 @@ impl<T: RawHttpTransport> DocHistoryPort for CompatV027Adapter<T> {
             }
             let ctx = self.scoped_context(scope)?;
             let request = query(&ctx, "listHistory", HISTORIES, variables)?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            let mut histories = data
-                .workspace
-                .ok_or(RemoteError::PermissionRevoked)?
-                .histories;
-            let has_more = histories.len() > take as usize;
-            histories.truncate(take as usize);
-            let entries = histories
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let ws = opt_object(as_object(&data)?, "workspace")?
+                .ok_or(RemoteError::PermissionRevoked)?;
+            let raw_histories = req_array(ws, "histories")?;
+            let has_more = raw_histories.len() > take as usize;
+            let mut validated = Vec::with_capacity(raw_histories.len().min(take as usize));
+            for (idx, item) in raw_histories.iter().enumerate() {
+                let h = as_object(item)?;
+                let timestamp = req_string(h, "timestamp")?;
+                let (editor_name, editor_avatar_url) = match opt_object(h, "editor")? {
+                    Some(ed) => (opt_string(ed, "name")?, opt_string(ed, "avatarUrl")?),
+                    None => (None, None),
+                };
+                if idx < take as usize {
+                    validated.push((timestamp, editor_name, editor_avatar_url));
+                }
+            }
+            let entries = validated
                 .into_iter()
-                .map(|history| {
-                    let (editor_name, editor_avatar_url) = history
-                        .editor
-                        .map_or((None, None), |editor| (editor.name, editor.avatar_url));
+                .map(|(timestamp, editor_name, editor_avatar_url)| {
                     Ok(DocHistoryEntry {
-                        timestamp_ms: parse_time_ms(&history.timestamp)?,
+                        timestamp_ms: parse_time_ms(&timestamp)?,
                         // The server reads its own timestamp text back without loss.
-                        opaque_version_token: history.timestamp,
+                        opaque_version_token: timestamp,
                         editor_name,
                         editor_avatar_url,
                     })
@@ -141,7 +129,7 @@ impl<T: RawHttpTransport> DocHistoryPort for CompatV027Adapter<T> {
                     "timestamp": entry.opaque_version_token,
                 }),
             )?;
-            let data: Value = self.graphql(&scope.origin, request).await?;
+            let data = self.graphql_value(&scope.origin, request).await?;
             let recovered = data["recoverDoc"]
                 .as_str()
                 .ok_or_else(|| protocol("History recovery has no receipt"))?;

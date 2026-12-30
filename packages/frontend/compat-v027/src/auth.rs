@@ -4,11 +4,11 @@
 
 use affine_store::address::ParsedUrl;
 use chrono::{Datelike, Timelike};
-use serde::Deserialize;
 
 use crate::{
     api_client::{AuthSessionMeta, AuthTokenPairResponse},
     error::{StoreError, StoreResult},
+    json_decode::{as_object, opt_str, parse_strict_json_str},
 };
 
 /// Supported schema version for persisted native token pairs (`StoredAuthTokenPair`).
@@ -31,12 +31,6 @@ pub const PERMANENT_AUTH_ERROR_CODES: &[&str] = &[
     "UNSUPPORTED_CLIENT_VERSION",
 ];
 
-#[derive(Debug, Deserialize)]
-struct AuthErrorPayload {
-    code: Option<String>,
-    name: Option<String>,
-}
-
 /// Return `true` when `code` is a permanent auth error requiring session cleanup.
 pub fn is_permanent_auth_error_code(code: &str) -> bool {
     PERMANENT_AUTH_ERROR_CODES.contains(&code)
@@ -45,11 +39,19 @@ pub fn is_permanent_auth_error_code(code: &str) -> bool {
 /// Return `true` when an auth server error JSON payload carries a permanent invalidation code
 /// in either `code` or `name`.
 pub fn auth_error_json_permanently_invalidates_session(error_json: &str) -> bool {
-    let Ok(payload) = serde_json::from_str::<AuthErrorPayload>(error_json) else {
+    let Ok(value) = parse_strict_json_str(error_json) else {
         return false;
     };
-    let code = payload.code.as_deref().or(payload.name.as_deref());
-    matches!(code, Some(c) if is_permanent_auth_error_code(c))
+    let Ok(obj) = as_object(&value) else {
+        return false;
+    };
+    let Ok(code) = opt_str(obj, "code") else {
+        return false;
+    };
+    let Ok(name) = opt_str(obj, "name") else {
+        return false;
+    };
+    matches!(code.or(name), Some(c) if is_permanent_auth_error_code(c))
 }
 
 /// Return `true` when `token_type` matches `"Bearer"` case-insensitively (RFC 6750 / OAuth2).

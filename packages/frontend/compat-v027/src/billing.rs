@@ -9,14 +9,16 @@ use affine_client::{
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
-    api_client::GraphqlResponse,
     http::{
-        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql,
-        protocol, query,
+        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status,
+        decode_graphql_envelope, decode_graphql_value, protocol, query,
+    },
+    json_decode::{
+        as_object, default_bool, opt_i64, opt_object, opt_str, opt_string, req_array, req_bool,
+        req_i64, req_object, req_str, req_string, req_string_vec,
     },
     members::parse_time_ms,
     probe_api::decode_server_capabilities,
@@ -32,43 +34,6 @@ const GET_LICENSE_V028: &str = "query getLicense($workspaceId: String!) { worksp
 const GET_LICENSE_V027: &str = "query getLicense($workspaceId: String!) { workspace(id: $workspaceId) { license { expiredAt installedAt quantity recurring validatedAt variant } } }";
 const CREATE_SELFHOST_CUSTOMER_PORTAL: &str = "mutation createSelfhostCustomerPortal($workspaceId: String!) { createSelfhostWorkspaceCustomerPortal(workspaceId: $workspaceId) }";
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WirePrice {
-    plan: String,
-    currency: String,
-    amount: Option<i64>,
-    yearly_amount: Option<i64>,
-    lifetime_amount: Option<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireSubscription {
-    plan: String,
-    recurring: String,
-    status: String,
-    start: String,
-    end: Option<String>,
-    next_bill_at: Option<String>,
-    canceled_at: Option<String>,
-    provider: Option<String>,
-    iap_store: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireInvoice {
-    status: String,
-    currency: String,
-    amount: i64,
-    created_at: String,
-    link: Option<String>,
-    last_payment_error: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct WireLicense {
     expired_at: Option<String>,
     installed_at: String,
@@ -76,14 +41,27 @@ pub(crate) struct WireLicense {
     recurring: String,
     validated_at: String,
     variant: Option<String>,
-    #[serde(default)]
     activation_mode: Option<String>,
-    #[serde(default)]
     scope: Option<String>,
-    #[serde(default)]
     organization: Option<String>,
-    #[serde(default)]
     read_only: bool,
+}
+
+impl WireLicense {
+    pub(crate) fn decode_obj(obj: &Map<String, Value>) -> RemoteResult<Self> {
+        Ok(Self {
+            expired_at: opt_string(obj, "expiredAt")?,
+            installed_at: req_string(obj, "installedAt")?,
+            quantity: req_i64(obj, "quantity")?,
+            recurring: req_string(obj, "recurring")?,
+            validated_at: req_string(obj, "validatedAt")?,
+            variant: opt_string(obj, "variant")?,
+            activation_mode: opt_string(obj, "activationMode")?,
+            scope: opt_string(obj, "scope")?,
+            organization: opt_string(obj, "organization")?,
+            read_only: default_bool(obj, "readOnly")?,
+        })
+    }
 }
 
 pub(crate) fn is_missing_graphql_field(
@@ -94,7 +72,7 @@ pub(crate) fn is_missing_graphql_field(
     if !matches!(response.status, 200 | 400) {
         return false;
     }
-    let Ok(envelope) = serde_json::from_slice::<GraphqlResponse<Value>>(&response.body) else {
+    let Ok(envelope) = decode_graphql_envelope(&response.body) else {
         return false;
     };
     if envelope.errors.is_empty() {
@@ -221,53 +199,62 @@ fn parse_price_cents(value: Option<i64>) -> RemoteResult<Option<u64>> {
         .transpose()
 }
 
-fn decode_subscription(wire: WireSubscription) -> RemoteResult<Option<SubscriptionInfo>> {
-    let Some(plan) = parse_cloud_plan(&wire.plan) else {
+fn decode_subscription_obj(obj: &Map<String, Value>) -> RemoteResult<Option<SubscriptionInfo>> {
+    let raw_plan = req_str(obj, "plan")?;
+    let recurring = req_str(obj, "recurring")?;
+    let status = req_str(obj, "status")?;
+    let start = req_str(obj, "start")?;
+    let end = opt_str(obj, "end")?;
+    let next_bill_at = opt_str(obj, "nextBillAt")?;
+    let canceled_at = opt_str(obj, "canceledAt")?;
+    let provider = opt_str(obj, "provider")?;
+    let iap_store = opt_str(obj, "iapStore")?;
+    let Some(plan) = parse_cloud_plan(raw_plan) else {
         return Ok(None);
     };
     Ok(Some(SubscriptionInfo {
         plan,
-        interval: parse_interval(&wire.recurring)?,
-        status: parse_subscription_status(&wire.status),
-        start_ms: parse_time_ms(&wire.start)?,
-        end_ms: wire.end.as_deref().map(parse_time_ms).transpose()?,
-        next_bill_ms: wire
-            .next_bill_at
-            .as_deref()
-            .map(parse_time_ms)
-            .transpose()?,
-        canceled_ms: wire.canceled_at.as_deref().map(parse_time_ms).transpose()?,
-        provider: parse_provider(wire.provider.as_deref(), wire.iap_store.as_deref()),
+        interval: parse_interval(recurring)?,
+        status: parse_subscription_status(status),
+        start_ms: parse_time_ms(start)?,
+        end_ms: end.map(parse_time_ms).transpose()?,
+        next_bill_ms: next_bill_at.map(parse_time_ms).transpose()?,
+        canceled_ms: canceled_at.map(parse_time_ms).transpose()?,
+        provider: parse_provider(provider, iap_store),
     }))
 }
 
 fn decode_invoices(
     skip: u32,
     total_count: i64,
-    wire_invoices: Vec<WireInvoice>,
+    wire_invoices: &[Value],
 ) -> RemoteResult<InvoicePage> {
     let total_count = u32::try_from(total_count).map_err(|_| protocol("Invalid invoice count"))?;
     let items = wire_invoices
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(idx, wire)| {
-            let created_at_ms = parse_time_ms(&wire.created_at)?;
-            let status = parse_invoice_status(&wire.status);
+        .map(|(idx, value)| {
+            let obj = as_object(value)?;
+            let raw_status = req_str(obj, "status")?;
+            let currency = req_string(obj, "currency")?;
+            let amount = req_i64(obj, "amount")?;
+            let created_at = req_str(obj, "createdAt")?;
+            let link = opt_str(obj, "link")?;
+            let last_payment_error = opt_string(obj, "lastPaymentError")?;
+            let created_at_ms = parse_time_ms(created_at)?;
+            let status = parse_invoice_status(raw_status);
             let id = format!(
-                "{created_at_ms}:{}:{}:{}:{}",
-                wire.status,
-                wire.amount,
-                wire.currency,
+                "{created_at_ms}:{raw_status}:{amount}:{currency}:{}",
                 skip.saturating_add(idx as u32)
             );
             Ok(InvoiceInfo {
                 id,
-                amount_cents: wire.amount,
-                currency: wire.currency,
+                amount_cents: amount,
+                currency,
                 status,
                 created_at_ms,
-                link: wire.link.as_deref().and_then(sanitize_https_url),
-                last_payment_error: wire.last_payment_error,
+                link: link.and_then(sanitize_https_url),
+                last_payment_error,
             })
         })
         .collect::<RemoteResult<Vec<_>>>()?;
@@ -322,28 +309,17 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
         origin: &'a CanonicalOrigin,
     ) -> RemoteFuture<'a, ServerCapabilities> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                server_config: Config,
-            }
-            #[derive(Deserialize)]
-            struct Config {
-                #[serde(rename = "type")]
-                kind: String,
-                features: Vec<String>,
-            }
             let request = query(
                 &self.context(),
                 "serverCapabilities",
                 SERVER_CAPABILITIES,
                 json!({}),
             )?;
-            let data: Data = self.graphql(origin, request).await?;
-            decode_server_capabilities(
-                &data.server_config.kind,
-                data.server_config.features.iter().map(String::as_str),
-            )
+            let data = self.graphql_value(origin, request).await?;
+            let config = req_object(as_object(&data)?, "serverConfig")?;
+            let kind = req_str(config, "type")?;
+            let features = req_string_vec(config, "features")?;
+            decode_server_capabilities(kind, features.iter().map(String::as_str))
         })
     }
 
@@ -352,27 +328,29 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
         origin: &'a CanonicalOrigin,
     ) -> RemoteFuture<'a, Vec<PlanPrice>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Data {
-                prices: Vec<WirePrice>,
-            }
             let request = query(&self.context(), "prices", PLAN_PRICES, json!({}))?;
-            let data: Data = self.graphql(origin, request).await?;
-            data.prices
-                .into_iter()
-                .filter_map(|wire| {
-                    let plan = parse_cloud_plan(&wire.plan)?;
-                    Some((|| {
-                        Ok(PlanPrice {
-                            plan,
-                            currency: wire.currency,
-                            monthly_cents: parse_price_cents(wire.amount)?,
-                            yearly_cents: parse_price_cents(wire.yearly_amount)?,
-                            lifetime_cents: parse_price_cents(wire.lifetime_amount)?,
-                        })
-                    })())
-                })
-                .collect()
+            let data = self.graphql_value(origin, request).await?;
+            let prices = req_array(as_object(&data)?, "prices")?;
+            let mut out = Vec::with_capacity(prices.len());
+            for item in prices {
+                let obj = as_object(item)?;
+                let raw_plan = req_str(obj, "plan")?;
+                let currency = req_string(obj, "currency")?;
+                let amount = opt_i64(obj, "amount")?;
+                let yearly_amount = opt_i64(obj, "yearlyAmount")?;
+                let lifetime_amount = opt_i64(obj, "lifetimeAmount")?;
+                let Some(plan) = parse_cloud_plan(raw_plan) else {
+                    continue;
+                };
+                out.push(PlanPrice {
+                    plan,
+                    currency,
+                    monthly_cents: parse_price_cents(amount)?,
+                    yearly_cents: parse_price_cents(yearly_amount)?,
+                    lifetime_cents: parse_price_cents(lifetime_amount)?,
+                });
+            }
+            Ok(out)
         })
     }
 
@@ -383,19 +361,6 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
         take: u32,
     ) -> RemoteFuture<'a, AccountBilling> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                current_user: Option<User>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct User {
-                id: String,
-                subscriptions: Vec<WireSubscription>,
-                invoice_count: i64,
-                invoices: Vec<WireInvoice>,
-            }
             let (skip_i32, take_i32) = invoice_page_bounds(skip, take)?;
             let ctx = self.scoped_context(scope)?;
             let request = query(
@@ -404,17 +369,23 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
                 ACCOUNT_BILLING,
                 json!({ "skip": skip_i32, "take": take_i32 }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            let user = data
-                .current_user
-                .filter(|user| user.id == scope.user_id)
-                .ok_or(RemoteError::SessionExpired)?;
-            let subscriptions = user
-                .subscriptions
-                .into_iter()
-                .filter_map(|wire| decode_subscription(wire).transpose())
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let user =
+                opt_object(as_object(&data)?, "currentUser")?.ok_or(RemoteError::SessionExpired)?;
+            let id = req_str(user, "id")?;
+            let subscriptions = req_array(user, "subscriptions")?
+                .iter()
+                .filter_map(|item| {
+                    as_object(item)
+                        .and_then(decode_subscription_obj)
+                        .transpose()
+                })
                 .collect::<RemoteResult<Vec<_>>>()?;
-            let invoices = decode_invoices(skip, user.invoice_count, user.invoices)?;
+            let invoice_count = req_i64(user, "invoiceCount")?;
+            let invoices = decode_invoices(skip, invoice_count, req_array(user, "invoices")?)?;
+            if id != scope.user_id {
+                return Err(RemoteError::SessionExpired);
+            }
             Ok(AccountBilling {
                 subscriptions,
                 invoices,
@@ -424,11 +395,6 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
 
     fn customer_portal_url<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, String> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                create_customer_portal: String,
-            }
             let ctx = self.scoped_context(scope)?;
             let request = query(
                 &ctx,
@@ -436,9 +402,9 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
                 CREATE_CUSTOMER_PORTAL,
                 json!({}),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            sanitize_https_url(&data.create_customer_portal)
-                .ok_or_else(|| protocol("Customer portal URL must use https://"))
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let url = req_str(as_object(&data)?, "createCustomerPortal")?;
+            sanitize_https_url(url).ok_or_else(|| protocol("Customer portal URL must use https://"))
         })
     }
 
@@ -450,18 +416,6 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
         take: u32,
     ) -> RemoteFuture<'a, WorkspaceBilling> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Data {
-                workspace: Option<Workspace>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Workspace {
-                team: bool,
-                subscription: Option<WireSubscription>,
-                invoice_count: i64,
-                invoices: Vec<WireInvoice>,
-            }
             let (skip_i32, take_i32) = invoice_page_bounds(skip, take)?;
             let ctx = self.scoped_context(scope)?;
             let request = query(
@@ -470,16 +424,18 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
                 WORKSPACE_BILLING,
                 json!({ "workspaceId": workspace_id, "skip": skip_i32, "take": take_i32 }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            let ws = data.workspace.ok_or(RemoteError::PermissionRevoked)?;
-            let subscription = ws
-                .subscription
-                .map(decode_subscription)
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let ws = opt_object(as_object(&data)?, "workspace")?
+                .ok_or(RemoteError::PermissionRevoked)?;
+            let team = req_bool(ws, "team")?;
+            let subscription = opt_object(ws, "subscription")?
+                .map(decode_subscription_obj)
                 .transpose()?
                 .flatten();
-            let invoices = decode_invoices(skip, ws.invoice_count, ws.invoices)?;
+            let invoice_count = req_i64(ws, "invoiceCount")?;
+            let invoices = decode_invoices(skip, invoice_count, req_array(ws, "invoices")?)?;
             Ok(WorkspaceBilling {
-                is_team: ws.team,
+                is_team: team,
                 subscription,
                 invoices,
             })
@@ -492,14 +448,6 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, Option<WorkspaceLicense>> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            struct Data {
-                workspace: Option<Workspace>,
-            }
-            #[derive(Deserialize)]
-            struct Workspace {
-                license: Option<WireLicense>,
-            }
             let ctx = self.scoped_context(scope)?;
             let variables = json!({ "workspaceId": workspace_id });
             let request = query(&ctx, "getLicense", GET_LICENSE_V028, variables.clone())?;
@@ -515,9 +463,12 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
                 response
             };
             check_status(&response, self.now_ms)?;
-            let data: Data = decode_graphql(&response, self.now_ms)?;
-            let ws = data.workspace.ok_or(RemoteError::PermissionRevoked)?;
-            ws.license.map(decode_license).transpose()
+            let data = decode_graphql_value(&response, self.now_ms)?;
+            let ws = opt_object(as_object(&data)?, "workspace")?
+                .ok_or(RemoteError::PermissionRevoked)?;
+            opt_object(ws, "license")?
+                .map(|obj| WireLicense::decode_obj(obj).and_then(decode_license))
+                .transpose()
         })
     }
 
@@ -527,11 +478,6 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
         workspace_id: &'a str,
     ) -> RemoteFuture<'a, String> {
         Box::pin(async move {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Data {
-                create_selfhost_workspace_customer_portal: String,
-            }
             let ctx = self.scoped_context(scope)?;
             let request = query(
                 &ctx,
@@ -539,8 +485,9 @@ impl<T: RawHttpTransport> BillingPort for CompatV027Adapter<T> {
                 CREATE_SELFHOST_CUSTOMER_PORTAL,
                 json!({ "workspaceId": workspace_id }),
             )?;
-            let data: Data = self.graphql(&scope.origin, request).await?;
-            sanitize_https_url(&data.create_selfhost_workspace_customer_portal)
+            let data = self.graphql_value(&scope.origin, request).await?;
+            let url = req_str(as_object(&data)?, "createSelfhostWorkspaceCustomerPortal")?;
+            sanitize_https_url(url)
                 .ok_or_else(|| protocol("Self-host customer portal URL must use https://"))
         })
     }
