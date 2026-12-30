@@ -461,7 +461,7 @@ impl PlaygroundView {
                 dy += bar.y - moved.bottom();
             }
         }
-        if dx != 0.0 || dy != 0.0 {
+        if dx.abs() > 1e-3 || dy.abs() > 1e-3 {
             self.edgeless_camera_transition = None;
             self.edgeless_pan_fling = None;
             self.edgeless.camera.pan_by_screen_delta(dx, dy);

@@ -2435,7 +2435,8 @@ pub(crate) mod tests {
             click(&format!("{CONTROL}.show"));
             assert_progress("1 / 2");
             click(&format!("{CONTROL}.stop"));
-            click("chrome.edgeless_toolbar.present");
+            click("chrome.edgeless_toolbar.frame");
+            click("chrome.edgeless_toolbar.frame_menu.present");
             assert_progress("1 / 2");
             click(&format!("{CONTROL}.fullscreen"));
             click("desktop.topbar.present");
@@ -2479,7 +2480,7 @@ pub(crate) mod tests {
                         .unwrap();
                 });
                 frame();
-                let center = app.update(|cx| {
+                let more_center = app.update(|cx| {
                     handle
                         .update(cx, |shell, window, cx| {
                             let elements = &window.frame_snapshot().elements;
@@ -2495,18 +2496,63 @@ pub(crate) mod tests {
                             assert!((220.0..=260.0).contains(&pane_width), "{pane_width}");
                             let pane_x = f32::from(origin.x);
                             assert!(pane_x > f32::from(left_origin.x));
-                            let present = &elements["chrome.edgeless_toolbar.present"];
-                            let bounds = present.bounds;
-                            assert!(present.interactive);
-                            assert_eq!((bounds.width, bounds.height), (36.0, 28.0));
-                            assert!(bounds.x >= pane_x + 8.0, "{width}: {bounds:?}");
+                            let bar = &elements["chrome.edgeless_toolbar"];
+                            assert!(bar.bounds.x >= pane_x + 4.0, "{width}: {:?}", bar.bounds);
                             assert!(
-                                bounds.x + bounds.width <= pane_x + pane_width - 8.0,
+                                bar.bounds.x + bar.bounds.width <= pane_x + pane_width - 4.0,
+                                "{width}: {:?}, right pane {pane_x} + {pane_width}",
+                                bar.bounds
+                            );
+                            let more = &elements["chrome.edgeless_toolbar.quick_more"];
+                            let bounds = more.bounds;
+                            assert!(more.interactive);
+                            assert!(bounds.x >= pane_x + 4.0, "{width}: {bounds:?}");
+                            assert!(
+                                bounds.x + bounds.width <= pane_x + pane_width - 4.0,
                                 "{width}: {bounds:?}, right pane {pane_x} + {pane_width}"
                             );
                             if width == 768 {
                                 save_presentation_evidence(window, theme, "split-after");
                             }
+                            point(
+                                px(bounds.x + bounds.width / 2.0),
+                                px(bounds.y + bounds.height / 2.0),
+                            )
+                        })
+                        .unwrap()
+                });
+                window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: more_center,
+                    modifiers: ui::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }));
+                window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: more_center,
+                    modifiers: ui::Modifiers::default(),
+                    click_count: 1,
+                }));
+                frame();
+                let center = app.update(|cx| {
+                    handle
+                        .update(cx, |shell, window, cx| {
+                            let elements = &window.frame_snapshot().elements;
+                            let host = shell.editor_host();
+                            let pg = host.pane_entity(right).unwrap();
+                            let (origin, viewport) = pg.read(cx).canvas_rect(window);
+                            let pane_x = f32::from(origin.x);
+                            let pane_width = f32::from(viewport.width);
+                            let present =
+                                &elements["chrome.edgeless_toolbar.quick_more_menu.present"];
+                            let bounds = present.bounds;
+                            assert!(present.interactive);
+                            assert!(bounds.x >= pane_x + 4.0, "{width}: {bounds:?}");
+                            assert!(
+                                bounds.x + bounds.width <= pane_x + pane_width - 4.0,
+                                "{width}: {bounds:?}, right pane {pane_x} + {pane_width}"
+                            );
                             point(
                                 px(bounds.x + bounds.width / 2.0),
                                 px(bounds.y + bounds.height / 2.0),

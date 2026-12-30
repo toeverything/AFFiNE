@@ -592,7 +592,8 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
     });
 }
 
-const PRESENT: &str = "chrome.edgeless_toolbar.present";
+const TOOLBAR_MORE: &str = "chrome.edgeless_toolbar.quick_more";
+const PRESENT: &str = "chrome.edgeless_toolbar.quick_more_menu.present";
 const FULLSCREEN: &str = "chrome.edgeless_toolbar.presentation.fullscreen";
 const STOP: &str = "chrome.edgeless_toolbar.presentation.stop";
 
@@ -647,6 +648,7 @@ fn assert_presentation_shell(desktop: &Desktop, stage: bool, split: bool, inspec
 #[test]
 fn presentation_stage_uses_the_window_and_exits_on_fullscreen_escape_or_stop() {
     let desktop = presentation_desktop();
+    desktop.click(TOOLBAR_MORE);
     desktop.click(PRESENT);
     assert_presentation_shell(&desktop, true, true, true);
     desktop.evidence("desktop-present-stage-fullscreen-light.png");
@@ -686,6 +688,7 @@ fn presentation_stage_uses_the_window_and_exits_on_fullscreen_escape_or_stop() {
             assert!(!window.frame_snapshot().elements.contains_key(FULLSCREEN));
         });
         if escape {
+            desktop.click(TOOLBAR_MORE);
             desktop.click(PRESENT);
         }
     }
@@ -701,6 +704,7 @@ fn presentation_stage_uses_the_window_and_exits_on_fullscreen_escape_or_stop() {
 fn presentation_stage_exits_when_the_route_tab_or_document_changes_or_the_pane_closes() {
     for action in ["route", "tab", "trash", "close"] {
         let desktop = presentation_desktop();
+        desktop.click(TOOLBAR_MORE);
         desktop.click(PRESENT);
         let editor = desktop.inspect(|shell, _, _| {
             shell

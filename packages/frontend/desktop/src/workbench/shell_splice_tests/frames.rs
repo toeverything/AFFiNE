@@ -194,8 +194,29 @@ fn render_script(retain: bool) -> Vec<(&'static str, String, Vec<u8>)> {
         });
     });
     h.settle();
-    h.window
-        .simulate_click(h.bounds("chrome.edgeless_toolbar.present").center());
+    let has_frame = h.shell(|_, window, _| {
+        window
+            .frame_snapshot()
+            .elements
+            .contains_key("chrome.edgeless_toolbar.frame")
+    });
+    if has_frame {
+        h.window
+            .simulate_click(h.bounds("chrome.edgeless_toolbar.frame").center());
+        h.settle();
+        h.window.simulate_click(
+            h.bounds("chrome.edgeless_toolbar.frame_menu.present")
+                .center(),
+        );
+    } else {
+        h.window
+            .simulate_click(h.bounds("chrome.edgeless_toolbar.quick_more").center());
+        h.settle();
+        h.window.simulate_click(
+            h.bounds("chrome.edgeless_toolbar.quick_more_menu.present")
+                .center(),
+        );
+    }
     h.settle();
     frame("presentation stage");
     h.shell(|shell, window, cx| {

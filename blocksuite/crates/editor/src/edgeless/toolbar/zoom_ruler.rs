@@ -9,7 +9,8 @@ use ui_tokens::icons;
 use crate::i18n::{Key, Locale};
 use crate::theme::IconPaint;
 
-use super::{FONT_SANS, Palette, PlaygroundTheme, ToolbarLayout, zoom_bar_bottom};
+use super::layout::{ToolbarLayout, zoom_bar_bottom, zoom_bar_start_inset};
+use super::{FONT_SANS, Palette, PlaygroundTheme};
 
 /// Width of the percentage label: a 44 px minimum text box and 12 px padding at each side.
 const LABEL_WIDTH: f32 = 68.0;
@@ -83,11 +84,14 @@ pub fn build_mobile_zoom_ruler<V: 'static>(
 
     let bottom = zoom_bar_bottom(
         &ToolbarLayout::for_viewport(viewport_width),
+        viewport_width,
         true,
         toolbar_visible,
+        safe_start,
         safe_bottom,
+        direction,
     );
-    let start = super::ZOOM_BAR_MARGIN + safe_start;
+    let start = zoom_bar_start_inset(viewport_width, true, safe_start);
     let mut pill = div().absolute().bottom(px(bottom));
     pill = match direction {
         ui::Direction::Ltr => pill.left(px(start)),

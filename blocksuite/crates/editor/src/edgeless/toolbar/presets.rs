@@ -17,6 +17,9 @@ pub(super) enum TooltipOwner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum ChromeHoverTarget {
     Tool(usize),
+    QuickMore,
+    SeniorPrev,
+    SeniorNext,
     Shape(usize),
     Pen(bool),
     BrushSwatch(usize),
@@ -50,6 +53,12 @@ impl ChromeHoverTarget {
                     TooltipOwner::Toolbar,
                 )
             }),
+            Self::QuickMore => Some((
+                Cow::Borrowed(Key::EditorCommonMore.t(locale)),
+                None,
+                TooltipOwner::Toolbar,
+            )),
+            Self::SeniorPrev | Self::SeniorNext => None,
             Self::Pen(highlighter) => Some((
                 Cow::Borrowed(pen_label(highlighter).t(locale)),
                 Some(if !highlighter {

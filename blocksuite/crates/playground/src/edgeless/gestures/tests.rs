@@ -2954,14 +2954,14 @@ mod cases {
                 win.update(cx, |v, w, _| {
                     let s = w.frame_snapshot();
                     (
-                        snap_center(s, "chrome.edgeless_toolbar.hand"),
+                        snap_center(s, "chrome.edgeless_toolbar.select"),
                         snap_center(s, "edgeless.note.note-page.header.toggle"),
                         v.edgeless_camera().zoom,
                     )
                 })
             })
             .unwrap();
-        // Pan note-page header toggle directly beneath chrome.edgeless_toolbar.hand.
+        // Pan note-page header toggle directly beneath chrome.edgeless_toolbar.select (Select <-> Hand).
         let dx = f32::from(hand_pt.x) - f32::from(toggle_before.x);
         let dy = f32::from(hand_pt.y) - f32::from(toggle_before.y);
         app.update(|cx| {

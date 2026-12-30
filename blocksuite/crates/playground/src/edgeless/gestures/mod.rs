@@ -64,7 +64,9 @@ impl PlaygroundView {
     ) {
         self.editor_focus.focus(window, cx);
         self.close_presentation_menu(cx);
-        if self.dismiss_edgeless_element_popovers() {
+        if self.dismiss_edgeless_element_popovers()
+            | blocksuite_editor::edgeless::dismiss_edgeless_toolbar_menus(cx)
+        {
             cx.notify();
         }
         self.edgeless.authoring.hovered_note_slice = None;

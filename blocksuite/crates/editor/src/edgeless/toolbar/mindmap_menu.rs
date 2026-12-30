@@ -2,10 +2,12 @@
 //! the four styles in toolbar order. A press on the canvas then places the chosen style.
 
 use blocksuite_playground_doc::read::MindmapStyle;
-use ui::{AnyElement, Context, Div, Hsla, MouseButton, div, prelude::*, px, rgb};
+use ui::{AnyElement, Context, Div, Hsla, MouseButton, canvas, div, prelude::*, px, rgb};
+use ui_tokens::icons;
 
 use crate::i18n::{Key, Locale};
 use crate::overlays::toolbar_tooltip_colors;
+use crate::theme::IconPaint;
 
 use super::{
     BAR_INNER_INSET, BAR_PAD, BAR_RADIUS, BTN_GAP, BTN_RADIUS, EDGELESS_VIEWPORT_ID, EdgelessTool,
@@ -154,6 +156,7 @@ pub(in crate::edgeless) fn mindmap_style_preview(style: MindmapStyle, palette: &
 
 pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
     active: MindmapStyle,
+    active_tool: EdgelessTool,
     viewport_width: f32,
     bottom: f32,
     palette: &Palette,
@@ -161,14 +164,18 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
     locale: Locale,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let count = MINDMAP_STYLES.len() as f32;
-    let width = count * MINDMAP_PREVIEW_SIZE.0 + (count - 1.0) * BTN_GAP + 2.0 * BAR_INNER_INSET;
+    let count = (MINDMAP_STYLES.len() + 1) as f32;
+    let natural_width =
+        count * MINDMAP_PREVIEW_SIZE.0 + (count - 1.0) * BTN_GAP + 2.0 * BAR_INNER_INSET;
+    let max_width = (viewport_width - 16.0).max(MINDMAP_PREVIEW_SIZE.0 + 2.0 * BAR_INNER_INSET);
+    let width = natural_width.min(max_width);
     let left = ((viewport_width - width) * 0.5).max(8.0).round();
     let hover_bg = palette.hover;
     let mut menu = div()
         .absolute()
         .left(px(left))
         .bottom(px(bottom.round()))
+        .w(px(width))
         .p(px(BAR_PAD))
         .rounded(px(BAR_RADIUS))
         .bg(palette.panel)
@@ -176,8 +183,11 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
         .border_color(palette.border)
         .cursor_default()
         .flex()
+        .flex_wrap()
         .items_center()
+        .justify_center()
         .gap(px(BTN_GAP))
+        .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .snapshot(
             ui::snap_id!("chrome.edgeless_toolbar.mindmap_menu"),
@@ -186,9 +196,10 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
     if !shadows.is_empty() {
         menu = menu.shadow(shadows.into());
     }
+    let (tip_bg, tip_fg) = toolbar_tooltip_colors(palette);
     for (style, id, _, label) in MINDMAP_STYLES {
         let label = label.t(locale);
-        let selected = style == active;
+        let selected = matches!(active_tool, EdgelessTool::Mindmap(_)) && style == active;
         let mut item = div()
             .id(id)
             .w(px(MINDMAP_PREVIEW_SIZE.0))
@@ -213,12 +224,64 @@ pub(super) fn build_mindmap_menu<V: EdgelessToolbarHost>(
             )
             .snapshot_text(label)
             .child(mindmap_style_preview(style, palette));
-        let (tip_bg, tip_fg) = toolbar_tooltip_colors(palette);
         item.interactivity()
             .tooltip(ui_kit::static_tooltip(move |_, _| {
                 ui_kit::tooltip_bubble(label, tip_bg, tip_fg)
             }));
         menu = menu.child(item);
     }
+
+    // Text tool inside the Others/Mindmap menu (matching JS `edgeless-text-menu` slot in `Others`).
+    let text_label = Key::EditorEdgelessToolbarToolText.t(locale);
+    let text_selected = active_tool == EdgelessTool::Text;
+    let text_icon_color = if text_selected {
+        palette.brand
+    } else {
+        palette.icon
+    };
+    let mut text_item = div()
+        .id("edgeless-mindmap-menu-text")
+        .w(px(MINDMAP_PREVIEW_SIZE.0))
+        .h(px(MINDMAP_PREVIEW_SIZE.1))
+        .rounded(px(BTN_RADIUS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .when(text_selected, |el| el.bg(palette.brand.opacity(0.14)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.edgeless_select_tool(EdgelessTool::Text, window, cx);
+            }),
+        )
+        .snapshot(
+            ui::snap_id!("chrome.edgeless_toolbar.mindmap.text"),
+            Some(ui::snap_id!("chrome.edgeless_toolbar.mindmap_menu")),
+        )
+        .snapshot_text(text_label)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    IconPaint::from_def(&icons::ADD_TEXT).paint(
+                        bounds,
+                        text_icon_color,
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .size(px(24.0)),
+        );
+    text_item
+        .interactivity()
+        .tooltip(ui_kit::static_tooltip(move |_, _| {
+            ui_kit::tooltip_bubble(text_label, tip_bg, tip_fg)
+        }));
+    menu = menu.child(text_item);
+
     menu.into_any_element()
 }

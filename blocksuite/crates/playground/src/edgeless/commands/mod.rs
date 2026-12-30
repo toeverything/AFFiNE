@@ -255,7 +255,9 @@ impl PlaygroundView {
         {
             return self.handle_edgeless_custom_color_key_down(event, "escape", cx);
         }
-        if self.dismiss_edgeless_element_popovers() {
+        if self.dismiss_edgeless_element_popovers()
+            || blocksuite_editor::edgeless::dismiss_edgeless_toolbar_menus(cx)
+        {
             cx.notify();
             return true;
         }
@@ -400,7 +402,7 @@ mod tests {
 
         let shape = EdgelessTool::Shape(ShapePreset::Rect);
         for (button, active, expected, panel) in [
-            ("select", EdgelessTool::Select, EdgelessTool::Select, None),
+            ("select", EdgelessTool::Select, EdgelessTool::Hand, None),
             (
                 "mindmap",
                 EdgelessTool::Select,
@@ -410,10 +412,10 @@ mod tests {
             ("shape", EdgelessTool::Select, shape, Some("shape_picker")),
             ("shape", shape, shape, Some("shape_picker")),
             (
-                "present",
+                "frame",
                 EdgelessTool::Select,
-                EdgelessTool::Present,
-                Some("presentation"),
+                EdgelessTool::Frame,
+                Some("frame_menu"),
             ),
         ] {
             let (platform, app, win, hw) = start_edgeless_toolbar_view();
@@ -461,8 +463,8 @@ mod tests {
                 })
             })
             .unwrap();
-            let (key, next_tool) = if expected == EdgelessTool::Present {
-                ("escape", EdgelessTool::Select)
+            let (key, next_tool) = if expected == EdgelessTool::Hand {
+                ("v", EdgelessTool::Select)
             } else {
                 ("h", EdgelessTool::Hand)
             };

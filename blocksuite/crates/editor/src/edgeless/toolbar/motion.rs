@@ -9,6 +9,7 @@ use ui::{
     Pixels, SharedString, Task, TextRun, Window, canvas, div, prelude::*, px, scheduler::Instant,
 };
 
+use super::layout::ToolbarChromeState;
 use super::presets::{ChromeHoverTarget, TooltipOwner};
 use super::{
     BRUSH_LINE_WIDTHS, BrushPanelMotion, EaseOut, EdgelessTool, FONT_SANS, FlowRect,
@@ -18,7 +19,9 @@ use super::{
 use crate::i18n::Locale;
 
 #[derive(Default)]
-struct ChromeMotionRegistry(Vec<(EntityId, Entity<EdgelessChromeMotionState>)>);
+pub(super) struct ChromeMotionRegistry(
+    pub(super) Vec<(EntityId, Entity<EdgelessChromeMotionState>)>,
+);
 
 impl Global for ChromeMotionRegistry {}
 
@@ -67,6 +70,7 @@ pub(crate) struct EdgelessChromeMotionState {
     tooltip_presence: Option<(ChromeHoverTarget, Presence)>,
     pressed: Option<ChromeHoverTarget>,
     last_tool: Option<EdgelessTool>,
+    pub(super) chrome: ToolbarChromeState,
     brush_active: bool,
     last_brush_highlighter: bool,
     brush_presence: Option<Presence>,
@@ -87,6 +91,7 @@ impl Default for EdgelessChromeMotionState {
             tooltip_presence: None,
             pressed: None,
             last_tool: None,
+            chrome: ToolbarChromeState::default(),
             brush_active: false,
             last_brush_highlighter: false,
             brush_presence: None,
@@ -167,11 +172,15 @@ impl EdgelessChromeMotionState {
             self.pressed = None;
         }
         self.highlighter = is_hl;
-        self.subpanel_open = shape_picker_open || is_brush || tool == EdgelessTool::Connector;
+        self.chrome.sync_tool(self.last_tool, tool);
         if self.last_tool.is_some_and(|prev| prev != tool) {
             self.hover.reset();
             self.tooltip_presence = None;
         }
+        self.subpanel_open = shape_picker_open
+            || is_brush
+            || matches!(tool, EdgelessTool::Connector | EdgelessTool::Mindmap(_))
+            || self.chrome.has_open_menu();
         self.last_tool = Some(tool);
 
         // Suppress bottom creation toolbar tooltips whenever a secondary subpanel is expanded.
@@ -282,6 +291,7 @@ impl EdgelessChromeMotionState {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
+        let hover_changed = self.chrome.set_hover(target, hovered);
         let now_ms = self.now_ms(cx.background_executor().now());
         let reduce_motion = cx.reduce_motion();
         let changed = if hovered {
@@ -297,7 +307,7 @@ impl EdgelessChromeMotionState {
         };
         let presence_changed = self.sync_tooltip_presence(now_ms, reduce_motion);
         self.reschedule_timer(now_ms, cx);
-        if changed || presence_changed {
+        if changed || presence_changed || hover_changed {
             cx.notify();
         }
     }

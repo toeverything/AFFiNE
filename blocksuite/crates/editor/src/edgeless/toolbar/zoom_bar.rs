@@ -7,14 +7,15 @@ use crate::i18n::{Key, Locale};
 use crate::theme::IconPaint;
 use ui_tokens::icons;
 
+use super::layout::{ToolbarLayout, zoom_bar_bottom, zoom_bar_start_inset};
 use super::motion::{
     bind_chrome_button, chrome_motion_for_view, chrome_tooltip_element, chrome_viewport_probe,
 };
 use super::presets::{ChromeHoverTarget, TooltipOwner};
-use super::zoom_ruler::{RULER_BOTTOM, RULER_HEIGHT, RULER_WIDTH};
+use super::zoom_ruler::{RULER_HEIGHT, RULER_WIDTH};
 use super::{
-    BAR_MARGIN, EDGELESS_VIEWPORT_ID, FlowRect, Palette, PlaygroundTheme, ToolbarLayout,
-    ZOOM_BAR_MARGIN, ZOOM_BAR_PAD, ZOOM_BAR_RADIUS, ZOOM_BTN_HEIGHT, ZOOM_BTN_RADIUS,
+    EDGELESS_VIEWPORT_ID, FlowRect, Palette, PlaygroundTheme, ZOOM_BAR_PAD, ZOOM_BAR_RADIUS,
+    ZOOM_BTN_HEIGHT, ZOOM_BTN_RADIUS,
 };
 
 /// Widths of the desktop step, reset, and Fit buttons.
@@ -38,36 +39,6 @@ pub(super) fn zoom_bar_height(touch_mode: bool) -> f32 {
     } else {
         ZOOM_BTN_HEIGHT + 2.0 * (ZOOM_BAR_PAD + 1.0)
     }
-}
-
-pub(super) fn zoom_bar_stacks_above_toolbar(
-    viewport_width: f32,
-    touch_mode: bool,
-    toolbar_visible: bool,
-) -> bool {
-    toolbar_visible
-        && zoom_bar_overlaps_toolbar(&ToolbarLayout::for_viewport(viewport_width), touch_mode)
-}
-
-fn zoom_bar_overlaps_toolbar(layout: &ToolbarLayout, touch_mode: bool) -> bool {
-    let zoom_right = ZOOM_BAR_MARGIN + zoom_bar_width(touch_mode) + 8.0;
-    zoom_right > layout.left
-}
-
-pub(super) fn zoom_bar_bottom(
-    layout: &ToolbarLayout,
-    touch_mode: bool,
-    toolbar_visible: bool,
-    safe_bottom: f32,
-) -> f32 {
-    let margin = if toolbar_visible && zoom_bar_overlaps_toolbar(layout, touch_mode) {
-        BAR_MARGIN + layout.height + 8.0
-    } else if touch_mode {
-        RULER_BOTTOM
-    } else {
-        ZOOM_BAR_MARGIN
-    };
-    margin + safe_bottom.max(0.0)
 }
 
 /// Build the desktop logical bottom-left screen-space zoom toolbar (`chrome.edgeless_zoom`):
@@ -174,11 +145,14 @@ pub fn build_zoom_controls<V: 'static>(
 
     let zoom_bottom = zoom_bar_bottom(
         &ToolbarLayout::for_viewport(viewport_width),
+        viewport_width,
         false,
         toolbar_visible,
+        safe_start,
         safe_bottom,
+        direction,
     );
-    let zoom_start = ZOOM_BAR_MARGIN + safe_start;
+    let zoom_start = zoom_bar_start_inset(viewport_width, false, safe_start);
     let mut bar = div().absolute().bottom(px(zoom_bottom));
     bar = match direction {
         ui::Direction::Ltr => bar.left(px(zoom_start)),
