@@ -89,33 +89,32 @@ impl BlockBody {
                 });
             } else {
                 let split_y = scroll_cfg.area.y;
-                // Two passes over the prims in place: the fixed ones, then the scrolled ones.
+                // Paint fixed primitives first, then the scrolled ones in place.
                 let sticky = self.sticky_prim_ranges();
-                let fixed = |idx: usize, prim: &Prim| {
-                    idx == 0
-                        || prim_top_y(prim) < split_y
-                        || sticky.iter().any(|range| range.contains(&idx))
+                let paint_pass = |want_fixed: bool,
+                                  pass_origin: Point<Pixels>,
+                                  window: &mut Window,
+                                  cx: &mut App| {
+                    let mut cursor = StickyPrimCursor::new(sticky);
+                    for (idx, prim) in self.prims.iter().enumerate() {
+                        if is_database_prim_fixed(idx, prim_top_y(prim), split_y, &mut cursor)
+                            == want_fixed
+                        {
+                            self.paint_single_prim(prim, pass_origin, state, window, cx);
+                        }
+                    }
                 };
-                let prims = || self.prims.iter().enumerate();
-                for (_, prim) in prims().filter(|(idx, prim)| fixed(*idx, prim)) {
-                    self.paint_single_prim(prim, origin, state, window, cx);
-                }
+                paint_pass(true, origin, window, cx);
                 if let Some(frozen) = frozen_table_area(scroll_cfg.area) {
                     window.with_local_paint_mask(
                         ui::ContentMask {
                             bounds: frozen.bounds(origin),
                         },
-                        |window| {
-                            for (_, prim) in prims().filter(|(idx, prim)| !fixed(*idx, prim)) {
-                                self.paint_single_prim(prim, origin, state, window, cx);
-                            }
-                        },
+                        |window| paint_pass(false, origin, window, cx),
                     );
                 }
                 window.with_local_paint_mask(ui::ContentMask { bounds }, |window| {
-                    for (_, prim) in prims().filter(|(idx, prim)| !fixed(*idx, prim)) {
-                        self.paint_single_prim(prim, shifted, state, window, cx);
-                    }
+                    paint_pass(false, shifted, window, cx);
                 });
             }
             return;
@@ -540,6 +539,66 @@ fn world_to_viewport_matrix(
     }
 }
 
+/// Monotonic linear cursor over sorted, non-overlapping `sticky_prim_ranges`.
+///
+/// `database::render_table_parts::render_group_header` pushes strictly increasing non-empty
+/// slices of `prims` (`prev.end < next.start`). `database::render` and
+/// `block_flow::table_block` then shift all ranges by uniform offsets. Scanning `idx = 0..N`
+/// takes `O(N + G)` steps instead of `O(N * G)`.
+struct StickyPrimCursor<'a> {
+    ranges: &'a [std::ops::Range<usize>],
+    cursor: usize,
+    #[cfg(debug_assertions)]
+    last_idx: Option<usize>,
+}
+
+impl<'a> StickyPrimCursor<'a> {
+    fn new(ranges: &'a [std::ops::Range<usize>]) -> Self {
+        debug_assert!(
+            ranges.iter().all(|range| range.start <= range.end)
+                && ranges.windows(2).all(|pair| pair[0].end <= pair[1].start),
+            "sticky_prim_ranges must be non-inverted, sorted, and non-overlapping"
+        );
+        Self {
+            ranges,
+            cursor: 0,
+            #[cfg(debug_assertions)]
+            last_idx: None,
+        }
+    }
+
+    #[inline]
+    fn contains(&mut self, idx: usize) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            if let Some(prev) = self.last_idx {
+                debug_assert!(
+                    idx >= prev,
+                    "StickyPrimCursor::contains requires non-decreasing indices ({idx} < {prev})"
+                );
+            }
+            self.last_idx = Some(idx);
+        }
+        while let Some(range) = self.ranges.get(self.cursor) {
+            if idx < range.end {
+                return idx >= range.start;
+            }
+            self.cursor += 1;
+        }
+        false
+    }
+}
+
+#[inline]
+fn is_database_prim_fixed(
+    idx: usize,
+    top_y: f32,
+    split_y: f32,
+    sticky: &mut StickyPrimCursor<'_>,
+) -> bool {
+    idx == 0 || top_y < split_y || sticky.contains(idx)
+}
+
 fn prim_top_y(prim: &Prim) -> f32 {
     match prim {
         Prim::Quad { rect, .. }
@@ -629,5 +688,164 @@ pub(crate) fn patch_inline_latex_draft(
     RichText {
         plain: text.plain.clone(),
         delta: patched,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use super::{StickyPrimCursor, is_database_prim_fixed};
+
+    fn legacy_is_fixed(idx: usize, top_y: f32, split_y: f32, sticky: &[Range<usize>]) -> bool {
+        idx == 0 || top_y < split_y || sticky.iter().any(|range| range.contains(&idx))
+    }
+
+    fn build_large_table_case(
+        groups: usize,
+        prims_per_group: usize,
+        sticky_len: usize,
+    ) -> (Vec<f32>, Vec<Range<usize>>) {
+        let header_prims = 4usize;
+        let total = header_prims + groups * prims_per_group;
+        let mut top_ys = Vec::with_capacity(total);
+        // Header prims sit above `split_y` (`100.0`).
+        top_ys.extend([0.0, 12.0, 40.0, 80.0]);
+        let mut ranges = Vec::with_capacity(groups);
+        for g in 0..groups {
+            let group_base = header_prims + g * prims_per_group;
+            let group_y = 120.0 + (g as f32) * 80.0;
+            // Hairline prim before sticky title, then sticky title prims, then row prims.
+            for slot in 0..prims_per_group {
+                top_ys.push(group_y + (slot as f32) * 4.0);
+            }
+            ranges.push((group_base + 1)..(group_base + 1 + sticky_len));
+        }
+        (top_ys, ranges)
+    }
+
+    #[test]
+    fn sticky_prim_cursor_matches_scan_across_range_shapes() {
+        const SPLIT_Y: f32 = 100.0;
+
+        let (large_top_ys, large_ranges) = build_large_table_case(1_024, 10, 3);
+        let cases: Vec<(&str, Vec<f32>, Vec<Range<usize>>)> = vec![
+            ("empty ranges", vec![150.0; 12], vec![]),
+            ("single range", vec![150.0; 12], vec![4..7]),
+            ("adjacent ranges", vec![150.0; 12], vec![2..4, 4..7, 7..9]),
+            ("gapped ranges", vec![150.0; 16], vec![1..3, 6..8, 12..15]),
+            (
+                "empty ranges interleaved",
+                vec![150.0; 12],
+                vec![0..0, 2..2, 2..5, 5..5, 8..10, 12..12],
+            ),
+            ("covers start and end", vec![150.0; 10], vec![0..3, 7..10]),
+            ("covers entire prim list", vec![150.0; 8], vec![0..8]),
+            ("range extends past prim list", vec![150.0; 8], vec![5..12]),
+            (
+                "multiple sticky ranges with split_y short-circuit",
+                vec![
+                    0.0, 50.0, 120.0, 120.0, 50.0, 50.0, 120.0, 120.0, 120.0, 50.0, 120.0, 50.0,
+                    120.0, 120.0, 120.0, 50.0, 120.0, 120.0, 120.0, 120.0,
+                ],
+                vec![1..3, 5..8, 10..12, 15..19],
+            ),
+            ("1024-group wide table", large_top_ys, large_ranges),
+        ];
+
+        for (label, top_ys, ranges) in cases {
+            // Raw cursor membership check.
+            let mut raw_cursor = StickyPrimCursor::new(&ranges);
+            for idx in 0..top_ys.len() {
+                let expected = ranges.iter().any(|range| range.contains(&idx));
+                assert_eq!(
+                    raw_cursor.contains(idx),
+                    expected,
+                    "{label}: raw cursor mismatch at prim {idx}"
+                );
+            }
+
+            // Full fixed and scrolled passes match legacy scan prim-for-prim.
+            for want_fixed in [true, false] {
+                let mut cursor = StickyPrimCursor::new(&ranges);
+                let actual_indices: Vec<usize> = top_ys
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &top_y)| {
+                        (is_database_prim_fixed(idx, top_y, SPLIT_Y, &mut cursor) == want_fixed)
+                            .then_some(idx)
+                    })
+                    .collect();
+                let expected_indices: Vec<usize> = top_ys
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &top_y)| {
+                        (legacy_is_fixed(idx, top_y, SPLIT_Y, &ranges) == want_fixed).then_some(idx)
+                    })
+                    .collect();
+                assert_eq!(
+                    actual_indices, expected_indices,
+                    "{label}: pass want_fixed={want_fixed} diverged"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sticky_prim_cursor_scales_linearly_on_1024_group_table() {
+        const GROUPS: usize = 1_024;
+        const PRIMS_PER_GROUP: usize = 10;
+        const SPLIT_Y: f32 = 100.0;
+
+        let (top_ys, ranges) = build_large_table_case(GROUPS, PRIMS_PER_GROUP, 3);
+        let prim_count = top_ys.len();
+
+        let mut cursor = StickyPrimCursor::new(&ranges);
+        let mut linear_probes = 0usize;
+        let mut fixed_count = 0usize;
+        for (idx, &top_y) in top_ys.iter().enumerate() {
+            let before = cursor.cursor;
+            let fixed = is_database_prim_fixed(idx, top_y, SPLIT_Y, &mut cursor);
+            let after = cursor.cursor;
+            // Each `contains` call checks `1 + (after - before)` range slots; short-circuited
+            // prims do 0 range probes.
+            if idx != 0 && top_y >= SPLIT_Y {
+                linear_probes += (after - before) + 1;
+            }
+            if fixed {
+                fixed_count += 1;
+            }
+        }
+
+        // 4 header prims + 3 sticky prims per group.
+        assert_eq!(fixed_count, 4 + GROUPS * 3);
+        assert_eq!(cursor.cursor, GROUPS);
+        // Strictly O(N + G): at most one probe per prim plus one advance per sticky range.
+        assert!(
+            linear_probes <= prim_count + GROUPS,
+            "expected linear probes <= {} (N+G), got {linear_probes}",
+            prim_count + GROUPS
+        );
+
+        // Contrast against legacy O(N * G) per-prim scan probe count.
+        let legacy_probes: usize = top_ys
+            .iter()
+            .enumerate()
+            .filter(|&(idx, &top_y)| idx != 0 && top_y >= SPLIT_Y)
+            .map(|(idx, _)| {
+                ranges
+                    .iter()
+                    .position(|range| range.contains(&idx))
+                    .map_or(GROUPS, |pos| pos + 1)
+            })
+            .sum();
+        assert!(
+            legacy_probes > 5_000_000,
+            "expected legacy scan > 5M probes, got {legacy_probes}"
+        );
+        assert!(
+            legacy_probes / linear_probes > 400,
+            "expected >400x probe reduction (legacy={legacy_probes}, linear={linear_probes})"
+        );
     }
 }
