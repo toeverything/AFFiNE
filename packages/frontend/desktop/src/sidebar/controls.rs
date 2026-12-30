@@ -182,7 +182,7 @@ pub(super) fn quick_actions(
             ui::snap_id!("desktop.sidebar.new_page"),
         )
     };
-    let add = button(
+    let mut add = button(
         id,
         icons::PLUS.svg.as_bytes(),
         if ask { 46.0 } else { 30.0 },
@@ -245,6 +245,15 @@ pub(super) fn quick_actions(
                 ),
             ))
     });
+    if !menu_open {
+        add = crate::peek_view::anchored_tooltip(
+            add,
+            Key::ShellWorkbenchCollectionNewPage.t(locale),
+            theme,
+            ui::snap_id!("desktop.sidebar.new_page.tooltip"),
+            Some(ui::snap_id!("desktop.shell.root")),
+        );
+    }
     div()
         .h(px(36.0))
         .flex_shrink(0.0)

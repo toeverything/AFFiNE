@@ -337,3 +337,39 @@ pub(crate) fn tooltip_bubble(label: &'static str, theme: ui_tokens::ThemeMode) -
         .whitespace_nowrap()
         .child(label)
 }
+
+pub(crate) fn anchored_tooltip<E>(
+    el: E,
+    label: &'static str,
+    theme: ui_tokens::ThemeMode,
+    snapshot: ui::SnapshotId,
+    parent: Option<ui::SnapshotId>,
+) -> E
+where
+    E: InteractiveElement + ParentElement + Styled,
+{
+    let anchor = Rc::new(Cell::new(Bounds::default()));
+    let anchor_capture = anchor.clone();
+    let mut el = el.relative().child(
+        canvas(
+            move |bounds, _, _| anchor_capture.set(bounds),
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    );
+    el.interactivity()
+        .tooltip(ui_kit::static_tooltip(move |_, _| {
+            anchored()
+                .anchor(Anchor::TopCenter)
+                .attach(anchor.get(), Anchor::BottomCenter)
+                .offset(point(px(0.0), px(TOOLTIP_GAP)))
+                .child(
+                    tooltip_bubble(label, theme)
+                        .shadow(crate::theme_shadow(theme, "--affine-shadow-1"))
+                        .snapshot(snapshot.clone(), parent.clone())
+                        .snapshot_text(label),
+                )
+        }));
+    el
+}

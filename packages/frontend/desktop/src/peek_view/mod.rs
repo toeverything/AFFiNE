@@ -19,7 +19,7 @@ use crate::{
     workbench::{DesktopShellView, page_header::journal_title},
 };
 
-pub(crate) use controls::{TOOLTIP_GAP, tooltip_bubble};
+pub(crate) use controls::{TOOLTIP_GAP, anchored_tooltip, tooltip_bubble};
 pub(crate) use info_modal::render_peek_doc_info_modal;
 
 /// Actions that promote or dismiss [`PeekViewState`].

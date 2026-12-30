@@ -588,4 +588,271 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn hovering_topbar_doc_info_lock_toggle_and_sidebar_new_page_shows_tooltips() {
+        use std::time::Duration;
+
+        use ui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let shell = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut state =
+                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+                        state.navigate_active_pane(DesktopRoute::Doc("doc-arch".into()));
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .expect("desktop window")
+        });
+        let headless = platform.windows().pop().expect("headless window");
+        headless.request_frame();
+        platform.run_until_parked();
+
+        let hover_target = |target_id: &str| {
+            let pos = app.update(|cx| {
+                shell
+                    .update(cx, |_, window, _| {
+                        let b = window.frame_snapshot().elements[target_id].bounds;
+                        point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0))
+                    })
+                    .unwrap()
+            });
+            headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: pos,
+                pressed_button: None,
+                modifiers: Default::default(),
+            }));
+            platform.run_until_parked();
+            platform.advance_clock(Duration::from_millis(900));
+            platform.run_until_parked();
+            headless.request_frame();
+            pos
+        };
+
+        let assert_tooltip = |target_id: &str, tooltip_id: &str, expected: &str| {
+            app.update(|cx| {
+                shell
+                    .update(cx, |_, window, _| {
+                        let frame = window.frame_snapshot();
+                        let target = frame.elements[target_id].bounds;
+                        let tip = frame
+                            .elements
+                            .get(tooltip_id)
+                            .unwrap_or_else(|| panic!("missing tooltip {tooltip_id}"));
+                        assert_eq!(tip.text.as_deref(), Some(expected), "{tooltip_id}");
+                        let tb = tip.bounds;
+                        assert!(
+                            tb.x >= -0.5
+                                && tb.y >= -0.5
+                                && tb.x + tb.width <= 1280.5
+                                && tb.y + tb.height <= 800.5,
+                            "{tooltip_id} clipped outside viewport: {tb:?}"
+                        );
+                        let overlaps = tb.x < target.x + target.width
+                            && tb.x + tb.width > target.x
+                            && tb.y < target.y + target.height
+                            && tb.y + tb.height > target.y;
+                        assert!(
+                            !overlaps,
+                            "{tooltip_id} {tb:?} must not overlap {target_id} {target:?}"
+                        );
+                        let gap_below = tb.y - (target.y + target.height);
+                        let gap_above = target.y - (tb.y + tb.height);
+                        assert!(
+                            gap_below >= 4.0 || gap_above >= 4.0,
+                            "{tooltip_id} must sit >= 4px outside {target_id}: tip={tb:?}, target={target:?}"
+                        );
+                    })
+                    .unwrap();
+            });
+        };
+
+        let click_at = |pos| {
+            headless.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            headless.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Default::default(),
+                click_count: 1,
+            }));
+            platform.run_until_parked();
+            headless.request_frame();
+        };
+
+        // 1. Topbar `doc_info` -> "View Info"
+        hover_target("desktop.topbar.doc_info");
+        assert_tooltip(
+            "desktop.topbar.doc_info",
+            "desktop.topbar.doc_info.tooltip",
+            "View Info",
+        );
+
+        // 2. Topbar `lock_toggle` (unlocked) -> "Editing"
+        let lock_pos = hover_target("desktop.topbar.lock_toggle");
+        assert_tooltip(
+            "desktop.topbar.lock_toggle",
+            "desktop.topbar.lock_toggle.tooltip",
+            "Editing",
+        );
+
+        // Rapid bidirectional clicks within 100ms without moving the pointer must never
+        // surface the stale pre-click tooltip text.
+        click_at(lock_pos);
+        platform.advance_clock(Duration::from_millis(100));
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.advance_clock(Duration::from_millis(900));
+        platform.run_until_parked();
+        headless.request_frame();
+        app.update(|cx| {
+            shell
+                .update(cx, |_, window, _| {
+                    if let Some(tip) = window
+                        .frame_snapshot()
+                        .elements
+                        .get("desktop.topbar.lock_toggle.tooltip")
+                    {
+                        assert_ne!(
+                            tip.text.as_deref(),
+                            Some("Editing"),
+                            "stale Editing tooltip must not surface after locking"
+                        );
+                    }
+                })
+                .unwrap();
+        });
+        let locked_pos = hover_target("desktop.topbar.lock_toggle");
+        assert_tooltip(
+            "desktop.topbar.lock_toggle",
+            "desktop.topbar.lock_toggle.tooltip",
+            "Read only",
+        );
+
+        // Rapidly unlock within 100ms without moving the pointer away: no stale "Read only"
+        // tooltip may appear, and hovering the unlocked control shows "Editing".
+        click_at(locked_pos);
+        platform.advance_clock(Duration::from_millis(100));
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.advance_clock(Duration::from_millis(900));
+        platform.run_until_parked();
+        headless.request_frame();
+        app.update(|cx| {
+            shell
+                .update(cx, |_, window, _| {
+                    if let Some(tip) = window
+                        .frame_snapshot()
+                        .elements
+                        .get("desktop.topbar.lock_toggle.tooltip")
+                    {
+                        assert_ne!(
+                            tip.text.as_deref(),
+                            Some("Read only"),
+                            "stale Read only tooltip must not surface after unlocking"
+                        );
+                    }
+                })
+                .unwrap();
+        });
+        hover_target("desktop.topbar.lock_toggle");
+        assert_tooltip(
+            "desktop.topbar.lock_toggle",
+            "desktop.topbar.lock_toggle.tooltip",
+            "Editing",
+        );
+
+        // Also verify clicking while a hover timer is still in flight (100ms after hover enter)
+        // never fires the pre-click tooltip once the full delay elapses.
+        hover_target("desktop.topbar.favorite");
+        let fresh_lock_pos = app.update(|cx| {
+            shell
+                .update(cx, |_, window, _| {
+                    let b = window.frame_snapshot().elements["desktop.topbar.lock_toggle"].bounds;
+                    point(px(b.x + b.width / 2.0), px(b.y + b.height / 2.0))
+                })
+                .unwrap()
+        });
+        headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: fresh_lock_pos,
+            pressed_button: None,
+            modifiers: Default::default(),
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(100));
+        platform.run_until_parked();
+        click_at(fresh_lock_pos);
+        platform.advance_clock(Duration::from_millis(900));
+        platform.run_until_parked();
+        headless.request_frame();
+        app.update(|cx| {
+            shell
+                .update(cx, |_, window, _| {
+                    if let Some(tip) = window
+                        .frame_snapshot()
+                        .elements
+                        .get("desktop.topbar.lock_toggle.tooltip")
+                    {
+                        assert_ne!(
+                            tip.text.as_deref(),
+                            Some("Editing"),
+                            "in-flight hover timer must not fire stale Editing tooltip after lock"
+                        );
+                    }
+                })
+                .unwrap();
+        });
+
+        // 3. Sidebar `+` (`new_page`) -> "New doc"
+        hover_target("desktop.sidebar.new_page");
+        assert_tooltip(
+            "desktop.sidebar.new_page",
+            "desktop.sidebar.new_page.tooltip",
+            "New doc",
+        );
+
+        // 4. Moving the pointer away onto `favorite` dismisses all three tooltips.
+        hover_target("desktop.topbar.favorite");
+        app.update(|cx| {
+            shell
+                .update(cx, |_, window, _| {
+                    let frame = window.frame_snapshot();
+                    assert!(
+                        !frame
+                            .elements
+                            .contains_key("desktop.topbar.doc_info.tooltip")
+                    );
+                    assert!(
+                        !frame
+                            .elements
+                            .contains_key("desktop.topbar.lock_toggle.tooltip")
+                    );
+                    assert!(
+                        !frame
+                            .elements
+                            .contains_key("desktop.sidebar.new_page.tooltip")
+                    );
+                })
+                .unwrap();
+        });
+    }
 }

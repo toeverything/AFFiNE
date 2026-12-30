@@ -499,6 +499,8 @@ pub(in crate::workbench) fn render_detail_header(
             index,
             pane_locked,
             icon_width,
+            locale,
+            shell.state.theme,
             palette,
             cx.listener(move |this, _, _, cx| {
                 if lock_target.activate(this) {
@@ -545,17 +547,24 @@ pub(in crate::workbench) fn render_detail_header(
     }
     if show_doc_actions {
         let target = target.clone();
-        header = header.child(block_split_target(icon_button(
-            id("doc_info"),
-            INFO_ICON_SVG,
-            false,
-            palette,
-            cx.listener(move |this, _, window, cx| {
-                if target.activate(this) {
-                    this.show_header_overlay(HeaderOverlay::info(target.clone()), window, cx);
-                }
-            }),
-        )));
+        let info = crate::peek_view::anchored_tooltip(
+            block_split_target(icon_button(
+                id("doc_info"),
+                INFO_ICON_SVG,
+                false,
+                palette,
+                cx.listener(move |this, _, window, cx| {
+                    if target.activate(this) {
+                        this.show_header_overlay(HeaderOverlay::info(target.clone()), window, cx);
+                    }
+                }),
+            )),
+            Key::ShellWorkbenchViewInfo.t(locale),
+            shell.state.theme,
+            ui::snap_id!("desktop.topbar.doc_info.tooltip"),
+            Some(ui::snap_id!("desktop.shell.root")),
+        );
+        header = header.child(info);
     }
     // A trashed document has no document menu, as `PageHeaderMenuButton` of `0.27.5` returns
     // nothing for it.

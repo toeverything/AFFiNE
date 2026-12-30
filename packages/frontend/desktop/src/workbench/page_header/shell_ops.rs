@@ -434,6 +434,8 @@ pub(in crate::workbench) fn render_topbar_lock_control(
     index: usize,
     pane_locked: bool,
     icon_width: f32,
+    locale: Locale,
+    theme: ui_tokens::ThemeMode,
     palette: DesktopPalette,
     on_click: impl Fn(&ui::ClickEvent, &mut Window, &mut ui::App) + 'static,
 ) -> ui::AnyElement {
@@ -446,83 +448,95 @@ pub(in crate::workbench) fn render_topbar_lock_control(
         ui::ViewElement::new(TopbarLockPill {
             index,
             snapshot,
+            locale,
+            theme,
             palette,
             on_click: Box::new(on_click),
         })
         .into_any_element()
     } else {
-        div()
-            .id(("lock_toggle", index))
-            .snapshot(snapshot, Some(ui::snap_id!("desktop.workbench.topbar")))
-            .w(px(icon_width))
-            .h(px(32.0))
-            .rounded(px(4.0))
-            .flex_shrink(0.0)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover_overlay))
-            .on_click(on_click)
-            .child(
-                svg()
-                    .data(icons::UNLOCK.svg.as_bytes())
-                    .w(px(18.0))
-                    .h(px(18.0))
-                    .text_color(palette.text_secondary),
-            )
-            .into_any_element()
+        let btn = crate::peek_view::anchored_tooltip(
+            div()
+                .id(("lock_toggle", index))
+                .snapshot(snapshot, Some(ui::snap_id!("desktop.workbench.topbar")))
+                .w(px(icon_width))
+                .h(px(32.0))
+                .rounded(px(4.0))
+                .flex_shrink(0.0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover_overlay))
+                .on_click(on_click)
+                .child(
+                    svg()
+                        .data(icons::UNLOCK.svg.as_bytes())
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .text_color(palette.text_secondary),
+                ),
+            Key::MobileShellReadonlyToggleEditing.t(locale),
+            theme,
+            ui::snap_id!("desktop.topbar.lock_toggle.tooltip"),
+            Some(ui::snap_id!("desktop.shell.root")),
+        );
+        btn.into_any_element()
     }
 }
 
 struct TopbarLockPill {
     index: usize,
     snapshot: ui::SnapshotId,
+    locale: Locale,
+    theme: ui_tokens::ThemeMode,
     palette: DesktopPalette,
     on_click: Box<dyn Fn(&ui::ClickEvent, &mut Window, &mut ui::App)>,
 }
 
 impl RenderOnce for TopbarLockPill {
-    fn render(self, window: &mut Window, cx: &mut ui::App) -> impl IntoElement {
-        let lang = window
-            .root::<DesktopShellView>()
-            .flatten()
-            .map(|view| view.read(cx).state.display_language.as_str())
-            .unwrap_or("en");
-        let label = Key::DocPageHeaderLocked.t(Locale::parse(lang));
+    fn render(self, _window: &mut Window, _cx: &mut ui::App) -> impl IntoElement {
+        let label = Key::DocPageHeaderLocked.t(self.locale);
+        let tooltip_label = Key::MobileShellReadonlyToggleReadOnly.t(self.locale);
         let palette = self.palette;
         let on_click = self.on_click;
-        div()
-            .id(("lock_toggle", self.index))
-            .snapshot(
-                self.snapshot,
-                Some(ui::snap_id!("desktop.workbench.topbar")),
-            )
-            .snapshot_text(label)
-            .h(px(26.0))
-            .px(px(8.0))
-            .gap(px(4.0))
-            .rounded(px(6.0))
-            .flex_shrink(0.0)
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(palette.bg_pill)
-            .border_1()
-            .border_color(palette.accent)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.accent)
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_hover))
-            .on_click(move |event, window, cx| on_click(event, window, cx))
-            .child(
-                svg()
-                    .data(icons::LOCK.svg.as_bytes())
-                    .size(px(14.0))
-                    .text_color(palette.accent),
-            )
-            .child(label)
+        crate::peek_view::anchored_tooltip(
+            div()
+                .id(("lock_toggle_locked", self.index))
+                .snapshot(
+                    self.snapshot,
+                    Some(ui::snap_id!("desktop.workbench.topbar")),
+                )
+                .snapshot_text(label)
+                .h(px(26.0))
+                .px(px(8.0))
+                .gap(px(4.0))
+                .rounded(px(6.0))
+                .flex_shrink(0.0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(palette.bg_pill)
+                .border_1()
+                .border_color(palette.accent)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.bg_hover))
+                .on_click(move |event, window, cx| on_click(event, window, cx))
+                .child(
+                    svg()
+                        .data(icons::LOCK.svg.as_bytes())
+                        .size(px(14.0))
+                        .text_color(palette.accent),
+                )
+                .child(label),
+            tooltip_label,
+            self.theme,
+            ui::snap_id!("desktop.topbar.lock_toggle.tooltip"),
+            Some(ui::snap_id!("desktop.shell.root")),
+        )
     }
 }
 
