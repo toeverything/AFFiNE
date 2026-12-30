@@ -165,6 +165,7 @@
   "mobile.auth.font_style_sans": "Sans",
   "mobile.auth.font_style_serif": "Serif",
   "mobile.auth.hide_password_label": "Elrejtés",
+  "mobile.auth.local_enable_cloud_desc": "A dokumentumok megosztásához AFFiNE Sync szükséges.",
   "mobile.auth.local_enable_cloud_title": "AFFiNE Sync bekapcsolása",
   "mobile.auth.others_discord": "Discord-csoport",
   "mobile.auth.others_github": "Adj nekünk csillagot a GitHubon",

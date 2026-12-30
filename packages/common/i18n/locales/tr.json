@@ -320,6 +320,7 @@
   "mobile.auth.font_style_sans": "Sans",
   "mobile.auth.font_style_serif": "Serif",
   "mobile.auth.hide_password_label": "Gizle",
+  "mobile.auth.local_enable_cloud_desc": "Belgeleri paylaşmak için AFFiNE Sync gerekir.",
   "mobile.auth.local_enable_cloud_title": "AFFiNE Sync'i etkinleştir",
   "mobile.auth.others_discord": "Discord Grubu",
   "mobile.auth.others_github": "GitHub'da bize yıldız verin",
