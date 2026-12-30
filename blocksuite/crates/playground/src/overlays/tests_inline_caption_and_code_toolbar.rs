@@ -2274,4 +2274,269 @@ mod code_more_menu_measured_anchor {
             "second drag-handle click must clear selection and unpin code toolbar"
         );
     }
+
+    #[test]
+    fn desktop_code_toolbar_tooltips_show_on_hover_and_clear_on_submenu_leave_and_touch() {
+        let session = open(1280, 900, PlaygroundTheme::Light);
+        let code_id = "showcase-code";
+        session.view(|v, cx| {
+            let y = v.flow_layout().unwrap().block(code_id).unwrap().y;
+            v.scroll_y = (y - 140.0).max(0.0);
+            cx.notify();
+        });
+        let initial = session.settle();
+        let code_bounds = element(&initial, &format!("page.block.{code_id}")).bounds;
+
+        // Hover code block to reveal the desktop hover toolbar.
+        session.pointer(code_bounds.x + 24.0, code_bounds.y + 24.0, false);
+        session
+            .platform
+            .advance_clock(Duration::from_millis(CODE_TOOLBAR_FADE_MS as u64 + 20));
+        let bar_frame = session.settle();
+
+        let hover_btn = |frame: &ui::FrameSnapshot, suffix: &str| {
+            let b = element(frame, &format!("page.block.{code_id}.{suffix}")).bounds;
+            session.pointer(b.x + b.width * 0.5, b.y + b.height * 0.5, false);
+            session.settle()
+        };
+
+        // 1. Copy / Collapse code / Caption / More tooltips.
+        for (suffix, expected) in [
+            ("copy", "Copy"),
+            ("collapse", "Collapse code"),
+            ("caption_btn", "Caption"),
+            ("more", "More"),
+        ] {
+            let f = hover_btn(&bar_frame, suffix);
+            assert_eq!(
+                element(&f, "overlay.toolbar_tooltip").text.as_deref(),
+                Some(expected),
+                "hovering {suffix} must show tooltip {expected:?}"
+            );
+        }
+
+        // 2. Collapsing switches the fold button tooltip to "Expand code".
+        session.click(&bar_frame, &format!("page.block.{code_id}.collapse"));
+        let collapsed_frame = session.settle();
+        assert!(
+            !collapsed_frame
+                .elements
+                .contains_key("overlay.toolbar_tooltip"),
+            "clicking Collapse must clear tooltip immediately"
+        );
+        let expand_hovered = hover_btn(&collapsed_frame, "collapse");
+        assert_eq!(
+            element(&expand_hovered, "overlay.toolbar_tooltip")
+                .text
+                .as_deref(),
+            Some("Expand code")
+        );
+        session.click(&collapsed_frame, &format!("page.block.{code_id}.collapse"));
+        let _ = session.settle();
+
+        // 3. Opening More menu clears tooltip and suppresses re-showing while open.
+        let more_hovered = hover_btn(&bar_frame, "more");
+        assert_eq!(
+            element(&more_hovered, "overlay.toolbar_tooltip")
+                .text
+                .as_deref(),
+            Some("More")
+        );
+        session.click(&bar_frame, &format!("page.block.{code_id}.more"));
+        let more_open = session.settle();
+        assert!(
+            !more_open.elements.contains_key("overlay.toolbar_tooltip"),
+            "opening More menu must clear tooltip"
+        );
+        let more_rehovered = hover_btn(&bar_frame, "more");
+        assert!(
+            !more_rehovered
+                .elements
+                .contains_key("overlay.toolbar_tooltip"),
+            "More menu open must suppress tooltip"
+        );
+        // Close More menu.
+        session.click(&bar_frame, &format!("page.block.{code_id}.more"));
+        let _ = session.settle();
+
+        // 4. Opening Language picker clears tooltip and suppresses while open.
+        let copy_hovered = hover_btn(&bar_frame, "copy");
+        assert_eq!(
+            element(&copy_hovered, "overlay.toolbar_tooltip")
+                .text
+                .as_deref(),
+            Some("Copy")
+        );
+        session.overlay(OverlayEvent::OpenCodeLangPicker(code_id.into()));
+        let lang_open = session.settle();
+        assert!(
+            !lang_open.elements.contains_key("overlay.toolbar_tooltip"),
+            "opening language picker must clear tooltip"
+        );
+        session.overlay(OverlayEvent::CloseCodeLangPicker);
+        let _ = session.settle();
+
+        // 5. Moving pointer away clears tooltip without residue.
+        let cap_hovered = hover_btn(&bar_frame, "caption_btn");
+        assert!(cap_hovered.elements.contains_key("overlay.toolbar_tooltip"));
+        session.pointer(4.0, 4.0, false);
+        let left = session.settle();
+        assert!(
+            !left.elements.contains_key("overlay.toolbar_tooltip"),
+            "leaving toolbar button must clear tooltip"
+        );
+
+        // 6. Touch form factor never renders hover tooltips.
+        let touch = open_with_options(
+            390,
+            844,
+            PlaygroundOptions {
+                form_factor: FormFactor::Phone,
+                ..PlaygroundOptions::default()
+            },
+        );
+        touch.overlay(OverlayEvent::SelectBlock(code_id.into()));
+        let touch_frame = touch.settle();
+        assert!(
+            !touch_frame.elements.contains_key("overlay.toolbar_tooltip"),
+            "touch mode must not show hover tooltip"
+        );
+    }
+
+    #[test]
+    fn desktop_code_toolbar_tooltips_work_in_rtl_and_narrow_preview_blocks() {
+        let code_id = "showcase-code";
+
+        // 1. RTL layout: Taffy mirrors right_group to bar_rect.x; all 4 buttons must show tooltips.
+        let rtl = open(1280, 900, PlaygroundTheme::Light);
+        rtl.app.update(|cx| {
+            rtl.window
+                .update(cx, |_, window, _| {
+                    window.set_root_layout_direction(ui::Direction::Rtl);
+                })
+                .expect("set rtl");
+        });
+        rtl.view(|v, cx| {
+            let y = v.flow_layout().unwrap().block(code_id).unwrap().y;
+            v.scroll_y = (y - 120.0).max(0.0);
+            cx.notify();
+        });
+        let initial = rtl.settle();
+        let code_bounds = element(&initial, &format!("page.block.{code_id}")).bounds;
+        rtl.pointer(code_bounds.x + 24.0, code_bounds.y + 24.0, false);
+        rtl.platform
+            .advance_clock(Duration::from_millis(CODE_TOOLBAR_FADE_MS as u64 + 20));
+        let bar_frame = rtl.settle();
+
+        for (suffix, expected) in [
+            ("copy", "Copy"),
+            ("collapse", "Collapse code"),
+            ("caption_btn", "Caption"),
+            ("more", "More"),
+        ] {
+            let b = element(&bar_frame, &format!("page.block.{code_id}.{suffix}")).bounds;
+            let px_x = b.x + b.width * 0.5;
+            let px_y = b.y + b.height * 0.5;
+            rtl.pointer(px_x, px_y, false);
+            let frame = rtl.settle();
+            let tip = frame
+                .elements
+                .get("overlay.toolbar_tooltip")
+                .unwrap_or_else(|| panic!("RTL hover on `{suffix}` must show tooltip"));
+            assert_eq!(tip.text.as_deref(), Some(expected), "RTL {suffix}");
+            assert!(
+                tip.bounds.y + tip.bounds.height <= b.y - 4.0,
+                "RTL {suffix}: tooltip {:?} must sit >=4px above button {b:?}",
+                tip.bounds
+            );
+        }
+
+        // 2. Narrow viewport + HTML [Code | Preview] toggle: right_group buttons still show tooltips.
+        let narrow = open(360, 900, PlaygroundTheme::Light);
+        narrow.overlay(OverlayEvent::SetCodeLanguage {
+            block_id: code_id.into(),
+            language: "html".into(),
+        });
+        narrow.view(|v, cx| {
+            let y = v.flow_layout().unwrap().block(code_id).unwrap().y;
+            v.scroll_y = (y - 120.0).max(0.0);
+            cx.notify();
+        });
+        let initial_narrow = narrow.settle();
+        let narrow_code = element(&initial_narrow, &format!("page.block.{code_id}")).bounds;
+        narrow.pointer(narrow_code.x + 24.0, narrow_code.y + 24.0, false);
+        narrow
+            .platform
+            .advance_clock(Duration::from_millis(CODE_TOOLBAR_FADE_MS as u64 + 20));
+        let narrow_bar = narrow.settle();
+        let more_b = element(&narrow_bar, &format!("page.block.{code_id}.more")).bounds;
+        narrow.pointer(
+            more_b.x + more_b.width * 0.5,
+            more_b.y + more_b.height * 0.5,
+            false,
+        );
+        let narrow_tip_frame = narrow.settle();
+        let narrow_tip = narrow_tip_frame
+            .elements
+            .get("overlay.toolbar_tooltip")
+            .expect("narrow HTML preview block `more` button must show tooltip");
+        assert_eq!(narrow_tip.text.as_deref(), Some("More"));
+        assert!(
+            narrow_tip.bounds.y + narrow_tip.bounds.height <= more_b.y - 4.0,
+            "narrow tooltip {:?} must sit >=4px above button {more_b:?}",
+            narrow_tip.bounds
+        );
+    }
+
+    #[test]
+    fn desktop_code_toolbar_copied_tooltip_clears_when_copy_timer_expires() {
+        let code_id = "showcase-code";
+        let session = open(1280, 900, PlaygroundTheme::Light);
+        session.view(|v, cx| {
+            let y = v.flow_layout().unwrap().block(code_id).unwrap().y;
+            v.scroll_y = (y - 120.0).max(0.0);
+            cx.notify();
+        });
+        let initial = session.settle();
+        let code_bounds = element(&initial, &format!("page.block.{code_id}")).bounds;
+        session.pointer(code_bounds.x + 24.0, code_bounds.y + 24.0, false);
+        session
+            .platform
+            .advance_clock(Duration::from_millis(CODE_TOOLBAR_FADE_MS as u64 + 20));
+        let bar_frame = session.settle();
+        let copy_b = element(&bar_frame, &format!("page.block.{code_id}.copy")).bounds;
+        let cx_pt = copy_b.x + copy_b.width * 0.5;
+        let cy_pt = copy_b.y + copy_b.height * 0.5;
+
+        session.click(&bar_frame, &format!("page.block.{code_id}.copy"));
+        let _ = session.settle();
+        session.pointer(cx_pt, cy_pt, false);
+        let copied_frame = session.settle();
+        assert_eq!(
+            element(&copied_frame, "overlay.toolbar_tooltip")
+                .text
+                .as_deref(),
+            Some("Copied")
+        );
+
+        // Advance past the 1500 ms copied feedback timeout: stale "Copied" tooltip must clear.
+        session.platform.advance_clock(Duration::from_millis(1600));
+        let expired_frame = session.settle();
+        assert!(
+            !expired_frame
+                .elements
+                .contains_key("overlay.toolbar_tooltip"),
+            "stale Copied tooltip must clear once copied timer expires"
+        );
+
+        // Re-hovering shows "Copy" again.
+        session.pointer(cx_pt + 1.0, cy_pt, false);
+        let refreshed_frame = session.settle();
+        assert_eq!(
+            element(&refreshed_frame, "overlay.toolbar_tooltip")
+                .text
+                .as_deref(),
+            Some("Copy")
+        );
+    }
 }

@@ -21,9 +21,9 @@ use crate::{
 use super::{
     COPY_BUTTON_SIZE, EaseOut, MeasuredOverlayRect, OverlayEvent, OverlayHost, OverlayScene,
     Overlays, POPOVER_BORDER, POPOVER_EDGE_MARGIN, POPOVER_GAP, Placement, Presence,
-    TOOLBAR_CHROME_RADIUS, TOOLBAR_PADDING, TOOLBAR_RADIUS, TriggerKey, display_code_language,
-    effective_min_width, emit_bar_scroll, icon, measured_popover, place, place_popover,
-    place_touch_docked_toolbar, rect_intersects,
+    TOOLBAR_CHROME_RADIUS, TOOLBAR_PADDING, TOOLBAR_RADIUS, ToolbarTooltip, TriggerKey,
+    display_code_language, effective_min_width, emit_bar_scroll, icon, measured_popover, place,
+    place_popover, place_touch_docked_toolbar, rect_intersects,
 };
 
 use more_menu::CodeToolbarTarget;
@@ -170,6 +170,7 @@ impl Overlays {
         }
         self.close_code_lang_picker(now_ms);
         self.close_context_menu(now_ms);
+        self.hovered_tooltip = None;
         if self.code_toolbar_rect.is_some() {
             // The docked menu occupies the same area as a context toast.
             self.context_toast = None;
@@ -260,6 +261,30 @@ impl Overlays {
                 self.code_toolbar_hover = None;
             }
         }
+    }
+
+    /// Screen-space rectangle of the active desktop code toolbar, used to validate
+    /// [`Self::hovered_tooltip`] persistence across frames.
+    pub(super) fn desktop_code_toolbar_screen_rect(
+        &self,
+        scene: &OverlayScene<'_>,
+    ) -> Option<FlowRect> {
+        if scene.is_touch || scene.form_factor != FormFactor::Desktop {
+            return None;
+        }
+        let hover_state = self.code_toolbar_hover.as_ref().filter(|s| !s.closing)?;
+        let rect = scene.layout.block(&hover_state.block_id)?.rect();
+        let (_, pad_x) = CODE_PADDING;
+        let bar_rect = FlowRect::new(
+            rect.x + pad_x,
+            rect.y + 4.0,
+            (rect.w - 2.0 * pad_x).max(40.0),
+            CODE_TOOLBAR_H,
+        );
+        if !scene.anchor_visible(&bar_rect) {
+            return None;
+        }
+        Some(scene.world_to_screen(&bar_rect))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -454,10 +479,47 @@ impl Overlays {
 
         // Right group: borderless 28x28 icon-only buttons (`button/secondary` + `--affine-shadow-1`).
         let mut right_group = div().flex().items_center().gap(px(4.0));
+        let pane_origin = scene.pane_origin;
+        let attach_tooltip =
+            |btn: ui::Stateful<ui::Div>, label: &'static str, cx: &mut Context<V>| {
+                let measured = Rc::new(Cell::new(None::<FlowRect>));
+                let capture = Rc::clone(&measured);
+                btn.relative()
+                    .child(
+                        ui::canvas(
+                            move |bounds, _, _| {
+                                capture.set(Some(FlowRect::new(
+                                    f32::from(bounds.origin.x) - f32::from(pane_origin.x),
+                                    f32::from(bounds.origin.y) - f32::from(pane_origin.y),
+                                    f32::from(bounds.size.width),
+                                    f32::from(bounds.size.height),
+                                )));
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |view, _: &ui::MouseMoveEvent, window, cx| {
+                            if let Some(anchor_screen) = measured.get() {
+                                view.dispatch_overlay(
+                                    OverlayEvent::SetToolbarTooltip(Some(ToolbarTooltip {
+                                        label,
+                                        anchor_screen,
+                                    })),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+            };
 
         // 0. Optional leading host action buttons (only on writable pages).
         if !scene.page_readonly {
-            for (index, action) in self.host_code_toolbar_actions().iter().enumerate() {
+            let host_actions = self.host_code_toolbar_actions();
+            for (index, action) in host_actions.iter().enumerate() {
                 let mut btn = div()
                     .id(action.id)
                     .flex_none()
@@ -482,6 +544,9 @@ impl Overlays {
                                 index,
                             },
                         ));
+                    if !action.shows_label() {
+                        btn = attach_tooltip(btn, action.label, cx);
+                    }
                 }
                 if bar_visible {
                     btn = btn
@@ -497,6 +562,12 @@ impl Overlays {
 
         // 1. Copy (28x28 in-place DoneIcon swap + toast)
         let copy_ev = OverlayEvent::CopyCode(block.block_id.clone());
+        let copy_label = if copied {
+            Key::EditorCommonCopied
+        } else {
+            Key::EditorCommonCopy
+        }
+        .t(scene.locale);
         let copy_glyph = if copied {
             icon("DoneIcon", 16.0, palette.brand)
         } else {
@@ -515,11 +586,15 @@ impl Overlays {
             .justify_center()
             .child(copy_glyph);
         if interactive {
-            copy_btn = copy_btn
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_filled))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(target.on_click(cx, copy_ev));
+            copy_btn = attach_tooltip(
+                copy_btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_filled))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(target.on_click(cx, copy_ev)),
+                copy_label,
+                cx,
+            );
         }
         if bar_visible {
             copy_btn = copy_btn
@@ -528,20 +603,14 @@ impl Overlays {
                     Some(ui::snap_id!("{PAGE_SURFACE_ID}")),
                 )
                 .snapshot_focused(copied)
-                .snapshot_text(
-                    if copied {
-                        Key::EditorCommonCopied
-                    } else {
-                        Key::EditorCommonCopy
-                    }
-                    .t(scene.locale),
-                );
+                .snapshot_text(copy_label);
         }
         right_group = right_group.child(copy_btn);
 
         let make_icon_btn = |suffix: &'static str,
                              icon_name: &'static str,
                              label: &'static str,
+                             show_tooltip: bool,
                              focused: bool,
                              ev: OverlayEvent,
                              cx: &mut Context<V>| {
@@ -563,6 +632,9 @@ impl Overlays {
                     .hover(move |s| s.bg(hover_filled))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(target.on_click(cx, ev));
+                if show_tooltip {
+                    el = attach_tooltip(el, label, cx);
+                }
             }
             if bar_visible {
                 el = el
@@ -583,6 +655,7 @@ impl Overlays {
                 "collapse",
                 fold_icon,
                 fold_label.t(scene.locale),
+                true,
                 code_collapsed,
                 OverlayEvent::ToggleCodeCollapsed(block.block_id.clone()),
                 cx,
@@ -593,6 +666,7 @@ impl Overlays {
                 "caption_btn",
                 "CaptionIcon",
                 Key::EditorCommonCaption.t(scene.locale),
+                true,
                 false,
                 OverlayEvent::EditCaption {
                     block_id: block.block_id.clone(),
@@ -601,7 +675,7 @@ impl Overlays {
             ));
         }
 
-        // 4. More ⋮ (28x28, MoreVerticalIcon)
+        // 4. More ⋮ (28x28, MoreVerticalIcon; `.showTooltip=${!this._moreMenuOpen}`)
         let more_open = self
             .code_more_menu()
             .is_some_and(|m| m.block_id == block.block_id);
@@ -609,6 +683,7 @@ impl Overlays {
             "more",
             "MoreVerticalIcon",
             Key::EditorCommonMore.t(scene.locale),
+            !more_open,
             more_open,
             OverlayEvent::ToggleCodeMoreMenu(block.block_id.clone()),
             cx,

@@ -88,6 +88,7 @@ impl CodeToolbarTarget {
                 ),
             };
             if current {
+                view.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), window, cx);
                 view.dispatch_overlay(event.clone(), window, cx);
             }
         })

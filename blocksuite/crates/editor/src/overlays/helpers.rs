@@ -468,12 +468,18 @@ impl Overlays {
 
     /// The `Copied` timer of `generation` ran out. Returns whether a label went away.
     pub fn copied_expired(&mut self, generation: u64) -> bool {
-        if self
-            .copied
-            .as_ref()
-            .is_some_and(|(_, current)| *current == generation)
+        if let Some((block_id, current)) = self.copied.as_ref()
+            && *current == generation
         {
+            let expired_block = block_id.clone();
             self.copied = None;
+            if self
+                .code_toolbar_hover
+                .as_ref()
+                .is_some_and(|hover| hover.block_id == expired_block)
+            {
+                self.hovered_tooltip = None;
+            }
             return true;
         }
         false

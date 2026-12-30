@@ -162,12 +162,17 @@ impl Overlays {
                 .then(|| self.link_popup().and_then(|popup| popup.rect))
                 .flatten(),
         ];
+        let code_toolbar_rect = self.desktop_code_toolbar_screen_rect(scene);
         let keep_tooltip = is_desktop
             && self.block_submenu.is_none()
             && self.toolbar_submenu().is_none()
+            && self.code_more_menu().is_none()
+            && self.code_lang_picker().is_none()
             && self.hovered_tooltip.as_ref().is_some_and(|tip| {
                 let (cx, cy) = tip.center();
-                active_toolbar_rects
+                code_toolbar_rect.is_some_and(|rect| {
+                    rect.contains(cx, cy) || (cy >= rect.y - 4.0 && cy <= rect.bottom() + 4.0)
+                }) || active_toolbar_rects
                     .into_iter()
                     .flatten()
                     .any(|rect| rect.contains(cx, cy))

@@ -224,6 +224,7 @@ impl Overlays {
                 let touch = scene.is_some_and(|s| {
                     s.is_touch || s.form_factor != crate::block_flow::FormFactor::Desktop
                 });
+                self.hovered_tooltip = None;
                 self.open_code_lang_picker_internal(block_id.clone(), current_lang, touch, now_ms);
                 effects.redraw = true;
             }
