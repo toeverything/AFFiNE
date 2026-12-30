@@ -55,13 +55,33 @@ pub(super) fn attachment_checksum_matches(key: &str, bytes: &[u8]) -> bool {
 }
 
 pub(super) fn sniff_mime_type(bytes: &[u8], declared: Option<&str>) -> String {
-  if let Some(kind) = infer::get(bytes) {
+  if let Some(kind) = infer::get(bytes)
+    && (kind.mime_type() != "image/bmp" || has_bmp_file_header(bytes))
+  {
     return kind.mime_type().to_ascii_lowercase();
   }
   if let Some(d) = declared.map(str::trim).filter(|s| !s.is_empty()) {
     return d.to_ascii_lowercase();
   }
   "application/octet-stream".to_owned()
+}
+
+fn has_bmp_file_header(bytes: &[u8]) -> bool {
+  const FILE_HEADER_LEN: usize = 14;
+  let Some(header) = bytes.first_chunk::<{ FILE_HEADER_LEN + 4 }>() else {
+    return false;
+  };
+  if !header.starts_with(b"BM") || header[6..10] != [0; 4] {
+    return false;
+  }
+
+  let file_size = u32::from_le_bytes(header[2..6].try_into().unwrap()) as usize;
+  let pixel_offset = u32::from_le_bytes(header[10..14].try_into().unwrap()) as usize;
+  let dib_size = u32::from_le_bytes(header[14..18].try_into().unwrap()) as usize;
+
+  matches!(dib_size, 12 | 40 | 52 | 56 | 108 | 124)
+    && (FILE_HEADER_LEN + dib_size..file_size).contains(&pixel_offset)
+    && file_size <= bytes.len()
 }
 
 pub(super) fn normalize_image_to_webp(bytes: &[u8]) -> Result<Vec<u8>, DomainError> {
@@ -372,5 +392,70 @@ impl CopilotRuntime {
       &key,
       upload.filename.as_deref(),
     ))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::sniff_mime_type;
+
+  fn one_pixel_bmp(dib_size: u32) -> Vec<u8> {
+    let pixel_offset = 14 + dib_size;
+    let size = pixel_offset + 4;
+    let mut bytes = vec![0; size as usize];
+    bytes[..2].copy_from_slice(b"BM");
+    bytes[2..6].copy_from_slice(&size.to_le_bytes());
+    bytes[10..14].copy_from_slice(&pixel_offset.to_le_bytes());
+    bytes[14..18].copy_from_slice(&dib_size.to_le_bytes());
+    if dib_size == 12 {
+      bytes[18..26].copy_from_slice(&[1, 0, 1, 0, 1, 0, 24, 0]);
+    } else {
+      bytes[18..30].copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0]);
+    }
+    bytes
+  }
+
+  #[test]
+  fn sniff_mime_type_checks_bmp_headers_and_preserves_other_formats() {
+    let text = b"BM25 ranks documents by relevance";
+    let core = one_pixel_bmp(12);
+    let info = one_pixel_bmp(40);
+    let mut reserved_first = info.clone();
+    reserved_first[6] = 1;
+    let mut reserved_second = info.clone();
+    reserved_second[8] = 1;
+    let mut unsupported_dib = info.clone();
+    unsupported_dib[14..18].copy_from_slice(&13u32.to_le_bytes());
+    let mut truncated_dib = core.clone();
+    truncated_dib[14..18].copy_from_slice(&40u32.to_le_bytes());
+    let mut overlapping_pixels = core.clone();
+    overlapping_pixels[10] = 25;
+    let mut missing_pixels = core.clone();
+    missing_pixels[10] = 30;
+    let mut short_file_size = info.clone();
+    short_file_size[2] = 14;
+
+    let fallback = "application/octet-stream";
+    let cases: &[(&str, &[u8], Option<&str>, &str)] = &[
+      ("BM25 text with MIME", text, Some(" text/plain "), "text/plain"),
+      ("BM25 text without MIME", text, None, fallback),
+      ("truncated magic", b"BM", None, fallback),
+      ("truncated pixels", &info[..info.len() - 1], None, fallback),
+      ("reserved field 1", &reserved_first, None, fallback),
+      ("reserved field 2", &reserved_second, None, fallback),
+      ("unsupported DIB", &unsupported_dib, None, fallback),
+      ("truncated DIB", &truncated_dib, None, fallback),
+      ("overlapping pixels", &overlapping_pixels, None, fallback),
+      ("missing pixels", &missing_pixels, None, fallback),
+      ("short file size", &short_file_size, None, fallback),
+      ("OS/2 core bitmap", &core, None, "image/bmp"),
+      ("Windows bitmap", &info, Some("text/plain"), "image/bmp"),
+      ("PNG", b"\x89PNG\r\n\x1a\n", Some("text/plain"), "image/png"),
+      ("JPEG", b"\xff\xd8\xff", None, "image/jpeg"),
+      ("PDF", b"%PDF-1.7", None, "application/pdf"),
+    ];
+    for &(name, bytes, declared, expected) in cases {
+      assert_eq!(sniff_mime_type(bytes, declared), expected, "{name}");
+    }
   }
 }
