@@ -5,6 +5,7 @@ use std::{
     collections::BTreeSet,
     future::{Future, poll_fn},
     ops::AsyncFnOnce,
+    pin::Pin,
     rc::Rc,
     task::{Poll, Waker},
     time::Duration,
@@ -23,6 +24,10 @@ use super::{
     DesktopSignInAction, DesktopSignOutMode,
 };
 use crate::{DesktopRoute, DesktopShellView, doc_store::WorkspaceKind};
+
+type CloudComplete = Box<dyn FnOnce(&mut DesktopShellView, &mut Context<DesktopShellView>)>;
+type BoxedCloudFuture =
+    Pin<Box<dyn Future<Output = (DesktopCloud, anyhow::Result<CloudComplete>)>>>;
 
 impl DesktopShellView {
     pub fn attach_cloud(&mut self, mut cloud: DesktopCloud, cx: &mut Context<Self>) {
@@ -90,6 +95,21 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) -> Option<ui::Task<bool>> {
         let mut cloud = self.cloud_runtime.take()?;
+        let future: BoxedCloudFuture = Box::pin(async move {
+            let result = task(&mut cloud).await.map(|value| -> CloudComplete {
+                Box::new(move |this, cx| complete(this, value, cx))
+            });
+            (cloud, result)
+        });
+        Some(self.dispatch_cloud_boxed(future, cx))
+    }
+
+    #[inline(never)]
+    fn dispatch_cloud_boxed(
+        &mut self,
+        future: BoxedCloudFuture,
+        cx: &mut Context<Self>,
+    ) -> ui::Task<bool> {
         let probe = self.cloud.cancel_provider_probe.take();
         let interrupted_probe = probe.is_some();
         probe.into_iter().for_each(|cancel| cancel());
@@ -101,7 +121,7 @@ impl DesktopShellView {
         let receipt = Rc::new(RefCell::new((None, None::<Waker>)));
         let completed = receipt.clone();
         cx.spawn(async move |shell, cx| {
-            let result = task(&mut cloud).await;
+            let (mut cloud, result) = future.await;
             let succeeded = result.is_ok();
             let updated = shell.update(cx, |this, cx| {
                 cloud.publish(&mut this.cloud);
@@ -139,7 +159,7 @@ impl DesktopShellView {
                     this.probe_sign_in_providers(cx);
                 }
                 match result {
-                    Ok(value) => complete(this, value, cx),
+                    Ok(complete) => complete(this, cx),
                     Err(error) if current_dialog => this.cloud.error = Some(error.to_string()),
                     Err(_) => {}
                 }
@@ -166,7 +186,7 @@ impl DesktopShellView {
         })
         .detach();
         // The detached operation publishes even if the callback receiver stops waiting.
-        Some(cx.spawn(async move |_, _| {
+        cx.spawn(async move |_, _| {
             poll_fn(|cx| {
                 let mut receipt = receipt.borrow_mut();
                 match receipt.0 {
@@ -178,7 +198,7 @@ impl DesktopShellView {
                 }
             })
             .await
-        }))
+        })
     }
     /// Open a login navigation intent inside the current desktop workbench.
     pub fn apply_sign_in_intent(
