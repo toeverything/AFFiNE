@@ -1341,7 +1341,7 @@
   "settings.general.delete": "Delete",
   "settings.general.delete_workspace": "Delete workspace",
   "settings.general.delete_workspace_confirm_prefix": "Deleting ",
-  "settings.general.delete_workspace_confirm_suffix": " cannot be undone. All contents in this workspace will be lost.",
+  "settings.general.delete_workspace_confirm_suffix": " cannot be undone, please proceed with caution. All contents will be lost.",
   "settings.general.delete_workspace_desc": "Deleting this workspace removes its local data. This cannot be undone.",
   "settings.general.delete_workspace_title": "Delete workspace?",
   "settings.general.display_language": "Display language",

@@ -371,7 +371,7 @@ pub fn property_visibility_label(locale: Locale, show: Option<&str>) -> &'static
 /// The confirmation text of the workspace delete, with the workspace name.
 pub fn delete_workspace_confirm_description(locale: Locale, workspace_name: &str) -> String {
     format!(
-        "{}({workspace_name}){}",
+        "{}{workspace_name}{}",
         Key::SettingsGeneralDeleteWorkspaceConfirmPrefix.t(locale),
         Key::SettingsGeneralDeleteWorkspaceConfirmSuffix.t(locale)
     )
@@ -578,5 +578,29 @@ mod tests {
             assert_eq!(short, expected_short, "{locale:?} short");
             assert_eq!(narrow, expected_narrow, "{locale:?} narrow");
         }
+    }
+
+    #[test]
+    fn delete_workspace_confirm_description_matches_web_0275_without_parens() {
+        let en = super::delete_workspace_confirm_description(Locale::En, "Demo Workspace");
+        assert_eq!(
+            en,
+            "Deleting Demo Workspace cannot be undone, please proceed with caution. All contents will be lost."
+        );
+        assert!(!en.contains('(') && !en.contains(')'));
+
+        let zh = super::delete_workspace_confirm_description(Locale::ZhHans, "Demo Workspace");
+        assert_eq!(
+            zh,
+            "删除 Demo Workspace 后将无法撤销，该工作区中的所有内容都将丢失。"
+        );
+        assert!(!zh.contains('(') && !zh.contains(')'));
+
+        let ja = super::delete_workspace_confirm_description(Locale::Ja, "Demo Workspace");
+        assert_eq!(
+            ja,
+            "Demo Workspace を削除すると元に戻せません。このワークスペースのすべての内容が失われます。"
+        );
+        assert!(!ja.contains('(') && !ja.contains(')'));
     }
 }

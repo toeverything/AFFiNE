@@ -2466,7 +2466,7 @@ pub enum Key {
     SettingsGeneralDeleteWorkspace = 1344,
     /// `settings.general.delete_workspace_confirm_prefix`: Deleting 
     SettingsGeneralDeleteWorkspaceConfirmPrefix = 1345,
-    /// `settings.general.delete_workspace_confirm_suffix`:  cannot be undone. All contents in this workspace will be lost.
+    /// `settings.general.delete_workspace_confirm_suffix`:  cannot be undone, please proceed with caution. All contents will be lost.
     SettingsGeneralDeleteWorkspaceConfirmSuffix = 1346,
     /// `settings.general.delete_workspace_desc`: Deleting this workspace removes its local data. This cannot be undone.
     SettingsGeneralDeleteWorkspaceDesc = 1347,
@@ -5883,7 +5883,7 @@ const TEXT_EN: &str = concat!(
     "Delete\0",
     "Delete workspace\0",
     "Deleting \0",
-    " cannot be undone. All contents in this workspace will be lost.\0",
+    " cannot be undone, please proceed with caution. All contents will be lost.\0",
     "Deleting this workspace removes its local data. This cannot be undone.\0",
     "Delete workspace?\0",
     "Display language\0",
