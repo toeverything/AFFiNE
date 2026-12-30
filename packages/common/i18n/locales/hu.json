@@ -353,6 +353,7 @@
   "settings.about.legal_privacy": "Adatvédelem",
   "settings.about.legal_title": "Jogi információk",
   "settings.about.legal_tos": "Felhasználási feltételek",
+  "settings.account.sign_in_subtitle": "Szinkronizálás az AFFiNE programmal",
   "settings.backup.confirm": "Megerősítés",
   "settings.backup.delete": "Törlés",
   "settings.backup.delete_title": "Az archivált munkaterület törlése",

@@ -732,6 +732,7 @@
   "settings.about.legal_privacy": "الخصوصية",
   "settings.about.legal_title": "معلومات قانونية",
   "settings.about.legal_tos": "شروط الاستخدام",
+  "settings.account.sign_in_subtitle": "المزامنة مع AFFiNE",
   "settings.backup.confirm": "تأكيد",
   "settings.backup.delete": "حذف",
   "settings.backup.delete_title": "حذف مساحة العمل المؤرشفة",

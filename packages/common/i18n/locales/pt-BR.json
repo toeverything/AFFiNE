@@ -571,6 +571,7 @@
   "settings.about.legal_privacy": "Privacidade",
   "settings.about.legal_title": "Informações Legais",
   "settings.about.legal_tos": "Termos de uso",
+  "settings.account.sign_in_subtitle": "Sincronizar com o AFFiNE",
   "settings.backup.archive_failed": "Não foi possível arquivar o espaço de trabalho antes de excluir. {reason}",
   "settings.backup.confirm": "Confirmar",
   "settings.backup.delete": "Excluir",
