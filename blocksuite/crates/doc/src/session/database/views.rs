@@ -100,7 +100,7 @@ fn group_by_to_json(group_by: &DatabaseGroupBy) -> JsonValue {
     );
     obj.insert("name".to_string(), JsonValue::String(group_by.name.clone()));
     if let Some(sort) = &group_by.sort {
-        obj.insert("sort".to_string(), JsonValue::String(sort.clone()));
+        obj.insert("sort".to_string(), json!({ "desc": sort == "desc" }));
     }
     if let Some(hide_empty) = group_by.hide_empty {
         obj.insert("hideEmpty".to_string(), JsonValue::Bool(hide_empty));
@@ -491,17 +491,7 @@ impl PageDocSession {
                     let val = json_to_session_value(&group_by_to_json(gb));
                     page.inner_mut()
                         .map_set(&view_target, "groupBy".to_string(), val)?;
-                    if !matches!(
-                        page.inner()
-                            .get_map_value(&view_target, "groupProperties")?,
-                        Some(SessionReadValue::Array(_))
-                    ) {
-                        page.inner_mut().map_set(
-                            &view_target,
-                            "groupProperties".to_string(),
-                            SessionValue::Array(Vec::new()),
-                        )?;
-                    }
+                    let _ = super::group_props::group_properties_array(page, &view_target)?;
                 }
                 None => {
                     if page

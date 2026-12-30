@@ -7,6 +7,7 @@ use ui_tokens::icons;
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
+    database::resolve_effective_group_by,
     i18n::{Key, Locale},
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
@@ -69,9 +70,24 @@ pub(super) fn render_column_list(
         ctx.palette.text_primary,
     );
     let props = panel == ActiveToolbarPanel::Properties;
-    let back = ctx.ui_state.authoring.toolbar_from_settings;
+    let back = ctx.ui_state.authoring.toolbar_from_settings
+        || (panel == ActiveToolbarPanel::GroupBy
+            && ctx.ui_state.authoring.group_by_from_settings_page);
+    let rtl = ctx.direction == ui::Direction::Rtl;
     if back {
-        push_back(ctx, rect.x + 6.0, rect.y + 4.0, prims, hits);
+        let back_action = if panel == ActiveToolbarPanel::GroupBy
+            && ctx.ui_state.authoring.group_by_from_settings_page
+        {
+            DatabaseViewAction::BackToGroupSettings
+        } else {
+            DatabaseViewAction::ToggleViewOptions
+        };
+        let back_x = if rtl {
+            rect.right() - 30.0
+        } else {
+            rect.x + 6.0
+        };
+        push_back_action(ctx, back_x, rect.y + 4.0, back_action, prims, hits);
     }
     if props
         && ctx
@@ -109,14 +125,27 @@ pub(super) fn render_column_list(
             scrolls_x: false,
         });
     }
+    let (title_x, title_w, title_align) = if rtl && !props {
+        (
+            rect.x + 12.0,
+            rect.w - if back { 44.0 } else { 24.0 },
+            InlineAlign::Right,
+        )
+    } else {
+        (
+            rect.x + if back { 32.0 } else { 12.0 },
+            rect.w - if props { 116.0 } else { 44.0 },
+            InlineAlign::Left,
+        )
+    };
     prims.push(ctx.single_line_clipped(
         title.t(ctx.locale),
         style.clone(),
-        rect.x + if back { 32.0 } else { 12.0 },
+        title_x,
         rect.y + 4.0,
-        rect.w - if props { 116.0 } else { 44.0 },
+        title_w,
         24.0,
-        InlineAlign::Left,
+        title_align,
     ));
     let top = rect.y + 30.0;
     let count = super::panel_row_count(ctx.data, view, panel);
@@ -275,14 +304,14 @@ pub(super) fn render_column_list(
         return;
     }
     if panel == ActiveToolbarPanel::GroupBy {
-        let group = view.group_by.as_ref().map(|g| &g.column_id);
+        let group = resolve_effective_group_by(view, ctx.data);
         let mut count = 0;
         for (i, col) in group_by_candidates(ctx.data, view).enumerate() {
             button(
                 i,
                 &col.name,
                 Some(IconPaint::named(column_icon_name(&col.column_type))),
-                done(group == Some(&col.id)),
+                done(group.as_ref().is_some_and(|g| g.column_id == col.id)),
                 Hit::ToolbarSetGroupBy {
                     column_id: Some(col.id.clone()),
                 },
@@ -505,15 +534,38 @@ pub(super) fn push_back(
     prims: &mut Vec<DatabasePrim>,
     hits: &mut Vec<DatabaseAuthoringHit>,
 ) {
+    push_back_action(
+        ctx,
+        x,
+        y,
+        DatabaseViewAction::ToggleViewOptions,
+        prims,
+        hits,
+    );
+}
+
+fn push_back_action(
+    ctx: &DbRenderCtx<'_>,
+    x: f32,
+    y: f32,
+    action: DatabaseViewAction,
+    prims: &mut Vec<DatabasePrim>,
+    hits: &mut Vec<DatabaseAuthoringHit>,
+) {
     let rect = FlowRect::new(x, y, 24.0, 24.0);
+    let icon = if ctx.direction == ui::Direction::Rtl {
+        &ui_tokens::icons::ARROW_RIGHT_SMALL
+    } else {
+        &ui_tokens::icons::ARROW_LEFT_SMALL
+    };
     prims.push(DatabasePrim::Icon {
         rect: FlowRect::new(x + 4.0, y + 4.0, 16.0, 16.0),
-        icon: IconPaint::from_def(&ui_tokens::icons::ARROW_LEFT_SMALL),
+        icon: IconPaint::from_def(icon),
         color: ctx.palette.icon,
     });
     hits.push(DatabaseAuthoringHit {
         rect,
-        kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::ToggleViewOptions),
+        kind: DatabaseAuthoringHitKind::View(action),
         scrolls_x: false,
     });
 }

@@ -81,6 +81,35 @@ pub enum DatabaseViewAction {
     DeleteDatabase,
     OpenAddGroup,
     CreateGroup,
+    OpenGroupSelect,
+    BackToGroupSettings,
+    ToggleGroupSubmenu {
+        submenu: super::GroupSettingSubmenu,
+    },
+    SetGroupDateMode {
+        mode: String,
+    },
+    SetGroupDateSort {
+        ascending: bool,
+    },
+    ToggleGroupHideEmpty,
+    SetGroupHidden {
+        group_key: String,
+        hidden: bool,
+    },
+    SetAllGroupsHidden {
+        hidden: bool,
+    },
+    ReorderGroup {
+        group_key: String,
+        to_index: usize,
+    },
+    DragGroupRow {
+        group_key: String,
+        index: usize,
+        partition_start: usize,
+        partition_end: usize,
+    },
 }
 
 const fn done(doc_mutated: bool) -> AuthoringActionResult {
@@ -187,6 +216,7 @@ pub(super) fn handle_view_action(
     view: &DatabaseView,
     action: &DatabaseViewAction,
     offset_at_ms: &dyn Fn(i64) -> i32,
+    page_titles: &std::collections::BTreeMap<String, String>,
     now_ms: u64,
 ) -> DocResult<AuthoringActionResult> {
     let today = local_day_index(flow_state.clock_ms, offset_at_ms);
@@ -405,7 +435,225 @@ pub(super) fn handle_view_action(
         DatabaseViewAction::CreateGroup => {
             create_group(page, flow_state, block_id, data, view, now_ms)
         }
+        DatabaseViewAction::OpenGroupSelect => {
+            let auth = flow_state.authoring_mut(block_id);
+            let from_settings = auth.toolbar_from_settings;
+            auth.dismiss_popovers();
+            auth.toolbar_panel = Some(ActiveToolbarPanel::GroupBy);
+            auth.toolbar_from_settings = from_settings;
+            auth.group_by_from_settings_page = true;
+            Ok(done(false))
+        }
+        DatabaseViewAction::BackToGroupSettings => {
+            let auth = flow_state.authoring_mut(block_id);
+            let from_settings = auth.toolbar_from_settings;
+            auth.dismiss_popovers();
+            auth.toolbar_panel = Some(ActiveToolbarPanel::GroupSettings);
+            auth.toolbar_from_settings = from_settings;
+            Ok(done(false))
+        }
+        DatabaseViewAction::ToggleGroupSubmenu { submenu } => {
+            let auth = flow_state.authoring_mut(block_id);
+            auth.group_submenu = if auth.group_submenu == Some(*submenu) {
+                None
+            } else {
+                Some(*submenu)
+            };
+            Ok(done(false))
+        }
+        DatabaseViewAction::SetGroupDateMode { mode } => {
+            let Some(mut group_by) = resolve_effective_group_by(view, data) else {
+                return Ok(done(false));
+            };
+            group_by.name = mode.clone();
+            let commit =
+                page.set_database_view_group_by(block_id, &view.id, Some(group_by), now_ms)?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::SetGroupDateSort { ascending } => {
+            let Some(mut group_by) = resolve_effective_group_by(view, data) else {
+                return Ok(done(false));
+            };
+            group_by.sort = Some(if *ascending { "asc" } else { "desc" }.to_string());
+            let commit =
+                page.set_database_view_group_by(block_id, &view.id, Some(group_by), now_ms)?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::ToggleGroupHideEmpty => {
+            let Some(mut group_by) = resolve_effective_group_by(view, data) else {
+                return Ok(done(false));
+            };
+            let Some(col) = data.columns.iter().find(|c| c.id == group_by.column_id) else {
+                return Ok(done(false));
+            };
+            let next = !super::filter_sort_bar::effective_hide_empty(&group_by, col);
+            group_by.hide_empty = Some(next);
+            let commit =
+                page.set_database_view_group_by(block_id, &view.id, Some(group_by), now_ms)?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::SetGroupHidden { group_key, hidden } => {
+            let current_explicit_hide = view
+                .group_properties
+                .iter()
+                .find(|gp| gp.key == *group_key)
+                .is_some_and(|gp| gp.hide);
+            if current_explicit_hide == *hidden {
+                flow_state.authoring_mut(block_id).group_submenu = None;
+                return Ok(done(false));
+            }
+            let clock_ms = if flow_state.clock_ms != 0 {
+                flow_state.clock_ms
+            } else {
+                now_ms as i64
+            };
+            let Some((storage_keys, _)) =
+                canonical_manual_group_keys(view, data, clock_ms, offset_at_ms, page_titles)
+            else {
+                return Ok(done(false));
+            };
+            let commit = page.set_database_group_hidden(
+                block_id,
+                &view.id,
+                &storage_keys,
+                group_key,
+                *hidden,
+                now_ms,
+            )?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::SetAllGroupsHidden { hidden } => {
+            let clock_ms = if flow_state.clock_ms != 0 {
+                flow_state.clock_ms
+            } else {
+                now_ms as i64
+            };
+            let Some((storage_keys, _)) =
+                canonical_manual_group_keys(view, data, clock_ms, offset_at_ms, page_titles)
+            else {
+                return Ok(done(false));
+            };
+            let search_query = flow_state.state_for(block_id).search_query.clone();
+            let target_keys: Vec<String> = super::filter_sort_bar::resolve_setting_groups(
+                view,
+                data,
+                clock_ms,
+                offset_at_ms,
+                page_titles,
+                &search_query,
+            )
+            .into_iter()
+            .map(|e| e.key)
+            .collect();
+            let commit = page.set_database_groups_hidden(
+                block_id,
+                &view.id,
+                &storage_keys,
+                &target_keys,
+                *hidden,
+                now_ms,
+            )?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::ReorderGroup {
+            group_key,
+            to_index,
+        } => {
+            if let Some(group_by) = resolve_effective_group_by(view, data)
+                && let Some(col) = data.columns.iter().find(|c| c.id == group_by.column_id)
+                && super::filter_sort_bar::is_date_group_column(col, &group_by)
+            {
+                return Ok(done(false));
+            }
+            let clock_ms = if flow_state.clock_ms != 0 {
+                flow_state.clock_ms
+            } else {
+                now_ms as i64
+            };
+            let Some((storage_keys, reversed)) =
+                canonical_manual_group_keys(view, data, clock_ms, offset_at_ms, page_titles)
+            else {
+                return Ok(done(false));
+            };
+            let search_query = flow_state.state_for(block_id).search_query.clone();
+            let display = super::filter_sort_bar::resolve_setting_groups(
+                view,
+                data,
+                clock_ms,
+                offset_at_ms,
+                page_titles,
+                &search_query,
+            );
+            let Some(from_disp) = display.iter().position(|e| e.key == *group_key) else {
+                return Ok(done(false));
+            };
+            let (part_start, part_end) =
+                super::filter_sort_bar::group_partition_bounds(&display, from_disp);
+            let target_disp = (*to_index).clamp(part_start, part_end);
+            if from_disp == target_disp {
+                return Ok(done(false));
+            }
+            let Some(target_key) = display.get(target_disp).map(|e| e.key.as_str()) else {
+                return Ok(done(false));
+            };
+            if !storage_keys.iter().any(|k| k == group_key) {
+                return Ok(done(false));
+            }
+            let remaining: Vec<&str> = storage_keys
+                .iter()
+                .map(String::as_str)
+                .filter(|k| *k != group_key.as_str())
+                .collect();
+            let Some(target_pos) = remaining.iter().position(|k| *k == target_key) else {
+                return Ok(done(false));
+            };
+            let insert_before_target = (from_disp > target_disp) ^ reversed;
+            let storage_to_index = if insert_before_target {
+                target_pos
+            } else {
+                target_pos + 1
+            };
+            let commit = page.reorder_database_group_property(
+                block_id,
+                &view.id,
+                &storage_keys,
+                group_key,
+                storage_to_index,
+                now_ms,
+            )?;
+            flow_state.authoring_mut(block_id).group_submenu = None;
+            Ok(done(commit.is_some()))
+        }
+        DatabaseViewAction::DragGroupRow { .. } => Ok(done(false)),
     }
+}
+
+/// Canonical manual storage key order (unpartitioned `full_buckets`, un-reversed when `desc`).
+fn canonical_manual_group_keys(
+    view: &DatabaseView,
+    data: &DatabaseData,
+    clock_ms: i64,
+    offset_at_ms: &dyn Fn(i64) -> i32,
+    page_titles: &std::collections::BTreeMap<String, String>,
+) -> Option<(Vec<String>, bool)> {
+    let (group_by, _, full_buckets) =
+        super::resolve_grouped_view_buckets(view, data, clock_ms, offset_at_ms, page_titles)?;
+    let is_date = data
+        .columns
+        .iter()
+        .find(|c| c.id == group_by.column_id)
+        .is_some_and(|col| super::filter_sort_bar::is_date_group_column(col, &group_by));
+    let reversed = !is_date && group_by.sort.as_deref() == Some("desc");
+    let mut storage_keys: Vec<String> = full_buckets.into_iter().map(|b| b.key).collect();
+    if reversed {
+        storage_keys.reverse();
+    }
+    Some((storage_keys, reversed))
 }
 
 impl DatabaseFlowState {
@@ -493,6 +741,7 @@ pub fn handle_view_popover_key(
     else {
         return Ok(None);
     };
+    let empty_titles = std::collections::BTreeMap::new();
     handle_view_action(
         page,
         flow_state,
@@ -501,6 +750,7 @@ pub fn handle_view_popover_key(
         &view,
         &action,
         offset_at_ms,
+        &empty_titles,
         now_ms,
     )
     .map(Some)

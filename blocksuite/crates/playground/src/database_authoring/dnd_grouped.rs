@@ -74,6 +74,17 @@ pub(crate) enum DatabaseDragState {
         pending_click: Option<(database::DatabaseAuthoringHit, f32)>,
     },
     KanbanLane(super::kanban_lane_drag::KanbanLaneDrag),
+    GroupSettingReorder {
+        block_id: String,
+        group_key: String,
+        from_index: usize,
+        target_index: usize,
+        partition_start: usize,
+        partition_end: usize,
+        start_y: f32,
+        promoted: bool,
+        row_rects: Vec<(usize, FlowRect)>,
+    },
     TableArea(super::table_drag::TableAreaDrag),
     TableRowReorder {
         block_id: String,
@@ -115,6 +126,7 @@ impl DatabaseDragState {
             Self::CalendarReschedule { .. }
             | Self::KanbanMoveCard { .. }
             | Self::KanbanLane(_)
+            | Self::GroupSettingReorder { .. }
             | Self::TableRowReorder { .. }
             | Self::TableColumnReorder { .. } => CursorStyle::ClosedHand,
             Self::TableArea(drag) if drag.fill => CursorStyle::ResizeUpDown,
@@ -130,10 +142,10 @@ fn manual_group_keys(
 ) -> Vec<String> {
     let mut keys: Vec<_> = buckets.iter().map(|bucket| bucket.key.clone()).collect();
     let is_date = group_by.name.starts_with("date")
-        || data
-            .columns
-            .iter()
-            .any(|column| column.id == group_by.column_id && column.column_type == "date");
+        || data.columns.iter().any(|column| {
+            column.id == group_by.column_id
+                && matches!(column.column_type.as_str(), "date" | "created-time")
+        });
     if !is_date && group_by.sort.as_deref() == Some("desc") {
         keys.reverse();
     }

@@ -50,6 +50,8 @@ pub struct DatabasePopoverOverlay {
     pub row_move_to_inline: bool,
     /// Maximum vertical scroll offset of an open `Select` / `Multi-select` picker.
     pub select_scroll_limit: f32,
+    /// Maximum vertical scroll offset of an open toolbar panel (using this frame's clock & titles).
+    pub toolbar_scroll_limit: f32,
     /// Visible list viewport height of an open `Select` / `Multi-select` picker.
     pub select_list_h: f32,
     /// Number of filtered existing options in an open `Select` / `Multi-select` picker.
@@ -234,6 +236,7 @@ pub fn layout_database_popover_overlay(
     let mut move_to_scroll_limit = 0.0;
     let mut row_move_to_inline = false;
     let mut select_scroll_limit = 0.0;
+    let mut toolbar_scroll_limit = 0.0;
     let mut select_list_h = 0.0;
     let mut select_filtered_len = 0;
     let mut select_hit_nav_indices = Vec::new();
@@ -369,10 +372,13 @@ pub fn layout_database_popover_overlay(
         let field = add_group::render_add_group_panel_at(&ctx, placed, &mut prims, &mut hits);
         (placed, None, Some(field), Some("add_group"))
     } else if !mobile_readonly && let Some(panel) = auth.toolbar_panel {
-        let size = filter_sort_bar::measure_toolbar_panel_size(&ctx, active_view, panel);
+        let (w, mut h) = filter_sort_bar::measure_toolbar_panel_size(&ctx, active_view, panel);
+        if panel == ActiveToolbarPanel::GroupSettings {
+            h = filter_sort_bar::clamp_group_settings_height(h, viewport.h, POPOVER_MARGIN);
+        }
         let placed = place_popover(
             anchor_screen,
-            size,
+            (w, h),
             viewport,
             Placement::BelowStart,
             POPOVER_GAP,
@@ -386,6 +392,11 @@ pub fn layout_database_popover_overlay(
             &mut prims,
             &mut hits,
         );
+        toolbar_scroll_limit = if panel == ActiveToolbarPanel::GroupSettings {
+            filter_sort_bar::group_settings_scroll_limit_with_ctx(&ctx, active_view, placed.rect.h)
+        } else {
+            filter_sort_bar::toolbar_panel_scroll_limit(data, ui_state, placed.rect.h)
+        };
         let submenu = filter_sort_bar::measure_toolbar_submenu_size(&ctx, active_view, panel).map(
             |(sub_w, sub_h)| {
                 let start = hits.len();
@@ -401,9 +412,21 @@ pub fn layout_database_popover_overlay(
                 } else {
                     placed.rect.right() + 4.0
                 };
+                let trigger_y = auth
+                    .group_submenu
+                    .filter(|_| panel == ActiveToolbarPanel::GroupSettings)
+                    .and_then(|sub| {
+                        hits[..start].iter().find_map(|h| match h.kind {
+                            DatabaseAuthoringHitKind::View(
+                                super::DatabaseViewAction::ToggleGroupSubmenu { submenu },
+                            ) if submenu == sub => Some(h.rect.y),
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or(placed.rect.y);
                 let max_y =
                     (viewport.bottom() - POPOVER_MARGIN - sub_h).max(viewport.y + POPOVER_MARGIN);
-                let sub_y = placed.rect.y.clamp(viewport.y + POPOVER_MARGIN, max_y);
+                let sub_y = trigger_y.clamp(viewport.y + POPOVER_MARGIN, max_y);
                 let sub_rect = FlowRect::new(sub_x, sub_y, sub_w, sub_h);
                 filter_sort_bar::render_toolbar_submenu_at(
                     &ctx,
@@ -458,6 +481,7 @@ pub fn layout_database_popover_overlay(
             number_format_open: auth.number_format_open,
             calc_group: auth.calc_menu.as_ref().and_then(|menu| menu.open_group),
             sort_step: auth.sort_step,
+            group_submenu: auth.group_submenu,
             menu_column: auth
                 .column_menu
                 .as_ref()
@@ -483,6 +507,7 @@ pub fn layout_database_popover_overlay(
         move_to_scroll_limit,
         row_move_to_inline,
         select_scroll_limit,
+        toolbar_scroll_limit,
         select_list_h,
         select_filtered_len,
         select_hit_nav_indices,

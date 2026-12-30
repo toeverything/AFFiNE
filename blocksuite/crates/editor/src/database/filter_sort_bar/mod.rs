@@ -2,6 +2,8 @@
 //! for `affine:database`, persisting rules losslessly to `DataView` JSON (`0.27.5` wire format).
 
 mod filter_panel;
+mod group_panel;
+mod group_panel_submenu;
 mod json_ops;
 mod new_record;
 mod panel_chrome;
@@ -30,6 +32,13 @@ pub(super) use super::{
     view_settings::{implicit_title_property, property_hidden, settings_properties},
 };
 
+pub use group_panel::GroupSettingSubmenu;
+pub(in crate::database) use group_panel::{
+    clamp_group_settings_height, group_settings_scroll_limit_with_ctx,
+};
+pub(super) use group_panel::{
+    effective_hide_empty, group_partition_bounds, is_date_group_column, resolve_setting_groups,
+};
 pub(in crate::database) use json_ops::append_filter_group_json;
 use json_ops::parse_filter_chips;
 pub use json_ops::{
@@ -167,6 +176,7 @@ pub(super) fn measure_toolbar_panel_size(
 ) -> (f32, f32) {
     match panel {
         ActiveToolbarPanel::Sort => sort_panel::measure_sort_panel_size(ctx, view, ctx.data),
+        ActiveToolbarPanel::GroupSettings => group_panel::measure_group_settings_size(ctx, view),
         ActiveToolbarPanel::Filter => match ctx.ui_state.authoring.filter_step {
             FilterPanelStep::NewFilter { target_group } => {
                 filter_panel::measure_new_filter_panel_size(ctx, view, ctx.data, target_group)
@@ -219,6 +229,9 @@ pub(super) fn measure_toolbar_submenu_size(
 ) -> Option<(f32, f32)> {
     match panel {
         ActiveToolbarPanel::Sort => sort_panel::measure_sort_submenu_size(ctx, view, ctx.data),
+        ActiveToolbarPanel::GroupSettings => {
+            group_panel_submenu::measure_group_submenu_size(ctx, view)
+        }
         _ => None,
     }
 }
@@ -279,6 +292,10 @@ pub(super) fn render_toolbar_panel_at(
                 render_filter_panel_at(ctx, view, panel_rect, prims, hits)
             }
         },
+        ActiveToolbarPanel::GroupSettings => {
+            group_panel::render_group_settings_at(ctx, view, panel_rect, prims, hits);
+            None
+        }
         _ => {
             panels::render_column_list(ctx, view, panel, panel_rect, prims, hits);
             None
@@ -304,6 +321,8 @@ pub(super) fn render_toolbar_submenu_at(
             dashed: false,
         });
         sort_panel::render_sort_submenu_at(ctx, view, submenu_rect, prims, hits);
+    } else if panel == ActiveToolbarPanel::GroupSettings {
+        group_panel_submenu::render_group_submenu_at(ctx, view, submenu_rect, prims, hits);
     }
 }
 
@@ -697,6 +716,17 @@ pub fn toolbar_panel_scroll_limit(
     ui_state: &DatabaseUiState,
     panel_height: f32,
 ) -> f32 {
+    toolbar_panel_scroll_limit_at(data, ui_state, panel_height, 0)
+}
+
+/// Like [`toolbar_panel_scroll_limit`], passing the live `now_ms` clock so relative-date group
+/// buckets in `GroupSettings` compute the exact same scroll limit as rendering.
+pub fn toolbar_panel_scroll_limit_at(
+    data: &DatabaseData,
+    ui_state: &DatabaseUiState,
+    panel_height: f32,
+    now_ms: i64,
+) -> f32 {
     let Some(panel) = ui_state.authoring.toolbar_panel else {
         return 0.0;
     };
@@ -748,6 +778,13 @@ pub fn toolbar_panel_scroll_limit(
                 0.0
             }
         }
+        ActiveToolbarPanel::GroupSettings => group_panel::group_settings_scroll_limit(
+            data,
+            view,
+            now_ms,
+            &ui_state.search_query,
+            panel_height,
+        ),
         _ => (36.0 + 28.0 * panel_row_count(data, view, panel) as f32 - panel_height).max(0.0),
     }
 }

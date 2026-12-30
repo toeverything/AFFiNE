@@ -113,9 +113,10 @@ pub(crate) use date_picker::{
     measure_date_picker, month_grid, step_month, year_page,
 };
 pub use filter_sort_bar::{
-    FilterDraftState, FilterPanelStep, SortPanelStep, default_operator_for_column_type,
-    desktop_view_tools_hover_only, filter_op_takes_no_arg, normalize_operator_for_column_type,
-    toolbar_panel_scroll_limit, view_toolbar_active_rules,
+    FilterDraftState, FilterPanelStep, GroupSettingSubmenu, SortPanelStep,
+    default_operator_for_column_type, desktop_view_tools_hover_only, filter_op_takes_no_arg,
+    normalize_operator_for_column_type, toolbar_panel_scroll_limit, toolbar_panel_scroll_limit_at,
+    view_toolbar_active_rules,
 };
 pub use format::{
     BidiIsolation, column_icon_name, format_database_created_time, format_database_date,
@@ -165,7 +166,7 @@ pub use view_config::set_database_view_stat_calc;
 pub use view_pipeline::{
     DatabaseHitKind, DatabaseHitTarget, database_popover_open, filter_and_sort_view_rows,
     filter_search_and_sort_view_rows, group_view_rows_with_titles, resolve_effective_group_by,
-    resolve_grouped_view_buckets,
+    resolve_grouped_view_buckets, resolve_panel_group_buckets,
 };
 
 /// Unified logical-to-physical horizontal coordinate mapper shared by `affine:table`
@@ -928,6 +929,7 @@ mod tests {
         for panel in [
             ActiveToolbarPanel::Filter,
             ActiveToolbarPanel::Sort,
+            ActiveToolbarPanel::GroupSettings,
             ActiveToolbarPanel::GroupBy,
             ActiveToolbarPanel::Properties,
             ActiveToolbarPanel::NewView,

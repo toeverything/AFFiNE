@@ -215,6 +215,52 @@ pub fn filter_search_and_sort_view_rows(
     sort_key::sort_row_refs_with_rules(&filtered, &sort_rules, data, page_titles)
 }
 
+/// Resolve `(group_by, panel_buckets)` for `GroupSetting` from the filtered and searched rows of
+/// `view`, retaining static default group keys while omitting out-of-scope dynamic buckets
+/// (`0.27.5` `GroupTrait.groupDataMap$` / `groupsDataListAll$`).
+pub fn resolve_panel_group_buckets(
+    view: &blocksuite_playground_doc::read::DatabaseView,
+    data: &blocksuite_playground_doc::read::DatabaseData,
+    now_ms: i64,
+    offset_at_ms: &dyn Fn(i64) -> i32,
+    page_titles: &std::collections::BTreeMap<String, String>,
+    search_query: &str,
+) -> Option<(
+    blocksuite_playground_doc::read::DatabaseGroupBy,
+    Vec<DatabaseGroupBucket>,
+)> {
+    let group_by = resolve_effective_group_by(view, data)?;
+    let ordered = filter_search_and_sort_view_rows(view, data, page_titles, search_query);
+    let mut panel_group_by = group_by.clone();
+    panel_group_by.hide_empty = Some(false);
+    let has_active_sort = !filter_sort_bar::parse_sort_rules(view.sort.as_ref()).is_empty();
+    let unhidden_props: Vec<blocksuite_playground_doc::read::DatabaseGroupProperty> = view
+        .group_properties
+        .iter()
+        .map(
+            |gp| blocksuite_playground_doc::read::DatabaseGroupProperty {
+                key: gp.key.clone(),
+                hide: false,
+                manually_card_sort: if has_active_sort {
+                    Vec::new()
+                } else {
+                    gp.manually_card_sort.clone()
+                },
+            },
+        )
+        .collect();
+    let panel_buckets = group_database_rows_with_titles(
+        &ordered,
+        &panel_group_by,
+        &unhidden_props,
+        data,
+        now_ms,
+        offset_at_ms,
+        page_titles,
+    );
+    Some((group_by, panel_buckets))
+}
+
 /// Resolve `(group_by, visible_buckets, full_unfiltered_buckets)` for `view` from the single
 /// canonical filter -> sort -> group pipeline so rendering and grouped drag commit never diverge.
 #[allow(clippy::type_complexity)]
@@ -240,41 +286,46 @@ pub fn resolve_grouped_view_buckets(
         offset_at_ms,
         page_titles,
     );
-    let full_buckets = if view.filter.is_some()
-        || group_by.hide_empty == Some(true)
-        || view.group_properties.iter().any(|gp| gp.hide)
-    {
-        let full_ordered =
-            sort_database_rows_with_titles(&data.rows, view.sort.as_ref(), data, page_titles);
-        let mut full_group_by = group_by.clone();
-        full_group_by.hide_empty = Some(false);
-        let has_active_sort = !filter_sort_bar::parse_sort_rules(view.sort.as_ref()).is_empty();
-        let unhidden_props: Vec<blocksuite_playground_doc::read::DatabaseGroupProperty> = view
-            .group_properties
-            .iter()
-            .map(
-                |gp| blocksuite_playground_doc::read::DatabaseGroupProperty {
-                    key: gp.key.clone(),
-                    hide: false,
-                    manually_card_sort: if has_active_sort {
-                        Vec::new()
-                    } else {
-                        gp.manually_card_sort.clone()
+    let hides_empty = data
+        .columns
+        .iter()
+        .find(|c| c.id == group_by.column_id)
+        .map_or(group_by.hide_empty == Some(true), |col| {
+            filter_sort_bar::effective_hide_empty(&group_by, col)
+        });
+    let full_buckets =
+        if view.filter.is_some() || hides_empty || view.group_properties.iter().any(|gp| gp.hide) {
+            let full_ordered =
+                sort_database_rows_with_titles(&data.rows, view.sort.as_ref(), data, page_titles);
+            let mut full_group_by = group_by.clone();
+            full_group_by.hide_empty = Some(false);
+            let has_active_sort = !filter_sort_bar::parse_sort_rules(view.sort.as_ref()).is_empty();
+            let unhidden_props: Vec<blocksuite_playground_doc::read::DatabaseGroupProperty> = view
+                .group_properties
+                .iter()
+                .map(
+                    |gp| blocksuite_playground_doc::read::DatabaseGroupProperty {
+                        key: gp.key.clone(),
+                        hide: false,
+                        manually_card_sort: if has_active_sort {
+                            Vec::new()
+                        } else {
+                            gp.manually_card_sort.clone()
+                        },
                     },
-                },
+                )
+                .collect();
+            group_database_rows_with_titles(
+                &full_ordered,
+                &full_group_by,
+                &unhidden_props,
+                data,
+                now_ms,
+                offset_at_ms,
+                page_titles,
             )
-            .collect();
-        group_database_rows_with_titles(
-            &full_ordered,
-            &full_group_by,
-            &unhidden_props,
-            data,
-            now_ms,
-            offset_at_ms,
-            page_titles,
-        )
-    } else {
-        visible_buckets.clone()
-    };
+        } else {
+            visible_buckets.clone()
+        };
     Some((group_by, visible_buckets, full_buckets))
 }

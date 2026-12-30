@@ -51,6 +51,7 @@ pub(super) fn toolbar_panel_scope(panel: ActiveToolbarPanel) -> &'static str {
         ActiveToolbarPanel::CalendarEnd => "calendar_end",
         ActiveToolbarPanel::Filter => "filter",
         ActiveToolbarPanel::Sort => "sort",
+        ActiveToolbarPanel::GroupSettings => "group_settings",
         ActiveToolbarPanel::GroupBy => "group_by",
         ActiveToolbarPanel::Properties => "properties",
         ActiveToolbarPanel::NewView => "new_view",
@@ -230,6 +231,21 @@ fn view_action_item(action: &DatabaseViewAction) -> Cow<'static, str> {
         A::DeleteDatabase => "delete".into(),
         A::OpenAddGroup => "add_group".into(),
         A::CreateGroup => "create".into(),
+        A::OpenGroupSelect => "group_by".into(),
+        A::BackToGroupSettings => "back".into(),
+        A::ToggleGroupSubmenu { submenu } => submenu.snapshot_key().into(),
+        A::SetGroupDateMode { mode } => format!("date_mode.{}", key(mode)).into(),
+        A::SetGroupDateSort { ascending } => {
+            if *ascending { "sort_asc" } else { "sort_desc" }.into()
+        }
+        A::ToggleGroupHideEmpty => "hide_empty".into(),
+        A::SetGroupHidden { group_key, .. } => format!("group.{}.hide", key(group_key)).into(),
+        A::SetAllGroupsHidden { .. } => "toggle_all".into(),
+        A::ReorderGroup {
+            group_key,
+            to_index,
+        } => format!("group.{}.move.{to_index}", key(group_key)).into(),
+        A::DragGroupRow { group_key, .. } => format!("group.{}.drag", key(group_key)).into(),
         A::ToggleRowSelected { row_id } => format!("row.{}", key(row_id)).into(),
         A::ToggleAllRowsSelected { .. } => "all_rows".into(),
         A::DeleteSelectedRows { .. } => "delete_rows".into(),
@@ -265,6 +281,7 @@ fn selected(
     data: &DatabaseData,
     view: &DatabaseView,
     menu_column: Option<&str>,
+    group_submenu: Option<super::GroupSettingSubmenu>,
 ) -> Option<bool> {
     use DatabaseAuthoringHitKind as K;
     let column = |id: &str| data.columns.iter().find(|column| column.id == id);
@@ -285,7 +302,10 @@ fn selected(
         }
         K::ToolbarSetGroupBy {
             column_id: Some(column_id),
-        } => Some(view.group_by.as_ref().map(|group| &group.column_id) == Some(column_id)),
+        } => Some(
+            super::resolve_effective_group_by(view, data)
+                .is_some_and(|group| group.column_id == *column_id),
+        ),
         K::View(DatabaseViewAction::SetCalc { column_id, calc }) => Some(
             canonical_stat_calc(
                 view.columns
@@ -309,6 +329,25 @@ fn selected(
         K::ToolbarSortSetOrder { index, descending } => parse_sort_rules(view.sort.as_ref())
             .get(*index)
             .map(|rule| rule.desc == *descending),
+        K::View(DatabaseViewAction::ToggleGroupHideEmpty) => {
+            let group_by = super::resolve_effective_group_by(view, data)?;
+            let col = data.columns.iter().find(|c| c.id == group_by.column_id)?;
+            Some(super::filter_sort_bar::effective_hide_empty(&group_by, col))
+        }
+        K::View(DatabaseViewAction::SetGroupDateMode { mode }) => {
+            let group_by = super::resolve_effective_group_by(view, data)?;
+            if group_submenu == Some(super::GroupSettingSubmenu::DateBy)
+                && mode.starts_with("date-week")
+            {
+                Some(group_by.name.starts_with("date-week"))
+            } else {
+                Some(group_by.name == *mode)
+            }
+        }
+        K::View(DatabaseViewAction::SetGroupDateSort { ascending }) => {
+            let group_by = super::resolve_effective_group_by(view, data)?;
+            Some((group_by.sort.as_deref() != Some("desc")) == *ascending)
+        }
         _ => None,
     }
 }
@@ -324,6 +363,7 @@ pub(super) struct PopoverScope<'a> {
     pub number_format_open: bool,
     pub calc_group: Option<CalcMenuGroup>,
     pub sort_step: SortPanelStep,
+    pub group_submenu: Option<super::GroupSettingSubmenu>,
     /// The column of an open column menu.
     pub menu_column: Option<&'a str>,
     pub input: Option<FlowRect>,
@@ -351,6 +391,9 @@ fn opens(kind: &DatabaseAuthoringHitKind) -> Option<(&'static str, Cow<'static, 
         }
         DatabaseAuthoringHitKind::View(DatabaseViewAction::OpenCalcGroup { group }) => {
             Some(("calc_menu", group.submenu_segment().into()))
+        }
+        DatabaseAuthoringHitKind::View(DatabaseViewAction::ToggleGroupSubmenu { submenu }) => {
+            Some(("group_settings", submenu.snapshot_segment().into()))
         }
         _ => None,
     }
@@ -388,6 +431,10 @@ pub(super) fn push_popover_snapshots(
                     }
                     SortPanelStep::EditOrder { index } => format!("rule_{index}_order_menu").into(),
                 },
+                "group_settings" => popover
+                    .group_submenu
+                    .map_or("date_by_menu", super::GroupSettingSubmenu::snapshot_segment)
+                    .into(),
                 _ => "move_to_menu".into(),
             };
             (raw_scope, Some((segment, rect, start)))
@@ -457,6 +504,7 @@ pub(super) fn push_popover_snapshots(
                 | DatabaseAuthoringHitKind::ToolbarRemoveSort { .. }
                 | DatabaseAuthoringHitKind::ToolbarRemoveFilter { .. }
                 | DatabaseAuthoringHitKind::FilterGroupRemoveChild { .. }
+                | DatabaseAuthoringHitKind::View(DatabaseViewAction::DragGroupRow { .. })
         );
         let mut states = Vec::new();
         if let DatabaseAuthoringHitKind::ColumnAction(ColumnAction::AdjustNumberDecimals {
@@ -493,8 +541,13 @@ pub(super) fn push_popover_snapshots(
                     .is_some_and(|(open, ..)| open.as_ref() == segment.as_ref());
                 states.push(("expanded", SnapshotState::Flag(open)));
             }
-            if let Some(flag) = selected(&hit.kind, popover.data, popover.view, popover.menu_column)
-            {
+            if let Some(flag) = selected(
+                &hit.kind,
+                popover.data,
+                popover.view,
+                popover.menu_column,
+                popover.group_submenu,
+            ) {
                 states.push(("selected", SnapshotState::Flag(flag)));
             }
         }
@@ -604,6 +657,7 @@ mod tests {
                 &data,
                 &view,
                 None,
+                None,
             ),
             Some(true)
         );
@@ -615,6 +669,7 @@ mod tests {
                 },
                 &data,
                 &view,
+                None,
                 None,
             ),
             Some(false)
@@ -628,6 +683,7 @@ mod tests {
                 &data,
                 &view,
                 None,
+                None,
             ),
             Some(true)
         );
@@ -640,6 +696,68 @@ mod tests {
                 &data,
                 &view,
                 None,
+                None,
+            ),
+            Some(false)
+        );
+        // Implicit Kanban (group_by == None) selects first select column & DateBy Week matches date-week-*.
+        let mut kanban_data = data.clone();
+        kanban_data
+            .columns
+            .push(blocksuite_playground_doc::read::DatabaseColumn {
+                id: "col-status".into(),
+                name: "Status".into(),
+                column_type: "select".into(),
+                data: serde_json::Value::Null,
+            });
+        let kanban_view = DatabaseView {
+            mode: DatabaseViewMode::Kanban,
+            group_by: None,
+            ..view.clone()
+        };
+        assert_eq!(
+            selected(
+                &K::ToolbarSetGroupBy {
+                    column_id: Some("col-status".into()),
+                },
+                &kanban_data,
+                &kanban_view,
+                None,
+                None,
+            ),
+            Some(true)
+        );
+        let week_view = DatabaseView {
+            group_by: Some(blocksuite_playground_doc::read::DatabaseGroupBy {
+                kind: "groupBy".into(),
+                column_id: "col-a".into(),
+                name: "date-week-mon".into(),
+                sort: None,
+                hide_empty: None,
+            }),
+            ..view
+        };
+        assert_eq!(
+            selected(
+                &K::View(DatabaseViewAction::SetGroupDateMode {
+                    mode: "date-week-sun".into(),
+                }),
+                &data,
+                &week_view,
+                None,
+                Some(super::super::GroupSettingSubmenu::DateBy),
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            selected(
+                &K::View(DatabaseViewAction::SetGroupDateMode {
+                    mode: "date-week-sun".into(),
+                }),
+                &data,
+                &week_view,
+                None,
+                Some(super::super::GroupSettingSubmenu::StartWeekOn),
             ),
             Some(false)
         );

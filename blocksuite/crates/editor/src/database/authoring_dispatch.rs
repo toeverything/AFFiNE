@@ -379,7 +379,13 @@ pub fn handle_authoring_hit(
         | DatabaseAuthoringHitKind::ToolbarProperties
         | DatabaseAuthoringHitKind::AddView => {
             let panel = match hit.kind {
-                DatabaseAuthoringHitKind::ToolbarToggleGroupBy => ActiveToolbarPanel::GroupBy,
+                DatabaseAuthoringHitKind::ToolbarToggleGroupBy => {
+                    if super::resolve_effective_group_by(&view, data).is_some() {
+                        ActiveToolbarPanel::GroupSettings
+                    } else {
+                        ActiveToolbarPanel::GroupBy
+                    }
+                }
                 DatabaseAuthoringHitKind::ToolbarProperties => ActiveToolbarPanel::Properties,
                 _ => ActiveToolbarPanel::NewView,
             };
@@ -439,31 +445,63 @@ pub fn handle_authoring_hit(
             )
         }
         DatabaseAuthoringHitKind::ToolbarSetGroupBy { column_id } => {
-            let group_by = match column_id.as_deref() {
-                None => {
-                    // `0.27.5` `group-by/setting.ts`: Kanban requires a grouping column and hides Remove Grouping.
-                    if view.mode == DatabaseViewMode::Kanban {
-                        flow_state.authoring_mut(block_id).dismiss_popovers();
-                        return Ok(AuthoringActionResult {
-                            handled: true,
-                            doc_mutated: false,
-                        });
+            let current = super::resolve_effective_group_by(&view, data);
+            let same_column = column_id
+                .as_deref()
+                .is_some_and(|cid| current.as_ref().is_some_and(|g| g.column_id == cid));
+            let commit = if same_column {
+                None
+            } else {
+                let group_by = match column_id.as_deref() {
+                    None => {
+                        // `0.27.5` `group-by/setting.ts`: Kanban requires a grouping column and hides Remove Grouping.
+                        if view.mode == DatabaseViewMode::Kanban {
+                            flow_state.authoring_mut(block_id).dismiss_popovers();
+                            return Ok(AuthoringActionResult {
+                                handled: true,
+                                doc_mutated: false,
+                            });
+                        }
+                        None
                     }
-                    None
-                }
-                Some(cid) => {
-                    let Some(col) = group_by_candidates(data, &view).find(|c| c.id == cid) else {
-                        flow_state.authoring_mut(block_id).dismiss_popovers();
-                        return Ok(AuthoringActionResult {
-                            handled: true,
-                            doc_mutated: false,
-                        });
-                    };
-                    Some(build_group_by_for_column(col))
-                }
+                    Some(cid) => {
+                        let Some(col) = group_by_candidates(data, &view).find(|c| c.id == cid)
+                        else {
+                            flow_state.authoring_mut(block_id).dismiss_popovers();
+                            return Ok(AuthoringActionResult {
+                                handled: true,
+                                doc_mutated: false,
+                            });
+                        };
+                        let mut next = build_group_by_for_column(col);
+                        if let Some(prev) = current.as_ref() {
+                            next.sort = prev.sort.clone();
+                            next.hide_empty = data
+                                .columns
+                                .iter()
+                                .find(|c| c.id == prev.column_id)
+                                .map(|prev_col| {
+                                    super::filter_sort_bar::effective_hide_empty(prev, prev_col)
+                                })
+                                .or(prev.hide_empty);
+                        }
+                        Some(next)
+                    }
+                };
+                page.set_database_view_group_by(block_id, &view.id, group_by, now_ms)?
             };
-            let commit = page.set_database_view_group_by(block_id, &view.id, group_by, now_ms)?;
-            flow_state.authoring_mut(block_id).dismiss_popovers();
+            let auth = flow_state.authoring_mut(block_id);
+            let stay_in_settings = auth.toolbar_from_settings || auth.group_by_from_settings_page;
+            let from_settings = auth.toolbar_from_settings;
+            auth.dismiss_popovers();
+            if stay_in_settings {
+                if column_id.is_some() {
+                    auth.toolbar_panel = Some(ActiveToolbarPanel::GroupSettings);
+                    auth.toolbar_from_settings = from_settings;
+                } else if from_settings {
+                    super::view_tabs::open_view_settings(flow_state, block_id, &view);
+                }
+            }
             Ok(AuthoringActionResult {
                 handled: true,
                 doc_mutated: commit.is_some(),
@@ -612,6 +650,7 @@ pub fn handle_authoring_hit(
             &view,
             action,
             offset_at_ms,
+            page_titles,
             now_ms,
         ),
         DatabaseAuthoringHitKind::EditDatabaseTitle

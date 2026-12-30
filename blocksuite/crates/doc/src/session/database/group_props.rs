@@ -214,6 +214,89 @@ impl PageDocSession {
             move_group_property_in_array(page, &lanes, ordered_keys, source, (target, after))
         })
     }
+
+    /// Persist `hide` on one group entry in `prop:views[view_id].groupProperties`, materializing
+    /// missing group entries in `ordered_keys` order when needed. Works for both Table and Kanban.
+    pub fn set_database_group_hidden(
+        &mut self,
+        block_id: &str,
+        view_id: &str,
+        ordered_keys: &[String],
+        group_key: &str,
+        hidden: bool,
+        now_ms: u64,
+    ) -> DocResult<super::PageCommit> {
+        let hide_val = SessionValue::Any(if hidden { Any::True } else { Any::False });
+        self.structural_edit(now_ms, move |page| {
+            let Some(view) = super::views::find_view_target_in_tx(page, block_id, view_id)? else {
+                return Ok(());
+            };
+            let arr = group_properties_array(page, &view)?;
+            if !update_keyed_field(page, &arr, ("key", group_key), ("hide", &hide_val))? {
+                let mut stored = stored_group_keys(page, &arr)?;
+                materialize_group_order(page, &arr, ordered_keys, &mut stored)?;
+                let _ = update_keyed_field(page, &arr, ("key", group_key), ("hide", &hide_val))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Persist `hide` on every group in `target_keys` in one tracked undo step, materializing
+    /// missing entries in `ordered_keys` order while leaving out-of-scope groups untouched.
+    pub fn set_database_groups_hidden(
+        &mut self,
+        block_id: &str,
+        view_id: &str,
+        ordered_keys: &[String],
+        target_keys: &[String],
+        hidden: bool,
+        now_ms: u64,
+    ) -> DocResult<super::PageCommit> {
+        if target_keys.is_empty() {
+            return Ok(None);
+        }
+        let hide_val = SessionValue::Any(if hidden { Any::True } else { Any::False });
+        self.structural_edit(now_ms, move |page| {
+            let Some(view) = super::views::find_view_target_in_tx(page, block_id, view_id)? else {
+                return Ok(());
+            };
+            let arr = group_properties_array(page, &view)?;
+            let mut stored = stored_group_keys(page, &arr)?;
+            materialize_group_order(page, &arr, ordered_keys, &mut stored)?;
+            for key in target_keys {
+                let _ = update_keyed_field(page, &arr, ("key", key.as_str()), ("hide", &hide_val))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Move `group_key` to `to_index` in `prop:views[view_id].groupProperties` for Table or Kanban.
+    pub fn reorder_database_group_property(
+        &mut self,
+        block_id: &str,
+        view_id: &str,
+        ordered_keys: &[String],
+        group_key: &str,
+        to_index: usize,
+        now_ms: u64,
+    ) -> DocResult<super::PageCommit> {
+        let Some(from_index) = ordered_keys.iter().position(|k| k == group_key) else {
+            return Ok(None);
+        };
+        let clamped = to_index.min(ordered_keys.len().saturating_sub(1));
+        if from_index == clamped {
+            return Ok(None);
+        }
+        let target = ordered_keys[clamped].clone();
+        let after = clamped > from_index;
+        self.structural_edit(now_ms, move |page| {
+            let Some(view) = super::views::find_view_target_in_tx(page, block_id, view_id)? else {
+                return Ok(());
+            };
+            let arr = group_properties_array(page, &view)?;
+            move_group_property_in_array(page, &arr, ordered_keys, group_key, (&target, after))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -721,5 +804,108 @@ mod tests {
         );
         assert_eq!(stored[2].manually_card_sort, after);
         assert_eq!(page.inner().read_array_at(&arr, 0).unwrap(), todo);
+    }
+
+    #[test]
+    fn set_group_by_writes_js_sort_object_and_preserves_atomic_group_properties() {
+        let mut page = seed_board(10);
+        // Replace groupProperties with an atomic Any::Array (JS initial wire shape).
+        let atomic_props = Any::Array(vec![
+            Any::Object(Box::new(
+                [
+                    ("key".to_string(), Any::String("done".into())),
+                    ("hide".to_string(), Any::True),
+                    ("manuallyCardSort".to_string(), Any::Array(vec![])),
+                ]
+                .into_iter()
+                .collect(),
+            )),
+            Any::Object(Box::new(
+                [
+                    ("key".to_string(), Any::String("todo".into())),
+                    ("hide".to_string(), Any::False),
+                    ("manuallyCardSort".to_string(), Any::Array(vec![])),
+                ]
+                .into_iter()
+                .collect(),
+            )),
+        ]);
+        page.structural_edit(15, |page| {
+            let view = super::super::views::find_view_target_in_tx(page, "db", "v-kanban")?
+                .expect("kanban view");
+            page.inner_mut().map_set(
+                &view,
+                "groupProperties".into(),
+                SessionValue::Any(atomic_props),
+            )?;
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+
+        let gb_desc = crate::read::DatabaseGroupBy {
+            kind: "groupBy".into(),
+            column_id: "status".into(),
+            name: "select".into(),
+            sort: Some("desc".into()),
+            hide_empty: Some(true),
+        };
+        page.set_database_view_group_by("db", "v-kanban", Some(gb_desc), 20)
+            .unwrap()
+            .unwrap();
+
+        // Inspect raw exported Yjs JSON for JS `trait.ts` `{ desc: true }` shape.
+        let view_target = super::super::views::find_view_target_in_tx(&mut page, "db", "v-kanban")
+            .unwrap()
+            .unwrap();
+        let raw_gb = page
+            .export_y_value(
+                &page
+                    .inner()
+                    .get_map_value(&view_target, "groupBy")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(raw_gb["sort"], serde_json::json!({ "desc": true }));
+        assert_eq!(raw_gb["hideEmpty"], serde_json::json!(true));
+
+        // Verify atomic groupProperties order & hidden state survived losslessly.
+        let snap = page.read_page_snapshot().unwrap();
+        let crate::read::BlockContent::Database(db) = &snap.block("db").unwrap().content else {
+            panic!("expected database");
+        };
+        let v = &db.views[0];
+        assert_eq!(v.group_by.as_ref().unwrap().sort.as_deref(), Some("desc"));
+        assert_eq!(v.group_properties.len(), 2);
+        assert_eq!(v.group_properties[0].key, "done");
+        assert!(v.group_properties[0].hide);
+        assert_eq!(v.group_properties[1].key, "todo");
+        assert!(!v.group_properties[1].hide);
+
+        // Toggle sort to asc -> `{ desc: false }` and verify preservation again.
+        let gb_asc = crate::read::DatabaseGroupBy {
+            kind: "groupBy".into(),
+            column_id: "status".into(),
+            name: "select".into(),
+            sort: Some("asc".into()),
+            hide_empty: Some(false),
+        };
+        page.set_database_view_group_by("db", "v-kanban", Some(gb_asc), 30)
+            .unwrap()
+            .unwrap();
+        let raw_gb_asc = page
+            .export_y_value(
+                &page
+                    .inner()
+                    .get_map_value(&view_target, "groupBy")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(raw_gb_asc["sort"], serde_json::json!({ "desc": false }));
+        let lanes_after = lanes(&page);
+        assert_eq!(lanes_after[0].key, "done");
+        assert!(lanes_after[0].hide);
     }
 }

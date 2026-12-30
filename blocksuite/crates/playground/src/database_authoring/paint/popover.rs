@@ -8,7 +8,7 @@ use ui::{
     AnyElement, BorderStyle, Context, Window, canvas, div, fill, point, prelude::*, px, quad,
 };
 
-use crate::PlaygroundView;
+use crate::{PlaygroundView, database_authoring::DatabaseDragState};
 
 use super::{DatabaseHoverTargetKind, paint_inline_box_elements};
 
@@ -192,6 +192,33 @@ impl PlaygroundView {
             out.push(shield.into_any_element());
         }
         let hover_fill_color = palette.hover;
+        let group_drop_line = match self.database_drag.as_ref() {
+            Some(DatabaseDragState::GroupSettingReorder {
+                block_id: drag_bid,
+                from_index,
+                target_index,
+                promoted: true,
+                row_rects,
+                ..
+            }) if drag_bid == &block_id && target_index != from_index => {
+                row_rects.iter().find_map(|&(idx, r)| {
+                    if idx == *target_index {
+                        let y = if target_index < from_index {
+                            r.y
+                        } else {
+                            r.bottom() - 2.0
+                        };
+                        Some(blocksuite_editor::block_flow::FlowRect::new(
+                            r.x, y, r.w, 2.0,
+                        ))
+                    } else {
+                        None
+                    }
+                })
+            }
+            _ => None,
+        };
+        let drop_line_color = palette.brand;
         out.push(
             canvas(
                 move |_, _, _| {},
@@ -286,6 +313,11 @@ impl PlaygroundView {
                                 icon.paint(rect.bounds(origin), *color, window, cx);
                             }
                         }
+                    }
+                    if let Some(line) = group_drop_line {
+                        window.paint_quad(
+                            fill(line.bounds(origin), drop_line_color).corner_radii(px(1.0)),
+                        );
                     }
                 },
             )

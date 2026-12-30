@@ -197,9 +197,7 @@ pub(super) fn render_rows(
         .and_then(serde_json::Value::as_array)
         .map_or(0, Vec::len);
     let sorts = parse_sort_rules(ctx.view.sort.as_ref()).len();
-    let group_name = ctx
-        .view
-        .group_by
+    let group_name = super::resolve_effective_group_by(ctx.view, ctx.data)
         .as_ref()
         .and_then(|group| {
             ctx.data

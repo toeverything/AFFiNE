@@ -75,6 +75,7 @@ pub enum ActiveToolbarPanel {
     CalendarEnd,
     Filter,
     Sort,
+    GroupSettings,
     GroupBy,
     Properties,
     NewView,
@@ -134,6 +135,8 @@ pub struct DatabaseAuthoringState {
     pub select_active_index: usize,
     pub toolbar_scroll_y: f32,
     pub toolbar_from_settings: bool,
+    pub group_by_from_settings_page: bool,
+    pub group_submenu: Option<super::filter_sort_bar::GroupSettingSubmenu>,
     pub toolbar_panel: Option<ActiveToolbarPanel>,
     pub search_open: bool,
     pub sort_step: super::filter_sort_bar::SortPanelStep,
@@ -178,6 +181,8 @@ impl DatabaseAuthoringState {
         self.toolbar_scroll_y = 0.0;
         self.toolbar_panel = None;
         self.toolbar_from_settings = false;
+        self.group_by_from_settings_page = false;
+        self.group_submenu = None;
         self.search_open = false;
         self.sort_step = super::filter_sort_bar::SortPanelStep::default();
         self.filter_step = super::filter_sort_bar::FilterPanelStep::default();
