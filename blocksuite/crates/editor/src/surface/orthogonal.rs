@@ -104,7 +104,7 @@ impl Channels {
         let [u, v, bw, bh] = b.xywh;
         if near(port.1, y) || near(port.1, y + h) {
             let mut edges = [y, y + h, v, v + bh];
-            edges.sort_by(f64::total_cmp);
+            blocksuite_playground_doc::wasm_sort::sort_by(&mut edges, f64::total_cmp);
             let mid = (edges[1] + edges[2]) / 2.;
             self.point(P(port.0, mid), 6);
             for r in [ea, eb] {
@@ -114,7 +114,7 @@ impl Channels {
             }
         } else {
             let mut edges = [x, x + w, u, u + bw];
-            edges.sort_by(f64::total_cmp);
+            blocksuite_playground_doc::wasm_sort::sort_by(&mut edges, f64::total_cmp);
             let mid = (edges[1] + edges[2]) / 2.;
             self.point(P(mid, port.1), 6);
             for r in [ea, eb] {
@@ -140,7 +140,9 @@ impl Channels {
         }
         for axis in [0, 1] {
             let coord = |p: P| if axis == 0 { p.0 } else { p.1 };
-            self.0.sort_by(|a, b| coord(a.p).total_cmp(&coord(b.p)));
+            blocksuite_playground_doc::wasm_sort::sort_by(&mut self.0, |a, b| {
+                coord(a.p).total_cmp(&coord(b.p))
+            });
             for i in 1..self.0.len().saturating_sub(1) {
                 let last = coord(self.0[i - 1].p);
                 if near(coord(self.0[i].p), last) {
@@ -152,8 +154,9 @@ impl Channels {
                 }
             }
         }
-        self.0
-            .sort_by(|a, b| a.p.0.total_cmp(&b.p.0).then(a.p.1.total_cmp(&b.p.1)));
+        blocksuite_playground_doc::wasm_sort::sort_by(&mut self.0, |a, b| {
+            a.p.0.total_cmp(&b.p.0).then(a.p.1.total_cmp(&b.p.1))
+        });
         self.0.dedup_by(|b, a| {
             if same(a.p, b.p) {
                 if b.priority > a.priority {

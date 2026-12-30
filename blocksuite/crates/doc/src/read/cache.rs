@@ -260,7 +260,7 @@ impl PageDocSession {
                 _ => None,
             })
             .collect();
-        blocks.sort_by(|(a, _), (b, _)| a.cmp(b));
+        crate::wasm_sort::sort_by(&mut blocks, |(a, _), (b, _)| a.cmp(b));
         let reader = snapshot_reader(self);
         for (_, ident) in &blocks {
             let target = TypeTarget::Identity(ident.clone());

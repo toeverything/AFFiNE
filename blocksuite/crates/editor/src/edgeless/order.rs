@@ -205,7 +205,7 @@ impl<'a> Layers<'a> {
                 .into_iter()
                 .map(|(id, item)| (self.index_of(id), item))
                 .collect();
-            keyed.sort_by(|a, b| a.0.cmp(b.0));
+            blocksuite_playground_doc::wasm_sort::sort_by(&mut keyed, |a, b| a.0.cmp(b.0));
             return keyed.into_iter().map(|(_, item)| item).collect();
         }
         let (paths, items): (Vec<_>, Vec<_>) = items

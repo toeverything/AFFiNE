@@ -506,7 +506,7 @@ pub fn resolve_tree_drop_target(
     }
 
     // Sort shallowest -> deepest and deduplicate by depth.
-    candidates.sort_by_key(|c| c.0);
+    blocksuite_playground_doc::wasm_sort::sort_by_key(&mut candidates, |c| c.0);
     candidates.dedup_by_key(|c| c.0);
 
     let min_avail = candidates.first()?.0;

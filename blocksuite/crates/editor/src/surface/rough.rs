@@ -354,7 +354,7 @@ fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random, sink: &mut 
             slope: (first_rot.0 - prev.0) / (first_rot.1 - prev.1),
         });
     }
-    edges.sort_by(|a, b| {
+    blocksuite_playground_doc::wasm_sort::sort_by(&mut edges, |a, b| {
         a.ymin
             .total_cmp(&b.ymin)
             .then(a.x.total_cmp(&b.x))
@@ -373,7 +373,7 @@ fn hachure(poly: &[P], width: f64, roughness: f64, rng: &mut Random, sink: &mut 
             next_edge += 1;
         }
         active.retain(|e| e.ymax > y);
-        active.sort_by(|a, b| a.x.total_cmp(&b.x));
+        blocksuite_playground_doc::wasm_sort::sort_by(&mut active, |a, b| a.x.total_cmp(&b.x));
         for pair in active.chunks_exact(2) {
             let point = |edge: ScanEdge| {
                 let x = (edge.x + 0.5).floor();

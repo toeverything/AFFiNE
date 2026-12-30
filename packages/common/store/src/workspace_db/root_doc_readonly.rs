@@ -120,7 +120,9 @@ impl ReadonlyRoot {
     ) -> Option<&'a PageMetaEntry> {
         let order = self.page_order.get_or_init(|| {
             let mut order: Vec<_> = (0..pages.len()).collect();
-            order.sort_unstable_by(|&a, &b| pages[a].id.cmp(&pages[b].id));
+            blocksuite_playground_doc::wasm_sort::sort_unstable_by(&mut order, |&a, &b| {
+                pages[a].id.cmp(&pages[b].id)
+            });
             order
         });
         let slot = order

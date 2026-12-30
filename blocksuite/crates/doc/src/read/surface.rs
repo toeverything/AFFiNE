@@ -561,7 +561,7 @@ impl SurfaceElement {
                     .flatten()
                     .map(|(k, _)| k.clone())
                     .collect();
-                children.sort();
+                crate::wasm_sort::sort(&mut children);
                 SurfaceElementKind::Group {
                     title: text,
                     children,

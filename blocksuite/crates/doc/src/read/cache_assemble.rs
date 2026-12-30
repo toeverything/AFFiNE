@@ -296,7 +296,7 @@ pub(super) fn patch_surface_leaf_parts(
         if elements.iter().any(|el| !rank.contains_key(el.id.as_str())) {
             return Ok(false);
         }
-        elements.sort_by(|a, b| {
+        crate::wasm_sort::sort_by(elements, |a, b| {
             a.index
                 .cmp(&b.index)
                 .then_with(|| rank.get(a.id.as_str()).cmp(&rank.get(b.id.as_str())))
@@ -418,7 +418,7 @@ pub(super) fn assemble_snapshot(
             .filter(|(_, leaf)| leaf.visited_mark != visited.generation)
             .map(|(id, _)| id.clone())
             .collect();
-        detached_ids.sort();
+        crate::wasm_sort::sort(&mut detached_ids);
         for id in detached_ids
             .iter()
             .filter(|id| !referenced.contains(id.as_str()))

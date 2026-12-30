@@ -199,8 +199,8 @@ fn export_table_markdown(
         }
     }
     let cells = block.props.get("cells").and_then(Value::as_object);
-    row_ids.sort();
-    col_ids.sort();
+    blocksuite_playground_doc::wasm_sort::sort(&mut row_ids);
+    blocksuite_playground_doc::wasm_sort::sort(&mut col_ids);
     if row_ids.is_empty() || col_ids.is_empty() {
         return None;
     }

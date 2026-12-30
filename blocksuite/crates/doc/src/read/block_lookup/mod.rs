@@ -349,7 +349,7 @@ impl Index {
         }
 
         index.live_len = index.nodes.len();
-        index.ids.sort_unstable();
+        crate::wasm_sort::sort_unstable(&mut index.ids);
         for group in index
             .ids
             .chunk_by(|a, b| a.0 == b.0)

@@ -315,7 +315,7 @@ impl PageDocSession {
                     .v1_order
                     .rank_new(&parent, &mut added, self.client_id());
                 entries.extend(added);
-                entries.sort_by_key(|(key, _)| array_index(key));
+                crate::wasm_sort::sort_by_key(entries, |(key, _)| array_index(key));
             }
         }
     }
@@ -449,7 +449,7 @@ impl PageDocSession {
                 (k.as_str(), key_order, false)
             })
             .collect();
-        present.sort_by_key(|&(k, ..)| k);
+        crate::wasm_sort::sort_by_key(&mut present, |&(k, ..)| k);
         // Keep the last value of a repeated key, as a map built from `entries` does.
         present.dedup_by(|later, earlier| {
             let same = later.0 == earlier.0;
@@ -459,7 +459,9 @@ impl PageDocSession {
             same
         });
         let sort_added = |added: &mut Vec<(&str, (u64, u64), bool)>| {
-            added.sort_unstable_by_key(|&(k, (client, clock), _)| (Reverse(client), clock, k));
+            crate::wasm_sort::sort_unstable_by_key(added, |&(k, (client, clock), _)| {
+                (Reverse(client), clock, k)
+            });
         };
         let mut map = self.surface_element_order.borrow_mut();
         let Some(order) = map.get_mut(surface_id) else {

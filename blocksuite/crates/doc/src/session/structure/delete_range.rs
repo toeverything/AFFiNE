@@ -623,7 +623,7 @@ impl PageDocSession {
                     (!to_remove.is_empty()).then_some((id.as_ref(), to_remove))
                 })
                 .collect();
-            removals.sort_unstable_by_key(|(id, _)| *id);
+            crate::wasm_sort::sort_unstable_by_key(&mut removals, |(id, _)| *id);
             for (id, to_remove) in removals {
                 if dup_parents.contains(id) {
                     page.dedup_children_in_tx(id)?;

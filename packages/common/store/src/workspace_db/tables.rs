@@ -698,7 +698,7 @@ impl YjsTableDoc {
     /// of failing the entire table query.
     pub fn list_rows<T: for<'de> Deserialize<'de>>(&self) -> StoreResult<Vec<T>> {
         let mut keys = self.doc.keys();
-        keys.sort();
+        blocksuite_playground_doc::wasm_sort::sort(&mut keys);
         let maps = self.resolve_row_maps(keys.len(), |idx| &keys[idx]);
         let mut rows = Vec::with_capacity(maps.len());
         self.doc

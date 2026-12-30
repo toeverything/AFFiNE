@@ -378,7 +378,9 @@ impl SnapshotReader<'_> {
                 });
             }
         }
-        rows.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.row_id.cmp(&b.row_id)));
+        crate::wasm_sort::sort_by(&mut rows, |a, b| {
+            a.order.cmp(&b.order).then_with(|| a.row_id.cmp(&b.row_id))
+        });
 
         let mut columns: Vec<TableColumn> = flat_cols
             .into_iter()
@@ -422,7 +424,7 @@ impl SnapshotReader<'_> {
                 });
             }
         }
-        columns.sort_by(|a, b| {
+        crate::wasm_sort::sort_by(&mut columns, |a, b| {
             a.order
                 .cmp(&b.order)
                 .then_with(|| a.column_id.cmp(&b.column_id))

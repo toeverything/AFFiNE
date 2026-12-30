@@ -560,7 +560,7 @@ pub fn filter_code_languages_ordered(
         len += 1;
     }
     let keys = &mut keys[..len];
-    keys.sort_unstable();
+    blocksuite_playground_doc::wasm_sort::sort_unstable(keys);
     keys.iter()
         .map(|key| {
             let spec = &CODE_LANGUAGE_CATALOG[key % N];

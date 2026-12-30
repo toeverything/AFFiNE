@@ -115,7 +115,9 @@ impl WorkspaceDb {
             Some(table) => table_records(table),
             None => self.legacy_favorites(),
         };
-        records.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.target.cmp(&b.target)));
+        blocksuite_playground_doc::wasm_sort::sort_by(&mut records, |a, b| {
+            a.index.cmp(&b.index).then_with(|| a.target.cmp(&b.target))
+        });
         records
     }
 
@@ -262,7 +264,7 @@ impl WorkspaceDb {
         if candidate_pks.is_empty() {
             return Vec::new();
         }
-        candidate_pks.sort();
+        blocksuite_playground_doc::wasm_sort::sort(&mut candidate_pks);
         let mut true_pks = Vec::new();
         table.for_each_selected_row_bool(&candidate_pks, "favorite", |pk, fav| {
             if fav {

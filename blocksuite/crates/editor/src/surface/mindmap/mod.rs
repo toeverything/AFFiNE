@@ -78,7 +78,7 @@ pub fn build_mindmap_tree(mindmap: &SurfaceMindmap) -> Option<MindmapTree> {
         }
     }
     for list in children_by_parent.values_mut() {
-        list.sort_by(|a, b| {
+        blocksuite_playground_doc::wasm_sort::sort_by(list, |a, b| {
             let ia = &mindmap.nodes[*a].index;
             let ib = &mindmap.nodes[*b].index;
             ia.cmp(ib).then_with(|| a.cmp(b))
@@ -449,7 +449,7 @@ pub(super) fn resolve_bounds_with_flag(
         .iter()
         .filter(|e| super::is_surface_element_visible(e, &collapsed_hidden))
         .collect();
-    ordered.sort_by(|a, b| a.index.cmp(&b.index));
+    blocksuite_playground_doc::wasm_sort::sort_by(&mut ordered, |a, b| a.index.cmp(&b.index));
 
     let mut bounds = external_bounds.clone();
     for e in &ordered {

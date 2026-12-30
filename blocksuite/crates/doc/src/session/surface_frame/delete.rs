@@ -349,7 +349,7 @@ impl PageDocSession {
                 }
                 for parents in parents_of.values_mut() {
                     if parents.len() > 1 {
-                        parents.sort_unstable();
+                        crate::wasm_sort::sort_unstable(parents);
                     }
                 }
                 let mut removal_seen: BTreeSet<(&str, &str)> = BTreeSet::new();
@@ -484,7 +484,7 @@ impl PageDocSession {
                 if wave_hits.is_empty() {
                     break;
                 }
-                wave_hits.sort_unstable();
+                crate::wasm_sort::sort_unstable(&mut wave_hits);
                 let mut next_newly_gone: Vec<&str> = Vec::new();
                 for &idx in &wave_hits {
                     let conn = &connectors[idx];

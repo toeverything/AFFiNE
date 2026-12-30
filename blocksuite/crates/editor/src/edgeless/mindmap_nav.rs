@@ -63,8 +63,8 @@ impl<'a> Topology<'a> {
     }
 
     fn finish(&mut self) {
-        self.parent.sort_unstable_by_key(|(k, _)| *k);
-        self.children.sort_unstable_by_key(|(k, _)| *k);
+        blocksuite_playground_doc::wasm_sort::sort_unstable_by_key(&mut self.parent, |(k, _)| *k);
+        blocksuite_playground_doc::wasm_sort::sort_unstable_by_key(&mut self.children, |(k, _)| *k);
     }
 
     fn dir(&self, id: &str) -> MindmapLayoutType {

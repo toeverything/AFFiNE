@@ -200,7 +200,7 @@ pub(super) fn registered_surface_refs(
         })
         .collect();
     if matches!(frame_order, SurfaceRefFrameOrder::Presentation) {
-        ordered_frames.sort_by_key(|(key, _)| *key);
+        blocksuite_playground_doc::wasm_sort::sort_by_key(&mut ordered_frames, |(key, _)| *key);
     }
     ordered_frames.into_iter().map(|(_, frame)| frame).chain(
         registration.group_ids.iter().filter_map(move |id| {

@@ -409,7 +409,7 @@ fn query_ranked_slice_with_offset<T>(
         ranked[..end].select_nth_unstable_by(start, cmp);
     }
     let window = &mut ranked[start..end];
-    window.sort_unstable_by(cmp);
+    blocksuite_playground_doc::wasm_sort::sort_unstable_by(window, cmp);
 
     let mut items = Vec::with_capacity(window.len());
     for item in window {

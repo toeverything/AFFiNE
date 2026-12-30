@@ -95,7 +95,7 @@ fn extract_image_blob_keys_from_doc(doc: &Doc) -> Vec<String> {
             }
         }
     }
-    keys.sort_unstable();
+    crate::wasm_sort::sort_unstable(&mut keys);
     keys.dedup();
     keys
 }
@@ -229,7 +229,7 @@ pub fn extract_subdoc_guids_from_root_updates(root_updates: &[&[u8]]) -> DocResu
     let merged = merge_crdt_updates_v1(root_updates)?;
     let mappings = extract_page_subdoc_mappings("", &merged)?;
     let mut guids: Vec<String> = mappings.into_iter().map(|(_, guid)| guid).collect();
-    guids.sort();
+    crate::wasm_sort::sort(&mut guids);
     guids.dedup();
     Ok(guids)
 }

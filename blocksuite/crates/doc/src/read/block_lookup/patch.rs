@@ -376,7 +376,7 @@ fn rotated_slot(slot: u32, from: u32, to: u32) -> u32 {
 
 impl Index {
     fn insert_ids(&mut self, added: &mut [Entry]) {
-        added.sort_unstable();
+        crate::wasm_sort::sort_unstable(added);
         if added.len() <= 4 {
             for &entry in added.iter() {
                 let at = self.ids.partition_point(|&other| other < entry);
@@ -409,7 +409,7 @@ impl Index {
             return Some(());
         }
 
-        removed.sort_unstable();
+        crate::wasm_sort::sort_unstable(removed);
         let mut pending = removed.iter().peekable();
         self.ids.retain(|entry| {
             if pending.peek().is_some_and(|&next| next == entry) {

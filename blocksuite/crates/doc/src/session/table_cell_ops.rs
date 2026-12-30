@@ -466,7 +466,7 @@ impl PageDocSession {
             };
             ordered.push((order, logical.as_str()));
         }
-        ordered.sort();
+        crate::wasm_sort::sort(&mut ordered);
         let mut seen = BTreeSet::new();
         Ok(ordered
             .into_iter()

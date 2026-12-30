@@ -255,7 +255,7 @@ fn replace_legacy_record(
 
 fn shared_record(fields: y_octo::AHashMap<String, Any>) -> SessionValue {
     let mut fields: Vec<_> = fields.into_iter().collect();
-    fields.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    blocksuite_playground_doc::wasm_sort::sort_unstable_by(&mut fields, |(a, _), (b, _)| a.cmp(b));
     SessionValue::Map(
         fields
             .into_iter()
@@ -345,7 +345,7 @@ fn lift_list_path(current: Option<Any>, path: &[&str]) -> StoreResult<SessionVal
         .map(|(key, value)| (key, SessionValue::Any(value)))
         .collect();
     values.push(((*key).into(), child));
-    values.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    blocksuite_playground_doc::wasm_sort::sort_unstable_by(&mut values, |(a, _), (b, _)| a.cmp(b));
     Ok(SessionValue::Map(values))
 }
 

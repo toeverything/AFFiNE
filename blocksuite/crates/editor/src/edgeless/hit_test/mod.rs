@@ -136,7 +136,7 @@ impl MindmapBranches {
     }
 
     pub(super) fn sort_unstable(&mut self) {
-        self.0.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        blocksuite_playground_doc::wasm_sort::sort_unstable_by(&mut self.0, |a, b| a.0.cmp(&b.0));
         self.0.dedup_by(|a, b| a.0 == b.0);
     }
 

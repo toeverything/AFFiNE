@@ -190,7 +190,7 @@ impl CachedProjection {
         let entries = &self.entries;
         let order = self.id_order.get_or_insert_with(|| {
             let mut order: Vec<usize> = (0..entries.len()).collect();
-            order.sort_unstable_by(|&a, &b| {
+            blocksuite_playground_doc::wasm_sort::sort_unstable_by(&mut order, |&a, &b| {
                 entries[a]
                     .id
                     .as_str()
@@ -557,7 +557,7 @@ impl WorkspaceDirectory {
             );
         }
 
-        entries.sort_by(|a, b| {
+        blocksuite_playground_doc::wasm_sort::sort_by(&mut entries, |a, b| {
             a.create_date_ms
                 .cmp(&b.create_date_ms)
                 .then_with(|| a.id.cmp(&b.id))

@@ -75,7 +75,7 @@ pub fn slash_entries_in_context(
                 }
             }
         }
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        blocksuite_playground_doc::wasm_sort::sort_by(&mut scored, |a, b| b.1.total_cmp(&a.1));
         return scored.into_iter().map(|(entry, _)| entry).collect();
     }
 
@@ -332,7 +332,7 @@ pub fn filter_slash_items_in_context(
     .filter(|item| item.matches(&needle, locale))
     .map(|item| (item, scorer.score(item.title.t(locale))))
     .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    blocksuite_playground_doc::wasm_sort::sort_by(&mut scored, |a, b| b.1.total_cmp(&a.1));
     scored.into_iter().map(|(item, _)| item).collect()
 }
 

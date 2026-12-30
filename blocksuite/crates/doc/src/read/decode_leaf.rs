@@ -279,7 +279,7 @@ pub(super) fn decode_surface_prop_elements(
                         elements.push(el);
                     }
                 }
-                elements.sort_by(|a, b| a.index.cmp(&b.index));
+                crate::wasm_sort::sort_by(&mut elements, |a, b| a.index.cmp(&b.index));
                 if !sparse_non_map.is_empty() {
                     outer_json.insert(k, JsonValue::Object(sparse_non_map));
                 }

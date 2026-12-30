@@ -258,7 +258,7 @@ pub fn fuse_search_utf16(titles: &[&str], query: &str, mode: FuseHighlightMode) 
         });
     }
 
-    results.sort_by(|a, b| {
+    blocksuite_playground_doc::wasm_sort::sort_by(&mut results, |a, b| {
         a.score
             .total_cmp(&b.score)
             .then_with(|| a.ref_index.cmp(&b.ref_index))

@@ -42,7 +42,7 @@ impl PageDocSession {
                 _ => None,
             })
             .collect();
-        blocks.sort_by(|(a, _), (b, _)| a.cmp(b));
+        crate::wasm_sort::sort_by(&mut blocks, |(a, _), (b, _)| a.cmp(b));
         let mut root = None;
         for (id, ident) in &blocks {
             let t = TypeTarget::Identity(ident.clone());

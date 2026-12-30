@@ -247,7 +247,7 @@ impl PageDocSession {
                 (nested_axes, Vec::new())
             };
             // Match the table reader's stable sort, including ties in order and logical ID.
-            active.sort_by(|(_, a), (_, b)| {
+            crate::wasm_sort::sort_by(&mut active, |(_, a), (_, b)| {
                 a.order
                     .cmp(&b.order)
                     .then_with(|| a.logical_id.cmp(&b.logical_id))

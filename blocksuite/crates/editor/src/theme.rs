@@ -166,7 +166,7 @@ pub fn validate_font_bytes(bytes: &[u8]) -> anyhow::Result<Vec<String>> {
         }
     }
     anyhow::ensure!(!families.is_empty(), "font data contains 0 usable faces");
-    families.sort_unstable();
+    blocksuite_playground_doc::wasm_sort::sort_unstable(&mut families);
     families.dedup();
     Ok(families)
 }

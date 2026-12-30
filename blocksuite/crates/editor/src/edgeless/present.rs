@@ -72,7 +72,9 @@ pub fn presentation_frames(snapshot: &PageSnapshot) -> Vec<PresentationFrame> {
             Some((order.is_none(), key, frame))
         })
         .collect();
-    frames.sort_by_key(|&(legacy, key, _)| (legacy, key));
+    blocksuite_playground_doc::wasm_sort::sort_by_key(&mut frames, |&(legacy, key, _)| {
+        (legacy, key)
+    });
     frames.into_iter().map(|(_, _, frame)| frame).collect()
 }
 

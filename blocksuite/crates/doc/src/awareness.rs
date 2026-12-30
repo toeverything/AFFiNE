@@ -282,7 +282,7 @@ impl RoomAwareness {
             .filter(|&(&cid, st)| cid != local_id && !st.is_deleted())
             .map(|(&cid, _)| cid)
             .collect();
-        ids.sort_unstable();
+        crate::wasm_sort::sort_unstable(&mut ids);
         ids
     }
 

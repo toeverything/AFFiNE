@@ -547,7 +547,7 @@ impl PageDocSession {
                 _ => {}
             }
         }
-        prop_keys.sort();
+        crate::wasm_sort::sort(&mut prop_keys);
 
         Ok(UnknownBlock {
             id,
@@ -770,7 +770,7 @@ pub fn any_to_normalized_json(any: &Any) -> JsonValue {
         Any::Array(items) => JsonValue::Array(items.iter().map(any_to_normalized_json).collect()),
         Any::Object(map) => {
             let mut sorted: Vec<(&String, &Any)> = map.iter().collect();
-            sorted.sort_by_key(|(a, _)| *a);
+            crate::wasm_sort::sort_by_key(&mut sorted, |(a, _)| *a);
             let mut obj = JsonMap::new();
             for (k, v) in sorted {
                 obj.insert(k.clone(), any_to_normalized_json(v));
