@@ -1065,6 +1065,34 @@ fn search_no_results_omits_bordered_list_and_shows_empty_state() {
         .unwrap();
     assert!(!has_list, "empty search must not render bordered list box");
     assert!(has_empty, "empty search must render centered empty state");
+    assert_eq!(
+        affine_i18n::Key::MobileShellSearchNoResults.t(Locale::En),
+        "No results found"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellSearchNoResults.t(Locale::De),
+        "Keine Ergebnisse gefunden"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellSearchNoResults.t(Locale::Fr),
+        "Aucun résultat trouvé"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellSearchNoResults.t(Locale::Ja),
+        "結果が見つかりません"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellSearchNoResults.t(Locale::ZhHans),
+        "找到 0 个结果"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellSearchNoResults.t(Locale::ZhHk),
+        "找到 0 個結果"
+    );
+    assert_eq!(
+        affine_i18n::Key::MobileShellSearchNoResults.t(Locale::ZhTw),
+        "找到 0 個結果"
+    );
 }
 
 #[test]

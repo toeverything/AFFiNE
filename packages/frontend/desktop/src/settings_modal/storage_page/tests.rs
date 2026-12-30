@@ -554,7 +554,7 @@ fn local_unused_blob_list_reads_no_bytes_and_delete_keeps_a_blob_taken_up_meanwh
     assert!(store.blobs.borrow()[&workspace_id].contains_key("trash"));
     assert_eq!(
         notice(&session).as_deref(),
-        Some("Deleted 1 blobs. 1 blobs are in use again and stay.")
+        Some("Deleted 1 blob. 1 blob is in use again and stays.")
     );
     assert!(listed_rows(&session).is_empty());
 }
@@ -606,6 +606,160 @@ fn local_storage_unused_blobs_header_is_not_duplicated() {
         super::blob_list::unused_blobs_section_title(locale, true),
         Some(Key::SettingsStorageUnusedBlobs.t(locale))
     );
+}
+
+#[test]
+fn storage_count_copy_respects_cldr_plurals_and_independent_deleted_kept_counts() {
+    // English: 1 uses singular, 0 and 2 use plural.
+    assert_eq!(
+        affine_i18n::settings_storage_documents(Locale::En, 0),
+        "0 documents"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_documents(Locale::En, 1),
+        "1 document"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_documents(Locale::En, 2),
+        "2 documents"
+    );
+
+    assert_eq!(
+        affine_i18n::settings_storage_blob_usage(Locale::En, 0, &"0 B"),
+        "0 blobs, 0 B"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_blob_usage(Locale::En, 1, &"4 B"),
+        "1 blob, 4 B"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_blob_usage(Locale::En, 2, &"8 B"),
+        "2 blobs, 8 B"
+    );
+
+    assert_eq!(
+        affine_i18n::settings_storage_deleted(Locale::En, 0),
+        "Deleted 0 blobs."
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_deleted(Locale::En, 1),
+        "Deleted 1 blob."
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_deleted(Locale::En, 2),
+        "Deleted 2 blobs."
+    );
+
+    assert_eq!(
+        affine_i18n::settings_storage_delete_failed(Locale::En, 1, &"disk full"),
+        "Could not delete 1 blob. disk full"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_delete_failed(Locale::En, 2, &"disk full"),
+        "Could not delete 2 blobs. disk full"
+    );
+
+    assert_eq!(
+        affine_i18n::settings_storage_docs_loading(Locale::En, 1),
+        "1 document is still loading. Wait until it loads, and then try again."
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_docs_loading(Locale::En, 2),
+        "2 documents are still loading. Wait until they load, and then try again."
+    );
+
+    assert_eq!(
+        affine_i18n::settings_storage_docs_missing(Locale::En, 1),
+        "1 document has not finished loading. Open it, and then try again."
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_docs_missing(Locale::En, 2),
+        "2 documents have not finished loading. Open them, and then try again."
+    );
+
+    // Independent (deleted, kept) plural combinations.
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::En, 0, 1),
+        "Deleted 0 blobs. 1 blob is in use again and stays."
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::En, 1, 1),
+        "Deleted 1 blob. 1 blob is in use again and stays."
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::En, 1, 2),
+        "Deleted 1 blob. 2 blobs are in use again and stay."
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::En, 2, 1),
+        "Deleted 2 blobs. 1 blob is in use again and stays."
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::En, 2, 2),
+        "Deleted 2 blobs. 2 blobs are in use again and stay."
+    );
+
+    // French CLDR: 0 and 1 both use singular, 2 uses plural.
+    assert_eq!(
+        affine_i18n::settings_storage_documents(Locale::Fr, 0),
+        "0 document"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_documents(Locale::Fr, 1),
+        "1 document"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_documents(Locale::Fr, 2),
+        "2 documents"
+    );
+    assert_eq!(
+        affine_i18n::settings_storage_blob_usage(Locale::Fr, 0, &"0 o"),
+        "0 blob, 0 o"
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::Fr, 1, 2),
+        "1 blob supprimé. 2 blobs sont de nouveau utilisés et sont conservés."
+    );
+
+    // German singular/plural and CJK no-space sentence join.
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::De, 1, 2),
+        "1 Blob gelöscht. 2 Blobs werden wieder verwendet und bleiben erhalten."
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::Ja, 1, 2),
+        "1 個の Blob を削除しました。2 個の Blob は再び使用されているため残しました。"
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::ZhHans, 1, 2),
+        "已删除 1 个 blob。2 个 blob 重新被使用，已保留。"
+    );
+    assert_eq!(
+        super::blobs::format_deleted_kept(Locale::ZhTw, 1, 2),
+        "已刪除 1 個 blob。2 個 blob 重新被使用，已保留。"
+    );
+
+    // Community locales with existing translations stay monolingual (no English fallback mix).
+    for locale in [Locale::Es, Locale::EsAr, Locale::EsCl] {
+        let msg = super::blobs::format_deleted_kept(locale, 0, 1);
+        assert_eq!(
+            msg, "Se eliminaron 0 blobs. 1 blobs vuelven a estar en uso y se conservan.",
+            "{locale:?}"
+        );
+        assert!(!msg.contains("in use again"), "{locale:?}: {msg}");
+    }
+    let ko_msg = super::blobs::format_deleted_kept(Locale::Ko, 0, 1);
+    assert_eq!(
+        ko_msg,
+        "블롭 0개를 삭제했습니다. 블롭 1개는 다시 사용 중이어서 남겨 두었습니다."
+    );
+    assert!(!ko_msg.contains("in use again"), "{ko_msg}");
+    let pt_msg = super::blobs::format_deleted_kept(Locale::PtBr, 0, 1);
+    assert_eq!(
+        pt_msg,
+        "0 blobs excluídos. 1 blobs voltaram a ser usados e foram mantidos."
+    );
+    assert!(!pt_msg.contains("in use again"), "{pt_msg}");
 }
 
 /// Writes the Storage page in both themes to the directory of `STORAGE_GALLERY_DIR`:

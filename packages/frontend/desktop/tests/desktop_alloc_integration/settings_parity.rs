@@ -359,7 +359,7 @@ fn native_storage_counts_loaded_blobs_without_copying_their_payload() {
         );
         assert_eq!(
             settings.text("desktop.settings.storage.blobs"),
-            format!("1 blobs, {size_mib}.0 MB"),
+            format!("1 blob, {size_mib}.0 MB"),
         );
     }
 }
@@ -394,10 +394,10 @@ fn native_backup_usage_keeps_the_sqlite_blob_count_and_size_across_frames() {
         settings.text("desktop.settings.storage.documents"),
         format!("{docs} documents")
     );
-    assert_eq!(settings.text(BLOBS), "1 blobs, 2.0 KB");
+    assert_eq!(settings.text(BLOBS), "1 blob, 2.0 KB");
 
     fs::remove_file(path).unwrap();
     settings.frame();
     settings.frame();
-    assert_eq!(settings.text(BLOBS), "1 blobs, 2.0 KB");
+    assert_eq!(settings.text(BLOBS), "1 blob, 2.0 KB");
 }

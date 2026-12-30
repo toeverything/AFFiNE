@@ -87,16 +87,31 @@ impl UnusedBlobs {
     }
 }
 
+/// Formats the combined deleted + kept-in-use notice using independent plural forms.
+pub(super) fn format_deleted_kept(locale: Locale, deleted: u64, kept: u64) -> String {
+    let deleted_msg = affine_i18n::settings_storage_deleted(locale, deleted);
+    let kept_msg = affine_i18n::settings_storage_blobs_kept_in_use(locale, kept);
+    let sep = if matches!(
+        locale,
+        Locale::Ja | Locale::ZhHans | Locale::ZhHk | Locale::ZhTw
+    ) {
+        ""
+    } else {
+        " "
+    };
+    format!("{deleted_msg}{sep}{kept_msg}")
+}
+
 /// The message of a failed blob reference check: the reason that the workspace content is not
 /// known in full, or the error with `template` around it.
 fn check_message(locale: Locale, error: &anyhow::Error) -> String {
     match error.downcast_ref::<BlobCheckBlocked>() {
         Some(BlobCheckBlocked::NotSynced) => Key::SettingsStorageNotSynced.t(locale).to_owned(),
         Some(BlobCheckBlocked::Loading(count)) => {
-            affine_i18n::settings_storage_docs_loading(locale, &count)
+            affine_i18n::settings_storage_docs_loading(locale, *count as u64)
         }
         Some(BlobCheckBlocked::Missing(count)) => {
-            affine_i18n::settings_storage_docs_missing(locale, &count)
+            affine_i18n::settings_storage_docs_missing(locale, *count as u64)
         }
         None => affine_i18n::settings_storage_check_failed(locale, error),
     }
@@ -406,21 +421,20 @@ pub(super) fn delete_selected(
                             && (failed.contains(&blob.key) || !requested.contains(&blob.key))
                     });
                     blobs.page = blobs.page.min(blobs.page_count() - 1);
-                    let deleted_count = deleted.len().to_string();
                     blobs.notice = Some(match error {
                         Some(message) => Err(affine_i18n::settings_storage_delete_failed(
                             locale,
-                            &failed.len(),
+                            failed.len() as u64,
                             &message,
                         )),
-                        None if kept > 0 => Ok(affine_i18n::settings_storage_deleted_kept(
+                        None if kept > 0 => Ok(format_deleted_kept(
                             locale,
-                            &deleted_count,
-                            &kept,
+                            deleted.len() as u64,
+                            kept as u64,
                         )),
                         None => Ok(affine_i18n::settings_storage_deleted(
                             locale,
-                            &deleted_count,
+                            deleted.len() as u64,
                         )),
                     });
                     blobs.selected = failed;

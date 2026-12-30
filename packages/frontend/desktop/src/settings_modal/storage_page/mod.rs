@@ -230,7 +230,7 @@ impl SettingsModal {
         }
         let usage = state.read(app);
         let palette = self.palette;
-        let count = affine_i18n::settings_storage_documents(locale, &docs);
+        let count = affine_i18n::settings_storage_documents(locale, docs as u64);
         let label = if key_requires_disk(usage) {
             Key::SettingsStorageBlobs.t(locale)
         } else {
@@ -243,7 +243,7 @@ impl SettingsModal {
         } else {
             affine_i18n::settings_storage_blob_usage(
                 locale,
-                &usage.blob_count,
+                usage.blob_count as u64,
                 &format_bytes(usage.blob_bytes),
             )
         };
