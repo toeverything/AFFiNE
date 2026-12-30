@@ -559,7 +559,8 @@ mod tests {
             let mut output = String::new();
             export.write_database_table(&data, &mut output);
             assert!(output.contains("2025/11/30"));
-            assert!(output.contains("64%"));
+            assert!(output.contains("64"));
+            assert!(!output.contains("64%"));
             assert!(output.contains("$12,345.67"));
             assert!(!output.contains("1764500000000"));
         }

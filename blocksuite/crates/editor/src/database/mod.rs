@@ -737,7 +737,7 @@ mod tests {
             format_database_number(12345.67, "currencyUSD", Some(2)),
             format_database_number(0.85, "percent", Some(0)),
             format_database_date(1_772_960_400_000, -300),
-            format_database_progress(64).1,
+            format_database_progress(64.0).2,
             isolate_ltr("https://affine.pro/docs?v=2"),
             isolate_ltr("team@affine.pro"),
         ];

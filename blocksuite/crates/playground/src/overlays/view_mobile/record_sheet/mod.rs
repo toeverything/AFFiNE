@@ -57,6 +57,7 @@ enum PreparedFieldValue {
     },
     Progress {
         ratio: f32,
+        is_complete: bool,
         label: String,
     },
     Text {
@@ -372,17 +373,20 @@ impl PlaygroundView {
             let label_h = label_layout.height().max(18.0).ceil();
             let (value, value_h) = if let Some(checked) = field.checkbox {
                 (PreparedFieldValue::Checkbox { checked }, 24.0)
-            } else if let Some((ratio, label)) = &field.progress {
+            } else if let Some((ratio, is_complete, label)) = &field.progress {
                 let preview = ui_state
                     .authoring
                     .progress_preview
                     .as_ref()
                     .filter(|p| p.row_id == row.row_id && p.column_id == field.col_id)
-                    .map(|p| p.value);
+                    .map(|p| crate::database::format_database_progress(p.value as f64));
+                let (ratio, is_complete, label) =
+                    preview.unwrap_or_else(|| (*ratio, *is_complete, label.clone()));
                 (
                     PreparedFieldValue::Progress {
-                        ratio: preview.map_or(*ratio, |v| v as f32 / 100.0),
-                        label: preview.map_or_else(|| label.clone(), |v| format!("{v}%")),
+                        ratio,
+                        is_complete,
+                        label,
                     },
                     20.0,
                 )

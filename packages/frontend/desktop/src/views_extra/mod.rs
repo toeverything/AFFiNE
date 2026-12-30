@@ -293,7 +293,16 @@ pub(crate) fn normalize_timestamp(timestamp: i64) -> Option<i64> {
 fn display_time(ms: Option<i64>) -> String {
     ms.and_then(normalize_timestamp).map_or_else(
         || "—".into(),
-        |value| blocksuite_editor::database::format_database_created_time(value, 0),
+        |value| {
+            let days = value.div_euclid(86_400_000);
+            let rem_ms = value.rem_euclid(86_400_000);
+            let (y, m, d) = blocksuite_editor::block_flow::civil_from_days(days);
+            let hh = rem_ms / 3_600_000;
+            let mm = (rem_ms % 3_600_000) / 60_000;
+            blocksuite_editor::database::isolate_ltr(&format!(
+                "{y:04}/{m:02}/{d:02} {hh:02}:{mm:02}"
+            ))
+        },
     )
 }
 

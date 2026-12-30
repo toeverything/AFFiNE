@@ -19,7 +19,7 @@ pub(super) struct FieldEntry {
     pub(super) pills: Vec<(String, ui::Hsla, ui::Hsla)>,
     pub(super) url: Option<String>,
     pub(super) checkbox: Option<bool>,
-    pub(super) progress: Option<(f32, String)>,
+    pub(super) progress: Option<(f32, bool, String)>,
 }
 
 /// Mirrors BlockSuite `0.27.5` `utils/title-doc.ts` `isPureText`: returns `true` when `title`
@@ -125,9 +125,9 @@ pub(super) fn format_field_entry(
             String::new()
         }
         ("progress", value) => {
-            let pct = value.and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 100);
-            let (ratio, lbl) = format_database_progress(pct);
-            progress = Some((ratio, lbl));
+            let raw = value.and_then(DatabaseCellValue::as_f64).unwrap_or(0.0);
+            let (ratio, is_complete, lbl) = format_database_progress(raw);
+            progress = Some((ratio, is_complete, lbl));
             String::new()
         }
         ("number", Some(v)) => v
@@ -147,6 +147,7 @@ pub(super) fn format_field_entry(
         ("created-time", value) => row
             .created_at
             .or_else(|| value.and_then(DatabaseCellValue::as_i64))
+            .filter(|&ts| ts != 0)
             .map(|ts| format_database_created_time(ts, offset_at(ts)))
             .unwrap_or_else(|| {
                 is_empty = true;
@@ -537,5 +538,100 @@ mod tests {
         assert!(undone_data.get("decimal").is_none());
         assert_eq!(undone_sheet, undone_cell);
         assert_eq!(undone_sheet, "\u{2066}$1,200\u{2069}");
+    }
+
+    #[test]
+    fn record_sheet_progress_and_created_time_match_v0275_edge_cases() {
+        let mut data = DatabaseData {
+            columns: vec![
+                DatabaseColumn {
+                    id: "prog".into(),
+                    name: "Progress".into(),
+                    column_type: "progress".into(),
+                    data: serde_json::json!({}),
+                },
+                DatabaseColumn {
+                    id: "ctime".into(),
+                    name: "Created".into(),
+                    column_type: "created-time".into(),
+                    data: serde_json::json!({}),
+                },
+                DatabaseColumn {
+                    id: "due".into(),
+                    name: "Due".into(),
+                    column_type: "date".into(),
+                    data: serde_json::json!({}),
+                },
+            ],
+            ..Default::default()
+        };
+        let row_zero = DatabaseRow {
+            row_id: "r0".into(),
+            title: RichText::default(),
+            created_at: Some(0),
+        };
+        let row_ts = DatabaseRow {
+            row_id: "r1".into(),
+            title: RichText::default(),
+            created_at: Some(1_772_980_542_000),
+        };
+        let row_over = DatabaseRow {
+            row_id: "r2".into(),
+            title: RichText::default(),
+            created_at: None,
+        };
+        data.cells.insert(
+            ("r0".into(), "prog".into()),
+            DatabaseCellValue::Number(99.5),
+        );
+        data.cells
+            .insert(("r0".into(), "due".into()), DatabaseCellValue::Integer(0));
+        data.cells.insert(
+            ("r1".into(), "prog".into()),
+            DatabaseCellValue::Integer(100),
+        );
+        data.cells.insert(
+            ("r2".into(), "prog".into()),
+            DatabaseCellValue::Number(120.0),
+        );
+
+        let entry = |col_idx: usize, row: &DatabaseRow| {
+            format_field_entry(
+                &data.columns[col_idx],
+                row,
+                &data,
+                PlaygroundTheme::Light,
+                &|_| 0,
+                &BTreeMap::new(),
+                Locale::En,
+            )
+        };
+
+        // Floating/out-of-range progress keeps raw label and strict == 100 completion.
+        assert_eq!(
+            entry(0, &row_zero).progress,
+            Some((0.995, false, "\u{2066}99.5\u{2069}".into()))
+        );
+        assert_eq!(
+            entry(0, &row_ts).progress,
+            Some((1.0, true, "\u{2066}100\u{2069}".into()))
+        );
+        assert_eq!(
+            entry(0, &row_over).progress,
+            Some((1.0, false, "\u{2066}120\u{2069}".into()))
+        );
+
+        // created-time Some(0) renders blank/empty; non-zero renders normally; date Some(0) unaffected.
+        let ctime_zero = entry(1, &row_zero);
+        assert!(ctime_zero.is_empty);
+        assert_eq!(ctime_zero.value, "-");
+
+        let ctime_real = entry(1, &row_ts);
+        assert!(!ctime_real.is_empty);
+        assert_eq!(ctime_real.value, "\u{2066}2026-03-08 14:35:42\u{2069}");
+
+        let date_zero = entry(2, &row_zero);
+        assert!(!date_zero.is_empty);
+        assert_eq!(date_zero.value, "\u{2066}1970/01/01\u{2069}");
     }
 }

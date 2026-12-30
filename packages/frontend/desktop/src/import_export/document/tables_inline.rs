@@ -492,7 +492,7 @@ fn write_markdown_url(out: &mut String, url: &str) {
 fn database_number(column: &DatabaseColumn, cell: &DatabaseCellValue) -> String {
     let formatted = match column.column_type.as_str() {
         "date" => cell.as_i64().map(|ms| format_database_date(ms, 0)),
-        "progress" => cell.as_i64().map(|raw| format_database_progress(raw).1),
+        "progress" => cell.as_f64().map(|raw| format_database_progress(raw).2),
         "number" => cell
             .as_f64()
             .map(|value| format_number_cell(value, &column.data)),

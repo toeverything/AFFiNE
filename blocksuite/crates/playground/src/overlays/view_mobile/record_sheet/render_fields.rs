@@ -140,7 +140,11 @@ impl PlaygroundView {
                 }
                 row_el = row_el.child(el);
             }
-            PreparedFieldValue::Progress { ratio, label } => {
+            PreparedFieldValue::Progress {
+                ratio,
+                is_complete,
+                label,
+            } => {
                 let bar_w = (value_w - 46.0).max(32.0);
                 let fill_w = if *ratio > 0.0 {
                     (bar_w * *ratio).max(4.0)
@@ -156,12 +160,21 @@ impl PlaygroundView {
                     .border_color(palette.border)
                     .overflow_hidden();
                 if fill_w > 0.0 {
+                    let fill_color = if *is_complete {
+                        self.theme
+                            .css_var("--affine-success-color")
+                            .unwrap_or(palette.brand)
+                    } else {
+                        self.theme
+                            .css_var("--affine-processing-color")
+                            .unwrap_or(palette.brand)
+                    };
                     track = track.child(
                         div()
                             .w(px(fill_w))
                             .h(px(8.0))
                             .rounded(px(4.0))
-                            .bg(palette.brand),
+                            .bg(fill_color),
                     );
                 }
                 let mut el = div()

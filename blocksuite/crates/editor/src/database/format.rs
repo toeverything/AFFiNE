@@ -192,7 +192,9 @@ pub fn format_database_date(utc_ms: i64, offset_minutes: i32) -> String {
     isolate_ltr(&format!("{y:04}/{m:02}/{d:02}"))
 }
 
-/// Format a database `created-time` timestamp (UTC ms) in `yyyy/MM/dd HH:mm` at `offset_minutes`.
+/// Format a database `created-time` timestamp (UTC ms) in `yyyy-MM-dd HH:mm:ss` at
+/// `offset_minutes`, matching `0.27.5` `created-time/cell-renderer.ts:29`, wrapped in
+/// `BidiIsolation::LtrIsolate`.
 pub fn format_database_created_time(utc_ms: i64, offset_minutes: i32) -> String {
     let local_ms = utc_ms.saturating_add(i64::from(offset_minutes) * 60_000);
     let days = local_ms.div_euclid(86_400_000);
@@ -200,13 +202,46 @@ pub fn format_database_created_time(utc_ms: i64, offset_minutes: i32) -> String 
     let (y, m, d) = civil_from_days(days);
     let hh = rem_ms / 3_600_000;
     let mm = (rem_ms % 3_600_000) / 60_000;
-    isolate_ltr(&format!("{y:04}/{m:02}/{d:02} {hh:02}:{mm:02}"))
+    let ss = (rem_ms % 60_000) / 1_000;
+    isolate_ltr(&format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}"))
 }
 
-/// Clamp progress to `0..=100` and return `(ratio, isolated_label)`.
-pub fn format_database_progress(raw: i64) -> (f32, String) {
-    let clamped = raw.clamp(0, 100);
-    (clamped as f32 / 100.0, isolate_ltr(&format!("{clamped}%")))
+/// Format `value` to 2 decimal places matching JS `Number.prototype.toFixed(2)`:
+/// rounds the exact IEEE-754 `f64` value to the nearest hundredth with exact `.xx5`
+/// midpoints rounded away from zero (in binary floating point, an exact odd multiple of
+/// `1/200` is necessarily an odd multiple of `1/8 = 0.125`).
+pub(super) fn format_js_fixed_2(value: f64) -> String {
+    let value = if value == 0.0 { 0.0 } else { value };
+    let abs = value.abs();
+    if abs.is_finite() && abs < (1_u64 << 50) as f64 {
+        let eighths = abs * 8.0;
+        if eighths.fract() == 0.0 {
+            let n = eighths as u64;
+            if n % 2 == 1 {
+                let cents = (n * 25).div_ceil(2);
+                let sign = if value.is_sign_negative() { "-" } else { "" };
+                return format!("{sign}{}.{:02}", cents / 100, cents % 100);
+            }
+        }
+    }
+    format!("{value:.2}")
+}
+
+/// Format a database `progress` value matching `0.27.5` `progress/cell-renderer.ts:109-147`.
+///
+/// Returns `(fill_ratio, is_complete, isolated_label)`:
+/// - `fill_ratio` is clamped to `0.0..=1.0` for progress-bar track fill width;
+/// - `is_complete` is `true` only when the raw value is strictly `100.0` (`progress === 100`);
+/// - `isolated_label` renders the raw numeric value without a `%` suffix, wrapped in LRI..PDI.
+pub fn format_database_progress(raw: f64) -> (f32, bool, String) {
+    let raw = if raw.is_finite() {
+        if raw == 0.0 { 0.0 } else { raw }
+    } else {
+        0.0
+    };
+    let ratio = (raw / 100.0).clamp(0.0, 1.0) as f32;
+    let is_complete = raw == 100.0;
+    (ratio, is_complete, isolate_ltr(&raw.to_string()))
 }
 
 /// Resolve a `select`/`multi-select` option color (`var(--affine-tag-*)`,
@@ -532,5 +567,36 @@ mod tests {
             format_database_number(-0.145, "percent", Some(0)),
             isolate_ltr("-15%")
         );
+    }
+
+    #[test]
+    fn format_database_progress_and_created_time_match_v0275() {
+        for (raw, expected_ratio, expected_complete, expected_label) in [
+            (-5.0, 0.0_f32, false, "-5"),
+            (-0.0, 0.0_f32, false, "0"),
+            (0.0, 0.0_f32, false, "0"),
+            (15.0, 0.15_f32, false, "15"),
+            (80.0, 0.80_f32, false, "80"),
+            (99.5, 0.995_f32, false, "99.5"),
+            (100.0, 1.0_f32, true, "100"),
+            (120.0, 1.0_f32, false, "120"),
+        ] {
+            let (ratio, is_complete, label) = format_database_progress(raw);
+            assert_eq!(ratio, expected_ratio, "ratio for {raw}");
+            assert_eq!(is_complete, expected_complete, "complete for {raw}");
+            assert_eq!(label, isolate_ltr(expected_label), "label for {raw}");
+        }
+
+        // 2026-03-08 14:35:42 UTC and +09:00 offset; date column keeps yyyy/MM/dd.
+        let ts_ms = 1_772_980_542_000_i64;
+        assert_eq!(
+            format_database_created_time(ts_ms, 0),
+            isolate_ltr("2026-03-08 14:35:42")
+        );
+        assert_eq!(
+            format_database_created_time(ts_ms, 540),
+            isolate_ltr("2026-03-08 23:35:42")
+        );
+        assert_eq!(format_database_date(ts_ms, 0), isolate_ltr("2026/03/08"));
     }
 }

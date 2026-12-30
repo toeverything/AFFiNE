@@ -155,7 +155,10 @@ impl DbRenderCtx<'_> {
         }
     }
 
-    /// Pushes the 8 px progress track, and the brand fill when `ratio` is above zero.
+    /// Pushes the 8 px progress track and its fill when `ratio` is above zero.
+    /// Exact completion (`is_complete`, matching JS `progress === 100`) uses
+    /// `--affine-success-color`; all other non-zero values (including `> 100`) use
+    /// `--affine-processing-color`.
     pub(super) fn push_progress_bar(
         &self,
         prims: &mut Vec<DatabasePrim>,
@@ -163,6 +166,7 @@ impl DbRenderCtx<'_> {
         y: f32,
         width: f32,
         ratio: f32,
+        is_complete: bool,
     ) {
         prims.push(DatabasePrim::Quad {
             rect: FlowRect::new(x, y, width, 8.0),
@@ -172,9 +176,18 @@ impl DbRenderCtx<'_> {
             dashed: false,
         });
         if ratio > 0.0 {
+            let fill_color = if is_complete {
+                self.theme
+                    .css_var("--affine-success-color")
+                    .unwrap_or(self.palette.brand)
+            } else {
+                self.theme
+                    .css_var("--affine-processing-color")
+                    .unwrap_or(self.palette.brand)
+            };
             prims.push(DatabasePrim::Quad {
                 rect: FlowRect::new(x, y, (width * ratio).max(4.0), 8.0),
-                fill: Some(self.palette.brand),
+                fill: Some(fill_color),
                 border: None,
                 radius: 4.0,
                 dashed: false,
@@ -594,7 +607,9 @@ mod tests {
         let titles = BTreeMap::new();
         let theme = PlaygroundTheme::Light;
         let platform = HeadlessPlatform::new(800, 600, 1.0);
-        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
         let win = app
             .update(|cx| {
                 cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
@@ -635,6 +650,158 @@ mod tests {
                 assert!(bg_hit.is_some());
                 assert_ne!(icon_hit, ctx.palette.icon);
                 assert_eq!(icon_hit, ink_hit);
+
+                // Progress bar color matches 0.27.5 in both Light and Dark themes.
+                for mode in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+                    ctx.theme = mode;
+                    ctx.palette = mode.palette();
+                    let success = mode
+                        .css_var("--affine-success-color")
+                        .expect("--affine-success-color token");
+                    let processing = mode
+                        .css_var("--affine-processing-color")
+                        .expect("--affine-processing-color token");
+                    assert_ne!(success, processing);
+
+                    let mut zero = Vec::new();
+                    ctx.push_progress_bar(&mut zero, 0.0, 0.0, 100.0, 0.0, false);
+                    assert_eq!(zero.len(), 1, "0% draws track only");
+
+                    let mut partial = Vec::new();
+                    ctx.push_progress_bar(&mut partial, 0.0, 0.0, 100.0, 0.995, false);
+                    assert!(matches!(
+                        partial.get(1),
+                        Some(DatabasePrim::Quad { fill: Some(c), .. }) if *c == processing
+                    ));
+
+                    let mut full = Vec::new();
+                    ctx.push_progress_bar(&mut full, 0.0, 0.0, 100.0, 1.0, true);
+                    assert!(matches!(
+                        full.get(1),
+                        Some(DatabasePrim::Quad { fill: Some(c), .. }) if *c == success
+                    ));
+
+                    let mut overflow = Vec::new();
+                    ctx.push_progress_bar(&mut overflow, 0.0, 0.0, 100.0, 1.0, false);
+                    assert!(matches!(
+                        overflow.get(1),
+                        Some(DatabasePrim::Quad { fill: Some(c), rect, .. })
+                            if *c == processing && (rect.w - 100.0).abs() < 0.01
+                    ));
+                }
+
+                // Table created-time cell leaves Some(0) blank while rendering non-zero timestamps
+                // and leaving ordinary date cells with 0 untouched.
+                let ts_data = DatabaseData {
+                    columns: vec![
+                        blocksuite_playground_doc::read::DatabaseColumn {
+                            id: "ctime".into(),
+                            name: "Created".into(),
+                            column_type: "created-time".into(),
+                            data: serde_json::json!({}),
+                        },
+                        blocksuite_playground_doc::read::DatabaseColumn {
+                            id: "due".into(),
+                            name: "Due".into(),
+                            column_type: "date".into(),
+                            data: serde_json::json!({}),
+                        },
+                    ],
+                    rows: vec![
+                        blocksuite_playground_doc::read::DatabaseRow {
+                            row_id: "r0".into(),
+                            title: RichText::default(),
+                            created_at: Some(0),
+                        },
+                        blocksuite_playground_doc::read::DatabaseRow {
+                            row_id: "r1".into(),
+                            title: RichText::default(),
+                            created_at: Some(1_772_980_542_000),
+                        },
+                    ],
+                    views: vec![default_table_view(crate::i18n::Locale::En)],
+                    cells: BTreeMap::from([(
+                        ("r0".into(), "due".into()),
+                        blocksuite_playground_doc::read::DatabaseCellValue::Integer(0),
+                    )]),
+                    ..Default::default()
+                };
+                let ts_ctx = DbRenderCtx {
+                    data: &ts_data,
+                    view: &ts_data.views[0],
+                    ..ctx
+                };
+                let ctime_col = crate::database::column_ops::ResolvedTableCol {
+                    id: "ctime".into(),
+                    name: Some("Created".into()),
+                    col_type: "created-time".into(),
+                    width: 160.0,
+                    schema: Some(&ts_data.columns[0]),
+                };
+                let date_col = crate::database::column_ops::ResolvedTableCol {
+                    id: "due".into(),
+                    name: Some("Due".into()),
+                    col_type: "date".into(),
+                    width: 160.0,
+                    schema: Some(&ts_data.columns[1]),
+                };
+                let rect = FlowRect::new(0.0, 0.0, 160.0, 34.0);
+                let mut prims_zero = Vec::new();
+                crate::database::render_table_parts::render_table_cell_value(
+                    &ts_ctx,
+                    &ctime_col,
+                    None,
+                    &ts_data.rows[0],
+                    None,
+                    rect,
+                    8.0,
+                    144.0,
+                    34.0,
+                    InlineAlign::Left,
+                    &mut prims_zero,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut None,
+                );
+                assert!(prims_zero.is_empty(), "created-time Some(0) renders blank");
+
+                let mut prims_real = Vec::new();
+                crate::database::render_table_parts::render_table_cell_value(
+                    &ts_ctx,
+                    &ctime_col,
+                    None,
+                    &ts_data.rows[1],
+                    None,
+                    rect,
+                    8.0,
+                    144.0,
+                    34.0,
+                    InlineAlign::Left,
+                    &mut prims_real,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut None,
+                );
+                assert_eq!(prims_real.len(), 1, "created-time non-zero renders text");
+
+                let mut prims_date = Vec::new();
+                crate::database::render_table_parts::render_table_cell_value(
+                    &ts_ctx,
+                    &date_col,
+                    None,
+                    &ts_data.rows[0],
+                    None,
+                    rect,
+                    8.0,
+                    144.0,
+                    34.0,
+                    InlineAlign::Left,
+                    &mut prims_date,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut None,
+                );
+                assert_eq!(prims_date.len(), 1, "ordinary date Some(0) still renders");
             })
             .expect("update window");
         });

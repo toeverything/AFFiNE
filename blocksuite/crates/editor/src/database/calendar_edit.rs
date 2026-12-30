@@ -214,8 +214,8 @@ fn calendar_badges(
                 }
             }
             BadgeColKind::Progress => {
-                if let Some(v) = value.as_i64() {
-                    let label = super::format_database_progress(v).1;
+                if let Some(v) = value.as_f64() {
+                    let label = super::format_database_progress(v).2;
                     if !label.is_empty() {
                         badges.push((label, None));
                     }

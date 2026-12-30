@@ -148,8 +148,8 @@ fn cell_shows(
             .as_f64()
             .is_some_and(|n| needle.shows(&format_number_cell(n, format))),
         (ColumnMatch::Progress, v) => v
-            .as_i64()
-            .is_some_and(|n| needle.shows(&format_database_progress(n).1)),
+            .as_f64()
+            .is_some_and(|n| needle.shows(&format_database_progress(n).2)),
         (ColumnMatch::Never, _) => false,
         (_, DatabaseCellValue::RichText(rt)) => {
             needle.shows(&resolve_rich_text_plain(rt, page_titles))
@@ -229,7 +229,8 @@ mod tests {
             ("12,345", true),
             ("done", true),
             ("1.50", true),
-            ("40%", true),
+            ("40", true),
+            ("40%", false),
             ("o1", false),
             ("true", false),
             ("missing", false),
@@ -277,8 +278,8 @@ mod tests {
                     .as_f64()
                     .is_some_and(|n| hit(&format_number_cell(n, &col.data))),
                 ("progress", v) => v
-                    .as_i64()
-                    .is_some_and(|n| hit(&format_database_progress(n).1)),
+                    .as_f64()
+                    .is_some_and(|n| hit(&format_database_progress(n).2)),
                 ("checkbox" | "date" | "created-time", _) => false,
                 (_, DatabaseCellValue::RichText(rt)) => {
                     hit(&resolve_rich_text_plain(rt, page_titles))

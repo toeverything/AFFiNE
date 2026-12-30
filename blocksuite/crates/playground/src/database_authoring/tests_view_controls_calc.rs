@@ -41,7 +41,7 @@ fn calculate_persists_recomputes_and_undoes_per_column() {
         ("col-est", "sum", "17.5"),
         ("col-est", "average", "4.375"),
         ("title", "count-values", "5"),
-        ("col-start", "percent-not-empty", "100%"),
+        ("col-start", "percent-not-empty", "100.00%"),
     ] {
         f.view_action(DatabaseViewAction::OpenCalcMenu {
             column_id: col.into(),
@@ -105,8 +105,8 @@ fn calculate_menu_round_trips_numeric_and_checkbox_statistics_and_undo() {
         ("col-done", "count-all", "5"),
         ("col-done", "count-empty", "3"),
         ("col-done", "count-not-empty", "2"),
-        ("col-done", "percent-empty", "60%"),
-        ("col-done", "percent-not-empty", "40%"),
+        ("col-done", "percent-empty", "60.00%"),
+        ("col-done", "percent-not-empty", "40.00%"),
     ] {
         f.view_action(DatabaseViewAction::OpenCalcMenu {
             column_id: column.into(),

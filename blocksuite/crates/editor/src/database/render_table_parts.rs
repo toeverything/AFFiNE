@@ -397,13 +397,13 @@ pub(super) fn render_table_cell_value<'a>(
                 .as_ref()
                 .filter(|p| p.row_id == row.row_id && p.column_id == col.id)
                 .map_or_else(
-                    || cell_val.and_then(DatabaseCellValue::as_i64).unwrap_or(0),
-                    |p| p.value,
+                    || cell_val.and_then(DatabaseCellValue::as_f64).unwrap_or(0.0),
+                    |p| p.value as f64,
                 );
-            let (ratio, label) = format_database_progress(raw);
+            let (ratio, is_complete, label) = format_database_progress(raw);
             let bar_w = (inner_w - 42.0).max(24.0);
             let bar_y = cell_rect.y + 13.0;
-            ctx.push_progress_bar(prims, inner_x, bar_y, bar_w, ratio);
+            ctx.push_progress_bar(prims, inner_x, bar_y, bar_w, ratio, is_complete);
             prims.push(ctx.single_line_clipped(
                 &label,
                 InlineStyle::new(
@@ -469,7 +469,7 @@ pub(super) fn render_table_cell_value<'a>(
                     }
                 }
                 "created-time" => {
-                    if let Some(ts) = row.created_at {
+                    if let Some(ts) = row.created_at.filter(|&ts| ts != 0) {
                         let formatted = format_database_created_time(ts, (ctx.offset_at_ms)(ts));
                         push_text(
                             &formatted,

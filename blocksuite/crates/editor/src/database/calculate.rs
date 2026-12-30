@@ -204,8 +204,13 @@ fn format_stat_number(value: f64, data: &serde_json::Value) -> String {
 }
 
 fn trim_decimals(value: f64) -> String {
-    let raw = format!("{value:.2}");
-    raw.trim_end_matches('0').trim_end_matches('.').to_string()
+    let raw = super::format::format_js_fixed_2(value);
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Compute the footer statistic `calc` of `column_id` over `rows`.
@@ -253,6 +258,14 @@ pub fn compute_stat(
                     .map(|time| DistinctValue::number(time as f64)),
                 None,
             ),
+            "progress" => {
+                let number = data
+                    .cells
+                    .get(&key)
+                    .and_then(DatabaseCellValue::as_f64)
+                    .unwrap_or(0.0);
+                (1, Some(DistinctValue::number(number)), Some(number))
+            }
             _ => match data.cells.get(&key) {
                 None | Some(DatabaseCellValue::Null) => (0, None, None),
                 Some(value) if is_numeric_type(col_type) => {
@@ -326,15 +339,17 @@ pub fn compute_stat(
     };
     let empty = total - present;
     let percent = |part: usize| {
-        let ratio = if total == 0 {
-            0.0
+        if total == 0 {
+            String::new()
         } else {
-            part as f64 * 100.0 / total as f64
-        };
-        format!("{}%", trim_decimals(ratio))
+            format!(
+                "{}%",
+                super::format::format_js_fixed_2((part as f64 / total as f64) * 100.0)
+            )
+        }
     };
     let numeric = |value: f64| match col_type {
-        "progress" => format!("{}%", trim_decimals(value)),
+        "progress" => trim_decimals(if value == 0.0 { 0.0 } else { value }),
         _ => format_stat_number(value, column.map_or(&serde_json::Value::Null, |c| &c.data)),
     };
     let numeric_stat = matches!(calc, "sum" | "average" | "median" | "min" | "max" | "range");
@@ -834,8 +849,8 @@ mod tests {
             ("count-empty", "n", Some("1")),
             ("count-not-empty", "n", Some("3")),
             ("count-unique-values", "n", Some("3")),
-            ("percent-empty", "n", Some("25%")),
-            ("percent-not-empty", "n", Some("75%")),
+            ("percent-empty", "n", Some("25.00%")),
+            ("percent-not-empty", "n", Some("75.00%")),
             ("sum", "n", Some("3.5")),
             ("average", "n", Some("1.1667")),
             ("avg", "n", Some("1.1667")),
@@ -845,7 +860,7 @@ mod tests {
             ("max", "n", Some("4")),
             ("count-values", "t", Some("3")),
             ("count-unique-values", "t", Some("2")),
-            ("percent-not-empty", "t", Some("75%")),
+            ("percent-not-empty", "t", Some("75.00%")),
             ("sum", "t", None),
             ("count-values", "m", Some("4")),
             ("count-unique-values", "m", Some("3")),
@@ -856,8 +871,8 @@ mod tests {
             ("count-unique-values", "c", Some("2")),
             ("count-empty", "c", Some("3")),
             ("count-not-empty", "c", Some("1")),
-            ("percent-empty", "c", Some("75%")),
-            ("percent-not-empty", "c", Some("25%")),
+            ("percent-empty", "c", Some("75.00%")),
+            ("percent-not-empty", "c", Some("25.00%")),
         ];
         for (calc, col, expected) in cases {
             let got = compute_stat(calc, &data, col, &rows, Locale::En).map(|s| {
@@ -869,7 +884,11 @@ mod tests {
         }
         assert_eq!(
             compute_stat("percent-empty", &data, "n", &[], Locale::En).as_deref(),
-            Some("0%")
+            Some("")
+        );
+        assert_eq!(
+            compute_stat("percent-not-empty", &data, "c", &[], Locale::En).as_deref(),
+            Some("")
         );
     }
 
@@ -912,9 +931,13 @@ mod tests {
                     );
                 }
             }
-            let numbers: Vec<f64> = values.iter().flatten().copied().collect();
+            let numbers: Vec<f64> = if col_type == "progress" {
+                values.iter().map(|v| v.unwrap_or(0.0)).collect()
+            } else {
+                values.iter().flatten().copied().collect()
+            };
             let format = |value: f64| match col_type {
-                "progress" => format!("{}%", trim_decimals(value)),
+                "progress" => trim_decimals(if value == 0.0 { 0.0 } else { value }),
                 _ => format_stat_number(value, &data.columns[0].data),
             };
             let min = numbers.iter().copied().fold(f64::INFINITY, f64::min);
@@ -1022,5 +1045,236 @@ mod tests {
             vec!["sum", "average", "median", "min", "max", "range"]
         );
         assert!(ids("rich-text", CalcMenuGroup::MoreOptions).is_empty());
+    }
+
+    #[test]
+    fn progress_statistics_default_missing_and_null_cells_to_zero() {
+        let row = |id: &str| DatabaseRow {
+            row_id: id.into(),
+            title: RichText {
+                plain: String::new(),
+                delta: Vec::new(),
+            },
+            created_at: None,
+        };
+        let make_db = |col_type: &str, count: usize| DatabaseData {
+            columns: vec![DatabaseColumn {
+                id: "p".into(),
+                name: "p".into(),
+                column_type: col_type.into(),
+                data: serde_json::json!({}),
+            }],
+            rows: (0..count).map(|i| row(&format!("r{i}"))).collect(),
+            ..Default::default()
+        };
+
+        // [10, 35, missing, 90] => [10, 35, 0, 90] across all 13 stats.
+        let mut mixed = make_db("progress", 4);
+        mixed
+            .cells
+            .insert(("r0".into(), "p".into()), DatabaseCellValue::Number(10.0));
+        mixed
+            .cells
+            .insert(("r1".into(), "p".into()), DatabaseCellValue::Number(35.0));
+        mixed
+            .cells
+            .insert(("r3".into(), "p".into()), DatabaseCellValue::Number(90.0));
+        let mixed_rows = mixed.rows.clone();
+        for (calc, expected) in [
+            ("count-all", "4"),
+            ("count-values", "4"),
+            ("count-unique-values", "4"),
+            ("count-empty", "0"),
+            ("count-not-empty", "4"),
+            ("percent-empty", "0.00%"),
+            ("percent-not-empty", "100.00%"),
+            ("sum", "135"),
+            ("average", "33.75"),
+            ("median", "22.5"),
+            ("min", "0"),
+            ("max", "90"),
+            ("range", "90"),
+        ] {
+            assert_eq!(
+                compute_stat(calc, &mixed, "p", &mixed_rows, Locale::En).as_deref(),
+                Some(expected),
+                "mixed progress {calc}"
+            );
+        }
+
+        // [missing, Null] => all 6 numeric stats are "0" (not "None").
+        let mut all_unfilled = make_db("progress", 2);
+        all_unfilled
+            .cells
+            .insert(("r1".into(), "p".into()), DatabaseCellValue::Null);
+        let unfilled_rows = all_unfilled.rows.clone();
+        for (calc, expected) in [
+            ("count-all", "2"),
+            ("count-values", "2"),
+            ("count-unique-values", "1"),
+            ("count-empty", "0"),
+            ("count-not-empty", "2"),
+            ("percent-empty", "0.00%"),
+            ("percent-not-empty", "100.00%"),
+            ("sum", "0"),
+            ("average", "0"),
+            ("median", "0"),
+            ("min", "0"),
+            ("max", "0"),
+            ("range", "0"),
+        ] {
+            assert_eq!(
+                compute_stat(calc, &all_unfilled, "p", &unfilled_rows, Locale::En).as_deref(),
+                Some(expected),
+                "all-unfilled progress {calc}"
+            );
+        }
+
+        // Explicit 0, missing, and Null all collapse to unique value 0.
+        let mut zero_equiv = make_db("progress", 3);
+        zero_equiv
+            .cells
+            .insert(("r0".into(), "p".into()), DatabaseCellValue::Integer(0));
+        zero_equiv
+            .cells
+            .insert(("r2".into(), "p".into()), DatabaseCellValue::Null);
+        let zero_rows = zero_equiv.rows.clone();
+        assert_eq!(
+            compute_stat(
+                "count-unique-values",
+                &zero_equiv,
+                "p",
+                &zero_rows,
+                Locale::En
+            )
+            .as_deref(),
+            Some("1")
+        );
+
+        // Truly 0 rows (&[]) still returns "None" / "" / "0".
+        for (calc, expected) in [
+            ("count-all", "0"),
+            ("count-values", "0"),
+            ("count-unique-values", "0"),
+            ("count-empty", "0"),
+            ("count-not-empty", "0"),
+            ("percent-empty", ""),
+            ("percent-not-empty", ""),
+            ("sum", "None"),
+            ("average", "None"),
+            ("median", "None"),
+            ("min", "None"),
+            ("max", "None"),
+            ("range", "None"),
+        ] {
+            assert_eq!(
+                compute_stat(calc, &mixed, "p", &[], Locale::En).as_deref(),
+                Some(expected),
+                "0-row progress {calc}"
+            );
+        }
+
+        // Ordinary "number" column keeps missing/Null as empty.
+        let mut num_db = make_db("number", 3);
+        num_db
+            .cells
+            .insert(("r0".into(), "p".into()), DatabaseCellValue::Number(10.0));
+        num_db
+            .cells
+            .insert(("r2".into(), "p".into()), DatabaseCellValue::Null);
+        let num_rows = num_db.rows.clone();
+        assert_eq!(
+            compute_stat("count-empty", &num_db, "p", &num_rows, Locale::En).as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            compute_stat("count-not-empty", &num_db, "p", &num_rows, Locale::En).as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            compute_stat("min", &num_db, "p", &num_rows, Locale::En).as_deref(),
+            Some("\u{2066}10\u{2069}")
+        );
+    }
+
+    #[test]
+    fn percent_and_progress_stats_match_js_to_fixed_2_half_away_from_zero() {
+        for (value, expected) in [
+            (0.0, "0.00"),
+            (-0.0, "0.00"),
+            (0.125, "0.13"),
+            (-0.125, "-0.13"),
+            (0.375, "0.38"),
+            (0.625, "0.63"),
+            (0.875, "0.88"),
+            (3.125, "3.13"),
+            (-3.125, "-3.13"),
+            (1.005, "1.00"),
+            (2.675, "2.67"),
+            (35.855, "35.85"),
+        ] {
+            assert_eq!(
+                super::super::format::format_js_fixed_2(value),
+                expected,
+                "toFixed(2) for {value}"
+            );
+        }
+
+        // 1/32 = 3.125% -> JS "3.13%", 31/32 = 96.875% -> JS "96.88%".
+        let mut pct_db = DatabaseData {
+            columns: vec![DatabaseColumn {
+                id: "t".into(),
+                name: "t".into(),
+                column_type: "rich-text".into(),
+                data: serde_json::json!({}),
+            }],
+            rows: (0..32)
+                .map(|i| DatabaseRow {
+                    row_id: format!("r{i}"),
+                    title: RichText::default(),
+                    created_at: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        pct_db.cells.insert(
+            ("r0".into(), "t".into()),
+            DatabaseCellValue::Text("filled".into()),
+        );
+        let pct_rows = pct_db.rows.clone();
+        assert_eq!(
+            compute_stat("percent-not-empty", &pct_db, "t", &pct_rows, Locale::En).as_deref(),
+            Some("3.13%")
+        );
+        assert_eq!(
+            compute_stat("percent-empty", &pct_db, "t", &pct_rows, Locale::En).as_deref(),
+            Some("96.88%")
+        );
+
+        // [1, 0, 0, 0, 0, 0, 0, 0] average = 0.125 -> JS "0.13".
+        let mut avg_db = DatabaseData {
+            columns: vec![DatabaseColumn {
+                id: "p".into(),
+                name: "p".into(),
+                column_type: "progress".into(),
+                data: serde_json::json!({}),
+            }],
+            rows: (0..8)
+                .map(|i| DatabaseRow {
+                    row_id: format!("r{i}"),
+                    title: RichText::default(),
+                    created_at: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        avg_db
+            .cells
+            .insert(("r0".into(), "p".into()), DatabaseCellValue::Number(1.0));
+        let avg_rows = avg_db.rows.clone();
+        assert_eq!(
+            compute_stat("average", &avg_db, "p", &avg_rows, Locale::En).as_deref(),
+            Some("0.13")
+        );
     }
 }

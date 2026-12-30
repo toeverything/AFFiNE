@@ -43,9 +43,16 @@ pub(super) struct KanbanProp<'a> {
 
 enum KanbanValue {
     Text(String),
-    Pills { pills: Vec<PlacedPill>, height: f32 },
+    Pills {
+        pills: Vec<PlacedPill>,
+        height: f32,
+    },
     Checkbox(bool),
-    Progress { ratio: f32, label: String },
+    Progress {
+        ratio: f32,
+        is_complete: bool,
+        label: String,
+    },
 }
 
 struct PlacedPill {
@@ -117,9 +124,14 @@ fn collect_kanban_card_props<'a>(
                 KanbanValue::Checkbox(val.and_then(DatabaseCellValue::as_bool).unwrap_or(false))
             }
             "progress" => {
-                let (ratio, label) =
-                    format_database_progress(val.and_then(DatabaseCellValue::as_i64).unwrap_or(0));
-                KanbanValue::Progress { ratio, label }
+                let (ratio, is_complete, label) = format_database_progress(
+                    val.and_then(DatabaseCellValue::as_f64).unwrap_or(0.0),
+                );
+                KanbanValue::Progress {
+                    ratio,
+                    is_complete,
+                    label,
+                }
             }
             "number" => KanbanValue::Text(
                 val.and_then(DatabaseCellValue::as_f64)
@@ -134,6 +146,7 @@ fn collect_kanban_card_props<'a>(
             "created-time" => KanbanValue::Text(
                 row.created_at
                     .or_else(|| val.and_then(DatabaseCellValue::as_i64))
+                    .filter(|&ts| ts != 0)
                     .map(|ts| format_database_created_time(ts, (ctx.offset_at_ms)(ts)))
                     .unwrap_or_default(),
             ),
@@ -562,17 +575,23 @@ pub(super) fn render_kanban_card<'a>(
                     });
                 }
             }
-            KanbanValue::Progress { ratio, label } => {
-                let (ratio, label) = ctx
+            KanbanValue::Progress {
+                ratio,
+                is_complete,
+                label,
+            } => {
+                let (ratio, is_complete, label) = ctx
                     .ui_state
                     .authoring
                     .progress_preview
                     .as_ref()
                     .filter(|p| p.row_id == row.row_id && p.column_id == *col_id)
-                    .map_or((ratio, label), |p| format_database_progress(p.value));
+                    .map_or((ratio, is_complete, label), |p| {
+                        format_database_progress(p.value as f64)
+                    });
                 let bar_w = (inner_w - 40.0).max(24.0);
                 let bar_y = py + 5.0;
-                ctx.push_progress_bar(prims, inner_x, bar_y, bar_w, ratio);
+                ctx.push_progress_bar(prims, inner_x, bar_y, bar_w, ratio, is_complete);
                 prims.push(ctx.single_line_clipped(
                     &label,
                     InlineStyle::new(
