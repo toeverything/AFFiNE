@@ -73,6 +73,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        self.overlays.set_active_note_code_toolbars(Vec::new());
         let Some((editing_id, true)) = self
             .edgeless
             .authoring
@@ -105,6 +106,7 @@ impl PlaygroundView {
             .map(|b| b.block_id.clone());
         let hovered_block = self.overlays.hovered_block().map(str::to_string);
         let mut elements = Vec::new();
+        let mut code_toolbars = Vec::new();
 
         for block in &layout.blocks {
             let rect = block.rect();
@@ -230,6 +232,7 @@ impl PlaygroundView {
                         palette,
                         cx,
                         &mut elements,
+                        &mut code_toolbars,
                     );
                 }
                 FlowKind::Image => {
@@ -604,6 +607,7 @@ impl PlaygroundView {
             self.caret_blink_alpha(now_ms),
             cx,
         ));
+        self.overlays.set_active_note_code_toolbars(code_toolbars);
         elements
     }
 }

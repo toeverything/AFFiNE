@@ -390,12 +390,7 @@ impl Overlays {
             OverlayEvent::CloseLinkPopup => effects.redraw = self.close_link_popup(now_ms),
             OverlayEvent::CloseContextMenu => effects.redraw = self.close_context_menu(now_ms),
             OverlayEvent::SetToolbarTooltip(tip) => {
-                let tip = tip.filter(|_| {
-                    self.block_submenu.is_none()
-                        && self.toolbar_submenu().is_none()
-                        && self.code_more_menu().is_none()
-                        && self.code_lang_picker().is_none()
-                });
+                let tip = tip.filter(|_| !self.toolbar_tooltips_suppressed());
                 if self.hovered_tooltip != tip {
                     self.hovered_tooltip = tip;
                     effects.redraw = true;

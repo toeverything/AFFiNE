@@ -243,6 +243,7 @@ impl PlaygroundView {
                 return;
             }
             OverlayEvent::EditCaption { block_id } => {
+                self.overlays.clear_toolbar_tooltip();
                 self.focus_caption(block_id.clone(), None, 1, false, window, cx);
                 return;
             }

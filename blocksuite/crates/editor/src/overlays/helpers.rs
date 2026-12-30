@@ -473,13 +473,7 @@ impl Overlays {
         {
             let expired_block = block_id.clone();
             self.copied = None;
-            if self
-                .code_toolbar_hover
-                .as_ref()
-                .is_some_and(|hover| hover.block_id == expired_block)
-            {
-                self.hovered_tooltip = None;
-            }
+            self.clear_expired_copied_tooltip(&expired_block);
             return true;
         }
         false

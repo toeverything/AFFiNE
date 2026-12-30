@@ -278,7 +278,7 @@ impl Overlays {
                     "link-popup-alias",
                     ui::snap_id!("overlay.link_popup.alias"),
                     ui::snap_id!("overlay.link_popup"),
-                    Key::EditorLinkPopupEditAlias.t(scene.locale),
+                    Key::EditorLinkPopupEditDescription.t(scene.locale),
                     FlowRect::new(cursor_x, btn_y, btn, btn),
                     false,
                     interactive,

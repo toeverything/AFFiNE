@@ -290,6 +290,9 @@ pub struct Overlays {
     pub(super) callout_icon_picker_rect: Option<FlowRect>,
     pub(super) block_submenu: Option<BlockToolbarSubmenu>,
     pub(super) hovered_tooltip: Option<ToolbarTooltip>,
+    /// Pane-local rectangles of currently mounted Edgeless Active Note code toolbars,
+    /// used to validate tooltip persistence and clear stale `Copied` tooltips on expiry.
+    pub(super) active_note_code_toolbars: Vec<(String, FlowRect)>,
     pub image_hover: HoverController<String>,
     /// Desktop hover over a Page `affine:surface-ref`.
     pub surface_ref_hover: HoverController<String>,
@@ -326,6 +329,63 @@ impl Overlays {
     /// Drop any unconsumed frame-scoped trigger bounds slots when popover rendering is skipped.
     pub fn clear_trigger_bounds(&self) {
         self.trigger_bounds.clear();
+    }
+
+    /// Record the pane-local rectangles of Active Note code toolbars mounted in this frame.
+    pub fn set_active_note_code_toolbars(&mut self, bars: Vec<(String, FlowRect)>) {
+        self.active_note_code_toolbars = bars;
+    }
+
+    /// Clear any currently displayed desktop toolbar hover tooltip.
+    pub fn clear_toolbar_tooltip(&mut self) {
+        self.hovered_tooltip = None;
+    }
+
+    /// Whether any popup menu, picker, or inline editor currently suppresses desktop toolbar tooltips.
+    pub fn toolbar_tooltips_suppressed(&self) -> bool {
+        self.has_block_submenu()
+            || self.toolbar_submenu().is_some()
+            || self.code_more_menu().is_some()
+            || self.code_lang_picker().is_some()
+            || self.context_menu().is_some()
+            || self.slash_menu().is_some()
+            || self.linked_doc_menu().is_some()
+            || self.linked_doc_date_picker().is_some()
+            || self.callout_icon_picker_block.is_some()
+            || self.image_lightbox().is_some()
+            || self.equation_editor().is_some()
+            || self.bookmark_prompt().is_some()
+            || self.link_field().is_some()
+    }
+
+    /// Clear a stale `"Copied"` tooltip when `expired_block`'s feedback timer expires,
+    /// without clobbering tooltips belonging to other buttons or blocks.
+    pub(super) fn clear_expired_copied_tooltip(&mut self, expired_block: &str) {
+        let Some(tip) = self.hovered_tooltip.as_ref() else {
+            return;
+        };
+        let is_copied_label = crate::i18n::Locale::ALL
+            .iter()
+            .any(|&loc| crate::i18n::Key::EditorCommonCopied.t(loc) == tip.label);
+        if !is_copied_label {
+            return;
+        }
+        let (cx, cy) = tip.center();
+        let on_page_block = self
+            .code_toolbar_hover
+            .as_ref()
+            .is_some_and(|hover| hover.block_id == expired_block);
+        let on_active_note_block = self.active_note_code_toolbars.iter().any(|(id, rect)| {
+            id == expired_block
+                && (rect.contains(cx, cy)
+                    || (cx >= rect.x - 4.0
+                        && cx <= rect.right() + 4.0
+                        && cy >= rect.y - 4.0
+                        && cy <= rect.bottom() + 4.0))
+        });
+        if on_page_block || on_active_note_block {
+            self.hovered_tooltip = None;
+        }
     }
 
     /// Whether the menu of a block toolbar or of an audio player is open.

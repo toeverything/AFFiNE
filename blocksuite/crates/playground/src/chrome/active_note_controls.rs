@@ -1,13 +1,15 @@
 //! Active Note controls for Code toolbars, Image selection/resize handles,
 //! and block-level `+ |` drag handles.
 
+use std::{cell::Cell, rc::Rc};
+
 use blocksuite_editor::{
-    block_flow::{FlowBlock, FlowKind, FlowLayout, FlowRect, PAGE_SURFACE_ID},
+    block_flow::{FlowBlock, FlowKind, FlowLayout, FlowRect, FormFactor, PAGE_SURFACE_ID},
     i18n::Key,
     overlays::{
         ADD_BLOCK_BUTTON_GAP, ADD_BLOCK_BUTTON_SIZE, CONTROL_HIT_SIZE, DRAG_HANDLE_SIZE,
         DROP_INDICATOR_THICKNESS, ImageResizeSide, OverlayEvent, OverlayScreenTransform,
-        TriggerKey,
+        ToolbarTooltip, TriggerKey,
     },
     theme::Palette,
 };
@@ -79,6 +81,7 @@ impl PlaygroundView {
         palette: &Palette,
         cx: &mut Context<Self>,
         elements: &mut Vec<AnyElement>,
+        code_toolbars: &mut Vec<(String, FlowRect)>,
     ) {
         let focused = self.focused_code_block_id(layout) == Some(block.block_id.as_str());
         let picker_open = self
@@ -135,6 +138,53 @@ impl PlaygroundView {
             .theme
             .css_var("--affine-v2-button-secondary")
             .unwrap_or(palette.panel);
+        let more_open = self
+            .overlays
+            .code_more_menu()
+            .is_some_and(|m| m.block_id == block.block_id);
+        let desktop_tooltips = self.pointer_kind != crate::PointerKind::Touch
+            && self.form_factor == FormFactor::Desktop
+            && !self.overlays.toolbar_tooltips_suppressed()
+            && self.caption_editor.is_none();
+        let pane_origin_pt = self.pane_origin();
+        let attach_tooltip =
+            |btn: ui::Stateful<ui::Div>, label: &'static str, cx: &mut Context<Self>| {
+                let measured = Rc::new(Cell::new(None::<FlowRect>));
+                let capture = Rc::clone(&measured);
+                btn.relative()
+                    .child(
+                        ui::canvas(
+                            move |bounds, _, _| {
+                                capture.set(Some(FlowRect::new(
+                                    f32::from(bounds.origin.x) - f32::from(pane_origin_pt.x),
+                                    f32::from(bounds.origin.y) - f32::from(pane_origin_pt.y),
+                                    f32::from(bounds.size.width),
+                                    f32::from(bounds.size.height),
+                                )));
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                            if event.pressed_button.is_none() {
+                                cx.stop_propagation();
+                            }
+                            if let Some(anchor_screen) = measured.get() {
+                                this.dispatch_overlay(
+                                    OverlayEvent::SetToolbarTooltip(Some(ToolbarTooltip {
+                                        label,
+                                        anchor_screen,
+                                    })),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+            };
 
         let mut lang_btn = div()
             .id(SharedString::from(format!("an-code-lang-{bid_lang}")))
@@ -156,6 +206,7 @@ impl PlaygroundView {
                 .hover(move |s| s.bg(hover_bg))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    this.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), w, cx);
                     this.dispatch_overlay(
                         OverlayEvent::OpenCodeLangPicker(bid_lang.clone()),
                         w,
@@ -171,6 +222,12 @@ impl PlaygroundView {
             );
         }
 
+        let copy_label = if copied {
+            Key::EditorCommonCopied
+        } else {
+            Key::EditorCommonCopy
+        }
+        .t(self.locale);
         let mut copy_btn = div()
             .id(SharedString::from(format!("an-code-copy-{bid_copy}")))
             .flex_none()
@@ -185,26 +242,24 @@ impl PlaygroundView {
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), w, cx);
                 this.dispatch_overlay(OverlayEvent::CopyCode(bid_copy.clone()), w, cx);
             }))
             .child(icon_el(active_note_copy_icon(copied), 16.0, palette.icon));
+        if desktop_tooltips {
+            copy_btn = attach_tooltip(copy_btn, copy_label, cx);
+        }
         if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
             copy_btn = copy_btn
                 .snapshot(
                     ui::snap_id!("{}.toolbar.copy", block.snapshot_id()),
                     Some(ui::snap_id!("{PAGE_SURFACE_ID}")),
                 )
-                .snapshot_text(
-                    if copied {
-                        Key::EditorCommonCopied
-                    } else {
-                        Key::EditorCommonCopy
-                    }
-                    .t(self.locale),
-                );
+                .snapshot_text(copy_label);
         }
 
-        let cap_btn = div()
+        let cap_label = Key::EditorCommonCaption.t(self.locale);
+        let mut cap_btn = div()
             .id(SharedString::from(format!("an-code-cap-{bid_cap}")))
             .flex_none()
             .w(px(CODE_BUTTON_SIZE))
@@ -218,6 +273,7 @@ impl PlaygroundView {
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), w, cx);
                 this.dispatch_overlay(
                     OverlayEvent::EditCaption {
                         block_id: bid_cap.clone(),
@@ -227,7 +283,19 @@ impl PlaygroundView {
                 );
             }))
             .child(icon_el("CaptionIcon", 16.0, palette.icon));
+        if desktop_tooltips {
+            cap_btn = attach_tooltip(cap_btn, cap_label, cx);
+        }
+        if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
+            cap_btn = cap_btn
+                .snapshot(
+                    ui::snap_id!("{}.toolbar.caption_btn", block.snapshot_id()),
+                    Some(ui::snap_id!("{PAGE_SURFACE_ID}")),
+                )
+                .snapshot_text(cap_label);
+        }
 
+        let more_label = Key::EditorCommonMore.t(self.locale);
         let mut more_btn = div()
             .id(SharedString::from(format!("an-code-more-{bid_more}")))
             .flex_none()
@@ -242,16 +310,20 @@ impl PlaygroundView {
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), w, cx);
                 this.dispatch_overlay(OverlayEvent::ToggleCodeMoreMenu(bid_more.clone()), w, cx);
             }))
             .child(icon_el("MoreVerticalIcon", 16.0, palette.icon));
+        if desktop_tooltips && !more_open {
+            more_btn = attach_tooltip(more_btn, more_label, cx);
+        }
         if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
             more_btn = more_btn
                 .snapshot(
                     ui::snap_id!("{}.toolbar.more", block.snapshot_id()),
                     Some(ui::snap_id!("{PAGE_SURFACE_ID}")),
                 )
-                .snapshot_text(Key::EditorCommonMore.t(self.locale));
+                .snapshot_text(more_label);
         }
         let topbar_h = self.topbar_height();
         let pane_origin = (vp_origin.0, vp_origin.1 - topbar_h);
@@ -259,6 +331,9 @@ impl PlaygroundView {
             FlowRect::new(bar_rect.x, bar_rect.y + topbar_h, bar_rect.w, bar_rect.h),
             FlowRect::new(0.0, topbar_h, vp_w.max(0.0), vp_h.max(0.0)),
         );
+        if desktop_tooltips && let Some(clip) = bar_clip_pane {
+            code_toolbars.push((block.block_id.clone(), clip));
+        }
         let more_el = if !readonly {
             self.overlays.probe_trigger_bounds(
                 TriggerKey::ActiveNoteCodeMore(block.block_id.clone()),
@@ -300,6 +375,7 @@ impl PlaygroundView {
                     .hover(move |s| s.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                        this.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), w, cx);
                         this.dispatch_overlay(
                             OverlayEvent::CodeToolbarHostAction {
                                 block_id: bid_host.clone(),
@@ -310,6 +386,9 @@ impl PlaygroundView {
                         );
                     }))
                     .child(icon_el(action.icon, 16.0, palette.icon));
+                if desktop_tooltips {
+                    host_btn = attach_tooltip(host_btn, action.label, cx);
+                }
                 if fully_visible_in_viewport(&bar_rect, vp_w, vp_h) {
                     host_btn = host_btn
                         .snapshot(
@@ -331,11 +410,12 @@ impl PlaygroundView {
                 block.block_id
             )))
             .overflow_hidden()
-            .on_mouse_move(|event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button.is_none() {
+                    this.dispatch_overlay(OverlayEvent::SetToolbarTooltip(None), window, cx);
                     cx.stop_propagation();
                 }
-            })
+            }))
             .pt(px(hover_gap))
             .flex()
             .items_center()

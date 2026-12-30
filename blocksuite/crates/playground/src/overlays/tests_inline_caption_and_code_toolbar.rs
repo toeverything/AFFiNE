@@ -2539,4 +2539,342 @@ mod code_more_menu_measured_anchor {
             Some("Copy")
         );
     }
+
+    #[test]
+    fn active_note_code_toolbar_tooltips_cover_hover_menus_readonly_touch_and_copied_expiry() {
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let mut doc = DocState::new("active-note-code-tooltips", 71).unwrap();
+            doc.workspace
+                .create_page(HOME_PAGE_ID, "Active Note Code Tooltips", 1)
+                .unwrap();
+            let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Active Note Code Tooltips".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.structural_edit(100, |page| {
+                page.add_block(
+                    "note-1",
+                    BlockSpec::Note {
+                        xywh: Some("[0,0,640,420]".into()),
+                    },
+                    Some("root"),
+                    None,
+                    100,
+                )?;
+                page.add_block(
+                    "code-1",
+                    BlockSpec::Code {
+                        language: Some("rust".into()),
+                        text: "fn hello() {\n    println!(\"hi\");\n}".into(),
+                        caption: String::new(),
+                    },
+                    Some("note-1"),
+                    None,
+                    100,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+            let session = open_with_options(
+                1280,
+                800,
+                PlaygroundOptions {
+                    theme,
+                    mode: PlaygroundMode::Edgeless,
+                    ..Default::default()
+                },
+            );
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, _, cx| {
+                        v.set_document(doc, cx);
+                        v.set_edgeless_camera(-120.0, -80.0, 0.85, cx);
+                    })
+                    .unwrap();
+            });
+            let _ = session.settle();
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| {
+                        assert!(v.edgeless_begin_inline_edit("note-1", w, cx));
+                    })
+                    .unwrap();
+            });
+            let _ = session.settle();
+
+            let code_pt = session.view(|v, _| {
+                let (_, layout, transform) = v.active_overlay_target().unwrap();
+                let r = transform
+                    .unwrap()
+                    .rect_to_screen(&layout.block("code-1").unwrap().rect());
+                (r.x + 30.0, r.y + 30.0)
+            });
+            session.pointer(code_pt.0, code_pt.1, false);
+            let bar_frame = session.settle();
+
+            let hover_btn = |frame: &ui::FrameSnapshot, id: &str| {
+                let b = element(frame, id).bounds;
+                session.pointer(b.x + b.width * 0.5, b.y + b.height * 0.5, false);
+                session.settle()
+            };
+
+            // 1. Desktop hover on Copy / Caption / More buttons shows localized tooltips inside viewport.
+            for (id, expected) in [
+                ("page.block.code-1.toolbar.copy", "Copy"),
+                ("page.block.code-1.toolbar.caption_btn", "Caption"),
+                ("page.block.code-1.toolbar.more", "More"),
+            ] {
+                let f = hover_btn(&bar_frame, id);
+                let tip = element(&f, "overlay.toolbar_tooltip");
+                assert_eq!(tip.text.as_deref(), Some(expected), "{theme:?} {id}");
+                assert!(
+                    tip.bounds.x >= 0.0
+                        && tip.bounds.y >= 0.0
+                        && tip.bounds.x + tip.bounds.width <= 1280.0
+                        && tip.bounds.y + tip.bounds.height <= 800.0,
+                    "tooltip {:?} must stay within viewport",
+                    tip.bounds
+                );
+            }
+
+            if theme == PlaygroundTheme::Dark {
+                continue;
+            }
+
+            // 2. Opening More menu clears tooltip and suppresses re-hover while open.
+            let _ = hover_btn(&bar_frame, "page.block.code-1.toolbar.more");
+            session.click(&bar_frame, "page.block.code-1.toolbar.more");
+            let more_open = session.settle();
+            assert!(more_open.elements.contains_key("overlay.code_more_menu"));
+            assert!(!more_open.elements.contains_key("overlay.toolbar_tooltip"));
+            let more_rehover = hover_btn(&bar_frame, "page.block.code-1.toolbar.more");
+            assert!(more_rehover.elements.contains_key("overlay.code_more_menu"));
+            assert!(
+                !more_rehover
+                    .elements
+                    .contains_key("overlay.toolbar_tooltip")
+            );
+            session.click(&bar_frame, "page.block.code-1.toolbar.more");
+            let _ = session.settle();
+
+            // 3. Opening Lang picker clears tooltip and suppresses re-hover while open.
+            let _ = hover_btn(&bar_frame, "page.block.code-1.toolbar.copy");
+            session.click(&bar_frame, "page.block.code-1.toolbar.language");
+            let lang_open = session.settle();
+            assert!(lang_open.elements.contains_key("overlay.code_lang_picker"));
+            assert!(!lang_open.elements.contains_key("overlay.toolbar_tooltip"));
+            let lang_rehover = hover_btn(&bar_frame, "page.block.code-1.toolbar.copy");
+            assert!(
+                lang_rehover
+                    .elements
+                    .contains_key("overlay.code_lang_picker")
+            );
+            assert!(
+                !lang_rehover
+                    .elements
+                    .contains_key("overlay.toolbar_tooltip")
+            );
+            session.overlay(OverlayEvent::CloseCodeLangPicker);
+            let _ = session.settle();
+
+            // 4. Opening inline caption editor clears tooltip and suppresses re-hover while active.
+            let _ = hover_btn(&bar_frame, "page.block.code-1.toolbar.caption_btn");
+            session.click(&bar_frame, "page.block.code-1.toolbar.caption_btn");
+            let cap_open = session.settle();
+            assert!(session.view(|v, _| v.caption_editor.is_some()));
+            assert!(!cap_open.elements.contains_key("overlay.toolbar_tooltip"));
+            let cap_rehover = hover_btn(&bar_frame, "page.block.code-1.toolbar.copy");
+            assert!(session.view(|v, _| v.caption_editor.is_some()));
+            assert!(!cap_rehover.elements.contains_key("overlay.toolbar_tooltip"));
+            session.key("escape");
+            let _ = session.settle();
+
+            // 4b. Opening right-click context menu clears tooltip and suppresses re-hover while open.
+            let _ = hover_btn(&bar_frame, "page.block.code-1.toolbar.copy");
+            session
+                .headless
+                .dispatch_input(ui::PlatformInput::MouseDown(ui::MouseDownEvent {
+                    button: ui::MouseButton::Right,
+                    position: ui::point(ui::px(code_pt.0), ui::px(code_pt.1)),
+                    modifiers: ui::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }));
+            session
+                .headless
+                .dispatch_input(ui::PlatformInput::MouseUp(ui::MouseUpEvent {
+                    button: ui::MouseButton::Right,
+                    position: ui::point(ui::px(code_pt.0), ui::px(code_pt.1)),
+                    modifiers: ui::Modifiers::default(),
+                    click_count: 1,
+                }));
+            let ctx_open = session.settle();
+            assert!(ctx_open.elements.contains_key("overlay.context_menu"));
+            assert!(!ctx_open.elements.contains_key("overlay.toolbar_tooltip"));
+            let ctx_rehover = hover_btn(&bar_frame, "page.block.code-1.toolbar.copy");
+            assert!(ctx_rehover.elements.contains_key("overlay.context_menu"));
+            assert!(!ctx_rehover.elements.contains_key("overlay.toolbar_tooltip"));
+            session.overlay(OverlayEvent::CloseContextMenu);
+            let _ = session.settle();
+
+            // 5. Copy -> "Copied" tooltip clears automatically when 1500ms timer expires.
+            let copy_b = element(&bar_frame, "page.block.code-1.toolbar.copy").bounds;
+            session.click(&bar_frame, "page.block.code-1.toolbar.copy");
+            let _ = session.settle();
+            session.pointer(
+                copy_b.x + copy_b.width * 0.5,
+                copy_b.y + copy_b.height * 0.5,
+                false,
+            );
+            let copied_f = session.settle();
+            assert_eq!(
+                element(&copied_f, "overlay.toolbar_tooltip")
+                    .text
+                    .as_deref(),
+                Some("Copied")
+            );
+            session.platform.advance_clock(Duration::from_millis(1600));
+            let expired_f = session.settle();
+            assert!(
+                !expired_f.elements.contains_key("overlay.toolbar_tooltip"),
+                "stale Copied tooltip in Active Note must clear on expiry"
+            );
+
+            // 6. Readonly mode still shows Copy tooltip while hiding edit buttons.
+            session.view(|v, cx| {
+                v.edgeless_readonly = true;
+                cx.notify();
+            });
+            session.pointer(code_pt.0, code_pt.1, false);
+            let ro_bar = session.settle();
+            assert!(
+                !ro_bar
+                    .elements
+                    .contains_key("page.block.code-1.toolbar.more")
+            );
+            assert!(
+                !ro_bar
+                    .elements
+                    .contains_key("page.block.code-1.toolbar.caption_btn")
+            );
+            let ro_tip = hover_btn(&ro_bar, "page.block.code-1.toolbar.copy");
+            assert_eq!(
+                element(&ro_tip, "overlay.toolbar_tooltip").text.as_deref(),
+                Some("Copy")
+            );
+
+            // 7. Touch modality suppresses Active Note code toolbar tooltips.
+            session.view(|v, cx| {
+                v.pointer_kind = crate::PointerKind::Touch;
+                cx.notify();
+            });
+            let touch_tip = hover_btn(&ro_bar, "page.block.code-1.toolbar.copy");
+            assert!(
+                !touch_tip.elements.contains_key("overlay.toolbar_tooltip"),
+                "touch pointer must not show Active Note code toolbar tooltip"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_reference_popup_edit_button_tooltip_reads_edit_description() {
+        use blocksuite_playground_doc::schema::ParagraphType;
+        use y_octo::{AHashMap, Any, TextAttributes};
+
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let mut doc = DocState::new("ref-popup-tooltip", 72).unwrap();
+            doc.workspace
+                .create_page(HOME_PAGE_ID, "Ref Popup Tooltip", 1)
+                .unwrap();
+            doc.workspace
+                .create_page("target-doc", "Design Doc", 2)
+                .unwrap();
+            let page = doc.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Ref Popup Tooltip".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.structural_edit(100, |page| {
+                page.add_block(
+                    "note-1",
+                    BlockSpec::Note {
+                        xywh: Some("[0,0,640,360]".into()),
+                    },
+                    Some("root"),
+                    None,
+                    100,
+                )?;
+                page.add_block(
+                    "p-ref",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "See  now".into(),
+                    },
+                    Some("note-1"),
+                    None,
+                    100,
+                )?;
+                let mut ref_obj = AHashMap::default();
+                ref_obj.insert("type".into(), Any::String("LinkedPage".into()));
+                ref_obj.insert("pageId".into(), Any::String("target-doc".into()));
+                page.format_text(
+                    "p-ref",
+                    "prop:text",
+                    4,
+                    1,
+                    TextAttributes::from([("reference".into(), Any::Object(Box::new(ref_obj)))]),
+                    101,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+            let session = open_with_options(
+                1280,
+                800,
+                PlaygroundOptions {
+                    theme,
+                    ..Default::default()
+                },
+            );
+            session.view(|v, cx| {
+                v.set_document(doc, cx);
+            });
+            let _ = session.settle();
+            session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection::caret(
+                "p-ref", 4,
+            ))));
+            let ref_frame = session.settle();
+            let alias_b = element(&ref_frame, "overlay.link_popup.alias").bounds;
+            session.pointer(
+                alias_b.x + alias_b.width * 0.5,
+                alias_b.y + alias_b.height * 0.5,
+                false,
+            );
+            let tip_frame = session.settle();
+            assert_eq!(
+                element(&tip_frame, "overlay.toolbar_tooltip")
+                    .text
+                    .as_deref(),
+                Some("Edit Description"),
+                "{theme:?} inline reference edit button tooltip must read Edit Description"
+            );
+        }
+    }
 }

@@ -386,14 +386,17 @@ impl ui::Render for PlaygroundView {
         }
         self.sync_caret_focus(window, cx);
         let content = match self.mode {
-            PlaygroundMode::Page => self.render_page(
-                &palette,
-                viewport_width,
-                viewport_height,
-                &presences,
-                window,
-                cx,
-            ),
+            PlaygroundMode::Page => {
+                self.overlays.set_active_note_code_toolbars(Vec::new());
+                self.render_page(
+                    &palette,
+                    viewport_width,
+                    viewport_height,
+                    &presences,
+                    window,
+                    cx,
+                )
+            }
             PlaygroundMode::Edgeless => {
                 self.render_edgeless(&palette, viewport_width, viewport_height, window, cx)
             }
