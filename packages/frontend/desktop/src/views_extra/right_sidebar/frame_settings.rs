@@ -80,13 +80,14 @@ pub(super) fn settings_gear_button(
     state: &Entity<FrameSettingsMenuState>,
     label: &'static str,
     palette: DesktopPalette,
+    theme: ThemeMode,
     app: &App,
 ) -> impl IntoElement {
     let menu = state.read(app);
     let open = menu.open;
     let toggle = state.clone();
-    div()
-        .id("desktop.inspector.frame.settings")
+    let mut button = div()
+        .id(("desktop.inspector.frame.settings", usize::from(open)))
         .snapshot(
             ui::snap_id!("desktop.inspector.frame.settings"),
             Some(ui::snap_id!("desktop.inspector")),
@@ -126,7 +127,17 @@ pub(super) fn settings_gear_button(
                 }
                 cx.notify();
             });
-        })
+        });
+    if !open {
+        button = crate::peek_view::anchored_tooltip(
+            button,
+            label,
+            theme,
+            ui::snap_id!("desktop.inspector.frame.settings.tooltip"),
+            Some(ui::snap_id!("desktop.inspector")),
+        );
+    }
+    button
 }
 
 pub(super) fn render_settings_popover(

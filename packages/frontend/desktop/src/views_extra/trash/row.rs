@@ -1,9 +1,10 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use affine_i18n::Key;
 use ui::{
-    AnyElement, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    Anchor, AnyElement, App, Bounds, Div, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, Window, anchored, canvas,
+    div, point, px, svg,
 };
 use ui_tokens::{ThemeMode, icons};
 
@@ -12,7 +13,7 @@ use crate::{
     DesktopFlexExt, DesktopPalette,
     doc_store::DesktopDocMeta,
     open_mode::{OpenMode, is_middle_click, link_open_mode},
-    peek_view::tooltip_bubble,
+    peek_view::{TOOLTIP_GAP, tooltip_bubble},
     views_extra::{
         button, display_time,
         docs_explorer::rows::doc_icon,
@@ -182,19 +183,22 @@ pub(super) fn trash_row(
             .text_color(palette.text_muted)
             .child(label)
     };
+    let show_tooltip = writable && state.pending.is_none();
     let restore = quick_action(
         ("DesktopTrashRestore", identity),
+        ("DesktopTrashRestoreTooltip", identity),
         ui::snap_id!("desktop.trash.restore.{}", doc.id),
-        Key::ShellWorkbenchRestore.t(locale),
+        Key::ShellWorkbenchRestoreIt.t(locale),
         (icons::RESET.svg.as_bytes(), false),
-        (palette, theme, writable),
+        (palette, theme, writable, show_tooltip),
     );
     let delete = quick_action(
         ("DesktopTrashDelete", identity),
+        ("DesktopTrashDeleteTooltip", identity),
         ui::snap_id!("desktop.trash.delete.{}", doc.id),
         Key::ShellWorkbenchDeletePermanently.t(locale),
         (icons::DELETE_PERMANENTLY.svg.as_bytes(), true),
-        (palette, theme, writable),
+        (palette, theme, writable, show_tooltip),
     );
     let (restore, delete) = if writable {
         let id = doc.id.clone();
@@ -250,10 +254,11 @@ const TRASH_DELETE_GROUP: &str = "trash-delete";
 
 fn quick_action(
     id: impl Into<ui::ElementId>,
+    tooltip_id: impl Into<ui::ElementId>,
     snapshot: ui::SnapshotId,
     label: &'static str,
     (icon, destructive): (&'static [u8], bool),
-    (palette, theme, writable): (DesktopPalette, ThemeMode, bool),
+    (palette, theme, writable, show_tooltip): (DesktopPalette, ThemeMode, bool, bool),
 ) -> Stateful<Div> {
     let icon_color = if writable {
         palette.text_secondary
@@ -269,6 +274,7 @@ fn quick_action(
     let mut button = div()
         .id(id)
         .snapshot(snapshot, Some(ui::snap_id!("desktop.trash.view")))
+        .relative()
         .flex()
         .flex_shrink(0.0)
         .size(px(28.0))
@@ -289,11 +295,36 @@ fn quick_action(
             .cursor_pointer()
             .hover(move |style| style.bg(hover_bg));
     }
-    button
-        .interactivity()
-        .tooltip(ui_kit::static_tooltip(move |_, _| {
-            tooltip_bubble(label, theme)
-        }));
+    if show_tooltip {
+        let anchor = Rc::new(Cell::new(Bounds::default()));
+        let anchor_capture = anchor.clone();
+        let mut tooltip_host = div().id(tooltip_id).absolute().inset_0().child(
+            canvas(
+                move |bounds, _, _| anchor_capture.set(bounds),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+        tooltip_host
+            .interactivity()
+            .tooltip(ui_kit::static_tooltip(move |_, _| {
+                anchored()
+                    .anchor(Anchor::BottomCenter)
+                    .attach(anchor.get(), Anchor::TopCenter)
+                    .offset(point(px(0.0), px(-TOOLTIP_GAP)))
+                    .child(
+                        tooltip_bubble(label, theme)
+                            .shadow(crate::theme_shadow(theme, "--affine-shadow-1"))
+                            .snapshot(
+                                ui::snap_id!("desktop.trash.action.tooltip"),
+                                Some(ui::snap_id!("desktop.trash.view")),
+                            )
+                            .snapshot_text(label),
+                    )
+            }));
+        button = button.child(tooltip_host);
+    }
     button
 }
 
@@ -370,6 +401,143 @@ mod tests {
                     assert!(
                         rust_x < arch_x,
                         "rust ({rust_x}) must precede arch ({arch_x})"
+                    );
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn hovering_trash_row_restore_shows_restore_it_tooltip() {
+        use std::time::Duration;
+        use ui::{MouseMoveEvent, PlatformInput};
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        let doc = state
+            .store
+            .create_doc("Trashed Doc", DocMode::Page, None, 2_000_000_000_000);
+        assert!(state.store.trash_doc(&doc, 2_000_000_000_100));
+        state.navigate_active_pane(DesktopRoute::Trash);
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+        let headless = platform.windows().into_iter().next().unwrap();
+        headless.request_frame();
+        platform.run_until_parked();
+
+        let restore_key = format!("desktop.trash.restore.{doc}");
+        let bounds = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window.frame_snapshot().elements[&restore_key].bounds
+                })
+                .unwrap()
+        });
+        headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            ),
+            ..Default::default()
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(900));
+        platform.run_until_parked();
+        headless.request_frame();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    let target = els[&restore_key].bounds;
+                    let tip = els
+                        .get("desktop.trash.action.tooltip")
+                        .expect("trash restore tooltip should render on hover");
+                    assert_eq!(tip.text.as_deref(), Some("Restore it"));
+                    let tb = tip.bounds;
+                    assert!(tb.width > 0.0 && tb.height > 0.0);
+                    assert!(tb.x >= -0.5 && tb.right() <= 1280.5);
+                    assert!(tb.y >= -0.5 && tb.bottom() <= 800.5);
+                    let overlaps = tb.x < target.x + target.width
+                        && tb.x + tb.width > target.x
+                        && tb.y < target.y + target.height
+                        && tb.y + tb.height > target.y;
+                    assert!(
+                        !overlaps,
+                        "trash restore tooltip {tb:?} must not overlap {restore_key} {target:?}"
+                    );
+                    let gap_above = target.y - (tb.y + tb.height);
+                    assert!(
+                        gap_above >= 4.0,
+                        "trash restore tooltip must anchor >= 4px above {restore_key}: tip={tb:?}, target={target:?}"
+                    );
+                })
+                .unwrap();
+        });
+
+        // 100ms in-flight hover click on Delete permanently opens confirm dialog; staying at the
+        // same coordinates past 650ms must NOT surface a stale Delete permanently tooltip.
+        let delete_key = format!("desktop.trash.delete.{doc}");
+        let del_bounds = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window.frame_snapshot().elements[&delete_key].bounds
+                })
+                .unwrap()
+        });
+        let del_pos = point(
+            px(del_bounds.x + del_bounds.width / 2.0),
+            px(del_bounds.y + del_bounds.height / 2.0),
+        );
+        headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: del_pos,
+            ..Default::default()
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(100));
+        platform.run_until_parked();
+        headless.dispatch_input(PlatformInput::MouseDown(ui::MouseDownEvent {
+            button: ui::MouseButton::Left,
+            position: del_pos,
+            click_count: 1,
+            ..Default::default()
+        }));
+        headless.dispatch_input(PlatformInput::MouseUp(ui::MouseUpEvent {
+            button: ui::MouseButton::Left,
+            position: del_pos,
+            click_count: 1,
+            ..Default::default()
+        }));
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.advance_clock(Duration::from_millis(650));
+        platform.run_until_parked();
+        headless.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    assert!(
+                        elements.contains_key("desktop.trash.confirm"),
+                        "trash delete confirmation modal must be open"
+                    );
+                    assert!(
+                        !elements.contains_key("desktop.trash.action.tooltip"),
+                        "Delete permanently tooltip must not linger while confirm dialog is open"
                     );
                 })
                 .unwrap();

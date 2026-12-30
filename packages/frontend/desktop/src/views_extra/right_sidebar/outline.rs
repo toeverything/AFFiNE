@@ -204,6 +204,106 @@ impl RenderOnce for OutlinePanel {
         let sort_toggle = header_state.clone();
         let sort_shell = self.shell.clone();
         let preview_toggle = header_state.clone();
+        let settings_label = Key::DocPageHeaderPreviewSettings.t(locale);
+        let mut settings_button = div()
+            .id((
+                "desktop.inspector.outline.settings",
+                usize::from(preview_open),
+            ))
+            .snapshot(
+                ui::snap_id!("desktop.inspector.outline.settings"),
+                Some(ui::snap_id!("desktop.inspector")),
+            )
+            .snapshot_text(settings_label)
+            .relative()
+            .child(measure_trigger(bounds.clone()))
+            .tab_stop(true)
+            .cursor_pointer()
+            .size(px(24.0))
+            .flex()
+            .flex_shrink(0.0)
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .bg(if preview_open {
+                palette.hover_color
+            } else {
+                ui::transparent_black()
+            })
+            .hover(move |s| s.bg(palette.hover_color))
+            .child(
+                svg()
+                    .data(icons::SETTINGS.svg.as_bytes())
+                    .size(px(18.0))
+                    .text_color(if preview_open {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    }),
+            )
+            .on_click(move |_, window, app| {
+                settings_toggle.update(app, |s, cx| {
+                    s.preview_settings_open = !s.preview_settings_open;
+                    if s.preview_settings_open {
+                        window.focus(&focus, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        if !preview_open {
+            settings_button = crate::peek_view::anchored_tooltip(
+                settings_button,
+                settings_label,
+                theme,
+                ui::snap_id!("desktop.inspector.outline.settings.tooltip"),
+                Some(ui::snap_id!("desktop.inspector")),
+            );
+        }
+        let sort_label = Key::DocPageHeaderVisibilityAndSort.t(locale);
+        let mut sort_button = div()
+            .id(("desktop.inspector.outline.sort", usize::from(preview_open)))
+            .snapshot(
+                ui::snap_id!("desktop.inspector.outline.sort"),
+                Some(ui::snap_id!("desktop.inspector")),
+            )
+            .snapshot_text(sort_label)
+            .tab_stop(true)
+            .cursor_pointer()
+            .size(px(24.0))
+            .flex()
+            .flex_shrink(0.0)
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .hover(move |s| s.bg(palette.hover_color))
+            .child(
+                svg()
+                    .data(icons::SORT.svg.as_bytes())
+                    .size(px(18.0))
+                    .text_color(if sorting_enabled {
+                        palette.accent
+                    } else {
+                        palette.text_secondary
+                    }),
+            )
+            .on_click(move |_, _, app| {
+                sort_toggle.update(app, |s, cx| {
+                    s.sorting_enabled.set(!s.sorting_enabled());
+                    cx.notify();
+                });
+                if let Some(shell) = sort_shell.upgrade() {
+                    shell.update(app, |_, cx| cx.notify());
+                }
+            });
+        if !preview_open {
+            sort_button = crate::peek_view::anchored_tooltip(
+                sort_button,
+                sort_label,
+                theme,
+                ui::snap_id!("desktop.inspector.outline.sort.tooltip"),
+                Some(ui::snap_id!("desktop.inspector")),
+            );
+        }
         let outline_header = div()
             .flex()
             .items_center()
@@ -216,88 +316,9 @@ impl RenderOnce for OutlinePanel {
                     .items_center()
                     .gap(px(4.0))
                     .child(section_title(Key::ShellMenuOutline.t(locale), palette))
-                    .child(
-                        div()
-                            .id("desktop.inspector.outline.settings")
-                            .snapshot(
-                                ui::snap_id!("desktop.inspector.outline.settings"),
-                                Some(ui::snap_id!("desktop.inspector")),
-                            )
-                            .snapshot_text(Key::DocPageHeaderPreviewSettings.t(locale))
-                            .relative()
-                            .child(measure_trigger(bounds.clone()))
-                            .tab_stop(true)
-                            .cursor_pointer()
-                            .size(px(24.0))
-                            .flex()
-                            .flex_shrink(0.0)
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .bg(if preview_open {
-                                palette.hover_color
-                            } else {
-                                ui::transparent_black()
-                            })
-                            .hover(move |s| s.bg(palette.hover_color))
-                            .child(
-                                svg()
-                                    .data(icons::SETTINGS.svg.as_bytes())
-                                    .size(px(18.0))
-                                    .text_color(if preview_open {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    }),
-                            )
-                            .on_click(move |_, window, app| {
-                                settings_toggle.update(app, |s, cx| {
-                                    s.preview_settings_open = !s.preview_settings_open;
-                                    if s.preview_settings_open {
-                                        window.focus(&focus, cx);
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    ),
+                    .child(settings_button),
             )
-            .child(
-                div()
-                    .id("desktop.inspector.outline.sort")
-                    .snapshot(
-                        ui::snap_id!("desktop.inspector.outline.sort"),
-                        Some(ui::snap_id!("desktop.inspector")),
-                    )
-                    .snapshot_text(Key::DocPageHeaderVisibilityAndSort.t(locale))
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .size(px(24.0))
-                    .flex()
-                    .flex_shrink(0.0)
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .hover(move |s| s.bg(palette.hover_color))
-                    .child(
-                        svg()
-                            .data(icons::SORT.svg.as_bytes())
-                            .size(px(18.0))
-                            .text_color(if sorting_enabled {
-                                palette.accent
-                            } else {
-                                palette.text_secondary
-                            }),
-                    )
-                    .on_click(move |_, _, app| {
-                        sort_toggle.update(app, |s, cx| {
-                            s.sorting_enabled.set(!s.sorting_enabled());
-                            cx.notify();
-                        });
-                        if let Some(shell) = sort_shell.upgrade() {
-                            shell.update(app, |_, cx| cx.notify());
-                        }
-                    }),
-            );
+            .child(sort_button);
 
         let mut body = div()
             .flex()
@@ -690,4 +711,222 @@ fn type_icon(icon: &'static [u8], palette: DesktopPalette) -> ui::Div {
                 .size(px(16.0))
                 .text_color(palette.text_primary),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, PlatformInput, WindowBounds, WindowOptions, point, px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        DesktopAppState, register_desktop_fonts,
+        workbench::{DesktopShellView, DocInspectorTab},
+    };
+
+    #[test]
+    fn hovering_right_sidebar_frame_and_outline_header_buttons_shows_anchored_tooltips_and_suppresses_when_open()
+     {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+            state.open_doc_in_active_pane("doc-sync");
+            state.inspector_tab = Some(DocInspectorTab::Frame);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+        let headless = platform.windows().into_iter().next().unwrap();
+        headless.request_frame();
+        platform.run_until_parked();
+
+        let center_of = |target: &str| {
+            let bounds = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .get(target)
+                            .unwrap_or_else(|| panic!("missing snapshot element {target}"))
+                            .bounds
+                    })
+                    .unwrap()
+            });
+            point(
+                px(bounds.x + bounds.width / 2.0),
+                px(bounds.y + bounds.height / 2.0),
+            )
+        };
+
+        let hover = |pos| {
+            headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: pos,
+                ..Default::default()
+            }));
+            platform.run_until_parked();
+            platform.advance_clock(Duration::from_millis(900));
+            platform.run_until_parked();
+            headless.request_frame();
+        };
+
+        let click = |pos| {
+            headless.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                click_count: 1,
+                ..Default::default()
+            }));
+            headless.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                click_count: 1,
+                ..Default::default()
+            }));
+            platform.run_until_parked();
+            headless.request_frame();
+        };
+
+        let assert_tip = |target_id: &str, tip_id: &str, expected: &str| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let els = &window.frame_snapshot().elements;
+                        let target = els[target_id].bounds;
+                        let tip = els
+                            .get(tip_id)
+                            .unwrap_or_else(|| panic!("expected tooltip {tip_id}"));
+                        assert_eq!(tip.text.as_deref(), Some(expected));
+                        let tb = tip.bounds;
+                        assert!(tb.width > 0.0 && tb.height > 0.0);
+                        assert!(tb.x >= -0.5 && tb.right() <= 1280.5);
+                        assert!(tb.y >= -0.5 && tb.bottom() <= 800.5);
+                        let overlaps = tb.x < target.x + target.width
+                            && tb.x + tb.width > target.x
+                            && tb.y < target.y + target.height
+                            && tb.y + tb.height > target.y;
+                        assert!(
+                            !overlaps,
+                            "{tip_id} {tb:?} must not overlap {target_id} {target:?}"
+                        );
+                        let gap_below = tb.y - (target.y + target.height);
+                        let gap_above = target.y - (tb.y + tb.height);
+                        assert!(
+                            gap_below >= 4.0 || gap_above >= 4.0,
+                            "{tip_id} must sit >= 4px outside {target_id}: tip={tb:?}, target={target:?}"
+                        );
+                    })
+                    .unwrap();
+            });
+        };
+
+        let assert_no_tip = |tip_id: &str| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        assert!(
+                            !window.frame_snapshot().elements.contains_key(tip_id),
+                            "tooltip {tip_id} must be suppressed while settings popover is open"
+                        );
+                    })
+                    .unwrap();
+            });
+        };
+
+        // 1. Frame panel: 100ms in-flight hover click opens popover without stale tooltip;
+        //    closing restores hover tooltip.
+        let frame_gear = center_of("desktop.inspector.frame.settings");
+        headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: frame_gear,
+            ..Default::default()
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(100));
+        platform.run_until_parked();
+        click(frame_gear);
+        platform.advance_clock(Duration::from_millis(650));
+        platform.run_until_parked();
+        headless.request_frame();
+        assert_no_tip("desktop.inspector.frame.settings.tooltip");
+        // Close popover and verify normal hover tooltip works, then re-open and verify suppression.
+        click(frame_gear);
+        hover(point(px(10.0), px(10.0)));
+        hover(frame_gear);
+        assert_tip(
+            "desktop.inspector.frame.settings",
+            "desktop.inspector.frame.settings.tooltip",
+            "All Frames Settings",
+        );
+        click(frame_gear);
+        hover(point(px(10.0), px(10.0)));
+        hover(frame_gear);
+        assert_no_tip("desktop.inspector.frame.settings.tooltip");
+
+        // 2. Outline panel: 100ms in-flight hover click opens Preview Settings without stale
+        //    tooltip; closing restores hover tooltip; Visibility and sort always shows tooltip.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.state.inspector_tab = Some(DocInspectorTab::Outline);
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        platform.run_until_parked();
+
+        let outline_gear = center_of("desktop.inspector.outline.settings");
+        headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: outline_gear,
+            ..Default::default()
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(100));
+        platform.run_until_parked();
+        click(outline_gear);
+        platform.advance_clock(Duration::from_millis(650));
+        platform.run_until_parked();
+        headless.request_frame();
+        assert_no_tip("desktop.inspector.outline.settings.tooltip");
+        click(outline_gear);
+        hover(point(px(10.0), px(10.0)));
+        hover(outline_gear);
+        assert_tip(
+            "desktop.inspector.outline.settings",
+            "desktop.inspector.outline.settings.tooltip",
+            "Preview Settings",
+        );
+        click(outline_gear);
+        hover(point(px(10.0), px(10.0)));
+        hover(outline_gear);
+        assert_no_tip("desktop.inspector.outline.settings.tooltip");
+        // While Preview Settings popover is open, sibling sort button also suppresses its tooltip.
+        let outline_sort = center_of("desktop.inspector.outline.sort");
+        hover(outline_sort);
+        assert_no_tip("desktop.inspector.outline.sort.tooltip");
+
+        // Close popover -> sort button tooltip renders again.
+        click(outline_gear);
+        hover(point(px(10.0), px(10.0)));
+        hover(outline_sort);
+        assert_tip(
+            "desktop.inspector.outline.sort",
+            "desktop.inspector.outline.sort.tooltip",
+            "Visibility and sort",
+        );
+    }
 }

@@ -322,6 +322,7 @@ impl RenderOnce for FramePanel {
                         &settings_menu,
                         Key::DocPageHeaderAllFramesSettings.t(locale),
                         palette,
+                        theme,
                         app,
                     )),
             )

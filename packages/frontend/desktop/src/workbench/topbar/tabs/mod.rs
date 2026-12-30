@@ -1,5 +1,6 @@
 use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
+use affine_i18n::Key;
 use blocksuite_editor::scroll::{ScrollAxis, dominant_axis_delta, wheel_delta};
 use ui::prelude::FluentBuilder as _;
 use ui::{
@@ -72,6 +73,8 @@ fn render_strip(
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
     let active = shell.state.split.active();
+    let locale = shell.state.locale();
+    let theme = shell.state.theme;
     let new = state.read(cx).new.clone();
     let mut previous = None;
     let mut strip = div()
@@ -100,11 +103,13 @@ fn render_strip(
             .child(sidebar_switch("desktop.sidebar.collapse", palette, cx).track_focus(&focus));
         previous = Some(focus);
     }
-    for (back, id, snap, icon, disabled) in [
+    for (back, id, snap, tooltip_snap, tooltip_label, icon, disabled) in [
         (
             true,
             "topbar-nav-back",
             ui::snap_id!("desktop.topbar.nav_back"),
+            ui::snap_id!("desktop.topbar.nav_back.tooltip"),
+            Key::SettingsGeneralShortcutGoBack.t(locale),
             CHEVRON_LEFT_SVG,
             !active.can_go_back(),
         ),
@@ -112,6 +117,8 @@ fn render_strip(
             false,
             "topbar-nav-forward",
             ui::snap_id!("desktop.topbar.nav_forward"),
+            ui::snap_id!("desktop.topbar.nav_forward.tooltip"),
+            Key::SettingsGeneralShortcutGoForward.t(locale),
             CHEVRON_RIGHT_SVG,
             !active.can_go_forward(),
         ),
@@ -123,8 +130,8 @@ fn render_strip(
         };
         let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true));
         let focus = focus.read(cx).clone();
-        let button = icon_button(
-            id,
+        let mut button = icon_button(
+            ControlId::new((id, usize::from(disabled)), snap.clone()),
             icon,
             disabled,
             palette,
@@ -141,6 +148,15 @@ fn render_strip(
             }),
         )
         .snapshot(snap, Some(ui::snap_id!("desktop.workbench.topbar")));
+        if !disabled {
+            button = crate::peek_view::anchored_tooltip(
+                button,
+                tooltip_label,
+                theme,
+                tooltip_snap,
+                Some(ui::snap_id!("desktop.workbench.topbar")),
+            );
+        }
         strip = strip.child(if disabled {
             button
         } else {
@@ -237,9 +253,15 @@ fn render_strip(
                 .items_center()
                 .gap(px(STRIP_GAP))
                 .children(spacer)
-                .child(
+                .child(crate::peek_view::anchored_tooltip(
                     icon_button(
-                        "desktop.app_tabs.new",
+                        ControlId::new(
+                            (
+                                "desktop.app_tabs.new",
+                                shell.state.split.panes[0].tabs.len(),
+                            ),
+                            ui::snap_id!("desktop.app_tabs.new"),
+                        ),
                         PLUS_ICON_SVG,
                         false,
                         palette,
@@ -252,7 +274,11 @@ fn render_strip(
                     )
                     .track_focus(&new_button_focus)
                     .snapshot_focused(new_is_focused),
-                )
+                    Key::SettingsGeneralShortcutNewTab.t(locale),
+                    theme,
+                    ui::snap_id!("desktop.app_tabs.new.tooltip"),
+                    Some(ui::snap_id!("desktop.app_tabs")),
+                ))
                 .when(inset > 0.0, |spacer| {
                     spacer.child(window_drag_region("desktop.app_tabs.drag_region").flex_1())
                 }),
@@ -2536,5 +2562,218 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn hovering_nav_and_new_tab_buttons_shows_tooltips() {
+        use std::time::Duration;
+        use ui::{
+            AppContext as _, Application, Bounds, HeadlessPlatform, MouseMoveEvent, PlatformInput,
+            WindowBounds, WindowOptions, point, size,
+        };
+
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            crate::register_desktop_fonts(cx).unwrap();
+            let state = crate::DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+        let headless = platform.windows().into_iter().next().unwrap();
+        headless.request_frame();
+        platform.run_until_parked();
+
+        let hover_assert = |target: &str, tip_id: &str, expected: &str| {
+            let bounds = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements[target].bounds
+                    })
+                    .unwrap()
+            });
+            headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ),
+                ..Default::default()
+            }));
+            platform.run_until_parked();
+            platform.advance_clock(Duration::from_millis(900));
+            platform.run_until_parked();
+            headless.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let els = &window.frame_snapshot().elements;
+                        let target_bounds = els[target].bounds;
+                        let tip = els
+                            .get(tip_id)
+                            .unwrap_or_else(|| panic!("{tip_id} should render when hovering {target}"));
+                        assert_eq!(tip.text.as_deref(), Some(expected));
+                        let tb = tip.bounds;
+                        assert!(tb.width > 0.0 && tb.height > 0.0);
+                        assert!(tb.x >= -0.5 && tb.right() <= 1280.5);
+                        assert!(tb.y >= -0.5 && tb.bottom() <= 800.5);
+                        let overlaps = tb.x < target_bounds.x + target_bounds.width
+                            && tb.x + tb.width > target_bounds.x
+                            && tb.y < target_bounds.y + target_bounds.height
+                            && tb.y + tb.height > target_bounds.y;
+                        assert!(
+                            !overlaps,
+                            "{tip_id} {tb:?} must not overlap {target} {target_bounds:?}"
+                        );
+                        let gap_below = tb.y - (target_bounds.y + target_bounds.height);
+                        let gap_above = target_bounds.y - (tb.y + tb.height);
+                        assert!(
+                            gap_below >= 4.0 || gap_above >= 4.0,
+                            "{tip_id} must sit >= 4px outside {target}: tip={tb:?}, target={target_bounds:?}"
+                        );
+                    })
+                    .unwrap();
+            });
+        };
+
+        // Disabled nav_back / nav_forward suppress hover tooltips (native `<button disabled>`);
+        // enabled new_tab shows its tooltip.
+        for (target, tip_id) in [
+            ("desktop.topbar.nav_back", "desktop.topbar.nav_back.tooltip"),
+            (
+                "desktop.topbar.nav_forward",
+                "desktop.topbar.nav_forward.tooltip",
+            ),
+        ] {
+            let bounds = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements[target].bounds
+                    })
+                    .unwrap()
+            });
+            headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ),
+                ..Default::default()
+            }));
+            platform.run_until_parked();
+            platform.advance_clock(Duration::from_millis(900));
+            platform.run_until_parked();
+            headless.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        assert!(
+                            !window.frame_snapshot().elements.contains_key(tip_id),
+                            "disabled {target} must not render {tip_id}"
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+        hover_assert(
+            "desktop.app_tabs.new",
+            "desktop.app_tabs.new.tooltip",
+            "New tab",
+        );
+
+        // Enabled nav_back & nav_forward after building navigation history also show tooltips.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .state
+                        .navigate_active_pane(crate::DesktopRoute::AllDocs);
+                    shell.state.navigate_active_pane(crate::DesktopRoute::Trash);
+                    assert!(shell.state.split.active_mut().go_back());
+                    assert!(shell.state.split.active().can_go_back());
+                    assert!(shell.state.split.active().can_go_forward());
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        headless.request_frame();
+        platform.run_until_parked();
+
+        hover_assert(
+            "desktop.topbar.nav_back",
+            "desktop.topbar.nav_back.tooltip",
+            "Go back",
+        );
+        hover_assert(
+            "desktop.topbar.nav_forward",
+            "desktop.topbar.nav_forward.tooltip",
+            "Go forward",
+        );
+
+        // Astra P1 regression: 100ms in-flight hover click on `+` shifts `+` right for the new tab;
+        // staying at the old coordinates past 600ms must NOT surface a stale `New tab` tooltip,
+        // and hovering the moved `+` button still shows `New tab`.
+        let old_new_bounds = app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window.frame_snapshot().elements["desktop.app_tabs.new"].bounds
+                })
+                .unwrap()
+        });
+        let old_pos = point(
+            px(old_new_bounds.x + old_new_bounds.width * 0.5),
+            px(old_new_bounds.y + old_new_bounds.height * 0.5),
+        );
+        headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: old_pos,
+            ..Default::default()
+        }));
+        platform.run_until_parked();
+        platform.advance_clock(Duration::from_millis(100));
+        platform.run_until_parked();
+        headless.dispatch_input(PlatformInput::MouseDown(ui::MouseDownEvent {
+            button: ui::MouseButton::Left,
+            position: old_pos,
+            click_count: 1,
+            ..Default::default()
+        }));
+        headless.dispatch_input(PlatformInput::MouseUp(ui::MouseUpEvent {
+            button: ui::MouseButton::Left,
+            position: old_pos,
+            click_count: 1,
+            ..Default::default()
+        }));
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.advance_clock(Duration::from_millis(650));
+        platform.run_until_parked();
+        headless.request_frame();
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    let els = &window.frame_snapshot().elements;
+                    assert!(
+                        els["desktop.app_tabs.new"].bounds.x > old_new_bounds.x,
+                        "`+` button should shift right after opening a second tab"
+                    );
+                    assert!(
+                        !els.contains_key("desktop.app_tabs.new.tooltip"),
+                        "stale New tab tooltip must not fire at old coordinates after `+` shifts"
+                    );
+                })
+                .unwrap();
+        });
+        hover_assert(
+            "desktop.app_tabs.new",
+            "desktop.app_tabs.new.tooltip",
+            "New tab",
+        );
     }
 }
