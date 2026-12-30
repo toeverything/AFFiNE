@@ -428,7 +428,7 @@ pub(super) fn render_confirm_sign_out_content(
         Some(SignOutGuard::UnsyncedChanges { pending_count, .. }) => pending_count,
         _ => 1,
     };
-    let warning = affine_i18n::mobile_auth_unsynced_sign_out_warning(locale, &pending_count);
+    let warning = affine_i18n::mobile_auth_unsynced_sign_out_warning(locale, pending_count as u64);
 
     let mut root = div().w_full().flex().flex_col().gap(px(10.0)).child(
         row_dir(dir)

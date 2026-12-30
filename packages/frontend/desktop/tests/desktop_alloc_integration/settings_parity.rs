@@ -168,7 +168,7 @@ fn signed_out_account_card_and_storage_open_sign_in() {
         } else {
             assert_eq!(
                 settings.text(ACCOUNT),
-                "Sign in / Sign up\nSync with AFFiNE Cloud"
+                "Sign in / Sign up\nSync with AFFiNE"
             );
         }
         settings.click(entry);

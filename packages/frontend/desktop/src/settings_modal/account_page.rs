@@ -294,7 +294,7 @@ impl AccountCard {
             Self::Pending => return None,
             Self::SignIn(scope) => (
                 Key::CollabLocalShareSettingsSign.t(locale).to_owned(),
-                Key::CollabLocalShareSyncAffineCloud.t(locale).to_owned(),
+                Key::SettingsAccountSignInSubtitle.t(locale).to_owned(),
                 // The signed-out avatar of `0.27.5`: `--affine-white` behind the logo, and the
                 // logo and the outline in `--affine-icon-secondary`.
                 div()

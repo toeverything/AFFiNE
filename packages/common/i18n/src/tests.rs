@@ -378,3 +378,179 @@ fn mobile_settings_synced_locales_translate_own_catalog_entries() {
         Key::MobileAuthSectionSupport
     ));
 }
+
+#[test]
+fn settings_account_sign_in_subtitle_matches_tier1_and_stays_distinct_from_cloud_card() {
+    for (locale, expected) in [
+        (Locale::En, "Sync with AFFiNE"),
+        (Locale::De, "Mit AFFiNE synchronisieren"),
+        (Locale::Fr, "Synchroniser avec AFFiNE"),
+        (Locale::Ja, "AFFiNEと同期"),
+        (Locale::ZhHans, "通过 AFFiNE 同步"),
+        (Locale::ZhHk, "透過 AFFiNE 同步"),
+        (Locale::ZhTw, "透過 AFFiNE 同步"),
+    ] {
+        assert_eq!(
+            Key::SettingsAccountSignInSubtitle.t(locale),
+            expected,
+            "{locale:?}"
+        );
+        assert_ne!(
+            Key::SettingsAccountSignInSubtitle.t(locale),
+            Key::CollabLocalShareSyncAffineCloud.t(locale),
+            "{locale:?}: sign-in subtitle must remain distinct from Sync with AFFiNE Cloud"
+        );
+    }
+}
+
+#[test]
+fn count_plurals_use_singular_and_plural_forms_across_tier1_locales() {
+    for (locale, count, sign_out, leave, mobile_members, days, ws_members, unsynced, waiting) in [
+        (
+            Locale::En,
+            0,
+            "0 local changes have not synced yet.",
+            "0 changes have not reached the server yet.",
+            "0 members",
+            "0 days",
+            "0 members",
+            "0 local changes have not synced yet. Choose how to proceed before leaving.",
+            "Waiting for 0 local changes to sync...",
+        ),
+        (
+            Locale::En,
+            1,
+            "1 local change has not synced yet.",
+            "1 change has not reached the server yet.",
+            "1 member",
+            "1 day",
+            "1 member",
+            "1 local change has not synced yet. Choose how to proceed before leaving.",
+            "Waiting for 1 local change to sync...",
+        ),
+        (
+            Locale::En,
+            2,
+            "2 local changes have not synced yet.",
+            "2 changes have not reached the server yet.",
+            "2 members",
+            "2 days",
+            "2 members",
+            "2 local changes have not synced yet. Choose how to proceed before leaving.",
+            "Waiting for 2 local changes to sync...",
+        ),
+        (
+            Locale::En,
+            5,
+            "5 local changes have not synced yet.",
+            "5 changes have not reached the server yet.",
+            "5 members",
+            "5 days",
+            "5 members",
+            "5 local changes have not synced yet. Choose how to proceed before leaving.",
+            "Waiting for 5 local changes to sync...",
+        ),
+        (
+            Locale::De,
+            1,
+            "1 lokale Änderung ist noch nicht synchronisiert.",
+            "1 Änderung ist noch nicht auf dem Server.",
+            "1 Mitglied",
+            "1 Tag",
+            "1 Mitglied",
+            "1 lokale Änderung ist noch nicht synchronisiert. Wähle vor dem Verlassen, wie es weitergehen soll.",
+            "Warte auf die Synchronisierung von 1 lokaler Änderung...",
+        ),
+        (
+            Locale::De,
+            2,
+            "2 lokale Änderungen sind noch nicht synchronisiert.",
+            "2 Änderungen sind noch nicht auf dem Server.",
+            "2 Mitglieder",
+            "2 Tage",
+            "2 Mitglieder",
+            "2 lokale Änderungen sind noch nicht synchronisiert. Wähle vor dem Verlassen, wie es weitergehen soll.",
+            "Warte auf die Synchronisierung von 2 lokalen Änderungen...",
+        ),
+        (
+            Locale::Fr,
+            1,
+            "1 modification locale n'est pas encore synchronisée.",
+            "1 modification n'a pas encore atteint le serveur.",
+            "1 membre",
+            "1 jour",
+            "1 membre",
+            "1 modification locale n'est pas encore synchronisée. Choisissez comment continuer avant de quitter.",
+            "En attente de la synchronisation de 1 modification locale...",
+        ),
+        (
+            Locale::Fr,
+            2,
+            "2 modifications locales ne sont pas encore synchronisées.",
+            "2 modifications n'ont pas encore atteint le serveur.",
+            "2 membres",
+            "2 jours",
+            "2 membres",
+            "2 modifications locales ne sont pas encore synchronisées. Choisissez comment continuer avant de quitter.",
+            "En attente de la synchronisation de 2 modifications locales...",
+        ),
+        (
+            Locale::ZhHans,
+            1,
+            "仍有 1 条本地修改尚未同步。",
+            "还有 1 处修改未同步到服务器。",
+            "1 位成员",
+            "1 天",
+            "1 名成员",
+            "1 项本地更改尚未同步。请在退出前选择处理方式。",
+            "正在等待 1 项本地更改同步...",
+        ),
+        (
+            Locale::Ja,
+            1,
+            "1 件のローカルの変更がまだ同期されていません。",
+            "1 件の変更がまだサーバーに同期されていません。",
+            "1 人のメンバー",
+            "1 日",
+            "1 人のメンバー",
+            "1 件のローカル変更がまだ同期されていません。退出する前に対処方法を選択してください。",
+            "1 件のローカル変更の同期を待っています...",
+        ),
+    ] {
+        assert_eq!(
+            super::mobile_auth_unsynced_sign_out_warning(locale, count),
+            sign_out,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::mobile_collab_leave_unsynced(locale, count),
+            leave,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::mobile_collab_members_count(locale, count),
+            mobile_members,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::settings_cloud_days(locale, count),
+            days,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::settings_workspace_member_count(locale, count),
+            ws_members,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::settings_workspace_unsynced_desc(locale, count),
+            unsynced,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::settings_workspace_waiting_for_sync(locale, count),
+            waiting,
+            "{locale:?} {count}"
+        );
+    }
+}

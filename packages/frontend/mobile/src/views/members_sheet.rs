@@ -618,7 +618,7 @@ fn leave_section(
         Some(LeaveStep::Unsynced { pending }) => {
             section = section
                 .child(note(
-                    &affine_i18n::mobile_collab_leave_unsynced(locale, &pending),
+                    &affine_i18n::mobile_collab_leave_unsynced(locale, pending as u64),
                     palette,
                     dir,
                 ))

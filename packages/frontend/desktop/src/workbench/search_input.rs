@@ -971,7 +971,7 @@ mod tests {
             ),
             (
                 ShellCommand::AccountSettings,
-                "Account Settings",
+                "Account settings",
                 "desktop.settings.account.title",
             ),
         ] {

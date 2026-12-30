@@ -94,10 +94,7 @@ impl SettingsModal {
                     quota.member_count,
                     quota.member_limit,
                     Key::SettingsCloudVersionHistory.t(locale),
-                    affine_i18n::settings_cloud_days(
-                        locale,
-                        &(quota.history_period_seconds / 86_400)
-                    ),
+                    affine_i18n::settings_cloud_days(locale, quota.history_period_seconds / 86_400,),
                 );
                 div()
                     .snapshot(

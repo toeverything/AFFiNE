@@ -378,8 +378,8 @@ mod tests {
                         assert_eq!(admin.y - settings.bottom(), 0.0);
                         assert_eq!(sign_out.y - admin.bottom(), 0.0);
                         for (id, label) in [
-                            ("sidebar-user-settings", "Account Settings"),
-                            ("sidebar-user-admin", "Admin Panel"),
+                            ("sidebar-user-settings", "Account settings"),
+                            ("sidebar-user-admin", "Admin panel"),
                             ("sidebar-user-sign-out", "Sign out"),
                         ] {
                             assert_eq!(frame.elements[id].text.as_deref(), Some(label));

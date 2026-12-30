@@ -488,9 +488,15 @@ impl SettingsModal {
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
                         .child(if waiting {
-                            affine_i18n::settings_workspace_waiting_for_sync(locale, &pending_count)
+                            affine_i18n::settings_workspace_waiting_for_sync(
+                                locale,
+                                pending_count as u64,
+                            )
                         } else {
-                            affine_i18n::settings_workspace_unsynced_desc(locale, &pending_count)
+                            affine_i18n::settings_workspace_unsynced_desc(
+                                locale,
+                                pending_count as u64,
+                            )
                         }),
                 )
                 .child(rows)

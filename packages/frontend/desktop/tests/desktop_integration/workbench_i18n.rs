@@ -443,7 +443,7 @@ fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result
     })?;
     assert_eq!(
         host.snap_text("desktop.settings.account")?.as_deref(),
-        Some("Sign in / Sign up\nSync with AFFiNE Cloud")
+        Some("Sign in / Sign up\nSync with AFFiNE")
     );
     host.click("desktop.settings.storage")?;
     assert_eq!(
@@ -462,7 +462,7 @@ fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result
     })?;
     assert_eq!(
         host.snap_text("desktop.settings.account")?.as_deref(),
-        Some("登录 / 注册\n通过 AFFiNE Cloud 同步")
+        Some("登录 / 注册\n通过 AFFiNE 同步")
     );
     assert_eq!(
         host.snap_text("desktop.settings.storage.sync_cloud")?
@@ -480,7 +480,7 @@ fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result
     })?;
     assert_eq!(
         host.snap_text("desktop.settings.account")?.as_deref(),
-        Some("Sign in / Sign up\nSync with AFFiNE Cloud")
+        Some("Sign in / Sign up\nSync with AFFiNE")
     );
     assert_eq!(
         host.snap_text("desktop.settings.storage.sync_cloud")?

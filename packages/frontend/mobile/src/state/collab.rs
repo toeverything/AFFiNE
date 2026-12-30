@@ -171,7 +171,7 @@ impl MembersPanel {
             .map_or(self.total_count, |c| c.member_count.max(self.total_count));
         match self.capabilities.as_ref().and_then(|c| c.seat_limit) {
             Some(limit) => affine_i18n::mobile_collab_members_seats(locale, &count, &limit),
-            None => affine_i18n::mobile_collab_members_count(locale, &count),
+            None => affine_i18n::mobile_collab_members_count(locale, count as u64),
         }
     }
 }

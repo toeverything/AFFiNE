@@ -115,11 +115,13 @@ impl SettingsModal {
                 }
                 .to_owned()
             },
-            |caps| {
-                let count = caps.member_count.to_string();
-                match caps.seat_limit {
-                    Some(limit) => affine_i18n::settings_workspace_seats(locale, &count, &limit),
-                    None => affine_i18n::settings_workspace_member_count(locale, &count),
+            |caps| match caps.seat_limit {
+                Some(limit) => {
+                    let count = caps.member_count.to_string();
+                    affine_i18n::settings_workspace_seats(locale, &count, &limit)
+                }
+                None => {
+                    affine_i18n::settings_workspace_member_count(locale, caps.member_count as u64)
                 }
             },
         );

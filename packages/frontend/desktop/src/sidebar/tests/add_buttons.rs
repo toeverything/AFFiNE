@@ -452,7 +452,7 @@ fn sidebar_empty_section_actions_create_folders_and_collections() {
                     .store
                     .folder_rows
                     .iter()
-                    .find(|row| row.data == "New Folder")
+                    .find(|row| row.data == "New folder")
                     .expect("new folder");
                 assert!(view.state.sidebar.expanded_folders.contains(&folder.id));
             });

@@ -86,7 +86,7 @@ fn empty_states_render_illustrations_copy_and_actions_in_light_and_dark_themes()
     assert_eq!(Key::ShellWorkbenchNewFolder.t(Locale::En), "New folder");
     assert_eq!(
         Key::ShellWorkbenchCreateFolderDefault.t(Locale::En),
-        "New Folder"
+        "New folder"
     );
 
     const ALL_DOCS_CASE: EmptyCase = EmptyCase {
