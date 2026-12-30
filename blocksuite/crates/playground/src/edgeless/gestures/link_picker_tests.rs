@@ -78,7 +78,6 @@ fn link_picker_creates_page_and_edgeless_cards_with_ime_undo_and_audit() {
     let cases = [
         ("新規計画-37", false, EditorDocMode::Page, "新規計画-37"),
         ("新規計画-37", true, EditorDocMode::Edgeless, "新規計画-37"),
-        ("", false, EditorDocMode::Page, "Untitled"),
     ];
 
     for (query, click_edgeless, expected_mode, expected_title) in cases {
@@ -89,13 +88,35 @@ fn link_picker_creates_page_and_edgeless_cards_with_ime_undo_and_audit() {
         });
         let rev_before = with_view(&view, |v, _, _| v.doc_rev);
         assert!(press_key(&view, "2", Some("@"), true));
-        if !query.is_empty() {
-            ime(&view, |input| {
-                input.replace_and_mark_text_in_range(None, "shinki", None);
-                input.replace_text_in_range(None, query);
-                assert_eq!(input.marked_text_range(), None);
-            });
+        // Empty query hides creation rows and shows the v0.27.5 placeholder.
+        {
+            let (_, app, win, hw) = &view;
+            let empty_snap = frame(app, *win, hw);
+            let audit = audit_frame_snapshot(&empty_snap);
+            assert!(audit.is_empty(), "empty snapshot audit failed: {audit:?}");
+            assert_eq!(
+                empty_snap
+                    .elements
+                    .get("edgeless.link_picker.query")
+                    .and_then(|e| e.text.as_deref()),
+                Some("Search docs or paste link...")
+            );
+            assert!(
+                !empty_snap
+                    .elements
+                    .contains_key("edgeless.link_picker.create")
+            );
+            assert!(
+                !empty_snap
+                    .elements
+                    .contains_key("edgeless.link_picker.create_edgeless")
+            );
         }
+        ime(&view, |input| {
+            input.replace_and_mark_text_in_range(None, "shinki", None);
+            input.replace_text_in_range(None, query);
+            assert_eq!(input.marked_text_range(), None);
+        });
 
         let (platform, app, win, hw) = &view;
         let snap = frame(app, *win, hw);
@@ -109,6 +130,14 @@ fn link_picker_creates_page_and_edgeless_cards_with_ime_undo_and_audit() {
             .elements
             .get("edgeless.link_picker.create_edgeless")
             .expect("create edgeless row");
+        assert_eq!(
+            create_page.text.as_deref(),
+            Some("New \"新規計画-37\" page")
+        );
+        assert_eq!(
+            create_edgeless.text.as_deref(),
+            Some("New \"新規計画-37\" edgeless")
+        );
         assert!(create_page.bounds.height >= 32.0);
         assert!(create_edgeless.bounds.height >= 32.0);
 
@@ -235,13 +264,28 @@ fn link_picker_respects_readonly_can_create_ime_composing_and_directory_errors()
         assert!(v.edgeless.authoring.link_picker.is_none())
     });
 
-    // 2. `can_create: false` renders "No results" and omits creation rows when no docs match.
+    // 2. Empty/whitespace queries hide creation rows; `can_create: false` renders "No results".
     let view = start_edgeless_toolbar_view();
     with_view(&view, |v, w, cx| {
         v.editor_focus.focus(w, cx);
         v.edgeless_open_link_picker(cx);
         let picker = v.edgeless.authoring.link_picker.as_mut().unwrap();
-        picker.input.replace(Some(0..0), "no-such-doc-xyz");
+        picker.input.replace(Some(0..0), "   ");
+        v.edgeless_query_link_picker(cx);
+        let picker = v.edgeless.authoring.link_picker.as_ref().unwrap();
+        assert!(!picker.shows_creation_rows());
+    });
+    let ws_snap = frame(&view.1, view.2, &view.3);
+    assert!(audit_frame_snapshot(&ws_snap).is_empty());
+    assert!(!ws_snap.elements.contains_key("edgeless.link_picker.create"));
+    assert!(
+        !ws_snap
+            .elements
+            .contains_key("edgeless.link_picker.create_edgeless")
+    );
+    with_view(&view, |v, _, cx| {
+        let picker = v.edgeless.authoring.link_picker.as_mut().unwrap();
+        picker.input.replace(Some(0..3), "no-such-doc-xyz");
         v.edgeless_query_link_picker(cx);
         let picker = v.edgeless.authoring.link_picker.as_mut().unwrap();
         picker.can_create = false;

@@ -79,16 +79,23 @@ impl LinkPicker {
         )
     }
 
+    /// Whether creation rows (`CreatePage`, `CreateEdgeless`) are shown for the current query.
+    /// Matches Web `0.27.5` `CreationQuickSearchSession`: hidden when `query.trim().is_empty()`.
+    pub fn shows_creation_rows(&self) -> bool {
+        self.can_create && !self.query().trim().is_empty()
+    }
+
     /// Ordered selectable rows: matching documents followed by `CreatePage` and `CreateEdgeless`
-    /// when `can_create` is enabled.
+    /// when `shows_creation_rows()` is enabled.
     pub fn rows(&self) -> Vec<LinkPickerRow> {
-        let mut out = Vec::with_capacity(self.docs.len() + if self.can_create { 2 } else { 0 });
+        let show_create = self.shows_creation_rows();
+        let mut out = Vec::with_capacity(self.docs.len() + if show_create { 2 } else { 0 });
         out.extend(self.docs.iter().map(|doc| LinkPickerRow::Doc {
             id: doc.id.as_str().to_owned(),
             title: doc.title.clone(),
             mode: doc.mode,
         }));
-        if self.can_create {
+        if show_create {
             out.push(LinkPickerRow::CreatePage);
             out.push(LinkPickerRow::CreateEdgeless);
         }
@@ -97,7 +104,7 @@ impl LinkPicker {
 
     /// Total selectable rows across existing documents and creation actions.
     pub fn row_count(&self) -> usize {
-        self.docs.len() + if self.can_create { 2 } else { 0 }
+        self.docs.len() + if self.shows_creation_rows() { 2 } else { 0 }
     }
 
     /// Clamp `selected` into the current row range after the list updates.
@@ -203,28 +210,14 @@ fn picker_row_presentation(
                 title.clone()
             },
         ),
-        LinkPickerRow::CreatePage => (
-            ui_tokens::icons::NEW_XXX_PAGE.name,
-            if trimmed_query.is_empty() {
-                Key::EditorEdgelessLinkPickerCreateNewPage
-                    .t(locale)
-                    .to_string()
-            } else {
-                let q = truncate_with_ellipsis(trimmed_query, 18);
-                i18n::editor_edgeless_link_picker_create_named(locale, &q)
-            },
-        ),
-        LinkPickerRow::CreateEdgeless => (
-            ui_tokens::icons::NEW_XXX_EDGELESS.name,
-            if trimmed_query.is_empty() {
-                Key::EditorEdgelessLinkPickerNewEdgelessDoc
-                    .t(locale)
-                    .to_string()
-            } else {
-                let q = truncate_with_ellipsis(trimmed_query, 14);
-                i18n::editor_edgeless_link_picker_new_edgeless_named(locale, &q)
-            },
-        ),
+        LinkPickerRow::CreatePage => (ui_tokens::icons::NEW_XXX_PAGE.name, {
+            let q = truncate_with_ellipsis(trimmed_query, 18);
+            i18n::editor_edgeless_link_picker_create_named(locale, &q)
+        }),
+        LinkPickerRow::CreateEdgeless => (ui_tokens::icons::NEW_XXX_EDGELESS.name, {
+            let q = truncate_with_ellipsis(trimmed_query, 14);
+            i18n::editor_edgeless_link_picker_new_edgeless_named(locale, &q)
+        }),
     }
 }
 
@@ -257,6 +250,11 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
     } else {
         palette.text_primary
     };
+    let query_display_text = if query.is_empty() {
+        Key::EditorEdgelessLinkPickerSearchDocs.t(locale).to_owned()
+    } else {
+        query.clone()
+    };
     // A running composition shows underlined between the committed text around it.
     let query_text = match picker.input.marked_range() {
         Some(marked) => {
@@ -272,10 +270,10 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
                 .child(query[end..].to_string())
                 .into_any_element()
         }
-        None if query.is_empty() => Key::EditorEdgelessLinkPickerSearchDocs
-            .t(locale)
+        None => div()
+            .whitespace_nowrap()
+            .child(query_display_text.clone())
             .into_any_element(),
-        None => query.into_any_element(),
     };
     let mut panel = div()
         .absolute()
@@ -302,6 +300,7 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
                 .px(px(8.0))
                 .flex()
                 .items_center()
+                .overflow_hidden()
                 .border_b_1()
                 .border_color(palette.border)
                 .text_size(px(15.0))
@@ -310,6 +309,7 @@ pub fn build_link_picker<V: EdgelessLinkPickerHost>(
                     ui::snap_id!("edgeless.link_picker.query"),
                     Some(ui::snap_id!("edgeless.link_picker")),
                 )
+                .snapshot_text(query_display_text.as_str())
                 .child(query_text),
         );
     let shadows = theme.shadows("--affine-overlay-shadow");
@@ -439,31 +439,44 @@ mod tests {
                 })
                 .collect()
         };
-        let cases: &[(usize, bool, usize, isize, usize)] = &[
-            (3, false, 0, 1, 1),
-            (3, false, 2, 1, 0),
-            (3, false, 0, -1, 2),
-            (0, false, 0, 1, 0),
-            (0, true, 0, 1, 1),
-            (0, true, 1, 1, 0),
-            (0, true, 0, -1, 1),
-            (2, true, 1, 1, 2),
-            (2, true, 3, 1, 0),
+        let cases: &[(usize, bool, &str, usize, isize, usize)] = &[
+            (3, false, "", 0, 1, 1),
+            (3, false, "", 2, 1, 0),
+            (3, false, "", 0, -1, 2),
+            (0, false, "", 0, 1, 0),
+            (0, true, "", 0, 1, 0),
+            (0, true, "   ", 0, 1, 0),
+            (0, true, "plan", 0, 1, 1),
+            (0, true, "plan", 1, 1, 0),
+            (0, true, "plan", 0, -1, 1),
+            (2, true, "plan", 1, 1, 2),
+            (2, true, "plan", 3, 1, 0),
         ];
-        for &(len, can_create, from, step, to) in cases {
+        for &(len, can_create, query, from, step, to) in cases {
             let mut picker = LinkPicker {
                 docs: docs(len),
                 can_create,
                 selected: from,
                 ..LinkPicker::default()
             };
+            if !query.is_empty() {
+                picker.input.replace(None, query);
+            }
             picker.step(step);
-            assert_eq!(picker.selected, to, "{len} {can_create} {from} {step}");
+            assert_eq!(
+                picker.selected, to,
+                "{len} {can_create} {query:?} {from} {step}"
+            );
         }
     }
 
     #[test]
-    fn link_picker_rows_and_presentation_gate_create_rows_by_can_create() {
+    fn link_picker_rows_and_presentation_gate_create_rows_by_can_create_and_query() {
+        assert_eq!(
+            Key::EditorEdgelessLinkPickerSearchDocs.t(Locale::En),
+            "Search docs or paste link..."
+        );
+
         let mut picker = LinkPicker {
             docs: vec![EditorDocSummary {
                 id: crate::directory::EditorDocId::from("d1"),
@@ -471,10 +484,12 @@ mod tests {
                 mode: EditorDocMode::Page,
                 updated_at_ms: 0,
             }],
-            can_create: false,
+            can_create: true,
             selected: 5,
             ..LinkPicker::default()
         };
+        // Empty and whitespace-only queries hide creation rows even when `can_create` is true.
+        assert!(!picker.shows_creation_rows());
         assert_eq!(
             picker.rows(),
             vec![LinkPickerRow::Doc {
@@ -486,7 +501,19 @@ mod tests {
         picker.clamp_selection();
         assert_eq!(picker.selected, 0);
 
+        picker.input.replace(None, "   ");
+        assert!(!picker.shows_creation_rows());
+        assert_eq!(picker.row_count(), 1);
+
+        // Non-empty query with `can_create: false` still hides creation rows.
+        picker.input.replace(Some(0..3), "新規計画-37");
+        picker.can_create = false;
+        assert!(!picker.shows_creation_rows());
+        assert_eq!(picker.row_count(), 1);
+
+        // Non-empty query with `can_create: true` appends both creation rows.
         picker.can_create = true;
+        assert!(picker.shows_creation_rows());
         assert_eq!(
             picker.rows(),
             vec![
@@ -500,24 +527,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            picker_row_presentation(&LinkPickerRow::CreatePage, "", Locale::En),
-            (
-                ui_tokens::icons::NEW_XXX_PAGE.name,
-                "Create new page".to_string()
-            )
-        );
-        assert_eq!(
-            picker_row_presentation(&LinkPickerRow::CreateEdgeless, "", Locale::En),
-            (
-                ui_tokens::icons::NEW_XXX_EDGELESS.name,
-                "New edgeless doc".to_string()
-            )
-        );
-        assert_eq!(
             picker_row_presentation(&LinkPickerRow::CreatePage, "新規計画-37", Locale::En),
             (
                 ui_tokens::icons::NEW_XXX_PAGE.name,
-                "Create \"新規計画-37\"".to_string()
+                "New \"新規計画-37\" page".to_string()
             )
         );
         assert_eq!(
@@ -546,6 +559,15 @@ mod tests {
         picker.clamp_selection();
         assert_eq!(picker.selected, 0);
         assert!(picker.rows().is_empty());
+
+        // IME preedit with non-whitespace text counts as non-empty for `shows_creation_rows`.
+        let mut ime_picker = LinkPicker {
+            can_create: true,
+            ..LinkPicker::default()
+        };
+        ime_picker.input.mark(None, "nihon", None);
+        assert!(ime_picker.shows_creation_rows());
+        assert_eq!(ime_picker.row_count(), 2);
     }
 
     #[test]
