@@ -2004,18 +2004,7 @@ impl Window {
             move |active| {
                 handle
                     .update(&mut cx, |_, window, cx| {
-                        window.active.set(active);
-                        window.modifiers = window.platform_window.modifiers();
-                        window.capslock = window.platform_window.capslock();
-                        window
-                            .activation_observers
-                            .clone()
-                            .retain(|callback| callback(window, cx));
-
-                        window.bounds_changed(cx);
-                        window.refresh();
-
-                        SystemWindowTabController::update_last_active(cx, window.handle.id);
+                        window.handle_active_status_change(active, cx);
                     })
                     .with_context(|| {
                         format!(
@@ -2398,6 +2387,32 @@ impl Window {
     /// visible here.
     pub fn is_visible(&self) -> bool {
         self.visibility.is_visible()
+    }
+
+    fn handle_active_status_change(&mut self, active: bool, cx: &mut App) {
+        self.active.set(active);
+        self.modifiers = self.platform_window.modifiers();
+        self.capslock = self.platform_window.capslock();
+        self.activation_observers
+            .clone()
+            .retain(|callback| callback(self, cx));
+
+        self.bounds_changed(cx);
+        self.refresh();
+
+        SystemWindowTabController::update_last_active(cx, self.handle.id);
+    }
+
+    /// Registers a callback to be invoked when the window's activation state changes.
+    pub fn observe_window_activation(
+        &self,
+        mut callback: impl FnMut(&mut Window, &mut App) + 'static,
+    ) -> Subscription {
+        self.activation_observers
+            .insert(Box::new(move |window, cx| {
+                callback(window, cx);
+                true
+            }))
     }
 
     /// Registers a callback to be invoked when the window's visibility changes.
@@ -7473,5 +7488,154 @@ pub(crate) mod web_text_input {
                 assert_eq!(update.sync_mirror, sync_mirror);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod activation_observer_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::{
+        AppContext, Application, Context, HeadlessPlatform, IntoElement, Render, Subscription,
+        Window, WindowOptions, div,
+    };
+
+    struct DummyView;
+
+    impl Render for DummyView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[test]
+    fn observe_window_activation_tracks_order_cancellation_entity_drop_and_reentrancy()
+    -> anyhow::Result<()> {
+        let platform = HeadlessPlatform::new(32, 24, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let log: Rc<RefCell<Vec<(&'static str, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+        let state = app.update(|cx| -> anyhow::Result<_> {
+            let handle = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| DummyView))?;
+            let view = cx.new(|_| DummyView);
+
+            let sub_win_1 = cx.update_window(handle.into(), |_, window, _| {
+                let log = log.clone();
+                window.observe_window_activation(move |window, _| {
+                    log.borrow_mut().push(("win1", window.is_window_active()));
+                })
+            })?;
+            let sub_ctx = cx.update_window(handle.into(), |_, window, cx| {
+                let log = log.clone();
+                view.update(cx, |_, cx| {
+                    cx.observe_window_activation(window, move |_, window, _| {
+                        log.borrow_mut().push(("ctx", window.is_window_active()));
+                    })
+                })
+            })?;
+            let sub_win_2 = cx.update_window(handle.into(), |_, window, _| {
+                let log = log.clone();
+                window.observe_window_activation(move |window, _| {
+                    log.borrow_mut().push(("win2", window.is_window_active()));
+                })
+            })?;
+
+            // Activation and deactivation deliver in registration order.
+            for active in [false, true] {
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.handle_active_status_change(active, cx);
+                })?;
+            }
+            assert_eq!(
+                log.borrow().as_slice(),
+                &[
+                    ("win1", false),
+                    ("ctx", false),
+                    ("win2", false),
+                    ("win1", true),
+                    ("ctx", true),
+                    ("win2", true),
+                ]
+            );
+            log.borrow_mut().clear();
+
+            Ok((handle, view, sub_win_1, sub_ctx, sub_win_2))
+        })?;
+        let (handle, view, sub_win_1, sub_ctx, sub_win_2) = state;
+
+        // Platform window activate path drives activation observers outside `update_window`.
+        crate::PlatformWindow::activate(&platform.windows()[0]);
+        assert_eq!(
+            log.borrow().as_slice(),
+            &[("win1", true), ("ctx", true), ("win2", true)]
+        );
+        log.borrow_mut().clear();
+
+        app.update(|cx| {
+            // Dropping a subscription stops delivery for that observer only.
+            drop(sub_win_1);
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.handle_active_status_change(false, cx);
+            })?;
+            assert_eq!(log.borrow().as_slice(), &[("ctx", false), ("win2", false)]);
+            log.borrow_mut().clear();
+
+            // Detached context observer auto-unsubscribes once its entity drops.
+            sub_ctx.detach();
+            drop(view);
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.handle_active_status_change(true, cx);
+                window.handle_active_status_change(false, cx);
+            })?;
+            assert_eq!(log.borrow().as_slice(), &[("win2", true), ("win2", false)]);
+            log.borrow_mut().clear();
+            drop(sub_win_2);
+
+            // Reentrant self-unsubscribe, sibling-unsubscribe, and subscribe inside a callback.
+            let self_sub: Rc<RefCell<Option<Subscription>>> = Rc::new(RefCell::new(None));
+            let sibling_sub: Rc<RefCell<Option<Subscription>>> = Rc::new(RefCell::new(None));
+            let nested_sub: Rc<RefCell<Option<Subscription>>> = Rc::new(RefCell::new(None));
+
+            let s1 = cx.update_window(handle.into(), |_, window, _| {
+                let log = log.clone();
+                let self_sub = self_sub.clone();
+                let sibling_sub = sibling_sub.clone();
+                let nested_sub = nested_sub.clone();
+                window.observe_window_activation(move |window, _| {
+                    log.borrow_mut()
+                        .push(("reentrant", window.is_window_active()));
+                    self_sub.borrow_mut().take();
+                    sibling_sub.borrow_mut().take();
+                    let log_nested = log.clone();
+                    let added = window.observe_window_activation(move |window, _| {
+                        log_nested
+                            .borrow_mut()
+                            .push(("nested", window.is_window_active()));
+                    });
+                    *nested_sub.borrow_mut() = Some(added);
+                })
+            })?;
+            *self_sub.borrow_mut() = Some(s1);
+
+            let s2 = cx.update_window(handle.into(), |_, window, _| {
+                let log = log.clone();
+                window.observe_window_activation(move |window, _| {
+                    log.borrow_mut()
+                        .push(("sibling", window.is_window_active()));
+                })
+            })?;
+            *sibling_sub.borrow_mut() = Some(s2);
+
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.handle_active_status_change(true, cx);
+                window.handle_active_status_change(false, cx);
+            })?;
+            assert_eq!(
+                log.borrow().as_slice(),
+                &[("reentrant", true), ("nested", false)]
+            );
+            drop(nested_sub);
+            Ok(())
+        })
     }
 }

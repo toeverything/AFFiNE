@@ -272,6 +272,21 @@ impl<'a, T: 'static> Context<'a, T> {
             })
     }
 
+    /// Registers a callback to be invoked when the window's activation state changes.
+    pub fn observe_window_activation(
+        &self,
+        window: &mut Window,
+        mut callback: impl FnMut(&mut T, &mut Window, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        let view = self.weak_entity();
+        window
+            .activation_observers
+            .insert(Box::new(move |window, cx| {
+                view.update(cx, |view, cx| callback(view, window, cx))
+                    .is_ok()
+            }))
+    }
+
     /// Registers a callback to be invoked when the window's visibility changes
     /// (see [`WindowVisibility`]).
     pub fn observe_window_visibility(
