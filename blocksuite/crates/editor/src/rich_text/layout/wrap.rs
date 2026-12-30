@@ -4,8 +4,8 @@ use std::sync::OnceLock;
 use ui::{Pixels, TextAlign};
 
 use super::{
-    Fragment, InlineDecoration, LaidOutRichLine, ParagraphShaper, RichSpan, StyledFragment,
-    is_complex_bidi, is_wide_cjk,
+    Fragment, InlineDecoration, LaidOutRichLine, ParagraphShaper, ParagraphView,
+    RichParagraphStyle, RichSpan, StyledFragment, is_complex_bidi, is_wide_cjk,
 };
 
 #[derive(Default)]
@@ -147,6 +147,67 @@ pub(super) struct ParagraphLayout<'a> {
     pub(super) baseline: Pixels,
 }
 
+fn is_ltr_slice_for(p: ParagraphView<'_>, start: usize, hi: usize) -> bool {
+    p.index.is_ascii() || {
+        let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(hi)];
+        sl.is_ascii() || !sl.chars().any(is_complex_bidi)
+    }
+}
+
+fn probe_window_for(
+    s: &RichParagraphStyle,
+    p: ParagraphView<'_>,
+    limit: Pixels,
+    start: usize,
+    end: usize,
+    prev: Option<usize>,
+) -> usize {
+    if s.letter_spacing < 0.0 {
+        return MAX_PROBE_WINDOW;
+    }
+    let lim = f32::from(limit);
+    let mf = s.font_size.min(s.code_font_size).clamp(1.0, 12.0);
+    let cap = ((lim / (mf * 0.20)).ceil() as usize).clamp(24, MAX_PROBE_WINDOW);
+    let rem = end.saturating_sub(start);
+    if s.gfx_per_delta_rtl || rem <= 8 {
+        return cap;
+    }
+    // Every wide CJK char uses 3 UTF-8 bytes (0.85/3 < 0.32), so 0.33/byte bounds every char.
+    if prev.is_none() && rem <= cap && lim > 0.0 && lim.is_finite() {
+        let sl_bytes = p.index.grapheme_byte(end) - p.index.grapheme_byte(start);
+        let eff_max = s.font_size.max(1.0);
+        if (sl_bytes as f32) * (eff_max * 0.33) <= lim {
+            return cap;
+        }
+    }
+    let ce = start.saturating_add(cap).min(end);
+    if !is_ltr_slice_for(p, start, ce) {
+        return cap;
+    }
+    if let Some(prev) = prev {
+        return (prev + (prev >> 2) + 4).clamp(8, cap);
+    }
+    let code = p.spans.iter().any(|sp| sp.marks.code);
+    let eff = s
+        .font_size
+        .min(if code { s.code_font_size } else { s.font_size })
+        .max(1.0);
+    if p.index.is_ascii() {
+        return ((lim / (eff * 0.32)).ceil() as usize)
+            .saturating_add(2)
+            .clamp(8, cap);
+    }
+    let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(ce)];
+    let n = sl
+        .chars()
+        .scan(0.0_f32, |acc, ch| {
+            *acc += eff * if is_wide_cjk(ch) { 0.85 } else { 0.32 };
+            (*acc <= lim).then_some(())
+        })
+        .count();
+    (n + 3).clamp(8, cap)
+}
+
 impl<'a> ParagraphLayout<'a> {
     pub(super) fn probe(&self, start: usize, end: usize) -> ProbeResult<'a> {
         let mut acc = Pixels::ZERO;
@@ -163,45 +224,18 @@ impl<'a> ParagraphLayout<'a> {
     }
 
     fn is_ltr_slice(&self, start: usize, hi: usize) -> bool {
-        let p = self.shaper.paragraph;
-        p.index.is_ascii() || {
-            let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(hi)];
-            sl.is_ascii() || !sl.chars().any(is_complex_bidi)
-        }
+        is_ltr_slice_for(self.shaper.paragraph, start, hi)
     }
 
     fn probe_window(&self, start: usize, end: usize, prev: Option<usize>) -> usize {
-        let (s, p) = (self.shaper.style, self.shaper.paragraph);
-        if s.letter_spacing < 0.0 {
-            return MAX_PROBE_WINDOW;
-        }
-        let lim = f32::from(self.limit);
-        let mf = s.font_size.min(s.code_font_size).clamp(1.0, 12.0);
-        let cap = ((lim / (mf * 0.20)).ceil() as usize).clamp(24, MAX_PROBE_WINDOW);
-        let ce = start.saturating_add(cap).min(end);
-        if s.gfx_per_delta_rtl || end - start <= 8 || !self.is_ltr_slice(start, ce) {
-            return cap;
-        }
-        if let Some(prev) = prev {
-            return (prev + (prev >> 2) + 4).clamp(8, cap);
-        }
-        let code = p.spans.iter().any(|sp| sp.marks.code);
-        let eff = s
-            .font_size
-            .min(if code { s.code_font_size } else { s.font_size })
-            .max(1.0);
-        if p.index.is_ascii() {
-            return ((lim / (eff * 0.32)).ceil() as usize + 2).clamp(8, cap);
-        }
-        let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(ce)];
-        let n = sl
-            .chars()
-            .scan(0.0_f32, |acc, ch| {
-                *acc += eff * if is_wide_cjk(ch) { 0.85 } else { 0.32 };
-                (*acc <= lim).then_some(())
-            })
-            .count();
-        (n + 3).clamp(8, cap)
+        probe_window_for(
+            self.shaper.style,
+            self.shaper.paragraph,
+            self.limit,
+            start,
+            end,
+            prev,
+        )
     }
 
     pub(super) fn guess_fit_end(
@@ -441,6 +475,162 @@ impl<'a> ParagraphLayout<'a> {
             top,
             cells: OnceLock::new(),
             fragments: fragments.into_boxed_slice(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Locale;
+    use crate::rich_text::{RichParagraph, TextBiIndex};
+    use ui::px;
+    use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
+
+    fn reference_probe_window(
+        s: &RichParagraphStyle,
+        p: ParagraphView<'_>,
+        limit: Pixels,
+        start: usize,
+        end: usize,
+        prev: Option<usize>,
+    ) -> usize {
+        if s.letter_spacing < 0.0 {
+            return MAX_PROBE_WINDOW;
+        }
+        let lim = f32::from(limit);
+        let mf = s.font_size.min(s.code_font_size).clamp(1.0, 12.0);
+        let cap = ((lim / (mf * 0.20)).ceil() as usize).clamp(24, MAX_PROBE_WINDOW);
+        let ce = start.saturating_add(cap).min(end);
+        if s.gfx_per_delta_rtl || end - start <= 8 || !is_ltr_slice_for(p, start, ce) {
+            return cap;
+        }
+        if let Some(prev) = prev {
+            return (prev + (prev >> 2) + 4).clamp(8, cap);
+        }
+        let code = p.spans.iter().any(|sp| sp.marks.code);
+        let eff = s
+            .font_size
+            .min(if code { s.code_font_size } else { s.font_size })
+            .max(1.0);
+        if p.index.is_ascii() {
+            return ((lim / (eff * 0.32)).ceil() as usize)
+                .saturating_add(2)
+                .clamp(8, cap);
+        }
+        let sl = &p.source[p.index.grapheme_byte(start)..p.index.grapheme_byte(ce)];
+        let n = sl
+            .chars()
+            .scan(0.0_f32, |acc, ch| {
+                *acc += eff * if is_wide_cjk(ch) { 0.85 } else { 0.32 };
+                (*acc <= lim).then_some(())
+            })
+            .count();
+        (n + 3).clamp(8, cap)
+    }
+
+    #[test]
+    fn probe_window_fast_path_matches_reference_across_boundaries() {
+        let long_ascii = "An editable paragraph with extra words. ".repeat(12);
+        let long_cjk = "这是一段用于测试折行探测窗口边界的中文内容。".repeat(16);
+        let combining = "e\u{0301}a\u{0300}\u{0308}".repeat(24);
+        let samples = [
+            "",
+            "short",
+            "An editable paragraph.",
+            long_ascii.as_str(),
+            "这是一段可编辑的中文测试段落内容。",
+            long_cjk.as_str(),
+            "Mixed 中文 and English 12345 测试段落。",
+            "\u{FF01}\u{FF0C}\u{3002}\u{FFE0}\u{FFE6}\u{3001}\u{FF1A}\u{FF1B}\u{FF1F}\u{FF08}\u{FF09}",
+            "שלום עולם בדיקה ארוכה של טקסט דו כיווני",
+            "مرحبا بالعالم اختبار طويل للنص العربي",
+            "LTR prefix שלום suffix العربية end",
+            "👨‍👩‍👧‍👦🇺🇸👍🏽👩‍🔬🏳️‍🌈👨‍👩‍👧‍👦🇺🇸👍🏽👩‍🔬🏳️‍🌈",
+            combining.as_str(),
+        ];
+
+        let mut neg_spacing = RichParagraphStyle::default();
+        neg_spacing.letter_spacing = -0.5;
+        let mut rtl_style = RichParagraphStyle::default();
+        rtl_style.gfx_per_delta_rtl = true;
+        let mut tiny_font = RichParagraphStyle::default();
+        tiny_font.font_size = 0.0;
+        tiny_font.code_font_size = 0.0;
+        let mut huge_font = RichParagraphStyle::default();
+        huge_font.font_size = 1e38;
+        let styles = [
+            RichParagraphStyle::default(),
+            neg_spacing,
+            rtl_style,
+            tiny_font,
+            huge_font,
+        ];
+        let limits = [
+            px(-10.0),
+            px(0.0),
+            px(40.0),
+            px(120.0),
+            px(320.0),
+            px(752.0),
+            px(2000.0),
+            px(f32::INFINITY),
+            px(f32::NAN),
+        ];
+        let prevs = [None, Some(10), Some(64)];
+
+        for &text in &samples {
+            for has_code in [false, true] {
+                let delta = if text.is_empty() {
+                    Vec::new()
+                } else {
+                    let format =
+                        has_code.then(|| TextAttributes::from([("code".into(), Any::True)]));
+                    vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text(text.into()),
+                        format,
+                    }]
+                };
+                let para = RichParagraph::from_delta(delta).expect("valid delta");
+                let index = TextBiIndex::new(para.source_text());
+                let view = ParagraphView {
+                    source: para.source_text(),
+                    display: None,
+                    spans: para.spans(),
+                    index: &index,
+                    locale: Locale::En,
+                };
+                let total = index.grapheme_count();
+                let mut starts = vec![0];
+                if total > 4 {
+                    starts.push(total / 3);
+                    starts.push(total - 2);
+                }
+                for start in starts {
+                    for style in &styles {
+                        for &limit in &limits {
+                            for prev in prevs {
+                                let actual_pe = start
+                                    .saturating_add(probe_window_for(
+                                        style, view, limit, start, total, prev,
+                                    ))
+                                    .min(total);
+                                let expected_pe = start
+                                    .saturating_add(reference_probe_window(
+                                        style, view, limit, start, total, prev,
+                                    ))
+                                    .min(total);
+                                assert_eq!(
+                                    actual_pe,
+                                    expected_pe,
+                                    "mismatch for len={} code={has_code} start={start} limit={limit:?} prev={prev:?}",
+                                    text.len()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
