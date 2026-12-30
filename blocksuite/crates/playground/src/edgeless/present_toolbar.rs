@@ -8,7 +8,10 @@ use ui::{
     AnyElement, Context, Hsla, MouseButton, Pixels, Size, Stateful, div, prelude::*, px, svg,
 };
 
-use super::{EDGELESS_VIEWPORT_ID, NavigatorMode, PRESENTATION_ICON, present::Menu};
+use super::{
+    EDGELESS_VIEWPORT_ID, PRESENTATION_ICON,
+    present::{FRAME_ORDER_ROW_HEIGHT, Menu},
+};
 use crate::{
     PlaygroundView,
     theme::{IconDef, Palette, icons},
@@ -264,30 +267,6 @@ impl PlaygroundView {
                         },
                     ))
                     .child(setting(
-                        "size",
-                        Key::EditorEdgelessPresentFillScreen.t(locale),
-                        state.mode == NavigatorMode::Fill,
-                        palette,
-                        cx,
-                        |this, cx| this.toggle_presentation_size(cx),
-                    ))
-                    .when(dense, |content| {
-                        content.child(
-                            action(
-                                "order",
-                                Key::EditorEdgelessPresentFrameOrder.t(locale),
-                                palette,
-                                cx,
-                                |this, cx| {
-                                    this.toggle_presentation_menu(Menu::Frames, cx);
-                                },
-                            )
-                            .w_full()
-                            .h(px(32.0))
-                            .child(Key::EditorEdgelessPresentFrameOrder.t(locale)),
-                        )
-                    })
-                    .child(setting(
                         "hide",
                         Key::EditorEdgelessPresentHideToolbar.t(locale),
                         state.hide_toolbar,
@@ -297,13 +276,67 @@ impl PlaygroundView {
                             this.edgeless_presentation.hide_toolbar = true;
                             this.close_presentation_menu(cx);
                         },
-                    )),
+                    ))
+                    .when(dense, |content| {
+                        content
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(9.0))
+                                    .flex()
+                                    .items_center()
+                                    .child(div().w_full().h(px(1.0)).bg(palette.border)),
+                            )
+                            .child(
+                                action(
+                                    "order",
+                                    Key::EditorEdgelessPresentFrameOrder.t(locale),
+                                    palette,
+                                    cx,
+                                    |this, cx| {
+                                        this.toggle_presentation_menu(Menu::Frames, cx);
+                                    },
+                                )
+                                .w_full()
+                                .h(px(32.0))
+                                .px(px(8.0))
+                                .text_size(px(14.0))
+                                .child(Key::EditorEdgelessPresentFrameOrder.t(locale))
+                                .child(div().flex_1()),
+                            )
+                    }),
             }
         });
 
+        let frames_menu_open =
+            state.menu == Some(Menu::Frames) && !self.is_edgeless_write_readonly();
         div()
             .absolute()
             .inset_0()
+            .when(frames_menu_open, |root| {
+                root.on_mouse_move(cx.listener(|this, event: &ui::MouseMoveEvent, _, cx| {
+                    this.update_presentation_frame_drag(
+                        f32::from(event.position.x),
+                        f32::from(event.position.y),
+                        cx,
+                    );
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &ui::MouseUpEvent, _, cx| {
+                        this.finish_presentation_frame_drag(
+                            Some((f32::from(event.position.x), f32::from(event.position.y))),
+                            cx,
+                        );
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.finish_presentation_frame_drag(None, cx);
+                    }),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -324,34 +357,70 @@ impl PlaygroundView {
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const ROW_HEIGHT: f32 = 30.0;
+        const ROW_HEIGHT: f32 = FRAME_ORDER_ROW_HEIGHT;
         let state = &self.edgeless_presentation;
+        let readonly = self.is_edgeless_write_readonly();
         let content_height = state.frames.len() as f32 * ROW_HEIGHT;
         let height = content_height.min(max_height);
         let max_scroll = content_height - height;
         let scroll_y = state.frame_scroll_y.clamp(0.0, max_scroll);
         let hover = palette.hover;
         let locale = self.locale;
+        let indicator_idle = self
+            .theme
+            .css_var("--affine-placeholder-color")
+            .unwrap_or(palette.text_secondary)
+            .opacity(0.45);
+        let active_drag = state.frame_drag.as_ref().filter(|drag| drag.active);
+        let drop_indicator_y = active_drag.and_then(|drag| {
+            let slot = drag.target_slot?;
+            let source_index = state
+                .frames
+                .iter()
+                .position(|frame| frame.id == drag.source_id)?;
+            (slot != source_index && slot != source_index + 1)
+                .then(|| (slot as f32 * ROW_HEIGHT - scroll_y).clamp(0.0, (height - 2.0).max(0.0)))
+        });
         let rows = state.frames.iter().enumerate().map(|(index, frame)| {
             let id = frame.id.clone();
+            let drag_id = id.clone();
             let label = if frame.title.is_empty() {
                 i18n::editor_edgeless_present_frame_number(locale, &(index + 1))
             } else {
                 frame.title.clone()
+            };
+            let is_dragged = active_drag.is_some_and(|drag| drag.source_id == frame.id);
+            let indicator_color = if is_dragged {
+                palette.brand
+            } else {
+                indicator_idle
             };
             div()
                 .id(("presentation-frame", index))
                 .h(px(ROW_HEIGHT))
                 .w_full()
                 .flex_shrink(0.0)
-                .px(px(8.0))
+                .px(px(4.0))
+                .gap(px(4.0))
                 .rounded(px(4.0))
                 .flex()
                 .items_center()
                 .hover(move |style| style.bg(hover))
                 .tab_index(0)
-                .cursor_pointer()
-                .when(index == state.index, |el| el.bg(hover))
+                .when(readonly, |el| el.cursor_pointer())
+                .when(!readonly, |el| {
+                    el.cursor_grab().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &ui::MouseDownEvent, _, _| {
+                            this.start_presentation_frame_drag(
+                                &drag_id,
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
+                            );
+                        }),
+                    )
+                })
+                .when(index == state.index || is_dragged, |el| el.bg(hover))
                 .snapshot(
                     ui::snap_id!("chrome.edgeless_toolbar.presentation.order_menu.frame.{index}"),
                     Some(ui::snap_id!(
@@ -359,9 +428,37 @@ impl PlaygroundView {
                     )),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if std::mem::take(&mut this.edgeless_presentation.suppress_frame_click)
+                        || this
+                            .edgeless_presentation
+                            .frame_drag
+                            .as_ref()
+                            .is_some_and(|drag| drag.active)
+                    {
+                        return;
+                    }
                     this.editor_focus.focus(window, cx);
                     this.select_presentation_frame(&id, cx);
                 }))
+                .when(!readonly, |el| {
+                    el.child(
+                        div()
+                            .w(px(4.0))
+                            .h(px(12.0))
+                            .mr(px(2.0))
+                            .flex_shrink(0.0)
+                            .rounded(px(1.0))
+                            .bg(indicator_color)
+                            .snapshot(
+                                ui::snap_id!(
+                                    "chrome.edgeless_toolbar.presentation.order_menu.frame.{index}.drag_indicator"
+                                ),
+                                Some(ui::snap_id!(
+                                    "chrome.edgeless_toolbar.presentation.order_menu.frame.{index}"
+                                )),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .min_w(px(0.0))
@@ -370,16 +467,33 @@ impl PlaygroundView {
                         .child(label),
                 )
         });
+        let list_bounds = state.frame_list_bounds.clone();
         div()
             .relative()
             .h(px(height))
             .overflow_hidden()
+            .child(
+                ui::canvas(
+                    move |bounds, _, _| {
+                        list_bounds.set(Some((
+                            f32::from(bounds.origin.x),
+                            f32::from(bounds.origin.y),
+                            f32::from(bounds.size.width),
+                            f32::from(bounds.size.height),
+                        )));
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .on_scroll(cx.listener(move |this, event: &ui::ScrollEvent, _, cx| {
                 let (_, delta) = wheel_delta(event, height);
                 let mut axis =
                     ScrollAxis::new(this.edgeless_presentation.frame_scroll_y, max_scroll);
                 if axis.apply(delta) {
                     this.edgeless_presentation.frame_scroll_y = axis.offset;
+                    this.refresh_presentation_frame_drag_on_scroll();
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -394,19 +508,34 @@ impl PlaygroundView {
                     .flex_col()
                     .children(rows),
             )
-    }
-
-    fn toggle_presentation_size(&mut self, cx: &mut Context<Self>) {
-        let state = &mut self.edgeless_presentation;
-        state.mode = state.mode.toggled();
-        self.center_presentation_frame(self.canvas_rect_cached().1);
-        cx.notify();
+            .when_some(drop_indicator_y, |el, top| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(4.0))
+                        .right(px(4.0))
+                        .top(px(top))
+                        .h(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(palette.brand)
+                        .snapshot(
+                            ui::snap_id!(
+                                "chrome.edgeless_toolbar.presentation.order_menu.drop_indicator"
+                            ),
+                            Some(ui::snap_id!(
+                                "chrome.edgeless_toolbar.presentation.order_menu"
+                            )),
+                        ),
+                )
+            })
     }
 
     fn toggle_presentation_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         let state = &mut self.edgeless_presentation;
         state.menu = (state.menu != Some(menu)).then_some(menu);
         state.frame_scroll_y = 0.0;
+        state.frame_drag = None;
+        state.suppress_frame_click = false;
         cx.notify();
     }
 }
@@ -746,5 +875,686 @@ pub(super) mod tests {
         }
         assert!(count_widths[0] > 0.0);
         assert_eq!(count_widths[0], count_widths[1]);
+    }
+
+    #[test]
+    fn presentation_settings_menu_has_only_two_toggles_and_dense_order_after_hide() {
+        const STRIP: &str = "chrome.edgeless_toolbar.presentation";
+        for (theme, label) in [
+            (PlaygroundTheme::Light, "light"),
+            (PlaygroundTheme::Dark, "dark"),
+        ] {
+            for (width, dense) in [(1280, false), (520, true)] {
+                let platform = HeadlessPlatform::new(width, 420, 1.0);
+                let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+                    crate::register_bundled_fonts(cx).unwrap();
+                });
+                let win = app
+                    .update(|cx| {
+                        cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                            cx.new(|cx| {
+                                let mut view = PlaygroundView::with_options(
+                                    PlaygroundOptions {
+                                        theme,
+                                        mode: PlaygroundMode::Edgeless,
+                                        ..Default::default()
+                                    },
+                                    cx,
+                                );
+                                view.set_document(build_edgeless_toolbar_test_doc(), cx);
+                                view.set_edgeless_camera(-20.0, -40.0, 1.0, cx);
+                                view
+                            })
+                        })
+                    })
+                    .unwrap();
+                let hw = platform.windows().into_iter().next().unwrap();
+                hw.request_frame();
+                app.update(|cx| {
+                    win.update(cx, |view, window, cx| {
+                        view.toggle_presentation(window, cx);
+                        view.toggle_presentation_menu(super::Menu::Settings, cx);
+                    })
+                })
+                .unwrap();
+                hw.request_frame();
+
+                let snap = app
+                    .update(|cx| win.update(cx, |_, window, _| window.frame_snapshot().clone()))
+                    .unwrap();
+                assert!(
+                    snap.elements
+                        .contains_key(&format!("{STRIP}.settings_menu"))
+                );
+                assert!(snap.elements.contains_key(&format!("{STRIP}.black")));
+                assert!(snap.elements.contains_key(&format!("{STRIP}.hide")));
+                assert!(
+                    !snap.elements.contains_key(&format!("{STRIP}.size")),
+                    "Playback Settings must omit Fill screen ({label}, dense={dense})"
+                );
+                let black_y = snap.elements[&format!("{STRIP}.black")].bounds.y;
+                let hide_y = snap.elements[&format!("{STRIP}.hide")].bounds.y;
+                assert!(
+                    black_y < hide_y,
+                    "Black background must precede Hide toolbar"
+                );
+                if dense {
+                    let order_y = snap.elements[&format!("{STRIP}.order")].bounds.y;
+                    assert!(
+                        hide_y < order_y,
+                        "Dense Frame Order ({order_y}) must appear after Hide toolbar ({hide_y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn presentation_frame_order_drag_reorders_undoes_redoes_and_guards_edge_cases() {
+        use blocksuite_playground_doc::schema::BlockSpec;
+        use ui::{
+            KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+            MouseUpEvent, PlatformInput, point, px,
+        };
+
+        const ORDER: &str = "chrome.edgeless_toolbar.presentation.order_menu";
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let platform = HeadlessPlatform::new(640, 420, 1.0);
+            let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+            let win = app
+                .update(|cx| {
+                    cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| {
+                            let mut view = PlaygroundView::with_options(
+                                PlaygroundOptions {
+                                    theme,
+                                    mode: PlaygroundMode::Edgeless,
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                            view.set_document(build_edgeless_toolbar_test_doc(), cx);
+                            view.edit_document(cx, |doc| {
+                                let page = doc.workspace.page_mut(crate::HOME_PAGE_ID).unwrap();
+                                for id in ["frame-outer", "frame-empty"] {
+                                    page.delete_block_subtree("surf", id, 100).unwrap();
+                                }
+                                for (id, title, index, xywh) in [
+                                    ("f-intro", "Intro", "a0", "[0,0,500,320]"),
+                                    ("f-arch", "Architecture", "a1", "[600,0,500,320]"),
+                                    ("f-sum", "Summary", "a2", "[1200,0,500,320]"),
+                                ] {
+                                    page.add_block(
+                                        id,
+                                        BlockSpec::Frame {
+                                            title: title.into(),
+                                            xywh: Some(xywh.into()),
+                                            presentation_index: Some(index.into()),
+                                        },
+                                        Some("surf"),
+                                        None,
+                                        101,
+                                    )
+                                    .unwrap();
+                                }
+                            });
+                            view.set_edgeless_camera(-20.0, -40.0, 1.0, cx);
+                            view
+                        })
+                    })
+                })
+                .unwrap();
+            let hw = platform.windows().into_iter().next().unwrap();
+            hw.request_frame();
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    view.toggle_presentation(window, cx);
+                    view.toggle_presentation_menu(super::Menu::Frames, cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+
+            let snap = || {
+                app.update(|cx| win.update(cx, |_, window, _| window.frame_snapshot().clone()))
+                    .unwrap()
+            };
+            let order_state = || {
+                app.update(|cx| {
+                    win.update(cx, |view, _, _| {
+                        let ids: Vec<String> = view
+                            .edgeless_presentation
+                            .frames
+                            .iter()
+                            .map(|f| f.id.clone())
+                            .collect();
+                        (
+                            ids,
+                            view.edgeless_presentation.index,
+                            view.edgeless_presentation.menu,
+                            view.doc_rev,
+                        )
+                    })
+                })
+                .unwrap()
+            };
+
+            let before_snap = snap();
+            for i in 0..3 {
+                assert!(
+                    before_snap
+                        .elements
+                        .contains_key(&format!("{ORDER}.frame.{i}.drag_indicator")),
+                    "writable row {i} must show drag indicator"
+                );
+            }
+
+            // Drag row 2 ("Summary") to slot 0 (above "Intro").
+            let r0 = before_snap.elements[&format!("{ORDER}.frame.0")].bounds;
+            let r2 = before_snap.elements[&format!("{ORDER}.frame.2")].bounds;
+            let start = point(px(r2.x + 20.0), px(r2.y + r2.height * 0.5));
+            let top_slot = point(px(r0.x + 20.0), px(r0.y + 4.0));
+            hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: top_slot,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+            platform.run_until_parked();
+            hw.request_frame();
+            assert!(
+                snap()
+                    .elements
+                    .contains_key(&format!("{ORDER}.drop_indicator")),
+                "active drag must paint drop insertion indicator"
+            );
+            hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: top_slot,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+            platform.run_until_parked();
+            hw.request_frame();
+
+            let (ids, current_idx, menu_after_drag, rev_after_drag) = order_state();
+            assert_eq!(ids, ["f-sum", "f-intro", "f-arch"]);
+            assert_eq!(current_idx, 1, "active frame Intro tracks its new index");
+            assert!(menu_after_drag == Some(super::Menu::Frames));
+
+            if theme == PlaygroundTheme::Dark {
+                continue;
+            }
+
+            // Undo & Redo round-trip in 1 step.
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    let commit = view.page_mut().unwrap().undo().unwrap().unwrap();
+                    view.did_edgeless_doc_commit(commit, cx);
+                    view.update_presentation_camera(size(px(640.0), px(420.0)));
+                })
+            })
+            .unwrap();
+            assert_eq!(order_state().0, ["f-intro", "f-arch", "f-sum"]);
+            assert_eq!(order_state().1, 0);
+
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    let commit = view.page_mut().unwrap().redo().unwrap().unwrap();
+                    view.did_edgeless_doc_commit(commit, cx);
+                    view.update_presentation_camera(size(px(640.0), px(420.0)));
+                })
+            })
+            .unwrap();
+            assert_eq!(order_state().0, ["f-sum", "f-intro", "f-arch"]);
+            assert_eq!(order_state().1, 1);
+
+            // Escape cancels an active drag without closing the menu or writing to the doc.
+            let rev_before_esc = order_state().3;
+            hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: top_slot,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+            hw.dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse("escape").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+            hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: top_slot,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+            platform.run_until_parked();
+            hw.request_frame();
+            assert_eq!(order_state().0, ["f-sum", "f-intro", "f-arch"]);
+            assert_eq!(order_state().2, Some(super::Menu::Frames));
+            assert_eq!(order_state().3, rev_before_esc);
+
+            // Dropping outside container or onto same slot produces 0 writes.
+            let outside = point(px(10.0), px(10.0));
+            hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: outside,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+            hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: outside,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+            platform.run_until_parked();
+            assert_eq!(order_state().3, rev_before_esc);
+
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    assert!(!view.reorder_presentation_frame("f-sum", 0, cx));
+                    assert!(!view.reorder_presentation_frame("f-sum", 1, cx));
+                    assert!(!view.reorder_presentation_frame("f-sum", 99, cx));
+                })
+            })
+            .unwrap();
+            assert_eq!(order_state().3, rev_before_esc);
+
+            // Short click still jumps to frame and closes menu with 0 writes.
+            let row2_center = point(px(r2.x + r2.width * 0.5), px(r2.y + r2.height * 0.5));
+            hw.simulate_click(row2_center);
+            platform.run_until_parked();
+            hw.request_frame();
+            assert_eq!(order_state().1, 2);
+            assert_eq!(order_state().2, None);
+            assert_eq!(order_state().3, rev_before_esc);
+            assert!(rev_after_drag > 0);
+
+            // Read-only mode hides drag indicators and rejects reorder while keeping click jump.
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    view.set_edgeless_readonly(true, window, cx);
+                    view.toggle_presentation(window, cx);
+                    view.toggle_presentation_menu(super::Menu::Frames, cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+            let ro_snap = snap();
+            assert!(
+                !ro_snap
+                    .elements
+                    .contains_key(&format!("{ORDER}.frame.0.drag_indicator"))
+            );
+            let ro_rev = order_state().3;
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    assert!(!view.reorder_presentation_frame("f-arch", 0, cx));
+                })
+            })
+            .unwrap();
+            assert_eq!(order_state().3, ro_rev);
+            let ro_r0 = ro_snap.elements[&format!("{ORDER}.frame.0")].bounds;
+            hw.simulate_click(point(
+                px(ro_r0.x + ro_r0.width * 0.5),
+                px(ro_r0.y + ro_r0.height * 0.5),
+            ));
+            platform.run_until_parked();
+            hw.request_frame();
+            assert_eq!(order_state().1, 0, "readonly short click still jumps");
+            assert_eq!(order_state().3, ro_rev);
+
+            // Legacy / duplicate presentationIndex values normalize cleanly in 1 transaction.
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    view.set_edgeless_readonly(false, window, cx);
+                    view.edit_document(cx, |doc| {
+                        let page = doc.workspace.page_mut(crate::HOME_PAGE_ID).unwrap();
+                        for id in ["f-sum", "f-intro", "f-arch"] {
+                            page.set_block_prop(
+                                id,
+                                "prop:presentationIndex",
+                                y_octo::SessionValue::Any(y_octo::Any::String("dup".into())),
+                                200,
+                            )
+                            .unwrap();
+                        }
+                    });
+                    if view.edgeless.authoring.tool != super::super::EdgelessTool::Present {
+                        view.toggle_presentation(window, cx);
+                    }
+                    assert!(view.reorder_presentation_frame("f-arch", 0, cx));
+                    assert_eq!(view.edgeless_presentation.frames[0].id, "f-arch");
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn presentation_frame_order_drag_scroll_release_non_ascii_and_escape() {
+        use blocksuite_playground_doc::schema::BlockSpec;
+        use ui::{
+            KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+            MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+            px,
+        };
+
+        const ORDER: &str = "chrome.edgeless_toolbar.presentation.order_menu";
+        let platform = HeadlessPlatform::new(640, 420, 1.0);
+        let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = PlaygroundView::with_options(
+                            PlaygroundOptions {
+                                theme: PlaygroundTheme::Light,
+                                mode: PlaygroundMode::Edgeless,
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                        view.set_document(build_edgeless_toolbar_test_doc(), cx);
+                        view.edit_document(cx, |doc| {
+                            let page = doc.workspace.page_mut(crate::HOME_PAGE_ID).unwrap();
+                            for id in ["frame-outer", "frame-empty"] {
+                                page.delete_block_subtree("surf", id, 100).unwrap();
+                            }
+                            for i in 0..20 {
+                                page.add_block(
+                                    &format!("f-{i:02}"),
+                                    BlockSpec::Frame {
+                                        title: format!("Frame {i:02}"),
+                                        xywh: Some(format!("[{},0,400,260]", i * 440)),
+                                        presentation_index: Some(format!("a{i:02}")),
+                                    },
+                                    Some("surf"),
+                                    None,
+                                    101 + i as u64,
+                                )
+                                .unwrap();
+                            }
+                        });
+                        view.set_edgeless_camera(-20.0, -40.0, 1.0, cx);
+                        view
+                    })
+                })
+            })
+            .unwrap();
+        let hw = platform.windows().into_iter().next().unwrap();
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.toggle_presentation(window, cx);
+                view.toggle_presentation_menu(super::Menu::Frames, cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        let snap = || {
+            app.update(|cx| win.update(cx, |_, window, _| window.frame_snapshot().clone()))
+                .unwrap()
+        };
+        let frame_ids = || {
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    view.edgeless_presentation
+                        .frames
+                        .iter()
+                        .map(|f| f.id.clone())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap()
+        };
+
+        // 1. Scroll 90px down during an active drag and release in place -> drops into scrolled slot.
+        let s0 = snap();
+        let r0 = s0.elements[&format!("{ORDER}.frame.0")].bounds;
+        let r1 = s0.elements[&format!("{ORDER}.frame.1")].bounds;
+        let p0 = point(px(r0.x + 20.0), px(r0.y + r0.height * 0.5));
+        let p_active = point(px(r1.x + 20.0), px(r1.y + r1.height * 0.5));
+        hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: p0,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: p_active,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+        hw.dispatch_input(PlatformInput::Scroll(ScrollEvent {
+            position: p_active,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-90.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        }));
+        platform.run_until_parked();
+        hw.request_frame();
+        hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: p_active,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+        platform.run_until_parked();
+        hw.request_frame();
+
+        let ids_after_scroll_drop = frame_ids();
+        let new_pos = ids_after_scroll_drop
+            .iter()
+            .position(|id| id == "f-00")
+            .unwrap();
+        assert!(
+            new_pos >= 3,
+            "scrolling 90px down during drag must advance drop slot (got pos={new_pos})"
+        );
+
+        // 2. Last Move inside list, MouseUp outside list -> cancels with 0 writes.
+        let rev_before_out = app
+            .update(|cx| win.update(cx, |view, _, _| view.doc_rev))
+            .unwrap();
+        let s1 = snap();
+        let first_visible = s1.elements[&format!("{ORDER}.frame.3")].bounds;
+        let next_visible = s1.elements[&format!("{ORDER}.frame.4")].bounds;
+        hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(
+                px(first_visible.x + 20.0),
+                px(first_visible.y + first_visible.height * 0.5),
+            ),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(
+                px(next_visible.x + 20.0),
+                px(next_visible.y + next_visible.height * 0.5),
+            ),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+        hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(12.0), px(12.0)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+        platform.run_until_parked();
+        assert_eq!(
+            app.update(|cx| win.update(cx, |view, _, _| view.doc_rev))
+                .unwrap(),
+            rev_before_out,
+            "MouseUp outside list bounds must not commit stale target_slot"
+        );
+
+        // 3. Sub-threshold (<4px) move + Escape + same-row MouseUp must not jump or close menu;
+        //    cross-row Escape + MouseUp must clear suppress_frame_click.
+        let (idx_before_esc, _) = app
+            .update(|cx| {
+                win.update(cx, |view, _, _| {
+                    (
+                        view.edgeless_presentation.index,
+                        view.edgeless_presentation.menu,
+                    )
+                })
+            })
+            .unwrap();
+        let row_target = s1.elements[&format!("{ORDER}.frame.5")].bounds;
+        let row_down = point(
+            px(row_target.x + 20.0),
+            px(row_target.y + row_target.height * 0.5),
+        );
+        hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: row_down,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        hw.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(row_down.x, row_down.y + px(2.0)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+        hw.dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: row_down,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+        platform.run_until_parked();
+        hw.request_frame();
+        app.update(|cx| {
+            win.update(cx, |view, _, _| {
+                assert_eq!(
+                    view.edgeless_presentation.index, idx_before_esc,
+                    "sub-threshold Escape + same-row release must not jump frame"
+                );
+                assert_eq!(view.edgeless_presentation.menu, Some(super::Menu::Frames));
+                assert!(!view.edgeless_presentation.suppress_frame_click);
+            })
+        })
+        .unwrap();
+
+        // Cross-row Escape + release on another row must clear suppress_frame_click.
+        hw.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: row_down,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        hw.dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        hw.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(
+                px(first_visible.x + 20.0),
+                px(first_visible.y + first_visible.height * 0.5),
+            ),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+        platform.run_until_parked();
+        app.update(|cx| {
+            win.update(cx, |view, _, _| {
+                assert!(
+                    !view.edgeless_presentation.suppress_frame_click,
+                    "cross-row Escape release must clear suppress_frame_click"
+                );
+            })
+        })
+        .unwrap();
+
+        // 4. Non-ASCII legacy presentationIndex ("a中", "b00") normalizes without panic and undoes in 1 step.
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.edit_document(cx, |doc| {
+                    let page = doc.workspace.page_mut(crate::HOME_PAGE_ID).unwrap();
+                    for i in 0..20 {
+                        page.delete_block_subtree("surf", &format!("f-{i:02}"), 300)
+                            .unwrap();
+                    }
+                    for (id, title, index, x) in [
+                        ("f-zh", "First", "a中", 0),
+                        ("f-ascii", "Second", "b00", 500),
+                    ] {
+                        page.add_block(
+                            id,
+                            BlockSpec::Frame {
+                                title: title.into(),
+                                xywh: Some(format!("[{x},0,400,260]")),
+                                presentation_index: Some(index.into()),
+                            },
+                            Some("surf"),
+                            None,
+                            301,
+                        )
+                        .unwrap();
+                    }
+                });
+                if view.edgeless.authoring.tool != super::super::EdgelessTool::Present {
+                    view.toggle_presentation(window, cx);
+                }
+                assert!(view.reorder_presentation_frame("f-ascii", 0, cx));
+                let reordered: Vec<&str> = view
+                    .edgeless_presentation
+                    .frames
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect();
+                assert_eq!(reordered, ["f-ascii", "f-zh"]);
+                let commit = view.page_mut().unwrap().undo().unwrap().unwrap();
+                view.did_edgeless_doc_commit(commit, cx);
+                view.update_presentation_camera(size(px(640.0), px(420.0)));
+                let restored: Vec<&str> = view
+                    .edgeless_presentation
+                    .frames
+                    .iter()
+                    .map(|f| f.id.as_str())
+                    .collect();
+                assert_eq!(restored, ["f-zh", "f-ascii"]);
+            })
+        })
+        .unwrap();
     }
 }

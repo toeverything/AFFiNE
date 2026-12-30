@@ -1,10 +1,29 @@
 use blocksuite_editor::i18n::Key;
+use blocksuite_playground_doc::{
+    DocError, DocResult,
+    fractional_index::{generate_key_between, generate_n_keys_between},
+    read::PageSnapshot,
+};
 use ui::{AnyElement, Context, Pixels, Size, Window, div, prelude::*, px};
+use y_octo::{Any, SessionValue};
 
 use super::{
     EdgelessTool, NavigatorMode, PresentationFrame, presentation_frames, presentation_mask,
 };
 use crate::{PlaygroundMode, PlaygroundView, theme::Palette};
+
+pub(super) const FRAME_ORDER_ROW_HEIGHT: f32 = 30.0;
+const FRAME_DRAG_THRESHOLD_PX: f32 = 4.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FrameOrderDrag {
+    pub(super) source_id: String,
+    pub(super) start_y: f32,
+    pub(super) last_x: f32,
+    pub(super) last_y: f32,
+    pub(super) active: bool,
+    pub(super) target_slot: Option<usize>,
+}
 
 #[derive(Default)]
 pub(crate) struct Presentation {
@@ -19,9 +38,12 @@ pub(crate) struct Presentation {
     pub(super) hide_toolbar: bool,
     pub(super) menu: Option<Menu>,
     pub(super) frame_scroll_y: f32,
+    pub(super) frame_drag: Option<FrameOrderDrag>,
+    pub(super) suppress_frame_click: bool,
+    pub(super) frame_list_bounds: std::rc::Rc<std::cell::Cell<Option<(f32, f32, f32, f32)>>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
     Frames,
     Settings,
@@ -178,6 +200,8 @@ impl PlaygroundView {
         state.revision = None;
         state.viewport = None;
         state.menu = None;
+        state.frame_drag = None;
+        state.suppress_frame_click = false;
     }
 
     pub(super) fn stop_presentation(&mut self, cx: &mut Context<Self>) {
@@ -191,6 +215,11 @@ impl PlaygroundView {
     pub(super) fn dismiss_presentation(&mut self, cx: &mut Context<Self>) -> bool {
         if self.edgeless.authoring.tool != EdgelessTool::Present {
             return false;
+        }
+        if self.edgeless_presentation.frame_drag.take().is_some() {
+            self.edgeless_presentation.suppress_frame_click = true;
+            cx.notify();
+            return true;
         }
         if self.is_presentation_fullscreen() || self.edgeless_presentation.menu.is_none() {
             self.stop_presentation(cx);
@@ -302,9 +331,153 @@ impl PlaygroundView {
     }
 
     pub(crate) fn close_presentation_menu(&mut self, cx: &mut Context<Self>) {
-        if self.edgeless_presentation.menu.take().is_some() {
+        let state = &mut self.edgeless_presentation;
+        let cleared_drag = state.frame_drag.take().is_some();
+        state.suppress_frame_click = false;
+        if state.menu.take().is_some() || cleared_drag {
             cx.notify();
         }
+    }
+
+    fn presentation_frame_drop_slot(&self, x: f32, y: f32) -> Option<usize> {
+        let (left, top, width, height) = self.edgeless_presentation.frame_list_bounds.get()?;
+        let inside_x = x >= left - 24.0 && x <= left + width + 24.0;
+        let inside_y = y >= top && y <= top + height;
+        if !(inside_x && inside_y) {
+            return None;
+        }
+        let frame_count = self.edgeless_presentation.frames.len();
+        let max_scroll = (frame_count as f32 * FRAME_ORDER_ROW_HEIGHT - height).max(0.0);
+        let scroll_y = self
+            .edgeless_presentation
+            .frame_scroll_y
+            .clamp(0.0, max_scroll);
+        let rel_y = (y - top + scroll_y).max(0.0);
+        Some(((rel_y / FRAME_ORDER_ROW_HEIGHT).round() as usize).min(frame_count))
+    }
+
+    pub(super) fn start_presentation_frame_drag(&mut self, source_id: &str, x: f32, y: f32) {
+        if self.is_edgeless_write_readonly() {
+            return;
+        }
+        self.edgeless_presentation.suppress_frame_click = false;
+        self.edgeless_presentation.frame_drag = Some(FrameOrderDrag {
+            source_id: source_id.to_string(),
+            start_y: y,
+            last_x: x,
+            last_y: y,
+            active: false,
+            target_slot: None,
+        });
+    }
+
+    pub(super) fn update_presentation_frame_drag(
+        &mut self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let (was_active, prev_slot, now_active) = {
+            let Some(drag) = self.edgeless_presentation.frame_drag.as_mut() else {
+                return;
+            };
+            let was_active = drag.active;
+            let prev_slot = drag.target_slot;
+            drag.last_x = x;
+            drag.last_y = y;
+            if !drag.active && (y - drag.start_y).abs() >= FRAME_DRAG_THRESHOLD_PX {
+                drag.active = true;
+            }
+            (was_active, prev_slot, drag.active)
+        };
+        let next_slot = now_active
+            .then(|| self.presentation_frame_drop_slot(x, y))
+            .flatten();
+        if let Some(drag) = self.edgeless_presentation.frame_drag.as_mut() {
+            drag.target_slot = next_slot;
+        }
+        if now_active != was_active || next_slot != prev_slot {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn refresh_presentation_frame_drag_on_scroll(&mut self) {
+        let Some((x, y)) = self
+            .edgeless_presentation
+            .frame_drag
+            .as_ref()
+            .filter(|drag| drag.active)
+            .map(|drag| (drag.last_x, drag.last_y))
+        else {
+            return;
+        };
+        let slot = self.presentation_frame_drop_slot(x, y);
+        if let Some(drag) = self.edgeless_presentation.frame_drag.as_mut() {
+            drag.target_slot = slot;
+        }
+    }
+
+    pub(super) fn finish_presentation_frame_drag(
+        &mut self,
+        release_pos: Option<(f32, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.edgeless_presentation.frame_drag.take() else {
+            self.edgeless_presentation.suppress_frame_click = false;
+            return;
+        };
+        if !drag.active {
+            return;
+        }
+        if let Some((x, y)) = release_pos
+            && let Some(slot) = self.presentation_frame_drop_slot(x, y)
+        {
+            self.reorder_presentation_frame(&drag.source_id, slot, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reorder_presentation_frame(
+        &mut self,
+        source_id: &str,
+        target_slot: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_edgeless_write_readonly() {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let Ok(Some(updates)) = frame_order_updates_by_slot(snapshot, source_id, target_slot)
+        else {
+            return false;
+        };
+        let now_ms = self.now_ms(cx).max(0.0) as u64;
+        let commit = self
+            .page_mut()
+            .ok()
+            .and_then(|page| {
+                page.structural_edit(now_ms, |page| {
+                    for (id, index) in &updates {
+                        page.set_block_prop(
+                            id,
+                            "prop:presentationIndex",
+                            SessionValue::Any(Any::String(index.clone())),
+                            now_ms,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .ok()
+            })
+            .flatten();
+        let Some(commit) = commit else {
+            return false;
+        };
+        self.did_edgeless_doc_commit(commit, cx);
+        self.sync_presentation_frames();
+        true
     }
 
     pub(crate) fn presentation_controls(
@@ -344,6 +517,49 @@ impl PlaygroundView {
 
 // Source: PresentationIcon in @blocksuite/icons 2.2.17.
 pub const PRESENTATION_ICON: &[u8] = crate::theme::icons::PRESENTATION.svg.as_bytes();
+
+fn frame_order_updates_by_slot(
+    snapshot: &PageSnapshot,
+    source_id: &str,
+    target_slot: usize,
+) -> DocResult<Option<Vec<(String, String)>>> {
+    let mut frames = presentation_frames(snapshot);
+    let Some(from) = frames.iter().position(|frame| frame.id == source_id) else {
+        return Ok(None);
+    };
+    if target_slot > frames.len() || target_slot == from || target_slot == from + 1 {
+        return Ok(None);
+    }
+    let to = target_slot - usize::from(from < target_slot);
+    let frame = frames.remove(from);
+    let key = |frame: &PresentationFrame| {
+        snapshot
+            .block(&frame.id)?
+            .props
+            .get("prop:presentationIndex")?
+            .as_str()
+            .filter(|key| !key.is_empty() && key.is_ascii())
+    };
+    let lower = to.checked_sub(1).and_then(|index| frames.get(index));
+    let upper = frames.get(to);
+    let lo = lower.and_then(key);
+    let hi = upper.and_then(key);
+    let updates = if (lower.is_none() || lo.is_some())
+        && (upper.is_none() || hi.is_some())
+        && let Ok(index) = generate_key_between(lo, hi)
+    {
+        vec![(frame.id, index)]
+    } else {
+        frames.insert(to, frame);
+        generate_n_keys_between(None, None, frames.len())
+            .map_err(DocError::InvalidState)?
+            .into_iter()
+            .zip(frames)
+            .map(|(index, frame)| (frame.id, index))
+            .collect()
+    };
+    Ok(Some(updates))
+}
 
 #[cfg(test)]
 mod tests {
