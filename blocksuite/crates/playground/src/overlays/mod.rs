@@ -1260,14 +1260,23 @@ mod tests {
             filtered_items.len() as f32 * SLASH_ITEM_HEIGHT
         );
         for item in &SLASH_ITEMS {
-            assert!(
-                !item
+            if matches!(item.group, "Align" | "Style") {
+                assert!(
+                    item.description.is_none(),
+                    "slash item {} in group {} must omit description to match Web 0.27.5",
+                    item.id,
+                    item.group
+                );
+            } else {
+                let desc = item
                     .description
-                    .t(blocksuite_editor::i18n::Locale::En)
-                    .is_empty(),
-                "slash item {} must have a description",
-                item.id
-            );
+                    .unwrap_or_else(|| panic!("slash item {} must have a description", item.id));
+                assert!(
+                    !desc.t(blocksuite_editor::i18n::Locale::En).is_empty(),
+                    "slash item {} must have a non-empty description",
+                    item.id
+                );
+            }
         }
     }
 

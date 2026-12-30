@@ -23,7 +23,7 @@ pub struct SlashItem {
     pub id: &'static str,
     /// The shown title; the menu filter matches it in the shown locale.
     pub title: Key,
-    pub description: Key,
+    pub description: Option<Key>,
     /// Stable group id; [`slash_group_title`] gives the shown group header.
     pub group: &'static str,
     /// Name of the generated icon in `ui-tokens`.
@@ -40,7 +40,7 @@ pub struct SlashItem {
 const fn slash_item(
     id: &'static str,
     title: Key,
-    description: Key,
+    description: Option<Key>,
     group: &'static str,
     icon: &'static str,
     keywords: &'static [&'static str],
@@ -74,7 +74,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "text",
         Key::EditorSlashMenuText,
-        Key::EditorSlashMenuTextDescription,
+        Some(Key::EditorSlashMenuTextDescription),
         "Basic",
         "TextIcon",
         &[],
@@ -85,7 +85,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "h1",
         Key::EditorSlashMenuHeading1,
-        Key::EditorSlashMenuHeading1Description,
+        Some(Key::EditorSlashMenuHeading1Description),
         "Basic",
         "Heading1Icon",
         &["h1", "heading1", "title"],
@@ -96,7 +96,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "h2",
         Key::EditorSlashMenuHeading2,
-        Key::EditorSlashMenuHeading2Description,
+        Some(Key::EditorSlashMenuHeading2Description),
         "Basic",
         "Heading2Icon",
         &["h2", "heading2"],
@@ -107,7 +107,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "h3",
         Key::EditorSlashMenuHeading3,
-        Key::EditorSlashMenuHeading3Description,
+        Some(Key::EditorSlashMenuHeading3Description),
         "Basic",
         "Heading3Icon",
         &["h3", "heading3"],
@@ -118,7 +118,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "h4",
         Key::EditorSlashMenuHeading4,
-        Key::EditorSlashMenuHeading4Description,
+        Some(Key::EditorSlashMenuHeading4Description),
         "Basic",
         "Heading4Icon",
         &["h4", "heading4"],
@@ -129,7 +129,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "h5",
         Key::EditorSlashMenuHeading5,
-        Key::EditorSlashMenuHeading5Description,
+        Some(Key::EditorSlashMenuHeading5Description),
         "Basic",
         "Heading5Icon",
         &["h5", "heading5"],
@@ -140,7 +140,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "h6",
         Key::EditorSlashMenuHeading6,
-        Key::EditorSlashMenuHeading6Description,
+        Some(Key::EditorSlashMenuHeading6Description),
         "Basic",
         "Heading6Icon",
         &["h6", "heading6"],
@@ -151,7 +151,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "code",
         Key::EditorSlashMenuCodeBlock,
-        Key::EditorSlashMenuCodeBlockDescription,
+        Some(Key::EditorSlashMenuCodeBlockDescription),
         "Basic",
         "CodeBlockIcon",
         &["snippet", "pre"],
@@ -162,7 +162,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "quote",
         Key::EditorSlashMenuQuote,
-        Key::EditorSlashMenuQuoteDescription,
+        Some(Key::EditorSlashMenuQuoteDescription),
         "Basic",
         "QuoteIcon",
         &["blockquote"],
@@ -173,7 +173,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "divider",
         Key::EditorSlashMenuDivider,
-        Key::EditorSlashMenuDividerDescription,
+        Some(Key::EditorSlashMenuDividerDescription),
         "Basic",
         "DividerIcon",
         &["hr", "line", "separator"],
@@ -184,7 +184,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "inline_equation",
         Key::EditorSlashMenuInlineEquation,
-        Key::EditorSlashMenuInlineEquationDescription,
+        Some(Key::EditorSlashMenuInlineEquationDescription),
         "Basic",
         "TeXIcon",
         &[
@@ -203,7 +203,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "callout",
         Key::EditorSlashMenuCallout,
-        Key::EditorSlashMenuCalloutDescription,
+        Some(Key::EditorSlashMenuCalloutDescription),
         "Basic",
         icons::FONT.name,
         &["callout", "note", "info", "tip"],
@@ -215,7 +215,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "bulleted",
         Key::EditorSlashMenuBulletedList,
-        Key::EditorSlashMenuBulletedListDescription,
+        Some(Key::EditorSlashMenuBulletedListDescription),
         "List",
         "BulletedListIcon",
         &["ul"],
@@ -226,7 +226,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "numbered",
         Key::EditorSlashMenuNumberedList,
-        Key::EditorSlashMenuNumberedListDescription,
+        Some(Key::EditorSlashMenuNumberedListDescription),
         "List",
         "NumberedListIcon",
         &["ol", "ordered"],
@@ -237,7 +237,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "todo",
         Key::EditorSlashMenuToDoList,
-        Key::EditorSlashMenuToDoListDescription,
+        Some(Key::EditorSlashMenuToDoListDescription),
         "List",
         "CheckBoxCheckLinearIcon",
         &["todo", "task", "checkbox"],
@@ -249,7 +249,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "align_left",
         Key::EditorCommonAlignLeft,
-        Key::EditorSlashMenuAlignLeftDescription,
+        None,
         "Align",
         icons::TEXT_ALIGN_LEFT.name,
         &["align", "left"],
@@ -260,7 +260,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "align_center",
         Key::EditorCommonAlignCenter,
-        Key::EditorSlashMenuAlignCenterDescription,
+        None,
         "Align",
         icons::TEXT_ALIGN_CENTER.name,
         &["align", "center", "middle"],
@@ -271,7 +271,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "align_right",
         Key::EditorCommonAlignRight,
-        Key::EditorSlashMenuAlignRightDescription,
+        None,
         "Align",
         icons::TEXT_ALIGN_RIGHT.name,
         &["align", "right"],
@@ -283,7 +283,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "style_bold",
         Key::EditorCommonBold,
-        Key::EditorSlashMenuBoldDescription,
+        None,
         "Style",
         "BoldIcon",
         &["bold", "strong", "style"],
@@ -294,7 +294,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "style_italic",
         Key::EditorCommonItalic,
-        Key::EditorSlashMenuItalicDescription,
+        None,
         "Style",
         "ItalicIcon",
         &["italic", "em", "style"],
@@ -305,7 +305,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "style_underline",
         Key::EditorCommonUnderline,
-        Key::EditorSlashMenuUnderlineDescription,
+        None,
         "Style",
         "UnderLineIcon",
         &["underline", "style"],
@@ -316,7 +316,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "style_strike",
         Key::EditorCommonStrikethrough,
-        Key::EditorSlashMenuStrikethroughDescription,
+        None,
         "Style",
         "StrikeThroughIcon",
         &["strike", "strikethrough", "style"],
@@ -328,7 +328,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "new_doc",
         Key::EditorSlashMenuNewDoc,
-        Key::EditorSlashMenuNewDocDescription,
+        Some(Key::EditorSlashMenuNewDocDescription),
         "Page",
         icons::PLUS.name,
         &["subpage", "newdoc", "page"],
@@ -339,7 +339,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "linked_doc",
         Key::EditorSlashMenuLinkedDoc,
-        Key::EditorSlashMenuLinkedDocDescription,
+        Some(Key::EditorSlashMenuLinkedDocDescription),
         "Page",
         "LinkedPageIcon",
         &["linkedpage", "at", "mention", "doc", "dual link"],
@@ -351,7 +351,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "table",
         Key::EditorSlashMenuTable,
-        Key::EditorSlashMenuTableDescription,
+        Some(Key::EditorSlashMenuTableDescription),
         "Content & Media",
         icons::TABLE.name,
         &["grid", "rows", "columns"],
@@ -362,7 +362,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "image",
         Key::EditorSlashMenuImage,
-        Key::EditorSlashMenuImageDescription,
+        Some(Key::EditorSlashMenuImageDescription),
         "Content & Media",
         "ImageIcon",
         &["photo", "picture", "img"],
@@ -373,7 +373,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "link",
         Key::EditorCommonLink,
-        Key::EditorSlashMenuLinkDescription,
+        Some(Key::EditorSlashMenuLinkDescription),
         "Content & Media",
         "LinkIcon",
         &["bookmark", "url", "embed"],
@@ -384,7 +384,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "attachment",
         Key::EditorSlashMenuAttachment,
-        Key::EditorSlashMenuAttachmentDescription,
+        Some(Key::EditorSlashMenuAttachmentDescription),
         "Content & Media",
         icons::FILE.name,
         &["file", "upload"],
@@ -395,7 +395,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "pdf",
         Key::EditorSlashMenuPdf,
-        Key::EditorSlashMenuPdfDescription,
+        Some(Key::EditorSlashMenuPdfDescription),
         "Content & Media",
         icons::EXPORT_TO_PDF.name,
         &["pdf", "document", "file"],
@@ -406,7 +406,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "embed_iframe",
         Key::EditorSlashMenuEmbed,
-        Key::EditorSlashMenuEmbedDescription,
+        Some(Key::EditorSlashMenuEmbedDescription),
         "Content & Media",
         icons::EMBED.name,
         &["embed", "iframe", "web"],
@@ -417,7 +417,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "embed_youtube",
         Key::EditorSlashMenuYoutube,
-        Key::EditorSlashMenuYoutubeDescription,
+        Some(Key::EditorSlashMenuYoutubeDescription),
         "Content & Media",
         icons::YOUTUBE_DUOTONE.name,
         &["youtube", "video", "embed"],
@@ -428,7 +428,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "embed_github",
         Key::EditorSlashMenuGithub,
-        Key::EditorSlashMenuGithubDescription,
+        Some(Key::EditorSlashMenuGithubDescription),
         "Content & Media",
         icons::GITHUB_DUOTONE.name,
         &["github", "repo", "pr", "issue", "embed"],
@@ -439,7 +439,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "embed_figma",
         Key::EditorSlashMenuFigma,
-        Key::EditorSlashMenuFigmaDescription,
+        Some(Key::EditorSlashMenuFigmaDescription),
         "Content & Media",
         icons::FIGMA_DUOTONE.name,
         &["figma", "design", "embed"],
@@ -450,7 +450,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "embed_loom",
         Key::EditorSlashMenuLoom,
-        Key::EditorSlashMenuLoomDescription,
+        Some(Key::EditorSlashMenuLoomDescription),
         "Content & Media",
         icons::LOOM_LOGO_DUOTONE.name,
         &["loom", "video", "embed"],
@@ -461,7 +461,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "equation",
         Key::EditorSlashMenuEquation,
-        Key::EditorSlashMenuEquationDescription,
+        Some(Key::EditorSlashMenuEquationDescription),
         "Content & Media",
         "TeXIcon",
         &[
@@ -480,7 +480,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "edgeless_frame",
         Key::EditorSlashMenuFrame,
-        Key::EditorSlashMenuFrameDescription,
+        Some(Key::EditorSlashMenuFrameDescription),
         "Edgeless Element",
         "FrameIcon",
         &["frame", "surface", "edgeless"],
@@ -491,7 +491,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "edgeless_mindmap",
         Key::EditorSlashMenuMindMap,
-        Key::EditorSlashMenuMindMapDescription,
+        Some(Key::EditorSlashMenuMindMapDescription),
         "Edgeless Element",
         "MindmapIcon",
         &["mindmap", "mind", "map", "edgeless"],
@@ -503,7 +503,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "date_today",
         Key::EditorCommonToday,
-        Key::EditorSlashMenuTodayDescription,
+        Some(Key::EditorSlashMenuTodayDescription),
         "Date",
         "TodayIcon",
         &["date", "today"],
@@ -514,7 +514,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "date_tomorrow",
         Key::EditorCommonTomorrow,
-        Key::EditorSlashMenuTomorrowDescription,
+        Some(Key::EditorSlashMenuTomorrowDescription),
         "Date",
         "TomorrowIcon",
         &["date", "tomorrow"],
@@ -525,7 +525,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "date_yesterday",
         Key::EditorCommonYesterday,
-        Key::EditorSlashMenuYesterdayDescription,
+        Some(Key::EditorSlashMenuYesterdayDescription),
         "Date",
         "YesterdayIcon",
         &["date", "yesterday"],
@@ -536,7 +536,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "date_now",
         Key::EditorSlashMenuNow,
-        Key::EditorSlashMenuNowDescription,
+        Some(Key::EditorSlashMenuNowDescription),
         "Date",
         "NowIcon",
         &["date", "now", "time"],
@@ -548,7 +548,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "database",
         Key::EditorSlashMenuTableView,
-        Key::EditorSlashMenuTableViewDescription,
+        Some(Key::EditorSlashMenuTableViewDescription),
         "Database",
         icons::DATABASE_TABLE_VIEW.name,
         &["database", "table view", "db"],
@@ -559,7 +559,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "database_calendar",
         Key::EditorSlashMenuCalendarView,
-        Key::EditorSlashMenuCalendarViewDescription,
+        Some(Key::EditorSlashMenuCalendarViewDescription),
         "Database",
         icons::TODAY.name,
         &["database", "calendar", "db"],
@@ -570,7 +570,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "database_kanban",
         Key::EditorSlashMenuKanbanView,
-        Key::EditorSlashMenuKanbanViewDescription,
+        Some(Key::EditorSlashMenuKanbanViewDescription),
         "Database",
         icons::DATABASE_KANBAN_VIEW.name,
         &["database", "kanban", "board", "db"],
@@ -582,7 +582,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "action_move_up",
         Key::EditorSlashMenuMoveUp,
-        Key::EditorSlashMenuMoveUpDescription,
+        Some(Key::EditorSlashMenuMoveUpDescription),
         "Actions",
         "ArrowUpBigIcon",
         &["move", "up", "reorder"],
@@ -593,7 +593,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "action_move_down",
         Key::EditorSlashMenuMoveDown,
-        Key::EditorSlashMenuMoveDownDescription,
+        Some(Key::EditorSlashMenuMoveDownDescription),
         "Actions",
         "ArrowDownBigIcon",
         &["move", "down", "reorder"],
@@ -604,7 +604,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "action_copy",
         Key::EditorCommonCopy,
-        Key::EditorSlashMenuCopyDescription,
+        Some(Key::EditorSlashMenuCopyDescription),
         "Actions",
         "CopyIcon",
         &["copy"],
@@ -615,7 +615,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "action_duplicate",
         Key::EditorCommonDuplicate,
-        Key::EditorSlashMenuDuplicateDescription,
+        Some(Key::EditorSlashMenuDuplicateDescription),
         "Actions",
         icons::DUAL_LINK.name,
         &["duplicate", "clone"],
@@ -626,7 +626,7 @@ pub const SLASH_ITEMS: [SlashItem; 49] = [
     slash_item(
         "action_delete",
         Key::EditorCommonDelete,
-        Key::EditorSlashMenuDeleteDescription,
+        Some(Key::EditorSlashMenuDeleteDescription),
         "Actions",
         "DeleteIcon",
         &["delete", "remove"],
@@ -720,7 +720,10 @@ impl SlashEntry {
                 (SlashCommand::Date(kind), Some((utc_ms, offset))) => {
                     format_slash_date(utc_ms, offset, kind).into()
                 }
-                _ => item.description.t(context.locale).into(),
+                _ => item
+                    .description
+                    .map_or("", |key| key.t(context.locale))
+                    .into(),
             },
             Self::Submenu { description, .. } => description.t(context.locale).into(),
             Self::SurfaceRef(_) => "".into(),
@@ -808,6 +811,47 @@ mod icon_tests {
         ] {
             let item = slash_item_by_id(id).unwrap();
             assert_eq!(icons::icon_by_name(item.icon), Some(&icon), "{id}");
+        }
+    }
+
+    #[test]
+    fn align_and_style_items_omit_description_matching_web_0275() {
+        let no_desc_ids = [
+            "align_left",
+            "align_center",
+            "align_right",
+            "style_bold",
+            "style_italic",
+            "style_underline",
+            "style_strike",
+        ];
+        let ctx = SlashContext::default();
+        for item in &SLASH_ITEMS {
+            if no_desc_ids.contains(&item.id) {
+                assert_eq!(item.description, None, "{} must omit description", item.id);
+                assert_eq!(SlashEntry::Item(item).description(&ctx), "", "{}", item.id);
+            } else {
+                let key = item
+                    .description
+                    .unwrap_or_else(|| panic!("{} must keep description", item.id));
+                assert!(!key.t(Locale::En).is_empty(), "{}", item.id);
+                assert!(
+                    !SlashEntry::Item(item).description(&ctx).is_empty(),
+                    "{}",
+                    item.id
+                );
+            }
+        }
+        // Actions keep their Web 0.27.5 descriptions.
+        for id in [
+            "action_move_up",
+            "action_move_down",
+            "action_copy",
+            "action_duplicate",
+            "action_delete",
+        ] {
+            let item = slash_item_by_id(id).unwrap();
+            assert!(item.description.is_some(), "{id} must retain description");
         }
     }
 }

@@ -503,15 +503,17 @@ impl Overlays {
                                     .text_color(palette.text_primary)
                                     .child(item.title.t(locale)),
                             )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_size(px(TYPOGRAPHY.font_xs_px))
-                                    .line_height(px(15.0))
-                                    .text_color(palette.text_secondary)
-                                    .child(item.description.t(locale)),
-                            ),
+                            .when_some(item.description, |text, desc| {
+                                text.child(
+                                    div()
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_size(px(TYPOGRAPHY.font_xs_px))
+                                        .line_height(px(15.0))
+                                        .text_color(palette.text_secondary)
+                                        .child(desc.t(locale)),
+                                )
+                            }),
                     ),
                 );
             }
