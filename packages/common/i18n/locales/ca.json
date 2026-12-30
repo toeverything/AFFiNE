@@ -841,7 +841,6 @@
   "shell.calendar.weekdays.wed": "Dc",
   "shell.delete_doc.description": "{title} es mourà a la paperera",
   "shell.delete_docs.description": "{count} documents es mouran a la paperera",
-  "shell.delete_docs.permanent_description": "Aquests {count} documents se suprimiran permanentment. Aquesta acció no es pot desfer.",
   "shell.delete_docs.permanent_single_description": "Un cop esborrat, no podràs refer-ho. Confirmes?",
   "shell.delete_docs.title": "Vols suprimir {count} documents?",
   "shell.doc_meta.created": "Creat {date}",

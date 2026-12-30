@@ -482,7 +482,6 @@
   "shell.calendar.weekdays.wed": "ons.",
   "shell.delete_doc.description": "{title} flyttes til papirkurven",
   "shell.delete_docs.description": "{count} dokumenter flyttes til papirkurven",
-  "shell.delete_docs.permanent_description": "Disse {count} dokumenter bliver slettet permanent. Denne handling kan ikke fortrydes.",
   "shell.delete_docs.permanent_single_description": "Når du har slettet, kan du ikke fortryde denne handling. Bekræfter du?",
   "shell.delete_docs.title": "Slet {count} dokumenter?",
   "shell.doc_meta.created": "Oprettet {date}",

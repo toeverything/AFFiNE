@@ -285,7 +285,10 @@ fn restore_survives_external_archive_revision_bump_without_deadlocking() {
     app.run_until_parked();
 
     let snap = frame(&app);
-    assert!(text_of(&snap, "desktop.settings.backup.notice").contains("Alpha Archive"));
+    assert_eq!(
+        text_of(&snap, "desktop.settings.backup.notice"),
+        "Workspace enabled successfully"
+    );
     assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Gamma Archive"));
     assert!(text_of(&snap, "desktop.settings.backup.item.1").contains("Beta Archive"));
     assert!(snap.elements["desktop.settings.backup.item.0"].interactive);
@@ -323,7 +326,10 @@ fn restore_across_settings_page_switch_resolves_cleanly_with_single_reload() {
 
     assert_eq!(port.0.borrow().list_calls, calls_before + 1);
     let snap = frame(&app);
-    assert!(text_of(&snap, "desktop.settings.backup.notice").contains("Alpha Archive"));
+    assert_eq!(
+        text_of(&snap, "desktop.settings.backup.notice"),
+        "Workspace enabled successfully"
+    );
     assert!(text_of(&snap, "desktop.settings.backup.item.0").contains("Beta Archive"));
     assert!(snap.elements["desktop.settings.backup.item.0"].interactive);
 }
@@ -340,10 +346,30 @@ fn open_delete_prompt_defers_archive_revision_reload_until_confirm_completes() {
 
     choose_row_action(&app, "delete");
     app.run_until_parked();
+    let confirm_snap = frame(&app);
     assert!(
-        frame(&app)
+        confirm_snap
             .elements
             .contains_key("desktop.settings.backup.delete_confirm")
+    );
+    let deleted_label = text_of(&confirm_snap, "desktop.settings.backup.item.0.deleted");
+    assert!(
+        deleted_label.starts_with("Deleted on ") && deleted_label.contains(" at "),
+        "expected 'Deleted on <date> at <time>', got {deleted_label:?}"
+    );
+    assert_eq!(
+        text_of(
+            &confirm_snap,
+            "desktop.settings.backup.delete_confirm.title"
+        ),
+        "Delete workspace"
+    );
+    assert_eq!(
+        text_of(
+            &confirm_snap,
+            "desktop.settings.backup.delete_confirm.description"
+        ),
+        "Are you sure you want to delete this workspace. This action cannot be undone. Make sure you no longer need them before proceeding."
     );
     let calls_before = port.0.borrow().list_calls;
 

@@ -841,7 +841,6 @@
   "shell.calendar.weekdays.wed": "Me",
   "shell.delete_doc.description": "{title} verrà spostato nel cestino",
   "shell.delete_docs.description": "{count} documenti verranno spostati nel cestino",
-  "shell.delete_docs.permanent_description": "Questi {count} documenti verranno eliminati definitivamente. Non è possibile annullare questa azione.",
   "shell.delete_docs.permanent_single_description": "Una volta eliminato, non è possibile annullare quest'azione. Confermi?",
   "shell.delete_docs.title": "Eliminare {count} documenti?",
   "shell.doc_meta.created": "Creato {date}",

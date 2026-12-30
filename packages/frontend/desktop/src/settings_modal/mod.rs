@@ -1003,6 +1003,7 @@ mod tests {
         });
         app.window.request_frame();
         app.click(Page::Editor.id());
+        app.scroll_page(-400.0);
         let widths = |wide| {
             app.shell(|shell, _, cx| {
                 shell
@@ -1070,6 +1071,7 @@ mod tests {
         });
         app.window.request_frame();
         app.click(Page::Editor.id());
+        app.scroll_page(-400.0);
         for (button, default) in [("standard", false), ("full", true)] {
             app.click(&format!("desktop.settings.page_width.{button}"));
             app.shell(|shell, _, _| {
@@ -1094,6 +1096,7 @@ mod tests {
             tab.shell(|shell, _, _| assert!(!shell.state.full_width_layout()));
         }
         tab_a.click(Page::Editor.id());
+        tab_a.scroll_page(-400.0);
         tab_a.click("desktop.settings.page_width.full");
         let stored_width = || TEST_PAGE_WIDTH.with_borrow(Clone::clone);
         assert_eq!(stored_width().as_deref(), Some("true"));

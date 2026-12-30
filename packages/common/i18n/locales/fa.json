@@ -836,7 +836,6 @@
   "shell.calendar.weekdays.wed": "چ",
   "shell.delete_doc.description": "{title} به سطل زباله منتقل خواهد شد",
   "shell.delete_docs.description": "{count} سند به سطل زباله منتقل خواهد شد",
-  "shell.delete_docs.permanent_description": "این {count} سند به‌طور دائمی حذف خواهند شد. این عمل قابل بازگشت نیست.",
   "shell.delete_docs.permanent_single_description": "پس از حذف، نمی‌توانید این عمل را لغو کنید. آیا تأیید می‌کنید؟",
   "shell.delete_docs.title": "آیا {count} سند را حذف کنید؟",
   "shell.doc_meta.created": "ایجاد شده {date}",

@@ -848,7 +848,6 @@
   "shell.calendar.weekdays.wed": "Ср",
   "shell.delete_doc.description": "{title} будет перемещён в корзину",
   "shell.delete_docs.description": "{count} документов будет перемещено в корзину",
-  "shell.delete_docs.permanent_description": "Эти документы ({count}) будут удалены навсегда. Это действие нельзя отменить.",
   "shell.delete_docs.permanent_single_description": "Этот документ будет удалён навсегда. Это действие нельзя отменить.",
   "shell.delete_docs.title": "Удалить документы ({count})?",
   "shell.doc_meta.created": "Создано {date}",

@@ -60,7 +60,7 @@ impl Confirm {
                 close: "desktop.trash.confirm.close",
                 cancel: "desktop.trash.confirm.cancel",
                 confirm: "desktop.trash.confirm.delete",
-                label: "Delete permanently",
+                label: "Delete",
             },
         }
     }

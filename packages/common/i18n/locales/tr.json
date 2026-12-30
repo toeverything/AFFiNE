@@ -886,7 +886,6 @@
   "shell.calendar.weekdays.wed": "Çar",
   "shell.delete_doc.description": "{title} çöp kutusuna taşınacak",
   "shell.delete_docs.description": "{count} doküman Çöp Kutusu'na taşınacak",
-  "shell.delete_docs.permanent_description": "Bu {count} doküman kalıcı olarak silinecek. Bu işlem geri alınamaz.",
   "shell.delete_docs.permanent_single_description": "Silindikten sonra bu işlemi geri alamazsınız. Onaylıyor musunuz?",
   "shell.delete_docs.title": "{count} doküman silinsin mi?",
   "shell.doc_meta.created": "Oluşturuldu {date}",

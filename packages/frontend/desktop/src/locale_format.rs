@@ -310,17 +310,13 @@ pub fn filter_method_label(locale: Locale, method: &str) -> &'static str {
 }
 
 /// The description of the permanent delete of `count` trashed documents.
-pub fn permanent_delete_description(locale: Locale, count: usize) -> String {
-    if count == 1 {
-        Key::ShellDeleteDocsPermanentSingleDescription
-            .t(locale)
-            .to_owned()
-    } else {
-        affine_i18n::shell_delete_docs_permanent_description(locale, &count)
-    }
+pub fn permanent_delete_description(locale: Locale, _count: usize) -> String {
+    Key::ShellDeleteDocsPermanentSingleDescription
+        .t(locale)
+        .to_owned()
 }
 
-/// The confirmation of an accepted invite (`Joined {name}.` or `Joined workspace.`).
+/// The confirmation of an accepted invite (`Joined {name}.` or `Joined workspace`).
 pub fn invite_joined(locale: Locale, workspace_name: Option<&str>) -> String {
     match workspace_name
         .map(str::trim)
@@ -491,14 +487,14 @@ mod tests {
     fn helper_labels_map_english_messages_and_counts_to_catalog_texts() {
         assert_eq!(
             permanent_delete_description(Locale::En, 1),
-            "This document will be permanently deleted. This action cannot be undone."
+            "Once deleted, you can't undo this action. Do you confirm?"
         );
         assert_eq!(
             permanent_delete_description(Locale::En, 2),
-            "These 2 documents will be permanently deleted. This action cannot be undone."
+            "Once deleted, you can't undo this action. Do you confirm?"
         );
         assert_eq!(invite_joined(Locale::En, Some(" Team ")), "Joined Team.");
-        assert_eq!(invite_joined(Locale::En, Some(" ")), "Joined workspace.");
+        assert_eq!(invite_joined(Locale::En, Some(" ")), "Joined workspace");
         assert_eq!(
             localize_sign_in_error(Locale::ZhHans, "Enter a 6-digit code."),
             "无效的验证码"

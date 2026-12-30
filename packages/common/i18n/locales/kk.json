@@ -852,7 +852,6 @@
   "shell.calendar.weekdays.wed": "Ср",
   "shell.delete_doc.description": "{title} себетке тасталады",
   "shell.delete_docs.description": "{count} құжат себетке тасталады",
-  "shell.delete_docs.permanent_description": "Бұл {count} құжат біржола жойылады. Бұл әрекетті болдырмау мүмкін емес.",
   "shell.delete_docs.permanent_single_description": "Жойылғаннан кейін бұл әрекетті болдырмау мүмкін емес. Растайсың ба?",
   "shell.delete_docs.title": "{count} құжатты жоясың ба?",
   "shell.doc_meta.created": "Жасалды {date}",

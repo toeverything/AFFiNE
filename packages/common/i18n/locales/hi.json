@@ -468,7 +468,6 @@
   "shell.calendar.weekdays.wed": "बुध",
   "shell.delete_doc.description": "{title} को ट्रैश में ले जाया जाएगा",
   "shell.delete_docs.description": "{count} दस्तावेज़ ट्रैश में ले जाए जाएंगे",
-  "shell.delete_docs.permanent_description": "ये {count} दस्तावेज़ स्थायी रूप से हटा दिए जाएंगे। यह कार्रवाई पूर्ववत नहीं की जा सकती।",
   "shell.delete_docs.permanent_single_description": "स्थायी रूप से हटाने के बाद आप इस कार्रवाई को पूर्ववत नहीं कर सकते। क्या आप पुष्टि करते हैं?",
   "shell.delete_docs.title": "{count} दस्तावेज़ हटाएं?",
   "shell.doc_meta.created": "बनाया गया {date}",

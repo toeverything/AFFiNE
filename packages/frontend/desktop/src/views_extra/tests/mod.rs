@@ -302,8 +302,16 @@ fn trash_select_mode_after_clear_ignores_bar_actions_and_toggles_documents_on_ti
     assert!(app.contains("desktop.trash.select_done"));
     app.click("desktop.trash.delete_selected");
     assert_eq!(
+        text("desktop.trash.confirm.title").as_deref(),
+        Some("Delete permanently?")
+    );
+    assert_eq!(
         text("desktop.trash.confirm.description").as_deref(),
-        Some("This document will be permanently deleted. This action cannot be undone.")
+        Some("Once deleted, you can't undo this action. Do you confirm?")
+    );
+    assert_eq!(
+        text("desktop.trash.confirm.delete").as_deref(),
+        Some("Delete")
     );
     app.click("desktop.trash.confirm.delete");
     app.update(|shell, _, _| {

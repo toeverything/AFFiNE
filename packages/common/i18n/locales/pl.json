@@ -844,7 +844,6 @@
   "shell.calendar.weekdays.wed": "Śr",
   "shell.delete_doc.description": "{title} zostanie przeniesiony do kosza",
   "shell.delete_docs.description": "{count} dokumentów zostanie przeniesionych do kosza",
-  "shell.delete_docs.permanent_description": "Te dokumenty ({count}) zostaną trwale usunięte. Tej operacji nie można cofnąć.",
   "shell.delete_docs.permanent_single_description": "Po usunięciu nie można cofnąć tej czynności. Czy potwierdzasz?",
   "shell.delete_docs.title": "Usunąć {count} dokumentów?",
   "shell.doc_meta.created": "Utworzono {date}",

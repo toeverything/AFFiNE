@@ -14,9 +14,7 @@ use ui_tokens::ThemeMode;
 use ui_tokens::{Rgba, icons};
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::backup_page::{
-    BackupDeletePrompt, BackupPanelState, confirm_permanent_delete, display_name,
-};
+use super::backup_page::{BackupDeletePrompt, BackupPanelState, confirm_permanent_delete};
 use super::{
     pages::Page,
     workspace_pages::{DeleteWorkspacePrompt, confirm_delete_or_leave},
@@ -308,23 +306,18 @@ pub(super) fn render_backup_delete_confirm_overlay(
     let locale = Locale::parse(&lang);
     let cancel_label = Key::SettingsGeneralCancel.t(locale);
     let close_label = Key::SettingsGeneralClose.t(locale);
-    let (writable, initial, target_name, deleting) = {
+    let (writable, initial, deleting) = {
         let modal = prompt.read(app);
         if !modal.open {
             return None;
         }
-        let target = modal.target.as_ref()?;
+        let _ = modal.target.as_ref()?;
         let writable = !modal.deleting;
         let initial = modal
             .needs_focus
             .take()
             .then(|| modal.buttons.initial(writable).clone());
-        (
-            writable,
-            initial,
-            display_name(target, locale),
-            modal.deleting,
-        )
+        (writable, initial, modal.deleting)
     };
     if let Some(handle) = initial {
         window.focus(&handle, app);
@@ -363,7 +356,7 @@ pub(super) fn render_backup_delete_confirm_overlay(
                 confirm_snap: ui::snap_id!("desktop.settings.backup.delete_confirm.confirm"),
             },
             title: Key::SettingsBackupDeleteTitle.t(locale),
-            description: affine_i18n::settings_backup_delete_warning(locale, &target_name),
+            description: Key::SettingsBackupDeleteWarning.t(locale).to_owned(),
             cancel_label,
             confirm_label: if deleting {
                 Key::SettingsBackupDeleting.t(locale)

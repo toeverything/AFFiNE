@@ -51,9 +51,12 @@ impl ArchiveRows<'_> {
         let palette = ui.palette;
         let title = display_name(&item, self.locale);
         let avatar = WorkspaceAvatar::new(&title, None).render(32.0, 4.0, palette);
+        let (deleted_date, deleted_time) = formatted_date
+            .split_once(' ')
+            .unwrap_or((&formatted_date, ""));
         let date = message_row(
             ui::snap_id!("{PREFIX}.item.{index}.deleted"),
-            affine_i18n::settings_backup_deleted_on(self.locale, &formatted_date),
+            affine_i18n::settings_backup_deleted_on(self.locale, &deleted_date, &deleted_time),
             12.0,
             palette.text_secondary,
         );

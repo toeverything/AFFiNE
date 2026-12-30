@@ -854,7 +854,6 @@
   "shell.calendar.weekdays.wed": "بدھ",
   "shell.delete_doc.description": "{title} کو کوڑے دان میں منتقل کر دیا جائے گا۔",
   "shell.delete_docs.description": "{count} دستاویزات کو کوڑے دان میں منتقل کریں؟ آپ انہیں 30 دن کے اندر کوڑے دان سے واپس لا سکتے ہیں۔",
-  "shell.delete_docs.permanent_description": "یہ {count} دستاویزات مستقل طور پر حذف ہو جائیں گی۔ اس کارروائی کو کالعدم نہیں کیا جا سکتا۔",
   "shell.delete_docs.permanent_single_description": "ایک بار حذف ہونے کے بعد، آپ اس کارروائی کو کالعدم نہیں کر سکتے۔ کیا آپ تصدیق کرتے ہیں؟",
   "shell.delete_docs.title": "{count} دستاویزات کو حذف کریں؟",
   "shell.doc_meta.created": "بنایا گیا {date}",

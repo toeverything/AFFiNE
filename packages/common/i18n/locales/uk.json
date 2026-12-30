@@ -840,7 +840,6 @@
   "shell.calendar.weekdays.wed": "Ср",
   "shell.delete_doc.description": "{title} буде переміщено в кошик",
   "shell.delete_docs.description": "{count} документ буде переміщено в кошик",
-  "shell.delete_docs.permanent_description": "Ці документи ({count}) буде видалено назавжди. Цю дію не можна скасувати.",
   "shell.delete_docs.permanent_single_description": "Після видалення ви не зможете скасувати цю дію. Ви підтверджуєте?",
   "shell.delete_docs.title": "Видалити {count} документ?",
   "shell.doc_meta.created": "Створено {date}",

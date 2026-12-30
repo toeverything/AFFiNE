@@ -530,6 +530,14 @@ fn local_unused_blob_list_reads_no_bytes_and_delete_keeps_a_blob_taken_up_meanwh
     session.run_until_parked();
     // Another view refers to `orphan-a` while the confirmation is open.
     session.click("desktop.settings.storage.unused_blobs.delete");
+    session.shell(|_, window, _| {
+        let elements = &window.frame_snapshot().elements;
+        let t = |id: &str| elements.get(id).and_then(|n| n.text.as_deref());
+        let base = "desktop.settings.storage.unused_blobs.confirm";
+        assert_eq!(t(&format!("{base}.title")), Some("Delete blob files"));
+        let expected = "Are you sure you want to delete these blob files? This action cannot be undone. Make sure you no longer need them before proceeding.";
+        assert_eq!(t(&format!("{base}.description")), Some(expected));
+    });
     session.shell(|view, _, _| {
         let update = reference_update(
             82,

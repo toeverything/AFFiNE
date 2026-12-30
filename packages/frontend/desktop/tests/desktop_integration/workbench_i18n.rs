@@ -391,7 +391,7 @@ fn italian_explorer_trash_and_french_all_docs_header_follow_official_copy() -> R
     })?;
     assert_eq!(
         host.snap_text("desktop.trash.confirm.title")?.as_deref(),
-        Some("永久删除")
+        Some("永久删除？")
     );
 
     host.update_state(|state| {
@@ -399,7 +399,7 @@ fn italian_explorer_trash_and_french_all_docs_header_follow_official_copy() -> R
     })?;
     assert_eq!(
         host.snap_text("desktop.trash.confirm.title")?.as_deref(),
-        Some("Supprimer définitivement")
+        Some("Supprimer définitivement ?")
     );
 
     host.update_state(|state| {
@@ -407,7 +407,7 @@ fn italian_explorer_trash_and_french_all_docs_header_follow_official_copy() -> R
     })?;
     assert_eq!(
         host.snap_text("desktop.trash.confirm.title")?.as_deref(),
-        Some("Permanently delete")
+        Some("Delete permanently?")
     );
     Ok(())
 }

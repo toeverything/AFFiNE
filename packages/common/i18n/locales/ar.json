@@ -1101,7 +1101,6 @@
   "shell.calendar.weekdays.wed": "أر",
   "shell.delete_doc.description": "{title} سيتم نقله إلى سلة المهملات",
   "shell.delete_docs.description": "{count} مستندات سيتم نقلها إلى سلة المهملات",
-  "shell.delete_docs.permanent_description": "سيتم حذف هذه المستندات ({count}) نهائيًا. لا يمكن التراجع عن هذا الإجراء.",
   "shell.delete_docs.permanent_single_description": "بمجرد الحذف، لا يمكنك التراجع عن هذا الإجراء. هل تؤكد؟",
   "shell.delete_docs.title": "حذف {count} مستندات؟",
   "shell.doc_meta.created": "تم الإنشاء {date}",

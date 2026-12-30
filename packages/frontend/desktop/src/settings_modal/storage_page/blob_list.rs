@@ -578,7 +578,7 @@ impl SettingsModal {
                 body: ui::snap_id!("{CONFIRM}.body"),
                 description: ui::snap_id!("{CONFIRM}.description"),
             },
-            title: affine_i18n::settings_storage_delete_title(locale, &selected).into(),
+            title: Key::SettingsStorageDeleteTitle.t(locale).into(),
             description: Key::SettingsStorageDeleteWarning.t(locale).into(),
             confirm_label: Key::SettingsStorageDelete.t(locale).into(),
             language: &language,

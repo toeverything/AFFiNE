@@ -124,7 +124,7 @@ fn trash_confirmation_restores_row_focus_and_blocks_delete_in_readonly_workspace
 #[test]
 fn trash_confirmation_keeps_actions_visible_and_scrolls_only_the_body() -> Result<()> {
     for (theme, _, _) in THEMES {
-        for (width, height) in [(640, 320), (700, 400), (640, 204)] {
+        for (width, height) in [(640, 320), (700, 400), (640, 190)] {
             let desktop = Desktop::trash(theme, width, height)?;
             desktop.click(ROW_DELETE)?;
             let card = desktop.element(CONFIRM)?.bounds;
@@ -137,7 +137,7 @@ fn trash_confirmation_keeps_actions_visible_and_scrolls_only_the_body() -> Resul
             let body = desktop.element(BODY)?.bounds;
             assert_eq!(body.x - card.x, 24.0);
             assert_eq!(card.width - body.width, 48.0);
-            if height == 204 {
+            if height == 190 {
                 let description = desktop.element(DESCRIPTION)?.bounds;
                 assert!(body.height < description.height);
                 desktop

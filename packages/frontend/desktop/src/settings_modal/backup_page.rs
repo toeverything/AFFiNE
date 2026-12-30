@@ -353,7 +353,7 @@ fn finish_mutation(
                 panel.notice = Some(if m.deleting {
                     affine_i18n::settings_backup_deleted_notice(m.locale, &m.label)
                 } else {
-                    affine_i18n::settings_backup_restored_notice(m.locale, &m.label)
+                    Key::SettingsBackupRestoredNotice.t(m.locale).to_owned()
                 });
                 panel.action_error = None;
                 should_reload = true;

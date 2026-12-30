@@ -867,7 +867,6 @@
   "shell.calendar.weekdays.wed": "On",
   "shell.delete_doc.description": "{title} kommer att flyttas till papperskorgen",
   "shell.delete_docs.description": "{count} dokument kommer att flyttas till papperskorgen",
-  "shell.delete_docs.permanent_description": "Dessa {count} dokument raderas permanent. Denna åtgärd kan inte ångras.",
   "shell.delete_docs.permanent_single_description": "När du har raderat kan du inte ångra denna åtgärd. Bekräftar du?",
   "shell.delete_docs.title": "Radera {count} dokument?",
   "shell.doc_meta.created": "Skapad {date}",
