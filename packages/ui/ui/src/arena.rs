@@ -161,36 +161,36 @@ impl Arena {
 
     #[inline(always)]
     pub fn alloc<T>(&mut self, f: impl FnOnce() -> T) -> ArenaBox<T> {
-        #[inline(always)]
-        unsafe fn inner_writer<T, F>(ptr: *mut T, f: F)
-        where
-            F: FnOnce() -> T,
-        {
-            unsafe { ptr::write(ptr, f()) };
-        }
-
         unsafe fn drop<T>(ptr: *mut u8) {
             unsafe { std::ptr::drop_in_place(ptr.cast::<T>()) };
         }
 
-        let layout = alloc::Layout::new::<T>();
-        let current_chunk = &mut self.chunks[self.current_chunk_index];
-        let ptr = if let Some(ptr) = current_chunk.allocate(layout) {
-            ptr.as_ptr()
-        } else {
-            self.allocate_next_chunk(layout)
-        };
-
-        unsafe { inner_writer(ptr.cast(), f) };
-        self.elements.push(ArenaElement {
-            value: ptr,
-            drop: drop::<T>,
-        });
-
+        let ptr = self.alloc_slot(alloc::Layout::new::<T>());
+        unsafe { ptr::write(ptr.cast::<T>(), f()) };
+        let drop_fn = std::mem::needs_drop::<T>().then_some(drop::<T> as unsafe fn(*mut u8));
         ArenaBox {
             ptr: ptr.cast(),
-            valid: self.valid.clone(),
+            valid: self.push_element(ptr, drop_fn),
         }
+    }
+
+    #[cfg_attr(target_family = "wasm", inline(never))]
+    pub(crate) fn alloc_slot(&mut self, layout: alloc::Layout) -> *mut u8 {
+        self.chunks[self.current_chunk_index]
+            .allocate(layout)
+            .map_or_else(|| self.allocate_next_chunk(layout), NonNull::as_ptr)
+    }
+
+    #[cfg_attr(target_family = "wasm", inline(never))]
+    pub(crate) fn push_element(
+        &mut self,
+        ptr: *mut u8,
+        drop: Option<unsafe fn(*mut u8)>,
+    ) -> Rc<Cell<bool>> {
+        if let Some(drop) = drop {
+            self.elements.push(ArenaElement { value: ptr, drop });
+        }
+        self.valid.clone()
     }
 
     #[inline(never)]
@@ -230,14 +230,15 @@ impl<T: ?Sized> ArenaBox<T> {
             valid: self.valid,
         }
     }
+}
 
-    #[track_caller]
-    fn validate(&self) {
-        assert!(
-            self.valid.get(),
-            "attempted to dereference an ArenaRef after its Arena was cleared"
-        );
-    }
+#[cfg_attr(target_family = "wasm", inline(never))]
+#[track_caller]
+pub(crate) fn validate_flag(valid: &Cell<bool>) {
+    assert!(
+        valid.get(),
+        "attempted to dereference an ArenaRef after its Arena was cleared"
+    );
 }
 
 impl<T: ?Sized> Deref for ArenaBox<T> {
@@ -245,7 +246,7 @@ impl<T: ?Sized> Deref for ArenaBox<T> {
 
     #[inline(always)]
     fn deref(&self) -> &Self::Target {
-        self.validate();
+        validate_flag(&self.valid);
         unsafe { &*self.ptr }
     }
 }
@@ -253,7 +254,7 @@ impl<T: ?Sized> Deref for ArenaBox<T> {
 impl<T: ?Sized> DerefMut for ArenaBox<T> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.validate();
+        validate_flag(&self.valid);
         unsafe { &mut *self.ptr }
     }
 }
@@ -281,5 +282,44 @@ mod tests {
         assert_eq!(arena.chunks.len(), 5);
         arena.clear();
         assert_eq!(arena.chunks.len(), 4);
+    }
+
+    #[test]
+    fn alloc_panic_does_not_drop_uninitialized_slot() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct DropCounter(Arc<AtomicUsize>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut arena = Arena::new(128);
+        let _first = arena.alloc(|| DropCounter(drops.clone()));
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = arena.alloc::<DropCounter>(|| panic!("constructor failed"));
+        }));
+        assert!(panicked.is_err());
+
+        let after = arena.alloc(|| 42u64);
+        assert_eq!(*after, 42);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+        arena.clear();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "attempted to dereference an ArenaRef after its Arena was cleared")]
+    fn deref_after_clear_panics_for_non_drop_type() {
+        let mut arena = Arena::new(64);
+        let value = arena.alloc(|| 7u32);
+        assert_eq!(*value, 7);
+        arena.clear();
+        let _ = *value;
     }
 }
