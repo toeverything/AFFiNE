@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::theme::{PlaygroundTheme, ThemeMode, tokens as raw_tokens};
 use ui::{FontWeight, Hsla, SharedString, TextAlign};
 
@@ -135,11 +137,21 @@ impl CodeBoxMetrics {
 
 impl RichParagraphStyle {
     pub fn from_theme(mode: ThemeMode) -> Self {
+        static LIGHT: OnceLock<RichParagraphStyle> = OnceLock::new();
+        static DARK: OnceLock<RichParagraphStyle> = OnceLock::new();
+        let slot = match mode {
+            ThemeMode::Light => &LIGHT,
+            ThemeMode::Dark => &DARK,
+        };
+        slot.get_or_init(|| Self::build_from_theme(mode)).clone()
+    }
+
+    fn build_from_theme(mode: ThemeMode) -> Self {
         let theme = raw_tokens::theme(mode);
         let typography = &raw_tokens::TYPOGRAPHY;
         let color = |rgba: raw_tokens::Rgba| ui::rgba(rgba.to_u32()).into();
         let family = |stack: &'static str| {
-            SharedString::from(stack.split(',').next().unwrap_or(stack).trim_matches('"'))
+            SharedString::new_static(stack.split(',').next().unwrap_or(stack).trim_matches('"'))
         };
         let metrics = CodeBoxMetrics::for_theme(mode);
         Self {
@@ -172,5 +184,108 @@ impl RichParagraphStyle {
             dpr: 2.0,
             gfx_per_delta_rtl: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    fn assert_style_eq(actual: &RichParagraphStyle, expected: &RichParagraphStyle) {
+        let RichParagraphStyle {
+            theme,
+            font_family,
+            code_font_family,
+            font_size,
+            base_weight,
+            base_italic,
+            line_height,
+            baseline_offset,
+            letter_spacing,
+            align,
+            text_color,
+            link_color,
+            code_bg,
+            code_fg,
+            code_font_size,
+            code_border,
+            code_border_width,
+            code_radius,
+            code_padding_x,
+            code_padding_bottom,
+            code_baseline,
+            code_descent,
+            reference_divider,
+            icon_color,
+            chip_bg,
+            chip_fg,
+            dpr,
+            gfx_per_delta_rtl,
+        } = actual;
+
+        assert_eq!(*theme, expected.theme);
+        assert_eq!(font_family, &expected.font_family);
+        assert_eq!(code_font_family, &expected.code_font_family);
+        assert_eq!(*font_size, expected.font_size);
+        assert_eq!(*base_weight, expected.base_weight);
+        assert_eq!(*base_italic, expected.base_italic);
+        assert_eq!(*line_height, expected.line_height);
+        assert_eq!(*baseline_offset, expected.baseline_offset);
+        assert_eq!(*letter_spacing, expected.letter_spacing);
+        assert_eq!(*align, expected.align);
+        assert_eq!(*text_color, expected.text_color);
+        assert_eq!(*link_color, expected.link_color);
+        assert_eq!(*code_bg, expected.code_bg);
+        assert_eq!(*code_fg, expected.code_fg);
+        assert_eq!(*code_font_size, expected.code_font_size);
+        assert_eq!(*code_border, expected.code_border);
+        assert_eq!(*code_border_width, expected.code_border_width);
+        assert_eq!(*code_radius, expected.code_radius);
+        assert_eq!(*code_padding_x, expected.code_padding_x);
+        assert_eq!(*code_padding_bottom, expected.code_padding_bottom);
+        assert_eq!(*code_baseline, expected.code_baseline);
+        assert_eq!(*code_descent, expected.code_descent);
+        assert_eq!(*reference_divider, expected.reference_divider);
+        assert_eq!(*icon_color, expected.icon_color);
+        assert_eq!(*chip_bg, expected.chip_bg);
+        assert_eq!(*chip_fg, expected.chip_fg);
+        assert_eq!(*dpr, expected.dpr);
+        assert_eq!(*gfx_per_delta_rtl, expected.gfx_per_delta_rtl);
+    }
+
+    #[test]
+    fn from_theme_cache_matches_uncached_builder_and_typography() {
+        assert_send_sync::<RichParagraphStyle>();
+
+        let expected_font = raw_tokens::TYPOGRAPHY
+            .font_family
+            .split(',')
+            .next()
+            .unwrap_or(raw_tokens::TYPOGRAPHY.font_family)
+            .trim_matches('"');
+        let expected_code_font = raw_tokens::TYPOGRAPHY
+            .font_code_family
+            .split(',')
+            .next()
+            .unwrap_or(raw_tokens::TYPOGRAPHY.font_code_family)
+            .trim_matches('"');
+
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let uncached = RichParagraphStyle::build_from_theme(mode);
+            let first = RichParagraphStyle::from_theme(mode);
+            let second = RichParagraphStyle::from_theme(mode);
+
+            assert_style_eq(&first, &uncached);
+            assert_style_eq(&second, &uncached);
+            assert_eq!(first.font_family.as_ref(), expected_font);
+            assert_eq!(first.code_font_family.as_ref(), expected_code_font);
+        }
+
+        assert_style_eq(
+            &RichParagraphStyle::default(),
+            &RichParagraphStyle::from_theme(ThemeMode::Light),
+        );
     }
 }
