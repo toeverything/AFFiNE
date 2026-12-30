@@ -10,7 +10,7 @@ use blocksuite_playground_doc::{
     session::{PageDocSession, any_to_normalized_json},
 };
 use serde_json::{Value, json};
-use ui::{ClipboardItem, Context, WindowTextSystem};
+use ui::{ClipboardItem, Context};
 use y_octo::{AHashMap, Any, SessionValue, TextDeltaOp, TextInsert};
 
 use crate::{
@@ -21,9 +21,7 @@ use crate::{
 use super::{
     EdgelessElementAction, SpatialItemInfo, SpatialItemKind,
     group_ops::{add_surface_group, next_group_title},
-    measure_surface_text_xywh, next_index_after, next_spatial_index,
-    paste_convert::json_to_any,
-    prev_index_before,
+    next_index_after, next_spatial_index, prev_index_before,
     ungroup_ops::collect_direct_parent_groups,
 };
 
@@ -553,96 +551,6 @@ impl PlaygroundView {
         }
     }
 
-    fn apply_element_font(&mut self, field: &str, value: Value, cx: &mut Context<Self>) {
-        let Some(snap) = self.snapshot.as_deref() else {
-            return;
-        };
-        let ts = WindowTextSystem::new(cx.text_system().clone());
-        let updates: Vec<_> = self
-            .edgeless
-            .authoring
-            .painted_items
-            .iter()
-            .filter(|item| !item.locked && self.edgeless.authoring.selection.contains(&item.id))
-            .filter_map(|item| {
-                if item.kind == SpatialItemKind::EdgelessText {
-                    if field == "fontSize" {
-                        return None;
-                    }
-                    let key = format!("prop:{field}");
-                    let node = snap.block(&item.id)?;
-                    if node.props.get(&key) == Some(&value) {
-                        return None;
-                    }
-                    return Some((item.id.clone(), None, vec![(key, value.clone())]));
-                }
-
-                let (surface_id, el) = super::find_surface_element(snap, &item.id)?;
-                let fields = match &el.kind {
-                    SurfaceElementKind::Connector(conn) if !conn.text.is_empty() => {
-                        let mut style = el
-                            .props
-                            .get("labelStyle")
-                            .and_then(Value::as_object)
-                            .cloned()
-                            .unwrap_or_default();
-                        if style.get(field) == Some(&value) {
-                            return None;
-                        }
-                        style.insert(field.into(), value.clone());
-                        vec![("labelStyle".into(), Value::Object(style))]
-                    }
-                    SurfaceElementKind::Shape(_) => {
-                        if el.props.get(field) == Some(&value) {
-                            return None;
-                        }
-                        vec![(field.into(), value.clone())]
-                    }
-                    SurfaceElementKind::Text(t) => {
-                        if el.props.get(field) == Some(&value) {
-                            return None;
-                        }
-                        let mut text = t.clone();
-                        match field {
-                            "fontFamily" => text.font_family = value.as_str()?.into(),
-                            "fontWeight" => text.font_weight = value.as_str()?.into(),
-                            "fontStyle" => text.font_style = value.as_str()?.into(),
-                            "fontSize" => text.font_size = value.as_f64()?,
-                            _ => return None,
-                        }
-                        let xywh =
-                            measure_surface_text_xywh(&text, text.font_size, self.theme, &ts);
-                        vec![
-                            (field.into(), value.clone()),
-                            ("xywh".into(), json!(PageDocSession::format_xywh(xywh))),
-                        ]
-                    }
-                    _ => return None,
-                };
-                Some((item.id.clone(), Some(surface_id.to_string()), fields))
-            })
-            .collect();
-        let now_ms = self.now_ms(cx) as u64;
-        let Ok(page) = self.page_mut() else {
-            return;
-        };
-        if let Ok(Some(commit)) = page.structural_edit(now_ms, |page| {
-            for (id, surface_id, fields) in updates {
-                for (key, value) in fields {
-                    let value = SessionValue::Any(json_to_any(&value));
-                    if let Some(surface_id) = &surface_id {
-                        page.set_surface_element_field(surface_id, &id, key, value, now_ms)?;
-                    } else {
-                        page.set_block_prop(&id, key, value, now_ms)?;
-                    }
-                }
-            }
-            Ok(())
-        }) {
-            self.did_edgeless_doc_commit(commit, cx);
-        }
-    }
-
     /// Apply Note style panel or canvas media/embed block actions; returns `true` if handled.
     pub(super) fn try_apply_extended_element_action(
         &mut self,
@@ -679,20 +587,9 @@ impl PlaygroundView {
             EdgelessElementAction::SetFontSize(_)
             | EdgelessElementAction::SetFontFamily(_)
             | EdgelessElementAction::SetFontWeight(_)
-            | EdgelessElementAction::SetItalic(_) => {
-                let (field, value) = match action {
-                    EdgelessElementAction::SetFontSize(size) => ("fontSize", json!(size)),
-                    EdgelessElementAction::SetFontFamily(family) => ("fontFamily", json!(family)),
-                    EdgelessElementAction::SetFontWeight(weight) => ("fontWeight", json!(weight)),
-                    EdgelessElementAction::SetItalic(italic) => (
-                        "fontStyle",
-                        json!(if *italic { "italic" } else { "normal" }),
-                    ),
-                    _ => unreachable!(),
-                };
-                self.dismiss_edgeless_element_popovers();
-                self.apply_element_font(field, value, cx);
-                cx.notify();
+            | EdgelessElementAction::SetItalic(_)
+            | EdgelessElementAction::SetFontWeightAndStyle { .. } => {
+                self.apply_element_font_action(action, cx);
                 true
             }
 

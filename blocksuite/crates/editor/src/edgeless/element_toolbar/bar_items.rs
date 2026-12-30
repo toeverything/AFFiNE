@@ -6,7 +6,7 @@ use ui::{
 };
 
 use crate::{
-    i18n::{self, Key, Locale},
+    i18n::{Key, Locale},
     theme::{IconPaint, Palette},
 };
 
@@ -502,33 +502,57 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
         );
     }
     if let Some(style) = &summary.typography {
-        let weight = super::typography::weight_text(style.weight, locale);
-        let label = if style.italic {
-            i18n::editor_element_toolbar_font_weight_italic(locale, &weight)
-        } else {
-            weight.into()
-        };
+        let label = super::typography::weight_style_label(style.weight, style.italic, locale);
+        let disabled = super::typography::is_font_weight_style_disabled(style);
         let action = EdgelessElementAction::ToggleSubMenu(ElementSubMenu::FontWeight);
         let width = fit_text_btn_width(window, &label, &action, true, 64.0_f32.max(btn_size));
-        row.submenu(
-            ElementSubMenu::FontWeight,
-            width,
-            text_action_btn(
-                window,
-                None,
-                "el-tb-font-style",
-                ui::snap_id!("chrome.edgeless_element_toolbar.font_weight"),
-                label,
+        if disabled {
+            row.push(
                 width,
-                btn_size,
-                open_sub == Some(ElementSubMenu::FontWeight),
-                true,
-                show_tooltips,
-                palette,
-                action,
-                cx,
-            ),
-        );
+                ui::div()
+                    .id("el-tb-font-style")
+                    .flex_none()
+                    .w(px(width))
+                    .h(px(btn_size))
+                    .px(px(6.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .text_size(px(crate::theme::TYPOGRAPHY.font_xs_px))
+                    .font_weight(ui::FontWeight::MEDIUM)
+                    .text_color(palette.text_secondary)
+                    .opacity(0.45)
+                    .snapshot(
+                        ui::snap_id!("chrome.edgeless_element_toolbar.font_weight"),
+                        Some(ui::snap_id!("chrome.edgeless_element_toolbar")),
+                    )
+                    .snapshot_text(label.clone())
+                    .child(ui::div().min_w(px(0.0)).truncate().child(label))
+                    .child(super::widgets::chevron_down_glyph(palette.icon)),
+            );
+        } else {
+            row.submenu(
+                ElementSubMenu::FontWeight,
+                width,
+                text_action_btn(
+                    window,
+                    None,
+                    "el-tb-font-style",
+                    ui::snap_id!("chrome.edgeless_element_toolbar.font_weight"),
+                    label,
+                    width,
+                    btn_size,
+                    open_sub == Some(ElementSubMenu::FontWeight),
+                    true,
+                    show_tooltips,
+                    palette,
+                    action,
+                    cx,
+                ),
+            );
+        }
     }
 
     if summary.has_font_size {

@@ -800,6 +800,609 @@ mod font_and_more {
     }
 
     #[test]
+    fn font_weight_and_style_panel_groups_divider_atomic_undo_and_family_fallback() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.edgeless_set_selection(["shape-a".into()], cx);
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:Inter"),
+                    cx,
+                );
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontWeightAndStyle {
+                        weight: "600",
+                        italic: true,
+                    },
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        // Trigger button displays "Semibold Italic" and submenu shows Normal + divider + Italic.
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::ToggleSubMenu(super::ElementSubMenu::FontWeight),
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let snap = app
+            .update(|cx| win.update(cx, |_, window, _| window.frame_snapshot().clone()))
+            .unwrap();
+        assert_eq!(
+            snap.elements
+                .get("chrome.edgeless_element_toolbar.font_weight")
+                .and_then(|e| e.text.as_deref()),
+            Some("Semibold Italic")
+        );
+        for key in [
+            "chrome.edgeless_element_toolbar.font_weight.Light",
+            "chrome.edgeless_element_toolbar.font_weight.Regular",
+            "chrome.edgeless_element_toolbar.font_weight.Semibold",
+            "chrome.edgeless_element_toolbar.font_weight.divider",
+            "chrome.edgeless_element_toolbar.font_weight.Light_Italic",
+            "chrome.edgeless_element_toolbar.font_weight.Regular_Italic",
+            "chrome.edgeless_element_toolbar.font_weight.Semibold_Italic",
+        ] {
+            assert!(snap.elements.contains_key(key), "missing Inter row {key}");
+        }
+        assert_eq!(
+            snap.elements
+                .get("chrome.edgeless_element_toolbar.font_weight.Semibold_Italic")
+                .and_then(|e| e.text.as_deref()),
+            Some("Semibold Italic")
+        );
+
+        // Selecting Light (Normal) clears Italic AND sets 300 in one atomic Undo step.
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontWeightAndStyle {
+                        weight: "300",
+                        italic: false,
+                    },
+                    cx,
+                );
+                let shape = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    shape.props.get("fontWeight"),
+                    Some(&serde_json::json!("300"))
+                );
+                assert_eq!(
+                    shape.props.get("fontStyle"),
+                    Some(&serde_json::json!("normal"))
+                );
+                let undo = v.page_mut().unwrap().undo().unwrap().unwrap();
+                v.did_edgeless_doc_commit(undo, cx);
+                let shape = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    shape.props.get("fontWeight"),
+                    Some(&serde_json::json!("600"))
+                );
+                assert_eq!(
+                    shape.props.get("fontStyle"),
+                    Some(&serde_json::json!("italic"))
+                );
+            })
+        })
+        .unwrap();
+
+        // Switching to Kalam (Normal-only) resets unsupported Italic -> normal while keeping 600,
+        // and its submenu has NO divider and NO Italic rows.
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:Kalam"),
+                    cx,
+                );
+                let shape = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    shape.props.get("fontWeight"),
+                    Some(&serde_json::json!("600"))
+                );
+                assert_eq!(
+                    shape.props.get("fontStyle"),
+                    Some(&serde_json::json!("normal"))
+                );
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::ToggleSubMenu(super::ElementSubMenu::FontWeight),
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let snap = app
+            .update(|cx| win.update(cx, |_, window, _| window.frame_snapshot().clone()))
+            .unwrap();
+        assert!(
+            !snap
+                .elements
+                .contains_key("chrome.edgeless_element_toolbar.font_weight.divider"),
+            "Kalam has no Italic group so divider must be omitted"
+        );
+        assert!(
+            !snap
+                .elements
+                .contains_key("chrome.edgeless_element_toolbar.font_weight.Regular_Italic")
+        );
+
+        // Switching from Semibold to OrelegaOne resets unsupported weight 600 -> 400 in 1 Undo step.
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:OrelegaOne"),
+                    cx,
+                );
+                let shape = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    shape.props.get("fontWeight"),
+                    Some(&serde_json::json!("400"))
+                );
+                assert_eq!(
+                    shape.props.get("fontStyle"),
+                    Some(&serde_json::json!("normal"))
+                );
+                let undo = v.page_mut().unwrap().undo().unwrap().unwrap();
+                v.did_edgeless_doc_commit(undo, cx);
+                let shape = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    shape.props.get("fontWeight"),
+                    Some(&serde_json::json!("600"))
+                );
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn multiselect_mode_summary_lora_switch_poppins_500_and_int_font_weight() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+
+        // Seed 3 text-bearing shapes: [OrelegaOne 400 normal, Inter 600 italic, Inter 600 italic].
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                let surface_id = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .0
+                    .to_string();
+                let commit = v
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(50, |page| {
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontFamily",
+                            y_octo::SessionValue::Any(y_octo::Any::String(
+                                "blocksuite:surface:OrelegaOne".into(),
+                            )),
+                            50,
+                        )?;
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontWeight",
+                            y_octo::SessionValue::Any(y_octo::Any::String("400".into())),
+                            50,
+                        )?;
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontStyle",
+                            y_octo::SessionValue::Any(y_octo::Any::String("normal".into())),
+                            50,
+                        )?;
+                        for id in ["shape-b", "shape-c"] {
+                            page.set_surface_element_field(
+                                &surface_id,
+                                id,
+                                "fontFamily",
+                                y_octo::SessionValue::Any(y_octo::Any::String(
+                                    "blocksuite:surface:Inter".into(),
+                                )),
+                                50,
+                            )?;
+                            page.set_surface_element_field(
+                                &surface_id,
+                                id,
+                                "fontWeight",
+                                y_octo::SessionValue::Any(y_octo::Any::String("600".into())),
+                                50,
+                            )?;
+                            page.set_surface_element_field(
+                                &surface_id,
+                                id,
+                                "fontStyle",
+                                y_octo::SessionValue::Any(y_octo::Any::String("italic".into())),
+                                50,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                v.did_edgeless_doc_commit(commit, cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+
+        // Multi-select all 3 shapes: mode is Inter 600 italic, trigger shows "Semibold Italic"
+        // and opens Inter's Normal + divider + Italic submenu (NOT disabled by first shape's OrelegaOne).
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.edgeless_set_selection(
+                    ["shape-a".into(), "shape-b".into(), "shape-c".into()],
+                    cx,
+                );
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::ToggleSubMenu(super::ElementSubMenu::FontWeight),
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let snap = app
+            .update(|cx| win.update(cx, |_, window, _| window.frame_snapshot().clone()))
+            .unwrap();
+        assert_eq!(
+            snap.elements
+                .get("chrome.edgeless_element_toolbar.font_weight")
+                .and_then(|e| e.text.as_deref()),
+            Some("Semibold Italic")
+        );
+        assert!(
+            snap.elements
+                .contains_key("chrome.edgeless_element_toolbar.font_weight.divider"),
+            "Inter mode must open full submenu with divider"
+        );
+
+        // Switching to Lora writes (Lora, 600, italic) to ALL 3 shapes in one atomic Undo/Redo step.
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:Lora"),
+                    cx,
+                );
+                for id in ["shape-a", "shape-b", "shape-c"] {
+                    let el = find_surface_element(v.page_snapshot().unwrap(), id)
+                        .unwrap()
+                        .1;
+                    assert_eq!(
+                        el.props.get("fontFamily"),
+                        Some(&serde_json::json!("blocksuite:surface:Lora"))
+                    );
+                    assert_eq!(el.props.get("fontWeight"), Some(&serde_json::json!("600")));
+                    assert_eq!(
+                        el.props.get("fontStyle"),
+                        Some(&serde_json::json!("italic"))
+                    );
+                }
+                let undo = v.page_mut().unwrap().undo().unwrap().unwrap();
+                v.did_edgeless_doc_commit(undo, cx);
+                let a = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    a.props.get("fontFamily"),
+                    Some(&serde_json::json!("blocksuite:surface:OrelegaOne"))
+                );
+                assert_eq!(a.props.get("fontWeight"), Some(&serde_json::json!("400")));
+                assert_eq!(a.props.get("fontStyle"), Some(&serde_json::json!("normal")));
+                let b = find_surface_element(v.page_snapshot().unwrap(), "shape-b")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    b.props.get("fontFamily"),
+                    Some(&serde_json::json!("blocksuite:surface:Inter"))
+                );
+                assert_eq!(b.props.get("fontWeight"), Some(&serde_json::json!("600")));
+                assert_eq!(b.props.get("fontStyle"), Some(&serde_json::json!("italic")));
+                let redo = v.page_mut().unwrap().redo().unwrap().unwrap();
+                v.did_edgeless_doc_commit(redo, cx);
+                let a_redo = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    a_redo.props.get("fontFamily"),
+                    Some(&serde_json::json!("blocksuite:surface:Lora"))
+                );
+                assert_eq!(
+                    a_redo.props.get("fontWeight"),
+                    Some(&serde_json::json!("600"))
+                );
+            })
+        })
+        .unwrap();
+
+        // Poppins 500 (Medium Normal): re-selecting Poppins preserves 500, and submenu shows Medium.
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                v.edgeless_set_selection(["shape-a".into()], cx);
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:Poppins"),
+                    cx,
+                );
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontWeightAndStyle {
+                        weight: "500",
+                        italic: false,
+                    },
+                    cx,
+                );
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:Poppins"),
+                    cx,
+                );
+                let a = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    a.props.get("fontWeight"),
+                    Some(&serde_json::json!("500")),
+                    "re-selecting Poppins must preserve 500 Medium"
+                );
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::ToggleSubMenu(super::ElementSubMenu::FontWeight),
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let snap = app
+            .update(|cx| win.update(cx, |_, window, _| window.frame_snapshot().clone()))
+            .unwrap();
+        assert!(
+            snap.elements
+                .contains_key("chrome.edgeless_element_toolbar.font_weight.Medium"),
+            "Poppins submenu must include Medium (500)"
+        );
+
+        // Integer fontWeight 600 + italic switching to OrelegaOne resets to "400" + "normal".
+        app.update(|cx| {
+            win.update(cx, |v, _, cx| {
+                let surface_id = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .0
+                    .to_string();
+                let commit = v
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(90, |page| {
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontWeight",
+                            y_octo::SessionValue::Any(y_octo::Any::BigInt64(600)),
+                            90,
+                        )?;
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontStyle",
+                            y_octo::SessionValue::Any(y_octo::Any::String("italic".into())),
+                            90,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                v.did_edgeless_doc_commit(commit, cx);
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:OrelegaOne"),
+                    cx,
+                );
+                let a = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(a.props.get("fontWeight"), Some(&serde_json::json!("400")));
+                assert_eq!(a.props.get("fontStyle"), Some(&serde_json::json!("normal")));
+
+                // 2 empty shapes (default 400 normal) + 1 text-bearing shape (Inter 600 italic):
+                // empty shapes must not skew mode; switching to Lora preserves 600 italic.
+                let commit = v
+                    .page_mut()
+                    .unwrap()
+                    .structural_edit(110, |page| {
+                        for id in ["shape-b", "shape-c"] {
+                            page.set_surface_element_field(
+                                &surface_id,
+                                id,
+                                "text",
+                                y_octo::SessionValue::Any(y_octo::Any::String(String::new())),
+                                110,
+                            )?;
+                            page.set_surface_element_field(
+                                &surface_id,
+                                id,
+                                "fontWeight",
+                                y_octo::SessionValue::Any(y_octo::Any::String("400".into())),
+                                110,
+                            )?;
+                            page.set_surface_element_field(
+                                &surface_id,
+                                id,
+                                "fontStyle",
+                                y_octo::SessionValue::Any(y_octo::Any::String("normal".into())),
+                                110,
+                            )?;
+                        }
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontFamily",
+                            y_octo::SessionValue::Any(y_octo::Any::String(
+                                "blocksuite:surface:Inter".into(),
+                            )),
+                            110,
+                        )?;
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontWeight",
+                            y_octo::SessionValue::Any(y_octo::Any::String("600".into())),
+                            110,
+                        )?;
+                        page.set_surface_element_field(
+                            &surface_id,
+                            "shape-a",
+                            "fontStyle",
+                            y_octo::SessionValue::Any(y_octo::Any::String("italic".into())),
+                            110,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                v.did_edgeless_doc_commit(commit, cx);
+                v.edgeless_set_selection(
+                    ["shape-a".into(), "shape-b".into(), "shape-c".into()],
+                    cx,
+                );
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetFontFamily("blocksuite:surface:Lora"),
+                    cx,
+                );
+                let a = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    a.props.get("fontFamily"),
+                    Some(&serde_json::json!("blocksuite:surface:Lora"))
+                );
+                assert_eq!(a.props.get("fontWeight"), Some(&serde_json::json!("600")));
+                assert_eq!(a.props.get("fontStyle"), Some(&serde_json::json!("italic")));
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn multiselect_font_weight_tie_picks_smallest_numeric_weight_in_both_paint_orders() {
+        for (w1, w2) in [("600", "400"), ("400", "600")] {
+            let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+            app.update(|cx| {
+                win.update(cx, |v, _, cx| {
+                    let surface_id = find_surface_element(v.page_snapshot().unwrap(), "shape-a")
+                        .unwrap()
+                        .0
+                        .to_string();
+                    let commit = v
+                        .page_mut()
+                        .unwrap()
+                        .structural_edit(120, |page| {
+                            for (id, weight) in [("shape-a", w1), ("shape-b", w2)] {
+                                page.set_surface_element_field(
+                                    &surface_id,
+                                    id,
+                                    "fontFamily",
+                                    y_octo::SessionValue::Any(y_octo::Any::String(
+                                        "blocksuite:surface:Inter".into(),
+                                    )),
+                                    120,
+                                )?;
+                                page.set_surface_element_field(
+                                    &surface_id,
+                                    id,
+                                    "fontWeight",
+                                    y_octo::SessionValue::Any(y_octo::Any::String(weight.into())),
+                                    120,
+                                )?;
+                                page.set_surface_element_field(
+                                    &surface_id,
+                                    id,
+                                    "fontStyle",
+                                    y_octo::SessionValue::Any(y_octo::Any::String("normal".into())),
+                                    120,
+                                )?;
+                            }
+                            Ok(())
+                        })
+                        .unwrap()
+                        .unwrap();
+                    v.did_edgeless_doc_commit(commit, cx);
+                    v.edgeless_set_selection(["shape-a".into(), "shape-b".into()], cx);
+                })
+            })
+            .unwrap();
+            hw.request_frame();
+
+            let snap_frame = app
+                .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
+                .unwrap();
+            assert_eq!(
+                snap_frame
+                    .elements
+                    .get("chrome.edgeless_element_toolbar.font_weight")
+                    .and_then(|e| e.text.as_deref()),
+                Some("Regular"),
+                "order ({w1}, {w2}): expected Regular on tie"
+            );
+
+            app.update(|cx| {
+                win.update(cx, |v, _, cx| {
+                    v.apply_edgeless_element_action(
+                        EdgelessElementAction::SetFontFamily("blocksuite:surface:Lora"),
+                        cx,
+                    );
+                    let snap = v.page_snapshot().unwrap();
+                    for id in ["shape-a", "shape-b"] {
+                        let el = find_surface_element(snap, id).unwrap().1;
+                        assert_eq!(
+                            el.props.get("fontFamily"),
+                            Some(&serde_json::json!("blocksuite:surface:Lora")),
+                            "order ({w1}, {w2}) {id}"
+                        );
+                        assert_eq!(
+                            el.props.get("fontWeight"),
+                            Some(&serde_json::json!("400")),
+                            "order ({w1}, {w2}) {id} must write back smallest numeric tie weight 400"
+                        );
+                    }
+
+                    // 1-step Undo must restore original Inter + [w1, w2].
+                    let undo = v.page_mut().unwrap().undo().unwrap().unwrap();
+                    v.did_edgeless_doc_commit(undo, cx);
+                    let restored = v.page_snapshot().unwrap();
+                    for (id, orig_weight) in [("shape-a", w1), ("shape-b", w2)] {
+                        let el = find_surface_element(restored, id).unwrap().1;
+                        assert_eq!(
+                            el.props.get("fontFamily"),
+                            Some(&serde_json::json!("blocksuite:surface:Inter")),
+                            "order ({w1}, {w2}) undo {id} family"
+                        );
+                        assert_eq!(
+                            el.props.get("fontWeight"),
+                            Some(&serde_json::json!(orig_weight)),
+                            "order ({w1}, {w2}) undo {id} weight"
+                        );
+                    }
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
     fn more_menu_copies_links_for_block_and_surface_selections() {
         use crate::{BlockLink, block_link::ParsedBlockLink};
 

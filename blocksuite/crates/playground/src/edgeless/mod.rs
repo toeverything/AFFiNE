@@ -50,6 +50,7 @@ mod edgeless_tools_hotkeys_tests;
 mod element_toolbar;
 mod element_toolbar_actions;
 mod element_toolbar_color;
+mod element_toolbar_font_actions;
 mod element_toolbar_linked_doc;
 mod element_toolbar_media_actions;
 #[cfg(test)]

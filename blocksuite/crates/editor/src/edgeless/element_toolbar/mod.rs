@@ -31,6 +31,9 @@ pub use palettes::{
 pub use render::build_edgeless_element_toolbar;
 pub use selection_sync::sync_selection_from_snapshot;
 pub use summary::summarize_element_toolbar;
+pub use typography::{
+    FontFaceOption, font_faces_for_family, is_font_style_supported, is_font_weight_supported,
+};
 
 use blocksuite_playground_doc::read::{
     ColorValue, ConnectorMode, EndpointStyle, MindmapLayoutType, MindmapStyle, StrokeStyle,
@@ -202,6 +205,10 @@ pub enum EdgelessElementAction {
     SetFontFamily(&'static str),
     SetFontWeight(&'static str),
     SetItalic(bool),
+    SetFontWeightAndStyle {
+        weight: &'static str,
+        italic: bool,
+    },
     SetShapeType(ShapePreset),
     SetConnectorMode(ConnectorMode),
     SetConnectorFrontEndpoint(EndpointStyle),

@@ -110,7 +110,7 @@ pub fn summarize_element_toolbar(
     let mindmap = single
         .filter(|i| i.in_mindmap)
         .and_then(|i| find_mindmap_for_node(snapshot, &i.id));
-    let mut typography = None;
+    let mut typographies: Vec<ElementTypography> = Vec::new();
     let mut can_copy_markdown = false;
     let mut surface_block: Option<SurfaceBlockToolbarSummary> = None;
 
@@ -319,13 +319,16 @@ pub fn summarize_element_toolbar(
                             .and_then(|value| value.as_str())
                             .unwrap_or("")
                     };
-                    typography.get_or_insert_with(|| {
-                        ElementTypography::new(
-                            prop("prop:fontFamily"),
-                            prop("prop:fontWeight"),
-                            prop("prop:fontStyle"),
-                        )
+                    let weight_owned = node.props.get("prop:fontWeight").and_then(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| v.as_i64().map(|n| n.to_string()))
                     });
+                    typographies.push(ElementTypography::new(
+                        prop("prop:fontFamily"),
+                        weight_owned.as_deref().unwrap_or(""),
+                        prop("prop:fontStyle"),
+                    ));
                     if !got_stroke && let Some(col) = node.props.get("prop:color") {
                         if let Some(c) = resolve_edgeless_color(col, theme) {
                             stroke_color = Some(c);
@@ -368,13 +371,11 @@ pub fn summarize_element_toolbar(
                     can_copy_markdown |= has_txt;
                     if !has_mindmap_node {
                         if has_txt {
-                            typography.get_or_insert_with(|| {
-                                ElementTypography::new(
-                                    &s.font_family,
-                                    &s.font_weight,
-                                    &s.font_style,
-                                )
-                            });
+                            typographies.push(ElementTypography::new(
+                                &s.font_family,
+                                &s.font_weight,
+                                &s.font_style,
+                            ));
                             shape_has_text = true;
                             has_text_color = true;
                             has_text_align = true;
@@ -435,13 +436,11 @@ pub fn summarize_element_toolbar(
                 SurfaceElementKind::Connector(c) => {
                     let has_lbl = !c.text.plain.is_empty();
                     if has_lbl {
-                        typography.get_or_insert_with(|| {
-                            ElementTypography::new(
-                                &c.label_style.font_family,
-                                &c.label_style.font_weight,
-                                &c.label_style.font_style,
-                            )
-                        });
+                        typographies.push(ElementTypography::new(
+                            &c.label_style.font_family,
+                            &c.label_style.font_weight,
+                            &c.label_style.font_style,
+                        ));
                         connector_has_label = true;
                         has_text_color = true;
                         take_first_color_val(
@@ -509,9 +508,11 @@ pub fn summarize_element_toolbar(
                 }
                 SurfaceElementKind::Text(t) => {
                     can_copy_markdown |= !t.text.is_empty();
-                    typography.get_or_insert_with(|| {
-                        ElementTypography::new(&t.font_family, &t.font_weight, &t.font_style)
-                    });
+                    typographies.push(ElementTypography::new(
+                        &t.font_family,
+                        &t.font_weight,
+                        &t.font_style,
+                    ));
                     take_first_color_val(
                         &mut got_stroke,
                         &mut stroke_color,
@@ -535,6 +536,7 @@ pub fn summarize_element_toolbar(
         }
     }
 
+    let typography = ElementTypography::most_common(&typographies);
     Some(ElementToolbarSummary {
         is_locked,
         can_release_from_group,
