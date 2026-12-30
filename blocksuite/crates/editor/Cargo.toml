@@ -47,4 +47,4 @@ ui = { path = "../../../packages/ui/ui", features = ["harness"] }
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys.workspace = true
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Url"] }
+web-sys = { workspace = true, features = ["Document", "HtmlTextAreaElement", "Url", "Window"] }

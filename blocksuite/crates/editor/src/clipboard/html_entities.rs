@@ -26,16 +26,17 @@ fn decode_references(input: &str, in_attribute: bool) -> Cow<'_, str> {
     for (amp, _) in input.match_indices('&') {
         let text = &input[amp + 1..];
         let mut numeric = [0; 4];
-        let reference = if let Some(digits) = text.strip_prefix('#') {
+        let reference: Option<(usize, Cow<'_, str>)> = if let Some(digits) = text.strip_prefix('#')
+        {
             numeric_reference(digits)
-                .map(|(len, value)| (len + 1, &*value.encode_utf8(&mut numeric)))
+                .map(|(len, value)| (len + 1, Cow::Borrowed(&*value.encode_utf8(&mut numeric))))
         } else {
             named_reference(text, in_attribute)
         };
         if let Some((len, value)) = reference {
             let out = output.get_or_insert_with(|| String::with_capacity(input.len()));
             out.push_str(&input[copied..amp]);
-            out.push_str(value);
+            out.push_str(&value);
             copied = amp + 1 + len;
         }
     }
@@ -48,14 +49,16 @@ fn decode_references(input: &str, in_attribute: bool) -> Cow<'_, str> {
     }
 }
 
-fn named_reference(text: &str, in_attribute: bool) -> Option<(usize, &'static str)> {
+fn named_reference(text: &str, in_attribute: bool) -> Option<(usize, Cow<'static, str>)> {
     let name = text
         .bytes()
         .take(MAX_NAME_LEN + 1)
         .take_while(u8::is_ascii_alphanumeric)
         .count();
-    if text.as_bytes().get(name) == Some(&b';')
-        && let Some(value) = decode(&text[..name])
+    if name > 0
+        && name <= MAX_NAME_LEN
+        && text.as_bytes().get(name) == Some(&b';')
+        && let Some(value) = decode_named(&text[..name])
     {
         return Some((name + 1, value));
     }
@@ -68,7 +71,7 @@ fn named_reference(text: &str, in_attribute: bool) -> Option<(usize, &'static st
     {
         return None;
     }
-    Some((len, value))
+    Some((len, Cow::Borrowed(value)))
 }
 
 fn numeric_reference(text: &str) -> Option<(usize, char)> {
@@ -96,6 +99,7 @@ fn numeric_reference(text: &str) -> Option<(usize, char)> {
     ))
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[rustfmt::skip]
 const ENTITIES: &str = concat!(
     "\0AElig;Æ\0AMP;&\0Aacute;Á\0Abreve;Ă\0Acirc;Â\0Acy;А\0Afr;𝔄\0Agrave;À\0Alpha;Α\0Amacr;Ā",
@@ -372,22 +376,22 @@ const ENTITIES: &str = concat!(
     "\0zigrarr;⇝\0zopf;𝕫\0zscr;𝓏\0zwj;\u{200d}\0zwnj;\u{200c}",
 );
 
-/// The named references that WHATWG HTML also matches without `;`, sorted by name bytes.
+/// The named references that WHATWG HTML also matches without `;`, stored as sorted
+/// `\0<name>;<value>` records so legacy decoding does not depend on `ENTITIES`.
 #[rustfmt::skip]
-const LEGACY_NAMES: &[&str] = &[
-    "AElig", "AMP", "Aacute", "Acirc", "Agrave", "Aring", "Atilde", "Auml", "COPY",
-    "Ccedil", "ETH", "Eacute", "Ecirc", "Egrave", "Euml", "GT", "Iacute", "Icirc", "Igrave",
-    "Iuml", "LT", "Ntilde", "Oacute", "Ocirc", "Ograve", "Oslash", "Otilde", "Ouml", "QUOT",
-    "REG", "THORN", "Uacute", "Ucirc", "Ugrave", "Uuml", "Yacute", "aacute", "acirc",
-    "acute", "aelig", "agrave", "amp", "aring", "atilde", "auml", "brvbar", "ccedil",
-    "cedil", "cent", "copy", "curren", "deg", "divide", "eacute", "ecirc", "egrave", "eth",
-    "euml", "frac12", "frac14", "frac34", "gt", "iacute", "icirc", "iexcl", "igrave",
-    "iquest", "iuml", "laquo", "lt", "macr", "micro", "middot", "nbsp", "not", "ntilde",
-    "oacute", "ocirc", "ograve", "ordf", "ordm", "oslash", "otilde", "ouml", "para",
-    "plusmn", "pound", "quot", "raquo", "reg", "sect", "shy", "sup1", "sup2", "sup3",
-    "szlig", "thorn", "times", "uacute", "ucirc", "ugrave", "uml", "uuml", "yacute", "yen",
-    "yuml",
-];
+const LEGACY_ENTITIES: &str = concat!(
+    "\0AElig;Æ\0AMP;&\0Aacute;Á\0Acirc;Â\0Agrave;À\0Aring;Å\0Atilde;Ã\0Auml;Ä\0COPY;©\0Ccedil;Ç",
+    "\0ETH;Ð\0Eacute;É\0Ecirc;Ê\0Egrave;È\0Euml;Ë\0GT;>\0Iacute;Í\0Icirc;Î\0Igrave;Ì\0Iuml;Ï",
+    "\0LT;<\0Ntilde;Ñ\0Oacute;Ó\0Ocirc;Ô\0Ograve;Ò\0Oslash;Ø\0Otilde;Õ\0Ouml;Ö\0QUOT;\"\0REG;®",
+    "\0THORN;Þ\0Uacute;Ú\0Ucirc;Û\0Ugrave;Ù\0Uuml;Ü\0Yacute;Ý\0aacute;á\0acirc;â\0acute;´",
+    "\0aelig;æ\0agrave;à\0amp;&\0aring;å\0atilde;ã\0auml;ä\0brvbar;¦\0ccedil;ç\0cedil;¸\0cent;¢",
+    "\0copy;©\0curren;¤\0deg;°\0divide;÷\0eacute;é\0ecirc;ê\0egrave;è\0eth;ð\0euml;ë\0frac12;½",
+    "\0frac14;¼\0frac34;¾\0gt;>\0iacute;í\0icirc;î\0iexcl;¡\0igrave;ì\0iquest;¿\0iuml;ï\0laquo;«",
+    "\0lt;<\0macr;¯\0micro;µ\0middot;·\0nbsp;\u{a0}\0not;¬\0ntilde;ñ\0oacute;ó\0ocirc;ô\0ograve;ò",
+    "\0ordf;ª\0ordm;º\0oslash;ø\0otilde;õ\0ouml;ö\0para;¶\0plusmn;±\0pound;£\0quot;\"\0raquo;»",
+    "\0reg;®\0sect;§\0shy;\u{ad}\0sup1;¹\0sup2;²\0sup3;³\0szlig;ß\0thorn;þ\0times;×\0uacute;ú",
+    "\0ucirc;û\0ugrave;ù\0uml;¨\0uuml;ü\0yacute;ý\0yen;¥\0yuml;ÿ",
+);
 
 /// The characters that numeric references to U+0080..=U+009F give
 /// (Windows-1252; 0 keeps the code point).
@@ -418,16 +422,18 @@ fn decode_numeric(code: u32) -> char {
 /// The longest named reference without `;` at the start of `text`, as its length and
 /// characters.
 fn decode_legacy_prefix(text: &str) -> Option<(usize, &'static str)> {
-    let name = LEGACY_NAMES
-        .iter()
-        .filter(|name| text.starts_with(**name))
-        .max_by_key(|name| name.len())?;
-    Some((name.len(), decode(name)?))
+    LEGACY_ENTITIES
+        .split('\0')
+        .skip(1)
+        .filter_map(|record| record.split_once(';'))
+        .filter(|(name, _)| text.starts_with(name))
+        .max_by_key(|(name, _)| name.len())
+        .map(|(name, value)| (name.len(), value))
 }
 
-/// Return the characters of the named reference `name` (without `&` and `;`).
-fn decode(name: &str) -> Option<&'static str> {
-    let bytes = ENTITIES.as_bytes();
+/// Binary-search a sorted `\0<name>;<value>` entity table.
+fn bisect_entities(table: &'static str, name: &str) -> Option<&'static str> {
+    let bytes = table.as_bytes();
     let (mut low, mut high) = (0, bytes.len());
     while low < high {
         let middle = low + (high - low) / 2;
@@ -439,12 +445,90 @@ fn decode(name: &str) -> Option<&'static str> {
             .position(|&b| b == 0)
             .map_or(bytes.len(), |offset| name_end + offset);
         match bytes.get(start + 1..name_end)?.cmp(name.as_bytes()) {
-            std::cmp::Ordering::Equal => return ENTITIES.get(name_end + 1..end),
+            std::cmp::Ordering::Equal => return table.get(name_end + 1..end),
             std::cmp::Ordering::Less => low = end,
             std::cmp::Ordering::Greater => high = start,
         }
     }
     None
+}
+
+/// Return the characters of the named reference `name` (without `&` and `;`).
+#[cfg(not(target_family = "wasm"))]
+fn decode(name: &str) -> Option<&'static str> {
+    bisect_entities(ENTITIES, name)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn decode_named(name: &str) -> Option<Cow<'static, str>> {
+    decode(name).map(Cow::Borrowed)
+}
+
+/// Fast path on wasm covering common entities, all legacy entities, and the special
+/// whitespace/semicolon entries (`NewLine`, `Tab`, `semi`) that avoid `<textarea>`
+/// edge cases.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+fn decode_wasm_fast_path(name: &str) -> Option<&'static str> {
+    match name {
+        "NewLine" => Some("\n"),
+        "Tab" => Some("\t"),
+        "apos" => Some("'"),
+        "hellip" => Some("\u{2026}"),
+        "mdash" => Some("\u{2014}"),
+        "ndash" => Some("\u{2013}"),
+        "semi" => Some(";"),
+        "trade" => Some("\u{2122}"),
+        _ => bisect_entities(LEGACY_ENTITIES, name),
+    }
+}
+
+/// Filter `<textarea>` DOM decode output so unknown names (`&unknown;`) and partial
+/// legacy-prefix matches (`&copyfoo;` -> `"©foo;"`) return `None` and fall back to
+/// `decode_legacy_prefix` with `in_attribute` rules intact.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+fn decode_dom_result_filter(raw: &str, decoded: String) -> Option<String> {
+    if decoded.is_empty() || decoded == raw || decoded.ends_with(';') {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn decode_named(name: &str) -> Option<Cow<'static, str>> {
+    if let Some(value) = decode_wasm_fast_path(name) {
+        return Some(Cow::Borrowed(value));
+    }
+    decode_via_dom(name).map(Cow::Owned)
+}
+
+#[cfg(target_family = "wasm")]
+fn decode_via_dom(name: &str) -> Option<String> {
+    use std::cell::RefCell;
+    use wasm_bindgen::JsCast;
+
+    thread_local! {
+        static DECODER: RefCell<Option<web_sys::HtmlTextAreaElement>> = const { RefCell::new(None) };
+    }
+
+    DECODER.with(|cell| {
+        let mut slot = cell.try_borrow_mut().ok()?;
+        if slot.is_none() {
+            let document = web_sys::window()?.document()?;
+            let element = document.create_element("textarea").ok()?;
+            let textarea = element.dyn_into::<web_sys::HtmlTextAreaElement>().ok()?;
+            *slot = Some(textarea);
+        }
+        let textarea = slot.as_ref()?;
+        let mut raw = String::with_capacity(name.len() + 2);
+        raw.push('&');
+        raw.push_str(name);
+        raw.push(';');
+        textarea.set_inner_html(&raw);
+        let decoded = textarea.value();
+        textarea.set_inner_html("");
+        decode_dom_result_filter(&raw, decoded)
+    })
 }
 
 #[cfg(test)]
@@ -512,9 +596,16 @@ mod tests {
 
     #[test]
     fn legacy_names_and_numeric_references_follow_whatwg_html() {
-        assert_eq!(LEGACY_NAMES.len(), 106);
-        assert!(LEGACY_NAMES.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(LEGACY_NAMES.iter().all(|name| decode(name).is_some()));
+        let legacy: Vec<(&str, &str)> = LEGACY_ENTITIES
+            .split('\0')
+            .skip(1)
+            .map(|record| record.split_once(';').expect("legacy record has a name"))
+            .collect();
+        assert_eq!(legacy.len(), 106);
+        assert!(legacy.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for &(name, value) in &legacy {
+            assert_eq!(decode(name), Some(value), "{name}");
+        }
         for (text, expected) in [
             ("amp Jerry", Some((3, "&"))),
             ("copy=2", Some((4, "\u{a9}"))),
@@ -585,6 +676,80 @@ mod tests {
         ] {
             let text = &table.props["cells"][key]["text"];
             assert_eq!(text["delta"][0]["insert"], expected, "{key}: {text}");
+        }
+    }
+
+    #[test]
+    fn wasm_fast_path_and_dom_filter_preserve_whatwg_rules() {
+        for name in [
+            "amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT", "apos", "nbsp", "semi",
+            "NewLine", "Tab", "copy", "COPY", "reg", "REG", "trade", "mdash", "ndash", "hellip",
+        ] {
+            assert_eq!(decode_wasm_fast_path(name), decode(name), "{name}");
+        }
+        assert_eq!(decode_wasm_fast_path("check"), None);
+        assert_eq!(decode_wasm_fast_path("unknown"), None);
+        assert_eq!(decode_wasm_fast_path(""), None);
+
+        // Verify the invariants that keep the `<textarea>` DOM filter sound:
+        // only `semi` ends with `;`, only `NewLine` contains `\n`, none contain `\r`,
+        // and only `Tab` contains `\t`. All of them stay in `decode_wasm_fast_path`.
+        let records: Vec<(&str, &str)> = ENTITIES
+            .split('\0')
+            .skip(1)
+            .map(|record| record.split_once(';').expect("record has a name"))
+            .collect();
+        for &(name, value) in &records {
+            if value.ends_with(';') || value.contains(['\n', '\r', '\t']) {
+                assert_eq!(
+                    decode_wasm_fast_path(name),
+                    Some(value),
+                    "special entity {name} must be in wasm fast path"
+                );
+            }
+        }
+
+        for (raw, decoded, expected) in [
+            ("&check;", "\u{2713}", Some("\u{2713}")),
+            (
+                "&NotEqualTilde;",
+                "\u{2242}\u{338}",
+                Some("\u{2242}\u{338}"),
+            ),
+            (
+                "&CounterClockwiseContourIntegral;",
+                "\u{2233}",
+                Some("\u{2233}"),
+            ),
+            ("&unknown;", "&unknown;", None),
+            ("&copyfoo;", "\u{a9}foo;", None),
+            ("&notbar;", "\u{ac}bar;", None),
+            ("&empty;", "", None),
+        ] {
+            assert_eq!(
+                decode_dom_result_filter(raw, decoded.to_string()).as_deref(),
+                expected,
+                "{raw} -> {decoded}"
+            );
+        }
+
+        let overlong = format!("&{};", "a".repeat(MAX_NAME_LEN + 1));
+        let overlong_legacy = format!("&copy{};", "a".repeat(MAX_NAME_LEN));
+        let overlong_legacy_text = format!("\u{a9}{};", "a".repeat(MAX_NAME_LEN));
+        for (source, text, attr) in [
+            ("&semi;&NewLine;&Tab;", ";\n\t", ";\n\t"),
+            ("&copyfoo;", "\u{a9}foo;", "&copyfoo;"),
+            ("&unknown;", "&unknown;", "&unknown;"),
+            ("&;", "&;", "&;"),
+            (overlong.as_str(), overlong.as_str(), overlong.as_str()),
+            (
+                overlong_legacy.as_str(),
+                overlong_legacy_text.as_str(),
+                overlong_legacy.as_str(),
+            ),
+        ] {
+            assert_eq!(decode_html_entities(source), text, "{source}");
+            assert_eq!(decode_html_entities_attr(source), attr, "{source}");
         }
     }
 }
