@@ -265,6 +265,17 @@ impl PlaygroundView {
         let Some((_, found)) = self.selected_unlocked_mindmap() else {
             return false;
         };
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let groups = page_group_parents(snapshot);
+        let styled_nodes: Vec<(String, usize, usize)> =
+            blocksuite_editor::surface::build_mindmap_tree(found.mindmap)
+                .map(|tree| super::mindmap_node_style::collect_mindmap_node_paths(&tree.root))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(nid, _, _)| surface_element_unlocked(found.elements, &groups, nid))
+                .collect();
         let surface_id = found.surface_id.to_string();
         let mindmap_id = found.mindmap_id.to_string();
         let now_ms = self.now_ms(cx) as u64;
@@ -277,6 +288,17 @@ impl PlaygroundView {
                     SessionValue::Any(Any::Float64((style as i32 as f64).into())),
                     now_ms,
                 )?;
+                for (nid, branch, depth) in &styled_nodes {
+                    super::mindmap_node_style::apply_mindmap_node_style(
+                        page,
+                        &surface_id,
+                        nid,
+                        style,
+                        *branch,
+                        *depth,
+                        now_ms,
+                    )?;
+                }
                 Ok(())
             })
             .map_err(|err| eprintln!("mindmap structural_edit: {err}"))
@@ -593,14 +615,10 @@ impl PlaygroundView {
         child_upserts.push((new_id.clone(), detail_to_spec(&new_detail)));
         updated_mm.nodes.insert(new_id.clone(), new_detail);
 
-        let style = blocksuite_editor::surface::build_mindmap_tree(&updated_mm)
+        let (new_branch, new_depth) = blocksuite_editor::surface::build_mindmap_tree(&updated_mm)
             .and_then(|tree| super::mindmap_node_style::mindmap_node_path(&tree.root, &new_id))
-            .map_or_else(
-                || super::mindmap_node_style::mindmap_node_style(updated_mm.style, 0, 1),
-                |(branch, depth)| {
-                    super::mindmap_node_style::mindmap_node_style(updated_mm.style, branch, depth)
-                },
-            );
+            .unwrap_or((0, 1));
+        let new_style = updated_mm.style;
         let label = blocksuite_editor::i18n::Key::EditorEdgelessAutoCompleteNewNode
             .t(self.locale)
             .to_string();
@@ -640,15 +658,15 @@ impl PlaygroundView {
                     },
                     now_ms,
                 )?;
-                for (field, value) in &style {
-                    page.set_surface_element_field(
-                        &surface_id,
-                        &new_id_clone,
-                        field,
-                        super::mindmap_node_style::style_field(value),
-                        now_ms,
-                    )?;
-                }
+                super::mindmap_node_style::apply_mindmap_node_style(
+                    page,
+                    &surface_id,
+                    &new_id_clone,
+                    new_style,
+                    new_branch,
+                    new_depth,
+                    now_ms,
+                )?;
                 page.apply_mindmap_children_delta(&surface_id, &mindmap_id, &child_upserts, &[])?;
                 for nid in &unhide_ids {
                     page.set_surface_element_field(
@@ -1540,5 +1558,270 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn default_mindmap_shapes_apply_style_one_through_four() {
+        use blocksuite_playground_doc::read::{ColorValue, MindmapStyle};
+        use blocksuite_playground_doc::session::PageDocSession;
+
+        let shape_of = |page: &PageDocSession, id: &str| {
+            let snap = page.read_page_snapshot().unwrap();
+            let (_, el) =
+                find_surface_element(&snap, id).unwrap_or_else(|| panic!("missing shape {id}"));
+            let el = el.clone();
+            let SurfaceElementKind::Shape(shape) = el.kind.clone() else {
+                panic!("{id} is not a shape");
+            };
+            (el, shape)
+        };
+
+        for style in [
+            MindmapStyle::One,
+            MindmapStyle::Two,
+            MindmapStyle::Three,
+            MindmapStyle::Four,
+        ] {
+            let mut page = PageDocSession::new("w-mm-default-style", 1).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Default Style".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+                .unwrap();
+            let mut seq = 0u32;
+            let mut next_index = || {
+                seq += 1;
+                Ok(format!("a{seq}"))
+            };
+            super::super::mindmap_layout::add_default_mindmap_shapes(
+                &mut page,
+                "surf",
+                ["mm-r", "mm-c1", "mm-c2", "mm-c3"],
+                (100.0, 200.0),
+                120.0,
+                style,
+                &mut next_index,
+                10,
+            )
+            .unwrap();
+
+            let (root_el, root_s) = shape_of(&page, "mm-r");
+            let (c1_el, c1_s) = shape_of(&page, "mm-c1");
+            let (_, c2_s) = shape_of(&page, "mm-c2");
+            let (_, c3_s) = shape_of(&page, "mm-c3");
+
+            match style {
+                MindmapStyle::One => {
+                    assert_eq!(root_s.fill_color, ColorValue::Single("#ffffff".into()));
+                    assert_eq!(root_s.stroke_color, ColorValue::Single("#53b2ef".into()));
+                    assert_eq!(root_s.stroke_width, 4.0);
+                    assert_eq!(root_s.radius, 8.0);
+                    assert_eq!(root_s.font_size, 20.0);
+                    assert_eq!(root_s.font_weight, "600");
+                    assert_eq!(root_s.padding, [11.0, 22.0]);
+                    assert!(root_el.props["shadow"].is_object());
+
+                    assert_eq!(c1_s.fill_color, ColorValue::Single("#ffffff".into()));
+                    assert_eq!(c1_s.stroke_width, 3.0);
+                    assert_ne!(c1_s.stroke_color, c2_s.stroke_color);
+                    assert_ne!(c2_s.stroke_color, c3_s.stroke_color);
+                    assert!(c1_el.props["shadow"].is_object());
+                }
+                MindmapStyle::Two => {
+                    assert_eq!(root_s.fill_color, ColorValue::Single("#fcd34d".into()));
+                    assert_eq!(
+                        root_s.stroke_color,
+                        ColorValue::Themed {
+                            light: "#000000".into(),
+                            dark: "#ffffff".into()
+                        }
+                    );
+                    assert_eq!(root_s.radius, 3.0);
+                    assert_eq!(root_el.props["shadow"]["offsetX"], 3);
+                    assert_eq!(root_el.props["shadow"]["blur"], 0);
+                    assert_eq!(c1_s.fill_color, ColorValue::Single("#84cfff".into()));
+                    assert_eq!(c2_s.fill_color, ColorValue::Single("#84cfff".into()));
+                }
+                MindmapStyle::Three => {
+                    assert_eq!(root_s.fill_color, ColorValue::Single("#fcd34d".into()));
+                    assert_eq!(root_s.stroke_width, 0.0);
+                    assert_eq!(root_s.radius, 10.0);
+                    assert_eq!(c1_s.fill_color, ColorValue::Single("#ffffff".into()));
+                    assert_eq!(c1_s.stroke_width, 2.0);
+                    assert_eq!(c1_s.radius, 10.0);
+                }
+                MindmapStyle::Four => {
+                    assert_eq!(root_s.fill_color, ColorValue::Single("transparent".into()));
+                    assert_eq!(root_s.stroke_width, 0.0);
+                    assert_eq!(root_s.font_family, "blocksuite:surface:Kalam");
+                    assert_eq!(root_s.font_size, 22.0);
+                    assert_eq!(root_s.font_weight, "700");
+                    assert!(root_el.props["shadow"].is_null());
+                    assert_eq!(c1_s.font_size, 18.0);
+                    assert_eq!(c1_s.padding, [1.5, 10.0]);
+                    assert!(c1_el.props["shadow"].is_null());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn set_mindmap_style_updates_entire_tree_respects_locked_and_undoes_in_one_step() {
+        use blocksuite_playground_doc::read::{ColorValue, MindmapStyle};
+
+        let doc = build_nested_mindmap_doc(&[], &[], &["mm-other"], false);
+        let (_, app, win, headless) = start_mindmap_view(
+            doc,
+            PlaygroundOptions {
+                mode: PlaygroundMode::Edgeless,
+                theme: PlaygroundTheme::Light,
+                ..Default::default()
+            },
+        );
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                view.edgeless_set_selection(["mm-root".into()], cx);
+            })
+        })
+        .unwrap();
+        let _ = frame(&app, win, &headless);
+
+        let shape_of = |view: &PlaygroundView, id: &str| {
+            let (_, el) = find_surface_element(view.page_snapshot().unwrap(), id).unwrap();
+            let el = el.clone();
+            let SurfaceElementKind::Shape(shape) = el.kind.clone() else {
+                panic!("{id} is not a shape");
+            };
+            (el, shape)
+        };
+        let locked_before = app
+            .update(|cx| win.update(cx, |view, _, _| shape_of(view, "mm-other")))
+            .unwrap();
+
+        for style in [
+            MindmapStyle::One,
+            MindmapStyle::Two,
+            MindmapStyle::Three,
+            MindmapStyle::Four,
+        ] {
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    assert!(view.edgeless_set_mindmap_style(style, cx));
+                })
+            })
+            .unwrap();
+            let _ = frame(&app, win, &headless);
+
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    assert_eq!(mindmap_of(view).style, style);
+                    let (root_el, root_s) = shape_of(view, "mm-root");
+                    let (_, outer_s) = shape_of(view, "mm-outer");
+                    let (_, inner_s) = shape_of(view, "mm-inner");
+                    let (grand_el, grand_s) = shape_of(view, "mm-grand");
+                    let locked_now = shape_of(view, "mm-other");
+                    assert_eq!(
+                        locked_now, locked_before,
+                        "locked sibling must never be mutated by style {style:?}"
+                    );
+                    match style {
+                        MindmapStyle::One => {
+                            assert_eq!(root_s.fill_color, ColorValue::Single("#ffffff".into()));
+                            assert_eq!(root_s.stroke_color, ColorValue::Single("#53b2ef".into()));
+                            assert_eq!(root_s.stroke_width, 4.0);
+                            assert_eq!(outer_s.stroke_width, 3.0);
+                            assert_eq!(outer_s.stroke_color, grand_s.stroke_color);
+                            assert!(root_el.props["shadow"].is_object());
+                        }
+                        MindmapStyle::Two => {
+                            assert_eq!(root_s.fill_color, ColorValue::Single("#fcd34d".into()));
+                            assert_eq!(outer_s.fill_color, ColorValue::Single("#84cfff".into()));
+                            assert_eq!(inner_s.fill_color, ColorValue::Single("#7ae2d5".into()));
+                            assert_eq!(grand_s.fill_color, ColorValue::Single("#fcd34d".into()));
+                            assert_eq!(root_s.radius, 3.0);
+                            assert_eq!(grand_el.props["shadow"]["offsetX"], 3);
+                        }
+                        MindmapStyle::Three => {
+                            assert_eq!(root_s.fill_color, ColorValue::Single("#fcd34d".into()));
+                            assert_eq!(root_s.stroke_width, 0.0);
+                            assert_eq!(outer_s.fill_color, ColorValue::Single("#ffffff".into()));
+                            assert_eq!(outer_s.stroke_width, 2.0);
+                            assert_ne!(outer_s.stroke_color, inner_s.stroke_color);
+                            assert_ne!(inner_s.stroke_color, grand_s.stroke_color);
+                            assert!(grand_el.props["shadow"].is_object());
+                        }
+                        MindmapStyle::Four => {
+                            assert_eq!(root_s.fill_color, ColorValue::Single("transparent".into()));
+                            assert_eq!(root_s.font_family, "blocksuite:surface:Kalam");
+                            assert_eq!(root_s.font_size, 22.0);
+                            assert!(root_el.props["shadow"].is_null());
+                            assert_eq!(grand_s.font_size, 18.0);
+                            assert!(grand_el.props["shadow"].is_null());
+                        }
+                    }
+                })
+            })
+            .unwrap();
+        }
+
+        // Single-step Undo from Style 4 restores Style 3 on mindmap AND all unlocked nodes.
+        app.update(|cx| {
+            win.update(cx, |view, window, cx| {
+                view.history(false, window, cx).unwrap();
+            })
+        })
+        .unwrap();
+        let _ = frame(&app, win, &headless);
+        app.update(|cx| {
+            win.update(cx, |view, _, _| {
+                assert_eq!(mindmap_of(view).style, MindmapStyle::Three);
+                let (root_el, root_s) = shape_of(view, "mm-root");
+                let (grand_el, grand_s) = shape_of(view, "mm-grand");
+                assert_eq!(root_s.fill_color, ColorValue::Single("#fcd34d".into()));
+                assert_eq!(root_s.radius, 10.0);
+                assert_eq!(root_s.font_family, "blocksuite:surface:Poppins");
+                assert!(root_el.props["shadow"].is_object());
+                assert_eq!(grand_s.fill_color, ColorValue::Single("#ffffff".into()));
+                assert_eq!(grand_s.stroke_width, 2.0);
+                assert!(grand_el.props["shadow"].is_object());
+            })
+        })
+        .unwrap();
+
+        // Adding a child node under Style 4 inherits Style 4 (transparent fill, Kalam, null shadow).
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                view.edgeless_set_selection(["mm-grand".into()], cx);
+                assert!(view.edgeless_set_mindmap_style(MindmapStyle::Four, cx));
+                assert!(view.edgeless_add_mindmap_node(true, cx));
+            })
+        })
+        .unwrap();
+        let _ = frame(&app, win, &headless);
+        app.update(|cx| {
+            win.update(cx, |view, _, _| {
+                let mm = mindmap_of(view);
+                let new_child_id = mm
+                    .nodes
+                    .iter()
+                    .find(|(_, d)| d.parent.as_deref() == Some("mm-grand"))
+                    .map(|(id, _)| id.clone())
+                    .expect("new child under mm-grand");
+                let (child_el, child_s) = shape_of(view, &new_child_id);
+                assert_eq!(child_s.fill_color, ColorValue::Single("transparent".into()));
+                assert_eq!(child_s.stroke_width, 0.0);
+                assert_eq!(child_s.font_family, "blocksuite:surface:Kalam");
+                assert_eq!(child_s.font_size, 18.0);
+                assert!(child_el.props["shadow"].is_null());
+            })
+        })
+        .unwrap();
     }
 }

@@ -227,6 +227,7 @@ impl NewTarget {
                     ],
                     (*x, y + h / 2.0),
                     *child_width,
+                    blocksuite_playground_doc::read::MindmapStyle::One,
                     &mut next_index,
                     now,
                 )?;

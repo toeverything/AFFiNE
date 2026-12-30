@@ -149,6 +149,7 @@ impl PlaygroundView {
                 [root_id.as_str(), c1.as_str(), c2.as_str(), c3.as_str()],
                 (x, center_y),
                 child_w,
+                style,
                 &mut next_shape_index,
                 now,
             )?;

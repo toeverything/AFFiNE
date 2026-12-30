@@ -1,8 +1,12 @@
 //! Properties for mindmap node shapes written by BlockSuite.
 
 use blocksuite_editor::PlaygroundTheme;
-use blocksuite_editor::surface::mindmap::mindmap_branch_style;
-use blocksuite_playground_doc::read::{ColorValue, MindmapStyle};
+use blocksuite_editor::surface::{MindmapTreeNode, mindmap::mindmap_branch_style};
+use blocksuite_playground_doc::{
+    DocResult,
+    read::{ColorValue, MindmapStyle},
+    session::PageDocSession,
+};
 use serde_json::{Map, Value, json};
 use y_octo::SessionValue;
 
@@ -107,16 +111,42 @@ pub(super) fn mindmap_node_style(
                     json!([1.5, 10])
                 },
             );
-            value.remove("shadow");
+            value.insert("shadow".into(), Value::Null);
         }
     }
     value
 }
 
-pub(super) fn mindmap_node_path(
-    root: &blocksuite_editor::surface::MindmapTreeNode,
-    id: &str,
-) -> Option<(usize, usize)> {
+pub(super) fn collect_mindmap_node_paths(root: &MindmapTreeNode) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root, 0usize, 0usize)];
+    while let Some((node, branch, depth)) = stack.pop() {
+        out.push((node.id.clone(), branch, depth));
+        for (index, child) in node.children.iter().enumerate().rev() {
+            let next_branch = if depth == 0 { index } else { branch };
+            stack.push((child, next_branch, depth + 1));
+        }
+    }
+    out
+}
+
+pub(super) fn apply_mindmap_node_style(
+    page: &mut PageDocSession,
+    surface_id: &str,
+    node_id: &str,
+    style: MindmapStyle,
+    first_branch: usize,
+    depth: usize,
+    now: u64,
+) -> DocResult {
+    let props = mindmap_node_style(style, first_branch, depth);
+    for (field, value) in &props {
+        page.set_surface_element_field(surface_id, node_id, field, style_field(value), now)?;
+    }
+    Ok(())
+}
+
+pub(super) fn mindmap_node_path(root: &MindmapTreeNode, id: &str) -> Option<(usize, usize)> {
     let mut stack = vec![(root, 0, 0)];
     while let Some((node, branch, depth)) = stack.pop() {
         if node.id == id {

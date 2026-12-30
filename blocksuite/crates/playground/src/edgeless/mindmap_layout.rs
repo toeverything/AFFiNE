@@ -9,18 +9,17 @@ use blocksuite_editor::{
 use blocksuite_playground_doc::{
     DocResult,
     read::{
-        BlockContent, PageSnapshot, SurfaceElement, SurfaceElementKind, SurfaceMindmap,
-        SurfaceShape,
+        BlockContent, MindmapStyle, PageSnapshot, SurfaceElement, SurfaceElementKind,
+        SurfaceMindmap, SurfaceShape,
     },
     schema::SurfaceElementSpec,
     session::PageDocSession,
 };
 use ui::{FontWeight, TextRun, WindowTextSystem, px};
-use y_octo::{Any, SessionValue};
 
 use crate::{MindmapDrag, theme::FONT_SANS};
 
-use super::{WorldRect, find_block};
+use super::{WorldRect, find_block, mindmap_node_style::apply_mindmap_node_style};
 
 const MINDMAP_MIN_NODE_W: f64 = 120.0;
 const MINDMAP_MIN_NODE_H: f64 = 48.0;
@@ -319,7 +318,6 @@ pub(super) fn compute_relayout_xywh(
 }
 
 const DEFAULT_MINDMAP_CHILD_FONT_SIZE: i32 = 16;
-const DEFAULT_MINDMAP_CHILD_FONT_WEIGHT: &str = "500";
 const DEFAULT_MINDMAP_CHILD_PADDING: [i32; 2] = [6, 22];
 
 /// Compute a level-1 Mind Map child width (matching JS `0.27.5` `mindmap/style.ts` `fontSize: 16`,
@@ -349,14 +347,16 @@ pub(crate) fn measure_mindmap_child_width(label: &str, ts: &WindowTextSystem) ->
 }
 
 /// Add the default Mind Map root (`"Mind Map"`) and three level-1 `"Text"` child shapes
-/// with JS `0.27.5` `fontSize: 16`, `fontWeight: "500"`, `padding: [6, 22]` and non-truncating width,
+/// styled with `mindmap_node_style(style, branch, depth)` matching JS `0.27.5` `mindmap/style.ts`,
 /// laid out to the right of the root. Returns the four node frames in `node_ids` order.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_default_mindmap_shapes(
     page: &mut PageDocSession,
     surface_id: &str,
     node_ids: [&str; 4],
     (x, center_y): (f64, f64),
     child_w: f64,
+    style: MindmapStyle,
     next_index: &mut impl FnMut() -> DocResult<String>,
     now: u64,
 ) -> DocResult<[[f64; 4]; 4]> {
@@ -369,31 +369,35 @@ pub(crate) fn add_default_mindmap_shapes(
             [x, center_y - 25.0, 145.0, 50.0],
             "Mind Map",
             11,
-            false,
+            0usize,
+            0usize,
         ),
         (
             c1_id,
             [child_x, child_y(0.0), child_w, 35.0],
             "Text",
             13,
-            true,
+            0usize,
+            1usize,
         ),
         (
             c2_id,
             [child_x, child_y(1.0), child_w, 35.0],
             "Text",
             17,
-            true,
+            1usize,
+            1usize,
         ),
         (
             c3_id,
             [child_x, child_y(2.0), child_w, 35.0],
             "Text",
             19,
-            true,
+            2usize,
+            1usize,
         ),
     ];
-    for (id, xywh, label, seed, is_child) in nodes {
+    for (id, xywh, label, seed, branch, depth) in nodes {
         let index = next_index()?;
         page.add_surface_element(
             surface_id,
@@ -408,32 +412,7 @@ pub(crate) fn add_default_mindmap_shapes(
             },
             now,
         )?;
-        if is_child {
-            page.set_surface_element_field(
-                surface_id,
-                id,
-                "fontSize",
-                SessionValue::Any(Any::Integer(DEFAULT_MINDMAP_CHILD_FONT_SIZE)),
-                now,
-            )?;
-            page.set_surface_element_field(
-                surface_id,
-                id,
-                "fontWeight",
-                SessionValue::Any(Any::String(DEFAULT_MINDMAP_CHILD_FONT_WEIGHT.into())),
-                now,
-            )?;
-            page.set_surface_element_field(
-                surface_id,
-                id,
-                "padding",
-                SessionValue::Any(Any::Array(vec![
-                    Any::Integer(DEFAULT_MINDMAP_CHILD_PADDING[0]),
-                    Any::Integer(DEFAULT_MINDMAP_CHILD_PADDING[1]),
-                ])),
-                now,
-            )?;
-        }
+        apply_mindmap_node_style(page, surface_id, id, style, branch, depth, now)?;
     }
     Ok(nodes.map(|(_, xywh, ..)| xywh))
 }
