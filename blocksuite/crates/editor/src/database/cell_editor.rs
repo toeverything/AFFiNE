@@ -73,6 +73,7 @@ pub fn initial_cell_draft(
         return row
             .created_at
             .or_else(|| val.and_then(|v| v.as_i64()))
+            .filter(|&ts| ts != 0)
             .map(|ts| format_database_created_time(ts, offset_at_ms(ts)))
             .unwrap_or_default();
     }
@@ -575,6 +576,11 @@ mod tests {
             data: serde_json::Value::Null,
         };
         let mut created_row = data.rows[0].clone();
+        created_row.created_at = Some(0);
+        assert_eq!(
+            initial_cell_draft(&data, &created_row, &created_col, &utc),
+            ""
+        );
         created_row.created_at = Some(1_773_000_000_000);
         assert_eq!(
             initial_cell_draft(&data, &created_row, &created_col, &utc),

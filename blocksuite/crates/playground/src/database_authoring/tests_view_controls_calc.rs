@@ -39,7 +39,7 @@ fn calculate_persists_recomputes_and_undoes_per_column() {
     // (column, statistic, shown value)
     for (col, calc_id, shown) in [
         ("col-est", "sum", "17.5"),
-        ("col-est", "average", "4.375"),
+        ("col-est", "average", "4.38"),
         ("title", "count-values", "5"),
         ("col-start", "percent-not-empty", "100.00%"),
     ] {
@@ -97,7 +97,7 @@ fn calculate_menu_round_trips_numeric_and_checkbox_statistics_and_undo() {
             .and_then(|col| col.stat_calc_type.clone())
     };
     for (column, key, value) in [
-        ("col-est", "average", "4.375"),
+        ("col-est", "average", "4.38"),
         ("col-est", "median", "4"),
         ("col-est", "range", "6.5"),
         ("col-est", "count-unique-values", "4"),

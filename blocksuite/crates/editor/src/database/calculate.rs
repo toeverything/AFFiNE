@@ -14,7 +14,6 @@ use crate::{
 use super::{
     DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabasePopoverAnchor, DatabaseViewAction,
     column_ops::ResolvedTableCol,
-    format::{format_database_number, number_column_decimals},
     render::{DatabasePrim, DbRenderCtx},
 };
 
@@ -195,12 +194,12 @@ impl DistinctValue<'_> {
     }
 }
 
-fn format_stat_number(value: f64, data: &serde_json::Value) -> String {
-    let format = data
-        .get("format")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("number");
-    format_database_number(value, format, number_column_decimals(data))
+fn format_js_exact(value: f64) -> String {
+    if value == 0.0 {
+        "0".to_string()
+    } else {
+        value.to_string()
+    }
 }
 
 fn trim_decimals(value: f64) -> String {
@@ -348,10 +347,6 @@ pub fn compute_stat(
             )
         }
     };
-    let numeric = |value: f64| match col_type {
-        "progress" => trim_decimals(if value == 0.0 { 0.0 } else { value }),
-        _ => format_stat_number(value, column.map_or(&serde_json::Value::Null, |c| &c.data)),
-    };
     let numeric_stat = matches!(calc, "sum" | "average" | "median" | "min" | "max" | "range");
     if numeric_stat && is_numeric_type(col_type) && number_count == 0 {
         return Some(Key::EditorDatabaseCalcNone.t(locale).into());
@@ -363,21 +358,20 @@ pub fn compute_stat(
         "count-not-empty" => Some(present.to_string()),
         "percent-empty" => Some(percent(empty)),
         "percent-not-empty" => Some(percent(present)),
-        "sum" if is_numeric_type(col_type) => Some(numeric(sum)),
-        "average" if is_numeric_type(col_type) => Some(numeric(sum / number_count as f64)),
+        "sum" if is_numeric_type(col_type) => Some(trim_decimals(sum)),
+        "average" if is_numeric_type(col_type) => Some(trim_decimals(sum / number_count as f64)),
         "median" if is_numeric_type(col_type) => {
             numbers.sort_unstable_by(f64::total_cmp);
             let mid = numbers.len() / 2;
-            let median = if numbers.len().is_multiple_of(2) {
-                f64::midpoint(numbers[mid - 1], numbers[mid])
+            if numbers.len().is_multiple_of(2) {
+                Some(trim_decimals(f64::midpoint(numbers[mid - 1], numbers[mid])))
             } else {
-                numbers[mid]
-            };
-            Some(numeric(median))
+                Some(format_js_exact(numbers[mid]))
+            }
         }
-        "min" if is_numeric_type(col_type) => Some(numeric(min)),
-        "max" if is_numeric_type(col_type) => Some(numeric(max)),
-        "range" if is_numeric_type(col_type) => Some(numeric(max - min)),
+        "min" if is_numeric_type(col_type) => Some(format_js_exact(min)),
+        "max" if is_numeric_type(col_type) => Some(format_js_exact(max)),
+        "range" if is_numeric_type(col_type) => Some(trim_decimals(max - min)),
         _ => None,
     }
 }
@@ -852,8 +846,8 @@ mod tests {
             ("percent-empty", "n", Some("25.00%")),
             ("percent-not-empty", "n", Some("75.00%")),
             ("sum", "n", Some("3.5")),
-            ("average", "n", Some("1.1667")),
-            ("avg", "n", Some("1.1667")),
+            ("average", "n", Some("1.17")),
+            ("avg", "n", Some("1.17")),
             ("median", "n", Some("1.5")),
             ("range", "n", Some("6")),
             ("min", "n", Some("-2")),
@@ -936,36 +930,36 @@ mod tests {
             } else {
                 values.iter().flatten().copied().collect()
             };
-            let format = |value: f64| match col_type {
-                "progress" => trim_decimals(if value == 0.0 { 0.0 } else { value }),
-                _ => format_stat_number(value, &data.columns[0].data),
-            };
             let min = numbers.iter().copied().fold(f64::INFINITY, f64::min);
             let max = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let sum: f64 = numbers.iter().sum();
             let mut sorted = numbers.clone();
             sorted.sort_unstable_by(f64::total_cmp);
             let mid = sorted.len() / 2;
-            let median = match sorted.len() {
-                0 => 0.0,
-                n if n.is_multiple_of(2) => f64::midpoint(sorted[mid - 1], sorted[mid]),
-                _ => sorted[mid],
-            };
-            let reference = |value: f64| {
+            let reference = |value: f64, exact: bool| {
                 if numbers.is_empty() {
                     "None".to_string()
+                } else if exact {
+                    format_js_exact(value)
                 } else {
-                    format(value)
+                    trim_decimals(value)
                 }
+            };
+            let median_str = if sorted.is_empty() {
+                "None".to_string()
+            } else if sorted.len().is_multiple_of(2) {
+                trim_decimals(f64::midpoint(sorted[mid - 1], sorted[mid]))
+            } else {
+                format_js_exact(sorted[mid])
             };
             for (calc, expected) in [
                 ("count-all", values.len().to_string()),
-                ("sum", reference(sum)),
-                ("average", reference(sum / numbers.len() as f64)),
-                ("median", reference(median)),
-                ("min", reference(min)),
-                ("max", reference(max)),
-                ("range", reference(max - min)),
+                ("sum", reference(sum, false)),
+                ("average", reference(sum / numbers.len() as f64, false)),
+                ("median", median_str),
+                ("min", reference(min, true)),
+                ("max", reference(max, true)),
+                ("range", reference(max - min, false)),
             ] {
                 assert_eq!(
                     compute_stat(calc, &data, "n", &rows, Locale::En).as_deref(),
@@ -1193,7 +1187,7 @@ mod tests {
         );
         assert_eq!(
             compute_stat("min", &num_db, "p", &num_rows, Locale::En).as_deref(),
-            Some("\u{2066}10\u{2069}")
+            Some("10")
         );
     }
 
@@ -1276,5 +1270,134 @@ mod tests {
             compute_stat("average", &avg_db, "p", &avg_rows, Locale::En).as_deref(),
             Some("0.13")
         );
+    }
+
+    #[test]
+    fn number_footer_stats_match_js_plain_format_and_exact_extrema() {
+        let make_db = |col_type: &str, col_data: serde_json::Value, vals: &[Option<f64>]| {
+            let rows: Vec<_> = (0..vals.len())
+                .map(|i| DatabaseRow {
+                    row_id: format!("r{i}"),
+                    title: RichText::default(),
+                    created_at: None,
+                })
+                .collect();
+            let mut db = DatabaseData {
+                columns: vec![DatabaseColumn {
+                    id: "n".into(),
+                    name: "n".into(),
+                    column_type: col_type.into(),
+                    data: col_data,
+                }],
+                rows,
+                ..Default::default()
+            };
+            for (i, val) in vals.iter().enumerate() {
+                if let Some(v) = val {
+                    db.cells
+                        .insert((format!("r{i}"), "n".into()), DatabaseCellValue::Number(*v));
+                }
+            }
+            db
+        };
+
+        // Formatted number columns (currency, percent, commas, custom decimals) always emit plain
+        // JS numbers without `$`, `%`, commas, or bidi isolates.
+        for col_data in [
+            serde_json::json!({ "format": "currencyUSD", "decimals": 2 }),
+            serde_json::json!({ "format": "dollar", "decimals": 2 }),
+            serde_json::json!({ "format": "percent", "decimals": 4 }),
+            serde_json::json!({ "format": "numberWithCommas", "decimals": 0 }),
+            serde_json::json!({ "format": "number", "decimals": 4 }),
+        ] {
+            let db = make_db(
+                "number",
+                col_data.clone(),
+                &[Some(1234.567), Some(2000.0), Some(0.125)],
+            );
+            let rows = db.rows.clone();
+            for (calc, expected) in [
+                ("sum", "3234.69"),
+                ("average", "1078.23"),
+                ("median", "1234.567"),
+                ("min", "0.125"),
+                ("max", "2000"),
+                ("range", "1999.88"),
+            ] {
+                assert_eq!(
+                    compute_stat(calc, &db, "n", &rows, Locale::En).as_deref(),
+                    Some(expected),
+                    "{calc} for {col_data}"
+                );
+            }
+        }
+
+        // Odd count with >2 decimals: min/max/odd-median keep exact value; sum/avg/range round to 2dp.
+        for col_type in ["number", "progress"] {
+            let odd = make_db(
+                col_type,
+                serde_json::json!({}),
+                &[Some(1.2345), Some(3.45678), Some(0.005)],
+            );
+            let rows = odd.rows.clone();
+            for (calc, expected) in [
+                ("sum", "4.7"),
+                ("average", "1.57"),
+                ("median", "1.2345"),
+                ("min", "0.005"),
+                ("max", "3.45678"),
+                ("range", "3.45"),
+            ] {
+                assert_eq!(
+                    compute_stat(calc, &odd, "n", &rows, Locale::En).as_deref(),
+                    Some(expected),
+                    "odd {col_type} {calc}"
+                );
+            }
+        }
+
+        // Even count: median averages the two middle values with toFixed(2), while min/max stay exact.
+        let even = make_db(
+            "number",
+            serde_json::json!({}),
+            &[Some(1.2345), Some(1.2349)],
+        );
+        let even_rows = even.rows.clone();
+        assert_eq!(
+            compute_stat("median", &even, "n", &even_rows, Locale::En).as_deref(),
+            Some("1.23")
+        );
+        assert_eq!(
+            compute_stat("min", &even, "n", &even_rows, Locale::En).as_deref(),
+            Some("1.2345")
+        );
+        assert_eq!(
+            compute_stat("max", &even, "n", &even_rows, Locale::En).as_deref(),
+            Some("1.2349")
+        );
+
+        // -0.0 normalizes to "0" across all 6 numeric stats; all-null returns "None".
+        let neg_zero = make_db("number", serde_json::json!({}), &[Some(-0.0)]);
+        let nz_rows = neg_zero.rows.clone();
+        for calc in ["sum", "average", "median", "min", "max", "range"] {
+            assert_eq!(
+                compute_stat(calc, &neg_zero, "n", &nz_rows, Locale::En).as_deref(),
+                Some("0"),
+                "-0.0 {calc}"
+            );
+        }
+        let all_null = make_db(
+            "number",
+            serde_json::json!({ "format": "currencyUSD" }),
+            &[None, None],
+        );
+        let null_rows = all_null.rows.clone();
+        for calc in ["sum", "average", "median", "min", "max", "range"] {
+            assert_eq!(
+                compute_stat(calc, &all_null, "n", &null_rows, Locale::En).as_deref(),
+                Some("None"),
+                "all-null {calc}"
+            );
+        }
     }
 }
