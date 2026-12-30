@@ -606,7 +606,7 @@ fn explorer_drilldown_back_pops_history_with_dynamic_parent_label() {
         .unwrap();
     assert_eq!(target_after_1, Some(NavTarget::Folder("f-eng".into())));
     assert_eq!(len_after_1, 2, "drill-down back must pop rather than push");
-    assert_eq!(back_name_at_eng, "All Docs");
+    assert_eq!(back_name_at_eng, "All docs");
 
     t.click_id("mobile.explorer.back_btn");
     let (target_after_2, len_after_2, root_back_action) = t

@@ -3501,8 +3501,8 @@ mod people_filters {
             )
         };
         let (row_unknown, _, _, _) = resolve_doc(store, "doc-sync");
-        assert_eq!(row_unknown.created_by.as_deref(), Some("Unknown user"));
-        assert_eq!(row_unknown.updated_by.as_deref(), Some("Unknown user"));
+        assert_eq!(row_unknown.created_by.as_deref(), Some("Unknown User"));
+        assert_eq!(row_unknown.updated_by.as_deref(), Some("Unknown User"));
 
         assert!(store.set_workspace_member_labels(
             &ws_id,
@@ -3517,7 +3517,7 @@ mod people_filters {
         // Untrimmed ID "  lin  " on doc-arch must not match member "lin" in either Display or Filter.
         let (arch_row, _, arch_theme, arch_creator) = resolve_doc(store, "doc-arch");
         assert_eq!(arch_creator.as_deref(), Some("  lin  "));
-        assert_eq!(arch_row.created_by.as_deref(), Some("Unknown user"));
+        assert_eq!(arch_row.created_by.as_deref(), Some("Unknown User"));
         assert_eq!(arch_theme, EdgelessThemeValue::Light);
 
         // Direct db$docProperties write (without touch_meta) must invalidate ExplorerOrderCache.

@@ -182,13 +182,13 @@ fn grouping_by_member_theme_and_template_handles_empty_buckets_and_cache_invalid
                 .map(|g| (g.key.clone(), g.label.clone(), g.doc_ids.to_vec()))
                 .collect()
         };
-    // Before member_labels are populated, known IDs fall back to "Unknown user", unset -> "No value".
+    // Before member_labels are populated, known IDs fall back to "Unknown User", unset -> "No value".
     assert_eq!(
         grp(&mut store, ExplorerGroupBy::CreatedBy),
         vec![
-            ("u-ghost".into(), "Unknown user".into(), vec![d3.clone()]),
-            ("u-lin".into(), "Unknown user".into(), vec![d2.clone()]),
-            ("u-mei".into(), "Unknown user".into(), vec![d1.clone()]),
+            ("u-ghost".into(), "Unknown User".into(), vec![d3.clone()]),
+            ("u-lin".into(), "Unknown User".into(), vec![d2.clone()]),
+            ("u-mei".into(), "Unknown User".into(), vec![d1.clone()]),
             (String::new(), "No value".into(), vec![d4.clone()]),
         ]
     );
@@ -206,7 +206,7 @@ fn grouping_by_member_theme_and_template_handles_empty_buckets_and_cache_invalid
         vec![
             ("u-lin".into(), "Lin Chen".into(), vec![d2.clone()]),
             ("u-mei".into(), "Mei Zhou".into(), vec![d1.clone()]),
-            ("u-ghost".into(), "Unknown user".into(), vec![d3.clone()]),
+            ("u-ghost".into(), "Unknown User".into(), vec![d3.clone()]),
             (String::new(), "No value".into(), vec![d4.clone()]),
         ]
     );
@@ -218,7 +218,7 @@ fn grouping_by_member_theme_and_template_handles_empty_buckets_and_cache_invalid
                 "Lin Chen".into(),
                 vec![d1.clone(), d3.clone()]
             ),
-            ("u-ghost".into(), "Unknown user".into(), vec![d2.clone()]),
+            ("u-ghost".into(), "Unknown User".into(), vec![d2.clone()]),
             (String::new(), "No value".into(), vec![d4.clone()]),
         ]
     );

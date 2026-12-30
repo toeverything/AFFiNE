@@ -87,7 +87,7 @@ fn last_editor_can_be_added_from_page_and_settings_and_tracks_document_metadata(
         cx.notify();
     });
     shell.frame();
-    assert_values("Unknown user");
+    assert_values("Unknown User");
 
     for name in ["Lin Wu", "Lin Chen"] {
         shell.update(|view, _, cx| {
@@ -114,7 +114,7 @@ fn last_editor_can_be_added_from_page_and_settings_and_tracks_document_metadata(
         cx.notify();
     });
     shell.frame();
-    assert_values("Unknown user");
+    assert_values("Unknown User");
     shell.click(&header);
     shell.click(&sidebar);
     assert!(

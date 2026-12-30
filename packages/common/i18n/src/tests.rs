@@ -554,3 +554,116 @@ fn count_plurals_use_singular_and_plural_forms_across_tier1_locales() {
         );
     }
 }
+
+#[test]
+fn english_casing_and_backlinks_plurals_match_js_0275() {
+    for (key, expected) in [
+        (Key::MobileCollabInviteLinkHeading, "Invite Link"),
+        (Key::MobileCollabMemberTransferOwner, "Transfer Ownership"),
+        (Key::MobileShellTabExplorer, "All docs"),
+        (Key::SettingsAdminDangerZone, "Danger Zone"),
+        (Key::SettingsGeneralShortcutQuickSearch, "Quick search"),
+        (Key::SettingsGeneralWorkspaceName, "Workspace name"),
+        (Key::CollabDiscussionUnknownUser, "Unknown User"),
+        (
+            Key::SettingsWorkspaceStatusesAllocatingSeat,
+            "Allocating Seat",
+        ),
+        (Key::SettingsWorkspaceStatusesUnderReview, "Under Review"),
+    ] {
+        assert_eq!(key.t(Locale::En), expected, "{key:?}");
+    }
+
+    for (locale, count, ready, indexing) in [
+        (
+            Locale::En,
+            0,
+            "0 Backlinks",
+            "At least 0 Backlinks (Indexing)",
+        ),
+        (
+            Locale::En,
+            1,
+            "1 Backlink",
+            "At least 1 Backlink (Indexing)",
+        ),
+        (
+            Locale::En,
+            2,
+            "2 Backlinks",
+            "At least 2 Backlinks (Indexing)",
+        ),
+        (
+            Locale::De,
+            0,
+            "0 Rückverweise",
+            "Mindestens 0 Rückverweise (Indexierung)",
+        ),
+        (
+            Locale::De,
+            1,
+            "1 Rückverweis",
+            "Mindestens 1 Rückverweis (Indexierung)",
+        ),
+        (
+            Locale::De,
+            2,
+            "2 Rückverweise",
+            "Mindestens 2 Rückverweise (Indexierung)",
+        ),
+        (
+            Locale::Fr,
+            0,
+            "0 lien entrant",
+            "Au moins 0 lien entrant (indexation)",
+        ),
+        (
+            Locale::Fr,
+            1,
+            "1 lien entrant",
+            "Au moins 1 lien entrant (indexation)",
+        ),
+        (
+            Locale::Fr,
+            2,
+            "2 liens entrants",
+            "Au moins 2 liens entrants (indexation)",
+        ),
+        (
+            Locale::Ja,
+            1,
+            "1 件のバックリンク",
+            "1 件以上のバックリンク（インデックス作成中）",
+        ),
+        (Locale::ZhHans, 1, "1 处反向链接", "已发现 1 处（索引中）"),
+        (
+            Locale::ZhHk,
+            1,
+            "1 個反向連結",
+            "至少 1 個反向連結（索引中）",
+        ),
+        (
+            Locale::ZhTw,
+            1,
+            "1 個反向連結",
+            "至少 1 個反向連結（索引中）",
+        ),
+        (
+            Locale::Ar,
+            1,
+            "روابط خلفية (1)",
+            "روابط خلفية (1+ · جارٍ الفهرسة)",
+        ),
+    ] {
+        assert_eq!(
+            super::mobile_doc_info_backlinks_count(locale, count),
+            ready,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::mobile_doc_info_backlinks_indexing(locale, count),
+            indexing,
+            "{locale:?} {count}"
+        );
+    }
+}

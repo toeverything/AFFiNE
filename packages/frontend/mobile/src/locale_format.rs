@@ -130,8 +130,8 @@ pub fn create_doc_query_label(locale: Locale, query: &str) -> String {
 pub fn backlinks_pill_label(locale: Locale, count: usize, is_ready: bool) -> String {
     match (is_ready, count) {
         (true, 0) => Key::MobileShellBacklinksReadyZero.t(locale).to_string(),
-        (true, _) => affine_i18n::mobile_doc_info_backlinks_count(locale, &count),
-        (false, _) => affine_i18n::mobile_doc_info_backlinks_indexing(locale, &count),
+        (true, _) => affine_i18n::mobile_doc_info_backlinks_count(locale, count as u64),
+        (false, _) => affine_i18n::mobile_doc_info_backlinks_indexing(locale, count as u64),
     }
 }
 
