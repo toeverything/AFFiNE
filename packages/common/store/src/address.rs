@@ -136,6 +136,18 @@ impl ParsedUrl {
         }
     }
 
+    /// The serialized URL string, with lower-case scheme and ASCII-encoded host.
+    pub fn href(&self) -> String {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.url.as_str().to_owned()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.url.href()
+        }
+    }
+
     /// `scheme://host[:port]`, which is the ASCII origin of an `http`, `https`,
     /// `ws`, or `wss` URL. `None` when the URL has no host.
     pub fn origin(&self) -> Option<String> {
@@ -333,6 +345,29 @@ mod tests {
             let actual = CanonicalOrigin::parse(input).ok();
             assert_eq!(actual.as_ref().map(CanonicalOrigin::as_str), expected);
         }
+    }
+
+    #[test]
+    fn parsed_url_href_normalizes_scheme_and_idn_host() {
+        for (input, expected) in [
+            (
+                "HTTPS://Example.COM/Path?a=1#h",
+                "https://example.com/Path?a=1#h",
+            ),
+            (
+                "https://例子.测试/图",
+                "https://xn--fsqu00a.xn--0zwm56d/%E5%9B%BE",
+            ),
+            ("HTTPS://[::1]:3010/doc", "https://[::1]:3010/doc"),
+            (
+                "https://sub_domain.example.com/a",
+                "https://sub_domain.example.com/a",
+            ),
+        ] {
+            let parsed = ParsedUrl::parse(input).expect("valid url");
+            assert_eq!(parsed.href(), expected, "{input}");
+        }
+        assert!(ParsedUrl::parse("https://999.1.1.1/bad").is_none());
     }
 
     #[test]

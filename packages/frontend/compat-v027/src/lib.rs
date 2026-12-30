@@ -12,6 +12,7 @@ mod comments;
 mod history;
 pub mod http;
 mod license;
+mod link_preview;
 mod members;
 mod mentions;
 pub mod migration;

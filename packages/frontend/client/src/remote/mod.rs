@@ -11,6 +11,7 @@ mod document;
 mod error;
 mod history;
 mod license;
+mod link_preview;
 mod members;
 mod mentions;
 mod notifications;
@@ -60,6 +61,7 @@ pub use license::{
     LicensePort, MAX_LICENSE_FILE_BYTES, sanitize_license_filename, validate_license_file,
     validate_license_key, validate_workspace_id,
 };
+pub use link_preview::{LinkPreview, LinkPreviewPort, sanitize_web_url};
 pub use members::{
     AcceptInviteOutcome, InviteConfirmationReason, InviteEntryStatus, InviteLinkInfo,
     InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberActionPermissions,

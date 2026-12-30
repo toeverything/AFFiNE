@@ -109,7 +109,7 @@ fn has_content_type(headers: &[(String, String)]) -> bool {
 
 /// At most the first [`MAX_ERROR_BODY`] bytes of an error response. A transfer that fails
 /// keeps the bytes before it, so the status still decides the error.
-async fn error_body(stream: &mut ByteStream) -> Vec<u8> {
+pub(crate) async fn error_body(stream: &mut ByteStream) -> Vec<u8> {
     let mut body = Vec::new();
     while body.len() < MAX_ERROR_BODY {
         let Ok(Some(chunk)) = stream.next_chunk().await else {
