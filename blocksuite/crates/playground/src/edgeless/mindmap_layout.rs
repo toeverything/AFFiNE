@@ -48,6 +48,49 @@ pub(super) fn subtree_ids(
     nodes
 }
 
+/// Collect descendant node IDs whose surface element `hidden` field must be updated when `node_id`
+/// transitions to `collapsed`, matching BlockSuite `0.27.5` `MindmapElementModel.toggleCollapse`
+/// (`blocksuite/affine/model/src/elements/mindmap/mindmap.ts:872-881`):
+/// - Collapsing (`collapsed == true`): visits all descendants.
+/// - Expanding (`collapsed == false`): visits direct children and stops recursing below any
+///   descendant that is itself collapsed.
+pub(super) fn mindmap_collapse_visibility_targets(
+    mm: &SurfaceMindmap,
+    node_id: &str,
+    collapsed: bool,
+) -> Vec<String> {
+    let mut by_parent = BTreeMap::<&str, Vec<&str>>::new();
+    for (id, detail) in &mm.nodes {
+        if let Some(parent) = detail.parent.as_deref() {
+            by_parent.entry(parent).or_default().push(id.as_str());
+        }
+    }
+    let mut visited = BTreeSet::from([node_id]);
+    let mut stack: Vec<&str> = by_parent
+        .get(node_id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .rev()
+        .collect();
+    let mut targets = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        targets.push(id.to_owned());
+        if !collapsed && mm.nodes.get(id).is_some_and(|detail| detail.collapsed) {
+            continue;
+        }
+        if let Some(children) = by_parent.get(id) {
+            for &child in children.iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+    targets
+}
+
 pub(super) fn surface_element_unlocked(
     elements: &[SurfaceElement],
     groups: &HashMap<&str, &SurfaceElement>,

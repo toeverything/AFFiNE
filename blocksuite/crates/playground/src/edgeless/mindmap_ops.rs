@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use blocksuite_playground_doc::{
     read::{
         BlockContent, MindmapLayoutType, MindmapNodeDetail, MindmapStyle, PageSnapshot,
-        SurfaceElementKind, SurfaceMindmap,
+        SurfaceElement, SurfaceElementKind, SurfaceMindmap,
     },
     schema::{MindmapNodeSpec, SurfaceElementSpec},
     session::PageDocSession,
@@ -18,7 +18,8 @@ use crate::{MindmapDrag, PlaygroundView};
 pub(super) use super::mindmap_layout::{eligible_mindmap_drag_nodes, page_group_parents};
 use super::{
     mindmap_layout::{
-        collect_mindmap_geometry, compute_relayout_xywh, initial_drag_layout, subtree_ids,
+        collect_mindmap_geometry, compute_relayout_xywh, initial_drag_layout,
+        mindmap_collapse_visibility_targets, subtree_ids, surface_element_unlocked,
     },
     next_spatial_index,
 };
@@ -27,11 +28,13 @@ const MINDMAP_DEFAULT_NODE_W: f64 = 140.0;
 const MINDMAP_DEFAULT_NODE_H: f64 = 52.0;
 struct FoundMindmap<'a> {
     surface_id: &'a str,
+    elements: &'a [SurfaceElement],
     mindmap_id: &'a str,
     mindmap_locked: bool,
     mindmap: &'a SurfaceMindmap,
     node_rects: BTreeMap<String, [f64; 4]>,
     node_min_sizes: BTreeMap<String, (f64, f64)>,
+    node_hidden: BTreeMap<String, bool>,
 }
 
 #[derive(Default)]
@@ -70,13 +73,20 @@ fn find_mindmap_containing<'a>(
             };
             if mm.nodes.contains_key(node_id) {
                 let (node_rects, node_min_sizes) = collect_mindmap_geometry(elements, mm);
+                let node_hidden = elements
+                    .iter()
+                    .filter(|other| mm.nodes.contains_key(&other.id))
+                    .map(|other| (other.id.clone(), other.hidden))
+                    .collect();
                 return Some(FoundMindmap {
                     surface_id: node.id.as_str(),
+                    elements,
                     mindmap_id: el.id.as_str(),
                     mindmap_locked: el.locked_by_self,
                     mindmap: mm,
                     node_rects,
                     node_min_sizes,
+                    node_hidden,
                 });
             }
         }
@@ -194,8 +204,12 @@ impl PlaygroundView {
             .authoring
             .single_selected()
             .filter(|item| !item.locked)?;
-        let found = find_mindmap_containing(self.snapshot.as_deref()?, &selected.id)?;
-        (!found.mindmap_locked).then_some((&selected.id, found))
+        let snapshot = self.snapshot.as_deref()?;
+        let found = find_mindmap_containing(snapshot, &selected.id)?;
+        let groups = page_group_parents(snapshot);
+        (surface_element_unlocked(found.elements, &groups, found.mindmap_id)
+            && surface_element_unlocked(found.elements, &groups, &selected.id))
+        .then_some((&selected.id, found))
     }
 
     pub(crate) fn edgeless_set_mindmap_layout(
@@ -383,15 +397,90 @@ impl PlaygroundView {
         let Some(existing) = found.mindmap.nodes.get(selected) else {
             return false;
         };
+        let has_children = found
+            .mindmap
+            .nodes
+            .values()
+            .any(|detail| detail.parent.as_deref() == Some(selected));
+        if !has_children {
+            return false;
+        }
+        let next_collapsed = !existing.collapsed;
         let mut updated = existing.clone();
-        updated.collapsed = !updated.collapsed;
+        updated.collapsed = next_collapsed;
+
+        let hidden_targets =
+            mindmap_collapse_visibility_targets(found.mindmap, selected, next_collapsed);
+        let hidden_updates: Vec<String> = hidden_targets
+            .iter()
+            .filter(|id| found.node_hidden.get(id.as_str()) == Some(&(!next_collapsed)))
+            .cloned()
+            .collect();
+
+        let mut updated_mm = found.mindmap.clone();
+        if let Some(node) = updated_mm.nodes.get_mut(selected) {
+            node.collapsed = next_collapsed;
+        }
+        let initial_bounds: BTreeMap<String, blocksuite_editor::surface::WorldBounds> = found
+            .node_rects
+            .iter()
+            .map(|(id, &xywh)| {
+                (
+                    id.clone(),
+                    blocksuite_editor::surface::WorldBounds { xywh, rotate: 0.0 },
+                )
+            })
+            .collect();
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
+        };
+        let groups = page_group_parents(snapshot);
+        let relayout: Vec<(String, [f64; 4])> =
+            blocksuite_editor::surface::compute_mindmap_layout(&updated_mm, &initial_bounds)
+                .into_iter()
+                .filter_map(|(id, bounds)| {
+                    if !surface_element_unlocked(found.elements, &groups, &id) {
+                        return None;
+                    }
+                    let prev = found.node_rects.get(&id)?;
+                    let changed = (bounds.xywh[0] - prev[0]).abs() > 1e-3
+                        || (bounds.xywh[1] - prev[1]).abs() > 1e-3
+                        || (bounds.xywh[2] - prev[2]).abs() > 1e-3
+                        || (bounds.xywh[3] - prev[3]).abs() > 1e-3;
+                    changed.then_some((id, bounds.xywh))
+                })
+                .collect();
+
         let surface_id = found.surface_id.to_string();
         let mindmap_id = found.mindmap_id.to_string();
         let upserts = vec![(selected.to_owned(), detail_to_spec(&updated))];
+        let hidden_value = if next_collapsed {
+            Any::True
+        } else {
+            Any::False
+        };
         let now_ms = self.now_ms(cx) as u64;
         let commit = self.page_mut().ok().and_then(|page| {
             page.structural_edit(now_ms, move |page| {
                 page.apply_mindmap_children_delta(&surface_id, &mindmap_id, &upserts, &[])?;
+                for nid in &hidden_updates {
+                    page.set_surface_element_field(
+                        &surface_id,
+                        nid,
+                        "hidden",
+                        SessionValue::Any(hidden_value.clone()),
+                        now_ms,
+                    )?;
+                }
+                for (nid, xywh) in &relayout {
+                    page.set_surface_element_field(
+                        &surface_id,
+                        nid,
+                        "xywh",
+                        SessionValue::Any(Any::String(PageDocSession::format_xywh(*xywh))),
+                        now_ms,
+                    )?;
+                }
                 Ok(())
             })
             .map_err(|err| eprintln!("mindmap structural_edit: {err}"))
@@ -400,6 +489,14 @@ impl PlaygroundView {
         });
         if let Some(commit) = commit {
             self.did_edgeless_doc_commit(commit, cx);
+            if next_collapsed {
+                let hidden_set: BTreeSet<&str> =
+                    hidden_targets.iter().map(String::as_str).collect();
+                self.edgeless
+                    .authoring
+                    .selection
+                    .retain(|id| !hidden_set.contains(id.as_str()));
+            }
             return true;
         }
         false
@@ -477,11 +574,16 @@ impl PlaygroundView {
 
         let mut updated_mm = found.mindmap.clone();
         let mut child_upserts: Vec<(String, MindmapNodeSpec)> = Vec::new();
+        let mut unhide_ids: Vec<String> = Vec::new();
         if let Some(p) = updated_mm.nodes.get_mut(&parent_id)
             && p.collapsed
         {
             p.collapsed = false;
             child_upserts.push((parent_id.clone(), detail_to_spec(p)));
+            unhide_ids = mindmap_collapse_visibility_targets(found.mindmap, &parent_id, false)
+                .into_iter()
+                .filter(|id| found.node_hidden.get(id.as_str()) == Some(&true))
+                .collect();
         }
         let new_detail = MindmapNodeDetail {
             index: node_child_idx,
@@ -548,6 +650,15 @@ impl PlaygroundView {
                     )?;
                 }
                 page.apply_mindmap_children_delta(&surface_id, &mindmap_id, &child_upserts, &[])?;
+                for nid in &unhide_ids {
+                    page.set_surface_element_field(
+                        &surface_id,
+                        nid,
+                        "hidden",
+                        SessionValue::Any(Any::False),
+                        now_ms,
+                    )?;
+                }
                 for (nid, xywh) in &relayout {
                     if nid != &new_id_clone {
                         page.set_surface_element_field(
@@ -596,5 +707,838 @@ impl PlaygroundView {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use blocksuite_editor::surface::{
+        WorldBounds, mindmap_connectors, resolve_surface_element_bounds,
+    };
+    use blocksuite_playground_doc::{
+        read::{BlockContent, SurfaceElement, SurfaceElementKind, SurfaceMindmap},
+        schema::{BlockSpec, MindmapNodeSpec, SurfaceElementSpec},
+    };
+    use ui::{AppContext, HeadlessPlatform, MouseMoveEvent};
+    use y_octo::{Any, SessionValue};
+
+    use crate::{
+        HOME_PAGE_ID, PlaygroundMode, PlaygroundOptions, PlaygroundTheme, PlaygroundView,
+        edgeless::{
+            EdgelessElementAction,
+            canvas_interaction_tests::{pointer, press, release},
+            edgeless_canvas_media_tests::frame,
+            find_surface_element,
+        },
+        room_client::DocState,
+    };
+
+    fn build_nested_mindmap_doc(
+        collapsed_nodes: &[&str],
+        hidden_nodes: &[&str],
+        locked_nodes: &[&str],
+        lock_mindmap: bool,
+    ) -> DocState {
+        let mut state = DocState::new("w-mm-collapse", 305).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Mindmap Collapse", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Mindmap Collapse".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+            .unwrap();
+
+        for (index, id, xywh, label) in [
+            ("a0", "mm-root", "[120,260,140,48]", "Root"),
+            ("a1", "mm-outer", "[460,180,140,48]", "Outer"),
+            ("a2", "mm-other", "[460,340,140,48]", "Other"),
+            ("a3", "mm-inner", "[710,140,140,48]", "Inner"),
+            ("a4", "mm-sibling", "[710,235,140,48]", "Sibling"),
+            ("a5", "mm-grand", "[960,140,140,48]", "Grandchild"),
+        ] {
+            page.add_surface_element(
+                "surf",
+                id,
+                index,
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: xywh.into(),
+                    seed: 19,
+                    filled: true,
+                    text: Some(label.into()),
+                },
+                3,
+            )
+            .unwrap();
+            if hidden_nodes.contains(&id) {
+                page.set_surface_element_field(
+                    "surf",
+                    id,
+                    "hidden",
+                    SessionValue::Any(Any::True),
+                    4,
+                )
+                .unwrap();
+            }
+            if locked_nodes.contains(&id) {
+                page.set_surface_element_field(
+                    "surf",
+                    id,
+                    "lockedBySelf",
+                    SessionValue::Any(Any::True),
+                    4,
+                )
+                .unwrap();
+            }
+        }
+
+        let children = [
+            ("mm-root", "a0", None),
+            ("mm-outer", "a1", Some("mm-root")),
+            ("mm-other", "a2", Some("mm-root")),
+            ("mm-inner", "a3", Some("mm-outer")),
+            ("mm-sibling", "a4", Some("mm-outer")),
+            ("mm-grand", "a5", Some("mm-inner")),
+        ]
+        .into_iter()
+        .map(|(id, index, parent)| {
+            (
+                id.to_owned(),
+                MindmapNodeSpec {
+                    index: index.to_owned(),
+                    parent: parent.map(str::to_owned),
+                    collapsed: collapsed_nodes.contains(&id),
+                },
+            )
+        })
+        .collect();
+
+        page.add_surface_element(
+            "surf",
+            "mm-1",
+            "a6",
+            SurfaceElementSpec::Mindmap {
+                seed: 29,
+                layout_type: 0,
+                style: 1,
+                children,
+            },
+            5,
+        )
+        .unwrap();
+        if lock_mindmap {
+            page.set_surface_element_field(
+                "surf",
+                "mm-1",
+                "lockedBySelf",
+                SessionValue::Any(Any::True),
+                6,
+            )
+            .unwrap();
+        }
+        page.stop_capturing().unwrap();
+        state
+    }
+
+    fn start_mindmap_view(
+        state: DocState,
+        options: PlaygroundOptions,
+    ) -> (
+        std::rc::Rc<HeadlessPlatform>,
+        ui::ApplicationHandle,
+        ui::WindowHandle<PlaygroundView>,
+        ui::HeadlessWindow,
+    ) {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_window, cx| {
+                    cx.new(|cx| {
+                        let mut view = PlaygroundView::with_options(options, cx);
+                        view.set_document(state, cx);
+                        view.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+                        view
+                    })
+                })
+            })
+            .unwrap();
+        let headless = platform.windows().into_iter().next().unwrap();
+        headless.request_frame();
+        (platform, app, win, headless)
+    }
+
+    fn surface_elements(view: &PlaygroundView) -> &[SurfaceElement] {
+        let snap = view.page_snapshot().unwrap();
+        let BlockContent::Surface { elements, .. } = &snap.block("surf").unwrap().content else {
+            panic!("expected surface block");
+        };
+        elements
+    }
+
+    fn mindmap_of(view: &PlaygroundView) -> &SurfaceMindmap {
+        let (_, el) = find_surface_element(view.page_snapshot().unwrap(), "mm-1").unwrap();
+        let SurfaceElementKind::Mindmap(mm) = &el.kind else {
+            panic!("expected mindmap");
+        };
+        mm
+    }
+
+    fn is_hidden(view: &PlaygroundView, id: &str) -> bool {
+        find_surface_element(view.page_snapshot().unwrap(), id)
+            .unwrap()
+            .1
+            .hidden
+    }
+
+    fn is_painted(view: &PlaygroundView, id: &str) -> bool {
+        view.edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .any(|item| item.id == id)
+    }
+
+    fn visible_connectors(view: &PlaygroundView) -> Vec<(Option<String>, Option<String>)> {
+        let elements = surface_elements(view);
+        let (bounds, _) =
+            resolve_surface_element_bounds(elements, &BTreeMap::<String, WorldBounds>::new());
+        mindmap_connectors(mindmap_of(view), &bounds)
+            .into_iter()
+            .map(|c| (c.source.id, c.target.id))
+            .collect()
+    }
+
+    #[test]
+    fn mindmap_collapse_and_expand_syncs_descendant_hidden_connectors_and_undo() {
+        struct Case {
+            name: &'static str,
+            init_collapsed: &'static [&'static str],
+            init_hidden: &'static [&'static str],
+            steps: &'static [(
+                &'static str,
+                bool,
+                &'static [&'static str],
+                &'static [&'static str],
+            )],
+        }
+
+        let cases = [
+            Case {
+                name: "single_level_collapse_then_expand",
+                init_collapsed: &[],
+                init_hidden: &[],
+                steps: &[
+                    (
+                        "mm-outer",
+                        true,
+                        &["mm-inner", "mm-sibling", "mm-grand"],
+                        &["mm-root", "mm-outer", "mm-other"],
+                    ),
+                    (
+                        "mm-outer",
+                        false,
+                        &[],
+                        &[
+                            "mm-root",
+                            "mm-outer",
+                            "mm-other",
+                            "mm-inner",
+                            "mm-sibling",
+                            "mm-grand",
+                        ],
+                    ),
+                ],
+            },
+            Case {
+                name: "nested_inner_collapsed_stays_hidden_until_inner_expands",
+                init_collapsed: &["mm-inner"],
+                init_hidden: &["mm-grand"],
+                steps: &[
+                    (
+                        "mm-outer",
+                        true,
+                        &["mm-inner", "mm-sibling", "mm-grand"],
+                        &["mm-root", "mm-outer", "mm-other"],
+                    ),
+                    (
+                        "mm-outer",
+                        false,
+                        &["mm-grand"],
+                        &["mm-root", "mm-outer", "mm-other", "mm-inner", "mm-sibling"],
+                    ),
+                    (
+                        "mm-inner",
+                        false,
+                        &[],
+                        &[
+                            "mm-root",
+                            "mm-outer",
+                            "mm-other",
+                            "mm-inner",
+                            "mm-sibling",
+                            "mm-grand",
+                        ],
+                    ),
+                ],
+            },
+            Case {
+                name: "js_0275_imported_hidden_descendants_unhide_on_native_expand",
+                init_collapsed: &["mm-outer", "mm-inner"],
+                init_hidden: &["mm-inner", "mm-sibling", "mm-grand"],
+                steps: &[
+                    (
+                        "mm-outer",
+                        false,
+                        &["mm-grand"],
+                        &["mm-root", "mm-outer", "mm-other", "mm-inner", "mm-sibling"],
+                    ),
+                    (
+                        "mm-inner",
+                        false,
+                        &[],
+                        &[
+                            "mm-root",
+                            "mm-outer",
+                            "mm-other",
+                            "mm-inner",
+                            "mm-sibling",
+                            "mm-grand",
+                        ],
+                    ),
+                ],
+            },
+        ];
+
+        for case in cases {
+            let state = build_nested_mindmap_doc(case.init_collapsed, case.init_hidden, &[], false);
+            let (_, app, win, headless) = start_mindmap_view(
+                state,
+                PlaygroundOptions {
+                    theme: PlaygroundTheme::Light,
+                    mode: PlaygroundMode::Edgeless,
+                    ..Default::default()
+                },
+            );
+
+            for &(target, expect_collapsed, expect_hidden, expect_visible) in case.steps {
+                app.update(|cx| {
+                    win.update(cx, |view, _, cx| {
+                        view.edgeless_set_selection([target.into()], cx);
+                        assert!(
+                            view.edgeless_toggle_mindmap_collapse(cx),
+                            "{}: toggle on {target} must succeed",
+                            case.name
+                        );
+                    })
+                })
+                .unwrap();
+                let _ = frame(&app, win, &headless);
+
+                app.update(|cx| {
+                    win.update(cx, |view, _, _| {
+                        let mm = mindmap_of(view);
+                        assert_eq!(
+                            mm.nodes[target].collapsed, expect_collapsed,
+                            "{}: {target}.collapsed",
+                            case.name
+                        );
+                        for &id in expect_hidden {
+                            assert!(
+                                is_hidden(view, id),
+                                "{}: {id} must be hidden in CRDT",
+                                case.name
+                            );
+                            assert!(
+                                !is_painted(view, id),
+                                "{}: {id} must not be painted",
+                                case.name
+                            );
+                        }
+                        for &id in expect_visible {
+                            assert!(
+                                !is_hidden(view, id),
+                                "{}: {id} must not be hidden in CRDT",
+                                case.name
+                            );
+                            assert!(is_painted(view, id), "{}: {id} must be painted", case.name);
+                        }
+                        assert_eq!(
+                            view.edgeless_selection(),
+                            &BTreeSet::from([target.to_owned()])
+                        );
+                        let conns = visible_connectors(view);
+                        if expect_collapsed {
+                            assert!(
+                                conns
+                                    .iter()
+                                    .any(|(s, t)| s.as_deref() == Some(target) && t.is_none()),
+                                "{}: collapsed {target} must emit a stub connector",
+                                case.name
+                            );
+                        } else {
+                            assert!(
+                                !conns
+                                    .iter()
+                                    .any(|(s, t)| s.as_deref() == Some(target) && t.is_none()),
+                                "{}: expanded {target} must not emit a stub connector",
+                                case.name
+                            );
+                        }
+                    })
+                })
+                .unwrap();
+            }
+
+            // Undo every step back to initial state, then Redo back to final state.
+            for _ in 0..case.steps.len() {
+                app.update(|cx| {
+                    win.update(cx, |view, window, cx| {
+                        view.history(false, window, cx).unwrap()
+                    })
+                })
+                .unwrap();
+                let _ = frame(&app, win, &headless);
+            }
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    let mm = mindmap_of(view);
+                    for id in [
+                        "mm-root",
+                        "mm-outer",
+                        "mm-other",
+                        "mm-inner",
+                        "mm-sibling",
+                        "mm-grand",
+                    ] {
+                        assert_eq!(
+                            mm.nodes[id].collapsed,
+                            case.init_collapsed.contains(&id),
+                            "{}: undo must restore {id}.collapsed",
+                            case.name
+                        );
+                        assert_eq!(
+                            is_hidden(view, id),
+                            case.init_hidden.contains(&id),
+                            "{}: undo must restore {id}.hidden",
+                            case.name
+                        );
+                    }
+                })
+            })
+            .unwrap();
+
+            for _ in 0..case.steps.len() {
+                app.update(|cx| {
+                    win.update(cx, |view, window, cx| {
+                        view.history(true, window, cx).unwrap()
+                    })
+                })
+                .unwrap();
+                let _ = frame(&app, win, &headless);
+            }
+            let &(_, _, final_hidden, final_visible) = case.steps.last().unwrap();
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    for &id in final_hidden {
+                        assert!(
+                            is_hidden(view, id),
+                            "{}: redo must keep {id} hidden",
+                            case.name
+                        );
+                    }
+                    for &id in final_visible {
+                        assert!(
+                            !is_hidden(view, id) && is_painted(view, id),
+                            "{}: redo must restore visible {id}",
+                            case.name
+                        );
+                    }
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn mindmap_add_child_and_branch_drop_expand_collapsed_parent_with_hidden_children() {
+        {
+            let state = build_nested_mindmap_doc(
+                &["mm-outer", "mm-inner"],
+                &["mm-inner", "mm-sibling", "mm-grand"],
+                &[],
+                false,
+            );
+            let (_, app, win, headless) = start_mindmap_view(
+                state,
+                PlaygroundOptions {
+                    theme: PlaygroundTheme::Light,
+                    mode: PlaygroundMode::Edgeless,
+                    ..Default::default()
+                },
+            );
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.edgeless_set_selection(["mm-outer".into()], cx);
+                    assert!(view.edgeless_add_mindmap_node(true, cx));
+                })
+            })
+            .unwrap();
+            let _ = frame(&app, win, &headless);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    let mm = mindmap_of(view);
+                    assert!(!mm.nodes["mm-outer"].collapsed);
+                    assert!(mm.nodes["mm-inner"].collapsed);
+                    assert!(!is_hidden(view, "mm-inner") && is_painted(view, "mm-inner"));
+                    assert!(!is_hidden(view, "mm-sibling") && is_painted(view, "mm-sibling"));
+                    assert!(is_hidden(view, "mm-grand") && !is_painted(view, "mm-grand"));
+                })
+            })
+            .unwrap();
+        }
+
+        {
+            let state = build_nested_mindmap_doc(
+                &["mm-outer", "mm-inner"],
+                &["mm-inner", "mm-sibling", "mm-grand"],
+                &[],
+                false,
+            );
+            let (_, app, win, headless) = start_mindmap_view(
+                state,
+                PlaygroundOptions {
+                    theme: PlaygroundTheme::Light,
+                    mode: PlaygroundMode::Edgeless,
+                    ..Default::default()
+                },
+            );
+            app.update(|cx| {
+                win.update(cx, |view, window, cx| {
+                    let start_pos = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == "mm-other")
+                        .unwrap()
+                        .rect
+                        .center();
+                    let outer_rect = view
+                        .edgeless
+                        .authoring
+                        .painted_items
+                        .iter()
+                        .find(|item| item.id == "mm-outer")
+                        .unwrap()
+                        .rect;
+                    let drop_world = (outer_rect.right() - 10.0, outer_rect.center().1);
+                    let start = pointer(view, window, start_pos);
+                    let end = pointer(view, window, drop_world);
+                    view.on_edgeless_left_down(&press(start, 1), window, cx);
+                    view.on_edgeless_pointer_move(
+                        &MouseMoveEvent {
+                            position: end,
+                            pressed_button: Some(ui::MouseButton::Left),
+                            modifiers: Default::default(),
+                        },
+                        window,
+                        cx,
+                    );
+                    view.on_edgeless_left_up(&release(end), window, cx);
+                })
+            })
+            .unwrap();
+            let _ = frame(&app, win, &headless);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    let mm = mindmap_of(view);
+                    assert_eq!(mm.nodes["mm-other"].parent.as_deref(), Some("mm-outer"));
+                    assert!(!mm.nodes["mm-outer"].collapsed);
+                    assert!(mm.nodes["mm-inner"].collapsed);
+                    assert!(!is_hidden(view, "mm-inner") && is_painted(view, "mm-inner"));
+                    assert!(!is_hidden(view, "mm-sibling") && is_painted(view, "mm-sibling"));
+                    assert!(is_hidden(view, "mm-grand") && !is_painted(view, "mm-grand"));
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn mindmap_collapse_guards_readonly_locked_and_leaf_nodes() {
+        struct GuardCase {
+            name: &'static str,
+            target: &'static str,
+            edgeless_readonly: bool,
+            locked_nodes: &'static [&'static str],
+            lock_mindmap: bool,
+        }
+
+        let cases = [
+            GuardCase {
+                name: "edgeless_readonly",
+                target: "mm-outer",
+                edgeless_readonly: true,
+                locked_nodes: &[],
+                lock_mindmap: false,
+            },
+            GuardCase {
+                name: "locked_node",
+                target: "mm-outer",
+                edgeless_readonly: false,
+                locked_nodes: &["mm-outer"],
+                lock_mindmap: false,
+            },
+            GuardCase {
+                name: "locked_mindmap",
+                target: "mm-outer",
+                edgeless_readonly: false,
+                locked_nodes: &[],
+                lock_mindmap: true,
+            },
+            GuardCase {
+                name: "leaf_node_noop",
+                target: "mm-other",
+                edgeless_readonly: false,
+                locked_nodes: &[],
+                lock_mindmap: false,
+            },
+        ];
+
+        for case in cases {
+            let state = build_nested_mindmap_doc(
+                &["mm-outer"],
+                &["mm-inner", "mm-sibling", "mm-grand"],
+                case.locked_nodes,
+                case.lock_mindmap,
+            );
+            let (_, app, win, _headless) = start_mindmap_view(
+                state,
+                PlaygroundOptions {
+                    theme: PlaygroundTheme::Light,
+                    mode: PlaygroundMode::Edgeless,
+                    edgeless_readonly: case.edgeless_readonly,
+                    ..Default::default()
+                },
+            );
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    let commits_before = view.local_commits();
+                    view.edgeless_set_selection([case.target.into()], cx);
+                    assert!(
+                        !view.edgeless_toggle_mindmap_collapse(cx),
+                        "{}: direct toggle must be refused",
+                        case.name
+                    );
+                    view.apply_edgeless_element_action(
+                        EdgelessElementAction::ToggleMindmapCollapse,
+                        cx,
+                    );
+                    assert_eq!(
+                        view.local_commits(),
+                        commits_before,
+                        "{}: refused toggle must make 0 CRDT writes",
+                        case.name
+                    );
+                    assert!(mindmap_of(view).nodes["mm-outer"].collapsed);
+                    assert!(is_hidden(view, "mm-inner"));
+                    assert!(is_hidden(view, "mm-sibling"));
+                    assert!(is_hidden(view, "mm-grand"));
+                })
+            })
+            .unwrap();
+        }
+    }
+
+    fn shape_xywh(view: &PlaygroundView, id: &str) -> [f64; 4] {
+        let (_, el) = find_surface_element(view.page_snapshot().unwrap(), id).unwrap();
+        let SurfaceElementKind::Shape(shape) = &el.kind else {
+            panic!("expected shape {id}");
+        };
+        shape.xywh
+    }
+
+    #[test]
+    fn mindmap_collapse_expand_undo_redo_preserves_locked_and_group_locked_sibling_xywh() {
+        for (name, self_lock_other, group_lock_other) in [
+            ("self_locked_sibling", true, false),
+            ("ancestor_group_locked_sibling", false, true),
+        ] {
+            let mut state = build_nested_mindmap_doc(
+                &[],
+                &[],
+                if self_lock_other { &["mm-other"] } else { &[] },
+                false,
+            );
+            if group_lock_other {
+                let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+                page.add_surface_element(
+                    "surf",
+                    "grp-inner",
+                    "a7",
+                    SurfaceElementSpec::Group {
+                        seed: 31,
+                        title: "Inner Group".into(),
+                        children: vec!["mm-other".into()],
+                    },
+                    7,
+                )
+                .unwrap();
+                page.add_surface_element(
+                    "surf",
+                    "grp-outer",
+                    "a8",
+                    SurfaceElementSpec::Group {
+                        seed: 32,
+                        title: "Outer Group".into(),
+                        children: vec!["grp-inner".into()],
+                    },
+                    8,
+                )
+                .unwrap();
+                page.set_surface_element_field(
+                    "surf",
+                    "grp-outer",
+                    "lockedBySelf",
+                    SessionValue::Any(Any::True),
+                    9,
+                )
+                .unwrap();
+                page.stop_capturing().unwrap();
+            }
+
+            let (_, app, win, headless) = start_mindmap_view(
+                state,
+                PlaygroundOptions {
+                    theme: PlaygroundTheme::Light,
+                    mode: PlaygroundMode::Edgeless,
+                    ..Default::default()
+                },
+            );
+            let initial_xywh = app
+                .update(|cx| win.update(cx, |view, _, _| shape_xywh(view, "mm-other")))
+                .unwrap();
+
+            // Collapse mm-outer: descendants hide, locked/group-locked sibling keeps xywh.
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.edgeless_set_selection(["mm-outer".into()], cx);
+                    assert!(
+                        view.edgeless_toggle_mindmap_collapse(cx),
+                        "{name}: collapse must succeed"
+                    );
+                })
+            })
+            .unwrap();
+            let _ = frame(&app, win, &headless);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    assert!(mindmap_of(view).nodes["mm-outer"].collapsed);
+                    assert!(is_hidden(view, "mm-inner"));
+                    assert!(is_hidden(view, "mm-sibling"));
+                    assert!(is_hidden(view, "mm-grand"));
+                    assert_eq!(
+                        shape_xywh(view, "mm-other"),
+                        initial_xywh,
+                        "{name}: collapse must not overwrite locked sibling xywh"
+                    );
+                })
+            })
+            .unwrap();
+
+            // Expand mm-outer: descendants unhide, locked/group-locked sibling keeps xywh.
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.edgeless_set_selection(["mm-outer".into()], cx);
+                    assert!(
+                        view.edgeless_toggle_mindmap_collapse(cx),
+                        "{name}: expand must succeed"
+                    );
+                })
+            })
+            .unwrap();
+            let _ = frame(&app, win, &headless);
+            app.update(|cx| {
+                win.update(cx, |view, _, _| {
+                    assert!(!mindmap_of(view).nodes["mm-outer"].collapsed);
+                    assert!(!is_hidden(view, "mm-inner"));
+                    assert!(!is_hidden(view, "mm-sibling"));
+                    assert!(!is_hidden(view, "mm-grand"));
+                    assert_eq!(
+                        shape_xywh(view, "mm-other"),
+                        initial_xywh,
+                        "{name}: expand must not overwrite locked sibling xywh"
+                    );
+                })
+            })
+            .unwrap();
+
+            // Undo expand -> collapsed, then undo collapse -> initial; xywh stays unchanged.
+            for (step, expect_collapsed) in [("undo_expand", true), ("undo_collapse", false)] {
+                app.update(|cx| {
+                    win.update(cx, |view, window, cx| {
+                        view.history(false, window, cx).unwrap()
+                    })
+                })
+                .unwrap();
+                let _ = frame(&app, win, &headless);
+                app.update(|cx| {
+                    win.update(cx, |view, _, _| {
+                        assert_eq!(
+                            mindmap_of(view).nodes["mm-outer"].collapsed,
+                            expect_collapsed,
+                            "{name}: {step}"
+                        );
+                        assert_eq!(
+                            shape_xywh(view, "mm-other"),
+                            initial_xywh,
+                            "{name}: {step} must preserve locked sibling xywh"
+                        );
+                    })
+                })
+                .unwrap();
+            }
+
+            // Redo collapse, then redo expand; xywh stays unchanged.
+            for (step, expect_collapsed) in [("redo_collapse", true), ("redo_expand", false)] {
+                app.update(|cx| {
+                    win.update(cx, |view, window, cx| {
+                        view.history(true, window, cx).unwrap()
+                    })
+                })
+                .unwrap();
+                let _ = frame(&app, win, &headless);
+                app.update(|cx| {
+                    win.update(cx, |view, _, _| {
+                        assert_eq!(
+                            mindmap_of(view).nodes["mm-outer"].collapsed,
+                            expect_collapsed,
+                            "{name}: {step}"
+                        );
+                        assert_eq!(
+                            shape_xywh(view, "mm-other"),
+                            initial_xywh,
+                            "{name}: {step} must preserve locked sibling xywh"
+                        );
+                    })
+                })
+                .unwrap();
+            }
+        }
     }
 }

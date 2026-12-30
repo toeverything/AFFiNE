@@ -1,6 +1,6 @@
 //! Commit mindmap drop operations through the live document tree.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use blocksuite_playground_doc::{
     DocResult,
@@ -335,6 +335,7 @@ impl PlaygroundView {
         };
         let mut source = original.clone();
         let mut target_delta = Vec::new();
+        let mut unhide_ids = Vec::new();
         let mut destination = None;
         let mut detach = None;
         match &drag.target {
@@ -418,6 +419,17 @@ impl PlaygroundView {
                     let mut expanded = detail(parent);
                     expanded.collapsed = false;
                     target_delta.push((parent_id.clone(), expanded));
+                    let hidden_elements: HashSet<&str> = elements
+                        .iter()
+                        .filter(|el| el.hidden)
+                        .map(|el| el.id.as_str())
+                        .collect();
+                    unhide_ids = super::mindmap_layout::mindmap_collapse_visibility_targets(
+                        target, parent_id, false,
+                    )
+                    .into_iter()
+                    .filter(|id| hidden_elements.contains(id.as_str()))
+                    .collect();
                 }
             }
         }
@@ -485,6 +497,15 @@ impl PlaygroundView {
                 }
                 if let Some((target, _)) = &destination {
                     page.apply_mindmap_children_delta(sid, target, &target_delta, &[])?;
+                }
+                for id in &unhide_ids {
+                    page.set_surface_element_field(
+                        sid,
+                        id,
+                        "hidden",
+                        SessionValue::Any(Any::False),
+                        now_ms,
+                    )?;
                 }
                 if let Some((id, index, spec, _, _)) = &detach {
                     page.add_surface_element(sid, id.clone(), index, spec.clone(), now_ms)?;
