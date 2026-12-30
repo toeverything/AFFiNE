@@ -848,7 +848,7 @@
   "shell.calendar.weekdays.wed": "Ср",
   "shell.delete_doc.description": "{title} будет перемещён в корзину",
   "shell.delete_docs.description": "{count} документов будет перемещено в корзину",
-  "shell.delete_docs.permanent_single_description": "Этот документ будет удалён навсегда. Это действие нельзя отменить.",
+  "shell.delete_docs.permanent_single_description": "После удаления вы не сможете отменить это действие. Вы уверены?",
   "shell.delete_docs.title": "Удалить документы ({count})?",
   "shell.doc_meta.created": "Создано {date}",
   "shell.filter.collection_create_tips": "Коллекция — это умная папка, в которую вы можете добавлять документы вручную или автоматически через правила.",

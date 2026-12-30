@@ -599,4 +599,96 @@ mod tests {
         );
         assert!(!ja.contains('(') && !ja.contains(')'));
     }
+
+    #[test]
+    fn community_trash_and_backup_copy_matches_js_0275_without_english_fallback() {
+        use affine_i18n::Key;
+
+        for (locale, expected) in [
+            (
+                Locale::Es,
+                "Una vez borrado, no podrás rehacerlo. Confirmas?",
+            ),
+            (
+                Locale::EsAr,
+                "Una vez borrado, no podrás rehacerlo. Confirmas?",
+            ),
+            (
+                Locale::EsCl,
+                "Una vez borrado, no podrás rehacerlo. Confirmas?",
+            ),
+            (
+                Locale::Ko,
+                "삭제하면 이 작업을 취소할 수 없습니다. 확인하시겠습니까?",
+            ),
+            (
+                Locale::PtBr,
+                "Uma vez excluído, você não poderá desfazer esta ação. Você confirma?",
+            ),
+            (
+                Locale::Ru,
+                "После удаления вы не сможете отменить это действие. Вы уверены?",
+            ),
+        ] {
+            for count in [1, 3] {
+                assert_eq!(
+                    super::permanent_delete_description(locale, count),
+                    expected,
+                    "{locale:?} count={count}"
+                );
+            }
+        }
+
+        for (locale, delete_title, warning, deleted_on, restored, storage_title) in [
+            (
+                Locale::Es,
+                "Eliminar Espacio de trabajo",
+                "¿Está seguro de que desea eliminar este espacio de trabajo? Esta acción no se puede deshacer. Asegúrese de que ya no los necesita antes de continuar.",
+                "Eliminado el 2026-12-01 a las 09:30",
+                "Espacio de trabajo habilitado con éxito",
+                "Eliminar archivos de bloque",
+            ),
+            (
+                Locale::EsAr,
+                "Eliminar Espacio de trabajo",
+                "¿Está seguro de que desea eliminar este espacio de trabajo? Esta acción no se puede deshacer. Asegúrese de que ya no los necesita antes de continuar.",
+                "Eliminado el 2026-12-01 a las 09:30",
+                "Espacio de trabajo habilitado con éxito",
+                "Eliminar archivos de bloque",
+            ),
+            (
+                Locale::EsCl,
+                "Eliminar Espacio de trabajo",
+                "¿Está seguro de que desea eliminar este espacio de trabajo? Esta acción no se puede deshacer. Asegúrese de que ya no los necesita antes de continuar.",
+                "Eliminado el 2026-12-01 a las 09:30",
+                "Espacio de trabajo habilitado con éxito",
+                "Eliminar archivos de bloque",
+            ),
+            (
+                Locale::Ko,
+                "워크스페이스 삭제",
+                "이 워크스페이스를 삭제하시겠습니까? 이 작업은 취소할 수 없습니다. 진행하기 전에 더 이상 필요하지 않은지 확인하세요.",
+                "2026-12-01 09:30에 삭제됨",
+                "워크스페이스가 성공적으로 활성화되었습니다",
+                "블롭 파일 삭제",
+            ),
+            (
+                Locale::PtBr,
+                "Excluir workspace",
+                "Tem certeza de que deseja excluir este espaço de trabalho. Esta ação não pode ser desfeita. Certifique-se de que você não precisa mais deles antes de prosseguir.",
+                "Excluído em 2026-12-01 às 09:30",
+                "Espaço de trabalho ativado com sucesso",
+                "Excluir arquivos blob",
+            ),
+        ] {
+            assert_eq!(Key::SettingsBackupDeleteTitle.t(locale), delete_title);
+            assert_eq!(Key::SettingsBackupDeleteWarning.t(locale), warning);
+            assert_eq!(
+                affine_i18n::settings_backup_deleted_on(locale, &"2026-12-01", &"09:30"),
+                deleted_on
+            );
+            assert_eq!(Key::SettingsBackupRestoredNotice.t(locale), restored);
+            assert_eq!(Key::SettingsStorageDeleteTitle.t(locale), storage_title);
+        }
+    }
 }
