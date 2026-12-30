@@ -297,6 +297,147 @@ impl QuotaGate for TwoSeatQuotaGate {
 }
 
 #[test]
+fn password_sign_in_checks_credentials_before_locking_and_rechecks_before_issuing() {
+  const EMAIL: &str = "owner@example.com";
+  const PASSWORD: &str = "ParityPassword123!";
+  const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+  let cluster = PgCluster::from_env_or_docker().expect("PG16 cluster");
+  let empty = EmptyDbGuard::create(&cluster, "password_login");
+
+  test_runtime().block_on(async {
+    let db = ServerDb::connect(DbConfig::new(&empty.url)).await.unwrap();
+    db.ensure_schema_ready().await.unwrap();
+    let auth = AuthService::new(
+      db.clone(),
+      Arc::new(TestSqlSessionRepo),
+      Arc::new(CommunitySessionPolicyHook),
+      AuthConfig::default(),
+    );
+    let admin = auth
+      .create_first_admin_user(CreateAdminUserInput {
+        name: None,
+        email: EMAIL.to_owned(),
+        password: PASSWORD.to_owned(),
+        client_version: None,
+      })
+      .await
+      .unwrap();
+    let original_hash: String = sqlx::query_scalar("SELECT password FROM users WHERE id = $1")
+      .bind(&admin.user.id)
+      .fetch_one(db.pool())
+      .await
+      .unwrap();
+    let new_hash = tokio::task::spawn_blocking(|| hash_password("NewPassword123!").unwrap())
+      .await
+      .unwrap();
+
+    let sign_in = async |native: bool, password: &str| {
+      let user_id = if native {
+        let (user, code) = auth.sign_in_with_password_native(EMAIL, password, None).await?;
+        assert!(!code.is_empty());
+        user.id
+      } else {
+        auth
+          .sign_in_with_password(PasswordSignInInput {
+            email: EMAIL.to_owned(),
+            password: password.to_owned(),
+            existing_session_id: None,
+            client_version: None,
+          })
+          .await?
+          .user
+          .id
+      };
+      assert_eq!(user_id, admin.user.id);
+      Ok::<(), DomainError>(())
+    };
+
+    for native in [false, true] {
+      sign_in(native, PASSWORD).await.expect("valid password signs in");
+    }
+
+    let counts = async || {
+      sqlx::query_as::<_, (i64, i64)>(
+        "SELECT (SELECT count(*) FROM user_sessions), (SELECT count(*) FROM runtime_states WHERE purpose = $1)",
+      )
+      .bind(server_domain::auth::AUTH_SESSION_EXCHANGE_PURPOSE)
+      .fetch_one(db.pool())
+      .await
+      .unwrap()
+    };
+    let issued = counts().await;
+
+    for native in [false, true] {
+      for disable in [false, true] {
+        let mut tx = db.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('auth:email:' || lower($1), 0))")
+          .bind(EMAIL)
+          .execute(&mut *tx)
+          .await
+          .unwrap();
+        let wrong_password = tokio::time::timeout(WAIT_LIMIT, sign_in(native, "wrong-password"))
+          .await
+          .expect("wrong password must complete even while the email lock is held");
+        assert!(matches!(wrong_password, Err(DomainError::Unauthorized(ref code)) if code == "wrong_sign_in_credentials"));
+
+        let change_credentials = async {
+          // The valid login reaches the write lock only after it verifies the old hash.
+          tokio::time::timeout(WAIT_LIMIT, async {
+            loop {
+              let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                   AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+                   AND query LIKE 'SELECT pg_advisory_xact_lock%')",
+              )
+              .fetch_one(db.pool())
+              .await
+              .unwrap();
+              if waiting {
+                break;
+              }
+            }
+          })
+          .await
+          .expect("login must reach the email lock");
+          sqlx::query("UPDATE users SET disabled = $2, password = $3 WHERE id = $1")
+            .bind(&admin.user.id)
+            .bind(disable)
+            .bind(if disable { &original_hash } else { &new_hash })
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+          tx.commit().await.unwrap();
+        };
+        let (result, ()) = tokio::join!(sign_in(native, PASSWORD), change_credentials);
+        assert!(matches!(result, Err(DomainError::Unauthorized(ref code)) if code == "wrong_sign_in_credentials"));
+        assert_eq!(counts().await, issued);
+
+        if disable {
+          assert!(matches!(sign_in(native, PASSWORD).await, Err(DomainError::Unauthorized(ref code)) if code == "wrong_sign_in_credentials"));
+        }
+        sqlx::query("UPDATE users SET disabled = false, password = $2 WHERE id = $1")
+          .bind(&admin.user.id)
+          .bind(&original_hash)
+          .execute(db.pool())
+          .await
+          .unwrap();
+      }
+    }
+
+    sqlx::query("UPDATE users SET password = NULL WHERE id = $1")
+      .bind(&admin.user.id)
+      .execute(db.pool())
+      .await
+      .unwrap();
+    for native in [false, true] {
+      assert!(matches!(sign_in(native, PASSWORD).await, Err(DomainError::Unauthorized(ref code)) if code == "wrong_sign_in_method"));
+    }
+    assert_eq!(counts().await, issued);
+  });
+}
+
+#[test]
 fn auth_rollback_workspace_parity_quota_gate_and_redis_invalidation() {
   let cluster = PgCluster::from_env_or_docker().expect("PG16 cluster");
   let redis_instance = TestRedis::from_env_or_docker().expect("Redis 7 instance");

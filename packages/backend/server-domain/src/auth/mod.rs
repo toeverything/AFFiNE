@@ -639,7 +639,10 @@ impl AuthService {
     if self.is_server_initialized().await? {
       return Err(DomainError::Forbidden("First user already created".to_owned()));
     }
-    let password_hash = password::hash_password(&input.password)?;
+    let raw_password = input.password;
+    let password_hash = tokio::task::spawn_blocking(move || password::hash_password(&raw_password))
+      .await
+      .map_err(|e| DomainError::Internal(format!("password hashing join: {e}")))??;
 
     let mut tx = self
       .db
@@ -768,6 +771,40 @@ impl AuthService {
     }))
   }
 
+  async fn verify_password_login(&self, email: &str, password: &str) -> Result<VerifiedPasswordLogin, DomainError> {
+    let rows: Vec<(String, Option<String>, bool)> = {
+      let mut conn = self
+        .db
+        .acquire_tiered(WorkloadTier::InteractiveRead)
+        .await
+        .map_err(|e| DomainError::Internal(format!("acquire password login connection: {e}")))?;
+      sqlx::query_as("SELECT id, password, disabled FROM users WHERE lower(email) = lower($1) ORDER BY id")
+        .bind(email)
+        .fetch_all(conn.as_conn())
+        .await
+        .map_err(|e| DomainError::Internal(format!("load password login user: {e}")))?
+    };
+
+    let [(user_id, password_hash, false)] = rows.as_slice() else {
+      return Err(wrong_sign_in_credentials());
+    };
+    let Some(password_hash) = password_hash.clone() else {
+      return Err(DomainError::Unauthorized("wrong_sign_in_method".to_owned()));
+    };
+    let raw_password = password.to_owned();
+    let verified_hash = tokio::task::spawn_blocking(move || {
+      password::verify_password(&raw_password, &password_hash).map(|verified| verified.then_some(password_hash))
+    })
+    .await
+    .map_err(|e| DomainError::Internal(format!("password verification join: {e}")))??
+    .ok_or_else(wrong_sign_in_credentials)?;
+
+    Ok(VerifiedPasswordLogin {
+      user_id: user_id.clone(),
+      password_hash: verified_hash,
+    })
+  }
+
   /// Authenticates an existing user by email + Argon2id password for a native
   /// client, issuing ONLY a one-time `exchangeCode` (`runtime_states`) without
   /// writing `user_sessions` or `multiple_users_sessions`.
@@ -778,42 +815,25 @@ impl AuthService {
     client_version: Option<&str>,
   ) -> Result<(CurrentUserView, String), DomainError> {
     let email = canonical_email(email)?;
+    let login = self.verify_password_login(&email, password).await?;
+
     let mut tx = self
       .db
       .begin_tiered(WorkloadTier::InteractiveWrite)
       .await
       .map_err(|e| DomainError::Internal(format!("begin native password sign in: {e}")))?;
 
-    lock_email(tx.tx_mut(), &email).await?;
-
-    let rows =
-      sqlx::query("SELECT id, password, disabled FROM users WHERE lower(email) = lower($1) ORDER BY id FOR UPDATE")
-        .bind(&email)
-        .fetch_all(&mut **tx.tx_mut())
-        .await
-        .map_err(|e| DomainError::Internal(format!("load native password login user: {e}")))?;
-
-    if rows.len() != 1 || rows[0].get::<bool, _>("disabled") {
-      return Err(DomainError::Unauthorized("wrong_sign_in_credentials".to_owned()));
-    }
-    let password_hash: Option<String> = rows[0].get("password");
-    let Some(password_hash) = password_hash else {
-      return Err(DomainError::Unauthorized("wrong_sign_in_method".to_owned()));
-    };
-    if !password::verify_password(password, &password_hash)? {
-      return Err(DomainError::Unauthorized("wrong_sign_in_credentials".to_owned()));
-    }
-
-    let user_id: String = rows[0].get("id");
-    let user = load_current_user_in_tx(tx.tx_mut(), &user_id)
+    let auth_epoch = lock_password_login_user(tx.tx_mut(), &email, &login).await?;
+    let user = load_current_user_in_tx(tx.tx_mut(), &login.user_id)
       .await?
-      .ok_or_else(|| DomainError::Unauthorized("wrong_sign_in_credentials".to_owned()))?;
+      .ok_or_else(wrong_sign_in_credentials)?;
+    let now = decision_time(tx.tx_mut()).await?;
+    let exchange_code = insert_exchange_code(tx.tx_mut(), &login.user_id, auth_epoch, client_version, now).await?;
 
     tx.commit()
       .await
       .map_err(|e| DomainError::Internal(format!("commit native password sign in: {e}")))?;
 
-    let exchange_code = self.issue_exchange_code(&user.id, client_version).await?;
     Ok((user, exchange_code))
   }
 
@@ -823,33 +843,16 @@ impl AuthService {
   pub async fn sign_in_with_password(&self, input: PasswordSignInInput) -> Result<CookieSignInResult, DomainError> {
     let rt = self.load_dynamic_auth_runtime().await;
     let email = canonical_email(&input.email)?;
+    let login = self.verify_password_login(&email, &input.password).await?;
+
     let mut tx = self
       .db
       .begin_tiered(WorkloadTier::InteractiveWrite)
       .await
       .map_err(|e| DomainError::Internal(format!("begin password sign in: {e}")))?;
 
-    lock_email(tx.tx_mut(), &email).await?;
-
-    let rows =
-      sqlx::query("SELECT id, password, disabled FROM users WHERE lower(email) = lower($1) ORDER BY id FOR UPDATE")
-        .bind(&email)
-        .fetch_all(&mut **tx.tx_mut())
-        .await
-        .map_err(|e| DomainError::Internal(format!("load password login user: {e}")))?;
-
-    if rows.len() != 1 || rows[0].get::<bool, _>("disabled") {
-      return Err(DomainError::Unauthorized("wrong_sign_in_credentials".to_owned()));
-    }
-    let password_hash: Option<String> = rows[0].get("password");
-    let Some(password_hash) = password_hash else {
-      return Err(DomainError::Unauthorized("wrong_sign_in_method".to_owned()));
-    };
-    if !password::verify_password(&input.password, &password_hash)? {
-      return Err(DomainError::Unauthorized("wrong_sign_in_credentials".to_owned()));
-    }
-
-    let user_id: String = rows[0].get("id");
+    lock_password_login_user(tx.tx_mut(), &email, &login).await?;
+    let user_id = login.user_id;
     let now = decision_time(tx.tx_mut()).await?;
 
     let issued = self
@@ -1813,26 +1816,7 @@ impl AuthService {
       return Err(DomainError::Unauthorized("invalid_auth_state".to_owned()));
     }
     let auth_epoch: i32 = row.get("auth_epoch");
-    let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let challenge_key = token_hash(&code);
-    let expires_at = now + Duration::seconds(AUTH_SESSION_EXCHANGE_TTL_SECONDS);
-    let payload = serde_json::json!({
-      "userId": user_id,
-      "authEpoch": auth_epoch,
-      "clientVersion": client_version,
-    });
-    sqlx::query(
-      r#"INSERT INTO runtime_states (purpose, token_hash, payload, created_at, updated_at, expires_at)
-         VALUES ($1, $2, $3, $4, $4, $5)"#,
-    )
-    .bind(AUTH_SESSION_EXCHANGE_PURPOSE)
-    .bind(&challenge_key)
-    .bind(&payload)
-    .bind(now)
-    .bind(expires_at)
-    .execute(&mut **tx.tx_mut())
-    .await
-    .map_err(|e| DomainError::Internal(format!("insert auth exchange code: {e}")))?;
+    let code = insert_exchange_code(tx.tx_mut(), user_id, auth_epoch, client_version, now).await?;
     tx.commit()
       .await
       .map_err(|e| DomainError::Internal(format!("commit issue_exchange_code: {e}")))?;
@@ -3465,6 +3449,69 @@ pub fn canonical_email(email: &str) -> Result<String, DomainError> {
     return Err(DomainError::Validation("invalid email".to_owned()));
   }
   Ok(trimmed.to_owned())
+}
+
+struct VerifiedPasswordLogin {
+  user_id: String,
+  password_hash: String,
+}
+
+fn wrong_sign_in_credentials() -> DomainError {
+  DomainError::Unauthorized("wrong_sign_in_credentials".to_owned())
+}
+
+async fn lock_password_login_user(
+  tx: &mut Transaction<'_, Postgres>,
+  email: &str,
+  login: &VerifiedPasswordLogin,
+) -> Result<i32, DomainError> {
+  lock_email(tx, email).await?;
+  let rows: Vec<(String, Option<String>, bool, i32)> = sqlx::query_as(
+    "SELECT id, password, disabled, auth_epoch FROM users WHERE lower(email) = lower($1) ORDER BY id FOR UPDATE",
+  )
+  .bind(email)
+  .fetch_all(&mut **tx)
+  .await
+  .map_err(|e| DomainError::Internal(format!("lock password login user: {e}")))?;
+
+  match rows.as_slice() {
+    [(user_id, Some(password_hash), false, auth_epoch)]
+      if *user_id == login.user_id && *password_hash == login.password_hash =>
+    {
+      Ok(*auth_epoch)
+    }
+    _ => Err(wrong_sign_in_credentials()),
+  }
+}
+
+async fn insert_exchange_code(
+  tx: &mut Transaction<'_, Postgres>,
+  user_id: &str,
+  auth_epoch: i32,
+  client_version: Option<&str>,
+  now: DateTime<Utc>,
+) -> Result<String, DomainError> {
+  let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+  let challenge_key = token_hash(&code);
+  let expires_at = now + Duration::seconds(AUTH_SESSION_EXCHANGE_TTL_SECONDS);
+  let payload = serde_json::json!({
+    "userId": user_id,
+    "authEpoch": auth_epoch,
+    "clientVersion": client_version,
+  });
+  sqlx::query(
+    r#"INSERT INTO runtime_states (purpose, token_hash, payload, created_at, updated_at, expires_at)
+       VALUES ($1, $2, $3, $4, $4, $5)"#,
+  )
+  .bind(AUTH_SESSION_EXCHANGE_PURPOSE)
+  .bind(&challenge_key)
+  .bind(&payload)
+  .bind(now)
+  .bind(expires_at)
+  .execute(&mut **tx)
+  .await
+  .map_err(|e| DomainError::Internal(format!("insert auth exchange code: {e}")))?;
+  Ok(code)
 }
 
 async fn lock_email(tx: &mut Transaction<'_, Postgres>, email: &str) -> Result<(), DomainError> {
