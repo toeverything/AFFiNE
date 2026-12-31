@@ -1121,4 +1121,127 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn slice_to_markdown_uses_dynamic_code_fence_and_recursive_callout_children() {
+        let mut code = SliceBlock::plain_block("let sample = \"```rust\";\n````", 0);
+        code.flavour = "affine:code".into();
+        code.props.insert("language".into(), json!("rust"));
+
+        let mut nested_bullet = SliceBlock::plain_block("Nested detail", 2);
+        nested_bullet.flavour = "affine:list".into();
+        nested_bullet.props.insert("type".into(), json!("bulleted"));
+
+        let mut todo = SliceBlock::plain_block("Ship fix", 1);
+        todo.flavour = "affine:list".into();
+        todo.props.insert("type".into(), json!("todo"));
+        todo.props.insert("checked".into(), json!(true));
+        todo.children.push(nested_bullet);
+
+        let mut numbered = SliceBlock::plain_block("Verify", 3);
+        numbered.flavour = "affine:list".into();
+        numbered.props.insert("type".into(), json!("numbered"));
+        numbered.props.insert("order".into(), json!(2));
+
+        let callout = callout_slice_block(
+            "\u{1F4A1}",
+            "blue",
+            &[TextDeltaOp::Insert {
+                insert: TextInsert::Text("Heads up".into()),
+                format: None,
+            }],
+            vec![todo, numbered],
+            4,
+        );
+
+        let md = Slice::new("ws", "page", vec![code, callout]).to_markdown();
+        assert!(
+            md.contains("`````rust\nlet sample = \"```rust\";\n````\n`````"),
+            "code fence must exceed longest backtick run: {md:?}"
+        );
+        assert!(
+            md.contains(
+                "> [!NOTE]\n> Heads up\n> - [x] Ship fix\n>   - Nested detail\n> 2. Verify"
+            ),
+            "callout must recursively export list/todo/numbered children with nesting: {md:?}"
+        );
+
+        // Symmetric import (#988): 4-backtick and tilde fences preserve inner triple backticks,
+        // callout children parse headings/lists/todos recursively, and inline code containing
+        // backticks uses longer delimiters with padding when needed.
+        let fenced_md = concat!(
+            "````rust\nfn demo() {}\n```\n````\n\n",
+            "~~~md\n```js\n1\n```\n~~~\n\n",
+            "> [!TIP]\n> ## Checklist\n> - [x] Done\n> - Item\n",
+        );
+        let parsed = Slice::from_markdown(fenced_md).expect("parse fenced + callout markdown");
+        assert_eq!(parsed.content.len(), 3);
+        assert_eq!(parsed.content[0].flavour, "affine:code");
+        assert_eq!(parsed.content[0].plain(), "fn demo() {}\n```");
+        assert_eq!(parsed.content[1].flavour, "affine:code");
+        assert_eq!(parsed.content[1].plain(), "```js\n1\n```");
+        assert_eq!(parsed.content[2].flavour, "affine:callout");
+        let callout_children = &parsed.content[2].children;
+        assert_eq!(callout_children.len(), 3);
+        assert_eq!(callout_children[0].props.get("type"), Some(&json!("h2")));
+        assert_eq!(callout_children[1].flavour, "affine:list");
+        assert_eq!(callout_children[1].props.get("type"), Some(&json!("todo")));
+        assert_eq!(callout_children[1].props.get("checked"), Some(&json!(true)));
+        assert_eq!(callout_children[2].flavour, "affine:list");
+        assert_eq!(
+            callout_children[2].props.get("type"),
+            Some(&json!("bulleted"))
+        );
+
+        for (body, expected_md) in [
+            ("`a`", "`` `a` ``"),
+            ("a`**bold**`b", "``a`**bold**`b``"),
+            (" a ", "`  a  `"),
+            (" ", "` `"),
+        ] {
+            let mut block = SliceBlock {
+                kind: "block".into(),
+                id: "ic".into(),
+                flavour: "affine:paragraph".into(),
+                version: Some(1),
+                props: BTreeMap::new(),
+                children: Vec::new(),
+            };
+            block.props.insert("type".into(), json!("text"));
+            block.props.insert(
+                "text".into(),
+                text_value(&[TextDeltaOp::Insert {
+                    insert: TextInsert::Text(body.into()),
+                    format: Some(y_octo::TextAttributes::from([(
+                        "code".into(),
+                        y_octo::Any::True,
+                    )])),
+                }]),
+            );
+            let exported = Slice::new("ws", "page", vec![block]).to_markdown();
+            assert_eq!(exported, expected_md, "export for {body:?}");
+            let reparsed = Slice::from_markdown(&exported).expect("reparse inline code");
+            assert_eq!(
+                reparsed.content[0].delta(),
+                vec![TextDeltaOp::Insert {
+                    insert: TextInsert::Text(body.into()),
+                    format: Some(y_octo::TextAttributes::from([(
+                        "code".into(),
+                        y_octo::Any::True,
+                    )])),
+                }],
+                "round-trip for {body:?}"
+            );
+        }
+
+        // Unclosed double-backtick must stay literal (never degrade to single-backtick match).
+        let unclosed = Slice::from_markdown("``foo`bar").expect("parse unclosed backticks");
+        assert_eq!(
+            unclosed.content[0].delta(),
+            vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text("``foo`bar".into()),
+                format: None,
+            }]
+        );
+    }
 }

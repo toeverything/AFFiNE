@@ -65,6 +65,115 @@ pub(super) fn split_link_destination(input: &str) -> Option<(Cow<'_, str>, &str)
     None
 }
 
+pub(super) fn split_bare_url(s: &str) -> Option<(&str, &str)> {
+    let raw_end = s
+        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
+        .unwrap_or(s.len());
+    let mut end = raw_end;
+    while end > 0 {
+        let ch = s[..end].chars().next_back()?;
+        if matches!(ch, '.' | ',' | ';' | ':' | '!' | '?') {
+            end -= ch.len_utf8();
+        } else if ch == ')' && s[..end].matches(')').count() > s[..end].matches('(').count() {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    let url = &s[..end];
+    let after_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let host = after_scheme.split(['/', '?', '#']).next()?;
+    if host.is_empty() {
+        return None;
+    }
+    Some((url, &s[end..]))
+}
+
+pub(super) struct CodeFence<'a> {
+    marker: u8,
+    count: usize,
+    pub(super) language: &'a str,
+}
+
+impl<'a> CodeFence<'a> {
+    pub(super) fn parse(line: &'a str) -> Option<Self> {
+        let marker = *line.as_bytes().first()?;
+        if !matches!(marker, b'`' | b'~') {
+            return None;
+        }
+        let count = line.bytes().take_while(|byte| *byte == marker).count();
+        if count < 3 {
+            return None;
+        }
+        let info = &line[count..];
+        if marker == b'`' && info.contains('`') {
+            return None;
+        }
+        let language = info.split_whitespace().next().unwrap_or_default();
+        Some(Self {
+            marker,
+            count,
+            language,
+        })
+    }
+
+    pub(super) fn closes(&self, line: &str) -> bool {
+        let line = line.trim_start_matches(' ');
+        let count = line.bytes().take_while(|byte| *byte == self.marker).count();
+        count >= self.count && line[count..].trim().is_empty()
+    }
+}
+
+pub(super) fn inline_code_span(body: &str) -> String {
+    let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let marker = "`".repeat(longest + 1);
+    let pad = if body.starts_with('`')
+        || body.ends_with('`')
+        || (body.starts_with(' ') && body.ends_with(' ') && !body.bytes().all(|b| b == b' '))
+    {
+        " "
+    } else {
+        ""
+    };
+    format!("{marker}{pad}{body}{pad}{marker}")
+}
+
+/// Parse a CommonMark §6.1 inline code span starting at `s` (which must start with `` ` ``).
+/// Returns `Ok((code, rest))` on an exact-length closing backtick run, or `Err(n)` with the
+/// opening run length so callers advance past the entire unmatched run as literal text.
+pub(super) fn split_inline_code_span(s: &str) -> Result<(&str, &str), usize> {
+    let n = s.bytes().take_while(|&b| b == b'`').count();
+    let after = &s[n..];
+    let bytes = after.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            if i - start == n {
+                let raw = &after[..start];
+                let code = if raw.len() >= 2
+                    && raw.starts_with(' ')
+                    && raw.ends_with(' ')
+                    && !raw.bytes().all(|b| b == b' ')
+                {
+                    &raw[1..raw.len() - 1]
+                } else {
+                    raw
+                };
+                return Ok((code, &after[i..]));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Err(n)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

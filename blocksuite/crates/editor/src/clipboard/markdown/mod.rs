@@ -12,7 +12,10 @@ use crate::rich_text::{InlineMarkSet, InlineReference};
 mod destination;
 mod media;
 
-use destination::{link_destination, split_link_destination};
+use destination::{
+    CodeFence, inline_code_span, link_destination, split_bare_url, split_inline_code_span,
+    split_link_destination,
+};
 
 use media::{escape_link_label, media_to_markdown};
 
@@ -82,14 +85,21 @@ fn export_block(
     match block.flavour.as_str() {
         _ if media.is_some() => out.extend(media.map(|media| format!("{indent}{media}"))),
         "affine:code" => {
+            let code = block.plain();
+            let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(3.max(longest + 1));
             let lang = block
                 .props
                 .get("language")
                 .and_then(Value::as_str)
+                .and_then(|s| s.split_ascii_whitespace().next())
+                .filter(|v| !v.contains('`'))
                 .unwrap_or("");
-            out.push(format!("{indent}```{lang}"));
-            out.push(block.plain());
-            out.push(format!("{indent}```"));
+            out.extend([
+                format!("{indent}{fence}{lang}"),
+                code,
+                format!("{indent}{fence}"),
+            ]);
         }
         "affine:divider" => out.push(format!("{indent}---")),
         "affine:latex" => {
@@ -105,11 +115,25 @@ fn export_block(
             if !inline.is_empty() {
                 out.push(format!("{indent}> {inline}"));
             }
+            let (mut nested, mut nested_after_table) = (Vec::new(), false);
             for child in &block.children {
-                let child =
-                    delta_to_markdown(&child.delta(), reference_link, resolve_mention, locale);
-                out.push(format!("{indent}> {child}"));
+                export_block(
+                    child,
+                    0,
+                    reference_link,
+                    resolve_mention,
+                    locale,
+                    &mut nested,
+                    &mut nested_after_table,
+                );
             }
+            out.extend(nested.iter().flat_map(|s| s.split('\n')).map(|line| {
+                if line.is_empty() {
+                    format!("{indent}>")
+                } else {
+                    format!("{indent}> {line}")
+                }
+            }));
             return;
         }
         "affine:table" => out.extend(table),
@@ -282,7 +306,7 @@ fn delta_to_markdown(
                 chunk = escape_link_label(title);
             }
             if attrs.get("code") == Some(&Any::True) {
-                chunk = format!("`{chunk}`");
+                chunk = inline_code_span(&chunk);
             }
             if attrs.get("strike") == Some(&Any::True) {
                 chunk = format!("~~{chunk}~~");
@@ -322,12 +346,12 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
             i += 1;
             continue;
         }
-        // Fenced code block
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            let lang = rest.trim().to_string();
+        // Fenced code block (3+ backticks or tildes)
+        if let Some(fence) = CodeFence::parse(trimmed) {
+            let lang = fence.language.to_string();
             i += 1;
             let mut code_lines = Vec::new();
-            while i < lines.len() && !lines[i].trim().starts_with("```") {
+            while i < lines.len() && !fence.closes(lines[i]) {
                 code_lines.push(lines[i]);
                 i += 1;
             }
@@ -408,16 +432,19 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
                 _ => ("\u{1F4A1}", "blue"),
             };
             i += 1;
-            let mut children = Vec::new();
+            let mut body_lines = Vec::new();
             while i < lines.len() {
-                let t = lines[i].trim();
+                let t = lines[i].trim_start();
                 if let Some(body) = t.strip_prefix("> ").or_else(|| t.strip_prefix('>')) {
-                    children.push(rich_paragraph_block("text", body.trim(), children.len()));
+                    body_lines.push(body);
                     i += 1;
                 } else {
                     break;
                 }
             }
+            let children = parse_markdown_blocks(&body_lines.join("\n"))
+                .map(|slice| slice.content)
+                .unwrap_or_default();
             blocks.push(super::callout_slice_block(
                 icon,
                 bg,
@@ -554,17 +581,26 @@ pub fn parse_inline_markdown(input: &str) -> Vec<TextDeltaOp> {
     };
 
     while !rest.is_empty() {
-        // Inline code
-        if let Some(after) = rest.strip_prefix('`')
-            && let Some((code, tail)) = after.split_once('`')
-            && !code.is_empty()
-        {
-            flush(&mut plain, &mut ops);
-            ops.push(TextDeltaOp::Insert {
-                insert: TextInsert::Text(code.to_string()),
-                format: Some(TextAttributes::from([("code".into(), Any::True)])),
-            });
-            rest = tail;
+        // Inline code (CommonMark §6.1 multi-backtick spans)
+        if rest.starts_with('`') {
+            match split_inline_code_span(rest) {
+                Ok((code, tail)) if !code.is_empty() => {
+                    flush(&mut plain, &mut ops);
+                    ops.push(TextDeltaOp::Insert {
+                        insert: TextInsert::Text(code.to_string()),
+                        format: Some(TextAttributes::from([("code".into(), Any::True)])),
+                    });
+                    rest = tail;
+                }
+                Ok((_, tail)) => {
+                    plain.push_str(&rest[..rest.len() - tail.len()]);
+                    rest = tail;
+                }
+                Err(n) => {
+                    plain.push_str(&rest[..n]);
+                    rest = &rest[n..];
+                }
+            }
             continue;
         }
         // Inline math $$...$$ (BlockSuite / AFFiNE double-dollar inline equation).
@@ -695,32 +731,6 @@ pub fn parse_inline_markdown(input: &str) -> Vec<TextDeltaOp> {
     }
     flush(&mut plain, &mut ops);
     ops
-}
-
-fn split_bare_url(s: &str) -> Option<(&str, &str)> {
-    let raw_end = s
-        .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
-        .unwrap_or(s.len());
-    let mut end = raw_end;
-    while end > 0 {
-        let ch = s[..end].chars().next_back()?;
-        if matches!(ch, '.' | ',' | ';' | ':' | '!' | '?') {
-            end -= ch.len_utf8();
-        } else if ch == ')' && s[..end].matches(')').count() > s[..end].matches('(').count() {
-            end -= 1;
-        } else {
-            break;
-        }
-    }
-    let url = &s[..end];
-    let after_scheme = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let host = after_scheme.split(['/', '?', '#']).next()?;
-    if host.is_empty() {
-        return None;
-    }
-    Some((url, &s[end..]))
 }
 
 fn parse_heading(trimmed: &str) -> Option<(usize, &str)> {

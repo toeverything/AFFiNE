@@ -639,3 +639,142 @@ fn frame_panel_refresh_propagates_surface_cards_and_invalidates_env_rev() {
         assert_ne!(rev0, rev1);
     });
 }
+
+#[test]
+fn writable_editor_blocks_cloud_viewer_write_fence_and_trashed_doc() {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{auth::AccountAccess, remote::RemoteWorkspace};
+    use affine_store::{AccountScope, CanonicalOrigin};
+
+    use crate::{StoredWorkspaces, WorkspaceKind, doc_store::PendingUpdates};
+
+    let (mut state, mut sessions) = DesktopAppState::open_local(
+        &StoredWorkspaces::new(),
+        ThemeMode::Light,
+        "2026-12-02",
+        1_764_500_000_000,
+    )
+    .expect("open local state");
+    let workspace = state.store.active_workspace().id.clone();
+    let doc_id = state
+        .split
+        .active()
+        .active_route()
+        .doc_id()
+        .expect("active doc")
+        .to_owned();
+    let idx = sessions
+        .iter()
+        .position(|(id, _)| id == &workspace)
+        .expect("workspace session");
+    let (_, session) = sessions.swap_remove(idx);
+    state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+    state.inspector_tab = Some(DocInspectorTab::Frame);
+
+    let platform = HeadlessPlatform::new(1280, 800, 1.0);
+    let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+    let shell = app.update(|cx| {
+        crate::register_desktop_fonts(cx).unwrap();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(1280.0), px(800.0)),
+                ))),
+                ..WindowOptions::default()
+            },
+            |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+        )
+        .unwrap()
+    });
+    for _ in 0..2 {
+        for window in platform.windows() {
+            window.request_frame();
+        }
+        platform.run_until_parked();
+    }
+    app.update(|cx| {
+        shell
+            .update(cx, |shell, _, cx| {
+                let pane = shell.state.split.active();
+                let target = Target {
+                    workspace: workspace.clone(),
+                    doc: doc_id.clone(),
+                    pane: pane.id,
+                    tab: pane.active_tab().id,
+                };
+                assert!(target.writable_editor(shell, cx).is_some());
+
+                // Cloud viewer (read_only workspace) blocks frame edits via can_edit_doc even
+                // before the mounted editor view syncs its readonly flags.
+                let scope = AccountScope {
+                    origin: CanonicalOrigin::parse("https://example.com").expect("origin"),
+                    user_id: "viewer-user".into(),
+                };
+                let remote_id = "remote-ws-frame".to_owned();
+                shell.cloud.active_scope = Some(scope.clone());
+                shell
+                    .cloud
+                    .access
+                    .insert(scope.clone(), AccountAccess::Active);
+                shell
+                    .cloud
+                    .accounts
+                    .entry(scope.clone())
+                    .or_default()
+                    .workspaces
+                    .push(RemoteWorkspace {
+                        id: remote_id.clone(),
+                        name: "Team Cloud".into(),
+                        read_only: true,
+                    });
+                shell.cloud.binding = Some(crate::cloud::CloudBinding {
+                    scope: scope.clone(),
+                    remote_id: remote_id.clone(),
+                    shell_id: workspace.clone(),
+                    session: Arc::new(Mutex::new(session)),
+                    editor_updates: PendingUpdates::default(),
+                    doc_id: Some(doc_id.clone()),
+                    collaborators: Vec::new(),
+                    #[cfg(target_arch = "wasm32")]
+                    web_root_revision: None,
+                    #[cfg(target_arch = "wasm32")]
+                    web_doc_revisions: Default::default(),
+                });
+                assert!(!shell.can_edit_doc(&doc_id));
+                assert!(target.writable_editor(shell, cx).is_none());
+
+                // Writable cloud workspace with write-fence active is still blocked.
+                shell
+                    .cloud
+                    .accounts
+                    .get_mut(&scope)
+                    .expect("account")
+                    .workspaces[0]
+                    .read_only = false;
+                shell
+                    .cloud
+                    .set_workspace_write_fenced(scope.clone(), remote_id.clone(), true);
+                assert!(!shell.can_edit_doc(&doc_id));
+                assert!(target.writable_editor(shell, cx).is_none());
+
+                // Clearing write-fence restores writability; trashing the doc blocks it again.
+                shell
+                    .cloud
+                    .set_workspace_write_fenced(scope, remote_id, false);
+                assert!(target.writable_editor(shell, cx).is_some());
+                shell
+                    .state
+                    .store
+                    .docs
+                    .get_mut(&doc_id)
+                    .expect("doc entry")
+                    .meta
+                    .trashed = true;
+                assert!(!shell.can_edit_doc(&doc_id));
+                assert!(target.writable_editor(shell, cx).is_none());
+            })
+            .unwrap();
+    });
+}

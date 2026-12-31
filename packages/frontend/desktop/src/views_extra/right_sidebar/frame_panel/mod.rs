@@ -199,7 +199,7 @@ impl Target {
     ) -> Option<Entity<PlaygroundView>> {
         let editor = self.active_editor(shell, app)?;
         let view = editor.read(app);
-        (!shell.state.store.is_readonly_sqlite()
+        (!shell.is_pane_readonly(self.pane, self.tab, &self.doc)
             && !view.edgeless_readonly()
             && !view.page_readonly())
         .then_some(editor)

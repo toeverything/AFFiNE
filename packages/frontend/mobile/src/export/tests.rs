@@ -3,8 +3,8 @@ use std::sync::Arc;
 use affine_i18n::Key;
 use blocksuite_playground_doc::{
     read::{
-        BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText, TableCell, TableColumn,
-        TableData, TableRow,
+        BlockContent, BlockNode, DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseRow,
+        NoteDisplayMode, PageSnapshot, RichText, TableCell, TableColumn, TableData, TableRow,
     },
     schema::{ListType, ParagraphType},
 };
@@ -460,4 +460,161 @@ fn export_format_png_metadata_gate_and_capture_error_labels() {
         let export_err = super::ExportError::from(capture_err);
         assert_eq!(export_err.label(locale), expected_label);
     }
+}
+
+#[test]
+fn markdown_and_print_export_database_attachment_embeds_and_surface_ref() {
+    let mut database = DatabaseData {
+        title: rich("Roadmap"),
+        columns: vec![
+            DatabaseColumn {
+                id: "col_title".into(),
+                column_type: "title".into(),
+                name: "Task".into(),
+                data: serde_json::json!({}),
+            },
+            DatabaseColumn {
+                id: "col_status".into(),
+                column_type: "select".into(),
+                name: "Status".into(),
+                data: serde_json::json!({
+                    "options": [
+                        {"id": "opt_done", "value": "Done"},
+                        {"id": "opt_done", "value": "Shadow"}
+                    ]
+                }),
+            },
+            DatabaseColumn {
+                id: "col_cost".into(),
+                column_type: "number".into(),
+                name: "Cost".into(),
+                data: serde_json::json!({"format": "currencyUSD", "decimal": 2}),
+            },
+            DatabaseColumn {
+                id: "col_tags".into(),
+                column_type: "multi-select".into(),
+                name: "Tags".into(),
+                data: serde_json::json!({
+                    "options": [
+                        {"id": "tag_a", "value": "Mobile"},
+                        {"id": "tag_b", "value": "Export"}
+                    ]
+                }),
+            },
+        ],
+        rows: vec![DatabaseRow {
+            row_id: "r1".into(),
+            title: rich("Ship | Fix"),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    database.cells.insert(
+        ("r1".into(), "col_status".into()),
+        DatabaseCellValue::Text("opt_done".into()),
+    );
+    database.cells.insert(
+        ("r1".into(), "col_cost".into()),
+        DatabaseCellValue::Number(1234.5),
+    );
+    database.cells.insert(
+        ("r1".into(), "col_tags".into()),
+        DatabaseCellValue::MultiSelect(vec!["tag_a".into(), "tag_b".into()]),
+    );
+
+    let mut document = snapshot();
+    document.root.as_mut().expect("root").children = vec![
+        node(
+            BlockContent::Database(database),
+            vec![paragraph(ParagraphType::Text, rich("Ship | Fix"))],
+        ),
+        node(
+            BlockContent::Attachment {
+                name: "spec.pdf".into(),
+                size: 1024,
+                mime_type: "application/pdf".into(),
+                source_id: "blob-1".into(),
+                caption: String::new(),
+                embed: false,
+            },
+            vec![],
+        ),
+        node(
+            BlockContent::EmbedLinkedDoc {
+                page_id: "doc-linked-1".into(),
+                style: "horizontal".into(),
+                caption: "Linked Architecture".into(),
+            },
+            vec![],
+        ),
+        node(
+            BlockContent::EmbedSyncedDoc {
+                page_id: "doc-synced-2".into(),
+                caption: String::new(),
+            },
+            vec![],
+        ),
+        node(
+            BlockContent::SurfaceRef {
+                reference: "frame-1".into(),
+                ref_flavour: "affine:frame".into(),
+                caption: "Overview Frame".into(),
+            },
+            vec![],
+        ),
+    ];
+
+    let md_bytes = document_bytes(
+        document.clone(),
+        DocMode::Page,
+        ExportFormat::Markdown,
+        None,
+    )
+    .expect("Markdown bytes");
+    let markdown = String::from_utf8(md_bytes).expect("UTF-8 Markdown");
+    for expected in [
+        "## Roadmap",
+        "| Task | Status | Cost | Tags |",
+        "| --- | --- | --- | --- |",
+        r"| Ship \| Fix | Done | \$1,234\.50 | Mobile, Export |",
+        r"spec\.pdf",
+        "Linked Architecture",
+        r"doc\-synced\-2",
+        "Overview Frame",
+    ] {
+        assert!(
+            markdown.contains(expected),
+            "Expected {expected:?} in {markdown:?}"
+        );
+    }
+    assert_eq!(
+        markdown.matches(r"Ship \| Fix").count(),
+        1,
+        "Database child row block must not be duplicated after the table: {markdown:?}"
+    );
+
+    let print_bytes =
+        document_bytes(document, DocMode::Page, ExportFormat::Pdf, None).expect("print payload");
+    let payload: serde_json::Value = serde_json::from_slice(&print_bytes).expect("print JSON");
+    let rows = payload["paragraphs"].as_array().expect("paragraphs");
+    let texts: Vec<_> = rows.iter().filter_map(|row| row["text"].as_str()).collect();
+    for expected in [
+        "Roadmap",
+        "Task  |  Status  |  Cost  |  Tags",
+        "Ship | Fix  |  Done  |  $1,234.50  |  Mobile, Export",
+        "spec.pdf",
+        "Linked Architecture",
+        "doc-synced-2",
+        "Overview Frame",
+    ] {
+        assert!(
+            texts.contains(&expected),
+            "Expected {expected:?} in print texts {texts:?}"
+        );
+    }
+    assert_eq!(
+        texts.iter().filter(|t| t.contains("Ship | Fix")).count(),
+        1,
+        "Database child row block must not be duplicated in print payload: {texts:?}"
+    );
 }

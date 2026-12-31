@@ -1,10 +1,17 @@
 use std::fmt::Write as _;
 
 use blocksuite_playground_doc::{
-    read::{BlockContent, BlockNode, PageSnapshot, RichText, TableData},
+    read::{
+        BlockContent, BlockNode, DatabaseCellValue, DatabaseColumn, DatabaseData, DatabaseRow,
+        DatabaseSelectOption, PageSnapshot, RichText, TableData,
+    },
     schema::{ListType, ParagraphType},
 };
-use playground::{clipboard::sanitize::sanitize_url, rich_text::RichParagraph};
+use playground::{
+    clipboard::sanitize::sanitize_url,
+    database::{format_database_date, format_database_progress, format_number_cell},
+    rich_text::RichParagraph,
+};
 
 pub(super) fn document(
     snapshot: &PageSnapshot,
@@ -272,6 +279,59 @@ fn write_blocks(
                 continue;
             }
             BlockContent::Table(table) => write_table(table, output),
+            BlockContent::Database(data) => {
+                let mut wrote = false;
+                if !data.title.is_empty() {
+                    let title = inline(&data.title, false);
+                    if !title.trim().is_empty() {
+                        let _ = writeln!(output, "## {title}\n");
+                        wrote = true;
+                    }
+                }
+                if write_database_table(data, output) {
+                    wrote = true;
+                }
+                if wrote {
+                    output.push('\n');
+                }
+                continue;
+            }
+            BlockContent::Attachment { name, caption, .. } => {
+                let label = if !name.trim().is_empty() {
+                    name.as_str()
+                } else {
+                    caption.as_str()
+                };
+                if label.trim().is_empty() {
+                    write_blocks(&block.children, blobs, output);
+                    continue;
+                }
+                let _ = writeln!(output, "{}", escape(label));
+            }
+            BlockContent::EmbedLinkedDoc {
+                page_id, caption, ..
+            }
+            | BlockContent::EmbedSyncedDoc {
+                page_id, caption, ..
+            } => {
+                let label = if !caption.trim().is_empty() {
+                    caption.as_str()
+                } else {
+                    page_id.as_str()
+                };
+                if label.trim().is_empty() {
+                    write_blocks(&block.children, blobs, output);
+                    continue;
+                }
+                let _ = writeln!(output, "{}", escape(label));
+            }
+            BlockContent::SurfaceRef { caption, .. } => {
+                if caption.trim().is_empty() {
+                    write_blocks(&block.children, blobs, output);
+                    continue;
+                }
+                let _ = writeln!(output, "{}", escape(caption));
+            }
             BlockContent::Bookmark { url, title, .. }
             | BlockContent::ExternalEmbed { url, title, .. } => {
                 let label = escape(
@@ -343,6 +403,112 @@ fn write_table(table: &TableData, output: &mut String) {
             output.push('\n');
         }
     }
+}
+
+fn escape_table_text(text: &str) -> String {
+    escape(text)
+        .replace("\r\n", "\n")
+        .replace(['\r', '\n'], "<br>")
+}
+
+pub(super) fn lookup_database_option<'a>(
+    options: &'a [DatabaseSelectOption],
+    id: &'a str,
+) -> &'a str {
+    options
+        .iter()
+        .find(|option| option.id == id)
+        .map_or(id, |option| option.value.as_str())
+}
+
+pub(super) fn format_database_number(column: &DatabaseColumn, cell: &DatabaseCellValue) -> String {
+    let formatted = match column.column_type.as_str() {
+        "date" => cell.as_i64().map(|ms| format_database_date(ms, 0)),
+        "progress" => cell.as_f64().map(|raw| format_database_progress(raw).2),
+        "number" => cell
+            .as_f64()
+            .map(|value| format_number_cell(value, &column.data)),
+        _ => None,
+    };
+    formatted
+        .unwrap_or_default()
+        .trim_matches(['\u{2066}', '\u{2069}'])
+        .to_owned()
+}
+
+fn database_cell_markdown(
+    row: &DatabaseRow,
+    column: &DatabaseColumn,
+    options: &[DatabaseSelectOption],
+    cell: Option<&DatabaseCellValue>,
+) -> String {
+    if column.column_type == "title" {
+        return inline(&row.title, true);
+    }
+    match cell {
+        Some(cell) if matches!(column.column_type.as_str(), "date" | "number" | "progress") => {
+            escape_table_text(&format_database_number(column, cell))
+        }
+        Some(DatabaseCellValue::RichText(text)) => inline(text, true),
+        Some(DatabaseCellValue::Text(text)) if column.column_type == "select" => {
+            escape_table_text(lookup_database_option(options, text))
+        }
+        Some(DatabaseCellValue::Text(text)) => escape_table_text(text),
+        Some(DatabaseCellValue::MultiSelect(ids)) => {
+            let joined = ids
+                .iter()
+                .map(|id| lookup_database_option(options, id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            escape_table_text(&joined)
+        }
+        Some(DatabaseCellValue::Number(n)) => n.to_string(),
+        Some(DatabaseCellValue::Integer(n)) => n.to_string(),
+        Some(DatabaseCellValue::Bool(v)) => if *v { "true" } else { "false" }.into(),
+        Some(DatabaseCellValue::Json(value)) => escape_table_text(&value.to_string()),
+        _ => String::new(),
+    }
+}
+
+fn write_database_table(data: &DatabaseData, output: &mut String) -> bool {
+    let has_title = data
+        .columns
+        .iter()
+        .any(|column| column.column_type == "title");
+    let col_count = usize::from(!has_title) + data.columns.len();
+    if col_count == 0 {
+        return false;
+    }
+    output.push('|');
+    if !has_title {
+        output.push_str(" Title |");
+    }
+    for column in &data.columns {
+        let _ = write!(output, " {} |", escape_table_text(&column.name));
+    }
+    output.push_str("\n|");
+    for _ in 0..col_count {
+        output.push_str(" --- |");
+    }
+    output.push('\n');
+    let select_options: Vec<Vec<DatabaseSelectOption>> = data
+        .columns
+        .iter()
+        .map(DatabaseColumn::select_options)
+        .collect();
+    for row in &data.rows {
+        output.push('|');
+        if !has_title {
+            let _ = write!(output, " {} |", inline(&row.title, true));
+        }
+        for (column, options) in data.columns.iter().zip(&select_options) {
+            let cell = data.cells.get(&(row.row_id.clone(), column.id.clone()));
+            let rendered = database_cell_markdown(row, column, options, cell);
+            let _ = write!(output, " {rendered} |");
+        }
+        output.push('\n');
+    }
+    true
 }
 
 fn write_base64(output: &mut String, bytes: &[u8]) {

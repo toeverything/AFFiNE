@@ -68,7 +68,7 @@ pub(super) fn frame_list(
             writable.then_some(state),
             data.title
                 .as_ref()
-                .filter(|(id, _)| id == &frame.id)
+                .filter(|(id, _)| writable && id == &frame.id)
                 .map(|(_, input)| input),
         );
         let mut row = div()
