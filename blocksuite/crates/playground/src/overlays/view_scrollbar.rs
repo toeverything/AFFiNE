@@ -213,7 +213,7 @@ impl PlaygroundView {
             self.scroll_y,
             self.max_scroll,
             window.layout_direction(),
-            self.form_factor.is_touch_form_factor() || self.edgeless_readonly,
+            self.form_factor.is_touch_form_factor(),
         ) else {
             return;
         };
@@ -249,7 +249,7 @@ impl PlaygroundView {
             self.scroll_y,
             self.max_scroll,
             window.layout_direction(),
-            self.form_factor.is_touch_form_factor() || self.edgeless_readonly,
+            self.form_factor.is_touch_form_factor(),
         ) else {
             self.scrollbar_drag = None;
             return false;

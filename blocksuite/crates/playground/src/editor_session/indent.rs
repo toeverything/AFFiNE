@@ -168,7 +168,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return Ok(false);
         }
         let Some(snapshot) = self.snapshot.clone() else {
@@ -388,7 +388,7 @@ impl PlaygroundView {
         };
 
         let steps = plan_dedent_to_note(&snapshot, &ids);
-        if steps.is_empty() || (self.mode == crate::PlaygroundMode::Page && self.page_readonly) {
+        if steps.is_empty() || self.active_mode_readonly() {
             return Ok(true);
         }
 

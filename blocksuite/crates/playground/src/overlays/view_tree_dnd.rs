@@ -51,7 +51,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.mode == PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return Ok(());
         }
         let snapshot = self

@@ -141,7 +141,7 @@ impl PlaygroundView {
                 block_id,
                 action: CalloutAction::Delete,
             } => {
-                if !self.page_readonly
+                if !self.active_mode_readonly()
                     && let Err(error) = self.execute_block_menu_action(
                         block_id,
                         BlockMenuAction::Delete,
@@ -210,7 +210,7 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::Edit => {
-                if !self.page_readonly {
+                if !self.active_mode_readonly() {
                     self.overlays
                         .open_bookmark_edit_prompt(block_id.to_owned(), url, now_ms);
                     cx.notify();
@@ -218,7 +218,7 @@ impl PlaygroundView {
             }
             BookmarkToolbarAction::EditDescription => self.open_media_card_alias(block_id, cx),
             BookmarkToolbarAction::Caption => {
-                if !self.page_readonly {
+                if !self.active_mode_readonly() {
                     self.dispatch_overlay_event(
                         OverlayEvent::EditCaption {
                             block_id: block_id.to_string(),
@@ -229,7 +229,7 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::SetStyle(style) => {
-                if self.page_readonly {
+                if self.active_mode_readonly() {
                     return;
                 }
                 let before = self.selection_snapshot();
@@ -259,7 +259,7 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::ConvertToInline | BookmarkToolbarAction::ConvertToEmbed => {
-                if self.page_readonly {
+                if self.active_mode_readonly() {
                     return;
                 }
                 let Some(clean_url) = sanitize_url(&url).filter(|u| !u.starts_with('#')) else {
@@ -349,7 +349,7 @@ impl PlaygroundView {
                 self.reload_link_preview_block(block_id, cx);
             }
             BookmarkToolbarAction::Duplicate => {
-                if !self.page_readonly
+                if !self.active_mode_readonly()
                     && let Err(error) = self.execute_block_menu_action(
                         block_id,
                         BlockMenuAction::Duplicate,
@@ -361,7 +361,7 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::Delete => {
-                if !self.page_readonly
+                if !self.active_mode_readonly()
                     && let Err(error) = self.execute_block_menu_action(
                         block_id,
                         BlockMenuAction::Delete,

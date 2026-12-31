@@ -109,7 +109,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.form_factor.is_touch_form_factor() || self.edgeless_readonly {
+        if self.form_factor.is_touch_form_factor() {
             return false;
         }
         let now_ms = self.now_ms(cx);
@@ -319,11 +319,12 @@ impl PlaygroundView {
                         .authoring
                         .label_editor()
                         .is_some_and(|e| !e.input.selection.is_empty());
+                    let readonly = self.edgeless_readonly;
                     return Some(ResolvedContextMenu {
                         target: self.capture_context_target(),
                         can_copy: has_sel,
-                        can_cut: has_sel,
-                        can_paste: true,
+                        can_cut: !readonly && has_sel,
+                        can_paste: !readonly,
                         link_url: None,
                     });
                 }
@@ -367,12 +368,13 @@ impl PlaygroundView {
                 } else {
                     self.change_selection(DocumentSelection::caret(pt), window, cx);
                 }
+                let readonly = self.edgeless_readonly;
                 let has_sel = self.editor.selection.as_ref().is_some_and(|s| !s.empty());
                 ResolvedContextMenu {
                     target: self.capture_context_target(),
                     can_copy: has_sel,
-                    can_cut: has_sel,
-                    can_paste: true,
+                    can_cut: !readonly && has_sel,
+                    can_paste: !readonly,
                     link_url,
                 }
             }
@@ -994,11 +996,14 @@ mod tests {
         assert!(!m_snap.elements.contains_key("overlay.page_scrollbar"));
         assert!(!m_snap.elements.contains_key("overlay.context_menu"));
 
-        // Mobile read-only mode (`edgeless_readonly: true`) suppresses desktop context menu even on wide viewports.
+        // Desktop read-only Page (`page_readonly: true, edgeless_readonly: true`, matching
+        // locked/public-reader mounts) still shows desktop scrollbar and opens `overlay.context_menu`
+        // with read-only-safe actions (no Cut/Paste).
         let (_rp, r_app, r_win, rhw) = open_view(
             1280,
             800,
             PlaygroundOptions {
+                page_readonly: true,
                 edgeless_readonly: true,
                 ..Default::default()
             },
@@ -1016,7 +1021,62 @@ mod tests {
                 .update(cx, |_, w, _| w.frame_snapshot().clone())
                 .unwrap()
         });
-        assert!(!r_snap.elements.contains_key("overlay.context_menu"));
+        assert!(r_snap.elements.contains_key("overlay.page_scrollbar"));
+        assert!(r_snap.elements.contains_key("overlay.context_menu"));
+        assert!(!r_snap.elements["overlay.context_menu.cut"].interactive);
+        assert!(!r_snap.elements["overlay.context_menu.paste"].interactive);
+        let r_thumb = r_snap.elements["overlay.page_scrollbar.thumb"].bounds;
+        let r_scroll_before = r_app.update(|cx| r_win.update(cx, |v, _, _| v.scroll_y).unwrap());
+        r_app.update(|cx| {
+            r_win
+                .update(cx, |v, w, cx| {
+                    v.on_scrollbar_mouse_down(
+                        &MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: point(
+                                px(r_thumb.x + r_thumb.width * 0.5),
+                                px(r_thumb.y + r_thumb.height * 0.5),
+                            ),
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        },
+                        w,
+                        cx,
+                    );
+                    v.root_mouse_move(
+                        &MouseMoveEvent {
+                            position: point(
+                                px(r_thumb.x + r_thumb.width * 0.5),
+                                px(r_thumb.y + r_thumb.height * 0.5 + 120.0),
+                            ),
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: Modifiers::default(),
+                        },
+                        w,
+                        cx,
+                    );
+                    v.root_mouse_up(
+                        &MouseUpEvent {
+                            button: MouseButton::Left,
+                            position: point(
+                                px(r_thumb.x + r_thumb.width * 0.5),
+                                px(r_thumb.y + r_thumb.height * 0.5 + 120.0),
+                            ),
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                        },
+                        w,
+                        cx,
+                    );
+                })
+                .unwrap();
+        });
+        let r_scroll_after = r_app.update(|cx| r_win.update(cx, |v, _, _| v.scroll_y).unwrap());
+        assert!(
+            r_scroll_after > r_scroll_before,
+            "desktop read-only Page scrollbar thumb drag must scroll ({r_scroll_before} -> {r_scroll_after})"
+        );
 
         // Desktop width (1280px) mounts thin 8px scrollbar on right edge, supports thumb drag.
         let (platform, app, win, hw) = open_view(1280, 800, PlaygroundOptions::default());

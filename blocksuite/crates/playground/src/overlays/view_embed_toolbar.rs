@@ -470,7 +470,7 @@ impl PlaygroundView {
                 }
             }
             EmbedToolbarAction::Caption => {
-                if !self.page_readonly {
+                if !self.active_mode_readonly() {
                     self.dispatch_overlay_event(
                         OverlayEvent::EditCaption {
                             block_id: block_id.to_string(),
@@ -481,7 +481,7 @@ impl PlaygroundView {
                 }
             }
             EmbedToolbarAction::SetStyle(style) => {
-                if self.page_readonly {
+                if self.active_mode_readonly() {
                     return;
                 }
                 let _ = self.run_overlay_edit(
@@ -515,7 +515,7 @@ impl PlaygroundView {
             EmbedToolbarAction::ConvertToInline
             | EmbedToolbarAction::ConvertToCard
             | EmbedToolbarAction::ConvertToEmbed => {
-                if !self.page_readonly
+                if !self.active_mode_readonly()
                     && let Some(conversion) = view_conversion(&node, action)
                 {
                     self.replace_embed_block(block_id, conversion, window, cx);

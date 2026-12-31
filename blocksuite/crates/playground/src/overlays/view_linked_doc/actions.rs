@@ -134,7 +134,7 @@ impl PlaygroundView {
             members_loading,
             members_raw_count,
             can_invite_members,
-            can_import: self.on_import_doc.is_some() && !self.page_readonly,
+            can_import: self.on_import_doc.is_some() && !self.active_mode_readonly(),
             is_touch: self.is_touch_host(),
             calendar_now: self.local_calendar_now(cx),
             results,
@@ -493,7 +493,8 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if docs.is_empty() || self.page_readonly || self.page_generation() != expected_gen {
+        if docs.is_empty() || self.active_mode_readonly() || self.page_generation() != expected_gen
+        {
             return;
         }
         let now = self.now_ms(cx) as u64;

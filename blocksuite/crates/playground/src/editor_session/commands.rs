@@ -230,7 +230,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return Ok(());
         }
         // BlockSuite resets the pending marks of a caret once typed text took them or the caret
@@ -634,7 +634,7 @@ impl PlaygroundView {
         let m = e.keystroke.modifiers;
         let cmd = m.secondary(cx);
         let key = e.keystroke.key.as_str();
-        let page_ro = self.mode == crate::PlaygroundMode::Page && self.page_readonly;
+        let page_ro = self.active_mode_readonly();
         let shortcut = match (key, cmd, m.number_of_modifiers(), m.alt, m.shift) {
             ("backspace", true, 1, _, _) => self.dedent_selection_to_note(w, cx),
             ("up" | "down", true, 2, true, false) | ("up" | "down", true, 2, false, true) => {

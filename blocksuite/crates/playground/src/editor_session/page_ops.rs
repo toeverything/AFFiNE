@@ -116,7 +116,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return Ok(false);
         }
         if target_ids.is_empty() {
@@ -233,7 +233,7 @@ impl PlaygroundView {
     /// `Cmd/Ctrl+Enter` (`Mod-Enter`): exit code block or insert a new empty paragraph below
     /// without splitting the current block's text (or insert a newline in a Quote block).
     pub(super) fn handle_mod_enter(&mut self, w: &mut Window, cx: &mut Context<Self>) -> DocResult {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return Ok(());
         }
         let Some(sel) = self.editor.selection.clone() else {

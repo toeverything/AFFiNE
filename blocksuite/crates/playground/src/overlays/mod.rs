@@ -87,6 +87,8 @@ mod tests_popovers_toolbars;
 #[cfg(test)]
 mod tests_scroll_and_picker;
 #[cfg(test)]
+mod tests_single_source_readonly;
+#[cfg(test)]
 mod tests_slash_linked_table;
 #[cfg(test)]
 mod tests_touch_between_frames;

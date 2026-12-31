@@ -285,7 +285,7 @@ impl PlaygroundView {
         id: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.page_readonly {
+        if self.active_mode_readonly() {
             return false;
         }
         let Some(request) = self.overlays.take_keyboard_toolbar_host_action(id) else {

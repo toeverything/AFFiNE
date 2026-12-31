@@ -17,7 +17,7 @@ use blocksuite_playground_doc::read::BlockContent;
 use ui::{Context, ImageId, InertialDecay, Window};
 
 use crate::{
-    PlaygroundMode, PlaygroundView,
+    PlaygroundView,
     block_flow::{FlowKind, FlowLayout, PdfPreviewPage},
     image_cache::ImageStore,
 };
@@ -385,7 +385,7 @@ impl PlaygroundView {
                 true
             }
             OverlayEvent::AttachmentToolbarAction { block_id, action } => {
-                let readonly = self.mode == PlaygroundMode::Page && self.page_readonly;
+                let readonly = self.active_mode_readonly();
                 match action {
                     AttachmentToolbarAction::CardView if !readonly => {
                         let is_embed = self

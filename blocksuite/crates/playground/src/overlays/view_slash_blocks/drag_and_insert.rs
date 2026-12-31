@@ -173,10 +173,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.mode == crate::PlaygroundMode::Page
-            && self.page_readonly
-            && action != BlockMenuAction::Copy
-        {
+        if self.active_mode_readonly() && action != BlockMenuAction::Copy {
             return Ok(());
         }
         let ids = self.resolve_multi_drag_ids(block_id);

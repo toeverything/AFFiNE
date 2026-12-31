@@ -4,7 +4,7 @@ use blocksuite_editor::i18n::Key;
 use ui::{ClipboardItem, Context, KeyDownEvent, MouseDownEvent, Window};
 
 use crate::{
-    PlaygroundMode, PlaygroundView,
+    PlaygroundView,
     block_flow::FlowKind,
     editor_session::{DocPoint, DocumentSelection},
 };
@@ -177,7 +177,7 @@ impl PlaygroundView {
                 return;
             }
             OverlayEvent::DragStart(block_id) => {
-                if self.mode == PlaygroundMode::Page && self.page_readonly {
+                if self.active_mode_readonly() {
                     return;
                 }
                 if !self.commit_preedit_before_drag(block_id, window, cx) {
@@ -192,7 +192,7 @@ impl PlaygroundView {
                 return;
             }
             OverlayEvent::DragHandlePress { block_id, anchor } => {
-                if self.mode == PlaygroundMode::Page && self.page_readonly {
+                if self.active_mode_readonly() {
                     return;
                 }
                 if !self.commit_preedit_before_drag(block_id, window, cx) {
@@ -215,7 +215,7 @@ impl PlaygroundView {
                 return;
             }
             OverlayEvent::AddBlockBelow(block_id) => {
-                if self.mode == PlaygroundMode::Page && self.page_readonly {
+                if self.active_mode_readonly() {
                     return;
                 }
                 if !self.commit_preedit_before_drag(block_id, window, cx) {

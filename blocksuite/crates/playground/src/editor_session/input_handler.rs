@@ -79,7 +79,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.paste_into_focused_database_cell(&item, cx) {
             return;
         }
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless
@@ -277,7 +277,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.database_authoring_input_edit(w, cx, |a| a.input.unmark()) {
             return;
         }
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless
@@ -337,7 +337,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.start_database_cell_edit_with_text(text, w, cx) {
             return;
         }
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless
@@ -434,7 +434,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.start_database_cell_edit_with_mark(text, selected.clone(), w, cx) {
             return;
         }
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless

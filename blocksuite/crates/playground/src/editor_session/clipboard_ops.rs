@@ -410,7 +410,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return Ok(());
         }
         let split_code = matches!(target, PasteTarget::EnterAcrossBlocks);

@@ -540,7 +540,7 @@ impl PlaygroundView {
     }
 
     pub(crate) fn open_link_bar_from_toolbar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
+        if self.active_mode_readonly() {
             return;
         }
         self.open_link_bar_shortcut(w, cx);

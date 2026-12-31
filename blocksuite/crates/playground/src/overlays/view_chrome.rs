@@ -2,7 +2,7 @@ use blocksuite_playground_doc::read::PageSnapshot;
 use ui::{AnyElement, Context, Window};
 
 use crate::{
-    PlaygroundMode, PlaygroundView,
+    PlaygroundView,
     block_flow::{FlowLayout, PagePaint},
     directory::linked_surface_ref_owner,
     theme::Palette,
@@ -99,7 +99,7 @@ impl PlaygroundView {
                 && self.format_selection_inside_callout(snapshot, layout),
             screen_transform,
             suppress_floating_format_buttons: self.native_selection_ui,
-            page_readonly: self.mode == PlaygroundMode::Page && self.page_readonly,
+            page_readonly: self.active_mode_readonly(),
             local_collapsed,
             topbar_height,
             audio_ui: self.audio.ui_state(),
