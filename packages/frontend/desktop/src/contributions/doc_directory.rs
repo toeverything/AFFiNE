@@ -78,8 +78,9 @@ pub(super) struct LiveDirectory {
 ///
 /// Queries are scoped to [`DocScope`] and return an empty list when the scope names another
 /// workspace or account, or when the account or workspace is sealed or signed out. Document
-/// creation through [`Self::create_doc_with_markdown`] and archive import through
-/// [`Self::import_zip_bytes`] enforce the same scope, render, and workspace writability guards.
+/// creation through [`Self::create_doc_with_markdown`], archive import through
+/// [`Self::import_zip_bytes`], and default-mode updates through [`Self::set_doc_default_mode`]
+/// enforce the same scope, render, and workspace writability guards.
 #[derive(Clone)]
 pub struct ShellDocDirectory {
     shell: WeakEntity<DesktopShellView>,
@@ -305,6 +306,30 @@ impl ShellDocDirectory {
         };
         entity.update(cx, |shell, cx| shell.import_zip_bytes(scope, zip_bytes, cx))
     }
+
+    /// Update the persisted default view mode (`primaryMode`) of `doc_id` in `scope`'s active
+    /// workspace without changing the active route.
+    ///
+    /// Returns `Ok(())` idempotently when `doc_id` already has `mode` as its default mode.
+    /// Rejects calls during render, calls targeting an inactive or inaccessible workspace scope,
+    /// read-only or write-fenced workspaces, trashed documents, and unknown `doc_id`s.
+    pub fn set_doc_default_mode(
+        &self,
+        scope: &DocScope,
+        doc_id: &str,
+        mode: DocViewMode,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        if self.live.borrow().rendering.get() || ui::draw_in_progress() {
+            return Err("Cannot update a document default mode while rendering.".into());
+        }
+        let Some(entity) = self.shell.upgrade() else {
+            return Err("The shell is no longer available.".into());
+        };
+        entity.update(cx, |shell, cx| {
+            shell.set_doc_default_mode(scope, doc_id, mode, cx)
+        })
+    }
 }
 
 fn eval_cloud_doc_sync_status(session: &Mutex<WorkspaceSession>, doc_id: &str) -> DocSyncStatus {
@@ -322,6 +347,13 @@ fn doc_mode_to_view_mode(mode: DocMode) -> DocViewMode {
     match mode {
         DocMode::Page => DocViewMode::Page,
         DocMode::Edgeless => DocViewMode::Edgeless,
+    }
+}
+
+fn view_mode_to_doc_mode(mode: DocViewMode) -> DocMode {
+    match mode {
+        DocViewMode::Page => DocMode::Page,
+        DocViewMode::Edgeless => DocMode::Edgeless,
     }
 }
 
@@ -397,6 +429,39 @@ impl DesktopShellView {
         self.sync_live_directory();
         cx.notify();
         Ok(ids)
+    }
+
+    pub(super) fn set_doc_default_mode(
+        &mut self,
+        scope: &DocScope,
+        doc_id: &str,
+        mode: DocViewMode,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.directory_scope_is_accessible(scope) {
+            return Err("The target workspace is not active or accessible.".into());
+        }
+        if self.is_workspace_readonly() {
+            return Err("This workspace is read-only.".into());
+        }
+        let Some(entry) = self.state.store.get_doc(doc_id) else {
+            return Err("The target document does not exist.".into());
+        };
+        if !self.can_edit_doc(doc_id) {
+            return Err("This document cannot be modified.".into());
+        }
+        let target_mode = view_mode_to_doc_mode(mode);
+        if entry.meta.default_mode == target_mode {
+            return Ok(());
+        }
+        if !self.state.store.set_doc_default_mode(doc_id, target_mode) {
+            return Err("Failed to persist the document default mode.".into());
+        }
+        self.flush_persistence();
+        self.sync_editors(cx);
+        self.sync_live_directory();
+        cx.notify();
+        Ok(())
     }
 
     pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
@@ -2496,6 +2561,375 @@ mod tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn set_doc_default_mode_updates_imported_doc_directory_entry_and_open_mode_idempotently() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, nav, scope, initial_route) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let slots = WindowContributions { shell };
+                    (
+                        slots.doc_directory(),
+                        slots.navigation(),
+                        shell.doc_scope(""),
+                        shell.state.split.active().active_route().clone(),
+                    )
+                })
+                .unwrap()
+        });
+
+        let zip = crate::import_export::write_test_zip(vec![(
+            "board-template.snapshot.json".into(),
+            snapshot_json_bytes("tmpl-edgeless", "Canvas Template", "Starter note", None),
+        )])
+        .unwrap();
+        let ids = app
+            .update(|cx| dir.import_zip_bytes(&scope, &zip, cx))
+            .expect("zip import must succeed");
+        assert_eq!(ids.len(), 1);
+        let doc_id = ids[0].clone();
+
+        // Newly imported snapshot starts in Page mode.
+        app.update(|cx| {
+            let entry = dir
+                .list_docs(&scope, cx)
+                .into_iter()
+                .find(|entry| entry.doc_id == doc_id)
+                .expect("imported doc must be listed");
+            assert_eq!(entry.primary_mode, DocViewMode::Page);
+        });
+
+        // Switch default mode to Edgeless without navigating away from the current route.
+        app.update(|cx| dir.set_doc_default_mode(&scope, &doc_id, DocViewMode::Edgeless, cx))
+            .expect("setting Edgeless default mode must succeed");
+        // Calling again with the same mode is idempotent.
+        app.update(|cx| dir.set_doc_default_mode(&scope, &doc_id, DocViewMode::Edgeless, cx))
+            .expect("idempotent repeat must return Ok(())");
+
+        app.update(|cx| {
+            let entry = dir
+                .list_docs(&scope, cx)
+                .into_iter()
+                .find(|entry| entry.doc_id == doc_id)
+                .expect("imported doc must remain listed");
+            assert_eq!(entry.primary_mode, DocViewMode::Edgeless);
+            handle
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.state.split.active().active_route(), &initial_route);
+                    assert_eq!(
+                        shell
+                            .state
+                            .store
+                            .get_doc(&doc_id)
+                            .unwrap()
+                            .meta
+                            .default_mode,
+                        DocMode::Edgeless
+                    );
+                })
+                .unwrap();
+        });
+
+        // Opening via ShellNavigation honors the persisted Edgeless default mode.
+        assert!(app.update(|cx| nav.open_doc(&doc_id, cx)));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert_eq!(
+                        shell.state.split.active().active_route(),
+                        &crate::DesktopRoute::Doc(doc_id.clone())
+                    );
+                    assert_eq!(
+                        shell.state.split.active().active_mode(),
+                        DocViewMode::Edgeless
+                    );
+                })
+                .unwrap();
+        });
+
+        // Switching back to Page updates both store and directory listing, and stays idempotent.
+        app.update(|cx| dir.set_doc_default_mode(&scope, &doc_id, DocViewMode::Page, cx))
+            .expect("switching back to Page must succeed");
+        app.update(|cx| dir.set_doc_default_mode(&scope, &doc_id, DocViewMode::Page, cx))
+            .expect("idempotent Page repeat must return Ok(())");
+        app.update(|cx| {
+            let entry = dir
+                .list_docs(&scope, cx)
+                .into_iter()
+                .find(|entry| entry.doc_id == doc_id)
+                .expect("doc must remain listed");
+            assert_eq!(entry.primary_mode, DocViewMode::Page);
+        });
+    }
+
+    #[test]
+    fn set_doc_default_mode_rejects_render_bad_scope_readonly_fenced_trashed_and_unknown() {
+        use affine_store::{
+            sqlite::SqliteDocStorage,
+            workspace_db::{LOCAL_USER_ID, PageIdSource, WorkspaceDb},
+        };
+        use blocksuite_playground_doc::client_id_from_seed;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, active_scope, doc_id, trashed_id) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let doc_id =
+                        shell
+                            .state
+                            .store
+                            .create_doc("Editable Doc", DocMode::Page, None, 100);
+                    let trashed_id =
+                        shell
+                            .state
+                            .store
+                            .create_doc("Trashed Doc", DocMode::Page, None, 101);
+                    assert!(shell.state.store.trash_doc(&trashed_id, 102));
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                        doc_id,
+                        trashed_id,
+                    )
+                })
+                .unwrap()
+        });
+
+        let doc_mode = |app: &ui::ApplicationHandle, id: &str| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        shell.state.store.get_doc(id).unwrap().meta.default_mode
+                    })
+                    .unwrap()
+            })
+        };
+
+        // 1. Render re-entrancy rejected.
+        dir.live.borrow().rendering.set(true);
+        assert!(
+            app.update(|cx| dir.set_doc_default_mode(
+                &active_scope,
+                &doc_id,
+                DocViewMode::Edgeless,
+                cx
+            ))
+            .is_err()
+        );
+        dir.live.borrow().rendering.set(false);
+        assert_eq!(doc_mode(&app, &doc_id), DocMode::Page);
+
+        // 2. Wrong workspace scope rejected.
+        let mut wrong_scope = active_scope.clone();
+        wrong_scope.workspace_id = "other-workspace".into();
+        assert!(
+            app.update(|cx| dir.set_doc_default_mode(
+                &wrong_scope,
+                &doc_id,
+                DocViewMode::Edgeless,
+                cx
+            ))
+            .is_err()
+        );
+        assert_eq!(doc_mode(&app, &doc_id), DocMode::Page);
+
+        // 3. Unknown doc_id and empty doc_id rejected.
+        assert!(
+            app.update(|cx| dir.set_doc_default_mode(
+                &active_scope,
+                "no-such-doc",
+                DocViewMode::Edgeless,
+                cx
+            ))
+            .is_err()
+        );
+        assert!(
+            app.update(|cx| dir.set_doc_default_mode(&active_scope, "", DocViewMode::Edgeless, cx))
+                .is_err()
+        );
+
+        // 4. Trashed document rejected.
+        assert!(
+            app.update(|cx| dir.set_doc_default_mode(
+                &active_scope,
+                &trashed_id,
+                DocViewMode::Edgeless,
+                cx
+            ))
+            .is_err()
+        );
+        assert_eq!(doc_mode(&app, &trashed_id), DocMode::Page);
+
+        // 5. Cloud viewer (read_only) workspace rejected.
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse("https://ro-mode.example").unwrap(),
+            user_id: "viewer".into(),
+        };
+        let cloud_scope = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let ws_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let sess = WorkspaceSession::new(
+                        "remote-ro-mode",
+                        "viewer",
+                        1,
+                        HostKind::Native,
+                        "ro-mode-test",
+                        "https://ro-mode.example",
+                        1,
+                    )
+                    .unwrap();
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-ro-mode".into(),
+                                name: "ReadOnly Cloud".into(),
+                                read_only: true,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell
+                        .cloud
+                        .mounted_keys
+                        .insert((account.clone(), "remote-ro-mode".into()), ws_id.clone());
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-ro-mode".into(),
+                        shell_id: ws_id,
+                        session: Arc::new(Mutex::new(sess)),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    shell.doc_scope("")
+                })
+                .unwrap()
+        });
+        assert!(
+            app.update(|cx| dir.set_doc_default_mode(
+                &cloud_scope,
+                &doc_id,
+                DocViewMode::Edgeless,
+                cx
+            ))
+            .is_err()
+        );
+        assert_eq!(doc_mode(&app, &doc_id), DocMode::Page);
+
+        // 6. Write-fenced writable cloud workspace rejected.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    shell.cloud.accounts.get_mut(&account).unwrap().workspaces[0].read_only = false;
+                    shell.cloud.set_workspace_write_fenced(
+                        account.clone(),
+                        "remote-ro-mode".into(),
+                        true,
+                    );
+                })
+                .unwrap()
+        });
+        assert!(
+            app.update(|cx| dir.set_doc_default_mode(
+                &cloud_scope,
+                &doc_id,
+                DocViewMode::Edgeless,
+                cx
+            ))
+            .is_err()
+        );
+        assert_eq!(doc_mode(&app, &doc_id), DocMode::Page);
+
+        // 7. Read-only SQLite workspace rejected.
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-doc-dir-mode-ro-sqlite-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("ro-mode.affine");
+        let mut ws_db =
+            WorkspaceDb::new("ws-ro-mode-sqlite", LOCAL_USER_ID, client_id_from_seed(88));
+        ws_db.initialize_meta().unwrap();
+        ws_db
+            .create_page(PageIdSource::Explicit("doc-ro-mode"), "Existing", 1_000)
+            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let storage = SqliteDocStorage::new(db_path.to_string_lossy().into_owned());
+            storage.connect().await.unwrap();
+            storage.set_space_id("ws-ro-mode-sqlite").await.unwrap();
+            storage
+                .push_update(
+                    "ws-ro-mode-sqlite",
+                    ws_db.root().encode_update_v1().unwrap(),
+                    1_000,
+                )
+                .await
+                .unwrap();
+            storage.checkpoint().await.unwrap();
+            storage.close().await;
+        });
+        let (ro_store, _) = DesktopDocStore::open_sqlite_file(&db_path).unwrap();
+        assert!(ro_store.is_readonly_sqlite());
+        let ro_state =
+            DesktopAppState::from_doc_store_in_memory(ro_store, ThemeMode::Light, "2026-12-02");
+        let (_, ro_app, ro_handle, _) = open_test_shell(ro_state, 1280, 800);
+        let (ro_dir, ro_scope) = ro_app.update(|cx| {
+            ro_handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                    )
+                })
+                .unwrap()
+        });
+        assert!(
+            ro_app
+                .update(|cx| ro_dir.set_doc_default_mode(
+                    &ro_scope,
+                    "doc-ro-mode",
+                    DocViewMode::Edgeless,
+                    cx
+                ))
+                .is_err()
+        );
+        let ro_mode = ro_app.update(|cx| {
+            ro_handle
+                .update(cx, |shell, _, _| {
+                    shell
+                        .state
+                        .store
+                        .get_doc("doc-ro-mode")
+                        .unwrap()
+                        .meta
+                        .default_mode
+                })
+                .unwrap()
+        });
+        assert_eq!(ro_mode, DocMode::Page);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
