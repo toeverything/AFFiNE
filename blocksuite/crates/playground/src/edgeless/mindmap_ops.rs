@@ -392,6 +392,8 @@ impl PlaygroundView {
                         surface_id: Some(node.id.clone()),
                         rect,
                         rotate_deg: child.rotate as f32,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -583,7 +585,8 @@ impl PlaygroundView {
         else {
             return false;
         };
-        let Ok(spatial_idx) = next_spatial_index(&snapshot) else {
+        let Ok(spatial_idx) = next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards)
+        else {
             return false;
         };
         let Some(cid) = self.page().map(|p| p.client_id()) else {

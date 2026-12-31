@@ -11,14 +11,18 @@ use crate::{PlaygroundView, SCROLL_LINE};
 
 const FOCUS_PADDING_PX: f32 = 48.0;
 
-fn collect_snapshot_spatial_ids(snapshot: &PageSnapshot) -> HashSet<&str> {
+fn collect_snapshot_spatial_ids<'a>(
+    snapshot: &'a PageSnapshot,
+    surface_cards: &blocksuite_editor::edgeless::SurfaceCardRegistry,
+) -> HashSet<&'a str> {
     let Some(root) = snapshot.root.as_ref() else {
         return HashSet::new();
     };
-    let mut ids: HashSet<&str> = blocksuite_editor::edgeless::spatial_blocks(root)
-        .into_iter()
-        .map(|node| node.id.as_str())
-        .collect();
+    let mut ids: HashSet<&str> =
+        blocksuite_editor::edgeless::spatial_blocks_with(root, surface_cards)
+            .into_iter()
+            .map(|node| node.id.as_str())
+            .collect();
     for child in &root.children {
         if let BlockContent::Surface { elements, .. } = &child.content {
             for el in blocksuite_editor::surface::visible_surface_elements(elements) {
@@ -103,7 +107,8 @@ impl PlaygroundView {
         let Some(snapshot) = self.snapshot.as_deref() else {
             return Vec::new();
         };
-        let spatial_ids = collect_snapshot_spatial_ids(snapshot);
+        let spatial_ids =
+            collect_snapshot_spatial_ids(snapshot, &self.edgeless_runtime.surface_cards);
         let rendered_painted: Option<HashSet<&str>> =
             self.edgeless.has_rendered_doc_rev(self.doc_rev).then(|| {
                 self.edgeless
@@ -162,6 +167,34 @@ impl PlaygroundView {
 
         let (_, vp_size) = self.canvas_rect_cached();
         self.focus_edgeless_selection(matched, vp_size, false, cx);
+        true
+    }
+
+    /// Select the existing Edgeless canvas items in `element_ids` without moving the camera.
+    ///
+    /// Shares preflight guards with [`Self::edgeless_select_and_focus`] and clears any pending
+    /// deferred focus so a stale focus request never moves the camera on a subsequent frame.
+    pub fn edgeless_select_only(&mut self, element_ids: &[String], cx: &mut Context<Self>) -> bool {
+        if self.page_id.is_none()
+            || self.mode != crate::PlaygroundMode::Edgeless
+            || element_ids.is_empty()
+            || self.has_active_ime_composition(cx)
+        {
+            return false;
+        }
+        let mut matched = self.resolve_focusable_spatial_ids(element_ids);
+        if matched.is_empty() {
+            return false;
+        }
+        if self.edgeless.authoring.inline_edit.is_some() {
+            self.edgeless_commit_inline_edit_inner(None, cx);
+            matched = self.resolve_focusable_spatial_ids(&matched);
+            if matched.is_empty() {
+                return false;
+            }
+        }
+        self.pending_edgeless_focus = None;
+        self.edgeless_set_selection(matched, cx);
         true
     }
 

@@ -73,6 +73,8 @@ impl super::EdgelessAuthoringState {
             item.kind,
             SpatialItemKind::Shape | SpatialItemKind::EdgelessText | SpatialItemKind::SurfaceText
         ) || (item.kind == SpatialItemKind::SurfaceBlock && self.image_ids.contains(&item.id))
+            || (item.kind == SpatialItemKind::SurfaceCard
+                && self.rotatable_card_ids.contains(&item.id))
     }
 }
 
@@ -80,7 +82,7 @@ impl SpatialItemKind {
     pub fn is_block(self) -> bool {
         matches!(
             self,
-            Self::Note | Self::Frame | Self::EdgelessText | Self::SurfaceBlock
+            Self::Note | Self::Frame | Self::EdgelessText | Self::SurfaceBlock | Self::SurfaceCard
         )
     }
 
@@ -91,6 +93,7 @@ impl SpatialItemKind {
             Self::Shape
             | Self::Frame
             | Self::SurfaceBlock
+            | Self::SurfaceCard
             | Self::SurfaceText
             | Self::Group
             | Self::Brush
@@ -102,6 +105,7 @@ impl SpatialItemKind {
     pub fn locks_ratio_on_handle(self, handle: HandleKind) -> bool {
         match self {
             Self::SurfaceBlock | Self::Group => true,
+            Self::SurfaceCard => false,
             Self::EdgelessText | Self::SurfaceText => matches!(
                 handle,
                 HandleKind::NW | HandleKind::NE | HandleKind::SE | HandleKind::SW
@@ -113,7 +117,7 @@ impl SpatialItemKind {
     pub fn has_gfx_drag_handle(self) -> bool {
         matches!(
             self,
-            Self::Note | Self::Frame | Self::EdgelessText | Self::SurfaceBlock
+            Self::Note | Self::Frame | Self::EdgelessText | Self::SurfaceBlock | Self::SurfaceCard
         )
     }
 }

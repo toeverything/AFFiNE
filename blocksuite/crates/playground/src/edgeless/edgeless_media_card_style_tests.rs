@@ -246,6 +246,8 @@ mod synced_doc_scale_tests {
             surface_id: item.surface_id.clone(),
             rect: item.rect,
             rotate_deg: item.rotate_deg,
+            scale: 1.0,
+            flavour: None,
             connector_source: None,
             connector_target: None,
             connector_label_xywh: None,

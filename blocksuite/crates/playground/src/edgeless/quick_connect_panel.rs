@@ -61,7 +61,7 @@ impl PlaygroundView {
             ShapeType::Diamond => ShapePreset::Diamond,
             ShapeType::Triangle => ShapePreset::Triangle,
         };
-        let index = next_spatial_index(&snapshot).ok()?;
+        let index = next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards).ok()?;
         let client = self.page()?.client_id();
         let connector_id = self.edgeless.authoring.next_id("conn", client);
         let seed = (self.edgeless.authoring.next_id_seq as i32)
@@ -251,7 +251,7 @@ impl PlaygroundView {
         let port = panel.direction.target_port();
         let choice = panel.resolved(choice);
         let rect = panel.preview_rect(choice);
-        let index = next_spatial_index(&snapshot).ok()?;
+        let index = next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards).ok()?;
         let client = self.page()?.client_id();
         let id = self.edgeless.authoring.next_id(
             match choice {

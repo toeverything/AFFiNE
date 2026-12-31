@@ -69,6 +69,25 @@ impl PlaygroundView {
                         .edgeless
                         .camera
                         .screen_to_world(event.position, vp_origin);
+                    let card_hit = (event.click_count >= 2)
+                        .then(|| {
+                            self.edgeless
+                                .authoring
+                                .hit_test_world(
+                                    f32::from(wp.x),
+                                    f32::from(wp.y),
+                                    self.edgeless.camera.zoom,
+                                )
+                                .filter(|item| item.kind == SpatialItemKind::SurfaceCard)
+                                .map(|item| item.id.clone())
+                        })
+                        .flatten();
+                    if let Some(card_id) = card_hit
+                        && self.try_dispatch_surface_card_dblclick(&card_id, window, cx)
+                    {
+                        cx.notify();
+                        return;
+                    }
                     self.try_open_edgeless_readonly_link_or_ref(
                         f32::from(wp.x),
                         f32::from(wp.y),
@@ -185,7 +204,7 @@ impl PlaygroundView {
                 let Ok(next_idx) = self
                     .snapshot
                     .as_deref()
-                    .map(next_spatial_index)
+                    .map(|s| next_spatial_index(s, &self.edgeless_runtime.surface_cards))
                     .unwrap_or_else(|| next_index_after(None))
                 else {
                     return;
@@ -254,7 +273,7 @@ impl PlaygroundView {
                 let Ok(next_idx) = self
                     .snapshot
                     .as_deref()
-                    .map(next_spatial_index)
+                    .map(|s| next_spatial_index(s, &self.edgeless_runtime.surface_cards))
                     .unwrap_or_else(|| next_index_after(None))
                 else {
                     return;
@@ -342,7 +361,7 @@ impl PlaygroundView {
                 let Ok(next_idx) = self
                     .snapshot
                     .as_deref()
-                    .map(next_spatial_index)
+                    .map(|s| next_spatial_index(s, &self.edgeless_runtime.surface_cards))
                     .unwrap_or_else(|| next_index_after(None))
                 else {
                     return;
@@ -529,7 +548,7 @@ impl PlaygroundView {
                 let Ok(next_idx) = self
                     .snapshot
                     .as_deref()
-                    .map(next_spatial_index)
+                    .map(|s| next_spatial_index(s, &self.edgeless_runtime.surface_cards))
                     .unwrap_or_else(|| next_index_after(None))
                 else {
                     return;
@@ -957,6 +976,8 @@ mod tests {
                         surface_id: shape.surface_id.clone(),
                         rect: shape.rect,
                         rotate_deg: shape.rotate_deg,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -1014,6 +1035,8 @@ mod tests {
                         surface_id: block.surface_id.clone(),
                         rect: block.rect,
                         rotate_deg: block.rotate_deg,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -1047,6 +1070,8 @@ mod tests {
                         surface_id: Some("surf".into()),
                         rect: WorldRect::new(200.0, 200.0, 160.0, 60.0),
                         rotate_deg: 0.0,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: Some((None, Some([200.0, 200.0]))),
                         connector_target: Some((None, Some([360.0, 260.0]))),
                         connector_label_xywh: None,
@@ -1181,6 +1206,8 @@ mod tests {
                         surface_id: item.surface_id,
                         rect: item.rect,
                         rotate_deg: 0.0,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -1238,6 +1265,8 @@ mod tests {
                         surface_id: item.surface_id,
                         rect: item.rect,
                         rotate_deg: 0.0,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -1277,6 +1306,8 @@ mod tests {
                         surface_id: item.surface_id,
                         rect: item.rect,
                         rotate_deg: 0.0,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,

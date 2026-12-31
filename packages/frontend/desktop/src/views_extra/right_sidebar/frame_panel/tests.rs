@@ -97,6 +97,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
         .unwrap();
     let edited = session.read_page_snapshot().unwrap();
     let mut state = PanelState::default();
+    let empty_cards = Rc::new(playground::edgeless::SurfaceCardRegistry::new());
     with_window(1.0, |window, cx| {
         let light = ThemeMode::Light;
         state.refresh(
@@ -106,6 +107,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             0,
             None,
+            &empty_cards,
             window,
         );
         assert_eq!(
@@ -119,6 +121,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             0,
             None,
+            &empty_cards,
             window,
         );
         assert_eq!(state.canvas.last_frame_relayouts, 1, "one edited note");
@@ -130,6 +133,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             0,
             None,
+            &empty_cards,
             window,
         );
         assert!(Rc::ptr_eq(&scene, state.preview.as_ref().unwrap()));
@@ -144,6 +148,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
                 ui_i18n::Locale::En,
                 0,
                 editor,
+                &empty_cards,
                 window,
             );
             assert_eq!(state.canvas.last_frame_relayouts, full_layout, "{label}");
@@ -170,6 +175,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             0,
             editor,
+            &empty_cards,
             window,
         );
         assert_eq!(
@@ -183,6 +189,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             0,
             editor,
+            &empty_cards,
             window,
         );
         assert_eq!(state.canvas.last_frame_relayouts, 1, "edit with editor");
@@ -201,6 +208,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             0,
             editor,
+            &empty_cards,
             window,
         );
         assert_eq!(
@@ -226,6 +234,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
                 ui_i18n::Locale::En,
                 0,
                 editor,
+                &empty_cards,
                 window,
             );
             assert_eq!(state.canvas.last_frame_relayouts, full_layout, "{label}");
@@ -238,6 +247,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             1,
             editor,
+            &empty_cards,
             window,
         );
         assert_eq!(
@@ -251,6 +261,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             1,
             None,
+            &empty_cards,
             window,
         );
         assert_eq!(
@@ -266,6 +277,7 @@ fn thumbnail_canvas_keeps_note_layouts_across_edits_and_restarts_on_environment_
             ui_i18n::Locale::En,
             1,
             None,
+            &empty_cards,
             window,
         );
         assert_eq!(
@@ -567,5 +579,63 @@ fn frame_panel_outer_padding_insets_header_and_cards_by_16px() {
                 );
             })
             .unwrap();
+    });
+}
+
+#[test]
+fn frame_panel_refresh_propagates_surface_cards_and_invalidates_env_rev() {
+    let session = board();
+    let snap = session.read_page_snapshot().unwrap();
+    let empty_cards = Rc::new(SurfaceCardRegistry::new());
+    let mut custom_cards = SurfaceCardRegistry::new();
+    struct NoopCard;
+    impl blocksuite_editor::edgeless::SurfaceCardRenderer for NoopCard {
+        fn prepare(
+            &self,
+            _ctx: &blocksuite_editor::edgeless::SurfaceCardPrepareContext<'_>,
+            _window: &Window,
+        ) -> blocksuite_editor::edgeless::PreparedSurfaceCard {
+            blocksuite_editor::edgeless::PreparedSurfaceCard {
+                corner_radius: px(4.0),
+                shadows: Default::default(),
+                background: None,
+                border: None,
+                paint: Rc::new(|_, _, _| {}),
+            }
+        }
+    }
+    custom_cards
+        .register("custom:frame-card", Rc::new(NoopCard))
+        .unwrap();
+    let custom_cards = Rc::new(custom_cards);
+
+    with_window(1.0, |window, _| {
+        let mut panel = PanelState::default();
+        panel.refresh(
+            "board",
+            Some((1, &snap)),
+            ThemeMode::Light,
+            ui_i18n::Locale::En,
+            0,
+            None,
+            &empty_cards,
+            window,
+        );
+        let rev0 = panel.env.as_ref().unwrap().surface_cards_rev;
+        assert_eq!(rev0, empty_cards.combined_revision());
+
+        panel.refresh(
+            "board",
+            Some((1, &snap)),
+            ThemeMode::Light,
+            ui_i18n::Locale::En,
+            0,
+            None,
+            &custom_cards,
+            window,
+        );
+        let rev1 = panel.env.as_ref().unwrap().surface_cards_rev;
+        assert_eq!(rev1, custom_cards.combined_revision());
+        assert_ne!(rev0, rev1);
     });
 }

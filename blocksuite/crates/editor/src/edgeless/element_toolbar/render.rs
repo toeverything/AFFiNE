@@ -363,6 +363,70 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
         }
     }
 
+    if let Some(item) = single.filter(|s| s.kind == SpatialItemKind::SurfaceCard)
+        && let Some(node) = snapshot.block(&item.id)
+        && let Some(renderer) = authoring.surface_cards.get(&node.flavour)
+    {
+        let card_actions = renderer.toolbar_actions(node, authoring.surface_cards_readonly);
+        if !card_actions.is_empty() {
+            for (idx, action) in card_actions.into_iter().enumerate() {
+                let elem_action = EdgelessElementAction::SurfaceCardAction {
+                    block_id: node.id.clone(),
+                    flavour: node.flavour.clone(),
+                    action_id: action.id.clone(),
+                };
+                let hover_bg = palette.hover;
+                let has_icon = action.icon.is_some();
+                let btn_w = if action.label.is_empty() {
+                    metrics.btn_size
+                } else {
+                    let text_w =
+                        fit_text_btn_width(window, &action.label, &elem_action, false, 48.0);
+                    if has_icon {
+                        text_w + ICON_SIZE + 4.0
+                    } else {
+                        text_w
+                    }
+                };
+                let mut content = div().flex().items_center().gap(px(4.0));
+                if let Some(icon) = action.icon {
+                    content = content.child(token_icon(icon, ICON_SIZE, palette.icon));
+                }
+                if !action.label.is_empty() {
+                    content = content.child(
+                        div()
+                            .text_size(px(TYPOGRAPHY.font_xs_px))
+                            .text_color(palette.text_primary)
+                            .child(action.label.clone()),
+                    );
+                }
+                let btn = div()
+                    .id(("el-tb-card-action", idx))
+                    .flex_none()
+                    .w(px(btn_w))
+                    .h(px(metrics.btn_size))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(ui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _: &ui::ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.edgeless_element_action(elem_action.clone(), window, cx);
+                    }))
+                    .snapshot(
+                        ui::snap_id!("chrome.edgeless_element_toolbar.card_action.{idx}"),
+                        Some(ui::snap_id!("chrome.edgeless_element_toolbar")),
+                    )
+                    .child(content);
+                row.push(btn_w, btn);
+            }
+            row.push(SEP_W, toolbar_separator(border_col, metrics.bar_height));
+        }
+    }
+
     if summary.can_release_from_group {
         row.push(
             metrics.btn_size,

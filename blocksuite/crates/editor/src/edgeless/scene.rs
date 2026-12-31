@@ -25,9 +25,10 @@ use super::scene_surfaces_patch::{subtree_has_surface_ref, try_patch_cached_scen
 use super::{
     CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, EdgelessTextGeometry,
     LiveGeomOverride, NOTE_CARD_PADDING, PaintEdgelessText, PaintFrame, PaintItem, PaintNote,
-    PaintSurfaceBlock, SpatialItemInfo, SpatialItemKind, WorldRect, is_spatial_surface_block,
-    note_border_radius, note_border_style, note_collapse, note_scale, note_shadow_type, parse_xywh,
-    prepare_surface_block, prop_bool, resolve_edgeless_color, rotated_bounds, spatial_blocks,
+    PaintSurfaceBlock, SpatialItemInfo, SpatialItemKind, WorldRect, is_registered_surface_card,
+    is_spatial_surface_block, note_border_radius, note_border_style, note_collapse, note_scale,
+    note_shadow_type, parse_xywh, prepare_surface_block, prop_bool, resolve_edgeless_color,
+    rotated_bounds, spatial_blocks_with,
 };
 
 thread_local! {
@@ -317,7 +318,7 @@ fn try_reuse_cached_scene(
             SpatialItemKind::Frame => hf = true,
             SpatialItemKind::Note => hn = true,
             SpatialItemKind::EdgelessText => ht = true,
-            SpatialItemKind::SurfaceBlock => hb = true,
+            SpatialItemKind::SurfaceBlock | SpatialItemKind::SurfaceCard => hb = true,
             _ => {}
         }
     }
@@ -402,7 +403,7 @@ fn try_reuse_cached_scene(
                             state,
                             node,
                             input,
-                            Some((ov.rect, ov.rotate_deg)),
+                            Some((ov.rect, ov.rotate_deg, ov.scale)),
                             window,
                         )
                     })
@@ -413,11 +414,7 @@ fn try_reuse_cached_scene(
                         rect: b.rect,
                         scale: b.scale,
                         rotate_deg: b.rotate_deg,
-                        layout: Rc::clone(&b.layout),
-                        synced_doc: b
-                            .synced_doc
-                            .as_ref()
-                            .map(|c| super::canvas::SyncedDocCard { ..*c }),
+                        body: b.body.clone_body(),
                     })
             })
             .collect::<Vec<_>>()
@@ -530,7 +527,7 @@ pub fn prepare_edgeless_scene(
     if let Some(root) = &input.snapshot.root {
         let mut next_page_order = 1usize;
         let page_note = EdgelessCanvasState::page_note(root).map(|note| note.id.as_str());
-        for child in spatial_blocks(root) {
+        for child in spatial_blocks_with(root, &state.surface_cards) {
             match &child.content {
                 BlockContent::Frame { title, xywh } => {
                     if let Some(mut rect) = parse_xywh(xywh) {
@@ -684,16 +681,28 @@ pub fn prepare_edgeless_scene(
                         let _ = spatial_order.as_mut().map(|o| o.push(PaintItem::Text(idx)));
                     }
                 }
-                _ if is_spatial_surface_block(child) => {
-                    has_surface_ref |= subtree_has_surface_ref(child);
+                _ if is_spatial_surface_block(child)
+                    || is_registered_surface_card(child, &state.surface_cards) =>
+                {
+                    let is_card = is_registered_surface_card(child, &state.surface_cards);
+                    if !is_card {
+                        has_surface_ref |= subtree_has_surface_ref(child);
+                    }
                     let ov = live_overrides
                         .get(&child.id)
-                        .map(|o| (o.rect, o.rotate_deg));
+                        .map(|o| (o.rect, o.rotate_deg, o.scale));
                     if let Some(sb) = prepare_surface_block(state, child, input, ov, window) {
+                        let rotatable = is_card
+                            && state
+                                .surface_cards
+                                .get(&child.flavour)
+                                .is_some_and(|r| r.rotatable());
                         surface_block_flags.push((
                             child.id.as_str(),
                             prop_bool(child, "prop:lockedBySelf", false),
                             matches!(child.content, BlockContent::Image { .. }),
+                            is_card,
+                            rotatable,
                         ));
                         let idx = surface_blocks.len();
                         surface_blocks.push(sb);
@@ -717,6 +726,7 @@ pub fn prepare_edgeless_scene(
         retain_ids!(state.note_flows, notes);
         retain_ids!(state.text_flows, texts);
         retain_ids!(state.surface_block_flows, surface_blocks);
+        retain_ids!(state.surface_card_cache, surface_blocks);
         apply_nested_frame_title_offsets(&mut frames, zoom);
     }
     let slices = SpatialSceneSlices {
@@ -1298,6 +1308,8 @@ mod tests {
                         surface_id: None,
                         rect: base_note_rect,
                         rotate_deg: 0.0,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -1799,6 +1811,8 @@ mod tests {
                         surface_id: item.surface_id,
                         rect: item.rect,
                         rotate_deg: item.rotate_deg,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -1923,6 +1937,8 @@ mod tests {
             surface_id: item.surface_id,
             rect: item.rect,
             rotate_deg: item.rotate_deg,
+            scale: 1.0,
+            flavour: None,
             connector_source: None,
             connector_target: None,
             connector_label_xywh: None,
@@ -1983,8 +1999,16 @@ mod tests {
             assert_eq!(a.rect, b.rect, "{label} block {} rect", a.id);
             assert_eq!(a.world_aabb, b.world_aabb, "{label} block {} aabb", a.id);
             assert_eq!(
-                a.synced_doc.as_ref().map(|c| c.folded),
-                b.synced_doc.as_ref().map(|c| c.folded),
+                match &a.body {
+                    crate::edgeless::canvas::SurfaceBlockBody::Flow { synced_doc, .. } =>
+                        synced_doc.as_ref().map(|c| c.folded),
+                    _ => None,
+                },
+                match &b.body {
+                    crate::edgeless::canvas::SurfaceBlockBody::Flow { synced_doc, .. } =>
+                        synced_doc.as_ref().map(|c| c.folded),
+                    _ => None,
+                },
                 "{label} block {} folded",
                 a.id
             );
@@ -2504,9 +2528,15 @@ mod tests {
                     assert_eq!(state.last_frame_relayouts, 0);
                     assert!(Rc::ptr_eq(&first.notes[0].layout, &second.notes[0].layout));
                     assert!(Rc::ptr_eq(&first.texts[0].layout, &second.texts[0].layout));
+                    let flow_rc = |sb: &PaintSurfaceBlock| match &sb.body {
+                        crate::edgeless::canvas::SurfaceBlockBody::Flow { layout, .. } => {
+                            Rc::clone(layout)
+                        }
+                        _ => panic!("expected Flow body"),
+                    };
                     assert!(Rc::ptr_eq(
-                        &first.surface_blocks[0].layout,
-                        &second.surface_blocks[0].layout
+                        &flow_rc(&first.surface_blocks[0]),
+                        &flow_rc(&second.surface_blocks[0])
                     ));
 
                     cx.text_system()
@@ -2523,8 +2553,8 @@ mod tests {
                         &after_font.texts[0].layout
                     ));
                     assert!(!Rc::ptr_eq(
-                        &first.surface_blocks[0].layout,
-                        &after_font.surface_blocks[0].layout
+                        &flow_rc(&first.surface_blocks[0]),
+                        &flow_rc(&after_font.surface_blocks[0])
                     ));
 
                     cx.new(|_| TestEmptyView)
@@ -2544,7 +2574,13 @@ mod tests {
                 assert!(state.last_frame_relayouts >= 3);
                 assert!(!Rc::ptr_eq(&note_1x, &after_dpr.notes[0].layout));
                 assert!(!Rc::ptr_eq(&text_1x, &after_dpr.texts[0].layout));
-                assert!(!Rc::ptr_eq(&sb_1x, &after_dpr.surface_blocks[0].layout));
+                let after_sb_layout = match &after_dpr.surface_blocks[0].body {
+                    crate::edgeless::canvas::SurfaceBlockBody::Flow { layout, .. } => {
+                        Rc::clone(layout)
+                    }
+                    _ => panic!("expected Flow body"),
+                };
+                assert!(!Rc::ptr_eq(&sb_1x, &after_sb_layout));
                 cx.new(|_| TestEmptyView)
             })
             .unwrap();

@@ -1879,6 +1879,8 @@ mod cases {
                         surface_id: stroke.surface_id.clone(),
                         rect: stroke.rect,
                         rotate_deg: stroke.rotate_deg,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,

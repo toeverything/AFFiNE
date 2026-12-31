@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot, SurfaceElementKind};
 
+use super::is_registered_surface_card;
+
 use super::{
     EdgelessAuthoringState, SpatialItemInfo, SpatialItemKind, WorldRect, note_scale, parse_xywh,
     prop_bool, prop_f32,
@@ -107,27 +109,52 @@ pub fn sync_selection_from_snapshot(
     let mut items = authoring.painted_items.to_vec();
     for id in &missing {
         if let Some(node) = snapshot.block(id) {
+            let is_surface_direct_child = root.children.iter().any(|c| {
+                matches!(c.content, BlockContent::Surface { .. })
+                    && c.children.iter().any(|ch| ch.id == *id)
+            });
             let (kind, xywh_str) = match &node.content {
                 BlockContent::Note { xywh, .. } => (SpatialItemKind::Note, Some(xywh.as_str())),
                 BlockContent::Frame { xywh, .. } => (SpatialItemKind::Frame, Some(xywh.as_str())),
                 BlockContent::EdgelessText { xywh, .. } => {
                     (SpatialItemKind::EdgelessText, Some(xywh.as_str()))
                 }
+                _ if is_surface_direct_child
+                    && is_registered_surface_card(node, &authoring.surface_cards) =>
+                {
+                    (
+                        SpatialItemKind::SurfaceCard,
+                        node.props.get("prop:xywh").and_then(|v| v.as_str()),
+                    )
+                }
                 _ => (
                     SpatialItemKind::SurfaceBlock,
                     node.props.get("prop:xywh").and_then(|v| v.as_str()),
                 ),
             };
+            let card_rotatable = kind == SpatialItemKind::SurfaceCard
+                && authoring
+                    .surface_cards
+                    .get(&node.flavour)
+                    .is_some_and(|r| r.rotatable());
+            if card_rotatable {
+                authoring.rotatable_card_ids.insert(id.clone());
+            }
             let rect = xywh_str
                 .and_then(parse_xywh)
                 .unwrap_or_else(|| WorldRect::new(0.0, 0.0, 200.0, 120.0));
+            let rotate_deg = if kind == SpatialItemKind::SurfaceCard && !card_rotatable {
+                0.0
+            } else {
+                prop_f32(node, "prop:rotate", 0.0)
+            };
             items.push(SpatialItemInfo {
                 id: id.clone(),
                 kind,
                 shape_type: None,
                 surface_id: None,
                 rect,
-                rotate_deg: prop_f32(node, "prop:rotate", 0.0),
+                rotate_deg,
                 index: node
                     .props
                     .get("prop:index")
@@ -136,6 +163,8 @@ pub fn sync_selection_from_snapshot(
                     .to_string(),
                 scale: if kind == SpatialItemKind::Note {
                     note_scale(node)
+                } else if kind == SpatialItemKind::SurfaceCard {
+                    prop_f32(node, "prop:scale", 1.0).clamp(0.1, 10.0)
                 } else {
                     1.0
                 },

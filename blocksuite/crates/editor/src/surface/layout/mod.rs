@@ -711,6 +711,8 @@ mod incremental_tests {
                     surface_id: i.surface_id.clone(),
                     rect: i.rect,
                     rotate_deg: i.rotate_deg,
+                    scale: 1.0,
+                    flavour: None,
                     connector_source: None,
                     connector_target: None,
                     connector_label_xywh: None,
@@ -845,6 +847,7 @@ mod incremental_tests {
                     crate::edgeless::LiveGeomOverride {
                         rect: WorldRect::new(46., 50., 88., 56.),
                         rotate_deg: None,
+                        scale: None,
                         delta: (16., 10.),
                     },
                 );
@@ -1732,6 +1735,7 @@ mod incremental_tests {
                         crate::edgeless::LiveGeomOverride {
                             rect: WorldRect::new(dx, dy, 100., 56.),
                             rotate_deg: None,
+                            scale: None,
                             delta: (dx, dy),
                         },
                     );
@@ -1740,6 +1744,7 @@ mod incremental_tests {
                         crate::edgeless::LiveGeomOverride {
                             rect: WorldRect::new(2500. + dx, 100. + dy, 100., 36.),
                             rotate_deg: None,
+                            scale: None,
                             delta: (dx, dy),
                         },
                     );
@@ -1806,6 +1811,7 @@ mod incremental_tests {
                     crate::edgeless::LiveGeomOverride {
                         rect: WorldRect::new(25., 25., 100., 56.),
                         rotate_deg: None,
+                        scale: None,
                         delta: (25., 25.),
                     },
                 );
@@ -1857,6 +1863,7 @@ mod incremental_tests {
                     crate::edgeless::LiveGeomOverride {
                         rect: WorldRect::new(30., 40., 140., 84.),
                         rotate_deg: None,
+                        scale: None,
                         delta: (0., 0.),
                     },
                 )]);
@@ -1865,6 +1872,7 @@ mod incremental_tests {
                     crate::edgeless::LiveGeomOverride {
                         rect: WorldRect::new(30., 40., 88., 56.),
                         rotate_deg: Some(32.),
+                        scale: None,
                         delta: (0., 0.),
                     },
                 )]);
@@ -2005,6 +2013,7 @@ mod incremental_tests {
                     crate::edgeless::LiveGeomOverride {
                         rect: WorldRect::new(10., 20., 100., 40.),
                         rotate_deg: None,
+                        scale: None,
                         delta: (-250., 0.),
                     },
                 )]);
@@ -2079,6 +2088,7 @@ mod incremental_tests {
                     crate::edgeless::LiveGeomOverride {
                         rect: WorldRect::new(150., 60., 60., 40.),
                         rotate_deg: None,
+                        scale: None,
                         delta: (30., 30.),
                     },
                 )]);

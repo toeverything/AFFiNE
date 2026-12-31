@@ -13,12 +13,12 @@ use blocksuite_playground_doc::read::ShapeType;
 use ui::{CursorStyle, Pixels, Point, point, px};
 
 use super::{
-    EdgelessCamera, EdgelessCanvasState, EdgelessGesture, EdgelessInlineEdit, EdgelessLabelEditor,
-    EdgelessProps, EdgelessTool, ElementSubMenu, LinkPicker, LiveGeomOverride, NOTE_MIN_WIDTH,
-    QuickConnectHoverState, ResizeMode, ShapePreset, WorldRect, constrain_shift_drag,
-    distance_to_polyline, edgeless_handle_cursor, hit_test_auto_complete_arrow,
-    point_in_rotated_rect, resized_rect_constrained, rotate_point_around, rotated_bounds,
-    snap_connector_port_on_items,
+    DragItemInitial, EdgelessCamera, EdgelessCanvasState, EdgelessGesture, EdgelessInlineEdit,
+    EdgelessLabelEditor, EdgelessProps, EdgelessTool, ElementSubMenu, LinkPicker, LiveGeomOverride,
+    NOTE_MIN_WIDTH, QuickConnectHoverState, ResizeMode, ShapePreset, SurfaceCardRegistry,
+    WorldRect, constrain_shift_drag, distance_to_polyline, edgeless_handle_cursor,
+    hit_test_auto_complete_arrow, point_in_rotated_rect, resized_rect_constrained,
+    resolve_card_resize, rotate_point_around, rotated_bounds, snap_connector_port_on_items,
 };
 
 use super::mindmap_controls::MindmapNodeControls;
@@ -80,6 +80,7 @@ pub enum SpatialItemKind {
     Frame,
     EdgelessText,
     SurfaceBlock,
+    SurfaceCard,
     Shape,
     Connector,
     Brush,
@@ -168,6 +169,9 @@ pub struct EdgelessAuthoringState {
     pub note_slicer: Option<String>,
     pub link_picker: Option<LinkPicker>,
     pub(super) image_ids: BTreeSet<String>,
+    pub(super) rotatable_card_ids: BTreeSet<String>,
+    pub(crate) surface_cards: Rc<super::SurfaceCardRegistry>,
+    pub(crate) surface_cards_readonly: bool,
     pub hovered_item: Option<String>,
     /// Display positions of stationary siblings in an auto-laid-out tree during a drag.
     pub stationary_mindmap_nodes: Vec<(String, String, WorldRect, Option<serde_json::Value>)>,
@@ -282,7 +286,7 @@ impl EdgelessAuthoringState {
         }
     }
 
-    pub(super) fn painted_item(&self, id: &str) -> Option<&SpatialItemInfo> {
+    pub fn painted_item(&self, id: &str) -> Option<&SpatialItemInfo> {
         if self
             .painted_index_owner
             .as_ref()
@@ -568,7 +572,8 @@ impl EdgelessAuthoringState {
                 }
                 SpatialItemKind::SurfaceText
                 | SpatialItemKind::EdgelessText
-                | SpatialItemKind::SurfaceBlock => {
+                | SpatialItemKind::SurfaceBlock
+                | SpatialItemKind::SurfaceCard => {
                     if point_in_rotated_rect(world_x, world_y, item.rect, item.rotate_deg) {
                         return Some(idx);
                     }
@@ -777,7 +782,8 @@ mod tests {
                 SpatialItemKind::Shape
                 | SpatialItemKind::SurfaceText
                 | SpatialItemKind::EdgelessText
-                | SpatialItemKind::SurfaceBlock => {
+                | SpatialItemKind::SurfaceBlock
+                | SpatialItemKind::SurfaceCard => {
                     point_in_rotated_rect(world_x, world_y, item.rect, item.rotate_deg)
                 }
                 SpatialItemKind::Note => {

@@ -249,7 +249,9 @@ pub fn summarize_element_toolbar(
                 has_fill = true;
                 has_non_note_fill = true;
             }
-            SpatialItemKind::Group | SpatialItemKind::SurfaceBlock => {}
+            SpatialItemKind::Group
+            | SpatialItemKind::SurfaceBlock
+            | SpatialItemKind::SurfaceCard => {}
         }
 
         let Some(root) = snapshot.root.as_ref() else {

@@ -16,8 +16,9 @@ use super::{
     BoundPaneActions, CachedSettingsSection, CornerState, CornerWidget, DocScope, EditorAction,
     LivePanes, SettingsFocusStop, SettingsSection, SettingsSectionAnchor, SettingsToggle,
     ShellConfigure, ShellLocale, ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab,
-    SidebarTabPlacement, StarterBarAction, TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal,
-    doc_directory::LiveDirectory, editor_actions::AnchoredPanel, render_corner_widget,
+    SidebarTabPlacement, StarterBarAction, SurfaceCardActionCallback, SurfaceCardRegistry,
+    TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal, doc_directory::LiveDirectory,
+    editor_actions::AnchoredPanel, render_corner_widget, surface_cards::BoundSurfaceCardTarget,
 };
 use crate::{
     DesktopModal, DesktopShellView, DocInspectorTab,
@@ -64,6 +65,11 @@ pub(crate) struct Contributions {
     )>,
     pub(super) settings_section_gen: u64,
     pub(super) actions_revision: u64,
+    pub(crate) surface_cards: Rc<SurfaceCardRegistry>,
+    pub(crate) surface_card_action_handler: Option<SurfaceCardActionCallback>,
+    pub(crate) surface_cards_version: u64,
+    pub(super) bound_surface_cards: BTreeMap<PaneId, BoundSurfaceCardTarget>,
+    pub(super) bound_peek_surface_cards: Option<BoundSurfaceCardTarget>,
     pub(super) live: Rc<RefCell<LivePanes>>,
     pub(super) live_directory: Rc<RefCell<LiveDirectory>>,
     pub(super) directory_used: Cell<bool>,
@@ -106,6 +112,11 @@ impl Contributions {
             settings_sections: Vec::new(),
             settings_section_gen: 0,
             actions_revision: 0,
+            surface_cards: Rc::new(SurfaceCardRegistry::new()),
+            surface_card_action_handler: None,
+            surface_cards_version: 0,
+            bound_surface_cards: BTreeMap::new(),
+            bound_peek_surface_cards: None,
             live: Default::default(),
             live_directory: Default::default(),
             directory_used: Cell::new(false),
@@ -131,6 +142,12 @@ impl Contributions {
             && self.panel.is_none()
             && self.confirm.active.is_none()
             && !self.directory_used.get()
+            && self.surface_cards.is_empty()
+            && self.surface_card_action_handler.is_none()
+    }
+
+    pub(crate) fn surface_cards(&self) -> &Rc<SurfaceCardRegistry> {
+        &self.surface_cards
     }
 
     /// The tabs that show for `scope` at `placement`.
@@ -651,6 +668,7 @@ impl DesktopShellView {
         }
         if self.contributions.is_empty() {
             self.clear_all_bound_editor_actions(cx);
+            self.clear_all_bound_surface_cards(cx);
             let mut live = self.contributions.live.borrow_mut();
             if !live.panes.is_empty() {
                 live.panes.clear();
@@ -668,5 +686,6 @@ impl DesktopShellView {
         } else {
             self.clear_all_bound_editor_actions(cx);
         }
+        self.sync_all_surface_cards(cx);
     }
 }

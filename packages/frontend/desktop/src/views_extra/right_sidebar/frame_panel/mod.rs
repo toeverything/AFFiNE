@@ -16,7 +16,7 @@ use blocksuite_editor::{
     block_flow::FormFactor,
     edgeless::{
         EdgelessCanvasState, EdgelessRenderInput, PreparedEdgelessScene, PresentationFrame,
-        prepare_edgeless_scene, presentation_frames,
+        SurfaceCardRegistry, prepare_edgeless_scene, presentation_frames,
     },
 };
 use blocksuite_playground_doc::{DocResult, read::PageSnapshot, session::PageDocSession};
@@ -61,6 +61,7 @@ struct PreviewEnv {
     directory: u64,
     /// The editor that supplies titles and media, with its `preview_revisions`.
     editor: Option<(EntityId, (u64, u64))>,
+    surface_cards_rev: u64,
 }
 
 /// Frame list and thumbnail scene of one document. The canvas state lives across edits, so an
@@ -78,6 +79,7 @@ struct PanelState {
 }
 
 impl PanelState {
+    #[allow(clippy::too_many_arguments)]
     fn refresh(
         &mut self,
         doc: &str,
@@ -86,6 +88,7 @@ impl PanelState {
         locale: ui_i18n::Locale,
         directory: u64,
         editor: Option<(EntityId, &PlaygroundView)>,
+        surface_cards: &Rc<SurfaceCardRegistry>,
         window: &Window,
     ) {
         let env = PreviewEnv {
@@ -97,6 +100,7 @@ impl PanelState {
             fonts: window.text_system().font_cache_key(),
             directory,
             editor: editor.map(|(id, view)| (id, view.preview_revisions())),
+            surface_cards_rev: surface_cards.combined_revision(),
         };
         let revision = entry.map(|(revision, _)| revision);
         if self.env.as_ref() == Some(&env) && self.revision == revision {
@@ -106,6 +110,8 @@ impl PanelState {
             self.canvas = EdgelessCanvasState::new();
             self.env = Some(env);
         }
+        self.canvas.set_surface_cards(Rc::clone(surface_cards));
+        self.canvas.set_surface_cards_readonly(true);
         self.revision = revision;
         self.frames = entry
             .map(|(_, snapshot)| presentation_frames(snapshot))
@@ -275,6 +281,7 @@ impl RenderOnce for FramePanel {
                 editor
                     .as_ref()
                     .map(|view| (view.entity_id(), view.read(cx))),
+                shell.contributions.surface_cards(),
                 window,
             );
         });

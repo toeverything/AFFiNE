@@ -362,7 +362,7 @@ impl PlaygroundView {
         let Some(index) = self
             .snapshot
             .as_deref()
-            .and_then(|s| super::next_spatial_index(s).ok())
+            .and_then(|s| super::next_spatial_index(s, &self.edgeless_runtime.surface_cards).ok())
         else {
             return false;
         };

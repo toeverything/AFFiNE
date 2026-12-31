@@ -31,6 +31,8 @@ impl PlaygroundView {
         theme: PlaygroundTheme,
         window: &Window,
     ) -> edgeless::PreparedEdgelessScene {
+        state.set_surface_cards(std::rc::Rc::clone(&self.edgeless_runtime.surface_cards));
+        state.set_surface_cards_readonly(true);
         let (env_rev, preview_rev) = self.preview_revisions();
         let offset_at = self.utc_offset_resolver();
         let input = edgeless::EdgelessRenderInput {
@@ -134,6 +136,8 @@ impl PlaygroundView {
         let direction = window.layout_direction();
         // Prepare the spatial scene once before building floating selection chrome so
         // `painted_items` reflects same-frame font-size, stroke-width, and lock updates.
+        self.edgeless
+            .set_surface_cards_readonly(self.is_edgeless_write_readonly());
         let prepared = {
             let doc_dir = self
                 .custom_doc_directory

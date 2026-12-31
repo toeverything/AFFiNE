@@ -511,7 +511,7 @@ impl PlaygroundView {
         });
         let index = match parent {
             Some((_, index)) => next_index_after(Some(index)),
-            None => next_spatial_index(snapshot),
+            None => next_spatial_index(snapshot, &self.edgeless_runtime.surface_cards),
         };
         let (Ok(index), Some(client)) = (index, self.page().map(PageDocSession::client_id)) else {
             return;

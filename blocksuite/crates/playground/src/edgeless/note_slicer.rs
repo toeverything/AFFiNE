@@ -82,7 +82,7 @@ impl PlaygroundView {
             single.rect.w as f64,
             bot_h as f64,
         ];
-        let next_idx = next_spatial_index(&snapshot).ok()?;
+        let next_idx = next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards).ok()?;
         let cid = self.page()?.client_id();
         let new_note_id = self.edgeless.authoring.next_id("note", cid);
         let new_note_clone = new_note_id.clone();

@@ -43,6 +43,38 @@ pub fn max_spatial_index(snapshot: &PageSnapshot) -> Option<String> {
     max_idx.map(str::to_owned)
 }
 
+/// Compute the highest valid fractional index across canonical spatial blocks (including
+/// registered surface cards via `spatial_blocks_with`) and surface elements.
+pub fn max_spatial_index_with(
+    snapshot: &PageSnapshot,
+    surface_cards: &super::SurfaceCardRegistry,
+) -> Option<String> {
+    let root = snapshot.root.as_ref()?;
+    let mut max_idx: Option<&str> = None;
+    for node in super::spatial_blocks_with(root, surface_cards) {
+        if let Some(idx) = node.props.get("prop:index").and_then(|v| v.as_str())
+            && blocksuite_playground_doc::fractional_index::validate_order_key(idx).is_ok()
+            && max_idx.is_none_or(|m| idx > m)
+        {
+            max_idx = Some(idx);
+        }
+    }
+    for child in &root.children {
+        if let BlockContent::Surface { elements, .. } = &child.content {
+            for e in elements {
+                let idx = e.index.as_str();
+                if blocksuite_playground_doc::fractional_index::validate_order_key(idx).is_ok()
+                    && max_idx.is_none_or(|m| idx > m)
+                {
+                    max_idx = Some(idx);
+                }
+            }
+        }
+    }
+    max_idx.map(str::to_owned)
+}
+
+#[cfg(test)]
 pub fn min_spatial_index(snapshot: &PageSnapshot) -> Option<String> {
     let root = snapshot.root.as_ref()?;
     let mut min_idx: Option<&str> = None;
@@ -72,6 +104,37 @@ pub fn min_spatial_index(snapshot: &PageSnapshot) -> Option<String> {
     min_idx.map(str::to_owned)
 }
 
+/// Compute the lowest valid fractional index across canonical spatial blocks (including
+/// registered surface cards via `spatial_blocks_with`) and surface elements.
+pub fn min_spatial_index_with(
+    snapshot: &PageSnapshot,
+    surface_cards: &super::SurfaceCardRegistry,
+) -> Option<String> {
+    let root = snapshot.root.as_ref()?;
+    let mut min_idx: Option<&str> = None;
+    for node in super::spatial_blocks_with(root, surface_cards) {
+        if let Some(idx) = node.props.get("prop:index").and_then(|v| v.as_str())
+            && blocksuite_playground_doc::fractional_index::validate_order_key(idx).is_ok()
+            && min_idx.is_none_or(|m| idx < m)
+        {
+            min_idx = Some(idx);
+        }
+    }
+    for child in &root.children {
+        if let BlockContent::Surface { elements, .. } = &child.content {
+            for e in elements {
+                let idx = e.index.as_str();
+                if blocksuite_playground_doc::fractional_index::validate_order_key(idx).is_ok()
+                    && min_idx.is_none_or(|m| idx < m)
+                {
+                    min_idx = Some(idx);
+                }
+            }
+        }
+    }
+    min_idx.map(str::to_owned)
+}
+
 /// Compute a fractional index strictly after `prev` (or the initial key when `prev` is `None`),
 /// propagating `DocError::InvalidState` instead of silently falling back to `"a0"`/`"a1"`.
 pub(super) fn next_index_after(prev: Option<&str>) -> blocksuite_playground_doc::DocResult<String> {
@@ -88,11 +151,13 @@ pub(super) fn prev_index_before(
         .map_err(blocksuite_playground_doc::DocError::InvalidState)
 }
 
-/// Compute the next fractional index strictly after all existing spatial items in `snapshot`.
+/// Compute the next fractional index strictly after all existing spatial items (including
+/// registered surface cards) in `snapshot`.
 pub(super) fn next_spatial_index(
     snapshot: &PageSnapshot,
+    surface_cards: &super::SurfaceCardRegistry,
 ) -> blocksuite_playground_doc::DocResult<String> {
-    let max_idx = max_spatial_index(snapshot);
+    let max_idx = max_spatial_index_with(snapshot, surface_cards);
     next_index_after(max_idx.as_deref())
 }
 

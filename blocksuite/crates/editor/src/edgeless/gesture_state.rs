@@ -14,6 +14,8 @@ pub struct DragItemInitial {
     pub surface_id: Option<String>,
     pub rect: WorldRect,
     pub rotate_deg: f32,
+    pub scale: f32,
+    pub flavour: Option<String>,
     pub connector_source: Option<(Option<String>, Option<[f64; 2]>)>,
     pub connector_target: Option<(Option<String>, Option<[f64; 2]>)>,
     pub connector_label_xywh: Option<[f64; 4]>,
@@ -128,6 +130,7 @@ pub enum EdgelessGesture {
 pub struct LiveGeomOverride {
     pub rect: WorldRect,
     pub rotate_deg: Option<f32>,
+    pub scale: Option<f32>,
     pub delta: (f32, f32),
 }
 

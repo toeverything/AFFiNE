@@ -4,15 +4,17 @@ mod props;
 mod surface_block;
 
 pub use props::{
-    NoteHeaderIndexCache, note_border_radius, note_border_style, note_collapse,
-    note_collapsed_height, note_scale, note_shadow_type, prop_bool, prop_f32,
-    resolve_edgeless_color, spatial_blocks,
+    NoteHeaderIndexCache, is_registered_surface_card, note_border_radius, note_border_style,
+    note_collapse, note_collapsed_height, note_scale, note_shadow_type, prop_bool, prop_f32,
+    resolve_edgeless_color, spatial_blocks, spatial_blocks_with,
 };
 pub(super) use props::{edgeless_text_color_override, is_spatial_surface_block};
 pub use surface_block::{
     EMBED_SYNCED_HEADER_HEIGHT, canvas_caption_shift, embed_synced_pre_fold_height,
 };
-pub(super) use surface_block::{PaintSurfaceBlock, SyncedDocCard, prepare_surface_block};
+pub(in crate::edgeless) use surface_block::{
+    PaintSurfaceBlock, SurfaceBlockBody, SyncedDocCard, prepare_surface_block,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -33,7 +35,10 @@ use crate::{
     theme::{Palette, PlaygroundTheme},
 };
 
-use super::{EdgelessAuthoringState, EdgelessCamera, WorldRect, parse_xywh};
+use super::{
+    EdgelessAuthoringState, EdgelessCamera, EdgelessGesture, PreparedSurfaceCard, SpatialItemKind,
+    SurfaceCardRegistry, WorldRect, parse_xywh, surface_card::SurfaceCardCacheKey,
+};
 
 pub const EDGELESS_VIEWPORT_ID: &str = "edgeless.viewport";
 /// Inner padding of an `affine:note` card on the Edgeless canvas (world px).
@@ -194,6 +199,9 @@ pub struct EdgelessCanvasState {
     note_font_family: Option<SharedString>,
     pub(super) text_flows: HashMap<String, CachedNoteFlow>,
     pub(super) surface_block_flows: HashMap<String, CachedNoteFlow>,
+    pub(super) surface_cards: Rc<SurfaceCardRegistry>,
+    pub(super) surface_card_cache: HashMap<String, (SurfaceCardCacheKey, Rc<PreparedSurfaceCard>)>,
+    pub(super) surface_cards_readonly: bool,
     /// Caption being edited in place, laid out into the canvas block it belongs to.
     pub caption_draft: Option<CaptionDraft>,
     /// Live `(block_id, width, height)` of an image being resized inside an edited Note.
@@ -216,6 +224,45 @@ pub struct EdgelessCanvasState {
 impl EdgelessCanvasState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn surface_cards(&self) -> &Rc<SurfaceCardRegistry> {
+        &self.surface_cards
+    }
+
+    pub fn set_surface_cards(&mut self, registry: Rc<SurfaceCardRegistry>) -> bool {
+        if Rc::ptr_eq(&self.surface_cards, &registry)
+            && self.surface_cards.generation() == registry.generation()
+        {
+            return false;
+        }
+        self.authoring.surface_cards = Rc::clone(&registry);
+        if matches!(
+            &self.authoring.gesture,
+            Some(EdgelessGesture::ResizeSelection { initial, .. })
+                if initial.iter().any(|item| item.kind == SpatialItemKind::SurfaceCard)
+        ) {
+            self.authoring.gesture = None;
+        }
+        self.surface_cards = registry;
+        self.surface_card_cache.clear();
+        self.prepared_scene = None;
+        self.surfaces = None;
+        self.group_order = None;
+        true
+    }
+
+    pub fn set_surface_cards_readonly(&mut self, readonly: bool) {
+        if self.surface_cards_readonly != readonly {
+            self.surface_cards_readonly = readonly;
+            self.authoring.surface_cards_readonly = readonly;
+            self.surface_card_cache.clear();
+            self.prepared_scene = None;
+        }
+    }
+
+    pub fn surface_card_cache_len(&self) -> usize {
+        self.surface_card_cache.len()
     }
 
     pub fn set_camera(&mut self, pan_x: f32, pan_y: f32, zoom: f32) {
@@ -341,7 +388,7 @@ impl EdgelessCanvasState {
             return union;
         };
         let mut external = BTreeMap::new();
-        for child in spatial_blocks(root) {
+        for child in spatial_blocks_with(root, &self.surface_cards) {
             match &child.content {
                 BlockContent::Frame { xywh, .. } => {
                     if let Some(rect) = parse_xywh(xywh) {
@@ -385,14 +432,25 @@ impl EdgelessCanvasState {
                         union = union.union(rotated_bounds(rect, rot));
                     }
                 }
-                _ if is_spatial_surface_block(child) => {
+                _ if is_spatial_surface_block(child)
+                    || is_registered_surface_card(child, &self.surface_cards) =>
+                {
                     if let Some(rect) = child
                         .props
                         .get("prop:xywh")
                         .and_then(JsonValue::as_str)
                         .and_then(parse_xywh)
                     {
-                        let rot = prop_f32(child, "prop:rotate", 0.0);
+                        let rot = if is_registered_surface_card(child, &self.surface_cards)
+                            && !self
+                                .surface_cards
+                                .get(&child.flavour)
+                                .is_some_and(|r| r.rotatable())
+                        {
+                            0.0
+                        } else {
+                            prop_f32(child, "prop:rotate", 0.0)
+                        };
                         external.insert(child.id.clone(), world_bounds(rect, rot));
                         union = union.union(rotated_bounds(rect, rot));
                     }

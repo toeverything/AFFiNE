@@ -83,6 +83,8 @@ impl RenderOnce for Preview {
                 })();
                 (idx, editor_setup.ok())
             });
+            let surface_cards =
+                std::rc::Rc::clone(self.shell.read(app).contributions.surface_cards());
             let version = prepared.map(|(idx, setup)| {
                 let editor = setup.map(|(doc, configure)| {
                     app.new(|cx| {
@@ -100,6 +102,7 @@ impl RenderOnce for Preview {
                             cx,
                         );
                         editor.set_embedded_bounds(self.size.0, self.size.1);
+                        editor.set_surface_cards(std::rc::Rc::clone(&surface_cards), cx);
                         configure(&mut editor, cx);
                         editor.set_document(doc, cx);
                         editor
@@ -123,13 +126,16 @@ impl RenderOnce for Preview {
             .version
             .as_ref()
             .and_then(|(_, editor)| editor.clone());
+        let surface_cards = std::rc::Rc::clone(self.shell.read(app).contributions.surface_cards());
         if let Some(editor) = &editor
             && (editor.read(app).theme() != playground_theme_for(theme)
-                || editor.read(app).locale() != self.locale)
+                || editor.read(app).locale() != self.locale
+                || editor.read(app).surface_cards().generation() != surface_cards.generation())
         {
             editor.update(app, |editor, cx| {
                 editor.set_theme(playground_theme_for(theme), cx);
                 editor.set_locale(self.locale, cx);
+                editor.set_surface_cards(surface_cards, cx);
             });
         }
         let switch = div()

@@ -30,6 +30,8 @@ pub(crate) struct EdgelessHostRuntime {
     pub(crate) quick_connect_hover_gen: u64,
     pub(crate) doc_canvas_view: DocCanvasView,
     pub(crate) on_doc_canvas_view_change: Option<super::DocCanvasViewFn>,
+    pub(crate) surface_cards: std::rc::Rc<super::SurfaceCardRegistry>,
+    pub(crate) surface_card_action_handler: Option<super::SurfaceCardActionHandler>,
 }
 
 /// Caption of a captioned canvas block, empty when it has none.

@@ -118,11 +118,10 @@ impl PlaygroundView {
         }
         let (x, center_y) = (f64::from(wx), f64::from(wy));
         let ids: [String; 5] = std::array::from_fn(|_| self.fresh_block_id());
-        let Ok(first_index) = self
-            .snapshot
-            .as_deref()
-            .map_or_else(|| next_index_after(None), next_spatial_index)
-        else {
+        let Ok(first_index) = self.snapshot.as_deref().map_or_else(
+            || next_index_after(None),
+            |s| next_spatial_index(s, &self.edgeless_runtime.surface_cards),
+        ) else {
             return;
         };
         let child_w = super::measure_mindmap_child_width("Text", window.text_system());
@@ -509,11 +508,10 @@ impl EdgelessLinkPickerHost for PlaygroundView {
         let (spec, (w, h)) = self.doc_canvas_view().card(&doc_id);
         let (w, h) = (f64::from(w), f64::from(h));
         let xywh = [f64::from(cx_w) - w / 2.0, f64::from(cy_w) - h / 2.0, w, h];
-        let Ok(index) = self
-            .snapshot
-            .as_deref()
-            .map_or_else(|| next_index_after(None), next_spatial_index)
-        else {
+        let Ok(index) = self.snapshot.as_deref().map_or_else(
+            || next_index_after(None),
+            |s| next_spatial_index(s, &self.edgeless_runtime.surface_cards),
+        ) else {
             return;
         };
         let card = self.fresh_block_id();

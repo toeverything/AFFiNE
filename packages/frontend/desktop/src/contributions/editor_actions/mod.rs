@@ -222,6 +222,7 @@ impl DesktopShellView {
             self.close_stale_panel(cx);
         }
         self.sync_pane_editor_actions(pane_id, cx);
+        self.sync_pane_surface_cards(pane_id, cx);
     }
 
     /// Push the visible editor actions of `pane_id` to its `PlaygroundView` when the editor,

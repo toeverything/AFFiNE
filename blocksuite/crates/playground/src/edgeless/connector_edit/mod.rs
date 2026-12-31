@@ -181,7 +181,7 @@ impl PlaygroundView {
         let Ok(next_idx) = self
             .snapshot
             .as_deref()
-            .map(super::next_spatial_index)
+            .map(|s| super::next_spatial_index(s, &self.edgeless_runtime.surface_cards))
             .unwrap_or_else(|| super::next_index_after(None))
         else {
             return;

@@ -14,11 +14,12 @@ use crate::surface::{
     SurfaceLayout, group_title_world_rect, measure_group_title_metrics, normalize_group_title,
 };
 
+use super::{SurfaceCardRegistry, is_registered_surface_card, spatial_blocks_with};
+
 use super::{
     CachedSurfaces, EdgelessAuthoringState, EdgelessRenderInput, GroupTitleMeta, LiveGeomOverride,
     PaintItem, SpatialItemInfo, SpatialItemKind, SpatialSceneSlices, WorldRect,
-    empty_painted_items, is_spatial_surface_block, parse_xywh, prop_bool, spatial_blocks,
-    world_rect,
+    empty_painted_items, is_spatial_surface_block, parse_xywh, prop_bool, world_rect,
 };
 
 type SlotGeom = (WorldRect, f32, f32, f32, Option<WorldRect>);
@@ -202,13 +203,14 @@ fn block_spatial_item(
 
 pub(super) fn reconstruct_spatial_order(
     root: &BlockNode,
+    surface_cards: &SurfaceCardRegistry,
     slices: &SpatialSceneSlices<'_>,
 ) -> Vec<PaintItem> {
     let total =
         slices.frames.len() + slices.notes.len() + slices.texts.len() + slices.surface_blocks.len();
     let mut order = Vec::with_capacity(total);
     let (mut fi, mut ni, mut ti, mut si) = (0usize, 0usize, 0usize, 0usize);
-    for child in spatial_blocks(root) {
+    for child in spatial_blocks_with(root, surface_cards) {
         match &child.content {
             BlockContent::Frame { xywh, .. }
                 if parse_xywh(xywh).is_some() && fi < slices.frames.len() =>
@@ -230,7 +232,8 @@ pub(super) fn reconstruct_spatial_order(
                 order.push(PaintItem::Text(ti));
                 ti += 1;
             }
-            _ if is_spatial_surface_block(child)
+            _ if (is_spatial_surface_block(child)
+                || is_registered_surface_card(child, surface_cards))
                 && slices
                     .surface_blocks
                     .get(si)
@@ -266,6 +269,7 @@ pub(super) fn build_painted_items(
     order: &[PaintItem],
 ) -> BuiltItems {
     authoring.image_ids.clear();
+    authoring.rotatable_card_ids.clear();
     authoring.mindmap_branches.clear();
     let mut built_items = Vec::with_capacity(order.len());
     let mut painted_index_map = HashMap::with_capacity(order.len());
@@ -410,7 +414,7 @@ pub(super) fn build_painted_items(
                 ));
             }
             PaintItem::SurfaceBlock(i) => {
-                let (Some(b), Some(&(_, locked, is_image))) = (
+                let (Some(b), Some(&(_, locked, is_image, is_card, rotatable))) = (
                     slices.surface_blocks.get(i),
                     slices.surface_block_flags.get(i),
                 ) else {
@@ -419,10 +423,17 @@ pub(super) fn build_painted_items(
                 if is_image {
                     authoring.image_ids.insert(b.id.clone());
                 }
+                if is_card && rotatable {
+                    authoring.rotatable_card_ids.insert(b.id.clone());
+                }
                 painted_index_map.insert(b.id.clone(), built_items.len());
                 built_items.push(block_spatial_item(
                     &b.id,
-                    SpatialItemKind::SurfaceBlock,
+                    if is_card {
+                        SpatialItemKind::SurfaceCard
+                    } else {
+                        SpatialItemKind::SurfaceBlock
+                    },
                     b.rect,
                     b.rotate_deg,
                     &b.index,

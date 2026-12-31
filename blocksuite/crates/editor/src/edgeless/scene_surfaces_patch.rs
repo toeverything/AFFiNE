@@ -80,7 +80,13 @@ pub(super) fn try_patch_cached_scene_surface_geom(
             || cached_scene.key.doc_rev != patch.from_doc_rev
             || !same_except_doc_rev_and_root_sig(&cached_scene.key, &key)
             || cached_surfaces.group_titles_zoom_dirty(key.zoom_bits)
-            || cached_surfaces.key != (patch.from_doc_rev, input.theme, input.env_rev)
+            || cached_surfaces.key
+                != (
+                    patch.from_doc_rev,
+                    input.theme,
+                    input.env_rev,
+                    state.surface_cards.combined_revision(),
+                )
             || cached_surfaces.doc_id != input.snapshot.doc_id
             || cached_surfaces.layouts.len() != 1
             || cached_surfaces.slot_sources.len() != cached_surfaces.painted_items.len()
@@ -782,6 +788,8 @@ mod tests {
                             surface_id: Some(sid.clone()),
                             rect: WorldRect::new(220.0, 100.0, 100.0, 60.0),
                             rotate_deg: 0.0,
+                            scale: 1.0,
+                            flavour: None,
                             connector_source: None,
                             connector_target: None,
                             connector_label_xywh: None,
@@ -886,6 +894,8 @@ mod tests {
                             surface_id: Some(sid.clone()),
                             rect: WorldRect::new(260.0, 190.0, 100.0, 60.0),
                             rotate_deg: 0.0,
+                            scale: 1.0,
+                            flavour: None,
                             connector_source: None,
                             connector_target: None,
                             connector_label_xywh: None,
@@ -1321,6 +1331,8 @@ mod tests {
                                     40.0,
                                 ),
                                 rotate_deg: 0.0,
+                                scale: 1.0,
+                                flavour: None,
                                 connector_source: None,
                                 connector_target: None,
                                 connector_label_xywh: None,

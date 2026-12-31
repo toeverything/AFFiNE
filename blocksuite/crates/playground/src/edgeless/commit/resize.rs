@@ -12,7 +12,7 @@ use crate::{
         align_ops::{
             direct_xywh_writes, scale_stroke_points, stroke_element, stroke_points_to_any,
         },
-        embed_synced_pre_fold_height, prop_f32, resized_rect_constrained,
+        embed_synced_pre_fold_height, prop_f32, resized_rect_constrained, resolve_card_resize,
     },
 };
 
@@ -49,11 +49,7 @@ impl PlaygroundView {
             lock_ratio,
             rotate_deg,
         );
-        let unchanged = (new_box.x - initial_box.x).abs() < 0.5
-            && (new_box.y - initial_box.y).abs() < 0.5
-            && (new_box.w - initial_box.w).abs() < 0.5
-            && (new_box.h - initial_box.h).abs() < 0.5;
-        if unchanged || self.is_edgeless_write_readonly() {
+        if self.is_edgeless_write_readonly() {
             cx.notify();
             return;
         }
@@ -68,14 +64,15 @@ impl PlaygroundView {
                 | HandleKind::SE
                 | HandleKind::SW
         );
-        let single_rotated = initial.len() == 1 && rotate_deg.abs() > 1e-3;
+        let single_item = initial.len() == 1;
+        let single_rotated = single_item && rotate_deg.abs() > 1e-3;
         let snapshot = self.snapshot.as_deref();
-        // Each item with its new frame, and the `prop:preFoldHeight` to store when a synced
-        // document card folds or unfolds.
-        let resized: Vec<(DragItemInitial, [f64; 4], Option<f64>)> = initial
+        let surface_cards = &self.edgeless_runtime.surface_cards;
+        // Each item with its new frame, optional `prop:preFoldHeight`, and optional `prop:scale`.
+        let resized: Vec<(DragItemInitial, [f64; 4], Option<f64>, Option<f32>)> = initial
             .into_iter()
             .map(|item| {
-                let [nx, mut ny, nw, mut nh] = if single_rotated {
+                let [mut nx, mut ny, mut nw, mut nh] = if single_rotated {
                     [new_box.x, new_box.y, new_box.w, new_box.h].map(f64::from)
                 } else {
                     let item_min_w = if item.kind == SpatialItemKind::Note {
@@ -91,7 +88,33 @@ impl PlaygroundView {
                     ]
                 };
                 let mut pre_fold_height = None;
-                if item.kind == SpatialItemKind::SurfaceBlock
+                let mut new_scale = None;
+                if item.kind == SpatialItemKind::SurfaceCard
+                    && let Some(flavour) = item.flavour.as_deref()
+                {
+                    let proposed = WorldRect::new(nx as f32, ny as f32, nw as f32, nh as f32);
+                    let (resolved_rect, resolved_scale) = resolve_card_resize(
+                        surface_cards,
+                        &item.id,
+                        flavour,
+                        handle,
+                        shift,
+                        item.rect,
+                        item.scale,
+                        proposed,
+                        if single_item { rotate_deg } else { 0.0 },
+                        !single_item,
+                    );
+                    nx = f64::from(resolved_rect.x);
+                    ny = f64::from(resolved_rect.y);
+                    nw = f64::from(resolved_rect.w);
+                    nh = f64::from(resolved_rect.h);
+                    if let Some(scale) = resolved_scale
+                        && (scale - item.scale).abs() > 1e-5
+                    {
+                        new_scale = Some(scale);
+                    }
+                } else if item.kind == SpatialItemKind::SurfaceBlock
                     && let Some(node) = snapshot.and_then(|snap| snap.block(&item.id))
                     && matches!(node.content, BlockContent::EmbedSyncedDoc { .. })
                 {
@@ -111,11 +134,26 @@ impl PlaygroundView {
                         pre_fold_height = Some(if folded { f64::from(item.rect.h) } else { 0.0 });
                     }
                 }
-                (item, [nx, ny, nw, nh], pre_fold_height)
+                (item, [nx, ny, nw, nh], pre_fold_height, new_scale)
             })
             .collect();
-        let only_xywh = resized.iter().all(|(item, _, pre_fold_height)| {
+        let unchanged = resized
+            .iter()
+            .all(|(item, [nx, ny, nw, nh], pre_fold, new_scale)| {
+                pre_fold.is_none()
+                    && new_scale.is_none()
+                    && (*nx - f64::from(item.rect.x)).abs() < 0.5
+                    && (*ny - f64::from(item.rect.y)).abs() < 0.5
+                    && (*nw - f64::from(item.rect.w)).abs() < 0.5
+                    && (*nh - f64::from(item.rect.h)).abs() < 0.5
+            });
+        if unchanged {
+            cx.notify();
+            return;
+        }
+        let only_xywh = resized.iter().all(|(item, _, pre_fold_height, new_scale)| {
             pre_fold_height.is_none()
+                && new_scale.is_none()
                 && match item.kind {
                     SpatialItemKind::Connector
                     | SpatialItemKind::Brush
@@ -127,7 +165,7 @@ impl PlaygroundView {
         });
         let writes = only_xywh
             .then(|| {
-                direct_xywh_writes(resized.iter().map(|(item, xywh, _)| {
+                direct_xywh_writes(resized.iter().map(|(item, xywh, _, _)| {
                     (
                         item.kind,
                         item.surface_id.as_deref(),
@@ -147,13 +185,21 @@ impl PlaygroundView {
             let snapshot = self.snapshot.clone();
             self.page_mut().ok().and_then(|page| {
                 page.structural_edit(now_ms, move |page| {
-                    for (item, [nx, ny, nw, nh], pre_fold_height) in resized {
+                    for (item, [nx, ny, nw, nh], pre_fold_height, new_scale) in resized {
                         if item.kind.is_block() {
                             if let Some(height) = pre_fold_height {
                                 page.set_block_prop(
                                     &item.id,
                                     "prop:preFoldHeight",
                                     SessionValue::Any(Any::Float64(height.into())),
+                                    now_ms,
+                                )?;
+                            }
+                            if let Some(scale) = new_scale {
+                                page.set_block_prop(
+                                    &item.id,
+                                    "prop:scale",
+                                    SessionValue::Any(Any::Float64(f64::from(scale).into())),
                                     now_ms,
                                 )?;
                             }
@@ -256,6 +302,8 @@ mod tests {
             surface_id: (!kind.is_block()).then(|| "surf".into()),
             rect: WorldRect::new(x, y, w, h),
             rotate_deg: 0.0,
+            scale: 1.0,
+            flavour: None,
             connector_source: None,
             connector_target: None,
             connector_label_xywh: None,

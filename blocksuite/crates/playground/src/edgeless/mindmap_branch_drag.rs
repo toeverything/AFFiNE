@@ -353,7 +353,8 @@ impl PlaygroundView {
                     .rect;
                 let (dx, dy) = drag.delta();
                 let origin = (painted.x + dx, painted.y + dy);
-                let index = next_spatial_index(&snapshot).ok()?;
+                let index =
+                    next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards).ok()?;
                 let client = self.page()?.client_id();
                 let id = self.edgeless.authoring.next_id("mindmap", client);
                 let seed = (self.edgeless.authoring.next_id_seq as i32)

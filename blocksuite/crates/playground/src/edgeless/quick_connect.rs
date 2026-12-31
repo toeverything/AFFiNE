@@ -124,12 +124,17 @@ impl PlaygroundView {
                 connector_target = Some((c.target.id.clone(), c.target.position));
                 connector_label_xywh = c.label_xywh;
             }
+            let flavour = (item.kind == super::SpatialItemKind::SurfaceCard)
+                .then(|| snapshot.block(&item.id).map(|b| b.flavour.clone()))
+                .flatten();
             out.push(super::DragItemInitial {
                 id: item.id.clone(),
                 kind: item.kind,
                 surface_id: item.surface_id.clone(),
                 rect: item.rect,
                 rotate_deg: item.rotate_deg,
+                scale: item.scale,
+                flavour,
                 connector_source,
                 connector_target,
                 connector_label_xywh,
@@ -168,7 +173,7 @@ impl PlaygroundView {
         );
         let snapshot = self.snapshot.clone()?;
         let root_id = snapshot.root.as_ref()?.id.clone();
-        let next_idx = next_spatial_index(&snapshot).ok()?;
+        let next_idx = next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards).ok()?;
         let cid = self.page()?.client_id();
         let note_id = self.edgeless.authoring.next_id("note", cid);
         let para_id = self.edgeless.authoring.next_id("para", cid);
@@ -299,7 +304,8 @@ impl PlaygroundView {
             let Some(snapshot) = self.snapshot.clone() else {
                 return;
             };
-            let Ok(next_idx) = next_spatial_index(&snapshot) else {
+            let Ok(next_idx) = next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards)
+            else {
                 return;
             };
             let Some(cid) = self.page().map(|p| p.client_id()) else {
@@ -400,7 +406,7 @@ impl PlaygroundView {
         if src_shape.radius != 0.0 {
             style.push(("radius", Any::Float64(src_shape.radius.into())));
         }
-        let shape_idx = next_spatial_index(&snapshot).ok()?;
+        let shape_idx = next_spatial_index(&snapshot, &self.edgeless_runtime.surface_cards).ok()?;
         let conn_idx = next_index_after(Some(&shape_idx)).ok()?;
         let cid = self.page()?.client_id();
         let new_shape_id = self.edgeless.authoring.next_id("shape", cid);

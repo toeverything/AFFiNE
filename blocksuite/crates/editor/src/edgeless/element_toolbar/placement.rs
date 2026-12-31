@@ -269,6 +269,7 @@ fn connector_avoidance_obstacles(
             | SpatialItemKind::EdgelessText
             | SpatialItemKind::SurfaceText
             | SpatialItemKind::SurfaceBlock
+            | SpatialItemKind::SurfaceCard
             | SpatialItemKind::Brush
             | SpatialItemKind::Highlighter => {
                 let tl = camera.world_to_screen(point(px(item.rect.x), px(item.rect.y)), origin);

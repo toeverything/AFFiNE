@@ -30,16 +30,21 @@ fn drag_rect_override(rect: WorldRect, dx: f32, dy: f32) -> LiveGeomOverride {
     LiveGeomOverride {
         rect: WorldRect::new(rect.x + dx, rect.y + dy, rect.w, rect.h),
         rotate_deg: None,
+        scale: None,
         delta: (dx, dy),
     }
 }
 
 #[derive(Clone, Copy)]
 struct ResizeTransform {
+    handle: HandleKind,
+    shift: bool,
+    rotate_deg: f32,
     initial_box: WorldRect,
     new_box: WorldRect,
     sx: f32,
     sy: f32,
+    single_item: bool,
     single_rotated: bool,
 }
 
@@ -82,15 +87,25 @@ impl ResizeTransform {
             1.0
         };
         Self {
+            handle,
+            shift,
+            rotate_deg,
             initial_box,
             new_box,
             sx,
             sy,
+            single_item: initial_len == 1,
             single_rotated: initial_len == 1 && rotate_deg.abs() > 1e-3,
         }
     }
 
-    fn override_for(self, rect: WorldRect, kind: SpatialItemKind) -> LiveGeomOverride {
+    fn override_for(
+        self,
+        item: &super::DragItemInitial,
+        surface_cards: &super::SurfaceCardRegistry,
+    ) -> LiveGeomOverride {
+        let rect = item.rect;
+        let kind = item.kind;
         let (nx, ny, nw, nh) = if self.single_rotated {
             (
                 self.new_box.x,
@@ -110,9 +125,37 @@ impl ResizeTransform {
             let nh = (rect.h * self.sy).max(16.0);
             (nx, ny, nw, nh)
         };
+        let proposed = WorldRect::new(nx, ny, nw, nh);
+        if kind == SpatialItemKind::SurfaceCard
+            && let Some(flavour) = item.flavour.as_deref()
+        {
+            let (resolved_rect, resolved_scale) = super::resolve_card_resize(
+                surface_cards,
+                &item.id,
+                flavour,
+                self.handle,
+                self.shift,
+                rect,
+                item.scale,
+                proposed,
+                if self.single_item {
+                    self.rotate_deg
+                } else {
+                    0.0
+                },
+                !self.single_item,
+            );
+            return LiveGeomOverride {
+                rect: resolved_rect,
+                rotate_deg: None,
+                scale: resolved_scale,
+                delta: (0.0, 0.0),
+            };
+        }
         LiveGeomOverride {
-            rect: WorldRect::new(nx, ny, nw, nh),
+            rect: proposed,
             rotate_deg: None,
+            scale: None,
             delta: (0.0, 0.0),
         }
     }
@@ -143,6 +186,7 @@ impl LiveOverrideHeader {
                     .map(|(_, _, rect, _)| LiveGeomOverride {
                         rect: *rect,
                         rotate_deg: None,
+                        scale: None,
                         delta: (0., 0.),
                     })
             }
@@ -153,7 +197,7 @@ impl LiveOverrideHeader {
                 initial
                     .iter()
                     .rfind(|item| item.id == id)
-                    .map(|item| tx.override_for(item.rect, item.kind))
+                    .map(|item| tx.override_for(item, &state.surface_cards))
             }
             Self::Rotate { rect, rotate_deg } => {
                 let Some(EdgelessGesture::RotateSelection { id: target_id, .. }) = &state.gesture
@@ -163,6 +207,7 @@ impl LiveOverrideHeader {
                 (target_id == id).then_some(LiveGeomOverride {
                     rect: *rect,
                     rotate_deg: Some(*rotate_deg),
+                    scale: None,
                     delta: (0.0, 0.0),
                 })
             }
@@ -210,6 +255,9 @@ impl Default for EdgelessAuthoringState {
             note_slicer: None,
             link_picker: None,
             image_ids: BTreeSet::new(),
+            rotatable_card_ids: BTreeSet::new(),
+            surface_cards: Rc::default(),
+            surface_cards_readonly: false,
             hovered_item: None,
             stationary_mindmap_nodes: Vec::new(),
             mindmap_branches: super::MindmapBranches::default(),
@@ -354,6 +402,7 @@ impl EdgelessAuthoringState {
                             LiveGeomOverride {
                                 rect: *rect,
                                 rotate_deg: None,
+                                scale: None,
                                 delta: (0., 0.),
                             },
                         )
@@ -390,7 +439,7 @@ impl EdgelessAuthoringState {
                     initial.len(),
                     initial
                         .iter()
-                        .map(|item| (item.id.as_str(), tx.override_for(item.rect, item.kind))),
+                        .map(|item| (item.id.as_str(), tx.override_for(item, &self.surface_cards))),
                 );
             }
             Some(EdgelessGesture::RotateSelection {
@@ -403,6 +452,7 @@ impl EdgelessAuthoringState {
                 let ov = LiveGeomOverride {
                     rect: info.rect,
                     rotate_deg: Some(*current_rotate as f32),
+                    scale: None,
                     delta: (0.0, 0.0),
                 };
                 update_or_rebuild_overrides(out, 1, std::iter::once((id.as_str(), ov)));
@@ -416,6 +466,7 @@ impl EdgelessAuthoringState {
                     let ov = LiveGeomOverride {
                         rect,
                         rotate_deg: None,
+                        scale: None,
                         delta: (0.0, 0.0),
                     };
                     update_or_rebuild_overrides(out, 1, std::iter::once((id, ov)));
@@ -712,6 +763,8 @@ mod tests {
             surface_id: item.surface_id.clone(),
             rect: item.rect,
             rotate_deg: item.rotate_deg,
+            scale: item.scale,
+            flavour: None,
             connector_source: None,
             connector_target: None,
             connector_label_xywh: None,

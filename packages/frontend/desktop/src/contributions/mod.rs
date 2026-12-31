@@ -18,6 +18,9 @@ mod preferences_store;
 mod registry;
 mod server_features;
 mod settings_slots;
+mod surface_cards;
+#[cfg(test)]
+mod surface_cards_tests;
 pub use server_features::ShellServerFeatures;
 pub(crate) use settings_slots::CachedSettingsSection;
 pub use settings_slots::{
@@ -51,9 +54,17 @@ pub use editor_handle::{EditorError, EditorHandle, RasterizedCanvasImage, ShellE
 pub use file_dialog::{SaveFileOutcome, ShellFileDialog};
 pub(crate) use navigation::render_corner_widget;
 pub use navigation::{CornerState, CornerWidget, ShellNavigation, ShellOpenMode};
-pub use playground::{EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit};
+pub use playground::{
+    EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit,
+    edgeless::{
+        PreparedSurfaceCard, SurfaceCardAction, SurfaceCardActionDispatch,
+        SurfaceCardPrepareContext, SurfaceCardRegistrationError, SurfaceCardRegistrationErrorKind,
+        SurfaceCardRegistry, SurfaceCardRenderer, SurfaceCardResizeInput, SurfaceCardResizeOutput,
+    },
+};
 pub use preferences_store::ShellPreferencesStore;
 pub(crate) use registry::Contributions;
+pub use surface_cards::{SurfaceCardActionCallback, SurfaceCardActionEvent};
 pub use text_catalogs::{TextCatalog, register_text_catalog};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use text_catalogs::{install_pool_key, missing_pool_keys};
@@ -317,6 +328,37 @@ impl WindowContributions<'_> {
     pub fn editors(&self) -> ShellEditors {
         let contributions = &self.shell.contributions;
         ShellEditors::new(contributions.shell.clone(), contributions.live.clone())
+    }
+
+    /// Register a domain-neutral Edgeless surface card renderer for `flavour`.
+    pub fn register_surface_card_renderer(
+        &mut self,
+        flavour: impl Into<String>,
+        renderer: Rc<dyn SurfaceCardRenderer>,
+    ) -> Result<(), SurfaceCardRegistrationError> {
+        let mut next = (*self.shell.contributions.surface_cards).clone();
+        next.register(flavour, renderer)?;
+        self.shell.contributions.surface_cards = Rc::new(next);
+        self.shell.contributions.surface_cards_version += 1;
+        Ok(())
+    }
+
+    /// Unregister a previously registered Edgeless surface card renderer.
+    pub fn unregister_surface_card_renderer(&mut self, flavour: &str) -> bool {
+        let mut next = (*self.shell.contributions.surface_cards).clone();
+        if next.unregister(flavour) {
+            self.shell.contributions.surface_cards = Rc::new(next);
+            self.shell.contributions.surface_cards_version += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Install or clear the deferred host callback for Edgeless surface card actions.
+    pub fn set_surface_card_action_handler(&mut self, handler: Option<SurfaceCardActionCallback>) {
+        self.shell.contributions.surface_card_action_handler = handler;
+        self.shell.contributions.surface_cards_version += 1;
     }
 }
 

@@ -310,6 +310,8 @@ fn fractional_drag_matches_fresh_layout_and_keeps_the_shape_label_clipped() {
                     surface_id: item.surface_id.clone(),
                     rect: item.rect,
                     rotate_deg: item.rotate_deg,
+                    scale: item.scale,
+                    flavour: None,
                     connector_source: None,
                     connector_target: None,
                     connector_label_xywh: None,

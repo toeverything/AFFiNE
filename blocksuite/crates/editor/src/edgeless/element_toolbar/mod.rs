@@ -19,6 +19,7 @@ mod summary;
 mod typography;
 pub(super) mod widgets;
 
+use super::is_registered_surface_card;
 pub use media_toolbar::CanvasCardScale;
 pub use more_menu::EdgelessMoreDocActions;
 pub use palettes::{
@@ -268,6 +269,11 @@ pub enum EdgelessElementAction {
     MediaReload,
     MediaInfo,
     HostAction(&'static str),
+    SurfaceCardAction {
+        block_id: String,
+        flavour: String,
+        action_id: String,
+    },
 }
 
 /// Host callback for executing Edgeless element toolbar actions.

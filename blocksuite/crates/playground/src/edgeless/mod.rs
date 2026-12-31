@@ -97,6 +97,9 @@ mod quick_connect;
 mod quick_connect_panel;
 mod remote_presence;
 mod shape_picker;
+#[cfg(test)]
+mod surface_card_slot_tests;
+mod surface_cards;
 mod ungroup_ops;
 
 pub use blocksuite_editor::edgeless::*;
@@ -104,11 +107,13 @@ pub use doc_canvas_view::{DocCanvasView, DocCanvasViewFn};
 pub(crate) use element_toolbar_media_actions::EdgelessHostRuntime;
 pub use present::PRESENTATION_ICON;
 pub(crate) use present::Presentation;
+pub use surface_cards::{SurfaceCardActionDispatch, SurfaceCardActionHandler};
 
 pub(crate) use commands::find_surface_element;
 use commands::{
     find_block, max_spatial_index, next_index_after, next_spatial_index, prev_index_before,
 };
+pub use commands::{max_spatial_index_with, min_spatial_index_with};
 
 impl crate::PlaygroundView {
     fn hit_edgeless_text(
@@ -238,6 +243,8 @@ impl crate::PlaygroundView {
     pub(crate) fn new_document_canvas(&self) -> EdgelessCanvasState {
         let mut canvas = EdgelessCanvasState::new();
         canvas.set_note_font_family(self.editor_typography.custom_family().cloned());
+        canvas.set_surface_cards(std::rc::Rc::clone(&self.edgeless_runtime.surface_cards));
+        canvas.set_surface_cards_readonly(self.is_edgeless_write_readonly());
         canvas
     }
 
@@ -323,7 +330,7 @@ impl crate::PlaygroundView {
         let Ok(next_idx) = self
             .snapshot
             .as_deref()
-            .map(next_spatial_index)
+            .map(|s| next_spatial_index(s, &self.edgeless_runtime.surface_cards))
             .unwrap_or_else(|| next_index_after(None))
         else {
             return;

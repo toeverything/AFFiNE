@@ -44,6 +44,23 @@ impl EditorHandle {
         }))
     }
 
+    /// Select the existing visible Edgeless canvas items in `element_ids` without moving the
+    /// camera. Shares preflight guards with [`Self::edgeless_select_and_focus`].
+    pub fn edgeless_select_only(
+        &self,
+        element_ids: &[String],
+        cx: &mut App,
+    ) -> Result<bool, EditorError> {
+        if self.editors.live.borrow().rendering.get() {
+            return Err(EditorError::Stale);
+        }
+        if self.selection_snapshot(cx)?.composing {
+            return Err(EditorError::Composing);
+        }
+        let (view, _) = self.view(cx)?;
+        Ok(view.update(cx, |view, cx| view.edgeless_select_only(element_ids, cx)))
+    }
+
     /// Offscreen-rasterize Edgeless `element_ids` to PNG without mutating camera, selection,
     /// inline editing, or clipboard.
     ///

@@ -267,6 +267,8 @@ impl PlaygroundView {
                         surface_id: i.surface_id.clone(),
                         rect: i.rect,
                         rotate_deg: i.rotate_deg,
+                        scale: i.scale,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,

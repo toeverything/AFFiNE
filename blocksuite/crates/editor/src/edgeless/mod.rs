@@ -34,6 +34,7 @@ mod scene_headers;
 mod scene_surfaces;
 mod scene_surfaces_patch;
 mod snap_guides;
+mod surface_card;
 mod text_block;
 mod toolbar;
 
@@ -50,9 +51,10 @@ pub use canvas::{
     EDGELESS_TEXT_BLOCK_MIN_HEIGHT, EDGELESS_TEXT_BLOCK_MIN_WIDTH, EDGELESS_TEXT_LINE_HEIGHT,
     EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, EdgelessRenderInput,
     NOTE_CARD_PADDING, NOTE_MIN_HEIGHT, NOTE_MIN_WIDTH, canvas_caption_shift,
-    embed_synced_pre_fold_height, note_border_radius, note_border_style, note_collapse,
-    note_collapsed_height, note_scale, note_shadow_type, prop_bool, prop_f32,
-    resolve_edgeless_color, rotated_bounds, spatial_blocks, world_bounds, world_rect,
+    embed_synced_pre_fold_height, is_registered_surface_card, note_border_radius,
+    note_border_style, note_collapse, note_collapsed_height, note_scale, note_shadow_type,
+    prop_bool, prop_f32, resolve_edgeless_color, rotated_bounds, spatial_blocks,
+    spatial_blocks_with, world_bounds, world_rect,
 };
 
 impl EdgelessCanvasState {
@@ -61,6 +63,7 @@ impl EdgelessCanvasState {
         self.note_flows.clear();
         self.text_flows.clear();
         self.surface_block_flows.clear();
+        self.surface_card_cache.clear();
         self.frame_headers.clear();
         self.prepared_scene = None;
         self.group_order = None;
@@ -130,6 +133,12 @@ pub use snap_guides::{
     EDGELESS_SNAP_THRESHOLD_PX, EdgelessSnapResult, SnapGuideLine,
     compute_drag_selection_snap_delta, compute_edgeless_drag_snap, format_rotation_hud,
     format_size_hud,
+};
+pub use surface_card::{
+    PreparedSurfaceCard, SurfaceCardAction, SurfaceCardPaintFn, SurfaceCardPrepareContext,
+    SurfaceCardRegistrationError, SurfaceCardRegistrationErrorKind, SurfaceCardRegistry,
+    SurfaceCardRenderer, SurfaceCardResizeInput, SurfaceCardResizeOutput, anchor_clamped_rect,
+    is_builtin_block_flavour, resolve_card_resize,
 };
 pub(crate) use text_block::{EdgelessTextGeometry, paint_edgeless_text_blocks};
 pub use toolbar::{

@@ -458,6 +458,7 @@ pub(super) struct CachedSpatialSceneKey {
     pub(super) members_rev: u64,
     pub(super) preedit_nonce: u64,
     pub(super) direction: ui::Direction,
+    pub(super) locale: ui_i18n::Locale,
     pub(super) form_factor: crate::block_flow::FormFactor,
     pub(super) utc_offset_minutes: i32,
     pub(super) local_collapsed_sig: u64,
@@ -465,6 +466,8 @@ pub(super) struct CachedSpatialSceneKey {
     pub(super) selection_len: usize,
     pub(super) selection_sig: u64,
     pub(super) note_database_rev_sig: u64,
+    pub(super) surface_cards_rev: u64,
+    pub(super) surface_cards_readonly: bool,
     pub(super) enable_advanced_block_visibility: bool,
     pub(super) font_cache_key: (u64, usize),
     pub(super) scale_factor_bits: u32,
@@ -575,6 +578,17 @@ fn hash_block_sig(h: &mut u64, node: &BlockNode) {
             if let Some(xywh) = node.props.get("prop:xywh").and_then(|v| v.as_str()) {
                 hash_bytes(h, xywh.as_bytes());
             }
+            if let Some(scale) = node.props.get("prop:scale").and_then(|v| v.as_f64()) {
+                hash_u64(h, scale.to_bits());
+            }
+            if matches!(node.content, BlockContent::Unknown(_)) {
+                for (k, v) in &node.props {
+                    if !k.starts_with("sys:") {
+                        hash_bytes(h, k.as_bytes());
+                        hash_bytes(h, v.to_string().as_bytes());
+                    }
+                }
+            }
         }
     }
 }
@@ -633,6 +647,7 @@ pub(super) fn build_scene_key(
         members_rev: input.doc_directory.map_or(0, |d| d.members_revision()),
         preedit_nonce: input.preedit_nonce,
         direction: input.direction,
+        locale: input.locale,
         form_factor: input.form_factor,
         utc_offset_minutes: input.utc_offset_minutes,
         local_collapsed_sig,
@@ -640,6 +655,8 @@ pub(super) fn build_scene_key(
         selection_len: state.authoring.selection.len(),
         selection_sig,
         note_database_rev_sig,
+        surface_cards_rev: state.surface_cards.combined_revision(),
+        surface_cards_readonly: state.surface_cards_readonly,
         enable_advanced_block_visibility: state.enable_advanced_block_visibility,
         font_cache_key: window.text_system().font_cache_key(),
         scale_factor_bits: window.scale_factor().to_bits(),

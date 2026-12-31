@@ -5,13 +5,16 @@ use serde_json::Value as JsonValue;
 
 use crate::{
     block_flow::{CAPTION_GAP, FlowBlock, FlowLayout},
-    edgeless::CanvasCardScale,
+    edgeless::{
+        CanvasCardScale, PreparedSurfaceCard, SurfaceCardPrepareContext,
+        surface_card::SurfaceCardCacheKey,
+    },
     theme::Palette,
 };
 
 use super::{
-    CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, WorldRect, parse_xywh, prop_f32,
-    rotated_bounds,
+    CachedNoteFlow, EdgelessCanvasState, EdgelessRenderInput, WorldRect,
+    is_registered_surface_card, parse_xywh, prop_f32, rotated_bounds,
 };
 
 pub const EMBED_SYNCED_HEADER_HEIGHT: f32 = 48.0;
@@ -47,8 +50,30 @@ impl SyncedDocCard {
     }
 }
 
+/// Body payload for a [`PaintSurfaceBlock`]: either a built-in `BlockFlow` card/embed or a
+/// registered custom [`PreparedSurfaceCard`].
+pub(in crate::edgeless) enum SurfaceBlockBody {
+    Flow {
+        layout: Rc<FlowLayout>,
+        synced_doc: Option<SyncedDocCard>,
+    },
+    Card(Rc<PreparedSurfaceCard>),
+}
+
+impl SurfaceBlockBody {
+    pub(in crate::edgeless) fn clone_body(&self) -> Self {
+        match self {
+            Self::Flow { layout, synced_doc } => Self::Flow {
+                layout: Rc::clone(layout),
+                synced_doc: synced_doc.as_ref().map(|c| SyncedDocCard { ..*c }),
+            },
+            Self::Card(card) => Self::Card(Rc::clone(card)),
+        }
+    }
+}
+
 /// Resolved surface-parented block (`image`, `embed-linked-doc`, `embed-synced-doc`,
-/// `ExternalEmbed`) with its cached `FlowLayout` and rotation/scale.
+/// `ExternalEmbed`, or registered custom surface card) with its cached body and rotation/scale.
 pub(in crate::edgeless) struct PaintSurfaceBlock {
     pub(in crate::edgeless) world_aabb: WorldRect,
     pub(in crate::edgeless) id: String,
@@ -56,8 +81,7 @@ pub(in crate::edgeless) struct PaintSurfaceBlock {
     pub(in crate::edgeless) rect: WorldRect,
     pub(in crate::edgeless) scale: f32,
     pub(in crate::edgeless) rotate_deg: f32,
-    pub(in crate::edgeless) layout: Rc<FlowLayout>,
-    pub(in crate::edgeless) synced_doc: Option<SyncedDocCard>,
+    pub(in crate::edgeless) body: SurfaceBlockBody,
 }
 
 /// Unscaled vertical shift that moves `block`'s caption slot from its flow position to
@@ -72,18 +96,104 @@ pub(in crate::edgeless) fn prepare_surface_block(
     state: &mut EdgelessCanvasState,
     child: &BlockNode,
     input: &EdgelessRenderInput<'_>,
-    live_override: Option<(WorldRect, Option<f32>)>,
+    live_override: Option<(WorldRect, Option<f32>, Option<f32>)>,
     window: &ui::Window,
 ) -> Option<PaintSurfaceBlock> {
     let xywh = child.props.get("prop:xywh").and_then(JsonValue::as_str)?;
     let mut rect = parse_xywh(xywh)?;
+    if is_registered_surface_card(child, &state.surface_cards)
+        && let Some(renderer) = state.surface_cards.get(&child.flavour).cloned()
+    {
+        let mut scale = prop_f32(child, "prop:scale", 1.0).clamp(0.1, 10.0);
+        let mut rotate_deg = if renderer.rotatable() {
+            prop_f32(child, "prop:rotate", 0.0)
+        } else {
+            0.0
+        };
+        if let Some((ov_rect, ov_rot, ov_scale)) = live_override {
+            rect = ov_rect;
+            if let Some(s) = ov_scale
+                && s.is_finite()
+                && s > 0.0
+            {
+                scale = s;
+            }
+            if renderer.rotatable()
+                && let Some(r) = ov_rot
+            {
+                rotate_deg = r;
+            }
+        }
+        if !rect.w.is_finite()
+            || !rect.h.is_finite()
+            || rect.w <= 0.0
+            || rect.h <= 0.0
+            || !scale.is_finite()
+            || scale <= 0.0
+        {
+            return None;
+        }
+        let logical_w = (rect.w / scale).max(1.0);
+        let logical_h = (rect.h / scale).max(1.0);
+        let key = SurfaceCardCacheKey {
+            registry_gen: state.surface_cards.generation(),
+            renderer_rev: renderer.revision(),
+            doc_rev: input.doc_rev,
+            logical_w_bits: logical_w.to_bits(),
+            logical_h_bits: logical_h.to_bits(),
+            scale_bits: scale.to_bits(),
+            theme: input.theme,
+            env_rev: input.env_rev,
+            font_cache_key: window.text_system().font_cache_key(),
+            scale_factor_bits: window.scale_factor().to_bits(),
+            direction: input.direction,
+            locale: input.locale,
+            readonly: state.surface_cards_readonly,
+        };
+        let card = match state.surface_card_cache.get(&child.id) {
+            Some((cached_key, cached_card)) if *cached_key == key => Rc::clone(cached_card),
+            _ => {
+                let ctx = SurfaceCardPrepareContext {
+                    block: child,
+                    logical_width: logical_w,
+                    logical_height: logical_h,
+                    scale,
+                    theme: input.theme,
+                    palette: input.palette,
+                    direction: input.direction,
+                    locale: input.locale,
+                    readonly: state.surface_cards_readonly,
+                };
+                let prepared = Rc::new(renderer.prepare(&ctx, window));
+                state
+                    .surface_card_cache
+                    .insert(child.id.clone(), (key, Rc::clone(&prepared)));
+                prepared
+            }
+        };
+        let index = child
+            .props
+            .get("prop:index")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("a0")
+            .to_string();
+        return Some(PaintSurfaceBlock {
+            world_aabb: rotated_bounds(rect, rotate_deg),
+            id: child.id.clone(),
+            index,
+            rect,
+            scale,
+            rotate_deg,
+            body: SurfaceBlockBody::Card(card),
+        });
+    }
     let card_scale = CanvasCardScale::for_block(child);
     let mut scale = card_scale
         .and_then(CanvasCardScale::stored_render_scale)
         .unwrap_or_else(|| prop_f32(child, "prop:scale", 1.0).clamp(0.1, 10.0));
     let mut rotate_deg = prop_f32(child, "prop:rotate", 0.0);
     let mut synced_doc = SyncedDocCard::for_block(child, input.palette);
-    if let Some((ov_rect, ov_rot)) = live_override {
+    if let Some((ov_rect, ov_rot, _)) = live_override {
         let previous_height = rect.h;
         rect = ov_rect;
         if let Some(card) = &mut synced_doc {
@@ -178,7 +288,6 @@ pub(in crate::edgeless) fn prepare_surface_block(
         rect,
         scale,
         rotate_deg,
-        layout,
-        synced_doc,
+        body: SurfaceBlockBody::Flow { layout, synced_doc },
     })
 }

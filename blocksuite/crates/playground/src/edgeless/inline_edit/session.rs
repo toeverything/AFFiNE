@@ -364,6 +364,9 @@ impl PlaygroundView {
                 self.dispatch_overlay(event, window, cx);
                 true
             }
+            SpatialItemKind::SurfaceCard => {
+                self.try_dispatch_surface_card_dblclick(item_id, window, cx)
+            }
             SpatialItemKind::Frame => {
                 let initial = find_block(&snapshot, item_id)
                     .and_then(|n| match &n.content {

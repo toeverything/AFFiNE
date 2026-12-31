@@ -62,6 +62,16 @@ impl EdgelessElementToolbarHost for PlaygroundView {
             self.dispatch_edgeless_host_action(id, cx);
             return;
         }
+        if let EdgelessElementAction::SurfaceCardAction {
+            block_id,
+            flavour,
+            action_id,
+        } = action
+        {
+            self.dismiss_edgeless_element_popovers();
+            self.dispatch_surface_card_action_deferred(&block_id, &flavour, &action_id, window, cx);
+            return;
+        }
         if matches!(action, EdgelessElementAction::CopyAsImage) {
             self.edgeless_copy_as_image(window, cx);
             return;

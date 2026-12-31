@@ -19,8 +19,8 @@ use crate::{
 use super::{
     EdgelessAuthoringState, EdgelessCanvasState, EdgelessRenderInput, Layers, LiveGeomOverride,
     PaintEdgelessText, PaintFrame, PaintItem, PaintNote, PaintSurfaceBlock, SpatialItemInfo,
-    SpatialItemKind, WorldRect, is_spatial_surface_block, parse_xywh, prop_bool, spatial_blocks,
-    world_bounds, world_rect,
+    SpatialItemKind, SurfaceCardRegistry, WorldRect, is_registered_surface_card,
+    is_spatial_surface_block, parse_xywh, prop_bool, spatial_blocks_with, world_bounds, world_rect,
 };
 
 thread_local! {
@@ -42,7 +42,7 @@ pub(super) struct GroupTitleMeta {
 }
 
 pub(super) struct CachedSurfaces {
-    pub(super) key: (u64, PlaygroundTheme, u64),
+    pub(super) key: (u64, PlaygroundTheme, u64, u64),
     pub(super) doc_id: String,
     pub(super) external: BTreeMap<String, WorldBounds>,
     pub(super) layouts: Rc<[SurfaceLayout]>,
@@ -81,7 +81,7 @@ pub(super) struct SpatialSceneSlices<'a> {
     pub(super) notes: &'a [PaintNote],
     pub(super) texts: &'a [PaintEdgelessText],
     pub(super) surface_blocks: &'a [PaintSurfaceBlock],
-    pub(super) surface_block_flags: &'a [(&'a str, bool, bool)],
+    pub(super) surface_block_flags: &'a [(&'a str, bool, bool, bool, bool)],
     pub(super) spatial_order: Option<&'a [PaintItem]>,
 }
 
@@ -90,7 +90,12 @@ pub(super) fn surfaces_key_matches(
     input: &EdgelessRenderInput<'_>,
     has_live_overrides: bool,
 ) -> bool {
-    let key = (input.doc_rev, input.theme, input.env_rev);
+    let key = (
+        input.doc_rev,
+        input.theme,
+        input.env_rev,
+        state.surface_cards.combined_revision(),
+    );
     state.surfaces.as_ref().is_some_and(|cached| {
         cached.key == key && !has_live_overrides && cached.doc_id == input.snapshot.doc_id
     })
@@ -280,7 +285,12 @@ pub(super) fn resolve_surfaces_and_items(
     live_overrides: &BTreeMap<String, LiveGeomOverride>,
     slices: &SpatialSceneSlices<'_>,
 ) -> ResolvedSurfaces {
-    let key = (input.doc_rev, input.theme, input.env_rev);
+    let key = (
+        input.doc_rev,
+        input.theme,
+        input.env_rev,
+        state.surface_cards.combined_revision(),
+    );
     let zoom = state.camera.zoom.max(0.1);
     let has_live_overrides = !live_overrides.is_empty();
     let spatial_counts = [
@@ -408,7 +418,8 @@ pub(super) fn resolve_surfaces_and_items(
             let spatial_items: &[PaintItem] = match slices.spatial_order {
                 Some(items) => items,
                 None => {
-                    owned_order = items::reconstruct_spatial_order(root, slices);
+                    owned_order =
+                        items::reconstruct_spatial_order(root, &state.surface_cards, slices);
                     &owned_order
                 }
             };
@@ -570,7 +581,7 @@ mod tests {
             .authoring
             .set_painted_items(Rc::clone(&painted_items), Rc::clone(&painted_index_by_id));
         state.surfaces = Some(CachedSurfaces {
-            key: (1, PlaygroundTheme::Light, 1),
+            key: (1, PlaygroundTheme::Light, 1, 0),
             doc_id: "doc-1".into(),
             external: BTreeMap::new(),
             layouts: Rc::from([]),
@@ -1211,6 +1222,8 @@ mod tests {
                                     ..item.rect
                                 },
                                 rotate_deg: item.rotate_deg,
+                                scale: 1.0,
+                                flavour: None,
                                 connector_source: None,
                                 connector_target: None,
                                 connector_label_xywh: None,
@@ -1615,6 +1628,8 @@ mod tests {
                         surface_id: s1_item.surface_id,
                         rect: s1_item.rect,
                         rotate_deg: s1_item.rotate_deg,
+                        scale: 1.0,
+                        flavour: None,
                         connector_source: None,
                         connector_target: None,
                         connector_label_xywh: None,
@@ -2135,6 +2150,8 @@ mod tests {
                             surface_id: s2_item.surface_id,
                             rect: s2_item.rect,
                             rotate_deg: s2_item.rotate_deg,
+                            scale: 1.0,
+                            flavour: None,
                             connector_source: None,
                             connector_target: None,
                             connector_label_xywh: None,

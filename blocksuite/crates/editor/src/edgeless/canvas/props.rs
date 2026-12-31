@@ -9,7 +9,10 @@ use blocksuite_playground_doc::read::{BlockContent, BlockNode, NoteDisplayMode, 
 use serde_json::Value as JsonValue;
 use ui::{BorderStyle, Hsla};
 
-use crate::{edgeless::parse_xywh, theme::PlaygroundTheme};
+use crate::{
+    edgeless::{SurfaceCardRegistry, parse_xywh},
+    theme::PlaygroundTheme,
+};
 
 use super::{CARD_RADIUS, embed_synced_pre_fold_height};
 
@@ -155,8 +158,59 @@ pub(in crate::edgeless) fn is_spatial_surface_block(node: &BlockNode) -> bool {
         .is_some()
 }
 
-/// Collect spatial blocks (`Frame`, Edgeless-visible `Note`, `EdgelessText`, and positioned
-/// surface embed/image blocks) from `root.children` and any `BlockContent::Surface`'s children.
+/// Whether `node` is an eligible registered custom surface card leaf block.
+///
+/// Callers must only invoke this on direct children of `BlockContent::Surface` under the current
+/// page root (never on `affine:page` direct children, `affine:note` children, or detached blocks).
+pub fn is_registered_surface_card(node: &BlockNode, surface_cards: &SurfaceCardRegistry) -> bool {
+    if !matches!(node.content, BlockContent::Unknown(_))
+        || !node.children.is_empty()
+        || !surface_cards.contains(&node.flavour)
+    {
+        return false;
+    }
+    let Some(rect) = node
+        .props
+        .get("prop:xywh")
+        .and_then(JsonValue::as_str)
+        .and_then(parse_xywh)
+    else {
+        return false;
+    };
+    if !rect.w.is_finite() || !rect.h.is_finite() || rect.w <= 0.0 || rect.h <= 0.0 {
+        return false;
+    }
+    match node.props.get("prop:scale") {
+        None => true,
+        Some(v) => v.as_f64().is_some_and(|s| s.is_finite() && s > 0.0),
+    }
+}
+
+/// Collect spatial blocks (`Frame`, Edgeless-visible `Note`, `EdgelessText`, positioned surface
+/// embed/image blocks, and registered `affine:surface`-direct surface card leaf blocks).
+pub fn spatial_blocks_with<'a>(
+    root: &'a BlockNode,
+    surface_cards: &SurfaceCardRegistry,
+) -> Vec<&'a BlockNode> {
+    let mut out = Vec::new();
+    for child in &root.children {
+        match &child.content {
+            BlockContent::Surface { .. } => {
+                for sub in &child.children {
+                    if is_spatial_block(sub) || is_registered_surface_card(sub, surface_cards) {
+                        out.push(sub);
+                    }
+                }
+            }
+            _ if is_spatial_block(child) => out.push(child),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Collect built-in spatial blocks (`Frame`, Edgeless-visible `Note`, `EdgelessText`, and
+/// positioned surface embed/image blocks) from `root.children` and `BlockContent::Surface` children.
 pub fn spatial_blocks(root: &BlockNode) -> Vec<&BlockNode> {
     let mut out = Vec::new();
     for child in &root.children {

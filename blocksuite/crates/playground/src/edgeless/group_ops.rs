@@ -16,9 +16,7 @@ use y_octo::{Any, SessionValue};
 use crate::PlaygroundView;
 
 use super::{
-    EdgelessTool, SpatialItemInfo, SpatialItemKind,
-    commands::min_spatial_index,
-    max_spatial_index,
+    EdgelessTool, SpatialItemInfo, SpatialItemKind, max_spatial_index_with, min_spatial_index_with,
     mindmap_ops::{MindmapDeletePlan, plan_mindmap_deletes},
     next_index_after, next_spatial_index, prev_index_before,
 };
@@ -211,7 +209,7 @@ impl PlaygroundView {
         let Ok(next_idx) = self
             .snapshot
             .as_deref()
-            .map(next_spatial_index)
+            .map(|s| next_spatial_index(s, &self.edgeless_runtime.surface_cards))
             .unwrap_or_else(|| next_index_after(None))
         else {
             return false;
@@ -280,7 +278,7 @@ impl PlaygroundView {
         let Ok(next_idx) = self
             .snapshot
             .as_deref()
-            .map(next_spatial_index)
+            .map(|s| next_spatial_index(s, &self.edgeless_runtime.surface_cards))
             .unwrap_or_else(|| next_index_after(None))
         else {
             return false;
@@ -503,9 +501,9 @@ impl PlaygroundView {
             return;
         };
         let mut cursor = if bring_to_front {
-            max_spatial_index(&snapshot)
+            max_spatial_index_with(&snapshot, &self.edgeless_runtime.surface_cards)
         } else {
-            min_spatial_index(&snapshot)
+            min_spatial_index_with(&snapshot, &self.edgeless_runtime.surface_cards)
         };
         let selected: Vec<SpatialItemInfo> = self
             .edgeless

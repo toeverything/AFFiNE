@@ -76,54 +76,80 @@ impl PaintSurfaceBlock {
                 px((self.rect.h / self.scale).max(1.0)),
             ),
         );
-        window.with_paint_transformation(transform, |window| {
-            let (inset_x, inset_y) = if let Some(card) = &self.synced_doc {
-                window.paint_quad(ui::quad(
-                    clip,
-                    Corners::all(px(8.0)),
-                    card.background,
-                    Edges::all(px(1.0)),
-                    card.border,
-                    BorderStyle::Solid,
-                ));
-                (
-                    super::SyncedDocCard::BODY_PADDING,
-                    if card.folded {
-                        f32::from(clip.size.height)
-                    } else {
-                        super::EMBED_SYNCED_HEADER_HEIGHT
-                    },
-                )
-            } else {
-                (0.0, 0.0)
-            };
-            if inset_y < f32::from(clip.size.height) {
+        window.with_paint_transformation(transform, |window| match &self.body {
+            super::SurfaceBlockBody::Card(card) => {
+                let corners = Corners::all(card.corner_radius);
+                if !card.shadows.is_empty() {
+                    window.paint_drop_shadows(clip, corners, &card.shadows);
+                }
+                if card.background.is_some() || card.border.is_some() {
+                    let bg = card.background.unwrap_or_else(ui::Hsla::transparent_black);
+                    let (bw, bc) = card
+                        .border
+                        .unwrap_or((px(0.0), ui::Hsla::transparent_black()));
+                    window.paint_quad(ui::quad(
+                        clip,
+                        corners,
+                        bg,
+                        Edges::all(bw),
+                        bc,
+                        BorderStyle::Solid,
+                    ));
+                }
                 window.with_local_paint_mask(ContentMask { bounds: clip }, |window| {
-                    for block in &self.layout.blocks {
-                        let mut bp = BlockPaint::default();
-                        bp.audio = audio_paints.and_then(|m| m.get(&block.block_id)).cloned();
-                        block.body.paint_content(
-                            point(
-                                px(self.rect.x + inset_x + block.x),
-                                px(self.rect.y + inset_y),
-                            ),
-                            bp,
-                            window,
-                            cx,
-                        );
-                    }
+                    (card.paint)(clip, window, cx);
                 });
             }
-            for block in &self.layout.blocks {
-                let Some(dy) = super::canvas_caption_shift(block, self.rect.h, self.scale) else {
-                    continue;
+            super::SurfaceBlockBody::Flow { layout, synced_doc } => {
+                let (inset_x, inset_y) = if let Some(card) = synced_doc {
+                    window.paint_quad(ui::quad(
+                        clip,
+                        Corners::all(px(8.0)),
+                        card.background,
+                        Edges::all(px(1.0)),
+                        card.border,
+                        BorderStyle::Solid,
+                    ));
+                    (
+                        super::SyncedDocCard::BODY_PADDING,
+                        if card.folded {
+                            f32::from(clip.size.height)
+                        } else {
+                            super::EMBED_SYNCED_HEADER_HEIGHT
+                        },
+                    )
+                } else {
+                    (0.0, 0.0)
                 };
-                block.body.paint_caption(
-                    point(px(self.rect.x + block.x), px(self.rect.y + block.y + dy)),
-                    BlockPaint::default(),
-                    window,
-                    cx,
-                );
+                if inset_y < f32::from(clip.size.height) {
+                    window.with_local_paint_mask(ContentMask { bounds: clip }, |window| {
+                        for block in &layout.blocks {
+                            let mut bp = BlockPaint::default();
+                            bp.audio = audio_paints.and_then(|m| m.get(&block.block_id)).cloned();
+                            block.body.paint_content(
+                                point(
+                                    px(self.rect.x + inset_x + block.x),
+                                    px(self.rect.y + inset_y),
+                                ),
+                                bp,
+                                window,
+                                cx,
+                            );
+                        }
+                    });
+                }
+                for block in &layout.blocks {
+                    let Some(dy) = super::canvas_caption_shift(block, self.rect.h, self.scale)
+                    else {
+                        continue;
+                    };
+                    block.body.paint_caption(
+                        point(px(self.rect.x + block.x), px(self.rect.y + block.y + dy)),
+                        BlockPaint::default(),
+                        window,
+                        cx,
+                    );
+                }
             }
         });
     }

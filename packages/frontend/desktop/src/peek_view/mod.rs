@@ -548,6 +548,7 @@ impl DesktopShellView {
             window,
             cx,
         );
+        self.sync_peek_surface_cards(cx);
         if peek_entity.is_none() {
             window.focus(&self.focus_handle, cx);
         }
