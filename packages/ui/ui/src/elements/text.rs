@@ -4,7 +4,7 @@ use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, SharedString, Size, TextRun, TextStyle, TooltipId, Window,
-    WrappedLine, WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
+    WrappedLine, WrappedLineLayout, register_tooltip_mouse_handlers, sync_tooltip_on_prepaint,
 };
 use anyhow::Context as _;
 use itertools::Itertools;
@@ -802,7 +802,9 @@ pub struct InteractiveTextState {
     mouse_down_index: Rc<Cell<Option<usize>>>,
     hovered_index: Rc<Cell<Option<usize>>>,
     active_tooltip: Rc<RefCell<Option<ActiveTooltip>>>,
-    long_press_tooltip_active: Rc<Cell<bool>>,
+    tooltip_live_bounds: Rc<Cell<Bounds<Pixels>>>,
+    tooltip_text: SharedString,
+    tooltip_text_layout: Option<Rc<RefCell<TextLayout>>>,
 }
 
 /// InteractiveTest is a wrapper around StyledText that adds mouse interactions.
@@ -897,20 +899,42 @@ impl Element for InteractiveText {
                 let mut interactive_state = interactive_state
                     .map(|interactive_state| interactive_state.unwrap_or_default());
 
-                if let Some(interactive_state) = interactive_state.as_mut() {
-                    if self.tooltip_builder.is_some() {
-                        self.tooltip_id =
-                            set_tooltip_on_window(&interactive_state.active_tooltip, window);
-                    } else {
-                        // If there is no longer a tooltip builder, remove the active tooltip.
-                        interactive_state.long_press_tooltip_active.set(false);
-                        interactive_state.active_tooltip.take();
-                    }
-                }
-
                 self.text
                     .prepaint(None, inspector_id, bounds, state, window, cx);
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                if let Some(interactive_state) = interactive_state.as_mut() {
+                    if self.tooltip_builder.is_some() {
+                        *interactive_state
+                            .tooltip_text_layout
+                            .get_or_insert_with(Default::default)
+                            .borrow_mut() = self.text.layout().clone();
+                        if interactive_state.tooltip_text != self.text.text {
+                            interactive_state.tooltip_text = self.text.text.clone();
+                            if matches!(
+                                interactive_state.active_tooltip.borrow().as_ref(),
+                                Some(
+                                    ActiveTooltip::WaitingForShow { .. }
+                                        | ActiveTooltip::Visible {
+                                            unconfirmed: Some(_),
+                                            ..
+                                        }
+                                )
+                            ) {
+                                interactive_state.active_tooltip.borrow_mut().take();
+                            }
+                        }
+                        self.tooltip_id = sync_tooltip_on_prepaint(
+                            &interactive_state.active_tooltip,
+                            Some(&interactive_state.tooltip_live_bounds),
+                            bounds,
+                            !window.in_hidden_subtree,
+                            Some(&hitbox),
+                            window,
+                        );
+                    } else {
+                        interactive_state.active_tooltip.take();
+                    }
+                }
                 crate::fast::interactive_text::insert_clickable_hitboxes(
                     &mut self.fast_clickable_hitboxes,
                     self.text.layout(),
@@ -937,7 +961,7 @@ impl Element for InteractiveText {
         window.with_element_state::<InteractiveTextState, _>(
             global_id.unwrap(),
             |interactive_state, window| {
-                let interactive_state = interactive_state.unwrap_or_default();
+                let mut interactive_state = interactive_state.unwrap_or_default();
                 if let Some(click_listener) = self.click_listener.take() {
                     crate::fast::interactive_text::set_clickable_cursor(
                         &self.fast_clickable_hitboxes,
@@ -1012,28 +1036,34 @@ impl Element for InteractiveText {
 
                 if let Some(tooltip_builder) = self.tooltip_builder.clone() {
                     let active_tooltip = interactive_state.active_tooltip.clone();
+                    let tooltip_text_layout = interactive_state
+                        .tooltip_text_layout
+                        .get_or_insert_with(|| Rc::new(RefCell::new(text_layout.clone())))
+                        .clone();
                     let build_tooltip = Rc::new({
                         let tooltip_is_hoverable = false;
-                        let text_layout = text_layout.clone();
+                        let text_layout = tooltip_text_layout.clone();
                         move |window: &mut Window, cx: &mut App| {
-                            text_layout
+                            let position = text_layout
+                                .borrow()
                                 .index_for_position(window.mouse_position())
-                                .ok()
-                                .and_then(|position| tooltip_builder(position, window, cx))
+                                .ok()?;
+                            tooltip_builder(position, window, cx)
                                 .map(|view| (view, tooltip_is_hoverable))
                         }
                     });
 
-                    // Use bounds instead of testing hitbox since this is called during prepaint.
+                    // Use live clipped bounds instead of testing hitbox since this is called during prepaint.
                     let check_is_hovered_during_prepaint = Rc::new({
-                        let source_bounds = hitbox.bounds;
-                        let text_layout = text_layout.clone();
+                        let live_bounds = interactive_state.tooltip_live_bounds.clone();
+                        let text_layout = tooltip_text_layout;
                         let pending_mouse_down = interactive_state.mouse_down_index.clone();
                         move |window: &Window| {
                             text_layout
+                                .borrow()
                                 .index_for_position(window.mouse_position())
                                 .is_ok()
-                                && source_bounds.contains(&window.mouse_position())
+                                && live_bounds.get().contains(&window.mouse_position())
                                 && pending_mouse_down.get().is_none()
                         }
                     });
@@ -1054,10 +1084,10 @@ impl Element for InteractiveText {
                     register_tooltip_mouse_handlers(
                         &active_tooltip,
                         self.tooltip_id,
+                        hitbox,
                         build_tooltip,
                         check_is_hovered,
                         check_is_hovered_during_prepaint,
-                        interactive_state.long_press_tooltip_active.clone(),
                         None,
                         window,
                     );

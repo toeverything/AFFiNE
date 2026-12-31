@@ -1905,18 +1905,8 @@ impl Interactivity {
                             .hover_state
                             .get_or_insert_with(Default::default);
                     }
-                    if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
-                        if self.tooltip_builder.is_some() {
-                            self.tooltip_id = set_tooltip_on_window(active_tooltip, window);
-                        } else {
-                            // If there is no longer a tooltip builder, remove the active tooltip.
-                            if let Some(long_press_tooltip_active) =
-                                element_state.long_press_tooltip_active.as_ref()
-                            {
-                                long_press_tooltip_active.set(false);
-                            }
-                            element_state.active_tooltip.take();
-                        }
+                    if self.tooltip_builder.is_none() {
+                        element_state.active_tooltip.take();
                     }
                 }
 
@@ -1925,11 +1915,40 @@ impl Interactivity {
                         window.with_content_mask(
                             style.overflow_mask(bounds, window.rem_size()),
                             |window| {
+                                let prev_hidden = window.in_hidden_subtree;
+                                let is_hidden =
+                                    prev_hidden || style.visibility == Visibility::Hidden;
+                                window.in_hidden_subtree = is_hidden;
                                 let hitbox = if self.should_insert_hitbox(&style, window, cx) {
                                     Some(window.insert_hitbox(bounds, self.hitbox_behavior))
                                 } else {
                                     None
                                 };
+                                if self.tooltip_builder.is_some()
+                                    && let Some(element_state) = element_state.as_mut()
+                                {
+                                    let visible = !is_hidden;
+                                    if let Some(active_tooltip) =
+                                        element_state.active_tooltip.as_ref()
+                                    {
+                                        self.tooltip_id = sync_tooltip_on_prepaint(
+                                            active_tooltip,
+                                            element_state.tooltip_live_bounds.as_ref(),
+                                            bounds,
+                                            visible,
+                                            hitbox.as_ref(),
+                                            window,
+                                        );
+                                    } else if let Some(cell) =
+                                        element_state.tooltip_live_bounds.as_ref()
+                                    {
+                                        cell.set(if visible {
+                                            bounds.intersect(&window.content_mask().bounds)
+                                        } else {
+                                            Bounds::default()
+                                        });
+                                    }
+                                }
 
                                 let (scroll_offset, _scroll_max) =
                                     self.clamp_scroll_position(bounds, &style, window, cx);
@@ -1951,6 +1970,7 @@ impl Interactivity {
                                 let result = window.with_element_opacity(style.opacity, |window| {
                                     f(&style, scroll_offset, hitbox, window, cx)
                                 });
+                                window.in_hidden_subtree = prev_hidden;
                                 (result, element_state)
                             },
                         )
@@ -2810,23 +2830,27 @@ impl Interactivity {
                     .pending_mouse_down
                     .get_or_insert_with(Default::default)
                     .clone();
-                let long_press_tooltip_active = element_state
-                    .long_press_tooltip_active
-                    .get_or_insert_with(Default::default)
+                let tooltip_live_bounds = element_state
+                    .tooltip_live_bounds
+                    .get_or_insert_with(|| {
+                        Rc::new(Cell::new(
+                            hitbox.bounds.intersect(&hitbox.content_mask.bounds),
+                        ))
+                    })
                     .clone();
 
                 let tooltip_is_hoverable = tooltip_builder.hoverable;
                 let build_tooltip = Rc::new(move |window: &mut Window, cx: &mut App| {
                     Some(((tooltip_builder.build)(window, cx), tooltip_is_hoverable))
                 });
-                // Use bounds instead of testing hitbox since this is called during prepaint.
+                // Use live clipped bounds instead of testing hitbox since this is called during prepaint.
                 let check_is_hovered_during_prepaint = Rc::new({
                     let pending_mouse_down = pending_mouse_down.clone();
-                    let source_bounds = hitbox.bounds;
+                    let tooltip_live_bounds = tooltip_live_bounds.clone();
                     move |window: &Window| {
                         !window.last_input_was_keyboard()
                             && pending_mouse_down.borrow().is_none()
-                            && source_bounds.contains(&window.mouse_position())
+                            && tooltip_live_bounds.get().contains(&window.mouse_position())
                     }
                 });
                 let check_is_hovered = Rc::new({
@@ -2838,10 +2862,10 @@ impl Interactivity {
                 register_tooltip_mouse_handlers(
                     &active_tooltip,
                     self.tooltip_id,
+                    hitbox,
                     build_tooltip,
                     check_is_hovered,
                     check_is_hovered_during_prepaint,
-                    long_press_tooltip_active,
                     self.tooltip_show_delay,
                     window,
                 );
@@ -3071,7 +3095,7 @@ pub struct InteractiveElementState {
     pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
-    long_press_tooltip_active: Option<Rc<Cell<bool>>>,
+    tooltip_live_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
 }
 
 /// Whether or not the element or a group that contains it is hovered.
@@ -3084,13 +3108,25 @@ pub struct ElementHoverState {
     pub element: bool,
 }
 
+#[derive(Copy, Clone)]
+pub(crate) struct PendingTooltipConfirm {
+    raw_bounds: Bounds<Pixels>,
+    clipped_bounds: Bounds<Pixels>,
+    hitbox_id: HitboxId,
+    cancel_gen: u64,
+}
+
 pub(crate) enum ActiveTooltip {
     /// Currently delaying before showing the tooltip.
-    WaitingForShow { _task: Task<()> },
+    WaitingForShow {
+        _task: Task<()>,
+        pending: PendingTooltipConfirm,
+    },
     /// Tooltip is visible, element was hovered or for hoverable tooltips, the tooltip was hovered.
     Visible {
         tooltip: AnyTooltip,
         is_hoverable: bool,
+        unconfirmed: Option<PendingTooltipConfirm>,
     },
     /// Tooltip is visible and hoverable, but the mouse is no longer hovering. Currently delaying
     /// before hiding it.
@@ -3118,36 +3154,103 @@ pub(crate) fn clear_active_tooltip_if_not_hoverable(
 ) {
     let should_clear = match active_tooltip.borrow().as_ref() {
         None => false,
-        Some(ActiveTooltip::WaitingForShow { .. }) => false,
+        Some(ActiveTooltip::WaitingForShow { .. }) => true,
         Some(ActiveTooltip::Visible { is_hoverable, .. }) => !is_hoverable,
         Some(ActiveTooltip::WaitingForHide { .. }) => false,
     };
     if should_clear {
-        active_tooltip.borrow_mut().take();
-        window.refresh();
+        clear_active_tooltip(active_tooltip, window);
     }
 }
 
-pub(crate) fn set_tooltip_on_window(
+pub(crate) fn sync_tooltip_on_prepaint(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
+    live_bounds_cell: Option<&Rc<Cell<Bounds<Pixels>>>>,
+    bounds: Bounds<Pixels>,
+    visible: bool,
+    hitbox: Option<&Hitbox>,
     window: &mut Window,
 ) -> Option<TooltipId> {
-    let tooltip = match active_tooltip.borrow().as_ref() {
-        None => return None,
-        Some(ActiveTooltip::WaitingForShow { .. }) => return None,
-        Some(ActiveTooltip::Visible { tooltip, .. }) => tooltip.clone(),
-        Some(ActiveTooltip::WaitingForHide { tooltip, .. }) => tooltip.clone(),
-    };
-    Some(window.set_tooltip(tooltip))
+    let clipped_bounds = visible.then(|| bounds.intersect(&window.content_mask().bounds));
+    if let Some(cell) = live_bounds_cell {
+        cell.set(clipped_bounds.unwrap_or_default());
+    }
+    let mut cancel = false;
+    let mut tooltip = None;
+    let mut needs_confirm = false;
+    match active_tooltip.borrow_mut().as_mut() {
+        None => {}
+        Some(ActiveTooltip::WaitingForShow { pending, .. }) => match hitbox {
+            Some(hitbox)
+                if clipped_bounds == Some(pending.clipped_bounds)
+                    && bounds == pending.raw_bounds =>
+            {
+                pending.hitbox_id = hitbox.id;
+            }
+            _ => cancel = true,
+        },
+        Some(ActiveTooltip::Visible {
+            tooltip: active,
+            unconfirmed,
+            ..
+        }) => {
+            if let Some(confirm) = unconfirmed.as_mut() {
+                match hitbox {
+                    Some(hitbox)
+                        if clipped_bounds == Some(confirm.clipped_bounds)
+                            && bounds == confirm.raw_bounds =>
+                    {
+                        confirm.hitbox_id = hitbox.id;
+                        needs_confirm = true;
+                        tooltip = Some(active.clone());
+                    }
+                    _ => cancel = true,
+                }
+            } else {
+                tooltip = Some(active.clone());
+            }
+        }
+        Some(ActiveTooltip::WaitingForHide {
+            tooltip: active, ..
+        }) => tooltip = Some(active.clone()),
+    }
+    if cancel {
+        active_tooltip.borrow_mut().take();
+        return None;
+    }
+    let tooltip = tooltip?;
+    let confirm = needs_confirm.then(|| {
+        let active_tooltip = active_tooltip.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            let pending = match active_tooltip.borrow_mut().as_mut() {
+                Some(ActiveTooltip::Visible { unconfirmed, .. }) => unconfirmed.take(),
+                Some(ActiveTooltip::WaitingForHide { .. }) => return true,
+                _ => return false,
+            };
+            let Some(pending) = pending else {
+                return true;
+            };
+            let valid = window.tooltip_cancel_generation == pending.cancel_gen
+                && !window.last_input_was_keyboard()
+                && !window.last_input_was_touch()
+                && !cx.has_active_drag()
+                && pending.hitbox_id.hit_test(window);
+            if !valid {
+                active_tooltip.borrow_mut().take();
+            }
+            valid
+        }) as Rc<dyn Fn(&mut Window, &mut App) -> bool>
+    });
+    Some(window.set_tooltip_with_confirm(tooltip, confirm))
 }
 
 pub(crate) fn register_tooltip_mouse_handlers(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     tooltip_id: Option<TooltipId>,
+    hitbox: &Hitbox,
     build_tooltip: Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
     check_is_hovered: Rc<dyn Fn(&Window) -> bool>,
     check_is_hovered_during_prepaint: Rc<dyn Fn(&Window) -> bool>,
-    long_press_tooltip_active: Rc<Cell<bool>>,
     show_delay: Option<Duration>,
     window: &mut Window,
 ) {
@@ -3156,12 +3259,14 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
+        let hitbox = hitbox.clone();
         let build_tooltip = build_tooltip.clone();
         let check_is_hovered = check_is_hovered.clone();
         let check_is_hovered_during_prepaint = check_is_hovered_during_prepaint.clone();
         move |_: &MouseMoveEvent, phase, window, cx| {
             handle_tooltip_mouse_move(
                 &active_tooltip,
+                &hitbox,
                 &build_tooltip,
                 &check_is_hovered,
                 &check_is_hovered_during_prepaint,
@@ -3175,19 +3280,28 @@ pub(crate) fn register_tooltip_mouse_handlers(
         }
     });
 
-    window.on_mouse_event({
+    window.on_any_mouse_event({
         let active_tooltip = active_tooltip.clone();
-        move |_: &MouseDownEvent, _phase, window: &mut Window, _cx| {
-            if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
-                clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
+        move |event, phase, window: &mut Window, _cx| {
+            if !phase.capture() {
+                return;
             }
-        }
-    });
-
-    window.on_mouse_event({
-        let active_tooltip = active_tooltip.clone();
-        move |_: &ScrollEvent, _phase, window: &mut Window, _cx| {
-            if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
+            if event.is::<MouseExitEvent>() {
+                if matches!(
+                    active_tooltip.borrow().as_ref(),
+                    Some(
+                        ActiveTooltip::WaitingForShow { .. }
+                            | ActiveTooltip::Visible {
+                                unconfirmed: Some(_),
+                                ..
+                            }
+                    )
+                ) {
+                    active_tooltip.borrow_mut().take();
+                }
+            } else if (event.is::<MouseDownEvent>() || event.is::<ScrollEvent>())
+                && !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window))
+            {
                 clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
             }
         }
@@ -3207,6 +3321,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
 /// gets occluded after display, it will stick around until the mouse exits the hover bounds.
 fn handle_tooltip_mouse_move(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
+    hitbox: &Hitbox,
     build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
     check_is_hovered: &Rc<dyn Fn(&Window) -> bool>,
     check_is_hovered_during_prepaint: &Rc<dyn Fn(&Window) -> bool>,
@@ -3224,6 +3339,14 @@ fn handle_tooltip_mouse_move(
         CancelShow,
         ScheduleShow,
         CheckVisible,
+    }
+
+    if matches!(
+        active_tooltip.borrow().as_ref(),
+        Some(ActiveTooltip::WaitingForShow { pending, .. })
+            if pending.cancel_gen != window.tooltip_cancel_generation
+    ) {
+        active_tooltip.borrow_mut().take();
     }
 
     let action = match active_tooltip.borrow().as_ref() {
@@ -3273,6 +3396,12 @@ fn handle_tooltip_mouse_move(
             active_tooltip.borrow_mut().take();
         }
         Action::ScheduleShow => {
+            let pending = PendingTooltipConfirm {
+                raw_bounds: hitbox.bounds,
+                clipped_bounds: hitbox.bounds.intersect(&hitbox.content_mask.bounds),
+                hitbox_id: hitbox.id,
+                cancel_gen: window.tooltip_cancel_generation,
+            };
             let delayed_show_task = window.spawn(cx, {
                 let weak_active_tooltip = Rc::downgrade(active_tooltip);
                 let build_tooltip = build_tooltip.clone();
@@ -3283,11 +3412,29 @@ fn handle_tooltip_mouse_move(
                         return;
                     };
                     cx.update(|window, cx| {
+                        let current = match active_tooltip.borrow().as_ref() {
+                            Some(ActiveTooltip::WaitingForShow { pending: cur, .. })
+                                if cur.cancel_gen == pending.cancel_gen =>
+                            {
+                                *cur
+                            }
+                            _ => return,
+                        };
+                        if window.tooltip_cancel_generation != current.cancel_gen
+                            || window.last_input_was_keyboard()
+                            || window.last_input_was_touch()
+                            || cx.has_active_drag()
+                            || !current.hitbox_id.hit_test(window)
+                            || !check_is_hovered_during_prepaint(window)
+                        {
+                            active_tooltip.borrow_mut().take();
+                            return;
+                        }
                         show_tooltip(
                             &active_tooltip,
                             &build_tooltip,
                             &check_is_hovered_during_prepaint,
-                            None,
+                            current,
                             window,
                             cx,
                         );
@@ -3299,6 +3446,7 @@ fn handle_tooltip_mouse_move(
                 .borrow_mut()
                 .replace(ActiveTooltip::WaitingForShow {
                     _task: delayed_show_task,
+                    pending,
                 });
         }
         Action::CheckVisible => cx.notify(current_view),
@@ -3309,7 +3457,7 @@ fn show_tooltip(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
     check_is_hovered_during_prepaint: &Rc<dyn Fn(&Window) -> bool>,
-    long_press_tooltip_active: Option<Rc<Cell<bool>>>,
+    pending: PendingTooltipConfirm,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -3321,12 +3469,6 @@ fn show_tooltip(
                 view,
                 mouse_position: window.mouse_position(),
                 check_visible_and_update: Rc::new(move |tooltip_bounds, window, cx| {
-                    if long_press_tooltip_active
-                        .as_ref()
-                        .is_some_and(|active| active.get())
-                    {
-                        return true;
-                    }
                     let Some(active_tooltip) = weak_active_tooltip.upgrade() else {
                         return false;
                     };
@@ -3341,11 +3483,21 @@ fn show_tooltip(
                 }),
             },
             is_hoverable: tooltip_is_hoverable,
+            unconfirmed: Some(pending),
         }
     });
+    if !matches!(
+        active_tooltip.borrow().as_ref(),
+        Some(ActiveTooltip::WaitingForShow { pending: cur, .. })
+            if cur.cancel_gen == pending.cancel_gen
+    ) {
+        return false;
+    }
     let did_show = new_tooltip.is_some();
     *active_tooltip.borrow_mut() = new_tooltip;
-    window.refresh();
+    if did_show {
+        window.refresh();
+    }
     did_show
 }
 
@@ -3371,6 +3523,14 @@ fn handle_tooltip_check_visible_and_update(
 
     let is_hovered = check_is_hovered(window)
         || (tooltip_is_hoverable && tooltip_bounds.contains(&window.mouse_position()));
+    if matches!(
+        active_tooltip.borrow().as_ref(),
+        Some(ActiveTooltip::WaitingForShow { pending, .. })
+            if pending.cancel_gen != window.tooltip_cancel_generation
+    ) {
+        active_tooltip.borrow_mut().take();
+    }
+
     let action = match active_tooltip.borrow().as_ref() {
         Some(ActiveTooltip::Visible { tooltip, .. }) => {
             if is_hovered {
@@ -3423,6 +3583,7 @@ fn handle_tooltip_check_visible_and_update(
             active_tooltip.borrow_mut().replace(ActiveTooltip::Visible {
                 tooltip,
                 is_hoverable: true,
+                unconfirmed: None,
             });
         }
     }

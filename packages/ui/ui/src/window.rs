@@ -934,6 +934,7 @@ pub(crate) struct TooltipBounds {
 pub(crate) struct TooltipRequest {
     id: TooltipId,
     tooltip: AnyTooltip,
+    confirm: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
 }
 
 /// The ids of the elements being drawn, root first, with the hash of every
@@ -1242,6 +1243,8 @@ pub struct Window {
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+    pub(crate) tooltip_cancel_generation: u64,
+    pub(crate) in_hidden_subtree: bool,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
@@ -2205,6 +2208,8 @@ impl Window {
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
+            tooltip_cancel_generation: 0,
+            in_hidden_subtree: false,
             dirty_views: FxHashSet::default(),
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
@@ -3607,6 +3612,14 @@ impl Window {
             active_drag_element = Some(element);
             cx.active_drag = Some(active_drag);
         } else {
+            if self
+                .next_frame
+                .tooltip_requests
+                .iter()
+                .any(|request| request.as_ref().is_some_and(|r| r.confirm.is_some()))
+            {
+                self.mouse_hit_test = crate::fast::pointer::hit_test(self, &self.next_frame);
+            }
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
@@ -3644,6 +3657,11 @@ impl Window {
                 log::error!("Unexpectedly absent TooltipRequest");
                 continue;
             };
+            if let Some(confirm) = &tooltip_request.confirm
+                && !confirm(self, cx)
+            {
+                continue;
+            }
             let mut element = tooltip_request.tooltip.view.clone().into_any_element();
             let mouse_position = tooltip_request.tooltip.mouse_position;
             let tooltip_size = element.layout_as_root(AvailableSpace::min_size(), self, cx);
@@ -4040,11 +4058,21 @@ impl Window {
     /// Sets a tooltip to be rendered for the upcoming frame. This method should only be called
     /// during the paint phase of element drawing.
     pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
+        self.set_tooltip_with_confirm(tooltip, None)
+    }
+
+    pub(crate) fn set_tooltip_with_confirm(
+        &mut self,
+        tooltip: AnyTooltip,
+        confirm: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
+    ) -> TooltipId {
         self.invalidator.debug_assert_prepaint();
         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
-        self.next_frame
-            .tooltip_requests
-            .push(Some(TooltipRequest { id, tooltip }));
+        self.next_frame.tooltip_requests.push(Some(TooltipRequest {
+            id,
+            tooltip,
+            confirm,
+        }));
         id
     }
 
@@ -5637,9 +5665,15 @@ impl Window {
         // doesn't show hover highlights on the item under the mouse cursor.
         let old_modality = self.last_input_modality;
         self.last_input_modality = match &event {
-            PlatformInput::KeyDown(_) => InputModality::Keyboard,
+            PlatformInput::KeyDown(_) => {
+                self.tooltip_cancel_generation = self.tooltip_cancel_generation.wrapping_add(1);
+                InputModality::Keyboard
+            }
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
-            PlatformInput::Touch(_) => InputModality::Touch,
+            PlatformInput::Touch(_) => {
+                self.tooltip_cancel_generation = self.tooltip_cancel_generation.wrapping_add(1);
+                InputModality::Touch
+            }
             _ => self.last_input_modality,
         };
         if self.last_input_modality != old_modality {
@@ -5986,6 +6020,12 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+        if event.is::<crate::MouseDownEvent>()
+            || event.is::<crate::ScrollEvent>()
+            || event.is::<crate::MouseExitEvent>()
+        {
+            self.tooltip_cancel_generation = self.tooltip_cancel_generation.wrapping_add(1);
+        }
         crate::fast::dependencies::read_pointer(self);
         self.mouse_hit_test = crate::fast::pointer::hit_test(self, &self.rendered_frame);
 
