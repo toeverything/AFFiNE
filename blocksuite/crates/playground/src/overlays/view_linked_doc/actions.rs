@@ -39,9 +39,7 @@ impl PlaygroundView {
     }
 
     pub(crate) fn can_invite_from(&self, table_cell: bool) -> bool {
-        let readonly = self.page_readonly
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
-            || (table_cell && self.database_readonly);
+        let readonly = self.active_mode_readonly() || (table_cell && self.database_readonly);
         !readonly && self.on_invite_members.is_some() && self.doc_directory().can_invite_members()
     }
 

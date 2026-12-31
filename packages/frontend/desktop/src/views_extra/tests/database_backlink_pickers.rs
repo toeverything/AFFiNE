@@ -216,3 +216,51 @@ fn reveal(app: &Shell, id: &str, width: u32, height: u32) {
     }
     panic!("{id} stays outside the dialog at {width}x{height}");
 }
+
+#[test]
+fn database_backlinks_respect_host_doc_lock_and_trash_permissions() {
+    let (_dir, app) = backlink_shell(false);
+    let header = format!("desktop.inspector.database.{PARENT}/{DATABASE}/{ROW}");
+    let cell_row = format!("desktop.inspector.database.{PARENT}/{DATABASE}/{ROW}.cell.col-done");
+    let checkbox =
+        format!("desktop.inspector.database.{PARENT}/{DATABASE}/{ROW}.cell.col-done.value");
+    app.click(&header);
+    assert!(app.contains(&cell_row));
+    assert!(
+        app.contains(&checkbox),
+        "unlocked host doc backlink checkbox should be editable"
+    );
+
+    // Open the host doc in a second tab and lock it, then return to tab 0 (TARGET) untouched.
+    let (pane_id, parent_tab_id) = app.update(|shell, _, cx| {
+        let orig_idx = shell.state.split.active().active_tab;
+        shell.state.open_header_doc_in_new_tab(PARENT);
+        let pane = shell.state.split.active();
+        let pane_id = pane.id;
+        let parent_tab_id = pane.active_tab().id;
+        assert!(shell.toggle_pane_lock(pane_id, parent_tab_id, PARENT));
+        shell.state.split.active_mut().select_tab(orig_idx);
+        cx.notify();
+        (pane_id, parent_tab_id)
+    });
+    app.window.request_frame();
+    assert!(
+        app.contains(&cell_row),
+        "expanded backlink section must remain open on TARGET tab"
+    );
+    assert!(
+        !app.contains(&checkbox),
+        "locked host doc backlink checkbox must render read-only"
+    );
+
+    // Unlocking the host doc restores editability.
+    app.update(|shell, _, cx| {
+        assert!(!shell.toggle_pane_lock(pane_id, parent_tab_id, PARENT));
+        cx.notify();
+    });
+    app.window.request_frame();
+    assert!(
+        app.contains(&checkbox),
+        "unlocking host doc should restore backlink checkbox editability"
+    );
+}

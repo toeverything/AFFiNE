@@ -3,7 +3,7 @@ use blocksuite_playground_doc::DocResult;
 use ui::{App, Context, EntityId, Window};
 use ui_kit::notification::Notification;
 
-use crate::{PlaygroundMode, PlaygroundView};
+use crate::PlaygroundView;
 
 /// Notification action key for opening the document outline (TOC) from an editor notice.
 pub const NOTICE_ACTION_VIEW_IN_TOC: &str = "view-in-toc";
@@ -93,11 +93,7 @@ impl PlaygroundView {
 
     fn undo_notice_at(&self, editor: EntityId) -> Option<UndoNotice> {
         let page = self.page()?;
-        let readonly = match self.mode {
-            PlaygroundMode::Page => self.page_readonly,
-            PlaygroundMode::Edgeless => self.page_readonly || self.edgeless_readonly,
-        };
-        (!readonly && page.can_undo()).then(|| UndoNotice {
+        (!self.active_mode_readonly() && page.can_undo()).then(|| UndoNotice {
             editor,
             page_generation: self.page_generation(),
             session: page.instance_id(),
@@ -161,7 +157,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        PlaygroundOptions,
+        PlaygroundMode, PlaygroundOptions,
         edgeless::EdgelessElementAction,
         overlays::{LinkPopupAction, LinkPopupTarget, LinkedDocSource, OverlayEvent},
     };

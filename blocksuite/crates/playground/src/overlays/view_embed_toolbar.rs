@@ -240,9 +240,7 @@ impl PlaygroundView {
     }
 
     pub(super) fn open_media_card_alias(&mut self, block_id: &str, cx: &mut Context<Self>) {
-        if self.page_readonly
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
-        {
+        if self.active_mode_readonly() {
             return;
         }
         let Some(node) = self.page_snapshot().and_then(|page| page.block(block_id)) else {
@@ -297,8 +295,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> blocksuite_playground_doc::DocResult {
-        if self.page_readonly
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
+        if self.active_mode_readonly()
             || !self
                 .page_snapshot()
                 .and_then(|page| page.block(block_id))

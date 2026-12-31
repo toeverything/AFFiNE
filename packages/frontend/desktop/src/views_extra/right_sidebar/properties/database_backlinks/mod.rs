@@ -29,7 +29,7 @@ use super::{
     property_input::{Commit, PropertyInput},
 };
 use crate::{
-    DesktopFlexExt, DesktopPalette,
+    DesktopFlexExt, DesktopPalette, DesktopShellView,
     doc_store::{DatabaseBacklink, DatabaseCellEdit},
     views_extra::journals::LocalZone,
 };
@@ -269,10 +269,18 @@ impl Panel<'_> {
             .child(self.doc_reference(row));
         let mut section = div().flex().flex_col().gap(px(8.0)).child(header);
         if let Some(cells) = cells {
+            let prev_writable = self.writable;
+            self.writable = prev_writable
+                && is_host_doc_writable(
+                    self.properties.shell.read(self.app),
+                    &self.target.workspace,
+                    &row.doc_id,
+                );
             let mut list = div().flex().flex_col().gap(px(4.0)).px(px(2.0));
             for (column, value) in cells {
                 list = list.child(self.cell(row, column, value));
             }
+            self.writable = prev_writable;
             section = section.child(list);
         }
         section
@@ -598,7 +606,9 @@ impl Panel<'_> {
         let (row, column) = (row.clone(), column.to_owned());
         move |edit, app| {
             shell.update(app, |shell, cx| {
-                if target.is_readonly(shell) {
+                if target.is_readonly(shell)
+                    || !is_host_doc_writable(shell, &target.workspace, &row.doc_id)
+                {
                     return false;
                 }
                 shell.sync_editors(cx);
@@ -707,6 +717,25 @@ impl Panel<'_> {
         control.style().justify_content = Some(ui::JustifyContent::FlexStart);
         (control, stop)
     }
+}
+
+fn is_host_doc_writable(shell: &DesktopShellView, workspace: &str, host_doc_id: &str) -> bool {
+    if shell.state.store.active_workspace().id != workspace || !shell.can_edit_doc(host_doc_id) {
+        return false;
+    }
+    !shell
+        .locked_panes
+        .iter()
+        .any(|(ws, pane_id, tab_id, doc_id)| {
+            ws == workspace
+                && doc_id == host_doc_id
+                && shell
+                    .state
+                    .split
+                    .panes
+                    .iter()
+                    .any(|p| p.id == *pane_id && p.tabs.iter().any(|t| t.id == *tab_id))
+        })
 }
 
 fn format_number(value: f64) -> String {

@@ -366,7 +366,7 @@ impl PlaygroundView {
     }
 
     pub(super) fn link_popup_readonly(&self) -> bool {
-        self.page_readonly || (self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly)
+        self.active_mode_readonly()
     }
 
     pub(super) fn link_read_key(&self) -> Option<LinkReadKey> {

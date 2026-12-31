@@ -647,6 +647,7 @@ fn mobile_edgeless_readonly_hides_toolbar_blocks_mutations_and_supports_touch_pa
                             PlaygroundOptions {
                                 mode: PlaygroundMode::Edgeless,
                                 theme: PlaygroundTheme::Light,
+                                form_factor: crate::FormFactor::Phone,
                                 edgeless_readonly: true,
                                 ..Default::default()
                             },

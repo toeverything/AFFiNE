@@ -78,11 +78,11 @@ impl PlaygroundView {
                 }
             };
         let zoom_controls = if self.form_factor.is_touch_form_factor() {
-            super::build_mobile_zoom_ruler(
+            Some(super::build_mobile_zoom_ruler(
                 self.edgeless.camera.zoom,
                 viewport_width,
                 toolbar_visible,
-                !self.edgeless_readonly && !self.is_page_write_readonly(),
+                !self.is_edgeless_write_readonly(),
                 direction,
                 safe_start,
                 safe_bottom,
@@ -91,9 +91,9 @@ impl PlaygroundView {
                 self.locale,
                 on_fit,
                 cx,
-            )
-        } else {
-            super::build_zoom_controls(
+            ))
+        } else if !self.is_edgeless_write_readonly() {
+            Some(super::build_zoom_controls(
                 self.edgeless.camera.zoom,
                 viewport_width,
                 toolbar_visible,
@@ -126,7 +126,9 @@ impl PlaygroundView {
                 },
                 on_fit,
                 cx,
-            )
+            ))
+        } else {
+            None
         };
         // Skip presence layout when neither the room nor the host has remote state.
         if self.state.awareness.has_remote_clients() || !self.embedded_remote_awareness().is_empty()
@@ -189,15 +191,16 @@ impl PlaygroundView {
                     self.edgeless.authoring.toolbar_hitboxes.push(rect);
                     el
                 });
-        let canvas_controls = if let Some(element_toolbar) = element_toolbar {
-            ui::div()
+        let canvas_controls = match (zoom_controls, element_toolbar) {
+            (Some(zoom), Some(element_toolbar)) => ui::div()
                 .absolute()
                 .inset_0()
-                .child(zoom_controls)
+                .child(zoom)
                 .child(element_toolbar)
-                .into_any_element()
-        } else {
-            zoom_controls
+                .into_any_element(),
+            (Some(zoom), None) => zoom,
+            (None, Some(element_toolbar)) => element_toolbar,
+            (None, None) => ui::div().into_any_element(),
         };
         let toolbar = toolbar_visible.then(|| {
             let picker_state = self.edgeless_shape_picker_presence.and_then(|presence| {
@@ -283,5 +286,73 @@ impl PlaygroundView {
                 Some(CameraTransition::new(current, target, vp_size, now_ms));
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn edgeless_zoom_controls_hide_when_readonly_and_active_mode_readonly_allows_split_mode() {
+        let (_platform, app, win, hw) =
+            crate::edgeless::edgeless_toolbar_tests::start_edgeless_toolbar_view();
+
+        let snap = app
+            .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
+            .unwrap();
+        assert!(
+            snap.elements.contains_key("chrome.edgeless_zoom"),
+            "editable desktop Edgeless must show zoom controls"
+        );
+
+        // Setting edgeless_readonly hides desktop zoom controls (matching JS zoom-toolbar.ts:148).
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.set_edgeless_readonly(true, w, cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let snap = app
+            .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
+            .unwrap();
+        assert!(
+            !snap.elements.contains_key("chrome.edgeless_zoom"),
+            "read-only desktop Edgeless must hide zoom controls"
+        );
+
+        // Split-mode: page_readonly=true, edgeless_readonly=false in Edgeless mode stays writable.
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.set_edgeless_readonly(false, w, cx);
+                v.set_page_readonly(true, cx);
+                assert!(!v.active_mode_readonly());
+                assert!(
+                    !v.editor_selection(cx).expect("selection").readonly,
+                    "Edgeless selection.readonly must follow active_mode_readonly()"
+                );
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let snap = app
+            .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
+            .unwrap();
+        assert!(
+            snap.elements.contains_key("chrome.edgeless_zoom"),
+            "split-mode writable Edgeless must keep zoom controls"
+        );
+
+        // Switching to Page mode with page_readonly=true flips active_mode_readonly() to true.
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.set_mode(crate::PlaygroundMode::Page, w, cx);
+                assert!(v.active_mode_readonly());
+                assert!(
+                    v.editor_selection(cx).expect("selection").readonly,
+                    "Page selection.readonly must follow active_mode_readonly()"
+                );
+            })
+        })
+        .unwrap();
     }
 }

@@ -332,3 +332,24 @@ fn empty_template_without_changes_does_not_stamp_updated_date() {
     assert!(store.apply_template_to_empty_doc(&empty_tpl, &target, 500));
     assert_eq!(store.get_doc(&target).unwrap().meta.updated_date_ms, None);
 }
+
+#[test]
+fn apply_template_syncs_primary_mode_to_entry_meta_default_mode() {
+    let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+    let tpl_id = store.create_doc("Edgeless Template", DocMode::Edgeless, None, 100);
+    assert_eq!(
+        store.get_doc(&tpl_id).unwrap().meta.default_mode,
+        DocMode::Edgeless
+    );
+    let target_id = store.create_doc("Fresh Page", DocMode::Page, None, 200);
+    assert_eq!(
+        store.get_doc(&target_id).unwrap().meta.default_mode,
+        DocMode::Page
+    );
+
+    assert!(store.apply_template_to_empty_doc(&tpl_id, &target_id, 300));
+    assert_eq!(
+        store.get_doc(&target_id).unwrap().meta.default_mode,
+        DocMode::Edgeless
+    );
+}

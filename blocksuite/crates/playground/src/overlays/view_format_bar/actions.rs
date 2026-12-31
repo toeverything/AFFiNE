@@ -643,9 +643,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.page_readonly
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
-        {
+        if self.active_mode_readonly() {
             return false;
         }
         let first_child = self

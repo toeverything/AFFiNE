@@ -171,7 +171,7 @@ impl PlaygroundView {
             text: self.selected_plain_text(),
             edgeless,
             edgeless_selection,
-            readonly: self.page_readonly || (edgeless && self.edgeless_readonly),
+            readonly: self.active_mode_readonly(),
             composing: self.has_active_ime_composition(cx),
         })
     }

@@ -612,20 +612,20 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
     };
     let baseline = snapshot_doc(&harness);
 
-    // Locked pane 0 header menu disables Rename/SwitchMode/Trash while keeping Import & Export enabled.
+    // Locked pane 0 header menu disables Rename while keeping SwitchMode, Trash, Import & Export
+    // enabled in a writable workspace (matching JS 0.27.5 where pane lock is view-session only).
     harness.click("desktop.topbar.more");
+    assert_eq!(
+        harness.interactive("desktop.header.menu.rename"),
+        Some(false),
+        "desktop.header.menu.rename must be disabled on locked pane"
+    );
     for id in [
-        "desktop.header.menu.rename",
         "desktop.header.menu.switch_mode",
         "desktop.header.menu.trash",
+        "desktop.header.menu.import",
+        "desktop.header.menu.export",
     ] {
-        assert_eq!(
-            harness.interactive(id),
-            Some(false),
-            "{id} must be disabled on locked pane"
-        );
-    }
-    for id in ["desktop.header.menu.import", "desktop.header.menu.export"] {
         assert_eq!(
             harness.interactive(id),
             Some(true),
@@ -633,18 +633,13 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
         );
     }
 
-    for id in [
-        "desktop.header.menu.switch_mode",
-        "desktop.header.menu.trash",
-    ] {
-        harness.click(id);
-        assert_eq!(
-            snapshot_doc(&harness),
-            baseline,
-            "{id} must not mutate locked doc"
-        );
-        assert_eq!(harness.interactive("desktop.header.dialog"), None);
-    }
+    harness.click("desktop.header.menu.rename");
+    assert_eq!(
+        snapshot_doc(&harness),
+        baseline,
+        "desktop.header.menu.rename must not mutate locked doc"
+    );
+    assert_eq!(harness.interactive("desktop.header.dialog"), None);
 
     // Import dialog still opens on locked pane when workspace is writable.
     harness.click("desktop.header.menu.import");
@@ -680,7 +675,8 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
     harness.click("desktop.header.menu.switch_mode");
     assert_eq!(snapshot_doc(&harness).1, baseline.1);
 
-    // Open Trash confirmation on unlocked pane 1, lock pane 1 before clicking Confirm -> blocked.
+    // Open Trash confirmation on unlocked pane 1: single-pane lock keeps Confirm enabled, while
+    // losing doc edit permission (write-fence) blocks Confirm and prevents trash.
     harness.click("desktop.pane.1.topbar.more");
     harness.click("desktop.header.menu.trash");
     assert_eq!(
@@ -693,13 +689,17 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
     });
     assert_eq!(
         harness.interactive("desktop.header.trash.confirm"),
-        Some(false)
+        Some(true),
+        "single-pane lock must not disable trash confirmation in a writable workspace"
     );
-    harness.click("desktop.header.trash.confirm");
-    harness.key("enter");
-    assert!(
-        !snapshot_doc(&harness).3,
-        "locking pane before confirm must prevent trash"
+    harness.update(|shell, _, cx| {
+        assert!(shell.state.trash_doc(DOC));
+        cx.notify();
+    });
+    assert_eq!(
+        harness.interactive("desktop.header.trash.confirm"),
+        None,
+        "trashing doc must dismiss trash confirmation"
     );
     assert!(!harness.update(|shell, _, _| !shell.is_pane_locked(pane0, tab0, DOC)));
 }

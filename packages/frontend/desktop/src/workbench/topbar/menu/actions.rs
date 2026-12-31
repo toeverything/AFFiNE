@@ -42,9 +42,8 @@ impl MenuAction {
                     && is_hydrated
             }
             Self::Import => shell.can_create_doc_in_workspace(),
-            Self::Rename | Self::SwitchMode(..) | Self::Trash => {
-                !shell.is_pane_readonly(target.pane, target.tab, &target.doc)
-            }
+            Self::Rename => !shell.is_pane_readonly(target.pane, target.tab, &target.doc),
+            Self::SwitchMode(..) | Self::Trash => shell.can_edit_doc(&target.doc),
             Self::NewTab
             | Self::Outline
             | Self::Frames
@@ -177,4 +176,73 @@ pub(super) fn run_menu_action(
         MenuAction::Split => {}
     }
     shell.close_header_overlay(window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{AppContext as _, Application, HeadlessPlatform, WindowOptions};
+
+    use super::*;
+    use crate::{DesktopAppState, DesktopRoute, ThemeMode};
+
+    #[test]
+    fn pane_lock_blocks_rename_but_allows_switch_mode_and_trash() {
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            crate::register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| {
+                    DesktopShellView::new(
+                        DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-09"),
+                        cx,
+                    )
+                })
+            })
+            .expect("desktop window")
+        });
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let pane = shell.state.split.active();
+                    let pane_id = pane.id;
+                    let tab_id = pane.active_tab().id;
+                    let DesktopRoute::Doc(doc_id) = pane.active_route().clone() else {
+                        panic!("expected showcase to open on a doc route");
+                    };
+                    let target = DocTarget {
+                        workspace: shell.state.store.active_workspace().id.clone(),
+                        pane: pane_id,
+                        tab: tab_id,
+                        doc: doc_id.clone(),
+                    };
+
+                    assert!(shell.toggle_pane_lock(pane_id, tab_id, &doc_id));
+                    assert!(!MenuAction::Rename.is_enabled(shell, &target, true));
+                    assert!(
+                        MenuAction::SwitchMode(DocMode::Edgeless, DocViewMode::Edgeless)
+                            .is_enabled(shell, &target, true)
+                    );
+                    assert!(MenuAction::Trash.is_enabled(shell, &target, true));
+                    assert!(
+                        crate::workbench::topbar::menu::trash_confirm::can_trash_target(
+                            shell, &target
+                        )
+                    );
+
+                    assert!(shell.state.trash_doc(&doc_id));
+                    assert!(
+                        !MenuAction::SwitchMode(DocMode::Edgeless, DocViewMode::Edgeless)
+                            .is_enabled(shell, &target, true)
+                    );
+                    assert!(!MenuAction::Trash.is_enabled(shell, &target, true));
+                    assert!(
+                        !crate::workbench::topbar::menu::trash_confirm::can_trash_target(
+                            shell, &target
+                        )
+                    );
+                })
+                .unwrap();
+        });
+    }
 }

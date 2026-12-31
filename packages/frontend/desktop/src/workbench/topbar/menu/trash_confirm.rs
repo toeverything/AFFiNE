@@ -53,9 +53,8 @@ impl HeaderOverlay {
     }
 }
 
-fn can_trash_target(shell: &DesktopShellView, target: &DocTarget) -> bool {
-    shell.state.store.active_workspace().id == target.workspace
-        && !shell.is_pane_readonly(target.pane, target.tab, &target.doc)
+pub(super) fn can_trash_target(shell: &DesktopShellView, target: &DocTarget) -> bool {
+    shell.state.store.active_workspace().id == target.workspace && shell.can_edit_doc(&target.doc)
 }
 
 impl DesktopShellView {

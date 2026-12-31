@@ -25,7 +25,7 @@ pub(super) use root_profile::{write_root_workspace_field, write_root_workspace_n
 use root_profile::write_root_page_updated_date;
 
 use super::{
-    DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, PageWidth,
+    DesktopDocMeta, DesktopDocStore, DocHydrationState, DocMode, LiveDocEntry, PageWidth,
     build_basic_doc_session,
     mutations::{encode_directory_mirrors, local_directory_state_vectors},
     populate_note_and_surface_ids,
@@ -132,7 +132,7 @@ impl DesktopDocStore {
             }
             let (copied_page_width, diff, pending, mirrors) = {
                 let mut dir = ws_session.directory().lock_directory();
-                let (mut copied_props, copied_page_width) =
+                let (mut copied_props, copied_page_width, _) =
                     copied_template_properties(dir.db(), template_id);
                 let (diff, pending) = if copied_props.is_empty() {
                     (Vec::new(), Vec::new())
@@ -196,7 +196,7 @@ impl DesktopDocStore {
                 {
                     return None;
                 }
-                let (mut copied_props, page_width) =
+                let (mut copied_props, page_width, _) =
                     copied_template_properties(self.directory.db(), template_id);
                 if !copied_props.is_empty() {
                     copied_props.insert("id".to_owned(), JsonValue::String(id.clone()));

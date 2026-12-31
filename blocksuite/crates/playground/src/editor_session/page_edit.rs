@@ -150,7 +150,7 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut PageDocSession) -> DocResult<R> + Clone,
     ) -> Result<PageEdit<R>, EditRejected> {
-        if self.page_readonly || (self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly) {
+        if self.active_mode_readonly() {
             return Err(EditRejected::ReadOnly);
         }
         if self.has_active_ime_composition(cx) {

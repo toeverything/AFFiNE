@@ -363,8 +363,10 @@ fn media_card_description_is_per_card_and_can_be_reopened_reset_and_undone() {
     app.update(|cx| {
         win.update(cx, |view, window, cx| {
             view.replace_text_in_range(None, "Blocked write", window, cx);
-            view.set_page_readonly(true, cx);
+            view.set_edgeless_readonly(true, window, cx);
             view.dispatch_overlay(crate::overlays::OverlayEvent::BookmarkApply, window, cx);
+            view.set_media_card_alias("card-a", Some("Blocked write".into()), None, window, cx)
+                .unwrap();
         })
     })
     .unwrap();

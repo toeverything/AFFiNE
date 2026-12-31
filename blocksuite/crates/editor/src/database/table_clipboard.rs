@@ -111,10 +111,19 @@ pub fn copy_table_cells(
                             let (id, ty) = &columns[c];
                             let value = data.cell(&row.row_id, id);
                             match ty.as_str() {
-                                "checkbox" => TableClipboardCell::Text(match value {
-                                    Some(DatabaseCellValue::Bool(value)) => value.to_string(),
-                                    _ => String::new(),
-                                }),
+                                "checkbox" => {
+                                    TableClipboardCell::Text(
+                                        if value
+                                            .and_then(DatabaseCellValue::as_bool)
+                                            .unwrap_or(false)
+                                        {
+                                            "True"
+                                        } else {
+                                            "False"
+                                        }
+                                        .to_owned(),
+                                    )
+                                }
                                 "select" | "multi-select" => {
                                     let options = data
                                         .columns
@@ -270,6 +279,16 @@ fn write_cells<'a>(
                         }
                         DatabaseCellSpec::RichText(String::new())
                     }
+                    "checkbox" if cell.is_some() => {
+                        let current = data
+                            .cell(row, column)
+                            .and_then(DatabaseCellValue::as_bool)
+                            .unwrap_or(false);
+                        if !current {
+                            return None;
+                        }
+                        DatabaseCellSpec::Bool(false)
+                    }
                     ty => {
                         let old = data.cell(row, column)?;
                         if matches!(old, DatabaseCellValue::Null) {
@@ -285,7 +304,17 @@ fn write_cells<'a>(
                 ParsedCellInput::Cell(spec)
             } else {
                 let spec = match ty {
-                    "checkbox" => DatabaseCellSpec::Bool(value.parse().ok()?),
+                    "checkbox" => {
+                        let parsed = parse_checkbox_clipboard_text(&value);
+                        let current = data
+                            .cell(row, column)
+                            .and_then(DatabaseCellValue::as_bool)
+                            .unwrap_or(false);
+                        if current == parsed {
+                            return None;
+                        }
+                        DatabaseCellSpec::Bool(parsed)
+                    }
                     "select" | "multi-select" => {
                         let schema = data.columns.iter().find(|col| col.id == column)?;
                         let options = column_options
@@ -395,10 +424,327 @@ fn write_cells<'a>(
     .map(|commit| commit.is_some())
 }
 
+/// BlockSuite `fromString` for checkbox columns (`checkbox/define.ts:7-43`):
+/// trim + ASCII lowercase against `FALSE_VALUES`; everything else parses as `true`.
+fn parse_checkbox_clipboard_text(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "false"
+            | "no"
+            | "0"
+            | "undefined"
+            | "null"
+            | "否"
+            | "不"
+            | "错"
+            | "错误"
+            | "取消"
+            | "关闭"
+    )
+}
+
 /// BlockSuite `fromString` for select columns: split at every comma, trim, drop empties.
 fn option_labels_from_text(value: &str) -> impl Iterator<Item = &str> {
     value
         .split(',')
         .map(str::trim)
         .filter(|label| !label.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::{
+        read::{BlockContent, DatabaseCellValue, DatabaseData},
+        schema::{BlockSpec, DatabaseColumnSpec, DatabaseSpec, DatabaseViewSpec, ParagraphType},
+        session::PageDocSession,
+    };
+
+    use super::*;
+
+    fn checkbox_page() -> (PageDocSession, String, String, String, String) {
+        let mut page = PageDocSession::new("cb-clip", 7).unwrap();
+        page.add_block(
+            "p1",
+            BlockSpec::Page {
+                title: "Checkbox Clipboard".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block("n1", BlockSpec::Note { xywh: None }, Some("p1"), None, 2)
+            .unwrap();
+        let note_id = "n1".to_owned();
+        let db_id = "db-1".to_owned();
+        let row_a = "row-a".to_owned();
+        let row_b = "row-b".to_owned();
+        let row_c = "row-c".to_owned();
+        let mut cells = BTreeMap::new();
+        cells.insert(
+            row_a.clone(),
+            BTreeMap::from([("col-done".into(), DatabaseCellSpec::Bool(true))]),
+        );
+        cells.insert(
+            row_b.clone(),
+            BTreeMap::from([("col-done".into(), DatabaseCellSpec::Bool(false))]),
+        );
+        page.add_block(
+            &db_id,
+            BlockSpec::Database(DatabaseSpec {
+                title: "Tasks".into(),
+                columns: vec![
+                    DatabaseColumnSpec {
+                        id: "title".into(),
+                        column_type: "title".into(),
+                        name: "Title".into(),
+                        data: serde_json::json!({}),
+                    },
+                    DatabaseColumnSpec {
+                        id: "col-done".into(),
+                        column_type: "checkbox".into(),
+                        name: "Done".into(),
+                        data: serde_json::json!({}),
+                    },
+                ],
+                views: vec![DatabaseViewSpec {
+                    id: "view-1".into(),
+                    name: "Table".into(),
+                    mode: "table".into(),
+                    raw: serde_json::json!({ "columns": [] }),
+                }],
+                cells,
+            }),
+            Some(&note_id),
+            None,
+            10,
+        )
+        .unwrap();
+        page.add_block(
+            &row_a,
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "A".into(),
+            },
+            Some(&db_id),
+            None,
+            11,
+        )
+        .unwrap();
+        page.add_block(
+            &row_b,
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "B".into(),
+            },
+            Some(&db_id),
+            None,
+            12,
+        )
+        .unwrap();
+        page.add_block(
+            &row_c,
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "C".into(),
+            },
+            Some(&db_id),
+            None,
+            13,
+        )
+        .unwrap();
+        (page, db_id, row_a, row_b, row_c)
+    }
+
+    fn db_data<'a>(
+        snap: &'a blocksuite_playground_doc::read::PageSnapshot,
+        db_id: &str,
+    ) -> &'a DatabaseData {
+        match &snap.block(db_id).unwrap().content {
+            BlockContent::Database(db) => db,
+            _ => panic!("expected database"),
+        }
+    }
+
+    #[test]
+    fn checkbox_clipboard_exports_titlecase_and_parses_js_false_values() {
+        let (mut page, db_id, row_a, row_b, row_c) = checkbox_page();
+        let titles = BTreeMap::new();
+        let utc = |_: i64| 0;
+        let mut flow = DatabaseFlowState::default();
+        flow.ui_states
+            .entry(db_id.clone())
+            .or_default()
+            .focused_cell = Some((row_a.clone(), "col-done".into()));
+        let snap = page.read_page_snapshot().unwrap();
+        let copied_true = copy_table_cells(
+            page.guid(),
+            &flow,
+            &db_id,
+            db_data(&snap, &db_id),
+            &titles,
+            &utc,
+        )
+        .expect("copied true row");
+        assert_eq!(copied_true.len(), 1);
+        assert_eq!(copied_true[0].len(), 1);
+        assert_eq!(copied_true[0][0].plain_text(), "True");
+
+        flow.ui_states
+            .entry(db_id.clone())
+            .or_default()
+            .focused_cell = Some((row_b.clone(), "col-done".into()));
+        let copied_false = copy_table_cells(
+            page.guid(),
+            &flow,
+            &db_id,
+            db_data(&snap, &db_id),
+            &titles,
+            &utc,
+        )
+        .expect("copied false row");
+        assert_eq!(copied_false.len(), 1);
+        assert_eq!(copied_false[0].len(), 1);
+        assert_eq!(copied_false[0][0].plain_text(), "False");
+
+        // Untouched sparse checkbox cell exports "False" and skips redundant CRDT writes.
+        flow.ui_states
+            .entry(db_id.clone())
+            .or_default()
+            .focused_cell = Some((row_c.clone(), "col-done".into()));
+        let copied_sparse = copy_table_cells(
+            page.guid(),
+            &flow,
+            &db_id,
+            db_data(&snap, &db_id),
+            &titles,
+            &utc,
+        )
+        .expect("copied sparse row");
+        assert_eq!(copied_sparse.len(), 1);
+        assert_eq!(copied_sparse[0].len(), 1);
+        assert_eq!(copied_sparse[0][0].plain_text(), "False");
+        for noop_val in ["False", ""] {
+            let snap_before = page.read_page_snapshot().unwrap();
+            assert!(
+                !paste_table_cells(
+                    &mut page,
+                    &flow,
+                    &db_id,
+                    db_data(&snap_before, &db_id),
+                    &titles,
+                    &utc,
+                    &[vec![TableClipboardCell::Text(noop_val.into())]],
+                    15,
+                )
+                .unwrap(),
+                "pasting {noop_val:?} onto untouched sparse checkbox cell should be a no-op"
+            );
+            let snap_after = page.read_page_snapshot().unwrap();
+            assert_eq!(db_data(&snap_after, &db_id).cell(&row_c, "col-done"), None);
+        }
+        let snap_before_clear = page.read_page_snapshot().unwrap();
+        assert!(
+            !clear_table_cells(
+                &mut page,
+                &flow,
+                &db_id,
+                db_data(&snap_before_clear, &db_id),
+                &titles,
+                &utc,
+                16,
+            )
+            .unwrap(),
+            "clearing untouched sparse checkbox cell should be a no-op"
+        );
+        let snap_after_clear = page.read_page_snapshot().unwrap();
+        assert_eq!(
+            db_data(&snap_after_clear, &db_id).cell(&row_c, "col-done"),
+            None
+        );
+
+        flow.ui_states
+            .entry(db_id.clone())
+            .or_default()
+            .focused_cell = Some((row_a.clone(), "col-done".into()));
+
+        for false_val in [
+            "",
+            "   ",
+            "false",
+            "FALSE",
+            " no ",
+            "0",
+            "undefined",
+            "null",
+            "否",
+            "不",
+            "错",
+            "错误",
+            "取消",
+            "关闭",
+        ] {
+            page.set_database_cell_value(
+                &db_id,
+                &row_a,
+                "col-done",
+                DatabaseCellSpec::Bool(true),
+                20,
+            )
+            .unwrap();
+            let snap = page.read_page_snapshot().unwrap();
+            assert!(
+                paste_table_cells(
+                    &mut page,
+                    &flow,
+                    &db_id,
+                    db_data(&snap, &db_id),
+                    &titles,
+                    &utc,
+                    &[vec![TableClipboardCell::Text(false_val.into())]],
+                    21,
+                )
+                .unwrap(),
+                "pasting {false_val:?} should change true -> false"
+            );
+            let after = page.read_page_snapshot().unwrap();
+            assert_eq!(
+                db_data(&after, &db_id).cell(&row_a, "col-done"),
+                Some(&DatabaseCellValue::Bool(false)),
+                "expected false for {false_val:?}"
+            );
+        }
+
+        for true_val in ["True", "TRUE", "yes", "1", "是", "checked"] {
+            page.set_database_cell_value(
+                &db_id,
+                &row_a,
+                "col-done",
+                DatabaseCellSpec::Bool(false),
+                30,
+            )
+            .unwrap();
+            let snap = page.read_page_snapshot().unwrap();
+            assert!(
+                paste_table_cells(
+                    &mut page,
+                    &flow,
+                    &db_id,
+                    db_data(&snap, &db_id),
+                    &titles,
+                    &utc,
+                    &[vec![TableClipboardCell::Text(true_val.into())]],
+                    31,
+                )
+                .unwrap(),
+                "pasting {true_val:?} should change false -> true"
+            );
+            let after = page.read_page_snapshot().unwrap();
+            assert_eq!(
+                db_data(&after, &db_id).cell(&row_a, "col-done"),
+                Some(&DatabaseCellValue::Bool(true)),
+                "expected true for {true_val:?}"
+            );
+        }
+    }
 }
