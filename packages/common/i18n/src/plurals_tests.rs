@@ -172,3 +172,57 @@ fn seats_import_journal_plurals_and_devices_trash_keys_match_js_0275() {
     );
     assert_eq!(Key::ShellWorkbenchDelete.t(Locale::Fr), "Supprimer");
 }
+
+#[test]
+fn community_locales_sync_trash_confirm_and_devices_copy_from_js_0275() {
+    for (locale, trash_action) in [
+        (Locale::Ar, "حذف"),
+        (Locale::Da, "Slet"),
+        (Locale::Es, "Borrar"),
+        (Locale::EsAr, "Borrar"),
+        (Locale::EsCl, "Borrar"),
+        (Locale::Fr, "Supprimer objet"),
+        (Locale::Ko, "삭제"),
+        (Locale::PtBr, "Excluir"),
+        (Locale::Ru, "Удалить"),
+    ] {
+        assert_eq!(
+            Key::ShellLabelsTrashDeleteConfirmAction.t(locale),
+            trash_action,
+            "{locale:?}"
+        );
+    }
+    assert_eq!(Key::ShellWorkbenchDelete.t(Locale::Fr), "Supprimer");
+
+    for (locale, loading) in [
+        (Locale::Es, "Cargando…"),
+        (Locale::EsAr, "Cargando…"),
+        (Locale::EsCl, "Cargando…"),
+        (Locale::Ko, "불러오는 중…"),
+    ] {
+        let got = Key::SettingsRowDevicesLoading.t(locale);
+        assert_eq!(got, loading, "{locale:?}");
+        assert_ne!(got, "Loading…", "{locale:?} must not fall back to English");
+    }
+
+    for (locale, desc, loading) in [
+        (
+            Locale::Ar,
+            "الأجهزة التي لديها جلسة تسجيل دخول نشطة",
+            "جارٍ التحميل…",
+        ),
+        (
+            Locale::PtBr,
+            "Dispositivos com uma sessão ativa",
+            "Carregando…",
+        ),
+        (Locale::Tr, "Etkin oturum açılmış cihazlar", "Yükleniyor…"),
+    ] {
+        assert_eq!(Key::SettingsRowDevicesDesc.t(locale), desc, "{locale:?}");
+        assert_eq!(
+            Key::SettingsRowDevicesLoading.t(locale),
+            loading,
+            "{locale:?}"
+        );
+    }
+}

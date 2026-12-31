@@ -772,6 +772,7 @@
   "shell.labels.tag_singular": "Etikett",
   "shell.labels.title_asc": "Tittel stigende",
   "shell.labels.title_desc": "Tittel synkende",
+  "shell.labels.trash_delete_confirm_action": "Slett",
   "shell.labels.trash_delete_confirm_title": "Slett permanent",
   "shell.labels.trash_delete_failed": "Noen dokumenter kunne ikke slettes.",
   "shell.labels.trash_footer_hint": "Dette dokumentet er flyttet til papirkurven. Du kan gjenopprette eller slette det permanent.",

@@ -910,6 +910,7 @@
   "shell.labels.tag_singular": "Etiqueta",
   "shell.labels.title_asc": "Títol ascendent",
   "shell.labels.title_desc": "Títol descendent",
+  "shell.labels.trash_delete_confirm_action": "Esborrar",
   "shell.labels.trash_delete_confirm_title": "Esborrar permanentment",
   "shell.labels.trash_delete_failed": "No s'han pogut suprimir alguns documents.",
   "shell.labels.trash_footer_hint": "Aquest document ha estat mogut a la paperera, pots restaurar-lo o suprimir-lo permanentment.",

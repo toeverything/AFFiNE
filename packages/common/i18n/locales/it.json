@@ -910,6 +910,7 @@
   "shell.labels.tag_singular": "Tag",
   "shell.labels.title_asc": "Titolo crescente",
   "shell.labels.title_desc": "Titolo decrescente",
+  "shell.labels.trash_delete_confirm_action": "Elimina",
   "shell.labels.trash_delete_confirm_title": "Elimina definitivamente",
   "shell.labels.trash_delete_failed": "Impossibile eliminare alcuni documenti.",
   "shell.labels.trash_footer_hint": "Questo documento è stato spostato nel cestino, puoi riprenderlo o eliminarlo definitivamente.",

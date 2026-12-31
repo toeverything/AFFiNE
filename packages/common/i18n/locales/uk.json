@@ -909,6 +909,7 @@
   "shell.labels.tag_singular": "Тег",
   "shell.labels.title_asc": "Назва за зростанням",
   "shell.labels.title_desc": "Назва за спаданням",
+  "shell.labels.trash_delete_confirm_action": "Видалити",
   "shell.labels.trash_delete_confirm_title": "Видалити назавжди",
   "shell.labels.trash_delete_failed": "Деякі документи не вдалося видалити.",
   "shell.labels.trash_footer_hint": "Цей документ було переміщено в кошик, ви можете або відновити його, або видалити остаточно.",

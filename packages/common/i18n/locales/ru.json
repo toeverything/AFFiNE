@@ -917,6 +917,7 @@
   "shell.labels.tag_singular": "Тег",
   "shell.labels.title_asc": "Название по возрастанию",
   "shell.labels.title_desc": "Название по убыванию",
+  "shell.labels.trash_delete_confirm_action": "Удалить",
   "shell.labels.trash_delete_confirm_title": "Окончательно удалить",
   "shell.labels.trash_delete_failed": "Некоторые документы не удалось удалить.",
   "shell.labels.trash_footer_hint": "Этот документ был перемещён в корзину, вы можете либо восстановить его, либо удалить окончательно.",

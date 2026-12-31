@@ -551,6 +551,7 @@
   "shell.labels.tag_singular": "Tag",
   "shell.labels.title_asc": "Titel stigende",
   "shell.labels.title_desc": "Titel faldende",
+  "shell.labels.trash_delete_confirm_action": "Slet",
   "shell.labels.trash_delete_confirm_title": "Slet permanent?",
   "shell.labels.trash_delete_failed": "Nogle dokumenter kunne ikke slettes.",
   "shell.labels.trash_footer_hint": "Dette dokument er flyttet til papirkurven. Du kan gendanne eller slette det permanent.",

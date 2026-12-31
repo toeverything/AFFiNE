@@ -905,6 +905,7 @@
   "shell.labels.tag_singular": "برچسب",
   "shell.labels.title_asc": "عنوان صعودی",
   "shell.labels.title_desc": "عنوان نزولی",
+  "shell.labels.trash_delete_confirm_action": "حذف",
   "shell.labels.trash_delete_confirm_title": "حذف دائمی",
   "shell.labels.trash_delete_failed": "برخی اسناد حذف نشدند.",
   "shell.labels.trash_footer_hint": "این مستند به سطل زباله منتقل شده است، شما می‌توانید آن را بازیابی یا به طور دائمی حذف کنید.",

@@ -921,6 +921,7 @@
   "shell.labels.tag_singular": "Тег",
   "shell.labels.title_asc": "Атауы өсу бойынша",
   "shell.labels.title_desc": "Атауы кему бойынша",
+  "shell.labels.trash_delete_confirm_action": "Жой",
   "shell.labels.trash_delete_confirm_title": "Біржола жой",
   "shell.labels.trash_delete_failed": "Кейбір құжаттарды жою мүмкін болмады.",
   "shell.labels.trash_footer_hint": "Бұл құжат себетке тасталды, оны қалпына келтіруге немесе біржола жоюға болады.",

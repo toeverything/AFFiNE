@@ -913,6 +913,7 @@
   "shell.labels.tag_singular": "Tag",
   "shell.labels.title_asc": "Tytuł rosnąco",
   "shell.labels.title_desc": "Tytuł malejąco",
+  "shell.labels.trash_delete_confirm_action": "Usuń",
   "shell.labels.trash_delete_confirm_title": "Usuń na stałe",
   "shell.labels.trash_delete_failed": "Niektórych dokumentów nie udało się usunąć.",
   "shell.labels.trash_footer_hint": "Ten dokument został przeniesiony do kosza, możesz go przywrócić lub trwale usunąć.",
