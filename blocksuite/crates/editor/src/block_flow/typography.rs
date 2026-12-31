@@ -108,7 +108,7 @@ impl EditorTypography {
     pub fn family(&self) -> SharedString {
         self.family_override
             .clone()
-            .unwrap_or_else(|| self.style.family().into())
+            .unwrap_or_else(|| SharedString::new_static(self.style.family()))
     }
 
     pub fn style(&self) -> EditorFontStyle {

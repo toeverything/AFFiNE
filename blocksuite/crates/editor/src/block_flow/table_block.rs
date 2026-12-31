@@ -26,7 +26,70 @@ use super::{
 
 type BaseFontKey = (ui::SharedString, u32, ui::FontStyle);
 type BaseFontEntry = (BaseFontKey, ui::ResolvedFont);
-pub(super) type PassFonts = RefCell<[Option<BaseFontEntry>; 6]>;
+
+#[derive(Default)]
+pub(super) struct PassTextCache {
+    fonts: [Option<BaseFontEntry>; 6],
+    text_template: Option<(RichParagraphStyle, bool)>,
+}
+
+impl PassTextCache {
+    fn style_template(
+        &mut self,
+        input: &super::FlowInput<'_>,
+        container_text_style: &super::ContainerTextStyle,
+        dpr: f32,
+    ) -> (RichParagraphStyle, bool) {
+        let (template, has_workspace_index) = self.text_template.get_or_insert_with(|| {
+            let family = container_text_style
+                .font_family
+                .as_ref()
+                .map_or_else(|| input.font_family(), |family| family.clone().into());
+            let has_workspace_index =
+                !input.page_titles.is_empty() || input.doc_directory.is_some();
+            let mut style = RichParagraphStyle::from_theme(input.theme.mode());
+            style.font_family = family;
+            style.base_italic = container_text_style.italic;
+            style.dpr = dpr;
+            (style, has_workspace_index)
+        });
+        (template.clone(), *has_workspace_index)
+    }
+}
+
+fn apply_block_text_spec(
+    style: &mut RichParagraphStyle,
+    container_weight: Option<f32>,
+    spec: &TextSpec,
+    ink: Hsla,
+    align: BlockAlign,
+) {
+    if spec.font_size.to_bits() != style.font_size.to_bits() {
+        // Inline code is 3px smaller than the block text and scales its box.
+        let code_font_size = (spec.font_size - 3.0).max(8.0);
+        let code_scale = code_font_size / style.code_font_size;
+        style.code_font_size = code_font_size;
+        style.code_baseline *= code_scale;
+        style.code_descent *= code_scale;
+    }
+    let base_weight = match container_weight {
+        Some(weight) if spec.font_weight <= 400.0 => weight,
+        _ => spec.font_weight,
+    };
+    style.font_size = spec.font_size;
+    style.base_weight = FontWeight(base_weight);
+    style.line_height = spec.line_height;
+    style.baseline_offset = Some(spec.baseline);
+    style.letter_spacing = spec.letter_spacing;
+    style.align = match align {
+        BlockAlign::Left => TextAlign::Left,
+        BlockAlign::Center => TextAlign::Center,
+        BlockAlign::Right => TextAlign::Right,
+    };
+    style.text_color = ink;
+}
+
+pub(super) type PassFonts = RefCell<PassTextCache>;
 
 const DEFAULT_COLUMN_WIDTH: f32 = 120.0;
 const COLUMN_MAX_WIDTH: f32 = 240.0;
@@ -90,13 +153,11 @@ impl FlowPass<'_> {
         ink: Hsla,
         align: BlockAlign,
     ) -> Option<(PreparedRichParagraph<'a>, RichParagraphStyle)> {
-        let family = self
-            .container_text_style
-            .font_family
-            .as_ref()
-            .map_or_else(|| self.input.font_family(), |family| family.clone().into());
-        let has_workspace_index =
-            !self.input.page_titles.is_empty() || self.input.doc_directory.is_some();
+        let (mut style, has_workspace_index) = self.resolved_fonts.borrow_mut().style_template(
+            self.input,
+            &self.container_text_style,
+            self.window.scale_factor(),
+        );
         let paragraph = RichParagraph::prepare_from_delta(
             &text.delta,
             self.input.locale,
@@ -123,32 +184,13 @@ impl FlowPass<'_> {
             },
         )
         .ok()?;
-        let mut style = RichParagraphStyle::from_theme(self.input.theme.mode());
-        // Inline code is set 3px below the block's size; its measured box scales
-        // with it.
-        let code_font_size = (spec.font_size - 3.0).max(8.0);
-        let code_scale = code_font_size / style.code_font_size;
-        style.code_font_size = code_font_size;
-        style.code_baseline *= code_scale;
-        style.code_descent *= code_scale;
-        let base_weight = match self.container_text_style.font_weight {
-            Some(weight) if spec.font_weight <= 400.0 => weight,
-            _ => spec.font_weight,
-        };
-        style.font_family = family;
-        style.font_size = spec.font_size;
-        style.base_weight = FontWeight(base_weight);
-        style.base_italic = self.container_text_style.italic;
-        style.line_height = spec.line_height;
-        style.baseline_offset = Some(spec.baseline);
-        style.letter_spacing = spec.letter_spacing;
-        style.align = match align {
-            BlockAlign::Left => TextAlign::Left,
-            BlockAlign::Center => TextAlign::Center,
-            BlockAlign::Right => TextAlign::Right,
-        };
-        style.text_color = ink;
-        style.dpr = self.window.scale_factor();
+        apply_block_text_spec(
+            &mut style,
+            self.container_text_style.font_weight,
+            spec,
+            ink,
+            align,
+        );
         Some((paragraph, style))
     }
 
@@ -170,6 +212,7 @@ impl FlowPass<'_> {
         if let Some((_, handle)) = self
             .resolved_fonts
             .borrow()
+            .fonts
             .iter()
             .map_while(Option::as_ref)
             .find(|((name, w, s), _)| {
@@ -188,6 +231,7 @@ impl FlowPass<'_> {
         if let Some(slot) = self
             .resolved_fonts
             .borrow_mut()
+            .fonts
             .iter_mut()
             .find(|slot| slot.is_none())
         {
@@ -1270,5 +1314,221 @@ mod tests {
                 sibling.table_cells.in_band(band.0, band.1)
             );
         });
+    }
+
+    #[test]
+    fn pass_text_cache_matches_uncached_styles_across_heterogeneous_blocks() {
+        use super::{PassTextCache, apply_block_text_spec};
+        use blocksuite_playground_doc::{
+            read::TextAlign as BlockAlign,
+            schema::{BlockSpec, ParagraphType},
+        };
+        use ui::{FontWeight, Hsla, TextAlign};
+
+        use crate::{
+            block_flow::{
+                ContainerTextStyle, EditorFontStyle, EditorTypography, TextSpec, paragraph_spec,
+            },
+            rich_text::RichParagraphStyle,
+            theme::Palette,
+        };
+
+        let assert_style_eq = |actual: &RichParagraphStyle, expected: &RichParagraphStyle| {
+            assert_eq!(actual.theme, expected.theme);
+            assert_eq!(actual.font_family, expected.font_family);
+            assert_eq!(actual.code_font_family, expected.code_font_family);
+            assert_eq!(actual.font_size.to_bits(), expected.font_size.to_bits());
+            assert_eq!(actual.base_weight, expected.base_weight);
+            assert_eq!(actual.base_italic, expected.base_italic);
+            assert_eq!(actual.line_height.to_bits(), expected.line_height.to_bits());
+            assert_eq!(actual.baseline_offset, expected.baseline_offset);
+            assert_eq!(
+                actual.letter_spacing.to_bits(),
+                expected.letter_spacing.to_bits()
+            );
+            assert_eq!(actual.align, expected.align);
+            assert_eq!(actual.text_color, expected.text_color);
+            assert_eq!(actual.link_color, expected.link_color);
+            assert_eq!(actual.code_bg, expected.code_bg);
+            assert_eq!(actual.code_fg, expected.code_fg);
+            assert_eq!(
+                actual.code_font_size.to_bits(),
+                expected.code_font_size.to_bits()
+            );
+            assert_eq!(actual.code_border, expected.code_border);
+            assert_eq!(actual.code_border_width, expected.code_border_width);
+            assert_eq!(actual.code_radius, expected.code_radius);
+            assert_eq!(actual.code_padding_x, expected.code_padding_x);
+            assert_eq!(actual.code_padding_bottom, expected.code_padding_bottom);
+            assert_eq!(
+                actual.code_baseline.to_bits(),
+                expected.code_baseline.to_bits()
+            );
+            assert_eq!(
+                actual.code_descent.to_bits(),
+                expected.code_descent.to_bits()
+            );
+            assert_eq!(actual.reference_divider, expected.reference_divider);
+            assert_eq!(actual.icon_color, expected.icon_color);
+            assert_eq!(actual.chip_bg, expected.chip_bg);
+            assert_eq!(actual.chip_fg, expected.chip_fg);
+            assert_eq!(actual.dpr.to_bits(), expected.dpr.to_bits());
+            assert_eq!(actual.gfx_per_delta_rtl, expected.gfx_per_delta_rtl);
+        };
+
+        let uncached_style = |input: &FlowInput<'_>,
+                              container: &ContainerTextStyle,
+                              dpr: f32,
+                              spec: &TextSpec,
+                              ink: Hsla,
+                              align: BlockAlign| {
+            let family = container
+                .font_family
+                .as_ref()
+                .map_or_else(|| input.font_family(), |family| family.clone().into());
+            let mut style = RichParagraphStyle::from_theme(input.theme.mode());
+            let code_font_size = (spec.font_size - 3.0).max(8.0);
+            let code_scale = code_font_size / style.code_font_size;
+            style.code_font_size = code_font_size;
+            style.code_baseline *= code_scale;
+            style.code_descent *= code_scale;
+            let base_weight = match container.font_weight {
+                Some(weight) if spec.font_weight <= 400.0 => weight,
+                _ => spec.font_weight,
+            };
+            style.font_family = family;
+            style.font_size = spec.font_size;
+            style.base_weight = FontWeight(base_weight);
+            style.base_italic = container.italic;
+            style.line_height = spec.line_height;
+            style.baseline_offset = Some(spec.baseline);
+            style.letter_spacing = spec.letter_spacing;
+            style.align = match align {
+                BlockAlign::Left => TextAlign::Left,
+                BlockAlign::Center => TextAlign::Center,
+                BlockAlign::Right => TextAlign::Right,
+            };
+            style.text_color = ink;
+            style.dpr = dpr;
+            style
+        };
+
+        let mut doc = blocksuite_playground_doc::session::PageDocSession::new("cache", 1).unwrap();
+        doc.add_block(
+            "page",
+            BlockSpec::Page {
+                title: "Cache".into(),
+            },
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+        let snapshot = doc.read_page_snapshot().unwrap();
+        let titles = BTreeMap::new();
+        let images = HashMap::new();
+
+        let containers = [
+            ContainerTextStyle::default(),
+            ContainerTextStyle {
+                font_family: None,
+                font_weight: Some(500.0),
+                italic: true,
+                default_align: None,
+            },
+            ContainerTextStyle {
+                font_family: Some("Source Serif 4".into()),
+                font_weight: Some(600.0),
+                italic: false,
+                default_align: Some(BlockAlign::Center),
+            },
+        ];
+        let custom_ink: Hsla = ui::rgba(0x1122_33ff).into();
+        for theme in [PlaygroundTheme::Light, PlaygroundTheme::Dark] {
+            let palette = Palette::new(theme);
+            let input = FlowInput {
+                typography: None,
+                snapshot: &snapshot,
+                width: 600.0,
+                theme,
+                page_titles: &titles,
+                images: &images,
+                pdf_previews: None,
+                doc_directory: None,
+                equation_draft: None,
+                env_rev: 0,
+                direction: Direction::Ltr,
+                locale: ui_i18n::Locale::En,
+                form_factor: FormFactor::Desktop,
+                default_code_line_numbers: None,
+                utc_offset_minutes: 0,
+                utc_offset_at: None,
+            };
+            let default_family = input.font_family();
+            assert!(std::ptr::eq(
+                default_family.as_str(),
+                crate::theme::FONT_SANS
+            ));
+            let serif_family = EditorTypography::new(EditorFontStyle::Serif, 16.0).family();
+            assert!(std::ptr::eq(
+                serif_family.as_str(),
+                EditorFontStyle::Serif.family()
+            ));
+
+            for container in &containers {
+                let mut cache = PassTextCache::default();
+                let dpr = 2.0;
+                let cases = [
+                    (
+                        paragraph_spec(ParagraphType::Text),
+                        palette.text_primary,
+                        BlockAlign::Left,
+                    ),
+                    (
+                        paragraph_spec(ParagraphType::H1),
+                        palette.text_primary,
+                        BlockAlign::Center,
+                    ),
+                    (
+                        paragraph_spec(ParagraphType::Text),
+                        palette.text_secondary,
+                        BlockAlign::Left,
+                    ),
+                    (
+                        paragraph_spec(ParagraphType::H3),
+                        custom_ink,
+                        BlockAlign::Right,
+                    ),
+                    (
+                        TextSpec {
+                            font_size: 10.0,
+                            font_weight: 400.0,
+                            line_height: 16.0,
+                            baseline: 12.0,
+                            letter_spacing: 0.2,
+                            margin_top: 0.0,
+                            margin_bottom: 0.0,
+                        },
+                        palette.text_primary,
+                        BlockAlign::Left,
+                    ),
+                ];
+                for (spec, ink, align) in cases {
+                    let (mut actual, has_workspace_index) =
+                        cache.style_template(&input, container, dpr);
+                    assert!(!has_workspace_index);
+                    apply_block_text_spec(&mut actual, container.font_weight, &spec, ink, align);
+                    let expected = uncached_style(&input, container, dpr, &spec, ink, align);
+                    assert_style_eq(&actual, &expected);
+                    // Static default family keeps pointer identity across clones.
+                    if container.font_family.is_none() {
+                        assert!(std::ptr::eq(
+                            actual.font_family.as_str(),
+                            crate::theme::FONT_SANS
+                        ));
+                    }
+                }
+            }
+        }
     }
 }

@@ -12,7 +12,7 @@ use blocksuite_playground_doc::{
 use ui::{SharedString, point, px};
 
 use crate::rich_text::{CaretPosition, LaidOutRichParagraph, WrapAffinity};
-use crate::theme::PlaygroundTheme;
+use crate::theme::{FONT_SANS, PlaygroundTheme};
 
 mod lookup;
 mod note_ink;
@@ -726,10 +726,11 @@ pub enum EquationDraft {
 pub use crate::capabilities::FormFactor;
 
 impl FlowInput<'_> {
-    pub(super) fn font_family(&self) -> ui::SharedString {
-        self.typography
-            .as_ref()
-            .map_or_else(|| crate::theme::FONT_SANS.into(), EditorTypography::family)
+    pub(super) fn font_family(&self) -> SharedString {
+        self.typography.as_ref().map_or_else(
+            || SharedString::new_static(FONT_SANS),
+            EditorTypography::family,
+        )
     }
 }
 

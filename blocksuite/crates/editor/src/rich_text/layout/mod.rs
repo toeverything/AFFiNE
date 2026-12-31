@@ -497,20 +497,22 @@ impl ParagraphView<'_> {
             }
             start = end + 1;
         };
-        let ascii_br = |b| matches!(b, b'\n' | b'\r' | 0x0b | 0x0c);
-        let bytes = self.source.as_bytes();
-        let maybe_hard_break = |b| ascii_br(b) || b == 0xc2 || b == 0xe2;
-        if self.index.is_ascii() {
-            for (i, _) in bytes.iter().enumerate().filter(|&(_, &b)| ascii_br(b)) {
-                layout_hard_segment(i, false);
-            }
-        } else if bytes.iter().copied().any(maybe_hard_break) {
-            for i in 0..self.index.grapheme_count() {
-                let r = self.index.grapheme_byte(i)..self.index.grapheme_byte(i + 1);
-                match &self.source[r] {
-                    "\n" | "\r" | "\r\n" | "\u{000b}" | "\u{000c}" | "\u{0085}" | "\u{2028}"
-                    | "\u{2029}" => layout_hard_segment(i, false),
-                    _ => {}
+        if self.index.has_hard_break() {
+            let ascii_br = |b| matches!(b, b'\n' | b'\r' | 0x0b | 0x0c);
+            let bytes = self.source.as_bytes();
+            let maybe_hard_break = |b| ascii_br(b) || b == 0xc2 || b == 0xe2;
+            if self.index.is_ascii() {
+                for (i, _) in bytes.iter().enumerate().filter(|&(_, &b)| ascii_br(b)) {
+                    layout_hard_segment(i, false);
+                }
+            } else if bytes.iter().copied().any(maybe_hard_break) {
+                for i in 0..self.index.grapheme_count() {
+                    let r = self.index.grapheme_byte(i)..self.index.grapheme_byte(i + 1);
+                    match &self.source[r] {
+                        "\n" | "\r" | "\r\n" | "\u{000b}" | "\u{000c}" | "\u{0085}"
+                        | "\u{2028}" | "\u{2029}" => layout_hard_segment(i, false),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -2784,11 +2786,42 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn compact_layout_types_match_exact_64bit_sizes() {
+        assert_eq!(std::mem::size_of::<TextBiIndex>(), 48);
+        assert_eq!(std::mem::size_of::<ParagraphIndex>(), 48);
         assert_eq!(std::mem::size_of::<Fragment>(), 184);
         assert_eq!(std::mem::size_of::<LaidOutRichLine>(), 72);
         assert_eq!(std::mem::size_of::<(LaidOutRichLine, Fragment)>(), 256);
         assert_eq!(std::mem::size_of::<ParagraphLines>(), 16);
         assert_eq!(std::mem::size_of::<LaidOutRichParagraph>(), 136);
+    }
+
+    #[test]
+    fn hard_breaks_split_lines_across_all_eight_sequences_and_scripts() {
+        let platform = HeadlessPlatform::new(400, 120, 1.);
+        let app = Application::with_platform(platform)
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let all_breaks = [
+            "\n", "\r", "\r\n", "\u{000b}", "\u{000c}", "\u{0085}", "\u{2028}", "\u{2029}",
+        ];
+        app.update(|cx| {
+            let ts = WindowTextSystem::new(cx.text_system().clone());
+            let style = RichParagraphStyle::default();
+            for prefix in ["abcdefgh", "01234567中文", "中文测试"] {
+                for br in all_breaks {
+                    let text = format!("{prefix}{br}tail");
+                    let para = RichParagraph::from_delta(vec![insert(&text, None)]).unwrap();
+                    let laid = para.layout(&ts, &style, 800.0);
+                    assert_eq!(laid.lines().len(), 2, "text={text:?}");
+                    let prefix_utf16 = prefix.encode_utf16().count() as u64;
+                    let br_utf16 = br.encode_utf16().count() as u64;
+                    assert_eq!(laid.lines()[0].source_utf16, 0..prefix_utf16);
+                    assert_eq!(
+                        laid.lines()[1].source_utf16,
+                        (prefix_utf16 + br_utf16)..(prefix_utf16 + br_utf16 + 4)
+                    );
+                }
+            }
+        });
     }
 
     #[test]
