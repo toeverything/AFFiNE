@@ -46,8 +46,11 @@ impl DesktopShellView {
             accepting: false,
             preview: None,
             outcome: None,
-            error: missing_port
-                .then(|| "Workspace invitations are unavailable in this session.".to_owned()),
+            error: missing_port.then(|| {
+                affine_i18n::Key::CollabSurfacesInviteUnavailable
+                    .t(self.state.locale())
+                    .to_owned()
+            }),
             pending_confirmation: None,
             generation,
         });

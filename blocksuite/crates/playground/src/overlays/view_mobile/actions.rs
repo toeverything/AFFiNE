@@ -518,6 +518,9 @@ impl PlaygroundView {
         else {
             return Ok(None);
         };
+        if self.is_block_in_locked_subtree(anchor_block_id) {
+            return Ok(None);
+        }
         let drop_empty = remove_empty_line
             && parent
                 .children
@@ -708,6 +711,9 @@ impl PlaygroundView {
             xywh: None,
             size: bytes.len() as i64,
         };
+        if !self.commit_picked_media_block(spec, ignore_pending, false, window, cx)? {
+            return Ok(false);
+        }
         let shared_bytes = std::sync::Arc::new(bytes.to_vec());
         self.state
             .blobs
@@ -716,7 +722,6 @@ impl PlaygroundView {
             .decode_into_slot(source_id.clone(), &shared_bytes);
         self.queue_blob_upload(source_id, shared_bytes, cx);
         self.env_rev += 1;
-        self.commit_picked_media_block(spec, ignore_pending, false, window, cx)?;
         Ok(true)
     }
 

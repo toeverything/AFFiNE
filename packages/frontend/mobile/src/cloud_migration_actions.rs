@@ -763,9 +763,7 @@ async fn run_enable_cloud_steps(
     }
     if matches!(ec.phase(), EnableCloudPhase::Switching) {
         let _ = ec.release_switch(source).await;
-        return EnableCloudRunOutcome::Err(
-            "Target workspace did not confirm coverage of local changes.".to_string(),
-        );
+        return EnableCloudRunOutcome::Err(Key::CloudEnableCloudFailed.t(locale).to_owned());
     }
     EnableCloudRunOutcome::Err(Key::CloudEnableCloudFailed.t(locale).to_owned())
 }

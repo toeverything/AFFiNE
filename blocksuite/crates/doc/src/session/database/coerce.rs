@@ -27,11 +27,10 @@ fn parse_numeric_str(raw: &str) -> Option<f64> {
         .chars()
         .filter(|c| !matches!(c, ',' | '$' | '€' | '£' | '¥' | '₹' | ' '))
         .collect();
-    if let Some(pct) = cleaned.strip_suffix('%') {
-        pct.trim().parse::<f64>().ok().map(|v| v / 100.0)
-    } else {
-        cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
-    }
+    let numeric = cleaned
+        .strip_suffix('%')
+        .map_or(cleaned.as_str(), str::trim);
+    numeric.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 fn parse_civil_date_ms(raw: &str) -> Option<i64> {
@@ -90,7 +89,7 @@ fn cell_to_plain_text(val: &DatabaseCellValue, old_col: &DatabaseColumn) -> Stri
                         .map_or_else(|| id.clone(), |o| o.value.clone())
                 })
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(",")
         }
         DatabaseCellValue::Integer(n) => n.to_string(),
         DatabaseCellValue::Number(n) => {
@@ -100,7 +99,7 @@ fn cell_to_plain_text(val: &DatabaseCellValue, old_col: &DatabaseColumn) -> Stri
                 n.to_string()
             }
         }
-        DatabaseCellValue::Bool(b) => b.to_string(),
+        DatabaseCellValue::Bool(b) => if *b { "Yes" } else { "No" }.to_string(),
         DatabaseCellValue::Json(v) if !v.is_null() => v.to_string(),
         DatabaseCellValue::Json(_) => String::new(),
     }
@@ -195,18 +194,31 @@ pub(super) fn coerce_column_cells(
                     DatabaseCellSpec::Integer(v.clamp(0, 100))
                 })
             }
-            "checkbox" => {
-                let b = match val {
-                    DatabaseCellValue::Bool(b) => *b,
-                    DatabaseCellValue::Integer(n) => *n != 0,
-                    DatabaseCellValue::Number(n) => *n != 0.0,
-                    _ => {
-                        let s = plain.trim().to_ascii_lowercase();
-                        matches!(s.as_str(), "true" | "1" | "yes" | "done" | "checked")
+            "checkbox" => match val {
+                DatabaseCellValue::Bool(b) => DatabaseCellSpec::Bool(*b),
+                DatabaseCellValue::Integer(n) => {
+                    if *n != 0 {
+                        DatabaseCellSpec::Bool(true)
+                    } else {
+                        DatabaseCellSpec::Null
                     }
-                };
-                DatabaseCellSpec::Bool(b)
-            }
+                }
+                DatabaseCellValue::Number(n) => {
+                    if n.is_finite() && *n != 0.0 {
+                        DatabaseCellSpec::Bool(true)
+                    } else {
+                        DatabaseCellSpec::Null
+                    }
+                }
+                _ => {
+                    let s = plain.trim().to_ascii_lowercase();
+                    if matches!(s.as_str(), "yes" | "true") {
+                        DatabaseCellSpec::Bool(true)
+                    } else {
+                        DatabaseCellSpec::Null
+                    }
+                }
+            },
             "date" => {
                 let ts = if old_col.column_type == "date" {
                     val.as_i64()
@@ -402,6 +414,185 @@ mod tests {
         assert_eq!(
             db_undo.cell("r1", "c-note").and_then(|v| v.as_str()),
             Some("Keep me")
+        );
+    }
+
+    #[test]
+    fn checkbox_multi_select_and_percent_coercions_match_js_converts() {
+        use crate::read::DatabaseCellValue;
+
+        let mut page = PageDocSession::new("coerce-js", 2).unwrap();
+        page.add_block(
+            "p-root",
+            BlockSpec::Page {
+                title: "Page".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block(
+            "db1",
+            BlockSpec::Database(DatabaseSpec {
+                title: "DB".into(),
+                columns: vec![
+                    DatabaseColumnSpec {
+                        id: "c-flag".into(),
+                        column_type: "rich-text".into(),
+                        name: "Flag".into(),
+                        data: json!({}),
+                    },
+                    DatabaseColumnSpec {
+                        id: "c-tags".into(),
+                        column_type: "multi-select".into(),
+                        name: "Tags".into(),
+                        data: json!({
+                            "options": [
+                                { "id": "t1", "value": "Alpha", "color": "var(--affine-tag-blue)" },
+                                { "id": "t2", "value": "Beta", "color": "var(--affine-tag-green)" }
+                            ]
+                        }),
+                    },
+                    DatabaseColumnSpec {
+                        id: "c-pct".into(),
+                        column_type: "rich-text".into(),
+                        name: "Pct".into(),
+                        data: json!({}),
+                    },
+                ],
+                views: vec![DatabaseViewSpec {
+                    id: "v-table".into(),
+                    name: "Table".into(),
+                    mode: "table".into(),
+                    raw: json!({ "columns": [{ "id": "title" }, { "id": "c-flag" }, { "id": "c-tags" }, { "id": "c-pct" }] }),
+                }],
+                cells: std::collections::BTreeMap::new(),
+            }),
+            Some("p-root"),
+            None,
+            2,
+        )
+        .unwrap();
+        for (idx, (rid, flag_txt)) in [
+            ("r-yes", "  Yes "),
+            ("r-true", "TRUE"),
+            ("r-one", "1"),
+            ("r-done", "done"),
+            ("r-checked", "checked"),
+            ("r-no", "no"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            page.add_block(
+                rid,
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: rid.into(),
+                },
+                Some("db1"),
+                None,
+                3 + idx as u64,
+            )
+            .unwrap();
+            page.set_database_cell_value(
+                "db1",
+                rid,
+                "c-flag",
+                DatabaseCellSpec::RichText(flag_txt.into()),
+                20 + idx as u64,
+            )
+            .unwrap();
+        }
+        page.set_database_cell_value(
+            "db1",
+            "r-yes",
+            "c-tags",
+            DatabaseCellSpec::MultiSelect(vec!["t1".into(), "t2".into()]),
+            40,
+        )
+        .unwrap();
+        page.set_database_cell_value(
+            "db1",
+            "r-yes",
+            "c-pct",
+            DatabaseCellSpec::RichText("50%".into()),
+            41,
+        )
+        .unwrap();
+
+        // rich-text -> checkbox: only yes/true -> Bool(true), others -> Null.
+        page.change_database_column_type("db1", "c-flag", "checkbox", 50)
+            .unwrap()
+            .unwrap();
+        let snap = page.read_page_snapshot().unwrap();
+        let Some(BlockContent::Database(db)) = snap.block("db1").map(|b| &b.content) else {
+            panic!("missing db1");
+        };
+        assert_eq!(
+            db.cell("r-yes", "c-flag"),
+            Some(&DatabaseCellValue::Bool(true))
+        );
+        assert_eq!(
+            db.cell("r-true", "c-flag"),
+            Some(&DatabaseCellValue::Bool(true))
+        );
+        for rid in ["r-one", "r-done", "r-checked", "r-no"] {
+            assert!(
+                db.cell(rid, "c-flag")
+                    .is_none_or(|v| matches!(v, DatabaseCellValue::Null)),
+                "{rid} must coerce to Null, got {:?}",
+                db.cell(rid, "c-flag")
+            );
+        }
+
+        // checkbox -> rich-text: Bool(true) -> "Yes", Bool(false) -> "No".
+        page.set_database_cell_value("db1", "r-no", "c-flag", DatabaseCellSpec::Bool(false), 55)
+            .unwrap();
+        page.change_database_column_type("db1", "c-flag", "rich-text", 60)
+            .unwrap()
+            .unwrap();
+        // multi-select -> rich-text: joined with "," (no space).
+        page.change_database_column_type("db1", "c-tags", "rich-text", 61)
+            .unwrap()
+            .unwrap();
+        // "50%" -> number (50.0, not 0.5) and -> progress (50, not 1).
+        page.change_database_column_type("db1", "c-pct", "number", 62)
+            .unwrap()
+            .unwrap();
+
+        let snap2 = page.read_page_snapshot().unwrap();
+        let Some(BlockContent::Database(db2)) = snap2.block("db1").map(|b| &b.content) else {
+            panic!("missing db1");
+        };
+        assert_eq!(
+            db2.cell("r-yes", "c-flag").and_then(|v| v.as_str()),
+            Some("Yes")
+        );
+        assert_eq!(
+            db2.cell("r-no", "c-flag").and_then(|v| v.as_str()),
+            Some("No")
+        );
+        assert_eq!(
+            db2.cell("r-yes", "c-tags").and_then(|v| v.as_str()),
+            Some("Alpha,Beta")
+        );
+        assert_eq!(
+            db2.cell("r-yes", "c-pct").and_then(|v| v.as_f64()),
+            Some(50.0)
+        );
+
+        page.change_database_column_type("db1", "c-pct", "progress", 63)
+            .unwrap()
+            .unwrap();
+        let snap3 = page.read_page_snapshot().unwrap();
+        let Some(BlockContent::Database(db3)) = snap3.block("db1").map(|b| &b.content) else {
+            panic!("missing db1");
+        };
+        assert_eq!(
+            db3.cell("r-yes", "c-pct").and_then(|v| v.as_i64()),
+            Some(50)
         );
     }
 }

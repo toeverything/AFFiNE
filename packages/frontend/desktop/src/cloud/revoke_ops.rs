@@ -355,7 +355,9 @@ impl DesktopShellView {
                 });
                 self.cloud.sign_out_retry_task = Some(retry);
             } else {
-                let msg = "Another account operation is in progress. Please try again.".to_owned();
+                let msg = affine_i18n::Key::SettingsCloudErrBusy
+                    .t(self.state.locale())
+                    .to_owned();
                 if self.cloud.dialog.is_some() {
                     self.cloud.error = Some(msg.clone());
                 }

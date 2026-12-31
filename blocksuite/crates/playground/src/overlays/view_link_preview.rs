@@ -93,7 +93,7 @@ impl PlaygroundView {
     /// Lock check covering `block_id` itself, any Surface Group directly containing it,
     /// and every ancestor block up to the root (including an enclosing `affine:note` and
     /// any Surface Group containing that note).
-    fn is_link_preview_target_locked(&self, block_id: &str) -> bool {
+    pub(super) fn is_block_in_locked_subtree(&self, block_id: &str) -> bool {
         if self.is_note_locked(block_id) {
             return true;
         }
@@ -119,7 +119,7 @@ impl PlaygroundView {
             PlaygroundMode::Page => self.page_readonly,
             PlaygroundMode::Edgeless => self.edgeless_readonly,
         };
-        if readonly || self.is_link_preview_target_locked(block_id) {
+        if readonly || self.is_block_in_locked_subtree(block_id) {
             cx.notify();
             return;
         }
@@ -195,7 +195,7 @@ impl PlaygroundView {
             PlaygroundMode::Edgeless => self.edgeless_readonly,
         };
         if readonly
-            || self.is_link_preview_target_locked(block_id)
+            || self.is_block_in_locked_subtree(block_id)
             || self.page_id.as_deref() != orig_page_id
             || self.doc_epoch != orig_doc_epoch
         {

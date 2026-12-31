@@ -3,14 +3,14 @@ mod lz_string;
 use std::{borrow::Cow, collections::BTreeMap, fmt::Write};
 
 pub use lz_string::{decode_html_snapshot, encode_html_snapshot};
-use serde_json::json;
+use serde_json::{Value, json};
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::{
     BlockSpec, ListType, ParagraphType, Slice, SliceBlock, escape,
     html_entities::{decode_html_entities, decode_html_entities_attr},
     sanitize::{sanitize_url, split_html_tag, strip_dangerous_html},
-    table_html::TableBlock,
+    table_html::{TableBlock, table_area_html},
     text_value,
 };
 
@@ -18,13 +18,48 @@ fn inline_delta_html(block: &SliceBlock) -> String {
     let mut inner = String::new();
     for op in block.delta() {
         let TextDeltaOp::Insert {
-            insert: TextInsert::Text(s),
+            insert: TextInsert::Text(raw),
             format,
         } = op
         else {
             continue;
         };
-        let mut s = escape(&s);
+        if let Some(attrs) = &format {
+            if let Some(Any::String(tex)) = attrs.get("latex") {
+                let escaped = escape(tex);
+                let _ = write!(inner, "<span data-latex=\"{escaped}\">{escaped}</span>");
+                continue;
+            }
+            if let Some(mention) = crate::rich_text::mention::parse_mention_attr(attrs) {
+                let member = escape(&mention.member);
+                let label = if raw.trim().is_empty() {
+                    format!("@{member}")
+                } else {
+                    escape(&raw)
+                };
+                let _ = write!(
+                    inner,
+                    "<span data-mention-member=\"{member}\">{label}</span>"
+                );
+                continue;
+            }
+            if let Some(Any::Object(reference)) = attrs.get("reference")
+                && let Some(Any::String(page_id)) = reference.get("pageId")
+            {
+                let pid = escape(page_id);
+                let label = match reference.get("title") {
+                    Some(Any::String(t)) if !t.trim().is_empty() => escape(t),
+                    _ if !raw.trim().is_empty() => escape(&raw),
+                    _ => pid.clone(),
+                };
+                let _ = write!(
+                    inner,
+                    "<span data-reference-page-id=\"{pid}\">{label}</span>"
+                );
+                continue;
+            }
+        }
+        let mut s = escape(&raw);
         if let Some(attrs) = format {
             for (mark, tag) in [
                 ("bold", "strong"),
@@ -48,15 +83,111 @@ fn inline_delta_html(block: &SliceBlock) -> String {
     inner
 }
 
-fn list_container_tag(block: &SliceBlock) -> Option<&'static str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListGroup {
+    Ordered,
+    Bulleted,
+    Todo,
+}
+
+impl ListGroup {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Ordered => "ol",
+            Self::Bulleted | Self::Todo => "ul",
+        }
+    }
+}
+
+fn list_container_group(block: &SliceBlock) -> Option<ListGroup> {
     match block.spec() {
-        BlockSpec::List { list_type, .. } => Some(if list_type == ListType::Numbered {
-            "ol"
-        } else {
-            "ul"
+        BlockSpec::List { list_type, .. } => Some(match list_type {
+            ListType::Numbered => ListGroup::Ordered,
+            ListType::Todo => ListGroup::Todo,
+            _ => ListGroup::Bulleted,
         }),
         _ => None,
     }
+}
+
+fn table_block_html(block: &SliceBlock) -> Option<String> {
+    let mut row_ids: Vec<(String, String)> = Vec::new();
+    let mut col_ids: Vec<(String, String)> = Vec::new();
+    for (k, v) in &block.props {
+        if let Some(id) = k
+            .strip_prefix("rows.")
+            .and_then(|rest| rest.strip_suffix(".order"))
+        {
+            row_ids.push((v.as_str().unwrap_or("").to_string(), id.to_string()));
+        } else if let Some(id) = k
+            .strip_prefix("columns.")
+            .and_then(|rest| rest.strip_suffix(".order"))
+        {
+            col_ids.push((v.as_str().unwrap_or("").to_string(), id.to_string()));
+        }
+    }
+    if row_ids.is_empty()
+        && let Some(rows) = block.props.get("rows").and_then(Value::as_object)
+    {
+        for (k, v) in rows {
+            let order = v.get("order").and_then(Value::as_str).unwrap_or("");
+            row_ids.push((order.to_string(), k.clone()));
+        }
+    }
+    if col_ids.is_empty()
+        && let Some(cols) = block.props.get("columns").and_then(Value::as_object)
+    {
+        for (k, v) in cols {
+            let order = v.get("order").and_then(Value::as_str).unwrap_or("");
+            col_ids.push((order.to_string(), k.clone()));
+        }
+    }
+    blocksuite_playground_doc::wasm_sort::sort(&mut row_ids);
+    blocksuite_playground_doc::wasm_sort::sort(&mut col_ids);
+    if row_ids.is_empty() || col_ids.is_empty() {
+        return None;
+    }
+    let cells = block.props.get("cells").and_then(Value::as_object);
+    let extract_plain = |value: &Value| {
+        value.as_str().map(str::to_owned).or_else(|| {
+            super::decode_text_value(value).ok().map(|delta| {
+                delta
+                    .into_iter()
+                    .filter_map(|op| match op {
+                        TextDeltaOp::Insert {
+                            insert: TextInsert::Text(s),
+                            ..
+                        } => Some(s),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            })
+        })
+    };
+    let rows: Vec<Vec<String>> = row_ids
+        .iter()
+        .map(|(_, row_id)| {
+            col_ids
+                .iter()
+                .map(|(_, col_id)| {
+                    let key = format!("{row_id}:{col_id}");
+                    let flat_key = format!("cells.{key}.text");
+                    block
+                        .props
+                        .get(&flat_key)
+                        .and_then(extract_plain)
+                        .or_else(|| {
+                            cells
+                                .and_then(|c| c.get(&key))
+                                .and_then(|cell| cell.get("text"))
+                                .and_then(extract_plain)
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .collect();
+    Some(table_area_html(&rows))
 }
 
 /// Serialize a tree of `SliceBlock`s into HTML, grouping consecutive sibling list items
@@ -65,18 +196,38 @@ pub(super) fn blocks_html(blocks: &[SliceBlock]) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < blocks.len() {
-        if let Some(tag) = list_container_tag(&blocks[i]) {
+        if let Some(group) = list_container_group(&blocks[i]) {
+            let tag = group.tag();
             let _ = write!(out, "<{tag}>");
-            while i < blocks.len() && list_container_tag(&blocks[i]) == Some(tag) {
+            while i < blocks.len() && list_container_group(&blocks[i]) == Some(group) {
+                let checkbox = if group == ListGroup::Todo {
+                    if matches!(blocks[i].spec(), BlockSpec::List { checked: true, .. }) {
+                        "<input type=\"checkbox\" checked>"
+                    } else {
+                        "<input type=\"checkbox\">"
+                    }
+                } else {
+                    ""
+                };
                 let inner = inline_delta_html(&blocks[i]);
                 let children = blocks_html(&blocks[i].children);
-                let _ = write!(out, "<li>{inner}{children}</li>");
+                let _ = write!(out, "<li>{checkbox}{inner}{children}</li>");
                 i += 1;
             }
             let _ = write!(out, "</{tag}>");
             continue;
         }
         let block = &blocks[i];
+        if block.flavour == "affine:table"
+            && let Some(table_html) = table_block_html(block)
+        {
+            out.push_str(&table_html);
+            if !block.children.is_empty() {
+                out.push_str(&blocks_html(&block.children));
+            }
+            i += 1;
+            continue;
+        }
         let inner = inline_delta_html(block);
         let rendered = match block.spec() {
             BlockSpec::Code { .. } => format!("<pre><code>{inner}</code></pre>"),
@@ -125,6 +276,40 @@ fn attr<'a>(mut attrs: &'a str, key: &str) -> Option<Cow<'a, str>> {
         attrs = rest;
     }
     None
+}
+
+fn has_boolean_attr(mut attrs: &str, key: &str) -> bool {
+    attrs = attrs.trim().trim_end_matches('/');
+    while !attrs.trim().is_empty() {
+        attrs = attrs.trim_start();
+        let end = attrs
+            .find(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or(attrs.len());
+        let name = &attrs[..end];
+        attrs = attrs[end..].trim_start();
+        if let Some(after) = attrs.strip_prefix('=') {
+            attrs = after.trim_start();
+            let Some(quote) = attrs.chars().next() else {
+                return name.eq_ignore_ascii_case(key);
+            };
+            let (value, rest) = if matches!(quote, '\'' | '"') {
+                let Some((val, tail)) = attrs[1..].split_once(quote) else {
+                    return false;
+                };
+                (val, tail)
+            } else {
+                let end = attrs.find(char::is_whitespace).unwrap_or(attrs.len());
+                attrs.split_at(end)
+            };
+            if name.eq_ignore_ascii_case(key) {
+                return !value.eq_ignore_ascii_case("false");
+            }
+            attrs = rest;
+        } else if name.eq_ignore_ascii_case(key) {
+            return true;
+        }
+    }
+    false
 }
 
 fn delta_is_whitespace_only(delta: &[TextDeltaOp]) -> bool {
@@ -225,7 +410,7 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
                     && attr(attrs, "type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
                 {
                     cur.props.insert("type".into(), json!("todo"));
-                    let checked = attrs.to_ascii_lowercase().contains("checked");
+                    let checked = has_boolean_attr(attrs, "checked");
                     cur.props.insert("checked".into(), json!(checked));
                 }
             }
@@ -479,6 +664,131 @@ mod tests {
         assert_eq!(
             exported,
             "<ol><li>First</li><li>Second<ul><li>Nested A</li><li>Nested B</li></ul></li><li>Third</li></ol>"
+        );
+    }
+
+    #[test]
+    fn html_exports_tables_todo_checkboxes_inline_embeds_and_parses_checked_strictly() {
+        let table = super::super::table_slice_block(
+            vec![
+                vec![
+                    vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text("Col A".into()),
+                        format: None,
+                    }],
+                    vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text("Col B".into()),
+                        format: None,
+                    }],
+                ],
+                vec![
+                    vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text("1 & 2".into()),
+                        format: None,
+                    }],
+                    vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text("Done".into()),
+                        format: None,
+                    }],
+                ],
+            ],
+            0,
+        );
+        let mut todo_done = SliceBlock::plain_block("Ship", 1);
+        todo_done.flavour = "affine:list".into();
+        todo_done.props.insert("type".into(), json!("todo"));
+        todo_done.props.insert("checked".into(), json!(true));
+
+        let mut todo_open = SliceBlock::plain_block("Verify", 2);
+        todo_open.flavour = "affine:list".into();
+        todo_open.props.insert("type".into(), json!("todo"));
+        todo_open.props.insert("checked".into(), json!(false));
+
+        let mut bullet = SliceBlock::plain_block("Note", 3);
+        bullet.flavour = "affine:list".into();
+        bullet.props.insert("type".into(), json!("bulleted"));
+
+        let mut rich = SliceBlock::plain_block("", 4);
+        rich.props.insert(
+            "text".into(),
+            text_value(&[
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text(" ".into()),
+                    format: Some(TextAttributes::from([(
+                        "latex".into(),
+                        Any::String("x^2".into()),
+                    )])),
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text(" ".into()),
+                    format: Some(TextAttributes::from([(
+                        "mention".into(),
+                        Any::Object(Box::new(
+                            [("member".to_string(), Any::String("alice".into()))]
+                                .into_iter()
+                                .collect(),
+                        )),
+                    )])),
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text(" ".into()),
+                    format: Some(TextAttributes::from([(
+                        "reference".into(),
+                        Any::Object(Box::new(
+                            [
+                                ("pageId".to_string(), Any::String("doc-42".into())),
+                                ("title".to_string(), Any::String("Spec".into())),
+                            ]
+                            .into_iter()
+                            .collect(),
+                        )),
+                    )])),
+                },
+            ]),
+        );
+
+        let html = blocks_html(&[table, todo_done, todo_open, bullet, rich]);
+        assert!(html.contains("<table "), "missing table HTML: {html}");
+        assert!(html.contains("Col A") && html.contains("1 &amp; 2"));
+        assert!(
+            html.contains(
+                "<ul><li><input type=\"checkbox\" checked>Ship</li><li><input type=\"checkbox\">Verify</li></ul><ul><li>Note</li></ul>"
+            ),
+            "todo list must split from bulleted list and emit checkboxes: {html}"
+        );
+        assert!(html.contains("<span data-latex=\"x^2\">x^2</span>"));
+        assert!(html.contains("<span data-mention-member=\"alice\">@alice</span>"));
+        assert!(html.contains("<span data-reference-page-id=\"doc-42\">Spec</span>"));
+
+        // Strict checkbox `checked` attribute parsing (#990).
+        let parsed = parse_html_blocks(concat!(
+            "<ul>",
+            "<li><input type=\"checkbox\" class=\"unchecked\">Class</li>",
+            "<li><input type=\"checkbox\" aria-checked=\"false\" data-checked=\"true\">Aria</li>",
+            "<li><input type=\"checkbox\" checked=\"false\">FalseAttr</li>",
+            "<li><input type=\"checkbox\" checked>BoolAttr</li>",
+            "<li><input type=\"checkbox\" checked/>SelfClosing</li>",
+            "<li><input type=\"checkbox\" checked=\"checked\">ValueAttr</li>",
+            "<li><input type=\"checkbox\" checked=\"\">EmptyAttr</li>",
+            "</ul>",
+        ))
+        .expect("parsed todos");
+        let states: Vec<_> = parsed
+            .content
+            .iter()
+            .map(|b| (b.plain(), b.props.get("checked").and_then(Value::as_bool)))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                ("Class".into(), Some(false)),
+                ("Aria".into(), Some(false)),
+                ("FalseAttr".into(), Some(false)),
+                ("BoolAttr".into(), Some(true)),
+                ("SelfClosing".into(), Some(true)),
+                ("ValueAttr".into(), Some(true)),
+                ("EmptyAttr".into(), Some(true)),
+            ]
         );
     }
 }

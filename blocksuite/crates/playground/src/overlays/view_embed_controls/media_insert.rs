@@ -96,7 +96,7 @@ impl PlaygroundView {
         allow_note_fallback: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> blocksuite_playground_doc::DocResult {
+    ) -> blocksuite_playground_doc::DocResult<bool> {
         if !ignore_pending && let Some(pending) = self.pending_media_pick.clone() {
             let (anchor_id, remove_empty) = pending.anchor;
             if self
@@ -106,7 +106,7 @@ impl PlaygroundView {
                 .is_none()
             {
                 self.pending_media_pick = None;
-                return Ok(());
+                return Ok(false);
             }
             if let Some(fresh) =
                 self.insert_sibling_after_block(&anchor_id, spec, false, remove_empty, window, cx)?
@@ -120,21 +120,24 @@ impl PlaygroundView {
                     anchor: (fresh, false),
                     replace: false,
                 });
+                return Ok(true);
             }
-            return Ok(());
+            return Ok(false);
         }
         if self.editor.selection.is_some() {
-            let _ = self.insert_sibling_block(spec, false, false, window, cx)?;
-            return Ok(());
+            return Ok(self
+                .insert_sibling_block(spec, false, false, window, cx)?
+                .is_some());
         }
         if !allow_note_fallback {
-            return Ok(());
+            return Ok(false);
         }
         let Some(anchor_id) = self.first_note_child_id() else {
-            return Ok(());
+            return Ok(false);
         };
-        let _ = self.insert_sibling_after_block(&anchor_id, spec, false, false, window, cx)?;
-        Ok(())
+        Ok(self
+            .insert_sibling_after_block(&anchor_id, spec, false, false, window, cx)?
+            .is_some())
     }
 
     /// Stores and uploads an arbitrary file blob under its base64url SHA-256 `sourceId` and inserts
@@ -178,24 +181,38 @@ impl PlaygroundView {
             self.pending_media_pick.take_if(|pending| pending.replace)
         };
         if let Some(pending) = &replacement
-            && !self
-                .page_snapshot()
-                .and_then(|page| page.block(&pending.anchor.0))
-                .is_some_and(|node| matches!(node.content, BlockContent::Attachment { .. }))
+            && (self.is_block_in_locked_subtree(&pending.anchor.0)
+                || !self
+                    .page_snapshot()
+                    .and_then(|page| page.block(&pending.anchor.0))
+                    .is_some_and(|node| matches!(node.content, BlockContent::Attachment { .. })))
         {
             return Ok(());
         }
         let source_id = super::sha256_base64url(bytes);
-        let shared_bytes = std::sync::Arc::new(bytes.to_vec());
-        self.state
-            .blobs
-            .insert(source_id.clone(), shared_bytes.clone());
-        self.queue_blob_upload(source_id.clone(), shared_bytes, cx);
-        let spec = attachment_spec(bytes, name, mime_type, source_id);
-        if let Some(pending) = replacement {
-            return self.replace_attachment_blob(&pending.anchor.0, spec, window, cx);
+        let spec = attachment_spec(bytes, name, mime_type, source_id.clone());
+        let committed = if let Some(pending) = replacement {
+            self.replace_attachment_blob(&pending.anchor.0, spec, window, cx)?;
+            self.page_snapshot()
+                .and_then(|page| page.block(&pending.anchor.0))
+                .is_some_and(|node| {
+                    matches!(
+                        &node.content,
+                        BlockContent::Attachment { source_id: current, .. } if current == &source_id
+                    )
+                })
+        } else {
+            self.commit_picked_media_block(spec, ignore_pending, true, window, cx)?
+        };
+        if committed {
+            let shared_bytes = std::sync::Arc::new(bytes.to_vec());
+            self.state
+                .blobs
+                .insert(source_id.clone(), shared_bytes.clone());
+            self.queue_blob_upload(source_id, shared_bytes, cx);
+            self.env_rev += 1;
         }
-        self.commit_picked_media_block(spec, ignore_pending, true, window, cx)
+        Ok(())
     }
 
     /// Stores and uploads a PDF blob under its base64url SHA-256 `sourceId` and inserts an
@@ -569,5 +586,143 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn media_insert_does_not_leak_blob_when_block_commit_is_blocked_by_locked_note() {
+        use crate::{PlaygroundOptions, overlays::tests::open_with_options};
+
+        let session = open_with_options(1024, 768, PlaygroundOptions::default());
+        // Valid 1x1 PNG header bytes.
+        let mut png = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89,
+        ];
+        png.extend_from_slice(b"locked-note-img-pad");
+        let img_source = super::super::sha256_base64url(&png);
+        let attach_bytes = b"%PDF-1.7\nlocked-note-attachment".to_vec();
+        let attach_source = super::super::sha256_base64url(&attach_bytes);
+
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    let (note_id, child_id) = view
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| {
+                            let note = s
+                                .root
+                                .as_ref()?
+                                .children
+                                .iter()
+                                .find(|c| c.is_page_visible_note())?;
+                            let child = note.children.first()?;
+                            Some((note.id.clone(), child.id.clone()))
+                        })
+                        .expect("visible note with child");
+                    view.set_block_selection(vec![child_id], false, window, cx);
+                    let page_id = view.page_id.clone().expect("active page");
+                    view.edit_document(cx, |doc| {
+                        let page = doc.workspace.page_mut(&page_id).unwrap();
+                        let _ = page.add_block(
+                            "nested-list",
+                            blocksuite_playground_doc::schema::BlockSpec::List {
+                                list_type: blocksuite_playground_doc::schema::ListType::Bulleted,
+                                text: "Parent".into(),
+                                checked: false,
+                                order: None,
+                            },
+                            Some(&note_id),
+                            None,
+                            90,
+                        );
+                        let _ = page.add_block(
+                            "nested-child",
+                            blocksuite_playground_doc::schema::BlockSpec::Paragraph {
+                                paragraph_type:
+                                    blocksuite_playground_doc::schema::ParagraphType::Text,
+                                text: "Nested".into(),
+                            },
+                            Some("nested-list"),
+                            None,
+                            91,
+                        );
+                        let _ = page.add_block(
+                            "nested-attach",
+                            blocksuite_playground_doc::schema::BlockSpec::Attachment {
+                                name: "old.pdf".into(),
+                                size: 4,
+                                mime_type: "application/pdf".into(),
+                                source_id: "old-blob".into(),
+                                caption: String::new(),
+                                embed: false,
+                            },
+                            Some("nested-list"),
+                            None,
+                            92,
+                        );
+                        let _ = page.set_block_prop(
+                            &note_id,
+                            "prop:lockedBySelf",
+                            y_octo::SessionValue::Any(y_octo::Any::True),
+                            100,
+                        );
+                    });
+                    assert!(view.is_note_locked(&note_id));
+                    assert!(view.is_block_in_locked_subtree("nested-child"));
+                    assert!(view.is_block_in_locked_subtree("nested-attach"));
+
+                    // Direct child of locked note rejects insert without leaking blob.
+                    view.insert_picked_attachment_for_request(
+                        None,
+                        true,
+                        &attach_bytes,
+                        "doc.pdf",
+                        "application/pdf",
+                        window,
+                        cx,
+                    )
+                    .expect("locked attachment insert should not error");
+                    assert!(
+                        !view.state.blobs.contains_key(&attach_source),
+                        "rejected attachment insert must not leak blob"
+                    );
+
+                    // Nested child inside locked note rejects both image insert and attachment replace.
+                    view.set_block_selection(vec!["nested-child".into()], false, window, cx);
+                    let inserted = view
+                        .insert_picked_image_for_request(None, true, &png, "", window, cx)
+                        .expect("locked nested image insert should not error");
+                    assert!(!inserted, "locked note must reject nested image insert");
+                    assert!(
+                        !view.state.blobs.contains_key(&img_source),
+                        "rejected nested image insert must not leak blob"
+                    );
+
+                    view.pending_media_pick = Some(crate::view_room::PendingMediaPick {
+                        request_id: 77,
+                        page_id: view.page_id.clone(),
+                        anchor: ("nested-attach".into(), false),
+                        replace: true,
+                    });
+                    view.insert_picked_attachment_for_request(
+                        Some(77),
+                        false,
+                        &attach_bytes,
+                        "new.pdf",
+                        "application/pdf",
+                        window,
+                        cx,
+                    )
+                    .expect("locked nested attachment replace should not error");
+                    assert!(
+                        !view.state.blobs.contains_key(&attach_source),
+                        "rejected nested attachment replace must not leak blob"
+                    );
+                })
+                .unwrap();
+        });
     }
 }

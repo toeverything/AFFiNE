@@ -96,9 +96,18 @@ impl PlaygroundView {
         }) else {
             return Vec::new();
         };
+        if self.is_note_locked(&note_id) {
+            return Vec::new();
+        }
 
-        let mut prepared: Vec<(String, String, BlockSpec, Option<usize>)> =
-            Vec::with_capacity(items.len());
+        type PreparedItem = (
+            String,
+            String,
+            BlockSpec,
+            Option<usize>,
+            Option<(String, Arc<Vec<u8>>)>,
+        );
+        let mut prepared: Vec<PreparedItem> = Vec::with_capacity(items.len());
         for item in items {
             let block_id = format!("share-{}-live", item.share_id);
             match &item.spec {
@@ -115,6 +124,7 @@ impl PlaygroundView {
                             description: None,
                         },
                         None,
+                        None,
                     ));
                 }
                 SharedNoteBlockKind::Quote { text } => {
@@ -129,6 +139,7 @@ impl PlaygroundView {
                             text: text.clone(),
                         },
                         None,
+                        None,
                     ));
                 }
                 SharedNoteBlockKind::Image { caption, bytes } => {
@@ -137,19 +148,18 @@ impl PlaygroundView {
                     }
                     let source_id = sha256_base64url(bytes);
                     let shared = Arc::new(bytes.clone());
-                    self.state.blobs.insert(source_id.clone(), shared.clone());
-                    self.queue_blob_upload(source_id.clone(), shared, cx);
                     prepared.push((
                         item.queue_id.clone(),
                         block_id,
                         BlockSpec::Image {
-                            source_id,
+                            source_id: source_id.clone(),
                             caption: caption.clone(),
                             width: 0.0,
                             height: 0.0,
                             xywh: None,
                         },
                         Some(bytes.len()),
+                        Some((source_id, shared)),
                     ));
                 }
                 SharedNoteBlockKind::Pdf {
@@ -162,8 +172,6 @@ impl PlaygroundView {
                     }
                     let source_id = sha256_base64url(bytes);
                     let shared = Arc::new(bytes.clone());
-                    self.state.blobs.insert(source_id.clone(), shared.clone());
-                    self.queue_blob_upload(source_id.clone(), shared, cx);
                     let clean_name = if file_name.trim().is_empty() {
                         "shared-document.pdf".to_string()
                     } else {
@@ -181,11 +189,12 @@ impl PlaygroundView {
                             name: clean_name,
                             size: bytes.len() as i64,
                             mime_type: clean_mime,
-                            source_id,
+                            source_id: source_id.clone(),
                             caption: String::new(),
                             embed: true,
                         },
                         None,
+                        Some((source_id, shared)),
                     ));
                 }
             }
@@ -197,12 +206,14 @@ impl PlaygroundView {
         let before = self.selection_snapshot();
         let preserved_selection = self.editor.selection.clone();
         let mut committed_ids = Vec::with_capacity(prepared.len());
+        let mut committed_blobs: Vec<(String, Arc<Vec<u8>>)> = Vec::new();
         let mut inserted_any = false;
         let commit = self.page_mut().ok().and_then(|page| {
             let _ = page.stop_capturing();
             let sv_before = page.encode_state_vector_v1().ok()?;
             let mut last_commit = None;
-            for (slot, (queue_id, block_id, spec, image_size)) in prepared.iter().enumerate() {
+            for (slot, (queue_id, block_id, spec, image_size, blob)) in prepared.iter().enumerate()
+            {
                 if page.read_page_snapshot().ok()?.block(block_id).is_some() {
                     committed_ids.push(queue_id.clone());
                     continue;
@@ -220,6 +231,9 @@ impl PlaygroundView {
                 {
                     if let Some(sz) = image_size {
                         let _ = page.set_block_size_bytes(block_id, *sz as i64, now_ms);
+                    }
+                    if let Some((source_id, shared)) = blob {
+                        committed_blobs.push((source_id.clone(), shared.clone()));
                     }
                     last_commit = Some(c);
                     inserted_any = true;
@@ -242,11 +256,78 @@ impl PlaygroundView {
         });
 
         if commit.is_some() && inserted_any {
+            for (source_id, shared) in committed_blobs {
+                self.state.blobs.insert(source_id.clone(), shared.clone());
+                self.queue_blob_upload(source_id, shared, cx);
+            }
             self.did_edit(commit, None, window, cx);
             if let Some(sel) = preserved_selection {
                 self.editor.selection = Some(sel);
             }
         }
         committed_ids
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PlaygroundOptions, overlays::tests::open_with_options};
+
+    #[test]
+    fn share_ingest_blocks_locked_note_without_leaking_blob() {
+        let session = open_with_options(1024, 768, PlaygroundOptions::default());
+        let bytes = b"\x89PNG\r\n\x1a\nfake-share-image".to_vec();
+        let source_id = sha256_base64url(&bytes);
+
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, window, cx| {
+                    let note_id = view
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| {
+                            s.root
+                                .as_ref()?
+                                .children
+                                .iter()
+                                .find(|c| c.is_page_visible_note())
+                                .map(|c| c.id.clone())
+                        })
+                        .expect("visible note");
+                    let page_id = view.page_id.clone().expect("active page");
+                    view.edit_document(cx, |doc| {
+                        let page = doc.workspace.page_mut(&page_id).unwrap();
+                        let _ = page.set_block_prop(
+                            &note_id,
+                            "prop:lockedBySelf",
+                            y_octo::SessionValue::Any(y_octo::Any::True),
+                            100,
+                        );
+                    });
+                    assert!(view.is_note_locked(&note_id));
+
+                    let committed = view.append_shared_blocks_preserving_selection(
+                        &[SharedNoteBlockItem {
+                            queue_id: "q-locked".into(),
+                            share_id: "locked-img".into(),
+                            spec: SharedNoteBlockKind::Image {
+                                caption: "Blocked".into(),
+                                bytes: bytes.clone(),
+                            },
+                        }],
+                        200,
+                        window,
+                        cx,
+                    );
+                    assert!(committed.is_empty(), "locked note must reject share ingest");
+                    assert!(
+                        !view.state.blobs.contains_key(&source_id),
+                        "rejected share ingest must not leak blob into state.blobs"
+                    );
+                })
+                .unwrap();
+        });
     }
 }
