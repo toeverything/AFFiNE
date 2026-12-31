@@ -67,12 +67,24 @@ pub fn summarize_element_toolbar(
         .iter()
         .filter(|i| i.kind != SpatialItemKind::Frame)
         .count();
-    let can_frame_section = non_frame_count > 0;
-    let can_group_section = non_frame_count == selected_count
-        && selected_items.iter().all(|item| {
-            !item.in_mindmap && item.parent_group_id == selected_items[0].parent_group_id
-        });
-    let can_wrap_frame = selected_count >= 2;
+    let same_group_level = selected_items
+        .iter()
+        .all(|item| item.parent_group_id == selected_items[0].parent_group_id);
+    let has_unlocked_non_frame = selected_items
+        .iter()
+        .any(|i| !i.locked && i.kind != SpatialItemKind::Frame);
+    let has_mindmap_node = selected_items.iter().any(|item| item.in_mindmap);
+    let has_non_connector = selected_items
+        .iter()
+        .any(|item| item.kind != SpatialItemKind::Connector);
+    let can_frame_section = same_group_level && has_unlocked_non_frame;
+    let can_group_section =
+        non_frame_count == selected_count && same_group_level && !has_mindmap_node;
+    let can_wrap_frame = selected_count >= 2
+        && same_group_level
+        && has_unlocked_non_frame
+        && !has_mindmap_node
+        && has_non_connector;
     let alignable_count = selected_items
         .iter()
         .filter(|item| {
@@ -82,13 +94,8 @@ pub fn summarize_element_toolbar(
             )
         })
         .count();
-    let has_mindmap_node = selected_items.iter().any(|item| item.in_mindmap);
     let can_align = alignable_count >= 2 && !has_mindmap_node;
-    let can_group = selected_count >= 2
-        && can_group_section
-        && selected_items
-            .iter()
-            .any(|item| item.kind != SpatialItemKind::Connector);
+    let can_group = selected_count >= 2 && can_group_section && has_non_connector;
     let can_distribute = can_align && alignable_count >= 3;
     let single = (selected_count == 1).then_some(selected_items[0]);
     let can_release_from_group = single.is_some_and(|i| i.parent_group_id.is_some());

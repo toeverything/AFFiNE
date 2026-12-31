@@ -6,8 +6,8 @@ use ui::{Context, KeyDownEvent, Window, px, size};
 use crate::PlaygroundView;
 
 use super::{
-    EdgelessLabelEditor, EdgelessTool, LabelTarget, SpatialItemKind, find_block,
-    label_format_shortcut,
+    EdgelessElementAction, EdgelessLabelEditor, EdgelessTool, LabelTarget, SpatialItemKind,
+    find_block, label_format_shortcut,
 };
 
 impl PlaygroundView {
@@ -199,44 +199,22 @@ impl PlaygroundView {
             return is_note && self.navigate_page_note(e, window, cx);
         }
 
-        // In mobile read-only Edgeless mode (`enable_mobile_edgeless_editing == false`),
-        // only Space-pan and Escape are accepted; all authoring/mutating shortcuts are suppressed.
+        // In read-only Edgeless mode, allow non-mutating viewport, navigation, selection, and copy
+        // shortcuts while suppressing all authoring/mutating shortcuts.
         if self.edgeless_readonly {
-            if key == "space" && !cmd {
-                self.edgeless.authoring.space_pan = true;
-                return true;
-            }
-            if key == "escape" {
-                self.edgeless.authoring.gesture = None;
-                cx.notify();
-                return true;
-            }
-            return false;
+            return self.edgeless_readonly_canvas_key_down(e, window, cx);
         }
 
         // 3. Canvas-level shortcuts when not inline-editing.
         if let Some(consumed) = self.edgeless_tool_key_down(e, window, cx) {
             return consumed;
         }
+        if self.edgeless_readonly_canvas_key_down(e, window, cx) {
+            return true;
+        }
         let plain = !cmd && !m.alt && !m.control;
         let plain_no_shift = plain && !m.shift;
         match key {
-            "space" if plain => {
-                self.edgeless.authoring.space_pan = true;
-                return true;
-            }
-            "escape" => {
-                self.reset_edgeless_canvas_on_escape(window, cx);
-                return true;
-            }
-            "v" if plain_no_shift => {
-                self.edgeless_select_tool(EdgelessTool::Select, window, cx);
-                return true;
-            }
-            "h" if plain_no_shift => {
-                self.edgeless_select_tool(EdgelessTool::Hand, window, cx);
-                return true;
-            }
             "n" if plain_no_shift => {
                 self.edgeless_select_tool(EdgelessTool::Note, window, cx);
                 return true;
@@ -250,6 +228,7 @@ impl PlaygroundView {
                             cur.next()
                         }
                     }
+                    _ if m.shift => return false,
                     _ => self.edgeless.authoring.active_shape_type(),
                 };
                 self.edgeless_select_tool(EdgelessTool::Shape(shape), window, cx);
@@ -291,41 +270,17 @@ impl PlaygroundView {
                 self.edgeless_select_tool(EdgelessTool::Frame, window, cx);
                 return true;
             }
-            "a" if cmd && !m.alt => {
-                let snap = self.snapshot.as_deref();
-                self.edgeless.authoring.selection = self
-                    .edgeless
-                    .authoring
-                    .painted_items
-                    .iter()
-                    .filter(|i| {
-                        // Skip children that belong to a Group (their Group is selected instead)
-                        // and skip `DocOnly` Notes (matching Web `edgeless-keyboard.ts:261-269`).
-                        if i.parent_group_id.is_some() {
-                            return false;
-                        }
-                        if i.kind == SpatialItemKind::Note
-                            && let Some(s) = snap
-                            && let Some(node) = find_block(s, &i.id)
-                            && matches!(
-                                node.content,
-                                BlockContent::Note {
-                                    display_mode: NoteDisplayMode::DocOnly,
-                                    ..
-                                }
-                            )
-                        {
-                            return false;
-                        }
-                        true
-                    })
-                    .map(|i| i.id.clone())
-                    .collect();
-                cx.notify();
+            "d" if cmd && !m.alt && !m.shift => {
+                self.apply_edgeless_element_action(EdgelessElementAction::Duplicate, cx);
                 return true;
             }
-            "c" if cmd && !m.alt => {
-                self.edgeless_copy_selection(false, cx);
+            "d" if cx.platform_info().is_mac()
+                && m.control
+                && !m.platform
+                && !m.alt
+                && !m.shift =>
+            {
+                self.edgeless_delete_selection(cx);
                 return true;
             }
             "x" if cmd && !m.alt => {
@@ -345,76 +300,6 @@ impl PlaygroundView {
                     self.edgeless_ungroup_selection(cx);
                 } else {
                     self.edgeless_group_selection(cx);
-                }
-                return true;
-            }
-            "=" | "+" if cmd && !m.alt => {
-                let (vp_origin, vp_size) = self.canvas_rect_cached();
-                let (vw, vh) = (
-                    f32::from(vp_size.width).max(1.0),
-                    f32::from(vp_size.height).max(1.0),
-                );
-                self.pending_edgeless_focus = None;
-                self.edgeless_camera_transition = None;
-                self.edgeless
-                    .camera
-                    .zoom_in(vp_origin, size(px(vw), px(vh)));
-                self.edgeless.camera_initialized = true;
-                cx.notify();
-                return true;
-            }
-            "-" | "_" if cmd && !m.alt => {
-                let (vp_origin, vp_size) = self.canvas_rect_cached();
-                let (vw, vh) = (
-                    f32::from(vp_size.width).max(1.0),
-                    f32::from(vp_size.height).max(1.0),
-                );
-                self.pending_edgeless_focus = None;
-                self.edgeless_camera_transition = None;
-                self.edgeless
-                    .camera
-                    .zoom_out(vp_origin, size(px(vw), px(vh)));
-                self.edgeless.camera_initialized = true;
-                cx.notify();
-                return true;
-            }
-            "0" if m.alt && !cmd && !m.control => {
-                let (vp_origin, vp_size) = self.canvas_rect_cached();
-                let (vw, vh) = (
-                    f32::from(vp_size.width).max(1.0),
-                    f32::from(vp_size.height).max(1.0),
-                );
-                self.pending_edgeless_focus = None;
-                self.edgeless_camera_transition = None;
-                self.edgeless
-                    .camera
-                    .reset_zoom(vp_origin, size(px(vw), px(vh)));
-                self.edgeless.camera_initialized = true;
-                cx.notify();
-                return true;
-            }
-            "1" if m.alt && !cmd && !m.control => {
-                if let Some(snap) = self.snapshot.clone() {
-                    let (vw, vh) = self.edgeless_viewport_size();
-                    let vp_size = size(px(vw), px(vh));
-                    let bounds = self.edgeless.scene_world_bounds(&snap);
-                    self.animate_edgeless_camera(
-                        vp_size,
-                        |cam| cam.fit_to_bounds(bounds, vp_size, 48.0),
-                        cx,
-                    );
-                }
-                return true;
-            }
-            "2" if m.alt && !cmd && !m.control => {
-                if let Some(sel_box) = self.edgeless.authoring.selection_world_box() {
-                    let (vw, vh) = self.edgeless_viewport_size();
-                    let vp_size = size(px(vw), px(vh));
-                    self.animate_edgeless_camera(
-                        vp_size,
-                        |cam| cam.fit_to_bounds(sel_box, vp_size, 48.0),
-                        cx,
-                    );
                 }
                 return true;
             }
@@ -470,6 +355,146 @@ impl PlaygroundView {
                     self.did_edgeless_doc_commit(commit, cx);
                 }
                 return true;
+            }
+            _ => false,
+        }
+    }
+
+    fn edgeless_readonly_canvas_key_down(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let m = e.keystroke.modifiers;
+        let cmd = m.secondary(cx);
+        let key = e.keystroke.key.as_str();
+        let plain = !cmd && !m.alt && !m.control;
+        let plain_no_shift = plain && !m.shift;
+        match key {
+            "space" if plain => {
+                self.edgeless.authoring.space_pan = true;
+                true
+            }
+            "escape" => {
+                self.edgeless.authoring.gesture = None;
+                self.reset_edgeless_canvas_on_escape(window, cx);
+                true
+            }
+            "v" if plain_no_shift => {
+                self.edgeless_select_tool(EdgelessTool::Select, window, cx);
+                true
+            }
+            "h" if plain_no_shift => {
+                self.edgeless_select_tool(EdgelessTool::Hand, window, cx);
+                true
+            }
+            "a" if cmd && !m.alt => {
+                let snap = self.snapshot.as_deref();
+                self.edgeless.authoring.selection = self
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .filter(|i| {
+                        // Skip children that belong to a Group (their Group is selected instead)
+                        // and skip `DocOnly` Notes (matching Web `edgeless-keyboard.ts:261-269`).
+                        if i.parent_group_id.is_some() {
+                            return false;
+                        }
+                        if i.kind == SpatialItemKind::Note
+                            && let Some(s) = snap
+                            && let Some(node) = find_block(s, &i.id)
+                            && matches!(
+                                node.content,
+                                BlockContent::Note {
+                                    display_mode: NoteDisplayMode::DocOnly,
+                                    ..
+                                }
+                            )
+                        {
+                            return false;
+                        }
+                        true
+                    })
+                    .map(|i| i.id.clone())
+                    .collect();
+                cx.notify();
+                true
+            }
+            "c" if cmd && !m.alt => {
+                self.edgeless_copy_selection(false, cx);
+                true
+            }
+            "=" | "+" if cmd && !m.alt => {
+                let (vp_origin, vp_size) = self.canvas_rect_cached();
+                let (vw, vh) = (
+                    f32::from(vp_size.width).max(1.0),
+                    f32::from(vp_size.height).max(1.0),
+                );
+                self.pending_edgeless_focus = None;
+                self.edgeless_camera_transition = None;
+                self.edgeless
+                    .camera
+                    .zoom_in(vp_origin, size(px(vw), px(vh)));
+                self.edgeless.camera_initialized = true;
+                cx.notify();
+                true
+            }
+            "-" | "_" if cmd && !m.alt => {
+                let (vp_origin, vp_size) = self.canvas_rect_cached();
+                let (vw, vh) = (
+                    f32::from(vp_size.width).max(1.0),
+                    f32::from(vp_size.height).max(1.0),
+                );
+                self.pending_edgeless_focus = None;
+                self.edgeless_camera_transition = None;
+                self.edgeless
+                    .camera
+                    .zoom_out(vp_origin, size(px(vw), px(vh)));
+                self.edgeless.camera_initialized = true;
+                cx.notify();
+                true
+            }
+            "0" if m.alt && !cmd && !m.control => {
+                let (vp_origin, vp_size) = self.canvas_rect_cached();
+                let (vw, vh) = (
+                    f32::from(vp_size.width).max(1.0),
+                    f32::from(vp_size.height).max(1.0),
+                );
+                self.pending_edgeless_focus = None;
+                self.edgeless_camera_transition = None;
+                self.edgeless
+                    .camera
+                    .reset_zoom(vp_origin, size(px(vw), px(vh)));
+                self.edgeless.camera_initialized = true;
+                cx.notify();
+                true
+            }
+            "1" if m.alt && !cmd && !m.control => {
+                if let Some(snap) = self.snapshot.clone() {
+                    let (vw, vh) = self.edgeless_viewport_size();
+                    let vp_size = size(px(vw), px(vh));
+                    let bounds = self.edgeless.scene_world_bounds(&snap);
+                    self.animate_edgeless_camera(
+                        vp_size,
+                        |cam| cam.fit_to_bounds(bounds, vp_size, 48.0),
+                        cx,
+                    );
+                }
+                true
+            }
+            "2" if m.alt && !cmd && !m.control => {
+                if let Some(sel_box) = self.edgeless.authoring.selection_world_box() {
+                    let (vw, vh) = self.edgeless_viewport_size();
+                    let vp_size = size(px(vw), px(vh));
+                    self.animate_edgeless_camera(
+                        vp_size,
+                        |cam| cam.fit_to_bounds(sel_box, vp_size, 48.0),
+                        cx,
+                    );
+                }
+                true
             }
             _ => false,
         }

@@ -48,6 +48,20 @@ fn shape_preset_wire(preset: ShapePreset) -> (&'static str, f64) {
     }
 }
 
+fn is_non_write_element_action(action: &EdgelessElementAction) -> bool {
+    matches!(
+        action,
+        EdgelessElementAction::Copy
+            | EdgelessElementAction::CopyAsImage
+            | EdgelessElementAction::CopyElementLink
+            | EdgelessElementAction::CopyAsMarkdown
+            | EdgelessElementAction::MediaOpenLink
+            | EdgelessElementAction::MediaCopyLink
+            | EdgelessElementAction::MediaDownload
+            | EdgelessElementAction::MediaInfo
+    )
+}
+
 impl PlaygroundView {
     /// Apply one floating `Element Toolbar` action across the current Edgeless selection
     /// in a single atomic, undoable `structural_edit` transaction, and remember the style
@@ -67,7 +81,7 @@ impl PlaygroundView {
         action: EdgelessElementAction,
         cx: &mut Context<Self>,
     ) {
-        if self.is_edgeless_write_readonly() {
+        if self.is_edgeless_write_readonly() && !is_non_write_element_action(&action) {
             return;
         }
         if !matches!(action, EdgelessElementAction::MediaCaption) && self.caption_editor.is_some() {

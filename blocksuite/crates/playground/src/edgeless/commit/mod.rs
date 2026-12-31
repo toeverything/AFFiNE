@@ -24,7 +24,7 @@ use super::{
     creation_style::{style_block, style_surface_element},
     gestures::write_item_delta,
     mindmap_ops::{eligible_mindmap_drag_nodes, page_group_parents},
-    next_index_after, next_spatial_index, normalized_rect, rotated_bounds,
+    next_index_after, next_spatial_index, normalized_rect, prop_bool, rotated_bounds,
 };
 
 impl PlaygroundView {
@@ -46,6 +46,17 @@ impl PlaygroundView {
         let mindmap_drags = std::mem::take(&mut self.mindmap_drags);
         let stationary = std::mem::take(&mut self.edgeless.authoring.stationary_mindmap_nodes);
         let now_ms = self.now_ms(cx) as u64;
+        if self.is_edgeless_write_readonly()
+            && !matches!(
+                gesture,
+                EdgelessGesture::Pan { .. }
+                    | EdgelessGesture::Marquee { .. }
+                    | EdgelessGesture::SelectLabelText { .. }
+            )
+        {
+            cx.notify();
+            return;
+        }
         match gesture {
             EdgelessGesture::DragMindmapBranch(mut drag) => {
                 let (origin, _) = self.canvas_rect(window);

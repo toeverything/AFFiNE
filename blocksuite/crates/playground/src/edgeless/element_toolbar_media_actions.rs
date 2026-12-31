@@ -84,7 +84,16 @@ impl PlaygroundView {
         let Some(single) = self.edgeless.authoring.single_selected().cloned() else {
             return;
         };
-        if single.kind != SpatialItemKind::SurfaceBlock || single.locked {
+        let non_write = matches!(
+            action,
+            EdgelessElementAction::MediaOpenLink
+                | EdgelessElementAction::MediaCopyLink
+                | EdgelessElementAction::MediaDownload
+                | EdgelessElementAction::MediaInfo
+        );
+        if single.kind != SpatialItemKind::SurfaceBlock
+            || ((single.locked || self.is_edgeless_write_readonly()) && !non_write)
+        {
             return;
         }
         let Some(snapshot) = self.snapshot.clone() else {

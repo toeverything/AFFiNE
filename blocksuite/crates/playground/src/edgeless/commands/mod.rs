@@ -8,8 +8,8 @@ use ui::{Context, KeyDownEvent, Window};
 use crate::PlaygroundView;
 
 use super::{
-    EdgelessGesture, EdgelessLabelEditor, EdgelessTool, LabelTarget, SpatialItemKind,
-    inline_edit::label_format_shortcut,
+    EdgelessElementAction, EdgelessGesture, EdgelessLabelEditor, EdgelessTool, LabelTarget,
+    SpatialItemKind, inline_edit::label_format_shortcut,
 };
 #[cfg(test)]
 use super::{HandleKind, ShapePreset, collect_frame_children};
@@ -189,7 +189,12 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) {
         let present = tool == EdgelessTool::Present;
-        if self.edgeless_readonly && !present {
+        if self.edgeless_readonly
+            && !matches!(
+                tool,
+                EdgelessTool::Present | EdgelessTool::Select | EdgelessTool::Hand
+            )
+        {
             return;
         }
         let open_link = tool == EdgelessTool::Link;
@@ -344,8 +349,7 @@ impl PlaygroundView {
             cx.notify();
             return true;
         }
-        if !self.edgeless_readonly
-            && self.edgeless.authoring.editing_spatial_block().is_none()
+        if self.edgeless.authoring.editing_spatial_block().is_none()
             && (self.edgeless.authoring.tool != EdgelessTool::Select
                 || !self.edgeless.authoring.selection.is_empty())
         {

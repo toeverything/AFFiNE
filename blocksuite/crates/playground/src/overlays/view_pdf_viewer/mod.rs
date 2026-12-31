@@ -471,13 +471,13 @@ impl PlaygroundView {
                             cx,
                         );
                     }
-                    AttachmentToolbarAction::CopyAsMarkdown if !readonly => {
+                    AttachmentToolbarAction::CopyAsMarkdown => {
                         self.copy_media_block_markdown(block_id, cx);
                     }
-                    AttachmentToolbarAction::CopyLinkToBlock if !readonly => {
+                    AttachmentToolbarAction::CopyLinkToBlock => {
                         self.copy_media_block_link(block_id, cx);
                     }
-                    AttachmentToolbarAction::Copy if !readonly => {
+                    AttachmentToolbarAction::Copy => {
                         let _ = self.execute_block_menu_action(
                             block_id,
                             BlockMenuAction::Copy,

@@ -251,12 +251,13 @@ impl PlaygroundView {
             }) => {
                 *current_world = (wx, wy);
                 let marquee = normalized_rect(*start_world, *current_world);
-                let hits: BTreeSet<String> = self
-                    .edgeless
-                    .authoring
-                    .painted_items
+                let items = &self.edgeless.authoring.painted_items;
+                let hits: BTreeSet<String> = items
                     .iter()
                     .filter(|item| {
+                        if item.locked {
+                            return false;
+                        }
                         if item.kind == SpatialItemKind::Frame && !item.frame_children.is_empty() {
                             marquee.contains_rect(item.rect)
                         } else if item.kind == SpatialItemKind::Group {
@@ -265,7 +266,22 @@ impl PlaygroundView {
                             item.rect.intersects(marquee)
                         }
                     })
-                    .map(|item| item.id.clone())
+                    .filter_map(|item| {
+                        let mut cur = item;
+                        let mut depth = 0usize;
+                        while let Some(gid) = cur.parent_group_id.as_deref() {
+                            depth += 1;
+                            if depth > items.len() {
+                                return None;
+                            }
+                            let parent = items.iter().find(|p| p.id == gid)?;
+                            if parent.locked {
+                                return None;
+                            }
+                            cur = parent;
+                        }
+                        Some(cur.id.clone())
+                    })
                     .collect();
                 self.edgeless.authoring.selection = hits;
                 cx.notify();

@@ -117,6 +117,10 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_edgeless_write_readonly() {
+            cx.notify();
+            return;
+        }
         let (dx_f32, dy_f32) = if shift {
             constrain_shift_drag(start_world, current_world)
         } else {
@@ -269,8 +273,18 @@ impl PlaygroundView {
                     for item in &initial {
                         write_item_delta(page, item, (dx, dy), now_ms)?;
                     }
-                    for (frame_id, add_ids, remove_ids) in &frame_updates {
-                        page.update_frame_child_element_ids(frame_id, add_ids, remove_ids, now_ms)?;
+                    if !frame_updates.is_empty() {
+                        let live_snap = page.read_page_snapshot()?;
+                        for (frame_id, add_ids, remove_ids) in &frame_updates {
+                            if live_snap.block(frame_id).is_some_and(|node| {
+                                super::prop_bool(node, "prop:lockedBySelf", false)
+                            }) {
+                                continue;
+                            }
+                            page.update_frame_child_element_ids(
+                                frame_id, add_ids, remove_ids, now_ms,
+                            )?;
+                        }
                     }
                     Ok(())
                 })

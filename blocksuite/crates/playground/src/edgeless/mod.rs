@@ -32,6 +32,8 @@ mod edgeless_element_toolbar_tests;
 #[cfg(test)]
 mod edgeless_guards_tests;
 #[cfg(test)]
+mod edgeless_interactions_readonly_tests;
+#[cfg(test)]
 mod edgeless_media_card_style_tests;
 #[cfg(test)]
 mod edgeless_text_fontsize_tests;

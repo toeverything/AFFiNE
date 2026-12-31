@@ -76,11 +76,13 @@ impl EdgelessElementToolbarHost for PlaygroundView {
             self.edgeless_copy_as_image(window, cx);
             return;
         }
+        if matches!(action, EdgelessElementAction::MediaOpenLink) {
+            self.apply_edgeless_media_action(&action, Some(window), cx);
+            return;
+        }
         if matches!(
             action,
-            EdgelessElementAction::MediaCaption
-                | EdgelessElementAction::MediaOpenLink
-                | EdgelessElementAction::MediaEditDescription
+            EdgelessElementAction::MediaCaption | EdgelessElementAction::MediaEditDescription
         ) {
             if !self.is_edgeless_write_readonly() {
                 self.apply_edgeless_media_action(&action, Some(window), cx);

@@ -150,29 +150,49 @@ impl PlaygroundView {
             return false;
         };
         const FRAME_PADDING: f32 = 40.0;
-        // Match BlockSuite `0.27.5` `frame-manager.ts:346,353`: look up the explicit parent Frame
-        // (`getParentFrame(elements[0])`) via `prop:childElementIds`, then check containment.
-        let first_selected = self
+        let selected_items: Vec<&SpatialItemInfo> = self
             .edgeless
             .authoring
             .painted_items
             .iter()
-            .find(|item| self.edgeless.authoring.selection.contains(&item.id))
-            .map(|item| item.id.as_str());
-        let parent_frame_rect = first_selected.and_then(|first_id| {
-            self.edgeless
-                .authoring
-                .painted_items
-                .iter()
-                .rev()
-                .find(|item| {
-                    item.kind == SpatialItemKind::Frame
-                        && !self.edgeless.authoring.selection.contains(&item.id)
-                        && item.frame_children.iter().any(|c| c == first_id)
-                })
-                .map(|item| item.rect)
-                .filter(|parent| parent.contains_rect(sel_box))
-        });
+            .filter(|item| self.edgeless.authoring.selection.contains(&item.id))
+            .collect();
+        let Some(first) = selected_items.first() else {
+            return false;
+        };
+        // Match BlockSuite `0.27.5` `frame-manager.ts:343-345`: all selected items must share the
+        // same group nesting level.
+        let first_group = first.parent_group_id.as_deref();
+        if selected_items
+            .iter()
+            .any(|item| item.parent_group_id.as_deref() != first_group)
+        {
+            return false;
+        }
+        let children: Vec<String> = selected_items
+            .iter()
+            .filter(|item| !item.locked && item.kind != SpatialItemKind::Frame)
+            .map(|item| item.id.clone())
+            .collect();
+        if children.is_empty() {
+            return false;
+        }
+        // Match BlockSuite `0.27.5` `frame-manager.ts:346,353`: look up the explicit parent Frame
+        // (`getParentFrame(elements[0])`) via `prop:childElementIds`, then check containment.
+        let first_id = first.id.as_str();
+        let parent_frame_rect = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .rev()
+            .find(|item| {
+                item.kind == SpatialItemKind::Frame
+                    && !self.edgeless.authoring.selection.contains(&item.id)
+                    && item.frame_children.iter().any(|c| c == first_id)
+            })
+            .map(|item| item.rect)
+            .filter(|parent| parent.contains_rect(sel_box));
         let frame_xywh = if let Some(parent) = parent_frame_rect {
             // Exact BlockSuite `0.27.5` `frame-manager.ts:349-363` order: shift `x`/`y` first,
             // then expand `w`/`h` against the shifted `x`/`y`.
@@ -194,18 +214,6 @@ impl PlaygroundView {
                 (sel_box.h + FRAME_PADDING * 2.0) as f64,
             ]
         };
-        let children: Vec<String> = self
-            .edgeless
-            .authoring
-            .painted_items
-            .iter()
-            .filter(|item| {
-                self.edgeless.authoring.selection.contains(&item.id)
-                    && !item.locked
-                    && item.kind != SpatialItemKind::Frame
-            })
-            .map(|item| item.id.clone())
-            .collect();
         let Ok(next_idx) = self
             .snapshot
             .as_deref()
@@ -250,6 +258,32 @@ impl PlaygroundView {
             self.edgeless.authoring.selection.clear();
             self.edgeless.authoring.selection.insert(frame_id);
             self.set_edgeless_authoring_tool(EdgelessTool::Select);
+            // Match BlockSuite `0.27.5` `surface-block.ts:109-121` `fitToViewport(frameBound)`:
+            // expand by 30 world px; if outside viewport, unite with current viewport and fit.
+            let expanded = super::WorldRect::new(
+                frame_xywh[0] as f32,
+                frame_xywh[1] as f32,
+                frame_xywh[2] as f32,
+                frame_xywh[3] as f32,
+            )
+            .dilate(30.0);
+            let (vw, vh) = self.edgeless_viewport_size();
+            if vw > 1.0 && vh > 1.0 {
+                let vp_size = ui::size(ui::px(vw), ui::px(vh));
+                let camera = self
+                    .edgeless_camera_transition
+                    .as_ref()
+                    .map_or(self.edgeless.camera, |t| t.target_camera());
+                let view = camera.visible_world_bounds(vp_size);
+                if !view.contains_rect(expanded) {
+                    let united = view.union(expanded);
+                    self.animate_edgeless_camera(
+                        vp_size,
+                        |cam| cam.fit_to_bounds(united, vp_size, 0.0),
+                        cx,
+                    );
+                }
+            }
             return true;
         }
         false
@@ -882,6 +916,7 @@ mod tests {
                         .authoring
                         .painted_items
                         .iter()
+                        .filter(|i| i.parent_group_id.is_none())
                         .map(|i| i.id.clone())
                         .collect();
                     v.edgeless_set_selection(all_ids, cx);

@@ -9,6 +9,7 @@ fn is_frame_member_kind(kind: SpatialItemKind) -> bool {
             | SpatialItemKind::Group
             | SpatialItemKind::Note
             | SpatialItemKind::EdgelessText
+            | SpatialItemKind::SurfaceBlock
             | SpatialItemKind::SurfaceCard
             | SpatialItemKind::Connector
             | SpatialItemKind::SurfaceText
@@ -51,6 +52,7 @@ pub fn find_frame_containing_point(
         .rev()
         .find(|item| {
             item.kind == SpatialItemKind::Frame
+                && !item.locked
                 && !exclude.iter().any(|e| e.id == item.id)
                 && wx >= item.rect.x
                 && wx <= item.rect.right()
@@ -75,7 +77,7 @@ pub fn compute_frame_membership_updates(
     let mut updates = Vec::new();
     for frame in painted_items
         .iter()
-        .filter(|i| i.kind == SpatialItemKind::Frame)
+        .filter(|i| i.kind == SpatialItemKind::Frame && !i.locked)
     {
         let is_target = target_frame.as_deref() == Some(frame.id.as_str());
         let mut add_ids = Vec::new();
@@ -203,5 +205,81 @@ mod tests {
             compute_frame_membership_updates(&painted, &init_s1, (70.0, 350.0)),
             vec![("f1".into(), vec![], vec!["s1".into()])]
         );
+    }
+
+    #[test]
+    fn locked_frame_never_highlights_or_changes_membership_and_surface_block_is_member() {
+        let mut locked_frame = item(
+            "f-locked",
+            SpatialItemKind::Frame,
+            WorldRect::new(0.0, 0.0, 200.0, 200.0),
+            vec!["s-in"],
+        );
+        locked_frame.locked = true;
+        let open_frame = item(
+            "f-open",
+            SpatialItemKind::Frame,
+            WorldRect::new(300.0, 0.0, 200.0, 200.0),
+            vec![],
+        );
+        let painted = vec![
+            locked_frame,
+            open_frame,
+            item(
+                "s-in",
+                SpatialItemKind::Shape,
+                WorldRect::new(50.0, 50.0, 40.0, 40.0),
+                vec![],
+            ),
+            item(
+                "img-1",
+                SpatialItemKind::SurfaceBlock,
+                WorldRect::new(600.0, 50.0, 80.0, 60.0),
+                vec![],
+            ),
+        ];
+
+        // Dragging a SurfaceBlock over a locked Frame neither highlights nor adds membership.
+        let init_img = vec![drag_initial(
+            "img-1",
+            SpatialItemKind::SurfaceBlock,
+            WorldRect::new(600.0, 50.0, 80.0, 60.0),
+        )];
+        let over_locked = EdgelessGesture::DragSelection {
+            start_world: (620.0, 70.0),
+            current_world: (100.0, 100.0),
+            initial: init_img.clone(),
+            shift: false,
+            alt_clone: false,
+            pending_dblclick: None,
+        };
+        assert_eq!(hovered_frame_for_drag(&painted, Some(&over_locked)), None);
+        assert!(compute_frame_membership_updates(&painted, &init_img, (100.0, 100.0)).is_empty());
+
+        // Dragging a SurfaceBlock over an unlocked Frame highlights and adds it as a member.
+        let over_open = EdgelessGesture::DragSelection {
+            start_world: (620.0, 70.0),
+            current_world: (350.0, 100.0),
+            initial: init_img.clone(),
+            shift: false,
+            alt_clone: false,
+            pending_dblclick: None,
+        };
+        assert_eq!(
+            hovered_frame_for_drag(&painted, Some(&over_open)).as_deref(),
+            Some("f-open")
+        );
+        assert_eq!(
+            compute_frame_membership_updates(&painted, &init_img, (350.0, 100.0)),
+            vec![("f-open".into(), vec!["img-1".into()], vec![])]
+        );
+
+        // Dragging an existing child out of a locked Frame never mutates the locked Frame.
+        let init_in = vec![drag_initial(
+            "s-in",
+            SpatialItemKind::Shape,
+            WorldRect::new(50.0, 50.0, 40.0, 40.0),
+        )];
+        assert!(compute_frame_membership_updates(&painted, &init_in, (70.0, 350.0)).is_empty());
     }
 }
