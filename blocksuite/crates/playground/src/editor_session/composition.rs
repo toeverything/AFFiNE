@@ -393,6 +393,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.active_mode_readonly() {
+            return Ok(());
+        }
         if self.mode == PlaygroundMode::Page
             && self.page_slots.replaces_title()
             && self

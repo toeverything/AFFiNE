@@ -172,6 +172,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
+        if self.active_mode_readonly() {
+            return Ok(false);
+        }
         let Some(sel) = self.editor.selection.clone() else {
             return Ok(false);
         };
@@ -249,6 +252,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
+        if self.active_mode_readonly() {
+            return Ok(false);
+        }
         let Some(snapshot) = self.snapshot.clone() else {
             return Ok(false);
         };
@@ -391,6 +397,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
+        if self.active_mode_readonly() {
+            return Ok(false);
+        }
         use blocksuite_playground_doc::read::{BlockNode, slot_after_collapsed_heading};
 
         /// Find the start slot of the visible sibling unit ending at `slot` (if `parent.children[slot]`

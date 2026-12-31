@@ -101,6 +101,9 @@ impl PlaygroundView {
                     );
                     return Ok(true);
                 }
+                if self.active_mode_readonly() {
+                    return Ok(true);
+                }
                 let last_id = self.editor.block_selection.last().cloned();
                 if let Some(last_id) = last_id
                     && let Some(snapshot) = self.snapshot.clone()
@@ -144,13 +147,17 @@ impl PlaygroundView {
                 Ok(true)
             }
             "z" if cmd => {
-                self.clear_block_selection_fields();
-                self.history(m.shift, w, cx)?;
+                if !self.active_mode_readonly() {
+                    self.clear_block_selection_fields();
+                    self.history(m.shift, w, cx)?;
+                }
                 Ok(true)
             }
             "y" if cmd => {
-                self.clear_block_selection_fields();
-                self.history(true, w, cx)?;
+                if !self.active_mode_readonly() {
+                    self.clear_block_selection_fields();
+                    self.history(true, w, cx)?;
+                }
                 Ok(true)
             }
             _ => Ok(false),

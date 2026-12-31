@@ -45,6 +45,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.active_mode_readonly() {
+            return Ok(());
+        }
         let Some(sel) = self.editor.selection.clone() else {
             return self.format_block_selection_mark(key, w, cx);
         };
@@ -124,6 +127,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.active_mode_readonly() {
+            return Ok(());
+        }
         let (Some(snapshot), Some(layout)) = (self.snapshot.clone(), self.flow_layout()) else {
             return Ok(());
         };

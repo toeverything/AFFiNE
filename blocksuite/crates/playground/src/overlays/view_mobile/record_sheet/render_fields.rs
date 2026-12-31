@@ -120,16 +120,14 @@ impl PlaygroundView {
                             }),
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let now_ms = this.now_ms(cx) as u64;
-                            let commit = this
-                                .page_mut()
-                                .ok()
-                                .and_then(|page| {
-                                    page.set_database_cell_bool(&bid, &rid, &cid, next_val, now_ms)
-                                        .ok()
-                                })
-                                .flatten();
-                            this.apply_database_commit(commit, Some(window), cx);
+                            this.toggle_record_sheet_checkbox(
+                                &bid,
+                                &rid,
+                                &cid,
+                                next_val,
+                                Some(window),
+                                cx,
+                            );
                         }));
                 }
                 if visible_in_snap {
@@ -316,5 +314,116 @@ impl PlaygroundView {
             }
         }
         row_el
+    }
+
+    pub(super) fn toggle_record_sheet_checkbox(
+        &mut self,
+        block_id: &str,
+        row_id: &str,
+        col_id: &str,
+        next_val: bool,
+        window: Option<&mut ui::Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_database_write_readonly() {
+            return;
+        }
+        let now_ms = self.now_ms(cx) as u64;
+        let commit = self
+            .page_mut()
+            .ok()
+            .and_then(|page| {
+                page.set_database_cell_bool(block_id, row_id, col_id, next_val, now_ms)
+                    .ok()
+            })
+            .flatten();
+        self.apply_database_commit(commit, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::schema::{
+        BlockSpec, DatabaseColumnSpec, DatabaseSpec, ParagraphType,
+    };
+    use serde_json::json;
+
+    use crate::{
+        HOME_PAGE_ID, PlaygroundMode, PlaygroundOptions,
+        overlays::tests_pdf_viewer::{make_pdf_doc, open},
+    };
+
+    #[test]
+    fn toggle_record_sheet_checkbox_rejects_readonly_downgrade() {
+        for (label, mode) in [
+            ("page_readonly", PlaygroundMode::Page),
+            ("edgeless_readonly", PlaygroundMode::Edgeless),
+        ] {
+            let session = open(
+                1280,
+                800,
+                PlaygroundOptions {
+                    mode,
+                    page_readonly: mode == PlaygroundMode::Page,
+                    edgeless_readonly: mode == PlaygroundMode::Edgeless,
+                    ..Default::default()
+                },
+            );
+            let mut doc = make_pdf_doc(true);
+            let db_id = "db-chk-ro".to_string();
+            let row_id = "row-chk-ro".to_string();
+            let col_id = "col-chk-ro".to_string();
+            {
+                let page = doc.workspace.page_mut(HOME_PAGE_ID).unwrap();
+                page.add_block(
+                    &db_id,
+                    BlockSpec::Database(DatabaseSpec {
+                        title: "Tasks".into(),
+                        columns: vec![DatabaseColumnSpec {
+                            id: col_id.clone(),
+                            column_type: "checkbox".into(),
+                            name: "Done".into(),
+                            data: json!({}),
+                        }],
+                        views: Vec::new(),
+                        cells: Default::default(),
+                    }),
+                    Some("note"),
+                    None,
+                    10,
+                )
+                .unwrap();
+                page.add_block(
+                    &row_id,
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "Item".into(),
+                    },
+                    Some(&db_id),
+                    None,
+                    11,
+                )
+                .unwrap();
+            }
+            session.view(|v, cx| v.set_document(doc, cx));
+            session.frame();
+
+            let commits_before = session.view(|v, _| v.local_commits());
+            session
+                .app
+                .update(|cx| {
+                    session.window.update(cx, |v, w, cx| {
+                        v.toggle_record_sheet_checkbox(&db_id, &row_id, &col_id, true, Some(w), cx);
+                    })
+                })
+                .unwrap();
+            session.view(|v, _| {
+                assert_eq!(
+                    v.local_commits(),
+                    commits_before,
+                    "{label}: checkbox toggle must not write CRDT when read-only"
+                );
+            });
+        }
     }
 }

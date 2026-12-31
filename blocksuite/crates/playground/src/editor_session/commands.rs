@@ -723,11 +723,12 @@ impl PlaygroundView {
                 self.navigate_page(key == "pageup", m.shift, w, cx);
                 Ok(())
             }
-            "backspace" | "delete" => match self.delete_with_modifiers(key, m, w, cx) {
+            "backspace" | "delete" if !page_ro => match self.delete_with_modifiers(key, m, w, cx) {
                 Ok(true) => Ok(()),
                 Ok(false) => self.edit_key(key, m.shift, w, cx),
                 Err(err) => Err(err),
             },
+            "backspace" | "delete" => Ok(()),
             "enter" => self.handle_enter_key(m, w, cx),
             "tab" => self.edit_key(key, m.shift, w, cx),
             "a" if cmd => {

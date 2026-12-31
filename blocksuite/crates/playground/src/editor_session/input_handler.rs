@@ -410,6 +410,14 @@ impl EntityInputHandler for PlaygroundView {
         {
             return;
         }
+        if self.caption_editor.is_some() && self.active_mode_readonly() {
+            self.finish_inline_targets(
+                crate::overlays::InlineTargetEnd::DiscardPreedit,
+                Some(w),
+                Some(cx),
+            );
+            return;
+        }
         if self
             .caption_editor_input(w, cx, |ed| ed.input.mark(r.clone(), text, selected.clone()))
             .is_some()

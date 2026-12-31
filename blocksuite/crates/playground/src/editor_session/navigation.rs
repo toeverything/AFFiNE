@@ -87,6 +87,9 @@ impl PlaygroundView {
             self.change_selection(DocumentSelection::caret(DocPoint::new(&block.id, 0)), w, cx);
             return Ok(());
         }
+        if self.active_mode_readonly() {
+            return Ok(());
+        }
 
         let before = self.selection_snapshot();
         let paragraph_id = self.fresh_block_id();

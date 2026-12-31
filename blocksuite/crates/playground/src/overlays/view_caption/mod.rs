@@ -2,6 +2,8 @@
 
 mod paint;
 #[cfg(test)]
+mod readonly_tests;
+#[cfg(test)]
 mod tests;
 
 use std::rc::Rc;
@@ -186,7 +188,10 @@ impl PlaygroundView {
             return false;
         };
         let block_id = ed.block_id.clone();
-        if end == InlineTargetEnd::CommitPreedit && ed.input.unmark().is_some() {
+        if end == InlineTargetEnd::CommitPreedit
+            && !self.active_mode_readonly()
+            && ed.input.unmark().is_some()
+        {
             let now_ms = cx.as_ref().map(|cx| self.now_ms(cx) as u64).unwrap_or(0);
             let text = ed.input.text.clone();
             if let Ok(page) = self.page_mut()
@@ -324,6 +329,13 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut InlineCaptionEditor) -> Option<TextSplice>,
     ) -> Option<()> {
+        if self.caption_editor.is_none() {
+            return None;
+        }
+        if self.active_mode_readonly() {
+            self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
+            return None;
+        }
         let ed = self.caption_editor.as_mut()?;
         let splice = edit(ed);
         let block_id = ed.block_id.clone();
@@ -432,6 +444,10 @@ impl PlaygroundView {
         let key = e.keystroke.key.as_str();
 
         if cmd && (key == "z" || key == "y") {
+            if self.active_mode_readonly() {
+                self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
+                return true;
+            }
             let redo = key == "y" || shift;
             if let Ok(page) = self.page_mut() {
                 let res = if redo { page.redo() } else { page.undo() };
@@ -456,6 +472,10 @@ impl PlaygroundView {
             return true;
         }
         if cmd && (key == "c" || key == "x") {
+            if key == "x" && self.active_mode_readonly() {
+                self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
+                return true;
+            }
             let selected = self.caption_editor.as_ref().map(|ed| {
                 let r = ed.input.selection.clone();
                 let s = utf16_to_byte(&ed.input.text, r.start);
@@ -473,6 +493,10 @@ impl PlaygroundView {
             return true;
         }
         if cmd && key == "v" {
+            if self.active_mode_readonly() {
+                self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
+                return true;
+            }
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 let normalized = normalize_caption_paste(&text);
                 let _ =
@@ -489,7 +513,13 @@ impl PlaygroundView {
                 true
             }
             "enter" => {
-                if self.mode == PlaygroundMode::Page {
+                if self.active_mode_readonly() {
+                    self.finish_inline_targets(
+                        InlineTargetEnd::DiscardPreedit,
+                        Some(window),
+                        Some(cx),
+                    );
+                } else if self.mode == PlaygroundMode::Page {
                     self.split_caption_into_paragraph(window, cx);
                 } else {
                     self.finish_inline_targets(
@@ -515,6 +545,14 @@ impl PlaygroundView {
                         true
                     }
                     None => {
+                        if self.active_mode_readonly() {
+                            self.finish_inline_targets(
+                                InlineTargetEnd::DiscardPreedit,
+                                Some(window),
+                                Some(cx),
+                            );
+                            return true;
+                        }
                         // Allow printable text input through to EntityInputHandler; swallow editor hotkeys.
                         cmd || m.control || m.alt
                     }
@@ -524,6 +562,10 @@ impl PlaygroundView {
     }
 
     fn split_caption_into_paragraph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_mode_readonly() {
+            self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
+            return;
+        }
         let Some(ed) = self.caption_editor.as_ref() else {
             return;
         };
