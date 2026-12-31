@@ -413,12 +413,9 @@ pub fn is_env_only_config_key(key: &str) -> bool {
 }
 
 const APP_CONFIG_CACHE_TTL: Duration = Duration::from_secs(2);
-const OIDC_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
-const OIDC_DISCOVERY_CACHE_MAX_ENTRIES: usize = 64;
 
 type CachedAppConfig = Option<(Instant, Arc<Value>)>;
 type CachedPrivateKey = Option<(u64, Instant, Option<String>)>;
-type OidcDiscoveryCache = std::collections::HashMap<(String, bool), (Instant, bool)>;
 
 #[derive(Clone)]
 pub struct AppConfigService {
@@ -428,7 +425,6 @@ pub struct AppConfigService {
   cache: Arc<RwLock<CachedAppConfig>>,
   private_key_cache: Arc<RwLock<CachedPrivateKey>>,
   generation: Arc<AtomicU64>,
-  oidc_discovery_cache: Arc<RwLock<OidcDiscoveryCache>>,
 }
 
 async fn load_named_storage_cfg<'e, E>(
@@ -482,7 +478,6 @@ impl AppConfigService {
       cache: Arc::new(RwLock::new(None)),
       private_key_cache: Arc::new(RwLock::new(None)),
       generation: Arc::new(AtomicU64::new(0)),
-      oidc_discovery_cache: Arc::new(RwLock::new(std::collections::HashMap::new())),
     }
   }
 
@@ -1187,62 +1182,6 @@ impl AppConfigService {
       })
       .collect()
   }
-  async fn probe_oidc_discovery(&self, issuer: &str, allow_private_network: bool) -> bool {
-    let normalized = issuer.trim().trim_end_matches('/').to_owned();
-    let cache_key = (normalized.clone(), allow_private_network);
-    if let Ok(guard) = self.oidc_discovery_cache.read()
-      && let Some((ts, ok)) = guard.get(&cache_key)
-      && ts.elapsed() < OIDC_DISCOVERY_CACHE_TTL
-    {
-      return *ok;
-    }
-    let discovery_url = format!("{normalized}/.well-known/openid-configuration");
-    let allow_private_origins = allow_private_network
-      .then(|| url::Url::parse(&normalized).ok().map(|u| u.origin()))
-      .flatten()
-      .into_iter()
-      .collect();
-    let policy = crate::safe_fetch::SafeFetchPolicy {
-      allow_http: allow_private_network,
-      allow_private_origins,
-      timeout: Duration::from_secs(3),
-      connect_timeout: Duration::from_secs(3),
-      max_redirects: 2,
-      max_response_bytes: 64 * 1024,
-      ..crate::safe_fetch::SafeFetchPolicy::default()
-    };
-    let req = crate::safe_fetch::SafeFetchRequest::get(discovery_url).with_policy(policy);
-    let is_valid_endpoint = |v: &Value, f: &str| {
-      v.get(f)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty() && validate_http_url_field(f, s).is_ok())
-    };
-    let ok = match crate::safe_fetch::safe_fetch(req).await {
-      Ok(resp) if resp.status.is_success() => serde_json::from_slice::<Value>(&resp.body).ok().is_some_and(|v| {
-        v.get("issuer")
-          .and_then(Value::as_str)
-          .map(|s| s.trim().trim_end_matches('/'))
-          == Some(normalized.as_str())
-          && is_valid_endpoint(&v, "authorization_endpoint")
-          && is_valid_endpoint(&v, "token_endpoint")
-          && is_valid_endpoint(&v, "jwks_uri")
-          && is_valid_endpoint(&v, "userinfo_endpoint")
-      }),
-      _ => false,
-    };
-    if let Ok(mut guard) = self.oidc_discovery_cache.write() {
-      guard.retain(|_, (ts, _)| ts.elapsed() < OIDC_DISCOVERY_CACHE_TTL);
-      while guard.len() >= OIDC_DISCOVERY_CACHE_MAX_ENTRIES {
-        let Some(oldest) = guard.iter().min_by_key(|(_, (ts, _))| *ts).map(|(k, _)| k.clone()) else {
-          break;
-        };
-        guard.remove(&oldest);
-      }
-      guard.insert(cache_key, (Instant::now(), ok));
-    }
-    ok
-  }
   /// Reads raw OAuth provider and Turnstile captcha flags from `app_configs`
   /// (falling back to `RuntimeAppConfigBaseline` defaults) without exposing secrets.
   pub async fn get_configured_auth_capabilities(&self) -> Result<ConfiguredAuthCapabilities, DomainError> {
@@ -1299,21 +1238,11 @@ impl AppConfigService {
     if let Some(value) = get_val("oauth.providers.oidc") {
       let has_client = has_non_empty_str(value.get("clientId"));
       let has_secret = has_non_empty_str(value.get("clientSecret"));
-      let allow_private_network = value
-        .get("allowPrivateNetwork")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-      let issuer = value
+      let has_issuer = value
         .get("issuer")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|iss| !iss.is_empty() && validate_http_url_field("oauth.providers.oidc.issuer", iss).is_ok());
-      if has_client
-        && has_secret
-        && let Some(iss) = issuer
-      {
-        caps.oauth_oidc = self.probe_oidc_discovery(iss, allow_private_network).await;
-      }
+        .is_some_and(|iss| is_valid_http_url(iss.trim()));
+      caps.oauth_oidc = has_client && has_secret && has_issuer;
     }
     let captcha_flag = get_val("captcha.enabled").and_then(Value::as_bool).unwrap_or(false);
     let turnstile_configured = get_val("captcha.config").is_some_and(|value| {
@@ -1381,18 +1310,17 @@ fn lookup_nested_path<'a>(root: &'a Value, dotted_path: &str) -> Option<&'a Valu
   Some(cursor)
 }
 
+pub(crate) fn is_valid_http_url(raw: &str) -> bool {
+  url::Url::parse(raw).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some())
+}
+
 fn validate_http_url_field(key: &str, raw: &str) -> Result<(), DomainError> {
-  if raw.is_empty() {
+  if raw.is_empty() || is_valid_http_url(raw) {
     return Ok(());
   }
-  let parsed = url::Url::parse(raw)
-    .map_err(|_| DomainError::Validation(format!("invalid app config URL for `{key}`: expected http(s) URL")))?;
-  if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-    return Err(DomainError::Validation(format!(
-      "invalid app config URL for `{key}`: expected http(s) URL"
-    )));
-  }
-  Ok(())
+  Err(DomainError::Validation(format!(
+    "invalid app config URL for `{key}`: expected http(s) URL"
+  )))
 }
 
 #[derive(Debug, Deserialize)]

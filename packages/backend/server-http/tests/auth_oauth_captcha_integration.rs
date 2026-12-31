@@ -1476,3 +1476,158 @@ fn oauth_apple_signup_matrix_state_ttl_role_and_strict_throttle_adversarial() {
     db.pool().close().await;
   });
 }
+
+#[test]
+fn available_oauth_providers_and_preflight_during_oidc_outage() {
+  let lease = lease_test_db();
+  let db_url = lease.url().to_owned();
+  run_async(async move {
+    let db = connect_and_init_db(&db_url, 4).await;
+    let state = AppState::new(
+      db.clone(),
+      None,
+      RuntimeConfig {
+        external_url: "http://localhost:3010".into(),
+        ..RuntimeConfig::default()
+      },
+      Arc::new(CommunityExtension::new()),
+    );
+    let router = build_router(Arc::clone(&state));
+
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = closed.local_addr().unwrap();
+    let unreachable_http = format!("http://{address}");
+    drop(closed);
+
+    let cases = [
+      ("unreachable http", false, Some(unreachable_http.as_str()), vec!["oidc"]),
+      ("unreachable https", false, Some("https://issuer.invalid"), vec!["oidc"]),
+      (
+        "unreachable oidc with google",
+        true,
+        Some(unreachable_http.as_str()),
+        vec!["google", "oidc"],
+      ),
+      ("missing issuer", false, None, vec![]),
+      ("empty issuer", false, Some(""), vec![]),
+      ("blank issuer", false, Some("   "), vec![]),
+      ("invalid url", false, Some("not-a-url"), vec![]),
+      ("file scheme", false, Some("file:///etc/passwd"), vec![]),
+      ("ftp scheme", false, Some("ftp://issuer.example"), vec![]),
+      ("hostless url", false, Some("https://"), vec![]),
+    ];
+
+    for (name, with_google, issuer, expected) in cases {
+      sqlx::query("DELETE FROM app_configs WHERE id LIKE 'oauth.providers.%'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+      if with_google {
+        sqlx::query(
+          "INSERT INTO app_configs (id, value, created_at, updated_at) VALUES ('oauth.providers.google', $1, clock_timestamp(), clock_timestamp())",
+        )
+        .bind(json!({ "clientId": "google-client", "clientSecret": "google-secret" }))
+        .execute(db.pool())
+        .await
+        .unwrap();
+      }
+      let mut oidc_val = json!({
+        "clientId": "oidc-client",
+        "clientSecret": "oidc-secret",
+        "allowPrivateNetwork": true,
+      });
+      if let Some(iss) = issuer {
+        oidc_val["issuer"] = json!(iss);
+      }
+      sqlx::query(
+        "INSERT INTO app_configs (id, value, created_at, updated_at) VALUES ('oauth.providers.oidc', $1, clock_timestamp(), clock_timestamp())",
+      )
+      .bind(oidc_val)
+      .execute(db.pool())
+      .await
+      .unwrap();
+      assert_eq!(
+        state.auth.available_oauth_providers().await.unwrap(),
+        expected,
+        "case: {name}"
+      );
+    }
+
+    // Configure unreachable loopback issuer, verify preflight fails cleanly, then recovers without restart.
+    sqlx::query("DELETE FROM app_configs WHERE id LIKE 'oauth.providers.%'")
+      .execute(db.pool())
+      .await
+      .unwrap();
+    sqlx::query(
+      "INSERT INTO app_configs (id, value, created_at, updated_at) VALUES ('oauth.providers.oidc', $1, clock_timestamp(), clock_timestamp())",
+    )
+    .bind(json!({
+      "clientId": "oidc-client",
+      "clientSecret": "oidc-secret",
+      "issuer": unreachable_http,
+      "allowPrivateNetwork": true,
+    }))
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(state.auth.available_oauth_providers().await.unwrap(), vec!["oidc"]);
+    let (outage_status, outage_body, _) = send_json(
+      &router,
+      "POST",
+      "/api/oauth/preflight",
+      &[],
+      Some(json!({ "provider": "OIDC", "client": "web", "client_nonce": "outage-n1" })),
+    )
+    .await;
+    assert_eq!(
+      outage_status,
+      StatusCode::SERVICE_UNAVAILABLE,
+      "expected 503 during issuer outage: {outage_body}"
+    );
+
+    let recovered = TcpListener::bind(address).await.unwrap();
+    let server_issuer = unreachable_http.clone();
+    let app = Router::new().route(
+      "/.well-known/openid-configuration",
+      get(move || {
+        let iss = server_issuer.clone();
+        async move {
+          axum::Json(json!({
+            "issuer": iss,
+            "authorization_endpoint": format!("{iss}/authorize"),
+            "token_endpoint": format!("{iss}/token"),
+            "userinfo_endpoint": format!("{iss}/userinfo"),
+            "jwks_uri": format!("{iss}/jwks"),
+          }))
+        }
+      }),
+    );
+    let server = tokio::spawn(async move {
+      let _ = axum::serve(recovered, app).await;
+    });
+
+    let (ok_status, ok_body, _) = send_json(
+      &router,
+      "POST",
+      "/api/oauth/preflight",
+      &[],
+      Some(json!({ "provider": "OIDC", "client": "web", "client_nonce": "recover-n1" })),
+    )
+    .await;
+    server.abort();
+    assert_eq!(
+      ok_status,
+      StatusCode::OK,
+      "expected 200 after issuer recovery without restart: {ok_body}"
+    );
+    assert!(
+      ok_body["url"]
+        .as_str()
+        .is_some_and(|u| u.starts_with(&format!("{unreachable_http}/authorize?"))),
+      "unexpected recovered preflight URL: {ok_body}"
+    );
+
+    db.pool().close().await;
+  });
+}

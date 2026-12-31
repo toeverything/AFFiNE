@@ -1063,58 +1063,30 @@ fn doc_analytics_refusal_instance_overview_auth_capabilities_and_invitation_noti
     let race_rec = race_res[0].1.as_ref().expect("concurrent invite item ok");
     assert_eq!(race_rec.invitee_user_id.as_deref(), Some(legacy_uid.as_str()));
 
-    // OIDC discovery requires BOTH jwks_uri and userinfo_endpoint to advertise OIDC.
-    let oidc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let oidc_port = oidc_listener.local_addr().unwrap().port();
-    let oidc_mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
-    let oidc_mode_bg = Arc::clone(&oidc_mode);
-    let oidc_task = tokio::spawn(async move {
-      use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-      while let Ok((mut stream, _)) = oidc_listener.accept().await {
-        let mut buf = [0_u8; 1024];
-        let _ = stream.read(&mut buf).await;
-        let mode = oidc_mode_bg.load(std::sync::atomic::Ordering::SeqCst);
-        let issuer = format!("http://127.0.0.1:{oidc_port}");
-        let body = match mode {
-          0 => json!({
-            "issuer": issuer,
-            "authorization_endpoint": format!("{issuer}/auth"),
-            "token_endpoint": format!("{issuer}/token"),
-            "userinfo_endpoint": format!("{issuer}/userinfo")
-          }),
-          1 => json!({
-            "issuer": issuer,
-            "authorization_endpoint": format!("{issuer}/auth"),
-            "token_endpoint": format!("{issuer}/token"),
-            "jwks_uri": format!("{issuer}/jwks")
-          }),
-          _ => json!({
-            "issuer": issuer,
-            "authorization_endpoint": format!("{issuer}/auth"),
-            "token_endpoint": format!("{issuer}/token"),
-            "jwks_uri": format!("{issuer}/jwks"),
-            "userinfo_endpoint": format!("{issuer}/userinfo")
-          }),
-        }
-        .to_string();
-        let resp = format!(
-          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-          body.len(),
-          body
-        );
-        let _ = stream.write_all(resp.as_bytes()).await;
-      }
-    });
-    for (mode, expect_oidc) in [(0_u8, false), (1_u8, false), (2_u8, true)] {
-      oidc_mode.store(mode, std::sync::atomic::Ordering::SeqCst);
-      let iss = format!("http://127.0.0.1:{oidc_port}/m{mode}");
-      let cfg_val = json!({
+    // OIDC capability checks issuer URL syntax statically without live discovery.
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unreachable_http = format!("http://{}", closed_listener.local_addr().unwrap());
+    drop(closed_listener);
+    let oidc_cases = [
+      ("unreachable http", Some(unreachable_http.as_str()), true),
+      ("unreachable https", Some("https://issuer.invalid"), true),
+      ("missing issuer", None, false),
+      ("empty issuer", Some(""), false),
+      ("blank issuer", Some("   "), false),
+      ("invalid url", Some("not-a-url"), false),
+      ("file scheme", Some("file:///etc/passwd"), false),
+      ("ftp scheme", Some("ftp://issuer.example"), false),
+      ("hostless url", Some("https://"), false),
+    ];
+    for (case, issuer, expect_oidc) in oidc_cases {
+      let mut cfg_val = json!({
         "clientId": "cid",
         "clientSecret": "csec",
-        "issuer": format!("http://127.0.0.1:{oidc_port}"),
         "allowPrivateNetwork": true
       });
-      let _ = iss;
+      if let Some(iss) = issuer {
+        cfg_val["issuer"] = json!(iss);
+      }
       let fresh_app_cfg = server_domain::app_config::AppConfigService::new(
         db.clone(),
         server_domain::app_config::RuntimeAppConfigBaseline {
@@ -1124,9 +1096,8 @@ fn doc_analytics_refusal_instance_overview_auth_capabilities_and_invitation_noti
         Arc::new(server_domain::events::NoopEventPublisher::default()),
       );
       let caps = fresh_app_cfg.get_configured_auth_capabilities().await.unwrap();
-      assert_eq!(caps.oauth_oidc, expect_oidc, "oidc mode={mode}");
+      assert_eq!(caps.oauth_oidc, expect_oidc, "oidc case={case}");
     }
-    oidc_task.abort();
 
     // Verify server_mail::process_ready_mail_deliveries consumes and delivers all 5 queued rows via mock SMTP.
     let smtp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -125,8 +125,10 @@ impl AuthService {
       .filter(|n| configs.contains_key(*n))
       .map(str::to_owned)
       .collect();
-    if let Some(oidc) = configs.get("oidc")
-      && discover_oidc(oidc).await.is_ok()
+    if configs
+      .get("oidc")
+      .and_then(|oidc| oidc.issuer.as_deref())
+      .is_some_and(|issuer| crate::app_config::is_valid_http_url(issuer.trim()))
     {
       providers.push("oidc".to_owned());
     }
@@ -440,6 +442,9 @@ pub fn normalize_oauth_provider_config(provider: &str, mut cfg: OAuthProviderCon
   if cfg.client_id.trim().is_empty() {
     return None;
   }
+  if provider == "oidc" {
+    cfg.issuer = Some(cfg.issuer.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())?);
+  }
   let has_apple_key = provider == "apple"
     && [&cfg.apple_private_key, &cfg.apple_key_id, &cfg.apple_team_id]
       .iter()
@@ -744,4 +749,114 @@ fn random_pkce_verifier() -> String {
   let mut bytes = [0_u8; 96];
   rand::rng().fill_bytes(&mut bytes);
   URL_SAFE_NO_PAD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+  use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+  use tokio::net::TcpListener;
+
+  #[test]
+  fn oidc_config_requires_credentials_and_non_empty_issuer() {
+    let cases = [
+      (
+        "complete",
+        "oidc-client",
+        "oidc-secret",
+        Some("https://issuer.example"),
+        Some("https://issuer.example"),
+      ),
+      (
+        "trimmed issuer",
+        "oidc-client",
+        "oidc-secret",
+        Some("  https://issuer.example  "),
+        Some("https://issuer.example"),
+      ),
+      ("missing issuer", "oidc-client", "oidc-secret", None, None),
+      ("empty issuer", "oidc-client", "oidc-secret", Some(""), None),
+      ("blank issuer", "oidc-client", "oidc-secret", Some("   "), None),
+      (
+        "missing client id",
+        "",
+        "oidc-secret",
+        Some("https://issuer.example"),
+        None,
+      ),
+      (
+        "missing client secret",
+        "oidc-client",
+        "",
+        Some("https://issuer.example"),
+        None,
+      ),
+    ];
+
+    for (name, client_id, client_secret, issuer, expected_issuer) in cases {
+      let cfg = OAuthProviderConfig {
+        client_id: client_id.to_owned(),
+        client_secret: client_secret.to_owned(),
+        issuer: issuer.map(str::to_owned),
+        ..OAuthProviderConfig::default()
+      };
+      let normalized = normalize_oauth_provider_config("oidc", cfg);
+      assert_eq!(
+        normalized.as_ref().and_then(|c| c.issuer.as_deref()),
+        expected_issuer,
+        "case: {name}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn discover_oidc_recovers_after_issuer_outage_without_restart() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let issuer = format!("http://{address}");
+    drop(listener);
+
+    let cfg = OAuthProviderConfig {
+      client_id: "oidc-client".to_owned(),
+      client_secret: "oidc-secret".to_owned(),
+      issuer: Some(issuer.clone()),
+      allow_private_network: true,
+      ..OAuthProviderConfig::default()
+    };
+
+    let err = discover_oidc(&cfg).await.err().expect("outage must fail discovery");
+    assert!(
+      matches!(err, DomainError::Unavailable(ref msg) if msg == "oauth_provider_unavailable"),
+      "unexpected outage error: {err:?}"
+    );
+
+    let recovered = TcpListener::bind(address).await.unwrap();
+    let server_issuer = issuer.clone();
+    let server = tokio::spawn(async move {
+      let (mut stream, _) = recovered.accept().await.unwrap();
+      let mut request = [0_u8; 4096];
+      let _ = stream.read(&mut request).await.unwrap();
+      let payload = json!({
+        "authorization_endpoint": format!("{server_issuer}/authorize"),
+        "token_endpoint": format!("{server_issuer}/token"),
+        "userinfo_endpoint": format!("{server_issuer}/userinfo"),
+        "issuer": server_issuer,
+        "jwks_uri": format!("{server_issuer}/jwks"),
+      })
+      .to_string();
+      let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+      );
+      stream.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let doc = discover_oidc(&cfg)
+      .await
+      .expect("discovery must succeed after issuer recovers");
+    server.await.unwrap();
+    assert_eq!(doc.issuer, issuer);
+    assert_eq!(doc.authorization_endpoint, format!("{issuer}/authorize"));
+  }
 }
