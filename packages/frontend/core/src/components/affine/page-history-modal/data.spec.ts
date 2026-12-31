@@ -15,6 +15,7 @@ const historyMocks = vi.hoisted(() => ({
   page: undefined as { spaceDoc: YDoc; meta: { title: string } } | undefined,
   recover: vi.fn(),
   mutate: vi.fn(),
+  snapshot: undefined as ArrayBuffer | undefined,
 }));
 
 vi.mock('@toeverything/infra', async importOriginal => ({
@@ -37,7 +38,9 @@ vi.mock('../../../components/hooks/use-mutation', () => ({
   useMutateQueryResource: () => historyMocks.mutate,
 }));
 
-vi.mock('swr/immutable', () => ({ default: () => ({ data: undefined }) }));
+vi.mock('swr/immutable', () => ({
+  default: () => ({ data: historyMocks.snapshot }),
+}));
 
 vi.mock(
   '@affine/core/modules/workspace/impls/workspace',
@@ -61,6 +64,7 @@ afterEach(() => {
   historyMocks.services.clear();
   historyMocks.sources.length = 0;
   historyMocks.page = undefined;
+  historyMocks.snapshot = undefined;
   historyMocks.recover.mockReset();
   historyMocks.mutate.mockReset();
 });
@@ -207,6 +211,51 @@ test.each([false, true])(
       collection.dispose();
       historical.destroy();
       live.destroy();
+    }
+  }
+);
+
+test.each([true, false])(
+  'renders an already cached snapshot when the root has pages=%s',
+  hasPages => {
+    historyMocks.services.set('WorkspaceService', { workspace: { meta: {} } });
+    historyMocks.services.set('WorkspacesService', {
+      getWorkspaceFlavourProvider: () => undefined,
+    });
+    historyMocks.services.set('FetchService', {});
+    const historical = new YDoc();
+    historical.getMap('fixture').set('value', 'old');
+    historyMocks.snapshot = encodeStateAsUpdate(historical).slice()
+      .buffer as ArrayBuffer;
+    const collection = new WorkspaceModule.WorkspaceImpl({
+      id: 'workspace-cached',
+      rootDoc: new YDoc({ guid: 'workspace-cached' }),
+    });
+    if (hasPages) {
+      collection.meta.initialize();
+      collection.createDoc('linked');
+    }
+    const rootBefore = encodeStateAsUpdate(collection.doc);
+    const versions = ['2026-09-09T00:00:00Z', '2026-09-10T00:00:00Z'];
+    const view = renderHook(
+      ({ ts }) => useSnapshotPage(collection, 'doc-1', ts),
+      { initialProps: { ts: versions[0] } }
+    );
+    try {
+      for (const ts of [versions[0], versions[1], versions[0]]) {
+        view.rerender({ ts });
+        const page = view.result.current;
+        expect(page?.id).toBe(`doc-1-${ts}`);
+        expect(page?.readonly).toBe(true);
+        expect(page?.spaceDoc.getMap('fixture').get('value')).toBe('old');
+        // referenced pages must not be shown as deleted
+        expect(!!page?.workspace.getDoc('linked')).toBe(hasPages);
+      }
+      expect(encodeStateAsUpdate(collection.doc)).toEqual(rootBefore);
+    } finally {
+      view.unmount();
+      collection.dispose();
+      historical.destroy();
     }
   }
 );

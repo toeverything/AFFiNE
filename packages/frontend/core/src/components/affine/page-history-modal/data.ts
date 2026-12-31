@@ -107,6 +107,7 @@ const createShellWorkspace = (
   workspaceId: string,
   pageDocId: string,
   timestampMs: number,
+  rootDoc: YDoc,
   flavourProvider?: WorkspaceFlavourProvider
 ) => {
   const source = {
@@ -143,6 +144,10 @@ const createShellWorkspace = (
       },
     },
   });
+  // Copy the page list first so referenced pages are not shown as deleted.
+  // Initializing before the copy could conflict with its page list.
+  applyUpdate(docCollection.doc, encodeStateAsUpdate(rootDoc));
+  docCollection.meta.initialize();
   docCollection.doc.emit('sync', [true, docCollection.doc]);
   return {
     docCollection,
@@ -190,10 +195,12 @@ export const useSnapshotPage = (
       docCollection.id,
       pageDocId,
       new Date(ts).getTime(),
+      docCollection.doc,
       workspacesService.getWorkspaceFlavourProvider(affineWorkspace.meta)
     );
   }, [
     affineWorkspace.meta,
+    docCollection.doc,
     docCollection.id,
     pageDocId,
     ts,
@@ -219,14 +226,6 @@ export const useSnapshotPage = (
     }
     return page ?? undefined;
   }, [historyShell, pageDocId, snapshot, ts]);
-
-  useEffect(() => {
-    if (!historyShell) return;
-    // apply the rootdoc's update to the current workspace
-    // this makes sure the page reference links are not deleted ones in the preview
-    const update = encodeStateAsUpdate(docCollection.doc);
-    applyUpdate(historyShell.docCollection.doc, update);
-  }, [docCollection, historyShell]);
 
   return page;
 };
