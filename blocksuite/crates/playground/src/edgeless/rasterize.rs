@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use ui::{App, Entity, Hsla, Rgba, Task, Window};
 
 use super::{
-    EdgelessCamera, EdgelessCanvasState, WorldRect, copy_as_image::collect_capture_descendants,
-    prepare_edgeless_scene,
+    EdgelessCamera, EdgelessCanvasState, EdgelessRasterizeExclusions, WorldRect,
+    copy_as_image::collect_capture_descendants, prepare_edgeless_scene,
 };
 use crate::{CaptureError, PlaygroundMode, PlaygroundView, full_doc_capture};
 
@@ -400,6 +400,7 @@ fn kept_world_bounds(
 fn resolve_rasterize_targets(
     view_state: &PlaygroundView,
     element_ids: &[String],
+    exclusions: &EdgelessRasterizeExclusions,
     cx: &App,
 ) -> Result<
     Option<(
@@ -423,7 +424,31 @@ fn resolve_rasterize_targets(
         .filter(|id| !id.is_empty())
         .cloned()
         .collect();
-    let (_, keep_ids) = collect_capture_descendants(&snapshot, &requested, false);
+    let (_, mut keep_ids) = collect_capture_descendants(&snapshot, &requested, false);
+    if !exclusions.is_empty() {
+        keep_ids.retain(|id| {
+            if matches!(
+                super::find_surface_element(&snapshot, id),
+                Some((_, el))
+                    if matches!(
+                        el.kind,
+                        blocksuite_playground_doc::read::SurfaceElementKind::Group { .. }
+                    )
+            ) {
+                return false;
+            }
+            if exclusions.exclude_ids.contains(id) {
+                return false;
+            }
+            if !exclusions.exclude_flavours.is_empty()
+                && let Some(node) = super::find_block(&snapshot, id)
+                && exclusions.exclude_flavours.contains(&node.flavour)
+            {
+                return false;
+            }
+            true
+        });
+    }
     if keep_ids.is_empty() {
         return Ok(None);
     }
@@ -451,14 +476,40 @@ impl PlaygroundView {
         source_window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Option<(Vec<u8>, u32, u32)>, CaptureError>> {
-        let expected_page_id = view.read(cx).page_id.clone();
-        let weak_view = view.downgrade();
-        Self::rasterize_edgeless_elements_with_guard(
+        Self::rasterize_edgeless_elements_with_exclusions(
             view,
             element_ids,
             max_edge_px,
             padding_px,
             background,
+            EdgelessRasterizeExclusions::default(),
+            source_window,
+            cx,
+        )
+    }
+
+    /// Offscreen Edgeless rasterizer with neutral [`EdgelessRasterizeExclusions`] applied after
+    /// descendant expansion on both initial and post-decode passes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_edgeless_elements_with_exclusions(
+        view: &Entity<Self>,
+        element_ids: &[String],
+        max_edge_px: u32,
+        padding_px: u32,
+        background: Option<[u8; 4]>,
+        exclusions: EdgelessRasterizeExclusions,
+        source_window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<(Vec<u8>, u32, u32)>, CaptureError>> {
+        let expected_page_id = view.read(cx).page_id.clone();
+        let weak_view = view.downgrade();
+        Self::rasterize_edgeless_elements_with_guard_and_exclusions(
+            view,
+            element_ids,
+            max_edge_px,
+            padding_px,
+            background,
+            exclusions,
             move |_, cx| {
                 let Some(view) = weak_view.upgrade() else {
                     return Ok(None);
@@ -476,6 +527,7 @@ impl PlaygroundView {
 
     /// Single-path offscreen rasterizer with a caller-supplied `post_wait_guard` that re-validates
     /// host access on the foreground thread after any selected local image decode completes.
+    #[allow(clippy::too_many_arguments)]
     pub fn rasterize_edgeless_elements_with_guard<E, F>(
         view: &Entity<Self>,
         element_ids: &[String],
@@ -491,15 +543,49 @@ impl PlaygroundView {
         E: Send + 'static,
         F: FnOnce(&mut Window, &mut App) -> Result<Option<Entity<Self>>, E> + 'static,
     {
+        Self::rasterize_edgeless_elements_with_guard_and_exclusions(
+            view,
+            element_ids,
+            max_edge_px,
+            padding_px,
+            background,
+            EdgelessRasterizeExclusions::default(),
+            post_wait_guard,
+            map_capture_err,
+            source_window,
+            cx,
+        )
+    }
+
+    /// Single-path offscreen rasterizer with both a caller-supplied `post_wait_guard` and
+    /// neutral [`EdgelessRasterizeExclusions`] applied to pass 1 and post-decode pass 2.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_edgeless_elements_with_guard_and_exclusions<E, F>(
+        view: &Entity<Self>,
+        element_ids: &[String],
+        max_edge_px: u32,
+        padding_px: u32,
+        background: Option<[u8; 4]>,
+        exclusions: EdgelessRasterizeExclusions,
+        post_wait_guard: F,
+        map_capture_err: fn(CaptureError) -> E,
+        source_window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<(Vec<u8>, u32, u32)>, E>>
+    where
+        E: Send + 'static,
+        F: FnOnce(&mut Window, &mut App) -> Result<Option<Entity<Self>>, E> + 'static,
+    {
         if element_ids.is_empty() || max_edge_px == 0 {
             return Task::ready(Ok(None));
         }
 
-        let (snapshot, keep_ids) = match resolve_rasterize_targets(view.read(cx), element_ids, cx) {
-            Ok(Some(pair)) => pair,
-            Ok(None) => return Task::ready(Ok(None)),
-            Err(err) => return Task::ready(Err(map_capture_err(err))),
-        };
+        let (snapshot, keep_ids) =
+            match resolve_rasterize_targets(view.read(cx), element_ids, &exclusions, cx) {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return Task::ready(Ok(None)),
+                Err(err) => return Task::ready(Err(map_capture_err(err))),
+            };
 
         if !view.read(cx).has_unready_local_images(Some(&keep_ids)) {
             return Self::rasterize_resolved_targets(
@@ -529,7 +615,8 @@ impl PlaygroundView {
                         return Ok(None);
                     };
                     let (snapshot, keep_ids) =
-                        match resolve_rasterize_targets(view.read(cx), &ids_owned, cx) {
+                        match resolve_rasterize_targets(view.read(cx), &ids_owned, &exclusions, cx)
+                        {
                             Ok(Some(pair)) => pair,
                             Ok(None) => return Ok(None),
                             Err(err) => return Err(map_capture_err(err)),
@@ -1028,10 +1115,14 @@ mod tests {
                 let editor = window.entity(cx).unwrap();
                 cx.update_window(window.into(), |_, window, cx| {
                     let view_state = editor.read(cx);
-                    let (snapshot, keep_ids) =
-                        resolve_rasterize_targets(view_state, &target_ids, cx)
-                            .unwrap()
-                            .unwrap();
+                    let (snapshot, keep_ids) = resolve_rasterize_targets(
+                        view_state,
+                        &target_ids,
+                        &EdgelessRasterizeExclusions::default(),
+                        cx,
+                    )
+                    .unwrap()
+                    .unwrap();
                     let mut state = Box::new(view_state.new_document_canvas());
                     state.camera = EdgelessCamera {
                         pan_x: 0.0,
@@ -1232,10 +1323,14 @@ mod tests {
                 let editor = window.entity(cx).unwrap();
                 cx.update_window(window.into(), |_, window, cx| {
                     let view_state = editor.read(cx);
-                    let (snapshot, keep_ids) =
-                        resolve_rasterize_targets(view_state, std::slice::from_ref(&shape_id), cx)
-                            .unwrap()
-                            .unwrap();
+                    let (snapshot, keep_ids) = resolve_rasterize_targets(
+                        view_state,
+                        std::slice::from_ref(&shape_id),
+                        &EdgelessRasterizeExclusions::default(),
+                        cx,
+                    )
+                    .unwrap()
+                    .unwrap();
                     let mut state = Box::new(view_state.new_document_canvas());
                     state.camera = EdgelessCamera {
                         pan_x: 0.0,

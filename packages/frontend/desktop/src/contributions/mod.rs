@@ -57,9 +57,10 @@ pub use navigation::{CornerState, CornerWidget, ShellNavigation, ShellOpenMode};
 pub use playground::{
     EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit,
     edgeless::{
-        PreparedSurfaceCard, SurfaceCardAction, SurfaceCardActionDispatch,
-        SurfaceCardPrepareContext, SurfaceCardRegistrationError, SurfaceCardRegistrationErrorKind,
-        SurfaceCardRegistry, SurfaceCardRenderer, SurfaceCardResizeInput, SurfaceCardResizeOutput,
+        EdgelessRasterizeExclusions, PreparedSurfaceCard, SurfaceCardAction,
+        SurfaceCardActionDispatch, SurfaceCardPrepareContext, SurfaceCardRegistrationError,
+        SurfaceCardRegistrationErrorKind, SurfaceCardRegistry, SurfaceCardRenderer,
+        SurfaceCardResizeInput, SurfaceCardResizeOutput,
     },
 };
 pub use preferences_store::ShellPreferencesStore;

@@ -51,9 +51,29 @@ pub(super) fn materialize_pasted_block_tree(
     materialize_pasted_block_tree_with_offset(node, is_top_note, PASTE_OFFSET, PASTE_OFFSET, id_map)
 }
 
+pub(in crate::edgeless) fn set_block_entry(
+    entries: &mut Vec<(String, SessionValue)>,
+    key: &str,
+    value: SessionValue,
+) {
+    entries.retain(|(k, _)| k != key);
+    entries.push((key.to_string(), value));
+}
+
 pub(in crate::edgeless) fn materialize_pasted_block_tree_with_offset(
     node: &PreallocatedBlock<'_>,
     is_top_note: bool,
+    dx: f64,
+    dy: f64,
+    id_map: &HashMap<String, String>,
+) -> PastedBlockNode {
+    materialize_pasted_block_tree_with_options(node, is_top_note, false, dx, dy, id_map)
+}
+
+pub(in crate::edgeless) fn materialize_pasted_block_tree_with_options(
+    node: &PreallocatedBlock<'_>,
+    is_top_note: bool,
+    is_surface_card: bool,
     dx: f64,
     dy: f64,
     id_map: &HashMap<String, String>,
@@ -102,11 +122,19 @@ pub(in crate::edgeless) fn materialize_pasted_block_tree_with_offset(
                     .as_str()
                     .map(|s| offset_xywh_by(s, dx, dy))
                     .unwrap_or_else(|| "[0,0,448,120]".to_string());
-                entries.push((prop_key, SessionValue::Any(Any::String(shifted))));
-            } else if matches!(prop_key.as_str(), "prop:text" | "prop:title") && pv.is_string() {
+                set_block_entry(
+                    &mut entries,
+                    &prop_key,
+                    SessionValue::Any(Any::String(shifted)),
+                );
+            } else if !is_surface_card
+                && matches!(prop_key.as_str(), "prop:text" | "prop:title")
+                && pv.is_string()
+            {
                 let s = pv.as_str().unwrap_or("");
-                entries.push((
-                    prop_key,
+                set_block_entry(
+                    &mut entries,
+                    &prop_key,
                     SessionValue::Text(if s.is_empty() {
                         Vec::new()
                     } else {
@@ -115,15 +143,19 @@ pub(in crate::edgeless) fn materialize_pasted_block_tree_with_offset(
                             format: None,
                         }]
                     }),
-                ));
+                );
             } else if flavour == "affine:database" && prop_key == "prop:cells" {
-                entries.push((prop_key, remap_database_cells(pv, id_map)));
+                set_block_entry(&mut entries, &prop_key, remap_database_cells(pv, id_map));
             } else if flavour == "affine:surface-ref"
                 && prop_key == "prop:reference"
                 && let Some(orig) = pv.as_str()
                 && let Some(mapped) = id_map.get(orig)
             {
-                entries.push((prop_key, SessionValue::Any(Any::String(mapped.clone()))));
+                set_block_entry(
+                    &mut entries,
+                    &prop_key,
+                    SessionValue::Any(Any::String(mapped.clone())),
+                );
             } else if matches!(
                 flavour,
                 "affine:embed-linked-doc" | "affine:embed-synced-doc"
@@ -131,11 +163,19 @@ pub(in crate::edgeless) fn materialize_pasted_block_tree_with_offset(
                 && let Some(orig) = pv.as_str()
                 && let Some(mapped) = id_map.get(orig)
             {
-                entries.push((prop_key, SessionValue::Any(Any::String(mapped.clone()))));
+                set_block_entry(
+                    &mut entries,
+                    &prop_key,
+                    SessionValue::Any(Any::String(mapped.clone())),
+                );
             } else if flavour == "affine:frame" && prop_key == "prop:childElementIds" {
-                entries.push((prop_key, remap_group_children(pv, id_map)));
+                set_block_entry(&mut entries, &prop_key, remap_group_children(pv, id_map));
             } else {
-                entries.push((prop_key, block_json_to_session_value(pv, id_map)));
+                set_block_entry(
+                    &mut entries,
+                    &prop_key,
+                    block_json_to_session_value(pv, id_map),
+                );
             }
         }
     }

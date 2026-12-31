@@ -1,5 +1,6 @@
 //! PlaygroundView wiring for domain-neutral Edgeless [`SurfaceCardRenderer`] slots.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use ui::{Bounds, Context, Pixels, Window, bounds, point, px, size};
@@ -7,6 +8,19 @@ use ui::{Bounds, Context, Pixels, Window, bounds, point, px, size};
 use crate::PlaygroundView;
 
 use super::SurfaceCardRegistry;
+
+/// Domain-neutral post-filter exclusions for offscreen Edgeless rasterization.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EdgelessRasterizeExclusions {
+    pub exclude_flavours: BTreeSet<String>,
+    pub exclude_ids: BTreeSet<String>,
+}
+
+impl EdgelessRasterizeExclusions {
+    pub fn is_empty(&self) -> bool {
+        self.exclude_flavours.is_empty() && self.exclude_ids.is_empty()
+    }
+}
 
 /// Window-space action dispatch payload for a registered Edgeless surface card.
 #[derive(Clone, Debug, PartialEq)]

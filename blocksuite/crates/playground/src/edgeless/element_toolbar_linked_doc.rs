@@ -233,8 +233,11 @@ impl PlaygroundView {
             return;
         };
         for block in &mut batch.blocks {
-            block.entries.retain(|(key, _)| key != "prop:displayMode");
-            block.entries.push((
+            block
+                .node
+                .entries
+                .retain(|(key, _)| key != "prop:displayMode");
+            block.node.entries.push((
                 "prop:displayMode".into(),
                 SessionValue::Any(Any::String("both".into())),
             ));
@@ -242,7 +245,7 @@ impl PlaygroundView {
         let now = self.now_ms(cx) as u64;
         let Ok(summary) =
             self.create_seeded_linked_doc(title, EditorDocMode::Page, now, |page, _, _| {
-                page.paste_edgeless_batch(Vec::new(), None, batch.blocks, now)
+                page.paste_edgeless_batch_with_parents(Vec::new(), None, batch.blocks, now)
                     .map(drop)
             })
         else {
@@ -345,7 +348,7 @@ impl PlaygroundView {
         let now = self.now_ms(cx) as u64;
         let Ok(summary) =
             self.create_seeded_linked_doc(title, EditorDocMode::Edgeless, now, |page, _, _| {
-                page.paste_edgeless_batch(batch.elements, None, batch.blocks, now)
+                page.paste_edgeless_batch_with_parents(batch.elements, None, batch.blocks, now)
                     .map(drop)
             })
         else {

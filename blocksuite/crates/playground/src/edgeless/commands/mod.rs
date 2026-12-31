@@ -19,6 +19,7 @@ use blocksuite_playground_doc::{fractional_index::generate_key_between, read::Co
 use y_octo::Any;
 
 /// Helper to compute the highest existing valid fractional index across all spatial items in a snapshot.
+#[cfg(test)]
 pub fn max_spatial_index(snapshot: &PageSnapshot) -> Option<String> {
     let root = snapshot.root.as_ref()?;
     let mut max_idx: Option<&str> = None;

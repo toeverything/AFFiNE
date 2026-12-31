@@ -1,9 +1,12 @@
 //! Clipboard payload extraction, HTML snapshot decoding, schema validation, and item collection
 //! for Edgeless paste.
 
+use std::collections::BTreeSet;
+
+use blocksuite_playground_doc::session::PasteParent;
 use serde_json::{Map, Value};
 
-use super::parse_xywh;
+use super::{SurfaceCardRegistry, parse_xywh};
 
 pub(super) fn extract_edgeless_payload_from_item(item: &ui::ClipboardItem) -> Option<Value> {
     if let Some(meta_str) = item.metadata()
@@ -82,6 +85,57 @@ fn is_allowed_note_child_flavour(flavour: &str) -> bool {
             | "affine:embed-html"
             | "affine:embed-web"
     )
+}
+
+pub(super) fn validate_registered_surface_card_block(
+    obj: &Map<String, Value>,
+    surface_cards: &SurfaceCardRegistry,
+) -> bool {
+    let Some(flavour) = obj.get("flavour").and_then(Value::as_str) else {
+        return false;
+    };
+    if !surface_cards.contains(flavour) {
+        return false;
+    }
+    if let Some(children_val) = obj.get("children") {
+        let Some(arr) = children_val.as_array() else {
+            return false;
+        };
+        if !arr.is_empty() {
+            return false;
+        }
+    }
+    let Some(props) = obj.get("props").and_then(Value::as_object) else {
+        return false;
+    };
+    let mut normalized_keys = BTreeSet::new();
+    for key in props.keys() {
+        if key.starts_with("sys:") {
+            return false;
+        }
+        let norm = key.strip_prefix("prop:").unwrap_or(key.as_str());
+        if !normalized_keys.insert(norm) {
+            return false;
+        }
+    }
+    let Some(rect) = props
+        .get("xywh")
+        .or_else(|| props.get("prop:xywh"))
+        .and_then(Value::as_str)
+        .and_then(parse_xywh)
+    else {
+        return false;
+    };
+    if !rect.w.is_finite() || !rect.h.is_finite() || rect.w <= 0.0 || rect.h <= 0.0 {
+        return false;
+    }
+    if let Some(scale) = props.get("scale").or_else(|| props.get("prop:scale"))
+        && !scale.is_null()
+        && !scale.as_f64().is_some_and(|s| s.is_finite() && s > 0.0)
+    {
+        return false;
+    }
+    true
 }
 
 pub(super) fn validate_note_block_tree(
@@ -261,14 +315,43 @@ pub(super) fn wrap_blocks_in_note(
 
 pub(super) fn collect_edgeless_items(
     root: &Value,
+    surface_cards: &SurfaceCardRegistry,
     surface_out: &mut Vec<Map<String, Value>>,
-    notes_out: &mut Vec<Map<String, Value>>,
+    notes_out: &mut Vec<(Map<String, Value>, PasteParent)>,
+    loose_out: &mut Vec<Map<String, Value>>,
+) -> bool {
+    collect_edgeless_items_inner(
+        root,
+        surface_cards,
+        None,
+        None,
+        surface_out,
+        notes_out,
+        loose_out,
+    )
+}
+
+fn collect_edgeless_items_inner(
+    root: &Value,
+    surface_cards: &SurfaceCardRegistry,
+    declared_surface_ids: Option<&BTreeSet<String>>,
+    mut matched_surface_ids: Option<&mut BTreeSet<String>>,
+    surface_out: &mut Vec<Map<String, Value>>,
+    notes_out: &mut Vec<(Map<String, Value>, PasteParent)>,
     loose_out: &mut Vec<Map<String, Value>>,
 ) -> bool {
     match root {
         Value::Array(items) => {
             for item in items {
-                if !collect_edgeless_items(item, surface_out, notes_out, loose_out) {
+                if !collect_edgeless_items_inner(
+                    item,
+                    surface_cards,
+                    declared_surface_ids,
+                    matched_surface_ids.as_deref_mut(),
+                    surface_out,
+                    notes_out,
+                    loose_out,
+                ) {
                     return false;
                 }
             }
@@ -281,14 +364,30 @@ pub(super) fn collect_edgeless_items(
                     && let Some(parsed) = parse_json_or_lz_value(inner)
                 {
                     unwrapped_wrapper = true;
-                    if !collect_edgeless_items(&parsed, surface_out, notes_out, loose_out) {
+                    if !collect_edgeless_items_inner(
+                        &parsed,
+                        surface_cards,
+                        None,
+                        None,
+                        surface_out,
+                        notes_out,
+                        loose_out,
+                    ) {
                         return false;
                     }
                 }
             }
             if let Some(inner) = obj.get("blocksuite/surface")
                 && let Some(parsed) = parse_json_or_lz_value(inner)
-                && !collect_edgeless_items(&parsed, surface_out, notes_out, loose_out)
+                && !collect_edgeless_items_inner(
+                    &parsed,
+                    surface_cards,
+                    None,
+                    None,
+                    surface_out,
+                    notes_out,
+                    loose_out,
+                )
             {
                 return false;
             }
@@ -330,11 +429,26 @@ pub(super) fn collect_edgeless_items(
                     }
                     return true;
                 }
+                if let Some(declared) = declared_surface_ids
+                    && let Some(id) = obj.get("id").and_then(Value::as_str)
+                    && declared.contains(id)
+                {
+                    if !validate_registered_surface_card_block(obj, surface_cards) {
+                        return false;
+                    }
+                    if let Some(matched) = matched_surface_ids
+                        && !matched.insert(id.to_string())
+                    {
+                        return false;
+                    }
+                    notes_out.push((obj.clone(), PasteParent::Surface));
+                    return true;
+                }
                 if matches!(
                     flavour,
                     "affine:note" | "affine:frame" | "affine:edgeless-text"
                 ) {
-                    notes_out.push(obj.clone());
+                    notes_out.push((obj.clone(), PasteParent::AutoBySchema));
                     return true;
                 }
                 if is_allowed_note_child_flavour(flavour) {
@@ -344,19 +458,67 @@ pub(super) fn collect_edgeless_items(
                 return false;
             }
 
+            let envelope_surface_ids = if let Some(raw_ids) = obj.get("surfaceBlockIds") {
+                let Some(arr) = raw_ids.as_array() else {
+                    return false;
+                };
+                let mut set = BTreeSet::new();
+                for v in arr {
+                    let Some(s) = v.as_str().filter(|s| !s.is_empty()) else {
+                        return false;
+                    };
+                    if !set.insert(s.to_string()) {
+                        return false;
+                    }
+                }
+                Some(set)
+            } else {
+                None
+            };
+
             if let Some(elems) = obj.get("surfaceElements").or_else(|| obj.get("elements"))
                 && !push_surface_elements_collection(elems, surface_out)
             {
                 return false;
             }
+            let mut matched = BTreeSet::new();
             for list_key in ["blocks", "content", "children"] {
                 if let Some(arr) = obj.get(list_key).and_then(Value::as_array) {
+                    let mut seen_ids = BTreeSet::new();
+                    let list_declared = if list_key == "blocks" {
+                        envelope_surface_ids.as_ref()
+                    } else {
+                        None
+                    };
                     for item in arr {
-                        if !collect_edgeless_items(item, surface_out, notes_out, loose_out) {
+                        if list_declared.is_some()
+                            && let Some(id) = item
+                                .as_object()
+                                .and_then(|m| m.get("id"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            && !seen_ids.insert(id.to_string())
+                        {
+                            return false;
+                        }
+                        if !collect_edgeless_items_inner(
+                            item,
+                            surface_cards,
+                            list_declared,
+                            list_declared.map(|_| &mut matched),
+                            surface_out,
+                            notes_out,
+                            loose_out,
+                        ) {
                             return false;
                         }
                     }
                 }
+            }
+            if let Some(declared) = envelope_surface_ids.as_ref()
+                && matched.len() != declared.len()
+            {
+                return false;
             }
             true
         }

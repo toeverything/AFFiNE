@@ -100,6 +100,10 @@ mod quick_connect_panel;
 mod remote_presence;
 mod shape_picker;
 #[cfg(test)]
+mod surface_card_clipboard_tests;
+#[cfg(test)]
+mod surface_card_rasterize_tests;
+#[cfg(test)]
 mod surface_card_slot_tests;
 mod surface_cards;
 mod ungroup_ops;
@@ -109,12 +113,14 @@ pub use doc_canvas_view::{DocCanvasView, DocCanvasViewFn};
 pub(crate) use element_toolbar_media_actions::EdgelessHostRuntime;
 pub use present::PRESENTATION_ICON;
 pub(crate) use present::Presentation;
-pub use surface_cards::{SurfaceCardActionDispatch, SurfaceCardActionHandler};
+pub use surface_cards::{
+    EdgelessRasterizeExclusions, SurfaceCardActionDispatch, SurfaceCardActionHandler,
+};
 
 pub(crate) use commands::find_surface_element;
-use commands::{
-    find_block, max_spatial_index, next_index_after, next_spatial_index, prev_index_before,
-};
+#[cfg(test)]
+use commands::max_spatial_index;
+use commands::{find_block, next_index_after, next_spatial_index, prev_index_before};
 pub use commands::{max_spatial_index_with, min_spatial_index_with};
 
 impl crate::PlaygroundView {

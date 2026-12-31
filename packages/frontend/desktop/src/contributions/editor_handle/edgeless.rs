@@ -1,5 +1,6 @@
 //! Edgeless viewport, focus, and offscreen rasterization hooks on [`EditorHandle`].
 
+use playground::edgeless::EdgelessRasterizeExclusions;
 #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
 use playground::{CaptureError, PlaygroundView};
 use ui::{App, Window};
@@ -84,13 +85,38 @@ impl EditorHandle {
         window: &mut Window,
         cx: &mut App,
     ) -> ui::Task<Result<Option<RasterizedCanvasImage>, EditorError>> {
+        self.edgeless_rasterize_elements_with_exclusions(
+            element_ids,
+            max_edge_px,
+            padding_px,
+            background,
+            EdgelessRasterizeExclusions::default(),
+            window,
+            cx,
+        )
+    }
+
+    /// Offscreen-rasterize Edgeless `element_ids` to PNG with neutral
+    /// [`EdgelessRasterizeExclusions`] applied after descendant expansion on both initial and
+    /// post-decode passes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edgeless_rasterize_elements_with_exclusions(
+        &self,
+        element_ids: &[String],
+        max_edge_px: u32,
+        padding_px: u32,
+        background: Option<[u8; 4]>,
+        exclusions: EdgelessRasterizeExclusions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ui::Task<Result<Option<RasterizedCanvasImage>, EditorError>> {
         let view = match self.check_rasterize_access(window, cx) {
             Ok(v) => v,
             Err(err) => return ui::Task::ready(Err(err)),
         };
         #[cfg(any(target_family = "wasm", target_os = "android", target_os = "ios"))]
         {
-            let _ = (view, element_ids, max_edge_px, padding_px);
+            let _ = (view, element_ids, max_edge_px, padding_px, exclusions);
             let _ = (background, window, cx);
             ui::Task::ready(Ok(None))
         }
@@ -105,12 +131,13 @@ impl EditorHandle {
             }
 
             let handle = self.clone();
-            let task = PlaygroundView::rasterize_edgeless_elements_with_guard(
+            let task = PlaygroundView::rasterize_edgeless_elements_with_guard_and_exclusions(
                 &view,
                 element_ids,
                 max_edge_px,
                 padding_px,
                 background,
+                exclusions,
                 move |window, cx| handle.check_rasterize_access(window, cx).map(Some),
                 map_capture_err,
                 window,

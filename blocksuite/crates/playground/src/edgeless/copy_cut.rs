@@ -5,30 +5,40 @@ use std::collections::{BTreeSet, HashMap};
 use blocksuite_playground_doc::{
     DocResult,
     read::{BlockContent, BlockNode, PageSnapshot, RichText, SurfaceElement},
-    session::{PageDocSession, PastedBlockNode, any_to_normalized_json},
+    session::{PageDocSession, PasteParent, PasteRoot, PastedBlockNode, any_to_normalized_json},
 };
 use serde_json::{Map, Value, json};
 use ui::{ClipboardItem, Context};
-use y_octo::{SessionValue, TextDeltaOp, TextInsert};
+use y_octo::{Any, SessionValue, TextDeltaOp, TextInsert};
 
 use crate::PlaygroundView;
 
 use super::{
-    DragItemInitial, SpatialItemKind, find_block, find_surface_element, max_spatial_index,
-    next_index_after, paste, paste_convert,
+    DragItemInitial, SpatialItemKind, SurfaceCardRegistry, find_block, find_surface_element,
+    is_registered_surface_card, max_spatial_index_with, paste, paste_convert,
 };
 
-/// Cloned Edgeless items ready for [`blocksuite_playground_doc::session::PageDocSession::paste_edgeless_batch`].
+/// Cloned Edgeless items ready for [`blocksuite_playground_doc::session::PageDocSession::paste_edgeless_batch_with_parents`].
 pub(super) struct EdgelessBatch {
     pub(super) elements: Vec<(String, Vec<(String, SessionValue)>)>,
-    pub(super) blocks: Vec<PastedBlockNode>,
+    pub(super) blocks: Vec<PasteRoot>,
     pub(super) id_map: HashMap<String, String>,
+}
+
+struct SerializedEdgelessIds {
+    surface_vals: Vec<Value>,
+    block_vals: Vec<Value>,
+    surface_block_ids: BTreeSet<String>,
+    serialized_ids: BTreeSet<String>,
+    plain_lines: Vec<String>,
+    failed_any: bool,
 }
 
 impl PlaygroundView {
     /// Copy (or cut) selected Edgeless elements and spatial blocks (`affine:note`,
-    /// `affine:frame`, `affine:edgeless-text`) into the clipboard using structured
-    /// snapshot metadata plus a clean plain-text summary.
+    /// `affine:frame`, `affine:edgeless-text`, built-in surface blocks, and registered
+    /// `affine:surface`-direct surface cards) into the clipboard using structured snapshot
+    /// metadata plus a clean plain-text summary.
     pub(crate) fn edgeless_copy_selection(&mut self, cut: bool, cx: &mut Context<Self>) -> bool {
         if self.edgeless.authoring.selection.is_empty() {
             return false;
@@ -40,36 +50,54 @@ impl PlaygroundView {
         let Some(page) = self.page() else {
             return false;
         };
-        let (surface_vals, block_vals, serialized_ids, plain_lines) =
-            serialize_edgeless_ids(page, &snapshot, &ids);
-        if surface_vals.is_empty() && block_vals.is_empty() {
+        let serialized =
+            serialize_edgeless_ids(page, &snapshot, &ids, &self.edgeless_runtime.surface_cards);
+        if cut && serialized.failed_any {
+            return false;
+        }
+        if serialized.surface_vals.is_empty() && serialized.block_vals.is_empty() {
             return false;
         }
         let mut envelope = Map::new();
-        if !surface_vals.is_empty() {
-            envelope.insert("blocksuite/surface".to_string(), Value::Array(surface_vals));
+        if !serialized.surface_vals.is_empty() {
+            envelope.insert(
+                "blocksuite/surface".to_string(),
+                Value::Array(serialized.surface_vals),
+            );
         }
-        if !block_vals.is_empty() {
-            envelope.insert("blocks".to_string(), Value::Array(block_vals));
+        if !serialized.block_vals.is_empty() {
+            envelope.insert("blocks".to_string(), Value::Array(serialized.block_vals));
+        }
+        if !serialized.surface_block_ids.is_empty() {
+            envelope.insert(
+                "surfaceBlockIds".to_string(),
+                Value::Array(
+                    serialized
+                        .surface_block_ids
+                        .into_iter()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            );
         }
         let envelope_val = Value::Object(envelope);
         let meta = json!({
             crate::clipboard::SNAPSHOT_MIME: envelope_val,
             "blocksuite/surface": envelope_val,
         });
-        let plain_summary = plain_lines.join("\n");
+        let plain_summary = serialized.plain_lines.join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
             plain_summary,
             meta,
         ));
         if cut {
-            self.edgeless_delete_ids(&serialized_ids, cx);
+            self.edgeless_delete_ids(&serialized.serialized_ids, cx);
         }
         true
     }
 
-    /// Clone dragged items offset by `(dx, dy)` (`Alt/Option+Drag`) in one atomic undo step
-    /// with remapped IDs, leaving originals untouched and selecting the new clones.
+    /// Clone dragged items offset by `(dx, dy)` (`Alt/Option+Drag` / Duplicate) in one atomic
+    /// undo step with remapped IDs, leaving originals untouched and selecting the new clones.
     pub(super) fn edgeless_clone_items_by_delta(
         &mut self,
         initial: &[DragItemInitial],
@@ -77,17 +105,34 @@ impl PlaygroundView {
         dy: f64,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.is_edgeless_write_readonly() {
+            return false;
+        }
         let Some(snapshot) = self.snapshot.clone() else {
             return false;
         };
         let Some(page_id) = self.page_id.clone() else {
             return false;
         };
-        let base_ids: BTreeSet<String> = initial.iter().map(|i| i.id.clone()).collect();
+        let locked_ids: BTreeSet<&str> = self
+            .edgeless
+            .authoring
+            .painted_items
+            .iter()
+            .filter(|i| i.locked)
+            .map(|i| i.id.as_str())
+            .collect();
+        let base_ids: BTreeSet<String> = initial
+            .iter()
+            .filter(|i| !locked_ids.contains(i.id.as_str()))
+            .map(|i| i.id.clone())
+            .collect();
+        if base_ids.is_empty() {
+            return false;
+        }
         let ids = self.expand_selection_with_containers(&base_ids);
-        let Some(batch) =
-            self.edgeless_batch_for_ids(&snapshot, &ids, (dx, dy), max_spatial_index(&snapshot))
-        else {
+        let prev_index = max_spatial_index_with(&snapshot, &self.edgeless_runtime.surface_cards);
+        let Some(batch) = self.edgeless_batch_for_ids(&snapshot, &ids, (dx, dy), prev_index) else {
             return false;
         };
         let now_ms = self.now_ms(cx) as u64;
@@ -95,9 +140,12 @@ impl PlaygroundView {
         let Some(page) = self.state.workspace.page_mut(&page_id) else {
             return false;
         };
-        let Ok(commit) =
-            page.paste_edgeless_batch(batch.elements, new_surface_id, batch.blocks, now_ms)
-        else {
+        let Ok(commit) = page.paste_edgeless_batch_with_parents(
+            batch.elements,
+            new_surface_id,
+            batch.blocks,
+            now_ms,
+        ) else {
             return false;
         };
         if let Some(commit) = commit {
@@ -124,9 +172,17 @@ impl PlaygroundView {
         snapshot: &PageSnapshot,
         ids: &BTreeSet<String>,
         (dx, dy): (f64, f64),
-        mut prev_index: Option<String>,
+        prev_index: Option<String>,
     ) -> Option<EdgelessBatch> {
-        let (surface_vals, block_vals, _, _) = serialize_edgeless_ids(self.page()?, snapshot, ids);
+        let serialized = serialize_edgeless_ids(
+            self.page()?,
+            snapshot,
+            ids,
+            &self.edgeless_runtime.surface_cards,
+        );
+        if serialized.failed_any {
+            return None;
+        }
         let objects = |vals: Vec<Value>| -> Vec<Map<String, Value>> {
             vals.into_iter()
                 .filter_map(|v| match v {
@@ -135,8 +191,8 @@ impl PlaygroundView {
                 })
                 .collect()
         };
-        let surface_elems = objects(surface_vals);
-        let note_blocks = objects(block_vals);
+        let surface_elems = objects(serialized.surface_vals);
+        let note_blocks = objects(serialized.block_vals);
         if surface_elems.is_empty() && note_blocks.is_empty() {
             return None;
         }
@@ -152,60 +208,45 @@ impl PlaygroundView {
             assigned_elem_ids.push(new_id);
         }
         let mut preallocated_notes = Vec::with_capacity(note_blocks.len());
+        let mut block_parents = Vec::with_capacity(note_blocks.len());
         for note in &note_blocks {
+            let is_surface_card = note
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| serialized.surface_block_ids.contains(id));
+            block_parents.push(if is_surface_card {
+                PasteParent::Surface
+            } else {
+                PasteParent::AutoBySchema
+            });
             preallocated_notes.push(paste::preallocate_block_tree(
                 note,
                 &mut id_map,
                 &mut || self.fresh_block_id(),
             ));
         }
-        let mut blocks: Vec<PastedBlockNode> = preallocated_notes
+        let (block_indices, elem_indices) =
+            paste::assign_mixed_edgeless_indices(&note_blocks, &surface_elems, prev_index)?;
+        let mut blocks: Vec<PasteRoot> = Vec::with_capacity(preallocated_notes.len());
+        for ((preallocated, parent), next_idx) in preallocated_notes
             .iter()
-            .map(|n| paste::materialize_pasted_block_tree_with_offset(n, true, dx, dy, &id_map))
-            .collect();
-        // The copies keep the paint order of the originals, blocks first at equal indices.
-        let index_of = |obj: Option<&Map<String, Value>>| {
-            obj.and_then(|obj| obj.get("index"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let mut order: Vec<(String, bool, usize)> = note_blocks
-            .iter()
-            .enumerate()
-            .map(|(i, block)| {
-                let props = block.get("props").and_then(Value::as_object);
-                (index_of(props), false, i)
-            })
-            .chain(
-                surface_elems
-                    .iter()
-                    .enumerate()
-                    .map(|(i, elem)| (index_of(Some(elem)), true, i)),
-            )
-            .collect();
-        order.sort();
-        let mut block_indices = vec![String::new(); blocks.len()];
-        let mut elem_indices = vec![String::new(); surface_elems.len()];
-        for (_, is_elem, i) in order {
-            let next_idx = next_index_after(prev_index.as_deref()).ok()?;
-            prev_index = Some(next_idx.clone());
-            let slot = if is_elem {
-                &mut elem_indices[i]
-            } else {
-                &mut block_indices[i]
-            };
-            *slot = next_idx;
-        }
-        for (note, next_idx) in blocks.iter_mut().zip(block_indices) {
-            if let Some((_, val)) = note.entries.iter_mut().find(|(k, _)| k == "prop:index") {
-                *val = SessionValue::Any(y_octo::Any::String(next_idx));
-            } else {
-                note.entries.push((
-                    "prop:index".to_string(),
-                    SessionValue::Any(y_octo::Any::String(next_idx)),
-                ));
-            }
+            .zip(block_parents)
+            .zip(block_indices)
+        {
+            let mut node = paste::materialize_pasted_block_tree_with_options(
+                preallocated,
+                true,
+                parent == PasteParent::Surface,
+                dx,
+                dy,
+                &id_map,
+            );
+            paste::set_block_entry(
+                &mut node.entries,
+                "prop:index",
+                SessionValue::Any(Any::String(next_idx)),
+            );
+            blocks.push(PasteRoot { node, parent });
         }
         let mut elements = Vec::with_capacity(surface_elems.len());
         for ((elem, new_id), next_idx) in surface_elems
@@ -287,15 +328,35 @@ impl PlaygroundView {
     }
 }
 
+fn find_registered_surface_card<'a>(
+    snapshot: &'a PageSnapshot,
+    id: &str,
+    surface_cards: &SurfaceCardRegistry,
+) -> Option<&'a BlockNode> {
+    let root = snapshot.root.as_ref()?;
+    for child in &root.children {
+        if matches!(child.content, BlockContent::Surface { .. })
+            && let Some(sub) = child.children.iter().find(|c| c.id == id)
+            && is_registered_surface_card(sub, surface_cards)
+        {
+            return Some(sub);
+        }
+    }
+    None
+}
+
 fn serialize_edgeless_ids(
     page: &PageDocSession,
     snapshot: &PageSnapshot,
     ids: &BTreeSet<String>,
-) -> (Vec<Value>, Vec<Value>, BTreeSet<String>, Vec<String>) {
+    surface_cards: &SurfaceCardRegistry,
+) -> SerializedEdgelessIds {
     let mut surface_vals = Vec::new();
     let mut block_vals = Vec::new();
+    let mut surface_block_ids = BTreeSet::new();
     let mut serialized_ids = BTreeSet::new();
     let mut plain_lines = Vec::new();
+    let mut failed_any = false;
     for id in ids {
         if let Some((_, el)) = find_surface_element(snapshot, id) {
             serialized_ids.insert(el.id.clone());
@@ -305,6 +366,17 @@ fn serialize_edgeless_ids(
                 plain_lines.push(line);
             }
             surface_vals.push(surface_element_to_json(el));
+        } else if let Some(card) = find_registered_surface_card(snapshot, id, surface_cards) {
+            match page.export_block_tree(&card.id) {
+                Ok(tree) => {
+                    serialized_ids.insert(card.id.clone());
+                    surface_block_ids.insert(card.id.clone());
+                    block_vals.push(tree);
+                }
+                Err(_) => {
+                    failed_any = true;
+                }
+            }
         } else if let Some(node) = find_block(snapshot, id)
             && matches!(
                 node.flavour.as_str(),
@@ -325,15 +397,26 @@ fn serialize_edgeless_ids(
                     | "affine:embed-web"
             )
         {
-            serialized_ids.insert(node.id.clone());
-            collect_block_plain_lines(node, &mut plain_lines);
             match page.export_block_tree(&node.id) {
-                Ok(tree) => block_vals.push(tree),
-                Err(_) => continue,
+                Ok(tree) => {
+                    serialized_ids.insert(node.id.clone());
+                    collect_block_plain_lines(node, &mut plain_lines);
+                    block_vals.push(tree);
+                }
+                Err(_) => {
+                    failed_any = true;
+                }
             }
         }
     }
-    (surface_vals, block_vals, serialized_ids, plain_lines)
+    SerializedEdgelessIds {
+        surface_vals,
+        block_vals,
+        surface_block_ids,
+        serialized_ids,
+        plain_lines,
+        failed_any,
+    }
 }
 
 fn surface_element_plain(el: &SurfaceElement) -> Option<String> {

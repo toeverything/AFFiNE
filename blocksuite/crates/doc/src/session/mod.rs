@@ -25,7 +25,7 @@ pub use replacement::{
     TextReplacementSpans, delta_plain_and_utf16_len, is_inline_object_attrs, is_inline_object_run,
     normalize_single_line_text, sanitize_single_line_delta,
 };
-pub use surface::PastedBlockNode;
+pub use surface::{PasteParent, PasteRoot, PastedBlockNode};
 pub use table_cell::LiveTableCell;
 
 pub use clone::VerifiedPageSnapshot;
