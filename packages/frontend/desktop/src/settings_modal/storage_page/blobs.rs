@@ -60,6 +60,7 @@ pub(super) struct UnusedBlobs {
     pub(super) error: Option<String>,
     pub(super) blobs: Vec<UnusedBlob>,
     pub(super) selected: BTreeSet<String>,
+    pub(super) anchor: Option<String>,
     pub(super) confirming: bool,
     pub(super) deleting: bool,
     pub(super) notice: Option<Result<String, String>>,
@@ -84,6 +85,37 @@ impl UnusedBlobs {
         let start = (self.page * PAGE_SIZE).min(self.blobs.len());
         let end = (start + PAGE_SIZE).min(self.blobs.len());
         &self.blobs[start..end]
+    }
+
+    /// Toggle a single row or select a contiguous range on the current page when `shift` is held,
+    /// matching `0.27.5` `blob-management.tsx` (`handleBlobClick`).
+    pub(super) fn select_row(&mut self, key: &str, shift: bool, additive: bool) -> bool {
+        if self.deleting {
+            return false;
+        }
+        if shift
+            && let Some(anchor) = self.anchor.as_deref()
+            && let Some(anchor_idx) = self.page_blobs().iter().position(|b| b.key == anchor)
+            && let Some(current_idx) = self.page_blobs().iter().position(|b| b.key == key)
+        {
+            let (start, end) = (anchor_idx.min(current_idx), anchor_idx.max(current_idx));
+            if !additive {
+                self.selected.clear();
+            }
+            let keys: Vec<String> = self.page_blobs()[start..=end]
+                .iter()
+                .map(|blob| blob.key.clone())
+                .collect();
+            self.selected.extend(keys);
+            self.confirming = false;
+            return true;
+        }
+        if !self.selected.remove(key) {
+            self.selected.insert(key.to_owned());
+        }
+        self.anchor = Some(key.to_owned());
+        self.confirming = false;
+        true
     }
 }
 
@@ -332,12 +364,17 @@ pub(super) fn reload(
                             let keys: BTreeSet<&str> =
                                 unused.iter().map(|blob| blob.key.as_str()).collect();
                             blobs.selected.retain(|key| keys.contains(key.as_str()));
+                            blobs.anchor = blobs
+                                .anchor
+                                .take()
+                                .filter(|key| keys.contains(key.as_str()));
                             blobs.blobs = unused;
                             blobs.page = blobs.page.min(blobs.page_count() - 1);
                         }
                         Err(error) => {
                             blobs.blobs.clear();
                             blobs.selected.clear();
+                            blobs.anchor = None;
                             blobs.error = Some(error);
                         }
                     }
@@ -438,6 +475,7 @@ pub(super) fn delete_selected(
                         )),
                     });
                     blobs.selected = failed;
+                    blobs.anchor = None;
                     cx.notify();
                 });
             });
@@ -464,5 +502,84 @@ mod tests {
             };
             assert_eq!(blob.kind(), kind, "{mime}");
         }
+    }
+
+    fn seeded_blobs(count: usize) -> UnusedBlobs {
+        UnusedBlobs {
+            blobs: (0..count)
+                .map(|i| UnusedBlob {
+                    key: format!("blob-{i:02}"),
+                    mime: "image/png".into(),
+                    size: 128,
+                })
+                .collect(),
+            ..UnusedBlobs::default()
+        }
+    }
+
+    #[test]
+    fn shift_click_selects_forward_backward_and_additive_ranges_on_current_page() {
+        let mut state = seeded_blobs(12);
+
+        // Plain click selects item 1 and sets anchor.
+        assert!(state.select_row("blob-01", false, false));
+        assert_eq!(
+            state.selected.iter().cloned().collect::<Vec<_>>(),
+            vec!["blob-01"]
+        );
+        assert_eq!(state.anchor.as_deref(), Some("blob-01"));
+
+        // Forward Shift+Click selects [1..=4] and keeps anchor at blob-01.
+        assert!(state.select_row("blob-04", true, false));
+        assert_eq!(
+            state.selected.iter().cloned().collect::<Vec<_>>(),
+            vec!["blob-01", "blob-02", "blob-03", "blob-04"]
+        );
+        assert_eq!(state.anchor.as_deref(), Some("blob-01"));
+
+        // Backward Shift+Click from the same anchor replaces with [0..=1].
+        assert!(state.select_row("blob-00", true, false));
+        assert_eq!(
+            state.selected.iter().cloned().collect::<Vec<_>>(),
+            vec!["blob-00", "blob-01"]
+        );
+
+        // Shift+Cmd/Ctrl+Click unions [1..=3] with existing selection.
+        assert!(state.select_row("blob-03", true, true));
+        assert_eq!(
+            state.selected.iter().cloned().collect::<Vec<_>>(),
+            vec!["blob-00", "blob-01", "blob-02", "blob-03"]
+        );
+
+        // Plain click toggles off blob-02 and moves anchor to blob-02.
+        assert!(state.select_row("blob-02", false, false));
+        assert!(!state.selected.contains("blob-02"));
+        assert_eq!(state.anchor.as_deref(), Some("blob-02"));
+    }
+
+    #[test]
+    fn shift_click_ignores_cross_page_anchor_and_respects_deleting_and_reset() {
+        let mut state = seeded_blobs(12);
+        assert!(state.select_row("blob-01", false, false));
+
+        // Switch to page 1 (blobs 09..12): anchor blob-01 is not on this page, so Shift+Click
+        // falls back to plain toggle and establishes a new anchor on page 1.
+        state.page = 1;
+        assert!(state.select_row("blob-10", true, false));
+        assert_eq!(
+            state.selected.iter().cloned().collect::<Vec<_>>(),
+            vec!["blob-01", "blob-10"]
+        );
+        assert_eq!(state.anchor.as_deref(), Some("blob-10"));
+
+        // Deleting blocks selection changes.
+        state.deleting = true;
+        assert!(!state.select_row("blob-11", true, false));
+        assert!(!state.selected.contains("blob-11"));
+
+        // Reset clears selection and anchor.
+        state.reset();
+        assert!(state.selected.is_empty());
+        assert!(state.anchor.is_none());
     }
 }

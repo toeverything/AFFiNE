@@ -372,12 +372,14 @@ pub(super) fn insert_sheet_a11y_nodes(
                     doc.id == doc_id,
                     48.0,
                 ));
-                col.push((
-                    format!("mobile.sheet.journal_conflict.edit.{}", doc.id),
-                    format!("{title}, {}", Key::MobileShellDocActionsTitle.t(locale)),
-                    false,
-                    0.0,
-                ));
+                if state.can_write_doc(state.active_workspace_id(), &doc.id) {
+                    col.push((
+                        format!("mobile.sheet.journal_conflict.edit.{}", doc.id),
+                        format!("{title}, {}", Key::MobileShellDocActionsTitle.t(locale)),
+                        false,
+                        0.0,
+                    ));
+                }
             }
             cols.push(col);
         }
@@ -774,4 +776,42 @@ pub(super) fn insert_sheet_a11y_nodes(
         },
     );
     sheet_id
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::ThemeMode;
+
+    use crate::{Locale, MobileSheet, a11y::build_accessibility_tree, seed_showcase_state};
+
+    #[test]
+    fn journal_conflicts_a11y_hides_edit_action_when_doc_is_not_writable() {
+        for read_only in [false, true] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
+            let conflict_doc_id = {
+                let ws = state.active_workspace_mut();
+                ws.catalog_read_only = read_only;
+                let doc = ws.doc_mut("doc-journal").expect("journal doc");
+                doc.journal_date = Some("2026-12-09".into());
+                let dup = ws.doc_mut("doc-arch").expect("second doc");
+                dup.journal_date = Some("2026-12-09".into());
+                "doc-journal".to_string()
+            };
+            state.switch_tab(crate::MobileTab::Journals, 0.0);
+            state.open_sheet(MobileSheet::JournalConflicts, 0.0);
+
+            let tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+            let doc_node = format!("mobile.sheet.journal_conflict.doc.{conflict_doc_id}");
+            let edit_node = format!("mobile.sheet.journal_conflict.edit.{conflict_doc_id}");
+            assert!(
+                tree.nodes.contains_key(&doc_node),
+                "conflict doc node must remain visible for read_only={read_only}"
+            );
+            assert_eq!(
+                tree.nodes.contains_key(&edit_node),
+                !read_only,
+                "conflict edit node mismatch for read_only={read_only}"
+            );
+        }
+    }
 }

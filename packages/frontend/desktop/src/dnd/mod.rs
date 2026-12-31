@@ -664,6 +664,7 @@ impl DesktopShellView {
                         target,
                         &self.state,
                         self.is_workspace_readonly(),
+                        self.can_favorite_drop(),
                     )
                     .is_some()
             });
@@ -673,6 +674,7 @@ impl DesktopShellView {
 
     fn set_drag_target(&mut self, target: Option<DropTarget>, cx: &mut Context<Self>) {
         let readonly = self.is_workspace_readonly();
+        let can_favorite = self.can_favorite_drop();
         let Some(session) = self.dnd.session.as_mut() else {
             return;
         };
@@ -690,7 +692,9 @@ impl DesktopShellView {
         }
         let effect = target
             .as_ref()
-            .and_then(|target| dispatch::plan(&session.source, target, &self.state, readonly))
+            .and_then(|target| {
+                dispatch::plan(&session.source, target, &self.state, readonly, can_favorite)
+            })
             .and_then(|plan| plan.effect());
         let expand = target
             .as_ref()
@@ -773,9 +777,13 @@ impl DesktopShellView {
             self.dnd.writes += u64::from(written);
             return written;
         };
-        let Some(plan) =
-            dispatch::plan(&source, &target, &self.state, self.is_workspace_readonly())
-        else {
+        let Some(plan) = dispatch::plan(
+            &source,
+            &target,
+            &self.state,
+            self.is_workspace_readonly(),
+            self.can_favorite_drop(),
+        ) else {
             return false;
         };
         self.sync_editors(cx);

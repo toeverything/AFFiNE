@@ -46,8 +46,14 @@ impl DesktopShellView {
             let claim = |card: &DocCard| {
                 source(card).is_some_and(|source| {
                     split.as_ref().is_some_and(|target| {
-                        dispatch::plan(&source, target, &self.state, self.is_workspace_readonly())
-                            .is_some()
+                        dispatch::plan(
+                            &source,
+                            target,
+                            &self.state,
+                            self.is_workspace_readonly(),
+                            self.can_favorite_drop(),
+                        )
+                        .is_some()
                     })
                 })
             };
@@ -107,6 +113,7 @@ impl DesktopShellView {
                 &target,
                 &self.state,
                 self.is_workspace_readonly(),
+                self.can_favorite_drop(),
             )
             .is_some()
         }) {

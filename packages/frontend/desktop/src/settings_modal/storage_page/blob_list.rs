@@ -97,7 +97,7 @@ fn row_button(
     stop: FocusStop,
     palette: DesktopPalette,
     window: &Window,
-    activate: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    activate: impl Fn(ui::Modifiers, &mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
     let handle = stop.handle.clone();
     let click = activate.clone();
@@ -118,14 +118,14 @@ fn row_button(
         .on_mouse_down(MouseButton::Left, move |_, window, app| {
             window.focus(&handle, app);
         })
-        .on_click(move |_, window, app| click(window, app))
+        .on_click(move |event, window, app| click(event.modifiers(), window, app))
         .child(stop.probe())
         .on_key_down(move |event, window, app| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space")
                 && !event.keystroke.modifiers.modified()
             {
                 stop.reveal(window);
-                activate(window, app);
+                activate(ui::Modifiers::default(), window, app);
                 window.prevent_default();
                 app.stop_propagation();
             }
@@ -197,6 +197,7 @@ impl SettingsModal {
                             if !blobs.deleting {
                                 blobs.selected =
                                     blobs.blobs.iter().map(|blob| blob.key.clone()).collect();
+                                blobs.anchor = None;
                                 cx.notify();
                             }
                         });
@@ -374,16 +375,12 @@ impl SettingsModal {
                     stop,
                     palette,
                     window,
-                    move |_, app| {
+                    move |modifiers, _, app| {
                         toggle_state.update(app, |blobs, cx| {
-                            if blobs.deleting {
-                                return;
+                            let additive = modifiers.platform || modifiers.control;
+                            if blobs.select_row(&key, modifiers.shift, additive) {
+                                cx.notify();
                             }
-                            if !blobs.selected.remove(&key) {
-                                blobs.selected.insert(key.clone());
-                            }
-                            blobs.confirming = false;
-                            cx.notify();
                         });
                     },
                 )
@@ -478,6 +475,7 @@ impl SettingsModal {
                         action(PREVIOUS, palette, stops, window, app, move |_, app| {
                             previous.update(app, |blobs, cx| {
                                 blobs.page = blobs.page.saturating_sub(1);
+                                blobs.anchor = None;
                                 cx.notify();
                             });
                         })
@@ -496,6 +494,7 @@ impl SettingsModal {
                         action(NEXT, palette, stops, window, app, move |_, app| {
                             next.update(app, |blobs, cx| {
                                 blobs.page = (blobs.page + 1).min(blobs.page_count() - 1);
+                                blobs.anchor = None;
                                 cx.notify();
                             });
                         })

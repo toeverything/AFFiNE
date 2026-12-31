@@ -113,11 +113,21 @@ impl DropPlan {
         })
     }
 
-    pub(crate) fn writes(&self) -> bool {
+    /// Whether this drop writes workspace content (blocked when `is_workspace_readonly()`).
+    pub(crate) fn writes_workspace(&self) -> bool {
         !matches!(
             self,
-            Self::Split { .. } | Self::AppTab { .. } | Self::SplitFolderWarning
+            Self::Split { .. }
+                | Self::AppTab { .. }
+                | Self::SplitFolderWarning
+                | Self::Favorite { .. }
+                | Self::FirstFavorite(_)
         )
+    }
+
+    /// Whether this drop writes personal favorites (blocked only on read-only SQLite previews).
+    pub(crate) fn writes_favorites(&self) -> bool {
+        matches!(self, Self::Favorite { .. } | Self::FirstFavorite(_))
     }
 }
 
@@ -179,6 +189,7 @@ pub(crate) fn plan(
     target: &DropTarget,
     state: &DesktopAppState,
     readonly: bool,
+    can_favorite: bool,
 ) -> Option<DropPlan> {
     let store = &state.store;
     let doc = source.doc_id();
@@ -215,6 +226,36 @@ pub(crate) fn plan(
         }
         _ => {}
     }
+    match (&target.zone, target.edge) {
+        (DropZone::Favorites, _) => {
+            return (can_favorite
+                && !store.is_readonly_sqlite()
+                && doc.is_none_or(|doc| state.is_openable_doc(doc)))
+            .then(|| DropPlan::FirstFavorite(source.favorite_ref()));
+        }
+        (DropZone::Favorite(anchor), edge)
+            if !(edge == Edge::Inside && anchor.kind == FavoriteKind::Doc) =>
+        {
+            if !can_favorite || store.is_readonly_sqlite() {
+                return None;
+            }
+            let favorite = source.favorite_ref();
+            let after = edge == Edge::After;
+            let position = if after {
+                FavoritePosition::After(anchor)
+            } else {
+                FavoritePosition::Before(anchor)
+            };
+            return store
+                .can_place_favorite(&favorite, position)
+                .then(|| DropPlan::Favorite {
+                    source: favorite,
+                    anchor: anchor.clone(),
+                    after,
+                });
+        }
+        _ => {}
+    }
     if readonly {
         return None;
     }
@@ -243,28 +284,11 @@ pub(crate) fn plan(
         (DropZone::Trash, _) => doc
             .filter(|doc| state.is_openable_doc(doc))
             .map(|doc| DropPlan::Trash(doc.to_owned())),
-        (DropZone::Favorites, _) => doc
-            .is_none_or(|doc| state.is_openable_doc(doc))
-            .then(|| DropPlan::FirstFavorite(source.favorite_ref())),
+        (DropZone::Favorites, _) => None,
         (DropZone::Favorite(anchor), Edge::Inside) if anchor.kind == FavoriteKind::Doc => {
             link_child(&anchor.id)
         }
-        (DropZone::Favorite(anchor), edge) => {
-            let favorite = source.favorite_ref();
-            let after = edge == Edge::After;
-            let position = if after {
-                FavoritePosition::After(anchor)
-            } else {
-                FavoritePosition::Before(anchor)
-            };
-            store
-                .can_place_favorite(&favorite, position)
-                .then(|| DropPlan::Favorite {
-                    source: favorite,
-                    anchor: anchor.clone(),
-                    after,
-                })
-        }
+        (DropZone::Favorite(_), _) => None,
         (DropZone::Collection(collection), _) => {
             let doc = doc.filter(|doc| state.is_openable_doc(doc))?;
             let record = store.collection_record(collection)?;
@@ -312,6 +336,36 @@ pub(crate) fn plan(
 }
 
 impl DesktopShellView {
+    /// Whether personal favorites can be written by DnD in the active workspace:
+    /// allows an active cloud `viewer` (`ws.read_only`), while rejecting read-only SQLite
+    /// previews, write-fenced workspaces, and blocked cloud access (`Sealed`/`SignedOut`/`VaultLocked`).
+    pub(super) fn can_favorite_drop(&self) -> bool {
+        if self.state.store.is_readonly_sqlite() || self.is_workspace_write_fenced() {
+            return false;
+        }
+        let Some(binding) = self
+            .cloud
+            .active_cloud_binding(&self.state.store.active_workspace().id)
+        else {
+            return true;
+        };
+        use affine_client::AccountAccess;
+        let workspace_access = self
+            .cloud
+            .workspace_access
+            .iter()
+            .find(|((scope, id), _)| scope == &binding.scope && id == &binding.remote_id)
+            .map(|(_, access)| access);
+        let access_blocked = matches!(
+            workspace_access,
+            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
+        ) || matches!(
+            self.cloud.access.get(&binding.scope),
+            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
+        );
+        !access_blocked
+    }
+
     /// Run the command of `plan`. Returns whether it changed the workspace or the layout, or
     /// opened the trash confirmation.
     pub(super) fn apply_drop(
@@ -320,7 +374,10 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if plan.writes() && self.is_workspace_readonly() {
+        if plan.writes_workspace() && self.is_workspace_readonly() {
+            return false;
+        }
+        if plan.writes_favorites() && !self.can_favorite_drop() {
             return false;
         }
         let store = &mut self.state.store;
@@ -391,5 +448,299 @@ impl DesktopShellView {
             cx.notify();
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{AccountAccess, remote::RemoteWorkspace};
+    use affine_store::AccountScope;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        WorkspaceKind,
+        cloud::CloudBinding,
+        doc_store::{PendingUpdates, SessionWriter},
+        editor_host::tests::open_test_shell,
+        workbench::StoredWorkspaces,
+    };
+
+    fn drop_target(zone: DropZone, edge: Edge) -> DropTarget {
+        DropTarget {
+            zone,
+            edge,
+            split: None,
+            expand: None,
+        }
+    }
+
+    #[test]
+    fn cloud_viewer_can_drop_and_reorder_favorites_but_not_link_children_or_write_workspace() {
+        const TIME: i64 = 1_796_385_600_000;
+        let (mut state, mut sessions) = DesktopAppState::open_local(
+            &StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-03",
+            TIME,
+        )
+        .expect("open workspace");
+        let workspace = state.store.active_workspace().id.clone();
+        let index = sessions
+            .iter()
+            .position(|(id, _)| id == &workspace)
+            .expect("active session");
+        let (_, mut session) = sessions.swap_remove(index);
+        let _ = session.drain_persist_updates();
+        let session = Arc::new(Mutex::new(session));
+        let editor_updates = PendingUpdates::default();
+        state.store.bind_writer(SessionWriter::new(
+            &workspace,
+            session.clone(),
+            editor_updates.clone(),
+            TIME,
+        ));
+        state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+        let folder = state.store.create_folder("Alpha", None);
+        let anchor_ref = FavoriteRef::new(FavoriteKind::Doc, "doc-arch");
+        if !state.store.is_favorite(&anchor_ref) {
+            assert!(state.store.toggle_favorite("doc-arch"));
+        }
+        assert!(state.store.is_favorite(&anchor_ref));
+        assert!(
+            !state
+                .store
+                .is_favorite(&FavoriteRef::new(FavoriteKind::Doc, "doc-board"))
+        );
+
+        let (_platform, app, handle, _window) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    let scope = AccountScope {
+                        origin: "https://example.com".parse().expect("origin"),
+                        user_id: "viewer-1".into(),
+                    };
+                    shell.cloud.active_scope = Some(scope.clone());
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    shell
+                        .cloud
+                        .accounts
+                        .entry(scope.clone())
+                        .or_default()
+                        .workspaces
+                        .push(RemoteWorkspace {
+                            id: "remote-ws-1".into(),
+                            name: "Shared".into(),
+                            read_only: true,
+                        });
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: "remote-ws-1".into(),
+                        shell_id: workspace.clone(),
+                        session: session.clone(),
+                        editor_updates: editor_updates.clone(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    assert!(shell.is_cloud_workspace_readonly());
+                    assert!(shell.is_workspace_readonly());
+                    assert!(shell.can_favorite_drop());
+                    assert!(!shell.state.store.is_readonly_sqlite());
+
+                    let source = DragSource::doc("doc-board".to_owned(), DragOrigin::List);
+                    let anchor = FavoriteRef::new(FavoriteKind::Doc, "doc-arch");
+
+                    // Dropping onto Favorites section succeeds for active cloud viewer.
+                    let first = plan(
+                        &source,
+                        &drop_target(DropZone::Favorites, Edge::Inside),
+                        &shell.state,
+                        shell.is_workspace_readonly(),
+                        shell.can_favorite_drop(),
+                    );
+                    assert_eq!(
+                        first,
+                        Some(DropPlan::FirstFavorite(FavoriteRef::new(
+                            FavoriteKind::Doc,
+                            "doc-board"
+                        )))
+                    );
+                    assert!(shell.apply_drop(first.unwrap(), window, cx));
+                    assert!(
+                        shell
+                            .state
+                            .store
+                            .is_favorite(&FavoriteRef::new(FavoriteKind::Doc, "doc-board"))
+                    );
+
+                    // Reordering inside Favorites succeeds for active cloud viewer.
+                    let reorder = plan(
+                        &source,
+                        &drop_target(DropZone::Favorite(anchor.clone()), Edge::After),
+                        &shell.state,
+                        shell.is_workspace_readonly(),
+                        shell.can_favorite_drop(),
+                    );
+                    assert!(matches!(
+                        reorder,
+                        Some(DropPlan::Favorite { after: true, .. })
+                    ));
+                    assert!(shell.apply_drop(reorder.unwrap(), window, cx));
+
+                    // Edge::Inside on a favorite doc (link_child) is still rejected for cloud viewer.
+                    assert_eq!(
+                        plan(
+                            &source,
+                            &drop_target(DropZone::Favorite(anchor.clone()), Edge::Inside),
+                            &shell.state,
+                            shell.is_workspace_readonly(),
+                            shell.can_favorite_drop(),
+                        ),
+                        None
+                    );
+
+                    // Folder Inside, Trash, Collection, and Tag drops are still rejected for cloud viewer.
+                    for target in [
+                        drop_target(DropZone::Folder(folder.clone()), Edge::Inside),
+                        drop_target(DropZone::Trash, Edge::Inside),
+                        drop_target(DropZone::Collection("col-rust-core".into()), Edge::Inside),
+                        drop_target(DropZone::Tag("design".into()), Edge::Inside),
+                    ] {
+                        assert_eq!(
+                            plan(
+                                &source,
+                                &target,
+                                &shell.state,
+                                shell.is_workspace_readonly(),
+                                shell.can_favorite_drop(),
+                            ),
+                            None,
+                            "cloud viewer must reject {target:?}"
+                        );
+                    }
+
+                    // Write-fenced workspace rejects Favorites drop and reorder in plan() & apply_drop().
+                    let blocked_doc = FavoriteRef::new(FavoriteKind::Doc, "doc-journal-today");
+                    assert!(!shell.state.store.is_favorite(&blocked_doc));
+                    shell
+                        .cloud
+                        .write_fenced_workspaces
+                        .insert((scope.clone(), "remote-ws-1".into()));
+                    assert!(!shell.can_favorite_drop());
+                    assert_eq!(
+                        plan(
+                            &source,
+                            &drop_target(DropZone::Favorites, Edge::Inside),
+                            &shell.state,
+                            shell.is_workspace_readonly(),
+                            shell.can_favorite_drop(),
+                        ),
+                        None
+                    );
+                    assert_eq!(
+                        plan(
+                            &source,
+                            &drop_target(DropZone::Favorite(anchor.clone()), Edge::After),
+                            &shell.state,
+                            shell.is_workspace_readonly(),
+                            shell.can_favorite_drop(),
+                        ),
+                        None
+                    );
+                    assert!(!shell.apply_drop(
+                        DropPlan::FirstFavorite(blocked_doc.clone()),
+                        window,
+                        cx,
+                    ));
+                    assert!(!shell.state.store.is_favorite(&blocked_doc));
+                    shell
+                        .cloud
+                        .write_fenced_workspaces
+                        .remove(&(scope.clone(), "remote-ws-1".into()));
+                    assert!(shell.can_favorite_drop());
+
+                    // SignedOut, VaultLocked, and Sealed cloud access reject Favorites drop and reorder.
+                    for access in [
+                        AccountAccess::SignedOut,
+                        AccountAccess::VaultLocked,
+                        AccountAccess::Sealed,
+                    ] {
+                        shell.cloud.access.insert(scope.clone(), access);
+                        assert!(!shell.can_favorite_drop(), "{access:?}");
+                        assert_eq!(
+                            plan(
+                                &source,
+                                &drop_target(DropZone::Favorites, Edge::Inside),
+                                &shell.state,
+                                shell.is_workspace_readonly(),
+                                shell.can_favorite_drop(),
+                            ),
+                            None,
+                            "{access:?}"
+                        );
+                        assert_eq!(
+                            plan(
+                                &source,
+                                &drop_target(DropZone::Favorite(anchor.clone()), Edge::After),
+                                &shell.state,
+                                shell.is_workspace_readonly(),
+                                shell.can_favorite_drop(),
+                            ),
+                            None,
+                            "{access:?}"
+                        );
+                        assert!(
+                            !shell.apply_drop(
+                                DropPlan::FirstFavorite(blocked_doc.clone()),
+                                window,
+                                cx,
+                            ),
+                            "{access:?}"
+                        );
+                        assert!(!shell.state.store.is_favorite(&blocked_doc), "{access:?}");
+                    }
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+
+                    // Read-only SQLite preview still rejects Favorites drops in both plan() and apply_drop().
+                    shell.state.store.sqlite_backing =
+                        Some(crate::sqlite_loader::SqliteLazyBacking::new(
+                            std::path::PathBuf::from("readonly.affine"),
+                            "ws-ro",
+                            0,
+                        ));
+                    assert!(shell.state.store.is_readonly_sqlite());
+                    assert!(!shell.can_favorite_drop());
+                    assert_eq!(
+                        plan(
+                            &source,
+                            &drop_target(DropZone::Favorites, Edge::Inside),
+                            &shell.state,
+                            shell.is_workspace_readonly(),
+                            shell.can_favorite_drop(),
+                        ),
+                        None
+                    );
+                    assert!(!shell.apply_drop(
+                        DropPlan::FirstFavorite(blocked_doc.clone()),
+                        window,
+                        cx,
+                    ));
+                    assert!(!shell.state.store.is_favorite(&blocked_doc));
+                })
+                .expect("desktop shell");
+        });
     }
 }

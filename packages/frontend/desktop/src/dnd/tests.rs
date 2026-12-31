@@ -570,12 +570,12 @@ fn folders_warn_and_app_tabs_do_not_open_split_views() {
     let tab = DragSource::doc("doc-arch", DragOrigin::AppTab { pane, tab: 1 });
     let list = DragSource::doc("doc-arch", DragOrigin::List);
     assert_eq!(
-        dispatch::plan(&folder, &target, &state, false),
+        dispatch::plan(&folder, &target, &state, false, true),
         Some(dispatch::DropPlan::SplitFolderWarning),
     );
-    assert_eq!(dispatch::plan(&tab, &target, &state, false), None);
+    assert_eq!(dispatch::plan(&tab, &target, &state, false, true), None);
     assert!(matches!(
-        dispatch::plan(&list, &target, &state, false),
+        dispatch::plan(&list, &target, &state, false, true),
         Some(dispatch::DropPlan::Split { .. })
     ));
 }
@@ -597,10 +597,10 @@ fn readonly_dispatch_plan_rejects_write_zones_and_keeps_split() {
         split: Some(SplitEdge::Right),
         expand: None,
     };
-    assert!(dispatch::plan(&doc, &folder_target, &state, false).is_some());
-    assert!(dispatch::plan(&doc, &folder_target, &state, true).is_none());
+    assert!(dispatch::plan(&doc, &folder_target, &state, false, true).is_some());
+    assert!(dispatch::plan(&doc, &folder_target, &state, true, true).is_none());
     assert!(matches!(
-        dispatch::plan(&doc, &pane_target, &state, true),
+        dispatch::plan(&doc, &pane_target, &state, true, false),
         Some(dispatch::DropPlan::Split { .. })
     ));
 }

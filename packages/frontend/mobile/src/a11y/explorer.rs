@@ -159,7 +159,8 @@ pub(super) fn insert_explorer_a11y_nodes(
         main_children.push(back_id);
     }
 
-    if matches!(current_target(state), NavTarget::Folder(_)) {
+    if matches!(current_target(state), NavTarget::Folder(_)) && !state.active_workspace_read_only()
+    {
         let new_doc_id = "mobile.explorer.new_doc_btn".to_string();
         nodes.insert(
             new_doc_id.clone(),

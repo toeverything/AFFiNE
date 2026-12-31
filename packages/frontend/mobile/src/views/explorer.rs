@@ -70,7 +70,9 @@ pub(super) fn render_explorer(
             model.parent_target.clone().unwrap_or(NavTarget::AllDocs),
             model.back_label.clone(),
             match &target {
-                NavTarget::Folder(id) => Some(ui::SharedString::from(id.as_str())),
+                NavTarget::Folder(id) if !state.active_workspace_read_only() => {
+                    Some(ui::SharedString::from(id.as_str()))
+                }
                 _ => None,
             },
             env,
@@ -481,4 +483,69 @@ fn render_drilldown(
         },
     );
     div().w_full().p(px(16.0)).child(list).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use affine_client::{DirectKind, NavTarget, Origin};
+    use ui::{Application, HeadlessPlatform, prelude::*};
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        Locale, MobileTab, register_mobile_fonts, seed_showcase_state, views::MobileShellView,
+    };
+
+    #[test]
+    fn folder_drilldown_hides_new_doc_button_in_read_only_workspace() {
+        for read_only in [false, true] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
+            state.active_workspace_mut().catalog_read_only = read_only;
+            state.switch_tab(MobileTab::Explorer, 0.0);
+            state.navigate_target(
+                NavTarget::Folder("f-mobile".into()),
+                Origin::Direct(DirectKind::AllDocs),
+            );
+
+            let has_a11y_new_doc_btn =
+                crate::a11y::build_accessibility_tree(&mut state, 390.0, 844.0)
+                    .nodes
+                    .contains_key("mobile.explorer.new_doc_btn");
+            assert_eq!(
+                has_a11y_new_doc_btn, !read_only,
+                "folder drilldown a11y new_doc_btn mismatch for read_only={read_only}"
+            );
+
+            let platform = HeadlessPlatform::new(390, 844, 1.0);
+            let window_slot = Rc::new(RefCell::new(None));
+            let slot = window_slot.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                register_mobile_fonts(cx).unwrap();
+                let wh = cx
+                    .open_window(ui::WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| MobileShellView::new(state, cx))
+                    })
+                    .unwrap();
+                *slot.borrow_mut() = Some(wh);
+            });
+            let win = window_slot.borrow_mut().take().unwrap();
+            platform.windows()[0].request_frame();
+            platform.run_until_parked();
+
+            let has_new_doc_btn = app.update(|cx| {
+                win.update(cx, |_, window, _| {
+                    window
+                        .frame_snapshot()
+                        .elements
+                        .contains_key("mobile.explorer.new_doc_btn")
+                })
+                .unwrap()
+            });
+            assert_eq!(
+                has_new_doc_btn, !read_only,
+                "folder drilldown new_doc_btn mismatch for read_only={read_only}"
+            );
+        }
+    }
 }
