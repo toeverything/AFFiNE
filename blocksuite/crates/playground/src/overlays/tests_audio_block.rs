@@ -3,7 +3,7 @@
 use std::{
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, MutexGuard},
     task::Poll,
 };
 
@@ -23,21 +23,23 @@ use crate::{
     overlays::{AttachmentToolbarAction, AudioOverlayAction, MockAudioPlaybackHost, OverlayEvent},
 };
 
-pub(crate) static AUDIO_TEST_LOCK: Mutex<()> = Mutex::new(());
-
 pub(super) struct AudioHostGuard {
     _lock: MutexGuard<'static, ()>,
 }
 
 impl AudioHostGuard {
     pub(super) fn none() -> Self {
-        let lock = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         register_audio_playback_host(None);
         Self { _lock: lock }
     }
 
     pub(super) fn with(host: Arc<MockAudioPlaybackHost>) -> Self {
-        let lock = AUDIO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         register_audio_playback_host(Some(host));
         Self { _lock: lock }
     }

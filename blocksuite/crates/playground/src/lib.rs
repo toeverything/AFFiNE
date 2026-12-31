@@ -154,9 +154,9 @@ pub(crate) const THEME_TOGGLE_SIZE: f32 = 32.0;
 pub(crate) const TOPBAR_EDGE: f32 = 12.0;
 pub(crate) const SCROLL_LINE: f32 = blocksuite_editor::scroll::SCROLL_LINE_PX;
 
-/// Each test that changes the global preview providers or a preview revision holds this lock.
-/// So does each test that counts the blocks of a layout pass, because a changed revision
-/// starts a layout pass in every view.
+/// Each test that changes a global preview provider, the global audio playback host, or a
+/// preview revision holds this lock. So does each test that counts the blocks of a layout pass,
+/// because a changed revision or host state can start a layout pass in another view.
 #[cfg(test)]
 pub(crate) static GLOBAL_PREVIEW_PROVIDER_TEST_LOCK: std::sync::Mutex<()> =
     std::sync::Mutex::new(());

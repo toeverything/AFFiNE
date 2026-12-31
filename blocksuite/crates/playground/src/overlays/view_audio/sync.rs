@@ -131,7 +131,7 @@ impl PlaygroundView {
 
     /// Increment `env_rev` when audio host availability flips between `Some` and `None`.
     pub(crate) fn sync_audio_host_env(&mut self) {
-        if self.audio.take_host_availability_changed() {
+        if self.audio.take_host_availability_changed() && self.audio.has_audio_blocks() {
             self.env_rev = self.env_rev.wrapping_add(1);
         }
     }

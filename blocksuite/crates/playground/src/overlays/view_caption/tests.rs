@@ -19,7 +19,7 @@ use super::InlineCaptionEditor;
 use crate::{
     DocState, PlaygroundMode, PlaygroundTheme, PlaygroundView,
     overlays::{
-        InlineTargetEnd,
+        InlineTargetEnd, MockAudioPlaybackHost,
         tests::{Session, open},
     },
     room_client::{RoomConfig, RoomEvent, RoomFrame, RoomLink, RoomProtocol},
@@ -200,6 +200,9 @@ fn render(session: &Session) -> RgbaImage {
 
 #[test]
 fn caption_block_refresh_matches_the_document_and_lays_out_one_block() {
+    let _global_lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let session = open(1280, 1600, PlaygroundTheme::Light);
     seed(&session);
 
@@ -448,4 +451,49 @@ fn caption_edit_renders_the_same_as_a_full_refresh_in_page_and_edgeless() {
         );
         assert_eq!(incremental_elements, session.frame().elements, "{mode:?}");
     }
+}
+
+#[test]
+fn audio_host_toggle_does_not_bump_env_rev_or_relayout_whole_non_audio_document() {
+    use blocksuite_editor::block_flow::register_audio_playback_host;
+
+    let _global_lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    struct ResetAudioHost;
+    impl Drop for ResetAudioHost {
+        fn drop(&mut self) {
+            register_audio_playback_host(None);
+        }
+    }
+    register_audio_playback_host(None);
+    let _reset = ResetAudioHost;
+
+    let session = open(1280, 1600, PlaygroundTheme::Light);
+    seed(&session);
+    focus_caption(&session, "cap-syncdoc");
+    session.frame();
+
+    let env_rev_before = session.view(|v, _| v.preview_revisions().0);
+    let block_count = session.view(|v, _| v.flow_layout().unwrap().blocks.len());
+    assert!(block_count >= 20, "seeded showcase should have many blocks");
+
+    // Simulate a concurrent test registering an audio playback host while this non-audio
+    // document edits a caption. Previously `sync_audio_host_env` bumped `env_rev` regardless
+    // of `has_audio_blocks()`, invalidating every block on the page (`laid_out == block_count`).
+    register_audio_playback_host(Some(MockAudioPlaybackHost::new()));
+    update(&session, |v, w, cx| {
+        v.caption_editor_edit(w, cx, |ed| ed.input.replace(None, "a"))
+    });
+    session.frame();
+    let env_rev_after = session.view(|v, _| v.preview_revisions().0);
+    let laid_out = session.view(|v, _| v.flow_layout().unwrap().stats.laid_out);
+    assert_eq!(
+        env_rev_after, env_rev_before,
+        "non-audio document must not bump env_rev when audio host toggles"
+    );
+    assert!(
+        laid_out < block_count,
+        "audio host toggle must not trigger a full-page relayout ({laid_out} vs {block_count})"
+    );
 }

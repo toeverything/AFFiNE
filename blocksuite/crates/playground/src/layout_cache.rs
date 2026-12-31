@@ -1127,9 +1127,6 @@ mod tests {
         let _lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let _audio_lock = crate::overlays::tests_audio_block::AUDIO_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let _reset = ResetMath;
         let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
         let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {

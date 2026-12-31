@@ -1338,7 +1338,7 @@ mod tests {
 
     #[test]
     fn tab_and_shift_tab_preserve_page_slots_and_match_full_layout() {
-        let _audio = crate::overlays::tests_audio_block::AUDIO_TEST_LOCK
+        let _lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let platform = HeadlessPlatform::new(1280, 800, 1.0);
@@ -1417,7 +1417,7 @@ mod tests {
 
     #[test]
     fn tab_layout_splice_falls_back_on_shared_layout_stale_revision_and_uncollapse() {
-        let _audio = crate::overlays::tests_audio_block::AUDIO_TEST_LOCK
+        let _lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let platform = HeadlessPlatform::new(1280, 800, 1.0);
@@ -2225,7 +2225,7 @@ mod tests {
     fn paste_text_insert_batch_splice_matches_full_layout_history_slots_and_embed_fallback() {
         use crate::clipboard::Slice;
 
-        let _audio = crate::overlays::tests_audio_block::AUDIO_TEST_LOCK
+        let _lock = crate::GLOBAL_PREVIEW_PROVIDER_TEST_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let platform = HeadlessPlatform::new(1280, 800, 1.0);
