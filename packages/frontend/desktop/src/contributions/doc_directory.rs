@@ -78,8 +78,8 @@ pub(super) struct LiveDirectory {
 ///
 /// Queries are scoped to [`DocScope`] and return an empty list when the scope names another
 /// workspace or account, or when the account or workspace is sealed or signed out. Document
-/// creation through [`Self::create_doc_with_markdown`] enforces the same scope, render, and
-/// workspace writability guards.
+/// creation through [`Self::create_doc_with_markdown`] and archive import through
+/// [`Self::import_zip_bytes`] enforce the same scope, render, and workspace writability guards.
 #[derive(Clone)]
 pub struct ShellDocDirectory {
     shell: WeakEntity<DesktopShellView>,
@@ -283,6 +283,28 @@ impl ShellDocDirectory {
             shell.create_doc_with_markdown(scope, title, markdown, cx)
         })
     }
+
+    /// Atomically import documents (and any referenced attachments) from a `.zip` archive into
+    /// `scope`'s active workspace, returning the newly created `doc_id`s in import order without
+    /// changing the active route.
+    ///
+    /// Rejects calls during render, calls targeting an inactive or inaccessible workspace scope,
+    /// read-only or write-fenced workspaces, and malformed or unsupported ZIP payloads without
+    /// leaving partial documents in the store or bound session.
+    pub fn import_zip_bytes(
+        &self,
+        scope: &DocScope,
+        zip_bytes: &[u8],
+        cx: &mut App,
+    ) -> Result<Vec<String>, String> {
+        if self.live.borrow().rendering.get() || ui::draw_in_progress() {
+            return Err("Cannot import a document while rendering.".into());
+        }
+        let Some(entity) = self.shell.upgrade() else {
+            return Err("The shell is no longer available.".into());
+        };
+        entity.update(cx, |shell, cx| shell.import_zip_bytes(scope, zip_bytes, cx))
+    }
 }
 
 fn eval_cloud_doc_sync_status(session: &Mutex<WorkspaceSession>, doc_id: &str) -> DocSyncStatus {
@@ -347,6 +369,34 @@ impl DesktopShellView {
         self.sync_live_directory();
         cx.notify();
         Ok(id)
+    }
+
+    pub(super) fn import_zip_bytes(
+        &mut self,
+        scope: &DocScope,
+        zip_bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<String>, String> {
+        if !self.directory_scope_is_accessible(scope) {
+            return Err("The target workspace is not active or accessible.".into());
+        }
+        if self.is_workspace_readonly() {
+            return Err("This workspace is read-only.".into());
+        }
+        self.check_import_workspace()
+            .map_err(|error| format!("{error:#}"))?;
+        self.sync_editors(cx);
+        let now_ms = self.state.logical_clock_ms.saturating_add(10);
+        let local = self.bound_local_workspaces();
+        let ids = self
+            .import_document_snapshot_all(zip_bytes, now_ms, local.as_deref())
+            .map_err(|error| format!("{error:#}"))?;
+        self.state.logical_clock_ms = now_ms;
+        self.flush_persistence();
+        self.sync_editors(cx);
+        self.sync_live_directory();
+        cx.notify();
+        Ok(ids)
     }
 
     pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
@@ -1564,6 +1614,885 @@ mod tests {
                 pages
                     .iter()
                     .any(|p| p.id == created_id && p.title == "Recovered Doc")
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn create_doc_with_markdown_dual_failure_rollback_cold_reopen_leaves_zero_orphans() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use affine_client::{SqliteWorkspaceStore, remote::RemoteError};
+        use affine_store::address::{DocRoute, WorkspaceResource};
+
+        struct DualFaultPeer {
+            fail_on_page_push: Arc<AtomicBool>,
+            fail_next_root_push: Arc<AtomicBool>,
+            page_push_failures: Arc<AtomicUsize>,
+            rollback_root_push_failures: Arc<AtomicUsize>,
+        }
+
+        impl DocumentPeer for DualFaultPeer {
+            fn state(&self) -> PeerSyncState {
+                if self.fail_next_root_push.load(Ordering::Relaxed) {
+                    PeerSyncState::Offline
+                } else {
+                    PeerSyncState::Ready
+                }
+            }
+            fn pending_pushes(&self) -> usize {
+                0
+            }
+            fn load(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn diff(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn push(&mut self, update: PushUpdate, _: i64) -> RemoteResult<()> {
+                match update.address.route {
+                    DocRoute::Workspace {
+                        resource: WorkspaceResource::Page(_),
+                        ..
+                    } if self.fail_on_page_push.load(Ordering::Relaxed) => {
+                        self.page_push_failures.fetch_add(1, Ordering::Relaxed);
+                        self.fail_next_root_push.store(true, Ordering::Relaxed);
+                        return Err(RemoteError::TransientNetwork);
+                    }
+                    DocRoute::Workspace {
+                        resource: WorkspaceResource::Root,
+                        ..
+                    } if self.fail_next_root_push.swap(false, Ordering::Relaxed) => {
+                        self.rollback_root_push_failures
+                            .fetch_add(1, Ordering::Relaxed);
+                        return Err(RemoteError::TransientNetwork);
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
+            fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn discard(&mut self, _: &DocAddress) {}
+            fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+                Vec::new()
+            }
+            fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+                None
+            }
+        }
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-doc-dir-dual-fault-rollback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let ws_id = state.store.active_workspace().id.clone();
+        let page_push_failures = Arc::new(AtomicUsize::new(0));
+        let rollback_root_push_failures = Arc::new(AtomicUsize::new(0));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (mut session, existing_id) = rt.block_on(async {
+            let sqlite = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let mut session = sqlite
+                .load_workspace_session(
+                    "tester",
+                    201,
+                    HostKind::Native,
+                    "dual-fault-test",
+                    "https://app.affine.pro",
+                    1_000,
+                )
+                .await
+                .unwrap();
+            let (existing_summary, existing_updates) = session
+                .create_document("Existing Doc", EditorDocMode::Page, None, 1_000)
+                .unwrap();
+            session.enqueue_pending_persist_updates(existing_updates);
+            sqlite
+                .flush_session_mutations(&mut session, None, 1_000)
+                .await
+                .unwrap();
+            sqlite.close().await;
+            (session, existing_summary.id.as_str().to_owned())
+        });
+        let loaded_before = session.loaded_doc_count();
+        session
+            .bind_document_peer(Box::new(DualFaultPeer {
+                fail_on_page_push: Arc::new(AtomicBool::new(true)),
+                fail_next_root_push: Arc::new(AtomicBool::new(false)),
+                page_push_failures: Arc::clone(&page_push_failures),
+                rollback_root_push_failures: Arc::clone(&rollback_root_push_failures),
+            }))
+            .unwrap();
+        let shared_session = Arc::new(Mutex::new(session));
+        state
+            .store
+            .bind_writer(crate::doc_store::SessionWriter::new(
+                ws_id.clone(),
+                Arc::clone(&shared_session),
+                PendingUpdates::default(),
+                1_000,
+            ));
+
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, scope) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                    )
+                })
+                .unwrap()
+        });
+
+        let err = app
+            .update(|cx| dir.create_doc_with_markdown(&scope, "Dual Fault Doc", "Body", cx))
+            .expect_err("dual fault must fail");
+        assert!(
+            err.contains("Cannot roll back"),
+            "expected rollback error context, got: {err}"
+        );
+        assert_eq!(
+            page_push_failures.load(Ordering::Relaxed),
+            1,
+            "page push fault must trigger once"
+        );
+        assert_eq!(
+            rollback_root_push_failures.load(Ordering::Relaxed),
+            1,
+            "rollback root push fault must trigger once"
+        );
+
+        {
+            let mut guard = shared_session.lock().unwrap();
+            let root_pages = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(root_pages.len(), 1, "no orphan page in session root");
+            assert_eq!(root_pages[0].id, existing_id);
+            assert_eq!(
+                guard.loaded_doc_count(),
+                loaded_before,
+                "no orphan loaded page in session"
+            );
+            rt.block_on(async {
+                let store = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                    .await
+                    .unwrap();
+                store
+                    .flush_session_mutations(&mut guard, None, 2_000)
+                    .await
+                    .unwrap();
+                store.close().await;
+            });
+        }
+
+        // Cold reopen from SQLite confirms the compensating root delete persisted despite the
+        // rollback root push failure.
+        rt.block_on(async {
+            let reopened = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let loaded = reopened
+                .load_workspace_session(
+                    "tester",
+                    202,
+                    HostKind::Native,
+                    "dual-fault-reopen",
+                    "https://app.affine.pro",
+                    2_000,
+                )
+                .await
+                .unwrap();
+            let pages = loaded
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(pages.len(), 1, "cold reopen must see 0 orphan pages");
+            assert_eq!(pages[0].id, existing_id);
+            reopened.close().await;
+        });
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    fn snapshot_json_bytes(
+        id: &str,
+        title: &str,
+        body: &str,
+        asset: Option<(&str, usize)>,
+    ) -> Vec<u8> {
+        let mut children = vec![serde_json::json!({
+            "type": "block",
+            "id": format!("{id}-p1"),
+            "flavour": "affine:paragraph",
+            "props": {
+                "type": "text",
+                "text": {
+                    "$blocksuite:internal:text$": true,
+                    "delta": [{"insert": body}]
+                }
+            },
+            "children": []
+        })];
+        if let Some((asset_id, size)) = asset {
+            children.push(serde_json::json!({
+                "type": "block",
+                "id": format!("{id}-att1"),
+                "flavour": "affine:attachment",
+                "props": {
+                    "name": "payload.bin",
+                    "size": size,
+                    "type": "application/octet-stream",
+                    "sourceId": asset_id
+                },
+                "children": []
+            }));
+        }
+        let snapshot = serde_json::json!({
+            "type": "page",
+            "meta": {
+                "id": id,
+                "title": title,
+                "createDate": 1_765_000_000_000_i64,
+                "tags": []
+            },
+            "blocks": {
+                "type": "block",
+                "id": id,
+                "flavour": "affine:page",
+                "props": {
+                    "title": {
+                        "$blocksuite:internal:text$": true,
+                        "delta": [{"insert": title}]
+                    }
+                },
+                "children": [{
+                    "type": "block",
+                    "id": format!("{id}-note"),
+                    "flavour": "affine:note",
+                    "props": {},
+                    "children": children
+                }]
+            }
+        });
+        serde_json::to_vec(&snapshot).unwrap()
+    }
+
+    #[test]
+    fn import_zip_bytes_imports_single_blob_and_multi_doc_archives_in_order_without_navigating() {
+        use affine_store::blob::compute_blob_key;
+        use blocksuite_playground_doc::read::BlockContent;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, nav, scope, initial_route, ws_id) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let slots = WindowContributions { shell };
+                    (
+                        slots.doc_directory(),
+                        slots.navigation(),
+                        shell.doc_scope(""),
+                        shell.state.split.active().active_route().clone(),
+                        shell.state.store.active_workspace().id.clone(),
+                    )
+                })
+                .unwrap()
+        });
+
+        // 1. Single-doc ZIP without blobs.
+        let single_zip = crate::import_export::write_test_zip(vec![(
+            "single.snapshot.json".into(),
+            snapshot_json_bytes("single-src", "Single Template", "Single body", None),
+        )])
+        .unwrap();
+        let single_ids = app
+            .update(|cx| dir.import_zip_bytes(&scope, &single_zip, cx))
+            .expect("single-doc zip import");
+        assert_eq!(single_ids.len(), 1);
+
+        // 2. Single-doc ZIP with an attachment blob.
+        let payload = b"template attachment payload".to_vec();
+        let expected_blob_key = compute_blob_key(&payload);
+        let blob_zip = crate::import_export::write_test_zip(vec![
+            (
+                "with-blob.snapshot.json".into(),
+                snapshot_json_bytes(
+                    "blob-src",
+                    "Template With Blob",
+                    "Has attachment",
+                    Some(("asset-1", payload.len())),
+                ),
+            ),
+            ("assets/asset-1.bin".into(), payload.clone()),
+        ])
+        .unwrap();
+        let blob_ids = app
+            .update(|cx| dir.import_zip_bytes(&scope, &blob_zip, cx))
+            .expect("single-doc zip with blob import");
+        assert_eq!(blob_ids.len(), 1);
+
+        // 3. Multi-doc ZIP preserving import order.
+        let multi_zip = crate::import_export::write_test_zip(vec![
+            (
+                "01-first.snapshot.json".into(),
+                snapshot_json_bytes("multi-1", "First Doc", "Body one", None),
+            ),
+            (
+                "02-second.snapshot.json".into(),
+                snapshot_json_bytes("multi-2", "Second Doc", "Body two", None),
+            ),
+        ])
+        .unwrap();
+        let multi_ids = app
+            .update(|cx| dir.import_zip_bytes(&scope, &multi_zip, cx))
+            .expect("multi-doc zip import");
+        assert_eq!(multi_ids.len(), 2);
+        assert_ne!(multi_ids[0], multi_ids[1]);
+
+        app.update(|cx| {
+            let listed = dir.list_docs(&scope, cx);
+            for (id, expected_title) in [
+                (&single_ids[0], "Single Template"),
+                (&blob_ids[0], "Template With Blob"),
+                (&multi_ids[0], "First Doc"),
+                (&multi_ids[1], "Second Doc"),
+            ] {
+                let entry = listed
+                    .iter()
+                    .find(|item| item.doc_id == *id)
+                    .unwrap_or_else(|| panic!("imported doc {id} missing from directory"));
+                assert_eq!(entry.title, expected_title);
+            }
+            handle
+                .update(cx, |shell, _, _| {
+                    // Importing does not change the active route.
+                    assert_eq!(shell.state.split.active().active_route(), &initial_route);
+                    let blobs = shell.editor_host.workspace_blobs_snapshot(&ws_id);
+                    assert_eq!(blobs.get(&expected_blob_key), Some(&payload));
+
+                    let first_doc = shell.state.store.get_doc(&multi_ids[0]).unwrap();
+                    let second_doc = shell.state.store.get_doc(&multi_ids[1]).unwrap();
+                    assert_eq!(first_doc.meta.title, "First Doc");
+                    assert_eq!(second_doc.meta.title, "Second Doc");
+                    let first_snap = first_doc.snapshot();
+                    let first_note = first_snap
+                        .root
+                        .as_ref()
+                        .unwrap()
+                        .children
+                        .iter()
+                        .find(|n| n.id == first_doc.note_id)
+                        .unwrap();
+                    assert!(matches!(
+                        &first_note.children[0].content,
+                        BlockContent::Paragraph { text, .. } if text.plain == "Body one"
+                    ));
+                })
+                .unwrap();
+        });
+
+        // Caller can open the first imported doc via ShellNavigation.
+        assert!(app.update(|cx| nav.open_doc(&multi_ids[0], cx)));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert_eq!(
+                        shell.state.split.active().active_route(),
+                        &crate::DesktopRoute::Doc(multi_ids[0].clone())
+                    );
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn import_zip_bytes_rejects_corrupt_readonly_bad_scope_and_render_atomically() {
+        use affine_store::{
+            sqlite::SqliteDocStorage,
+            workspace_db::{LOCAL_USER_ID, PageIdSource, WorkspaceDb},
+        };
+        use blocksuite_playground_doc::client_id_from_seed;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, active_scope) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                    )
+                })
+                .unwrap()
+        });
+
+        let valid_zip = crate::import_export::write_test_zip(vec![(
+            "valid.snapshot.json".into(),
+            snapshot_json_bytes("valid-src", "Valid", "Body", None),
+        )])
+        .unwrap();
+        let empty_zip = crate::import_export::write_test_zip(Vec::new()).unwrap();
+
+        let doc_count = |app: &ui::ApplicationHandle| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| shell.state.store.docs.len())
+                    .unwrap()
+            })
+        };
+        let before_count = doc_count(&app);
+
+        // 1. Foreign workspace scope rejected.
+        let mut wrong_scope = active_scope.clone();
+        wrong_scope.workspace_id = "other-workspace".into();
+        assert!(
+            app.update(|cx| dir.import_zip_bytes(&wrong_scope, &valid_zip, cx))
+                .is_err()
+        );
+        assert_eq!(doc_count(&app), before_count);
+
+        // 2. Render re-entrancy rejected.
+        dir.live.borrow().rendering.set(true);
+        assert!(
+            app.update(|cx| dir.import_zip_bytes(&active_scope, &valid_zip, cx))
+                .is_err()
+        );
+        dir.live.borrow().rendering.set(false);
+        assert_eq!(doc_count(&app), before_count);
+
+        // 3. Corrupted / non-ZIP / empty ZIP payloads rejected atomically.
+        for bad_bytes in [
+            b"not a zip at all".as_slice(),
+            b"PK\x03\x04truncated-zip".as_slice(),
+            empty_zip.as_slice(),
+        ] {
+            assert!(
+                app.update(|cx| dir.import_zip_bytes(&active_scope, bad_bytes, cx))
+                    .is_err()
+            );
+            assert_eq!(doc_count(&app), before_count);
+        }
+
+        // 4. Read-only cloud workspace rejected atomically.
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse("https://ro-zip.example").unwrap(),
+            user_id: "reader".into(),
+        };
+        let cloud_scope = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let ws_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let sess = WorkspaceSession::new(
+                        "remote-ro-zip",
+                        "reader",
+                        1,
+                        HostKind::Native,
+                        "ro-zip-test",
+                        "https://ro-zip.example",
+                        1,
+                    )
+                    .unwrap();
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-ro-zip".into(),
+                                name: "ReadOnly Cloud".into(),
+                                read_only: true,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell
+                        .cloud
+                        .mounted_keys
+                        .insert((account.clone(), "remote-ro-zip".into()), ws_id.clone());
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-ro-zip".into(),
+                        shell_id: ws_id,
+                        session: Arc::new(Mutex::new(sess)),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    shell.doc_scope("")
+                })
+                .unwrap()
+        });
+        assert!(
+            app.update(|cx| dir.import_zip_bytes(&cloud_scope, &valid_zip, cx))
+                .is_err()
+        );
+        assert_eq!(doc_count(&app), before_count);
+
+        // 5. Read-only SQLite workspace rejected atomically.
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-doc-dir-zip-ro-sqlite-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("ro.affine");
+        let mut ws_db =
+            WorkspaceDb::new("ws-ro-zip-sqlite", LOCAL_USER_ID, client_id_from_seed(78));
+        ws_db.initialize_meta().unwrap();
+        ws_db
+            .create_page(PageIdSource::Explicit("doc-existing"), "Existing", 1_000)
+            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let storage = SqliteDocStorage::new(db_path.to_string_lossy().into_owned());
+            storage.connect().await.unwrap();
+            storage.set_space_id("ws-ro-zip-sqlite").await.unwrap();
+            storage
+                .push_update(
+                    "ws-ro-zip-sqlite",
+                    ws_db.root().encode_update_v1().unwrap(),
+                    1_000,
+                )
+                .await
+                .unwrap();
+            storage.checkpoint().await.unwrap();
+            storage.close().await;
+        });
+        let (ro_store, _) = DesktopDocStore::open_sqlite_file(&db_path).unwrap();
+        assert!(ro_store.is_readonly_sqlite());
+        let ro_state =
+            DesktopAppState::from_doc_store_in_memory(ro_store, ThemeMode::Light, "2026-12-02");
+        let (_, ro_app, ro_handle, _) = open_test_shell(ro_state, 1280, 800);
+        let (ro_dir, ro_scope, ro_before) = ro_app.update(|cx| {
+            ro_handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                        shell.state.store.docs.len(),
+                    )
+                })
+                .unwrap()
+        });
+        assert!(
+            ro_app
+                .update(|cx| ro_dir.import_zip_bytes(&ro_scope, &valid_zip, cx))
+                .is_err()
+        );
+        let ro_after = ro_app.update(|cx| {
+            ro_handle
+                .update(cx, |shell, _, _| shell.state.store.docs.len())
+                .unwrap()
+        });
+        assert_eq!(ro_after, ro_before);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn import_zip_bytes_rolls_back_multi_doc_bound_session_on_push_failure_with_zero_orphans() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use affine_client::{SqliteWorkspaceStore, remote::RemoteError};
+        use affine_store::address::{DocRoute, WorkspaceResource};
+
+        struct SecondPageFaultPeer {
+            armed: Arc<AtomicBool>,
+            page_pushes: Arc<AtomicUsize>,
+        }
+
+        impl DocumentPeer for SecondPageFaultPeer {
+            fn state(&self) -> PeerSyncState {
+                PeerSyncState::Ready
+            }
+            fn pending_pushes(&self) -> usize {
+                0
+            }
+            fn load(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn diff(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn push(&mut self, update: PushUpdate, _: i64) -> RemoteResult<()> {
+                if self.armed.load(Ordering::Relaxed)
+                    && matches!(
+                        update.address.route,
+                        DocRoute::Workspace {
+                            resource: WorkspaceResource::Page(_),
+                            ..
+                        }
+                    )
+                {
+                    // Let the first imported document succeed and fail on the second document's
+                    // page push so reverse-order batch rollback is exercised.
+                    let n = self.page_pushes.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n == 2 {
+                        return Err(RemoteError::TransientNetwork);
+                    }
+                }
+                Ok(())
+            }
+            fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn discard(&mut self, _: &DocAddress) {}
+            fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+                Vec::new()
+            }
+            fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+                None
+            }
+        }
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-doc-dir-zip-bound-rollback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let ws_id = state.store.active_workspace().id.clone();
+        let armed = Arc::new(AtomicBool::new(true));
+        let page_pushes = Arc::new(AtomicUsize::new(0));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (mut session, existing_id) = rt.block_on(async {
+            let sqlite = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let mut session = sqlite
+                .load_workspace_session(
+                    "tester",
+                    301,
+                    HostKind::Native,
+                    "zip-rollback-test",
+                    "https://app.affine.pro",
+                    1_000,
+                )
+                .await
+                .unwrap();
+            let (existing_summary, existing_updates) = session
+                .create_document("Existing Doc", EditorDocMode::Page, None, 1_000)
+                .unwrap();
+            session.enqueue_pending_persist_updates(existing_updates);
+            sqlite
+                .flush_session_mutations(&mut session, None, 1_000)
+                .await
+                .unwrap();
+            sqlite.close().await;
+            (session, existing_summary.id.as_str().to_owned())
+        });
+        let loaded_before = session.loaded_doc_count();
+        session
+            .bind_document_peer(Box::new(SecondPageFaultPeer {
+                armed: Arc::clone(&armed),
+                page_pushes: Arc::clone(&page_pushes),
+            }))
+            .unwrap();
+        let shared_session = Arc::new(Mutex::new(session));
+        state
+            .store
+            .bind_writer(crate::doc_store::SessionWriter::new(
+                ws_id.clone(),
+                Arc::clone(&shared_session),
+                PendingUpdates::default(),
+                1_000,
+            ));
+
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, scope, store_docs_before) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                        shell.state.store.docs.len(),
+                    )
+                })
+                .unwrap()
+        });
+
+        let multi_zip = crate::import_export::write_test_zip(vec![
+            (
+                "01-first.snapshot.json".into(),
+                snapshot_json_bytes("rb-1", "Rollback One", "Body 1", None),
+            ),
+            (
+                "02-second.snapshot.json".into(),
+                snapshot_json_bytes("rb-2", "Rollback Two", "Body 2", None),
+            ),
+        ])
+        .unwrap();
+
+        let err = app
+            .update(|cx| dir.import_zip_bytes(&scope, &multi_zip, cx))
+            .expect_err("second doc page push fault must fail batch");
+        assert!(!err.is_empty());
+        assert_eq!(page_pushes.load(Ordering::Relaxed), 2);
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.state.store.docs.len(), store_docs_before);
+                })
+                .unwrap();
+        });
+
+        {
+            let mut guard = shared_session.lock().unwrap();
+            let root_pages = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(root_pages.len(), 1, "no orphan page in session root");
+            assert_eq!(root_pages[0].id, existing_id);
+            assert_eq!(
+                guard.loaded_doc_count(),
+                loaded_before,
+                "no orphan loaded page in session"
+            );
+            rt.block_on(async {
+                let store = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                    .await
+                    .unwrap();
+                store
+                    .flush_session_mutations(&mut guard, None, 2_000)
+                    .await
+                    .unwrap();
+                store.close().await;
+            });
+        }
+
+        // Cold reopen confirms 0 orphan pages survived persistence.
+        rt.block_on(async {
+            let reopened = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let loaded = reopened
+                .load_workspace_session(
+                    "tester",
+                    302,
+                    HostKind::Native,
+                    "zip-rollback-reopen",
+                    "https://app.affine.pro",
+                    2_000,
+                )
+                .await
+                .unwrap();
+            let pages = loaded
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(pages.len(), 1, "cold reopen must see 0 orphan pages");
+            assert_eq!(pages[0].id, existing_id);
+            reopened.close().await;
+        });
+
+        // Disarm fault and retry: both docs import cleanly alongside `existing_id`.
+        armed.store(false, Ordering::Relaxed);
+        let imported = app
+            .update(|cx| dir.import_zip_bytes(&scope, &multi_zip, cx))
+            .expect("retry after peer recovery must succeed");
+        assert_eq!(imported.len(), 2);
+
+        {
+            let guard = shared_session.lock().unwrap();
+            let pages = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(pages.len(), 3);
+            assert!(pages.iter().any(|p| p.id == existing_id));
+            assert!(
+                pages
+                    .iter()
+                    .any(|p| p.id == imported[0] && p.title == "Rollback One")
+            );
+            assert!(
+                pages
+                    .iter()
+                    .any(|p| p.id == imported[1] && p.title == "Rollback Two")
             );
         }
 

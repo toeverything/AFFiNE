@@ -362,7 +362,7 @@ fn write_entries(
     Ok(Some(output))
 }
 
-pub(super) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
+pub(crate) fn write(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
     write_with_limit(&entries, MAX_ENTRY)
 }
 

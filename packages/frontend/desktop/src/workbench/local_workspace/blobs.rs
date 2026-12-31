@@ -1,10 +1,10 @@
 //! Blob reads and deletes of the local store for the workspace storage settings.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use anyhow::{Result, anyhow};
 
-use super::{DesktopShellView, LocalBlobs, StoredBlobs};
+use super::{DesktopShellView, LocalBlobs, LocalWorkspaces, StoredBlobs};
 use crate::editor_host::DesktopEditorHost;
 
 impl DesktopShellView {
@@ -19,6 +19,11 @@ impl DesktopShellView {
     /// Whether a local store keeps the blobs of the local workspaces.
     pub(crate) fn has_local_store(&self) -> bool {
         self.local.is_some()
+    }
+
+    /// The bound local workspace handle, when the host attached local persistence.
+    pub(crate) fn bound_local_workspaces(&self) -> Option<Rc<LocalWorkspaces>> {
+        self.local.as_ref().map(|local| local.workspaces.clone())
     }
 
     /// Delete the blob `key` of `workspace_id` for good, from the local store and the shell.

@@ -34,6 +34,20 @@ impl DesktopShellView {
         now_ms: i64,
         local: Option<&LocalWorkspaces>,
     ) -> Result<String> {
+        let ids = self.import_document_snapshot_all(bytes, now_ms, local)?;
+        ids.into_iter()
+            .next()
+            .context("The ZIP contains no document snapshots.")
+    }
+
+    /// Import a ZIP into the active workspace and return every created document ID in import
+    /// order.
+    pub(crate) fn import_document_snapshot_all(
+        &mut self,
+        bytes: &[u8],
+        now_ms: i64,
+        local: Option<&LocalWorkspaces>,
+    ) -> Result<Vec<String>> {
         self.check_import_workspace()?;
         match snapshot_kind(bytes) {
             SnapshotKind::WorkspaceDb => {
@@ -66,7 +80,7 @@ impl DesktopShellView {
             }
             _ => MediaTarget::Rejected,
         };
-        let (first, blobs) = commit_validated_zip_import(store, package, media, now_ms)?;
+        let (ids, blobs) = commit_validated_zip_import_all(store, package, media, now_ms)?;
         let space = &store.active_workspace().id;
         if let Some(local) = local.filter(|_| media == MediaTarget::Local) {
             for (key, bytes) in &blobs {
@@ -74,7 +88,7 @@ impl DesktopShellView {
             }
         }
         self.editor_host.seed_workspace_blobs(space, &blobs);
-        Ok(first)
+        Ok(ids)
     }
 
     pub(crate) fn check_import_workspace(&self) -> Result<()> {
@@ -117,12 +131,27 @@ pub(super) enum MediaTarget {
     Cloud,
 }
 
+#[cfg(test)]
 pub(super) fn commit_validated_zip_import(
     store: &mut DesktopDocStore,
     bundle: PortableDocBundle,
     media: MediaTarget,
     now_ms: i64,
 ) -> Result<(String, StoredBlobs)> {
+    let (ids, blobs) = commit_validated_zip_import_all(store, bundle, media, now_ms)?;
+    let first = ids
+        .into_iter()
+        .next()
+        .context("The ZIP contains no document snapshots.")?;
+    Ok((first, blobs))
+}
+
+fn commit_validated_zip_import_all(
+    store: &mut DesktopDocStore,
+    bundle: PortableDocBundle,
+    media: MediaTarget,
+    now_ms: i64,
+) -> Result<(Vec<String>, StoredBlobs)> {
     ensure!(!store.is_readonly_sqlite(), "This workspace is read-only.");
     let PortableDocBundle { docs, blobs } = bundle;
     ensure!(
@@ -152,12 +181,7 @@ pub(super) fn commit_validated_zip_import(
             Ok(prepared)
         })
         .collect::<Result<Vec<_>>>()?;
-    let first = docs
-        .first()
-        .context("The ZIP contains no document snapshots.")?
-        .meta
-        .id
-        .clone();
+    ensure!(!docs.is_empty(), "The ZIP contains no document snapshots.");
     let blobs: StoredBlobs = affine_client::collect_btree_map(
         blobs
             .into_iter()
@@ -184,10 +208,11 @@ pub(super) fn commit_validated_zip_import(
         );
         false
     };
+    let mut ids = Vec::with_capacity(docs.len());
     for doc in docs {
-        doc.publish(store, bound)?;
+        ids.push(doc.publish(store, bound)?);
     }
-    Ok((first, blobs))
+    Ok((ids, blobs))
 }
 
 #[cfg(test)]

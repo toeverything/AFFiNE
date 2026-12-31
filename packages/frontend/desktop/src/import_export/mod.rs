@@ -22,6 +22,8 @@ mod zip_install;
 #[cfg(test)]
 use self::export::decode_export_page;
 pub(crate) use self::export::{ExportFile, export, file_stem};
+#[cfg(test)]
+pub(crate) use self::mini_zip::write as write_test_zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{choose_files, deliver, deliver_visual, save_blob, save_file_bytes};
 #[cfg(target_arch = "wasm32")]
