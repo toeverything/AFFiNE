@@ -447,12 +447,19 @@ impl DesktopShellView {
                 pane_width,
                 self.state.store.effective_page_full_width(&target.doc_id),
             );
-            header.title = journal_title::slot(Some(idx), &self.state, date, column.column_width);
+            header.title = journal_title::slot(
+                Some(idx),
+                &self.state,
+                date,
+                column.column_width,
+                window.layout_direction(),
+            );
         }
         header.above_title = doc_icon::slot(&target, self, cx);
         let mut settled = true;
         if self.state.editor_settings.display_doc_info {
-            let (below_title, header_settled) = properties_table::slot(&target, self, cx);
+            let (below_title, header_settled) =
+                properties_table::slot(&target, self, window.layout_direction(), cx);
             settled &= header_settled;
             header.below_title = Some(below_title);
         }

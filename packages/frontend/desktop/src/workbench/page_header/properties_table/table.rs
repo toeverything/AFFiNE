@@ -29,6 +29,7 @@ pub(crate) struct Table<'a> {
     pub(crate) target: &'a HeaderTarget,
     pub(crate) snapshot: &'a TableSnapshot,
     pub(crate) shell: &'a WeakEntity<DesktopShellView>,
+    pub(crate) direction: ui::Direction,
     pub(crate) locale: Locale,
     text_secondary: Hsla,
     pub(crate) text_tertiary: Hsla,
@@ -42,6 +43,7 @@ impl<'a> Table<'a> {
         target: &'a HeaderTarget,
         snapshot: &'a TableSnapshot,
         shell: &'a WeakEntity<DesktopShellView>,
+        direction: ui::Direction,
     ) -> Self {
         let tokens = theme_tokens_for(snapshot.theme);
         let color = |name| theme_color(tokens, name, tokens.text_secondary);
@@ -49,6 +51,7 @@ impl<'a> Table<'a> {
             target,
             snapshot,
             shell,
+            direction,
             locale: snapshot.locale,
             text_secondary: color("--affine-v2-text-secondary"),
             text_tertiary: color("--affine-v2-text-tertiary"),

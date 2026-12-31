@@ -267,7 +267,7 @@ impl DesktopShellView {
                     div()
                         .absolute()
                         .top_0()
-                        .left(px(frame.sidebar_w - full_w))
+                        .inset_s(px(frame.sidebar_w - full_w), window.layout_direction())
                         .w(px(full_w))
                         .h_full()
                         .flex()
@@ -286,6 +286,7 @@ impl DesktopShellView {
                 doc_id,
                 full_w,
                 settled(progress),
+                window.layout_direction(),
                 self,
                 palette,
                 cx,
@@ -310,7 +311,7 @@ impl DesktopShellView {
                     div()
                         .absolute()
                         .top_0()
-                        .left_0()
+                        .inset_s(px(0.0), window.layout_direction())
                         .w(px(full_w))
                         .h_full()
                         .child(inspector),
@@ -347,7 +348,15 @@ impl DesktopShellView {
                 .w(px(width))
                 .h_full()
                 .occlude()
-                .child(render_doc_inspector(tab, doc_id, width, self, palette, cx));
+                .child(render_doc_inspector(
+                    tab,
+                    doc_id,
+                    width,
+                    window.layout_direction(),
+                    self,
+                    palette,
+                    cx,
+                ));
             let scrim = drawer_scrim(
                 (
                     "desktop.inspector.backdrop",
@@ -378,7 +387,14 @@ impl DesktopShellView {
 
         if let Some(progress) = frame.drawer {
             let width = (vp_w - 32.0).clamp(0.0, 320.0);
-            let panel = self.render_sidebar_panel(route, width, vp_h, palette, cx);
+            let panel = self.render_sidebar_panel(
+                route,
+                width,
+                vp_h,
+                window.layout_direction(),
+                palette,
+                cx,
+            );
             let scrim = drawer_scrim(
                 (
                     "desktop.sidebar.backdrop",
@@ -394,7 +410,7 @@ impl DesktopShellView {
             let panel = div()
                 .absolute()
                 .top_0()
-                .left(px(-width * (1.0 - progress)))
+                .inset_s(px(-width * (1.0 - progress)), window.layout_direction())
                 .h_full()
                 .occlude()
                 .child(panel);
@@ -418,7 +434,14 @@ impl DesktopShellView {
         // A closing floating sidebar keeps the floating chrome of its panel.
         // Subtract the 0.5 px border on each side so the inner panel never bleeds past the seam.
         let floating = std::mem::replace(&mut self.state.sidebar.hover_floating, true);
-        let panel = self.render_sidebar_panel(route, (width - 1.0).max(0.0), height, palette, cx);
+        let panel = self.render_sidebar_panel(
+            route,
+            (width - 1.0).max(0.0),
+            height,
+            window.layout_direction(),
+            palette,
+            cx,
+        );
         self.state.sidebar.hover_floating = floating;
         let hidden = (width + 2.0 * FLOATING_INSET) * (1.0 - progress);
         div()
@@ -814,5 +837,47 @@ mod tests {
             let actual = shell.shell(|view, _, _| view.motion.prevent_hover);
             assert_eq!(actual, prevented, "x = {x}");
         }
+    }
+
+    #[test]
+    fn narrow_drawer_anchors_to_inline_start_edge_in_rtl() {
+        use crate::{editor_host::tests::open_test_shell, set_desktop_motion_policy};
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 600, 800);
+        app.update(|cx| set_desktop_motion_policy(cx, MotionPolicy::INSTANT));
+        window.request_frame();
+        platform.run_until_parked();
+        let measure = |dir: ui::Direction| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        shell.state.sidebar.open = true;
+                        window.set_root_layout_direction(dir);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements["desktop.sidebar.quick_search"].bounds
+                    })
+                    .unwrap()
+            })
+        };
+
+        let ltr = measure(ui::Direction::Ltr);
+        let rtl = measure(ui::Direction::Rtl);
+        assert!(
+            ltr.x < 32.0 && ltr.x + ltr.width <= 320.5,
+            "LTR narrow drawer must anchor at left edge [0, 320]: {ltr:?}"
+        );
+        assert!(
+            rtl.x >= 279.5 && rtl.x + rtl.width > 568.0 && rtl.x + rtl.width <= 600.5,
+            "RTL narrow drawer must anchor at right edge [280, 600]: {rtl:?}"
+        );
     }
 }

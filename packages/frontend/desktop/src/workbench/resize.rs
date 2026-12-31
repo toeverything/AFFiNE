@@ -66,7 +66,11 @@ impl ResizeDrag {
                     shell.state.set_inspector_width(width);
                 }
                 ResizeTarget::Split(width) => {
-                    let delta = pos - self.pointer_x;
+                    let delta = if self.direction.is_rtl() {
+                        self.pointer_x - pos
+                    } else {
+                        pos - self.pointer_x
+                    };
                     shell
                         .state
                         .split
@@ -487,5 +491,227 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn split_resize_drag_mirrors_direction_in_rtl() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let shell = app.update(|cx| {
+            cx.new(|cx| {
+                DesktopShellView::new(
+                    DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02"),
+                    cx,
+                )
+            })
+        });
+
+        let apply_drag = |direction: ui::Direction, pos: f32| -> f32 {
+            app.update(|cx| {
+                shell.update(cx, |shell, _| {
+                    shell.state.split.set_split_ratio(0.5);
+                    let drag = ResizeDrag {
+                        target: ResizeTarget::Split(400.0),
+                        pointer_x: 200.0,
+                        start: 0.5,
+                        original: 0.5,
+                        direction,
+                        dragged: true,
+                    };
+                    drag.finish(Some(pos), shell);
+                    shell.state.split.split_ratio
+                })
+            })
+        };
+
+        let ltr_right = apply_drag(ui::Direction::Ltr, 240.0);
+        let rtl_left = apply_drag(ui::Direction::Rtl, 160.0);
+        let rtl_right = apply_drag(ui::Direction::Rtl, 240.0);
+        assert!(
+            (ltr_right - 0.6).abs() < 1e-4,
+            "LTR drag right grows pane 0: {ltr_right}"
+        );
+        assert!(
+            (rtl_left - 0.6).abs() < 1e-4,
+            "RTL drag left grows pane 0: {rtl_left}"
+        );
+        assert!(
+            (rtl_right - 0.4).abs() < 1e-4,
+            "RTL drag right shrinks pane 0: {rtl_right}"
+        );
+    }
+
+    #[test]
+    fn rtl_split_dividers_align_with_pane_seams_and_follow_pointer_in_two_and_three_panes() {
+        use ui::{Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
+
+        use crate::{DocInspectorTab, editor_host::tests::open_test_shell};
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let doc_id = state.store.visible_docs()[0].id.clone();
+        state.open_doc_in_split(&doc_id);
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.set_root_layout_direction(ui::Direction::Rtl);
+                    cx.notify();
+                })
+                .unwrap();
+        });
+
+        let frame = || {
+            window.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| window.frame_snapshot().clone())
+                    .unwrap()
+            })
+        };
+        let drag_divider = |start_x: f32, end_x: f32, y: f32| {
+            window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(start_x), px(y)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            window.request_frame();
+            platform.run_until_parked();
+            window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(end_x), px(y)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+            window.request_frame();
+            platform.run_until_parked();
+            window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(end_x), px(y)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+            window.request_frame();
+            platform.run_until_parked();
+        };
+
+        // 2-pane RTL with inspector closed and with inspector open.
+        for inspector in [None, Some(DocInspectorTab::Outline)] {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        shell.state.inspector_tab = inspector;
+                        shell.state.split.set_split_ratio(0.5);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            let snap = frame();
+            let p0 = snap.elements["desktop.pane.0"].bounds;
+            let p1 = snap.elements["desktop.pane.1"].bounds;
+            let div = snap.elements["desktop.split.resize"].bounds;
+            assert!(
+                p0.x >= p1.x + p1.width - 1.0,
+                "RTL pane 0 must sit right of pane 1 (inspector={inspector:?}): p0={p0:?}, p1={p1:?}"
+            );
+            let div_cx = div.x + div.width / 2.0;
+            let div_cy = div.y + div.height / 2.0;
+            assert!(
+                (div_cx - p0.x).abs() < 1.5,
+                "RTL divider center {div_cx} must match pane seam {} (inspector={inspector:?})",
+                p0.x
+            );
+
+            // Drag left by 60 px -> seam and divider both move left by ~60 px.
+            drag_divider(div_cx, div_cx - 60.0, div_cy);
+            let left_snap = frame();
+            let left_p0 = left_snap.elements["desktop.pane.0"].bounds;
+            let left_div = left_snap.elements["desktop.split.resize"].bounds;
+            let left_cx = left_div.x + left_div.width / 2.0;
+            assert!(
+                left_p0.x < p0.x - 40.0 && (left_cx - left_p0.x).abs() < 1.5,
+                "RTL drag left must move seam & divider left together: before={}, after={}, div={left_cx}",
+                p0.x,
+                left_p0.x
+            );
+
+            // Drag right by 80 px -> seam and divider both move right by ~80 px.
+            drag_divider(left_cx, left_cx + 80.0, div_cy);
+            let right_snap = frame();
+            let right_p0 = right_snap.elements["desktop.pane.0"].bounds;
+            let right_div = right_snap.elements["desktop.split.resize"].bounds;
+            let right_cx = right_div.x + right_div.width / 2.0;
+            assert!(
+                right_p0.x > left_p0.x + 60.0 && (right_cx - right_p0.x).abs() < 1.5,
+                "RTL drag right must move seam & divider right together: before={}, after={}, div={right_cx}",
+                left_p0.x,
+                right_p0.x
+            );
+        }
+
+        // 3-pane RTL: divider centers match both seams, zero-move preserves ratio, drag follows pointer.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.state.inspector_tab = None;
+                    shell.state.open_doc_in_split(&doc_id);
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        let snap3 = frame();
+        let p0 = snap3.elements["desktop.pane.0"].bounds;
+        let p1 = snap3.elements["desktop.pane.1"].bounds;
+        let p2 = snap3.elements["desktop.pane.2"].bounds;
+        let d0 = snap3.elements["desktop.split.resize.0"].bounds;
+        let d1 = snap3.elements["desktop.split.resize.1"].bounds;
+        assert!(p0.x >= p1.x + p1.width - 1.0 && p1.x >= p2.x + p2.width - 1.0);
+        let d0_cx = d0.x + d0.width / 2.0;
+        let d0_cy = d0.y + d0.height / 2.0;
+        let d1_cx = d1.x + d1.width / 2.0;
+        assert!((d0_cx - p0.x).abs() < 1.5, "3-pane seam 0 mismatch");
+        assert!((d1_cx - p1.x).abs() < 1.5, "3-pane seam 1 mismatch");
+
+        let ratio_before = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| shell.state.split.pane_fractions()[0])
+                .unwrap()
+        });
+        drag_divider(d0_cx, d0_cx, d0_cy);
+        let ratio_zero_move = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| shell.state.split.pane_fractions()[0])
+                .unwrap()
+        });
+        assert!(
+            (ratio_zero_move - ratio_before).abs() < 1e-3,
+            "3-pane RTL press without move must preserve ratio: {ratio_before} vs {ratio_zero_move}"
+        );
+
+        drag_divider(d0_cx, d0_cx - 50.0, d0_cy);
+        let snap3_left = frame();
+        let p0_left = snap3_left.elements["desktop.pane.0"].bounds;
+        let d0_left = snap3_left.elements["desktop.split.resize.0"].bounds;
+        let d0_left_cx = d0_left.x + d0_left.width / 2.0;
+        assert!(
+            p0_left.x < p0.x - 35.0 && (d0_left_cx - p0_left.x).abs() < 1.5,
+            "3-pane RTL drag left must move seam 0 left: before={}, after={}, div={d0_left_cx}",
+            p0.x,
+            p0_left.x
+        );
+
+        drag_divider(d0_left_cx, d0_left_cx + 70.0, d0_cy);
+        let snap3_right = frame();
+        let p0_right = snap3_right.elements["desktop.pane.0"].bounds;
+        let d0_right = snap3_right.elements["desktop.split.resize.0"].bounds;
+        let d0_right_cx = d0_right.x + d0_right.width / 2.0;
+        assert!(
+            p0_right.x > p0_left.x + 50.0 && (d0_right_cx - p0_right.x).abs() < 1.5,
+            "3-pane RTL drag right must move seam 0 right: before={}, after={}, div={d0_right_cx}",
+            p0_left.x,
+            p0_right.x
+        );
     }
 }

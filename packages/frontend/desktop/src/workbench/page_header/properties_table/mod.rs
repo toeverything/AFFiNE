@@ -133,15 +133,17 @@ fn expected_height(state: Option<PropertiesTableState>, rows: &[PropertyRow]) ->
 pub(super) fn slot(
     target: &HeaderTarget,
     shell: &mut DesktopShellView,
+    direction: ui::Direction,
     cx: &Context<DesktopShellView>,
 ) -> (KeyedPageSlot, bool) {
     let state = shell.properties_table(target.pane_id, target.tab_id, &target.doc_id);
     let theme = shell.state.theme;
     let locale = shell.state.locale();
+    let rtl = direction.is_rtl();
     let Some(state) = state else {
         let height = expected_height(None, &[]);
-        let content = closed_content_key(target, theme, locale);
-        let slot = target.slot(height, content, cx, move |target, shell| {
+        let content = ui::hash(&(closed_content_key(target, theme, locale), rtl));
+        let slot = target.slot_with_direction(height, content, cx, move |target, shell, dir| {
             let snapshot = TableSnapshot {
                 workspace: String::new(),
                 theme,
@@ -152,7 +154,7 @@ pub(super) fn slot(
                 backlinks: None,
                 reorder: None,
             };
-            Table::new(target, &snapshot, shell).render(None, &[])
+            Table::new(target, &snapshot, shell, dir).render(None, &[])
         });
         return (slot, true);
     };
@@ -245,8 +247,9 @@ pub(super) fn slot(
         }),
         reorder,
     };
-    let slot = target.slot(height, content, cx, move |target, shell| {
-        Table::new(target, &snapshot, shell).render(Some(state), &rows)
+    let content = ui::hash(&(content, rtl));
+    let slot = target.slot_with_direction(height, content, cx, move |target, shell, dir| {
+        Table::new(target, &snapshot, shell, dir).render(Some(state), &rows)
     });
     (slot, settled)
 }

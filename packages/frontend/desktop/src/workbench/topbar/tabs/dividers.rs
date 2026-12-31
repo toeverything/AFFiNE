@@ -2,6 +2,7 @@ use ui::{
     BoxShadow, Context, CursorStyle, DispatchPhase, InteractiveElement, IntoElement, MouseButton,
     MouseMoveEvent, MouseUpEvent, ParentElement, Styled, canvas, div, px,
 };
+use ui_kit::LogicalStyled;
 use ui_tokens::Rgba;
 
 use super::{DesktopPalette, DesktopShellView, ResizeTarget};
@@ -17,14 +18,17 @@ pub(in crate::workbench) struct ThreePaneDrag {
     origin: f32,
     width: f32,
     offset: f32,
+    direction: ui::Direction,
 }
 
 impl ThreePaneDrag {
     fn update(self, x: f32, shell: &mut DesktopShellView) {
-        shell
-            .state
-            .split
-            .move_three_pane_divider(self.index, (x - self.origin - self.offset) / self.width);
+        let ratio = if self.direction.is_rtl() {
+            (self.origin - x + self.offset) / self.width
+        } else {
+            (x - self.origin - self.offset) / self.width
+        };
+        shell.state.split.move_three_pane_divider(self.index, ratio);
     }
 }
 
@@ -34,6 +38,7 @@ fn split_divider(
     group: &'static str,
     primary: ui::Hsla,
     resizing: bool,
+    direction: ui::Direction,
 ) -> ui::Div {
     let glow = BoxShadow::new(px(0.0), px(12.0), primary.opacity(0.15))
         .blur_radius(px(21.0))
@@ -56,18 +61,21 @@ fn split_divider(
         .absolute()
         .top(px(top))
         .bottom(px(0.0))
-        .left(px((center - RESIZE_HIT_WIDTH / 2.0).max(0.0)))
+        .inset_s(px((center - RESIZE_HIT_WIDTH / 2.0).max(0.0)), direction)
         .w(px(RESIZE_HIT_WIDTH))
         .occlude()
         .cursor(CursorStyle::ResizeColumn)
         .child(line)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::workbench) fn render_split_dividers(
     shell: &DesktopShellView,
+    vp_w: f32,
     x: f32,
     top: f32,
     width: f32,
+    direction: ui::Direction,
     _palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> Vec<ui::AnyElement> {
@@ -83,11 +91,16 @@ pub(in crate::workbench) fn render_split_dividers(
     );
     if pane_count == 2 {
         let center = x + width * widths[0];
+        let physical_center = if direction.is_rtl() {
+            vp_w - center
+        } else {
+            center
+        };
         let resizing = shell
             .resize
             .is_some_and(|drag| matches!(drag.target, ResizeTarget::Split(_)));
         return vec![
-            split_divider(center, top, "split-resize", primary, resizing)
+            split_divider(center, top, "split-resize", primary, resizing, direction)
                 .id(SPLIT_RESIZE_ID)
                 .snapshot(
                     ui::snap_id!("desktop.split.resize"),
@@ -96,7 +109,13 @@ pub(in crate::workbench) fn render_split_dividers(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |shell, event: &ui::MouseDownEvent, window, cx| {
-                        shell.start_resize(ResizeTarget::Split(width), center, event, window, cx);
+                        shell.start_resize(
+                            ResizeTarget::Split(width),
+                            physical_center,
+                            event,
+                            window,
+                            cx,
+                        );
                     }),
                 )
                 .into_any_element(),
@@ -105,30 +124,44 @@ pub(in crate::workbench) fn render_split_dividers(
     let mut elements = Vec::new();
     for (index, ratio) in [widths[0], widths[0] + widths[1]].into_iter().enumerate() {
         let center = x + width * ratio;
+        let physical_center = if direction.is_rtl() {
+            vp_w - center
+        } else {
+            center
+        };
+        let origin = if direction.is_rtl() { vp_w - x } else { x };
         let resizing = shell
             .three_pane_drag
             .is_some_and(|drag| drag.index == index);
         elements.push(
-            split_divider(center, top, SPLIT_RESIZE_GROUPS[index], primary, resizing)
-                .id(SPLIT_RESIZE_ID + 1 + index as u64)
-                .snapshot(
-                    ui::snap_id!("desktop.split.resize.{index}"),
-                    Some(ui::snap_id!("desktop.shell.root")),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |shell, event: &ui::MouseDownEvent, _, cx| {
-                        shell.three_pane_drag = Some(ThreePaneDrag {
-                            index,
-                            origin: x,
-                            width,
-                            offset: f32::from(event.position.x) - center,
-                        });
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
+            split_divider(
+                center,
+                top,
+                SPLIT_RESIZE_GROUPS[index],
+                primary,
+                resizing,
+                direction,
+            )
+            .id(SPLIT_RESIZE_ID + 1 + index as u64)
+            .snapshot(
+                ui::snap_id!("desktop.split.resize.{index}"),
+                Some(ui::snap_id!("desktop.shell.root")),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, event: &ui::MouseDownEvent, _, cx| {
+                    shell.three_pane_drag = Some(ThreePaneDrag {
+                        index,
+                        origin,
+                        width,
+                        offset: f32::from(event.position.x) - physical_center,
+                        direction,
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
         );
     }
     if shell.three_pane_drag.is_some() {

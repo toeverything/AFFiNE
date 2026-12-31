@@ -3,6 +3,7 @@
 use ui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
+use ui_kit::LogicalStyled;
 use ui_tokens::FONT_SANS;
 
 #[cfg(test)]
@@ -236,11 +237,19 @@ impl Render for DesktopShellView {
             0..pane_count
         };
         let widths = self.state.split.pane_fractions();
+        let direction = window.layout_direction();
         let mut panes_row = div().flex().w_full().h_full().items_stretch();
-        let mut pane_origin_x = sidebar_w;
         let pane_origin_y = native_tabs_h + HEADER_HEIGHT;
         for idx in visible_panes.clone() {
-            let pane_w = workbench_w * if folded { 1.0 } else { widths[idx] };
+            let (pane_origin_x, pane_w) = crate::split_view::pane_horizontal_span(
+                vp_w,
+                sidebar_w,
+                workbench_w,
+                &widths,
+                idx,
+                folded,
+                direction,
+            );
             let first = idx == visible_panes.start;
             let last = idx + 1 == visible_panes.end;
             let (header, explorer_view_picker) = render_detail_header(
@@ -290,7 +299,6 @@ impl Render for DesktopShellView {
                 cx,
             );
             self.reveal_pending_block(idx, cx);
-            pane_origin_x += pane_w;
 
             let pane_id = self.state.split.panes[idx].id;
             let mut pane_el = div()
@@ -338,7 +346,7 @@ impl Render for DesktopShellView {
                         .absolute()
                         .top_0()
                         .bottom(px(0.0))
-                        .right(px(0.0))
+                        .inset_e(px(0.0), direction)
                         .w(px(1.0))
                         .bg(palette.border),
                 );
@@ -389,9 +397,11 @@ impl Render for DesktopShellView {
         if !folded {
             root = root.children(render_split_dividers(
                 self,
+                vp_w,
                 sidebar_w,
                 native_tabs_h,
                 workbench_w,
+                direction,
                 palette,
                 cx,
             ));
@@ -437,7 +447,7 @@ impl Render for DesktopShellView {
             }
         }
 
-        let header_overlay = render_header_overlay(self, (vp_w, vp_h), palette, cx);
+        let header_overlay = render_header_overlay(self, (vp_w, vp_h), direction, palette, cx);
         let ph_overlay = page_header::render_page_header_overlay(self, (vp_w, vp_h), palette, cx);
         root = root.children(header_overlay).children(ph_overlay);
         let editor_focus = self.collection_editor_focus.clone();
@@ -458,6 +468,7 @@ impl Render for DesktopShellView {
             (vp_w, vp_h),
             (sidebar_w, native_tabs_h),
             hide_header_overlays,
+            window.layout_direction(),
             palette,
             cx,
         ));

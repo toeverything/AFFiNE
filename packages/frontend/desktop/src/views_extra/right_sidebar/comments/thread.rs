@@ -14,6 +14,7 @@ use super::{
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView, cloud::comments::CommentAction,
 };
+use ui_kit::LogicalStyled as _;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn thread(
@@ -26,6 +27,7 @@ pub(super) fn thread(
     pending_delete: Option<&(String, Option<String>)>,
     delete_focus: &FocusHandle,
     shell: &Entity<DesktopShellView>,
+    direction: ui::Direction,
     locale: Locale,
     palette: DesktopPalette,
 ) -> impl IntoElement {
@@ -78,10 +80,10 @@ pub(super) fn thread(
                 )
                 .w_full()
                 .min_w_0()
-                .border_l_1()
+                .border_start_1(direction)
                 .border_color(palette.accent)
-                .pl(px(8.0))
-                .pr(px(if writable { 56.0 } else { 24.0 }))
+                .ps(px(8.0), direction)
+                .pe(px(if writable { 56.0 } else { 24.0 }), direction)
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
                 .cursor_pointer()
@@ -109,9 +111,9 @@ pub(super) fn thread(
     {
         card = card.child(
             div()
-                .border_l_1()
+                .border_start_1(direction)
                 .border_color(palette.border)
-                .pl(px(8.0))
+                .ps(px(8.0), direction)
                 .child(entry(
                     &reply.entry,
                     Some(thread_id),

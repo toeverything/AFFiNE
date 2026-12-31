@@ -6,7 +6,8 @@ use affine_client::domain::CivilDate;
 use affine_i18n::Key;
 use blocksuite_editor::{
     block_flow::{
-        InlineAlign, InlineBaseline, InlineStyle, PAGE_SURFACE_ID, TITLE_SPEC, layout_inline,
+        InlineAlign, InlineBaseline, InlineLayout, InlineStyle, PAGE_SURFACE_ID, TITLE_SPEC,
+        layout_inline,
     },
     database::{days_from_civil, weekday_from_days},
 };
@@ -21,6 +22,7 @@ pub(crate) fn slot(
     state: &DesktopAppState,
     date: &str,
     width: f32,
+    direction: ui::Direction,
 ) -> Option<KeyedPageSlot> {
     let (year, month, day) = CivilDate::parse(date)?.ymd();
     let locale = state.locale();
@@ -39,7 +41,15 @@ pub(crate) fn slot(
     let title = locale_format::calendar_date(locale, date)?;
     let tag = tag.t(locale);
     let mut key = DefaultHasher::new();
-    (pane_idx, &title, tag, today, width.to_bits()).hash(&mut key);
+    (
+        pane_idx,
+        &title,
+        tag,
+        today,
+        width.to_bits(),
+        direction.is_rtl(),
+    )
+        .hash(&mut key);
     (state.theme == ui_tokens::ThemeMode::Dark).hash(&mut key);
     let label = ui::SharedString::from(format!("{title} {tag}"));
     let palette = palette_for(state.theme);
@@ -53,6 +63,12 @@ pub(crate) fn slot(
         TITLE_SPEC.line_height,
         key.finish(),
         move |window, _| {
+            let rtl = window.layout_direction().is_rtl();
+            let align = if rtl {
+                InlineAlign::Right
+            } else {
+                InlineAlign::Left
+            };
             let line_height = TITLE_SPEC.line_height;
             let baseline = InlineBaseline::At(TITLE_SPEC.baseline);
             let date_layout = layout_inline(
@@ -66,10 +82,10 @@ pub(crate) fn slot(
                 width,
                 line_height,
                 baseline,
-                InlineAlign::Left,
+                align,
                 window,
             );
-            let (date_end, date_line) = date_layout.caret(title.encode_utf16().count());
+            let title_utf16_len = title.encode_utf16().count();
             let tag_gap = 8.0;
             let tag_layout = layout_inline(
                 tag,
@@ -77,16 +93,18 @@ pub(crate) fn slot(
                 width,
                 line_height,
                 baseline,
-                InlineAlign::Left,
+                align,
                 window,
             );
-            let (tag_x, tag_line) = if date_end + tag_gap + tag_layout.content_width() <= width
-                && tag_layout.line_count == 1
-            {
-                (date_end + tag_gap, date_line)
-            } else {
-                (0.0, date_line + 1)
-            };
+            let (tag_x, tag_line) = place_journal_tag(
+                &date_layout,
+                &tag_layout,
+                title_utf16_len,
+                tag,
+                width,
+                tag_gap,
+                rtl,
+            );
             let tag_y = tag_line as f32 * line_height;
             let height = date_layout.height().max(tag_y + tag_layout.height());
             div()
@@ -113,11 +131,55 @@ pub(crate) fn slot(
     ))
 }
 
+fn place_journal_tag(
+    date_layout: &InlineLayout,
+    tag_layout: &InlineLayout,
+    title_utf16_len: usize,
+    tag: &str,
+    width: f32,
+    tag_gap: f32,
+    rtl: bool,
+) -> (f32, usize) {
+    if !rtl {
+        let (date_end, date_line) = date_layout.caret(title_utf16_len);
+        return if date_end + tag_gap + tag_layout.content_width() <= width
+            && tag_layout.line_count == 1
+        {
+            (date_end + tag_gap, date_line)
+        } else {
+            (0.0, date_line + 1)
+        };
+    }
+
+    let (_, date_line) = date_layout.caret(title_utf16_len);
+    let date_last_line_left = (0..=title_utf16_len)
+        .filter_map(|offset| {
+            let (x, line) = date_layout.caret(offset);
+            (line == date_line).then_some(x)
+        })
+        .fold(width, f32::min);
+    let tag_width = if tag.is_empty() {
+        0.0
+    } else if tag_layout.line_count == 1 {
+        let tag_left = (0..=tag.encode_utf16().count())
+            .map(|offset| tag_layout.caret(offset).0)
+            .fold(width, f32::min);
+        (width - tag_left).max(0.0)
+    } else {
+        width
+    };
+    if tag_layout.line_count == 1 && tag_width + tag_gap <= date_last_line_left {
+        (date_last_line_left - width - tag_gap, date_line)
+    } else {
+        (0.0, date_line + 1)
+    }
+}
+
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use blocksuite_editor::editor_session::{DocPoint, DocumentSelection};
     use blocksuite_playground_doc::session::PageDocSession;
-    use ui::{KeyDownEvent, Keystroke, PlatformInput, PlatformWindow};
+    use ui::{AppContext as _, KeyDownEvent, Keystroke, PlatformInput, PlatformWindow};
     use ui_tokens::ThemeMode;
 
     use super::*;
@@ -313,5 +375,251 @@ mod tests {
                 })
                 .unwrap()
         });
+    }
+
+    #[test]
+    fn journal_title_layout_aligns_and_places_tag_logically_in_ltr_and_rtl() {
+        let platform = ui::HeadlessPlatform::new(640, 200, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|_| {});
+        let _ = app.update(|cx| crate::register_desktop_fonts(cx));
+        let window = app
+            .update(|cx| {
+                cx.open_window(
+                    ui::WindowOptions {
+                        window_bounds: Some(ui::WindowBounds::Windowed(ui::Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            ui::size(px(640.0), px(200.0)),
+                        ))),
+                        ..ui::WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|_| ui::Empty),
+                )
+            })
+            .unwrap();
+        let width = 480.0;
+        let line_height = TITLE_SPEC.line_height;
+        let baseline = InlineBaseline::At(TITLE_SPEC.baseline);
+
+        for (label, title, tag) in [
+            ("latin", "Dec 2, 2026", "Today"),
+            ("arabic", "٢ ديسمبر ٢٠٢٦", "اليوم"),
+        ] {
+            let title_len = title.encode_utf16().count();
+            let tag_len = tag.encode_utf16().count();
+            let (
+                ltr_date_x,
+                ltr_tag_x,
+                ltr_tag_line,
+                rtl_date_left,
+                rtl_tag_x,
+                rtl_tag_line,
+                rtl_tag_left,
+            ) = app.update(|cx| {
+                window
+                    .update(cx, |_, window, _| {
+                        let date_style = InlineStyle::new(
+                            FONT_SANS,
+                            TITLE_SPEC.font_size,
+                            TITLE_SPEC.font_weight,
+                            ui::black(),
+                        );
+                        let tag_style =
+                            InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_h4_px, 600.0, ui::black());
+                        let ltr_date = layout_inline(
+                            title,
+                            &date_style,
+                            width,
+                            line_height,
+                            baseline,
+                            InlineAlign::Left,
+                            window,
+                        );
+                        let ltr_tag = layout_inline(
+                            tag,
+                            &tag_style,
+                            width,
+                            line_height,
+                            baseline,
+                            InlineAlign::Left,
+                            window,
+                        );
+                        let (ltr_tag_x, ltr_tag_line) = place_journal_tag(
+                            &ltr_date, &ltr_tag, title_len, tag, width, 8.0, false,
+                        );
+
+                        let rtl_date = layout_inline(
+                            title,
+                            &date_style,
+                            width,
+                            line_height,
+                            baseline,
+                            InlineAlign::Right,
+                            window,
+                        );
+                        let rtl_tag = layout_inline(
+                            tag,
+                            &tag_style,
+                            width,
+                            line_height,
+                            baseline,
+                            InlineAlign::Right,
+                            window,
+                        );
+                        let (rtl_tag_x, rtl_tag_line) = place_journal_tag(
+                            &rtl_date, &rtl_tag, title_len, tag, width, 8.0, true,
+                        );
+                        let ltr_date_left = (0..=title_len)
+                            .map(|offset| ltr_date.caret(offset).0)
+                            .fold(width, f32::min);
+                        let rtl_date_left = (0..=title_len)
+                            .map(|offset| rtl_date.caret(offset).0)
+                            .fold(width, f32::min);
+                        let rtl_tag_left = (0..=tag_len)
+                            .map(|offset| rtl_tag.caret(offset).0)
+                            .fold(width, f32::min);
+                        (
+                            ltr_date_left,
+                            ltr_tag_x,
+                            ltr_tag_line,
+                            rtl_date_left,
+                            rtl_tag_x,
+                            rtl_tag_line,
+                            rtl_tag_left,
+                        )
+                    })
+                    .unwrap()
+            });
+
+            assert_eq!(ltr_tag_line, 0, "{label}: LTR tag stays on line 0");
+            assert_eq!(rtl_tag_line, 0, "{label}: RTL tag stays on line 0");
+            assert!(
+                ltr_date_x < 1.0,
+                "{label}: LTR date starts at left edge: {ltr_date_x}"
+            );
+            assert!(
+                ltr_tag_x > ltr_date_x + 8.0,
+                "{label}: LTR tag sits to the right of date: {ltr_tag_x}"
+            );
+            assert!(
+                rtl_date_left > width * 0.4,
+                "{label}: RTL date is right-aligned: {rtl_date_left}"
+            );
+            let rtl_tag_painted_right = rtl_tag_x + width;
+            assert!(
+                (rtl_tag_painted_right - (rtl_date_left - 8.0)).abs() < 0.5,
+                "{label}: RTL tag right edge ({rtl_tag_painted_right}) must sit 8 px left of date ({rtl_date_left})"
+            );
+            assert!(
+                rtl_tag_x + rtl_tag_left >= 0.0,
+                "{label}: RTL tag stays within container bounds"
+            );
+        }
+
+        // Narrow RTL width forces a multi-line date title and wraps the tag onto the next line at x=0.
+        let (date_line, wrapped_tag_x, wrapped_tag_line) = app.update(|cx| {
+            window
+                .update(cx, |_, window, _| {
+                    let width = 120.0;
+                    let line_height = TITLE_SPEC.line_height;
+                    let baseline = InlineBaseline::At(TITLE_SPEC.baseline);
+                    let title = "December 2, 2026";
+                    let tag = "Wednesday";
+                    let date_layout = layout_inline(
+                        title,
+                        &InlineStyle::new(
+                            FONT_SANS,
+                            TITLE_SPEC.font_size,
+                            TITLE_SPEC.font_weight,
+                            ui::black(),
+                        ),
+                        width,
+                        line_height,
+                        baseline,
+                        InlineAlign::Right,
+                        window,
+                    );
+                    let tag_layout = layout_inline(
+                        tag,
+                        &InlineStyle::new(FONT_SANS, TYPOGRAPHY.font_h4_px, 600.0, ui::black()),
+                        width,
+                        line_height,
+                        baseline,
+                        InlineAlign::Right,
+                        window,
+                    );
+                    let title_len = title.encode_utf16().count();
+                    let (_, date_line) = date_layout.caret(title_len);
+                    let (tag_x, tag_line) = place_journal_tag(
+                        &date_layout,
+                        &tag_layout,
+                        title_len,
+                        tag,
+                        width,
+                        8.0,
+                        true,
+                    );
+                    (date_line, tag_x, tag_line)
+                })
+                .unwrap()
+        });
+        assert!(
+            date_line >= 1,
+            "narrow width should wrap date title to multiple lines: date_line={date_line}"
+        );
+        assert_eq!(wrapped_tag_line, date_line + 1);
+        assert_eq!(wrapped_tag_x, 0.0);
+    }
+
+    #[test]
+    fn dynamic_layout_direction_flip_invalidates_page_slot_fingerprints() {
+        const DAY: &str = "2026-11-28";
+        const DOC: &str = "doc-journal-today";
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, DAY);
+        assert_eq!(
+            state
+                .store
+                .get_doc(DOC)
+                .and_then(|entry| entry.meta.journal_date.as_deref()),
+            Some(DAY)
+        );
+        state.editor_settings.display_doc_info = true;
+        state.open_doc_in_active_pane_with_mode(DOC, Some(DocViewMode::Page));
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+
+        let flip_and_fp = |dir: ui::Direction| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.set_root_layout_direction(dir);
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        let pane_id = shell.state.split.active().id;
+                        shell
+                            .editor_host
+                            .last_slots_fingerprint(pane_id)
+                            .expect("mounted page editor must record slot fingerprint")
+                    })
+                    .unwrap()
+            })
+        };
+
+        let ltr_fp = flip_and_fp(ui::Direction::Ltr);
+        let rtl_fp = flip_and_fp(ui::Direction::Rtl);
+        let ltr_again_fp = flip_and_fp(ui::Direction::Ltr);
+
+        assert!(!ltr_fp.rtl);
+        assert!(rtl_fp.rtl);
+        assert!(ltr_fp.title.is_some() && ltr_fp.below_title.is_some());
+        assert_ne!(ltr_fp.title, rtl_fp.title);
+        assert_ne!(ltr_fp.below_title, rtl_fp.below_title);
+        assert_eq!(ltr_again_fp, ltr_fp);
     }
 }

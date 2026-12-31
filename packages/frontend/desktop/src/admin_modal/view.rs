@@ -103,6 +103,7 @@ fn nav(
     tabs: Vec<(AdminTab, &'static str, &'static [u8])>,
     current: AdminTab,
     title: &'static str,
+    direction: ui::Direction,
     palette: DesktopPalette,
 ) -> ui::Div {
     let items = tabs
@@ -151,7 +152,7 @@ fn nav(
         .gap(px(2.0))
         .p(px(12.0))
         .bg(palette.bg_sidebar)
-        .border_r_1()
+        .border_end_1(direction)
         .border_color(palette.border)
         .child(
             div()
@@ -259,6 +260,7 @@ impl RenderOnce for AdminModal {
                 tabs,
                 current,
                 Key::SettingsAdminTitle.t(locale),
+                window.layout_direction(),
                 palette,
             ))
             .child(

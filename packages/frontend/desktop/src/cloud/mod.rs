@@ -473,6 +473,7 @@ pub(crate) fn workbench_overlays(
     viewport: (f32, f32),
     (sidebar_width, tab_height): (f32, f32),
     hide_popovers: bool,
+    direction: ui::Direction,
     palette: crate::DesktopPalette,
     cx: &mut ui::Context<crate::DesktopShellView>,
 ) -> Vec<ui::AnyElement> {
@@ -526,7 +527,9 @@ pub(crate) fn workbench_overlays(
             }
         }
     }
-    overlays.extend(render_collab_overlays(shell, viewport, palette, cx));
+    overlays.extend(render_collab_overlays(
+        shell, viewport, direction, palette, cx,
+    ));
     overlays
 }
 
@@ -537,11 +540,13 @@ pub(crate) fn has_collab_modal(shell: &crate::DesktopShellView) -> bool {
 pub(crate) fn render_collab_overlays(
     shell: &crate::DesktopShellView,
     size: (f32, f32),
+    direction: ui::Direction,
     palette: crate::DesktopPalette,
     cx: &mut ui::Context<crate::DesktopShellView>,
 ) -> Vec<ui::AnyElement> {
     let mut layers = Vec::new();
-    if let Some(el) = crate::views_extra::render_history_modal(shell, size, palette, cx) {
+    if let Some(el) = crate::views_extra::render_history_modal(shell, size, direction, palette, cx)
+    {
         layers.push(el);
     }
     if let Some(el) = crate::views_extra::render_invite_modal(shell, size, palette, cx) {

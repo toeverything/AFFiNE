@@ -9,6 +9,7 @@ use ui::{
     SharedString, SnapshotId, Stateful, Styled, Window, canvas, div, prelude::FluentBuilder as _,
     px,
 };
+use ui_kit::LogicalStyled as _;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DragState {
@@ -154,6 +155,7 @@ impl PropertyReorderList {
         id: &str,
         label: SharedString,
         color: Hsla,
+        direction: ui::Direction,
         indicator_snapshot: SnapshotId,
     ) -> Stateful<Div> {
         let indicator_edge = self
@@ -170,8 +172,8 @@ impl PropertyReorderList {
             let indicator = div()
                 .snapshot(indicator_snapshot, None)
                 .absolute()
-                .left(px(3.0))
-                .right(px(0.0))
+                .inset_s(px(3.0), direction)
+                .inset_e(px(0.0), direction)
                 .h(px(2.0))
                 .bg(color)
                 .when(!after, |el| el.top(px(-1.0)))
@@ -179,7 +181,7 @@ impl PropertyReorderList {
                 .child(
                     div()
                         .absolute()
-                        .left(px(-6.0))
+                        .inset_s(px(-6.0), direction)
                         .top(px(-5.0))
                         .size(px(12.0))
                         .rounded(px(6.0))
@@ -242,5 +244,106 @@ impl PropertyReorderList {
                 }
             },
         )
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use ui::{
+        Application, Bounds, Direction, HeadlessPlatform, Render, Window, WindowBounds,
+        WindowOptions, div, point, px, size,
+    };
+
+    use super::*;
+
+    struct ReorderHarness {
+        list: PropertyReorderList,
+    }
+
+    impl Render for ReorderHarness {
+        fn render(&mut self, window: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+            let dir = window.layout_direction();
+            let row = self.list.row(
+                div()
+                    .id("prop-row-a")
+                    .snapshot(ui::snap_id!("test.reorder.row"), None)
+                    .w(px(200.0))
+                    .h(px(30.0)),
+                "prop-a",
+                SharedString::from("Prop A"),
+                ui::black(),
+                dir,
+                ui::snap_id!("test.reorder.indicator"),
+            );
+            div().size_full().child(row)
+        }
+    }
+
+    #[test]
+    fn property_reorder_drop_indicator_mirrors_in_rtl() {
+        let platform = HeadlessPlatform::new(300, 100, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let list = app.update(|cx| PropertyReorderList::new(cx));
+        list.state.borrow_mut().replace(DragState {
+            source: SharedString::from("prop-b"),
+            hover: Some((SharedString::from("prop-a"), false)),
+        });
+
+        let window = app
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(300.0), px(100.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|_| ReorderHarness { list: list.clone() }),
+                )
+            })
+            .unwrap();
+
+        let measure = |dir: Direction| {
+            app.update(|cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        window.set_root_layout_direction(dir);
+                        cx.notify();
+                    })
+                    .unwrap()
+            });
+            platform.windows()[0].request_frame();
+            app.update(|cx| {
+                window
+                    .update(cx, |_, window, _| {
+                        let snap = window.frame_snapshot();
+                        (
+                            snap.elements["test.reorder.row"].bounds,
+                            snap.elements["test.reorder.indicator"].bounds,
+                        )
+                    })
+                    .unwrap()
+            })
+        };
+
+        let (ltr_row, ltr_ind) = measure(Direction::Ltr);
+        let (rtl_row, rtl_ind) = measure(Direction::Rtl);
+        assert!(
+            (ltr_ind.width - 197.0).abs() < 0.5,
+            "LTR indicator width should be 197 px: {ltr_ind:?}"
+        );
+        assert!(
+            (rtl_ind.width - 197.0).abs() < 0.5,
+            "RTL indicator width should be 197 px: {rtl_ind:?}"
+        );
+        assert!(
+            (ltr_ind.x - (ltr_row.x + 3.0)).abs() < 0.5,
+            "LTR indicator starts 3 px from row left edge: row={ltr_row:?} ind={ltr_ind:?}"
+        );
+        assert!(
+            (rtl_ind.right() - (rtl_row.right() - 3.0)).abs() < 0.5,
+            "RTL indicator ends 3 px from row right edge: row={rtl_row:?} ind={rtl_ind:?}"
+        );
     }
 }

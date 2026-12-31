@@ -30,6 +30,7 @@ pub(super) fn render(
     shell: &DesktopShellView,
     target: &DocTarget,
     size: (f32, f32),
+    direction: ui::Direction,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> Option<AnyElement> {
@@ -37,7 +38,7 @@ pub(super) fn render(
     let pane_idx = target.pane_index(shell)?;
     let (width, height) = size;
     let menu_width = (width - 16.0).clamp(0.0, SHARE_MENU_WIDTH);
-    let (share_right, anchor_top) = share_anchor(shell, target, pane_idx, size);
+    let (share_right, anchor_top) = share_anchor(shell, target, pane_idx, size, direction);
     let left = (share_right - menu_width).clamp(8.0, (width - menu_width - 8.0).max(8.0));
     let is_local = shell.state.store.active_workspace().kind == WorkspaceKind::Local;
     let is_export_tab = matches!(overlay.kind, OverlayKind::ShareExport(_));
@@ -203,6 +204,7 @@ fn share_anchor(
     target: &DocTarget,
     pane_idx: usize,
     (vp_w, vp_h): (f32, f32),
+    direction: ui::Direction,
 ) -> (f32, f32) {
     let compact = vp_w < 700.0;
     let folded = vp_w < SPLIT_BREAKPOINT;
@@ -224,15 +226,16 @@ fn share_anchor(
         };
     let workbench_w = (vp_w - sidebar_w - inspector_w).max(0.0);
     let pane_count = shell.state.split.panes.len();
-    let (pane_origin_x, pane_w) = if folded {
-        (sidebar_w, workbench_w)
-    } else {
-        let fractions = shell.state.split.pane_fractions();
-        let origin =
-            sidebar_w + fractions.get(..pane_idx).into_iter().flatten().sum::<f32>() * workbench_w;
-        let frac = fractions.get(pane_idx).copied().unwrap_or(1.0);
-        (origin, workbench_w * frac)
-    };
+    let fractions = shell.state.split.pane_fractions();
+    let (pane_origin_x, pane_w) = crate::split_view::pane_horizontal_span(
+        vp_w,
+        sidebar_w,
+        workbench_w,
+        &fractions,
+        pane_idx,
+        folded,
+        direction,
+    );
     let split_visible = pane_count > 1;
     let last = folded || pane_idx + 1 == pane_count;
     let journal = shell

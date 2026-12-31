@@ -192,7 +192,13 @@ impl PeekFocus {
             .and_then(|date| {
                 let column =
                     playground::block_flow::page_geometry_with_full_width(size.0, full_width);
-                journal_title::slot(None, state, date, column.column_width)
+                journal_title::slot(
+                    None,
+                    state,
+                    date,
+                    column.column_width,
+                    window.layout_direction(),
+                )
             });
         host.sync_page_slots(
             None, doc_id, None, title, None, None, full_width, window, cx,

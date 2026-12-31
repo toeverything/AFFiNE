@@ -176,17 +176,19 @@ pub(crate) fn render_doc_inspector(
     tab: DocInspectorTab,
     doc_id: Option<&str>,
     width: f32,
+    direction: ui::Direction,
     shell: &mut DesktopShellView,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement + use<> {
-    build_right_sidebar_element(tab, doc_id, width, shell, palette, cx)
+    build_right_sidebar_element(tab, doc_id, width, direction, shell, palette, cx)
 }
 
 fn build_right_sidebar_shell(
     tabs: &[(DocInspectorTab, (&'static str, &'static str, &'static [u8]))],
     effective: Option<DocInspectorTab>,
     width: f32,
+    direction: ui::Direction,
     content: AnyElement,
     palette: DesktopPalette,
     weak_shell: &WeakEntity<DesktopShellView>,
@@ -253,7 +255,7 @@ fn build_right_sidebar_shell(
         .h_full()
         .flex_shrink(0.0)
         .bg(palette.bg_canvas)
-        .border_l_1()
+        .border_start_1(direction)
         .border_color(palette.border)
         .font_family(FONT_SANS)
         .flex()
@@ -314,6 +316,7 @@ fn build_right_sidebar_from_projection(
         &proj.tabs,
         proj.effective,
         proj.width,
+        proj.direction,
         content,
         proj.palette,
         weak_shell,
@@ -324,6 +327,7 @@ pub(super) fn build_right_sidebar_element(
     tab: DocInspectorTab,
     doc_id: Option<&str>,
     width: f32,
+    direction: ui::Direction,
     shell: &mut DesktopShellView,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -430,7 +434,15 @@ pub(super) fn build_right_sidebar_element(
         .into_iter()
         .map(|target| (target, tab_meta_from_shell(target, shell, locale)))
         .collect();
-    build_right_sidebar_shell(&tab_metas, effective, width, content, palette, &weak_shell)
+    build_right_sidebar_shell(
+        &tab_metas,
+        effective,
+        width,
+        direction,
+        content,
+        palette,
+        &weak_shell,
+    )
 }
 
 fn inspector_tab_btn(

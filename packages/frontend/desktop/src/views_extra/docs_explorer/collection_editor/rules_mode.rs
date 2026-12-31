@@ -126,7 +126,7 @@ pub(super) fn render(
                 .flex_col()
                 .flex_shrink(0.0)
                 .w(px(width * 2.0 / 3.0))
-                .border_l_1()
+                .border_start_1(window.layout_direction())
                 .border_color(palette.border)
                 .child(preview(editor, store, filtered, ecx, body_height, app)),
         );

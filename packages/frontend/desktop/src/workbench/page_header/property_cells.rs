@@ -106,6 +106,7 @@ impl<'a> Table<'a> {
             &row.id,
             row.label.clone(),
             self.target.palette.accent,
+            self.direction,
             self.target.snapshot("properties.drop_indicator"),
         )
     }

@@ -460,6 +460,7 @@ impl RenderOnce for DocsExplorer {
                 prefs,
                 (grid, selecting, writable, can_split),
                 padding_x,
+                window.layout_direction(),
                 t,
                 palette,
                 app,

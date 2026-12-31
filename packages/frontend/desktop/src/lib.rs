@@ -320,18 +320,42 @@ pub(crate) trait DesktopFlexExt: Styled {
         self
     }
 
-    fn border_l_1(mut self) -> Self {
-        self.style().border_widths.left = Some(ui::px(1.0).into());
-        self
+    fn border_start_1(self, direction: ui::Direction) -> Self {
+        ui_kit::LogicalStyled::border_s(self, ui::px(1.0), direction)
     }
 
-    fn border_r_1(mut self) -> Self {
-        self.style().border_widths.right = Some(ui::px(1.0).into());
-        self
+    fn border_end_1(self, direction: ui::Direction) -> Self {
+        ui_kit::LogicalStyled::border_e(self, ui::px(1.0), direction)
     }
 }
 
 impl<T: Styled> DesktopFlexExt for T {}
+
+#[cfg(test)]
+mod logical_border_tests {
+    use ui::{Direction, Styled as _, div, px};
+
+    use super::DesktopFlexExt as _;
+
+    #[test]
+    fn desktop_flex_ext_logical_borders_mirror_between_ltr_and_rtl() {
+        let mut ltr_start = div().border_start_1(Direction::Ltr);
+        assert_eq!(ltr_start.style().border_widths.left, Some(px(1.0).into()));
+        assert_eq!(ltr_start.style().border_widths.right, None);
+
+        let mut rtl_start = div().border_start_1(Direction::Rtl);
+        assert_eq!(rtl_start.style().border_widths.right, Some(px(1.0).into()));
+        assert_eq!(rtl_start.style().border_widths.left, None);
+
+        let mut ltr_end = div().border_end_1(Direction::Ltr);
+        assert_eq!(ltr_end.style().border_widths.right, Some(px(1.0).into()));
+        assert_eq!(ltr_end.style().border_widths.left, None);
+
+        let mut rtl_end = div().border_end_1(Direction::Rtl);
+        assert_eq!(rtl_end.style().border_widths.left, Some(px(1.0).into()));
+        assert_eq!(rtl_end.style().border_widths.right, None);
+    }
+}
 
 /// Register bundled Inter, IBM Plex Mono, and script fallback fonts.
 #[cfg(not(target_arch = "wasm32"))]

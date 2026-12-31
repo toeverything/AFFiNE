@@ -262,7 +262,7 @@ impl DesktopShellView {
         if f32::from(window.viewport_size().width) < DRAWER_BREAKPOINT {
             effective_width = effective_width.min(280.0);
         }
-        self.build_sidebar_div(active_route, height, palette, cx)
+        self.build_sidebar_div(active_route, height, window.layout_direction(), palette, cx)
             .w(px(effective_width))
             .into_any_element()
     }
@@ -281,9 +281,17 @@ impl DesktopShellView {
         if f32::from(window.viewport_size().width) < DRAWER_BREAKPOINT {
             effective_width = effective_width.min(280.0);
         }
-        self.build_sidebar_div_ro(active_route, height, hover_floating, None, palette, cx)
-            .w(px(effective_width))
-            .into_any_element()
+        self.build_sidebar_div_ro(
+            active_route,
+            height,
+            hover_floating,
+            window.layout_direction(),
+            None,
+            palette,
+            cx,
+        )
+        .w(px(effective_width))
+        .into_any_element()
     }
 
     pub(crate) fn render_sidebar_panel(
@@ -291,10 +299,11 @@ impl DesktopShellView {
         active_route: &crate::split_view::DesktopRoute,
         width: f32,
         height: f32,
+        direction: ui::Direction,
         palette: crate::DesktopPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let panel = self.build_sidebar_div(active_route, height, palette, cx);
+        let panel = self.build_sidebar_div(active_route, height, direction, palette, cx);
         ViewElement::new(SidebarPanel { width, panel })
     }
 
@@ -302,6 +311,7 @@ impl DesktopShellView {
         &mut self,
         active_route: &crate::split_view::DesktopRoute,
         height: f32,
+        direction: ui::Direction,
         palette: crate::DesktopPalette,
         cx: &mut Context<Self>,
     ) -> ui::Stateful<ui::Div> {
@@ -331,6 +341,7 @@ impl DesktopShellView {
             active_route,
             height,
             hover_floating,
+            direction,
             icon_popup,
             palette,
             &render_cx,
@@ -359,6 +370,7 @@ impl DesktopShellView {
                 active_route,
                 height,
                 hover_floating,
+                direction,
                 icon_popup,
                 palette,
                 &render_cx,
@@ -367,11 +379,13 @@ impl DesktopShellView {
         element
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_sidebar_div_ro(
         &self,
         active_route: &crate::split_view::DesktopRoute,
         height: f32,
         hover_floating: bool,
+        direction: ui::Direction,
         icon_popup: Option<ui::AnyElement>,
         palette: crate::DesktopPalette,
         cx: &ShellRenderCx<'_>,
@@ -402,6 +416,7 @@ impl DesktopShellView {
             active_route,
             &contrib_nav,
             (locale, language, self.state.theme, &self.state.today_date),
+            direction,
             height,
             icon_popup,
             palette,
@@ -420,6 +435,7 @@ fn render_sidebar_div(
     active_route: &DesktopRoute,
     contributed_nav: &[(&'static str, &'static [u8], &'static str)],
     (locale, language, theme, today_date): (Locale, &str, ui_tokens::ThemeMode, &str),
+    direction: ui::Direction,
     viewport_height: f32,
     icon_popup: Option<ui::AnyElement>,
     palette: DesktopPalette,
@@ -637,7 +653,7 @@ fn render_sidebar_div(
         .flex_shrink(0.0)
         .when(!hover_floating, |el| {
             el.bg(palette.bg_canvas)
-                .border_r_1()
+                .border_end_1(direction)
                 .border_color(palette.border)
         })
         .font_family(FONT_SANS)

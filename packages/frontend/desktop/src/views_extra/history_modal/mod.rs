@@ -26,6 +26,7 @@ const FOOTER_HEIGHT: f32 = 68.0;
 pub(crate) fn render_history_modal(
     shell: &DesktopShellView,
     size: (f32, f32),
+    direction: ui::Direction,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> Option<AnyElement> {
@@ -77,6 +78,7 @@ pub(crate) fn render_history_modal(
                 shell,
                 history,
                 timeline_width,
+                direction,
                 locale,
                 palette,
                 cx,

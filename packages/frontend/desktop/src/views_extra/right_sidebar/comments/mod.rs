@@ -11,6 +11,7 @@ use ui::{
     prelude::FluentBuilder, px, svg,
 };
 use ui_i18n::Locale;
+use ui_kit::LogicalStyled as _;
 
 use super::{button, display_time, vertical_scroll};
 use crate::{
@@ -130,9 +131,10 @@ impl RenderOnce for CommentsPanel {
                     }),
             );
         }
+        let direction = window.layout_direction();
         let mut menu = menu_surface("desktop.comments.filter.menu", shell.state.theme, palette)
             .absolute()
-            .right(px(10.0))
+            .inset_e(px(10.0), direction)
             .top(px(36.0))
             .w(px(232.0));
         for (key, label, checked, toggle) in [
@@ -231,6 +233,7 @@ impl RenderOnce for CommentsPanel {
                 pending_delete,
                 &delete_focus,
                 &self.shell,
+                direction,
                 locale,
                 palette,
             ));

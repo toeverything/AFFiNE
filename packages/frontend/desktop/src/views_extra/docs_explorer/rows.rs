@@ -6,6 +6,7 @@ use ui::{
     prelude::FluentBuilder as _, px, svg,
 };
 use ui_i18n::Locale;
+use ui_kit::LogicalStyled as _;
 use ui_tokens::{ThemeMode, icons};
 
 use super::{
@@ -31,6 +32,7 @@ pub(super) fn doc_row(
     (padding_x, width): (f32, f32),
     cached: &CachedExplorerOrder,
     prefs: &DisplayPreference,
+    direction: ui::Direction,
     locale: Locale,
     palette: DesktopPalette,
     controls: &Controls,
@@ -71,6 +73,7 @@ pub(super) fn doc_row(
         (!grid).then_some((padding_x, width)),
         cached,
         prefs,
+        direction,
         locale,
         palette,
         controls,
@@ -86,6 +89,7 @@ pub(super) fn doc_card(
     list_geometry: Option<(f32, f32)>,
     cached: &CachedExplorerOrder,
     prefs: &DisplayPreference,
+    direction: ui::Direction,
     locale: Locale,
     palette: DesktopPalette,
     controls: &Controls,
@@ -109,6 +113,7 @@ pub(super) fn doc_card(
         (selecting, state.selected.contains(&doc.id)),
         prefs,
         (&cached.props, &cached.builtin_props, locale),
+        direction,
         (palette, theme),
         (controls, &cached.order_ids, app),
     )
@@ -145,6 +150,7 @@ fn doc_item(
         &affine_client::domain::BuiltinPropertySnapshot,
         Locale,
     ),
+    direction: ui::Direction,
     (palette, theme): (DesktopPalette, ThemeMode),
     (controls, order, app): (&Controls, &Rc<Vec<String>>, &App),
 ) -> AnyElement {
@@ -222,11 +228,11 @@ fn doc_item(
             )
             .group(handle_group)
             .absolute()
-            .left(px((padding_x - 24.0).max(0.0)))
+            .inset_s(px((padding_x - 24.0).max(0.0)), direction)
             .top_0()
             .bottom(px(0.0))
             .w(px(24.0))
-            .pl(px((padding_x - 18.0).max(2.0)))
+            .ps(px((padding_x - 18.0).max(2.0)), direction)
             .flex()
             .items_center()
             .cursor_grab()
@@ -1018,6 +1024,64 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_drag_handle_mirrors_to_inline_start_in_rtl() -> anyhow::Result<()> {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let doc_id = "doc-sync";
+        state.navigate_active_pane(DesktopRoute::AllDocs);
+        let platform = HeadlessPlatform::new(1440, 900, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let window = app.update(|cx| {
+            register_desktop_fonts(cx)?;
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1440.0), px(900.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+        })?;
+
+        let measure = |dir: ui::Direction| {
+            app.update(|cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        window.set_root_layout_direction(dir);
+                        cx.notify();
+                    })
+                    .unwrap()
+            });
+            platform.windows()[0].request_frame();
+            app.update(|cx| {
+                window
+                    .update(cx, |_, window, _| {
+                        let frame = window.frame_snapshot();
+                        let row = frame.elements[&format!("desktop.list.doc.{doc_id}")].bounds;
+                        let handle = frame.elements
+                            [&format!("desktop.explorer.drag_handle.{doc_id}")]
+                            .bounds;
+                        (row, handle)
+                    })
+                    .unwrap()
+            })
+        };
+
+        let (ltr_row, ltr_handle) = measure(ui::Direction::Ltr);
+        let (rtl_row, rtl_handle) = measure(ui::Direction::Rtl);
+        assert!(
+            ltr_handle.x < ltr_row.x + ltr_row.width * 0.25,
+            "LTR drag handle should sit at left edge of row: row={ltr_row:?} handle={ltr_handle:?}"
+        );
+        assert!(
+            rtl_handle.right() > rtl_row.x + rtl_row.width * 0.75,
+            "RTL drag handle should sit at right edge of row: row={rtl_row:?} handle={rtl_handle:?}"
+        );
         Ok(())
     }
 }

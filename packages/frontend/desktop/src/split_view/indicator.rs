@@ -99,8 +99,13 @@ impl RenderOnce for SplitIndicator {
                 }
             });
         if !self.folded {
+            let direction = window.layout_direction();
             let total = self.width / widths[index];
-            let left = self.right - widths[..=index].iter().sum::<f32>() * total;
+            let left = if direction.is_rtl() {
+                self.right + widths[..index].iter().sum::<f32>() * total - total
+            } else {
+                self.right - widths[..=index].iter().sum::<f32>() * total
+            };
             let drag = PaneDrag {
                 shell: self.shell.clone(),
                 pane: self.pane,
@@ -109,6 +114,7 @@ impl RenderOnce for SplitIndicator {
                 top: self.top,
                 total,
                 widths,
+                direction,
                 dots_color: palette.accent,
                 dots_background: dots_background(theme, palette),
             };
@@ -301,6 +307,7 @@ struct PaneDrag {
     top: f32,
     total: f32,
     widths: [f32; 3],
+    direction: ui::Direction,
     dots_color: ui::Hsla,
     dots_background: ui::Hsla,
 }
@@ -317,7 +324,11 @@ impl Render for PaneDrag {
                         if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                             return;
                         }
-                        let x = f32::from(event.position.x) - drag.left;
+                        let x = if drag.direction.is_rtl() {
+                            drag.left + drag.total - f32::from(event.position.x)
+                        } else {
+                            f32::from(event.position.x) - drag.left
+                        };
                         if x < 0.0 || x >= drag.total || f32::from(event.position.y) < drag.top {
                             return;
                         }

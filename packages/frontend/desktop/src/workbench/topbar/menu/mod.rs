@@ -297,6 +297,7 @@ fn menu_item(
 pub(in crate::workbench) fn render_header_overlay(
     shell: &DesktopShellView,
     size: (f32, f32),
+    direction: ui::Direction,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> Option<AnyElement> {
@@ -551,7 +552,7 @@ pub(in crate::workbench) fn render_header_overlay(
         overlay.kind,
         OverlayKind::Share { .. } | OverlayKind::ShareExport(_)
     ) {
-        return share_menu::render(shell, target, size, palette, cx);
+        return share_menu::render(shell, target, size, direction, palette, cx);
     }
     if !matches!(overlay.kind, OverlayKind::Info) {
         return None;
@@ -952,6 +953,7 @@ mod tests {
                         render_header_overlay(
                             shell,
                             (1280.0, 800.0),
+                            ui::Direction::Ltr,
                             palette_for(ThemeMode::Light),
                             cx
                         )

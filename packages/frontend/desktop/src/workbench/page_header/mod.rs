@@ -83,6 +83,7 @@ pub(crate) struct PageSlotsFingerprint {
     pub(crate) title: Option<(u32, u64)>,
     pub(crate) below_title: Option<(u32, u64)>,
     pub(crate) page_footer: Option<(u32, u64)>,
+    pub(crate) rtl: bool,
 }
 
 /// Elements that one pane adds to its editor.
@@ -185,6 +186,21 @@ impl HeaderTarget {
         let shell = cx.weak_entity();
         let target = self.clone();
         KeyedPageSlot::new(height, content, move |_, _| render(&target, &shell))
+    }
+
+    fn slot_with_direction(
+        &self,
+        height: f32,
+        content: u64,
+        cx: &Context<DesktopShellView>,
+        render: impl Fn(&HeaderTarget, &WeakEntity<DesktopShellView>, ui::Direction) -> AnyElement
+        + 'static,
+    ) -> KeyedPageSlot {
+        let shell = cx.weak_entity();
+        let target = self.clone();
+        KeyedPageSlot::new(height, content, move |window, _| {
+            render(&target, &shell, window.layout_direction())
+        })
     }
 
     /// An element that opens a picker 4 px below its bottom left corner.

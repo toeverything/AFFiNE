@@ -19,6 +19,7 @@ pub(super) fn render_timeline(
     shell: &DesktopShellView,
     history: &HistoryModalState,
     width: f32,
+    direction: ui::Direction,
     locale: Locale,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -129,7 +130,7 @@ pub(super) fn render_timeline(
         .w(px(width))
         .h_full()
         .flex_shrink(0.0)
-        .border_l_1()
+        .border_start_1(direction)
         .border_color(palette.border)
         .flex()
         .flex_col()

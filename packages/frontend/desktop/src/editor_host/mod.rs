@@ -406,6 +406,7 @@ impl DesktopEditorHost {
             title: title.as_ref().map(|slot| slot.key),
             below_title: below_title.as_ref().map(|slot| slot.key),
             page_footer: page_footer.as_ref().map(|slot| slot.key),
+            rtl: window.layout_direction().is_rtl(),
         };
         let slots_changed = mounted.last_slots_fingerprint != Some(fingerprint);
         let width_changed = mounted.last_page_full_width != Some(effective_full_width);
@@ -452,6 +453,13 @@ impl DesktopEditorHost {
     /// Return the mounted `Entity<PlaygroundView>` for `pane_id`, if any.
     pub fn pane_entity(&self, pane_id: PaneId) -> Option<Entity<PlaygroundView>> {
         self.pane_editors.get(&pane_id).map(|m| m.entity.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_slots_fingerprint(&self, pane_id: PaneId) -> Option<PageSlotsFingerprint> {
+        self.pane_editors
+            .get(&pane_id)
+            .and_then(|m| m.last_slots_fingerprint)
     }
 
     pub(crate) fn toggle_pane_presentation(

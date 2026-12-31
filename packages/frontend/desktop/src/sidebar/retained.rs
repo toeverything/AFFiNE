@@ -131,6 +131,7 @@ pub(crate) struct SidebarProjectionKey {
     expanded_docs: BTreeSet<DocPath>,
     hovered_row: Option<SidebarRowKey>,
     theme: ThemeMode,
+    direction: ui::Direction,
     display_language: String,
     today_date: String,
     contributed_nav: Vec<(&'static str, &'static str)>,
@@ -144,6 +145,7 @@ impl SidebarProjectionKey {
         active_route: &DesktopRoute,
         effective_width: f32,
         height: f32,
+        direction: ui::Direction,
         cx: &Context<DesktopShellView>,
     ) -> bool {
         let store = &shell.state.store;
@@ -158,6 +160,7 @@ impl SidebarProjectionKey {
             || self.scroll_y_bits != sidebar.scroll_y.to_bits()
             || self.hover_floating != sidebar.hover_floating
             || self.theme != shell.state.theme
+            || self.direction != direction
             || self.workspace_kind != workspace.kind
             || self.workspace_id != workspace.id
             || self.workspace_name != workspace.name
@@ -194,6 +197,7 @@ impl SidebarProjectionKey {
         active_route: &DesktopRoute,
         effective_width: f32,
         height: f32,
+        direction: ui::Direction,
         cx: &Context<DesktopShellView>,
     ) -> Self {
         let store = &shell.state.store;
@@ -230,6 +234,7 @@ impl SidebarProjectionKey {
             expanded_docs: sidebar.expanded_docs.clone(),
             hovered_row: sidebar.hovered_row.clone(),
             theme: shell.state.theme,
+            direction,
             display_language: shell.state.display_language.clone(),
             today_date: shell.state.today_date.clone(),
             contributed_nav,
@@ -434,6 +439,7 @@ impl DesktopShellView {
             );
         }
 
+        let direction = window.layout_direction();
         let was_uninitialized = self.retained_sidebars.sidebar_key.is_none();
         let recovering_clean = self.retained_sidebars.sidebar_needs_clean_rebuild.get();
         let needs_rebuild = was_uninitialized
@@ -442,7 +448,9 @@ impl DesktopShellView {
                 .retained_sidebars
                 .sidebar_key
                 .as_ref()
-                .is_some_and(|key| key.matches(self, active_route, effective_width, height, cx));
+                .is_some_and(|key| {
+                    key.matches(self, active_route, effective_width, height, direction, cx)
+                });
 
         if needs_rebuild {
             let element =
@@ -456,6 +464,7 @@ impl DesktopShellView {
                 active_route,
                 effective_width,
                 height,
+                direction,
                 cx,
             ));
             {

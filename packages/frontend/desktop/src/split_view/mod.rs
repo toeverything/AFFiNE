@@ -12,6 +12,37 @@ pub(crate) use indicator::SplitIndicator;
 
 pub use pane::{DesktopRoute, DocViewMode, PaneId, PaneState, TabItem};
 
+/// Physical `(left, width)` of split pane `idx` in viewport coordinates.
+///
+/// In LTR the sidebar sits on the left and panes flow left-to-right; in RTL the sidebar sits on
+/// the right, the inspector sits on the left, and panes flow right-to-left from `vp_w - sidebar_w`.
+pub(crate) fn pane_horizontal_span(
+    vp_w: f32,
+    sidebar_w: f32,
+    workbench_w: f32,
+    fractions: &[f32],
+    idx: usize,
+    folded: bool,
+    direction: ui::Direction,
+) -> (f32, f32) {
+    if folded {
+        let left = if direction.is_rtl() {
+            (vp_w - sidebar_w - workbench_w).max(0.0)
+        } else {
+            sidebar_w
+        };
+        return (left, workbench_w);
+    }
+    let start = fractions.get(..idx).into_iter().flatten().sum::<f32>() * workbench_w;
+    let pane_w = fractions.get(idx).copied().unwrap_or(1.0) * workbench_w;
+    let left = if direction.is_rtl() {
+        (vp_w - sidebar_w - start - pane_w).max(0.0)
+    } else {
+        sidebar_w + start
+    };
+    (left, pane_w)
+}
+
 /// The side of a pane where a drop opens a new split view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SplitEdge {

@@ -80,6 +80,7 @@ pub(crate) struct RightSidebarProjection {
     pub(super) scroll_map: Entity<OutlineScrollMap>,
     pub(super) locale: Locale,
     pub(super) theme: ThemeMode,
+    pub(super) direction: ui::Direction,
     pub(super) palette: DesktopPalette,
 }
 
@@ -101,6 +102,7 @@ pub(crate) struct RightSidebarProjectionKey {
     writable: bool,
     outline_headings_rev: u64,
     theme: ThemeMode,
+    direction: ui::Direction,
     display_language: String,
 }
 
@@ -155,11 +157,13 @@ impl Render for RightSidebarView {
 }
 
 /// Mount the docked right sidebar through the persistent retained `RightSidebarView`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mount_retained_doc_inspector(
     tab: DocInspectorTab,
     doc_id: Option<&str>,
     width: f32,
     settled: bool,
+    direction: ui::Direction,
     shell: &mut DesktopShellView,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
@@ -215,7 +219,15 @@ pub(crate) fn mount_retained_doc_inspector(
         );
     if fail_open {
         shell.retained_sidebars.clear_right();
-        return build_right_sidebar_element(tab, resolved_doc, width, shell, palette, cx);
+        return build_right_sidebar_element(
+            tab,
+            resolved_doc,
+            width,
+            direction,
+            shell,
+            palette,
+            cx,
+        );
     }
 
     let readonly = resolved_doc.map_or_else(
@@ -256,6 +268,7 @@ pub(crate) fn mount_retained_doc_inspector(
                 && cached.writable == writable
                 && cached.outline_headings_rev == outline_headings_rev
                 && cached.theme == shell.state.theme
+                && cached.direction == direction
                 && cached.workspace_kind == workspace_kind
                 && cached.workspace_id == *workspace_id
                 && cached.doc_id.as_deref() == resolved_doc
@@ -294,6 +307,7 @@ pub(crate) fn mount_retained_doc_inspector(
             writable,
             outline_headings_rev,
             theme: shell.state.theme,
+            direction,
             display_language: shell.state.display_language.clone(),
         });
         let projection = RightSidebarProjection {
@@ -310,6 +324,7 @@ pub(crate) fn mount_retained_doc_inspector(
             scroll_map: shell.retained_sidebars.outline_scroll_map.clone(),
             locale,
             theme: shell.state.theme,
+            direction,
             palette,
         };
         *shell.retained_sidebars.right_slot.borrow_mut() = Some(projection);

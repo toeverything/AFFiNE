@@ -512,6 +512,7 @@ impl RenderOnce for Properties {
             scroll_read.tag_list_top.set(None);
         }
         let reorder = scroll_read.reorder.clone();
+        let direction = window.layout_direction();
         let wrap_reorder = |row_el: ui::AnyElement, row_id: &str, row_label: &str| {
             if !writable {
                 return row_el;
@@ -524,6 +525,7 @@ impl RenderOnce for Properties {
                     row_id,
                     SharedString::from(row_label.to_owned()),
                     palette.accent,
+                    direction,
                     ui::snap_id!("{prefix}.drop_indicator"),
                 )
                 .into_any_element()
