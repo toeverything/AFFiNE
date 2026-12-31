@@ -318,3 +318,33 @@ fn invite_abuse_policy_is_internal_while_action_delay_is_configurable() {
   let config = app_config.invite_quota_config();
   assert_eq!(config.new_account_action_delay_seconds, 123);
 }
+
+#[test]
+fn oidc_runtime_config_requires_client_credentials_and_issuer() {
+  let cases = [
+    ("complete", "oidc-client", "oidc-secret", "https://issuer.example", true),
+    ("missing issuer", "oidc-client", "oidc-secret", "", false),
+    ("missing client id", "", "oidc-secret", "https://issuer.example", false),
+    (
+      "missing client secret",
+      "oidc-client",
+      "",
+      "https://issuer.example",
+      false,
+    ),
+  ];
+
+  for (name, client_id, client_secret, issuer, expected) in cases {
+    let app_config = app_config_from_flat_overrides([(
+      "oauth.providers.oidc",
+      serde_json::json!({
+        "clientId": client_id,
+        "clientSecret": client_secret,
+        "issuer": issuer,
+      }),
+    )])
+    .unwrap();
+    let runtime = app_config.auth_runtime_config();
+    assert_eq!(runtime.oauth.providers.contains_key("oidc"), expected, "case: {name}");
+  }
+}

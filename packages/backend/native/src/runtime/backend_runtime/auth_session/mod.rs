@@ -201,7 +201,7 @@ async fn dispatch(
     } => oauth::callback(pool, config, &code, &state, client_nonce.as_deref(), issue)
       .await
       .and_then(json_value),
-    AuthSessionCommand::OAuthProviders => oauth::available_providers(config).await.and_then(json_value),
+    AuthSessionCommand::OAuthProviders => json_value(oauth::available_providers(config)),
     AuthSessionCommand::PrepareSecurityChallenge {
       kind,
       user_id,

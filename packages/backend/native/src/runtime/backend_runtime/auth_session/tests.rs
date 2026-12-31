@@ -1673,3 +1673,118 @@ async fn session_kernel_serializes_refresh_replay_revocation_and_key_rotation() 
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn available_providers_lists_configured_oidc_without_network_discovery() {
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let unreachable_issuer = format!("http://{}", listener.local_addr().unwrap());
+  drop(listener);
+
+  let cases = [
+    (
+      "unreachable oidc only",
+      false,
+      Some(unreachable_issuer.as_str()),
+      vec!["oidc"],
+    ),
+    (
+      "unreachable oidc with google",
+      true,
+      Some(unreachable_issuer.as_str()),
+      vec!["google", "oidc"],
+    ),
+    ("oidc missing issuer", false, None, vec![]),
+    ("oidc invalid issuer", false, Some("not-a-url"), vec![]),
+    ("oidc non-http issuer", false, Some("file:///etc/passwd"), vec![]),
+  ];
+
+  for (name, with_google, issuer, expected) in cases {
+    let mut runtime = config(String::new());
+    if with_google {
+      runtime.auth.oauth.providers.insert(
+        "google".to_string(),
+        OAuthProviderRuntimeConfig {
+          client_id: "google-client".to_string(),
+          client_secret: Arc::new(Zeroizing::new("google-secret".to_string())),
+          args: Default::default(),
+          issuer: None,
+          allow_private_network: false,
+          apple_private_key: None,
+          apple_key_id: None,
+          apple_team_id: None,
+        },
+      );
+    }
+    runtime.auth.oauth.providers.insert(
+      "oidc".to_string(),
+      OAuthProviderRuntimeConfig {
+        client_id: "oidc-client".to_string(),
+        client_secret: Arc::new(Zeroizing::new("oidc-secret".to_string())),
+        args: Default::default(),
+        issuer: issuer.map(str::to_string),
+        allow_private_network: true,
+        apple_private_key: None,
+        apple_key_id: None,
+        apple_team_id: None,
+      },
+    );
+    let providers = oauth::available_providers(&runtime);
+    assert_eq!(providers, expected, "case: {name}");
+  }
+}
+
+#[tokio::test]
+async fn oidc_discovery_recovers_after_startup_outage() {
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let issuer = format!("http://{address}");
+  drop(listener);
+
+  let mut runtime = config(String::new());
+  runtime.auth.oauth.providers.insert(
+    "oidc".to_string(),
+    OAuthProviderRuntimeConfig {
+      client_id: "oidc-client".to_string(),
+      client_secret: Arc::new(Zeroizing::new("oidc-secret".to_string())),
+      args: Default::default(),
+      issuer: Some(issuer.clone()),
+      allow_private_network: true,
+      apple_private_key: None,
+      apple_key_id: None,
+      apple_team_id: None,
+    },
+  );
+  let oidc_config = runtime.auth.oauth.providers.get("oidc").unwrap();
+
+  assert_eq!(oauth::available_providers(&runtime), vec!["oidc"]);
+  let outage = oauth_http::discover_oidc(oidc_config).await.err().unwrap();
+  assert!(outage.to_string().contains("oauth_provider_unavailable"));
+
+  let recovered = tokio::net::TcpListener::bind(address).await.unwrap();
+  let server_issuer = issuer.clone();
+  let server = tokio::spawn(async move {
+    let (mut stream, _) = recovered.accept().await.unwrap();
+    let mut request = vec![0_u8; 4096];
+    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await.unwrap();
+    let payload = json!({
+      "authorization_endpoint": format!("{server_issuer}/authorize"),
+      "token_endpoint": format!("{server_issuer}/token"),
+      "userinfo_endpoint": format!("{server_issuer}/userinfo"),
+      "issuer": server_issuer,
+      "jwks_uri": format!("{server_issuer}/jwks"),
+    })
+    .to_string();
+    let response = format!(
+      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+      payload.len()
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut stream, response.as_bytes())
+      .await
+      .unwrap();
+  });
+
+  let discovery = oauth_http::discover_oidc(oidc_config).await.unwrap();
+  server.await.unwrap();
+  assert_eq!(discovery.issuer, issuer);
+  assert_eq!(discovery.authorization_endpoint, format!("{issuer}/authorize"));
+}

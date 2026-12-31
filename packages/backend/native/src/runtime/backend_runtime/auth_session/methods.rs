@@ -78,7 +78,7 @@ pub(super) async fn login_preflight(
   .fetch_all(pool)
   .await
   .map_err(|error| RuntimeError::database("load login methods", error))?;
-  let providers = oauth::available_providers(config).await?;
+  let providers = oauth::available_providers(config);
   let email_domain_allowed = if rows.is_empty() && config.auth.require_email_domain_verification {
     verify_email_domain_records(&email).await?
   } else {

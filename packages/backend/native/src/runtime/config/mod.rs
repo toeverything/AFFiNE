@@ -408,13 +408,17 @@ impl AppConfigFile {
         {
           continue;
         }
+        let issuer = non_empty_string(provider.issuer.clone());
+        if name == "oidc" && issuer.is_none() {
+          continue;
+        }
         config.oauth.providers.insert(
           name.clone(),
           OAuthProviderRuntimeConfig {
             client_id: provider.client_id.clone(),
             client_secret: Arc::new(Zeroizing::new(provider.client_secret.clone())),
             args,
-            issuer: non_empty_string(provider.issuer.clone()),
+            issuer,
             allow_private_network: provider.allow_private_network,
             apple_private_key,
             apple_key_id,
