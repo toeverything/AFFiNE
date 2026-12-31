@@ -10,6 +10,7 @@ mod editor_actions;
 mod editor_handle;
 #[cfg(test)]
 mod editor_tests;
+mod file_dialog;
 #[cfg(test)]
 mod nav_and_directory_tests;
 mod navigation;
@@ -47,6 +48,7 @@ pub use editor_actions::{BeforeDismissCallback, EditorAction, EditorActionEvent,
 pub(crate) use editor_actions::{pane_visit_and_mode, render_anchored_panel, run_editor_action};
 pub(crate) use editor_handle::{BoundPaneActions, EditorViewState, LivePanes};
 pub use editor_handle::{EditorError, EditorHandle, RasterizedCanvasImage, ShellEditors};
+pub use file_dialog::{SaveFileOutcome, ShellFileDialog};
 pub(crate) use navigation::render_corner_widget;
 pub use navigation::{CornerState, CornerWidget, ShellNavigation, ShellOpenMode};
 pub use playground::{EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit};
@@ -263,7 +265,7 @@ impl WindowContributions<'_> {
         self.shell.contributions.corner_widget = Some((widget, None));
     }
 
-    /// Read-only document directory handle for the active workspace.
+    /// Scoped document directory handle for the active workspace.
     pub fn doc_directory(&self) -> ShellDocDirectory {
         let contributions = &self.shell.contributions;
         let first_use = !contributions.directory_used.replace(true);

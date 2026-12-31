@@ -23,9 +23,9 @@ mod zip_install;
 use self::export::decode_export_page;
 pub(crate) use self::export::{ExportFile, export, file_stem};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{choose_files, deliver, deliver_visual, save_blob};
+pub(crate) use native::{choose_files, deliver, deliver_visual, save_blob, save_file_bytes};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{choose_files, deliver, pick_file_head};
+pub(crate) use web::{choose_files, deliver, pick_file_head, save_file_bytes};
 
 use std::collections::{HashMap, HashSet};
 
@@ -171,6 +171,24 @@ impl ImportedDoc {
         let session = page.inner_mut();
         session.begin_tx(SessionTxOrigin::Untracked)?;
         write_page_blocks(session, &blocks_target, body, stem)?;
+        session.commit_tx()?;
+        Ok(Self {
+            payload: ImportedDocPayload::Session(page),
+            mode: DocMode::Page,
+        })
+    }
+
+    /// Build a Page document from an explicit title and Markdown body without promoting a
+    /// leading heading over `title`.
+    pub(crate) fn from_markdown(title: &str, markdown: &str) -> Result<Self> {
+        ensure!(markdown.len() <= MAX_FILE_BYTES, "The file is too large.");
+        let body = parse_body(ImportFormat::Markdown, markdown)?;
+        let client_id = try_random_client_id()?;
+        let mut page = PageDocSession::new(format!("doc-{client_id:x}"), client_id)?;
+        let blocks_target = page.blocks_target().clone();
+        let session = page.inner_mut();
+        session.begin_tx(SessionTxOrigin::Untracked)?;
+        write_page_blocks_with_title(session, &blocks_target, body, title.to_owned())?;
         session.commit_tx()?;
         Ok(Self {
             payload: ImportedDocPayload::Session(page),
@@ -337,6 +355,15 @@ fn write_page_blocks<M: Clone + Send + Sync + 'static>(
     } else {
         fallback_title.into()
     };
+    write_page_blocks_with_title(session, blocks_target, body, title)
+}
+
+fn write_page_blocks_with_title<M: Clone + Send + Sync + 'static>(
+    session: &mut DocSession<M>,
+    blocks_target: &TypeTarget,
+    mut body: Vec<SliceBlock>,
+    title: String,
+) -> Result<()> {
     if body.is_empty() {
         body.push(SliceBlock::plain_block("", 0));
     }
@@ -438,11 +465,47 @@ impl PreparedDoc {
         Ok(id)
     }
 
+    pub(super) fn save_batch(
+        docs: &[Self],
+        session: &mut affine_client::WorkspaceSession,
+        now_ms: i64,
+    ) -> affine_client::ClientResult<()> {
+        for doc in docs {
+            let root = session.directory().lock_directory();
+            let existing = root
+                .db()
+                .root()
+                .get_page(&doc.meta.id)
+                .map_err(|error| ClientError::Store(error.to_string()))?;
+            if existing.is_some() {
+                return Err(ClientError::Store(
+                    "The document ID is already in use.".into(),
+                ));
+            }
+        }
+        portable::apply_batch(
+            session,
+            docs,
+            |session, doc| doc.save(session, now_ms).map_err(Into::into),
+            |session, doc| {
+                let res = session.delete_document_permanently(&doc.meta.id, now_ms);
+                if res.is_err() {
+                    let compensating = session.directory_mut().drain_pending_updates();
+                    if !compensating.is_empty() {
+                        session.enqueue_pending_persist_updates(compensating);
+                    }
+                }
+                res.map(|_| ()).map_err(Into::into)
+            },
+        )
+        .map_err(|error| ClientError::Store(format!("{error:#}")))
+    }
+
     fn install(self, store: &mut DesktopDocStore, now_ms: i64) -> Result<String> {
         ensure!(!store.is_readonly_sqlite(), "This workspace is read-only.");
-        let bound = if let Some(result) =
-            store.with_session_mirroring(now_ms, |session| self.save(session, now_ms))
-        {
+        let bound = if let Some(result) = store.with_session_mirroring(now_ms, |session| {
+            Self::save_batch(std::slice::from_ref(&self), session, now_ms)
+        }) {
             let (_, mirrors) = result?;
             store.apply_directory_mirrors_for_created_page(&self.meta.id, mirrors, now_ms);
             true
@@ -1171,6 +1234,43 @@ mod single_tx_import_tests {
                 .walk()
                 .any(|node| node.id == "user-p")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn save_batch_rejects_id_collision_without_deleting_existing_page() -> Result<()> {
+        let mut session = affine_client::WorkspaceSession::new(
+            "ws-collision",
+            "tester",
+            101,
+            affine_client::HostKind::Native,
+            "collision-test",
+            "https://app.affine.pro",
+            1_000,
+        )?;
+        let (existing, _) = session.create_document(
+            "Original Page",
+            blocksuite_editor::directory::EditorDocMode::Page,
+            None,
+            1_000,
+        )?;
+        let mut prepared =
+            ImportedDoc::from_markdown("Overwrite Attempt", "Body")?.prepare(2_000)?;
+        prepared.meta.id = existing.id.as_str().to_owned();
+
+        let err = PreparedDoc::save_batch(std::slice::from_ref(&prepared), &mut session, 2_000)
+            .expect_err("colliding doc id must be rejected");
+        assert!(err.to_string().contains("already in use"));
+
+        let pages = session
+            .directory()
+            .lock_directory()
+            .db()
+            .root()
+            .list_pages()?;
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].id, existing.id.as_str());
+        assert_eq!(pages[0].title, "Original Page");
         Ok(())
     }
 }

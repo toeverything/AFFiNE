@@ -237,36 +237,52 @@ fn choose_destination(
     async move { picked.await.unwrap_or(Ok(None)) }
 }
 
+pub(crate) fn save_file_bytes(
+    suggested_name: &str,
+    bytes: Vec<u8>,
+    cx: &mut App,
+) -> ui::Task<Result<crate::contributions::SaveFileOutcome, String>> {
+    let name = suggested_name.to_owned();
+    let picked = choose_destination(&name, cx);
+    cx.spawn(async move |cx| {
+        let path = match picked.await {
+            Ok(Some(path)) => path,
+            Ok(None) => return Ok(crate::contributions::SaveFileOutcome::Cancelled),
+            Err(error) => return Err(format!("{error:#}")),
+        };
+        cx.background_executor()
+            .spawn(async move {
+                write_atomic(&path, &bytes)
+                    .with_context(|| format!("Cannot write {name}."))
+                    .map_err(|error| format!("{error:#}"))
+            })
+            .await?;
+        Ok(crate::contributions::SaveFileOutcome::Saved)
+    })
+}
+
 pub(crate) fn save_blob(
     blob: DownloadedBlob,
     origin: DownloadOrigin,
     editor: ui::WeakEntity<PlaygroundView>,
     cx: &mut App,
 ) -> ui::Task<bool> {
-    let picked = choose_destination(&blob.filename, cx);
-    cx.spawn(async move |cx| {
-        let result = match picked.await {
-            Ok(Some(path)) => {
-                cx.background_executor()
-                    .spawn(async move {
-                        write_atomic(&path, &blob.bytes)
-                            .with_context(|| format!("Cannot write {}.", blob.filename))
-                    })
-                    .await
-            }
-            Ok(None) => return false,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
+    let task = save_file_bytes(&blob.filename, blob.bytes, cx);
+    cx.spawn(async move |cx| match task.await {
+        Ok(crate::contributions::SaveFileOutcome::Saved) => true,
+        Ok(
+            crate::contributions::SaveFileOutcome::Cancelled
+            | crate::contributions::SaveFileOutcome::Unsupported,
+        ) => false,
+        Err(error) => {
             let _ = editor.update_in(cx, |view, window, cx| {
                 if view.download_origin() == origin {
                     let title = affine_i18n::Key::DocExportExportFailed.t(view.locale());
-                    show_error(title, error, window, cx);
+                    show_error(title, anyhow::anyhow!(error), window, cx);
                 }
             });
-            return false;
+            false
         }
-        true
     })
 }
 

@@ -1,4 +1,4 @@
-//! Read-only workspace document directory handle for contributed views.
+//! Workspace document directory handle for contributed views.
 
 use std::{
     cell::RefCell,
@@ -13,7 +13,7 @@ use blocksuite_editor::directory::{
     DocQueryRequest, EditorDocId, EditorDocMode, EditorDocSummary, InMemoryDocDirectory,
     WorkspaceDocDirectory,
 };
-use ui::{App, WeakEntity};
+use ui::{App, Context, WeakEntity};
 
 use super::{DocScope, LivePanes};
 use crate::{
@@ -74,11 +74,12 @@ pub(super) struct LiveDirectory {
     cloud_session: Option<Arc<Mutex<WorkspaceSession>>>,
 }
 
-/// Read-only handle to the documents shown in the active workspace's document picker.
+/// Scoped handle to the documents of the active workspace.
 ///
 /// Queries are scoped to [`DocScope`] and return an empty list when the scope names another
-/// workspace or account, or when the account or workspace is sealed or signed out. No write
-/// operations are exposed.
+/// workspace or account, or when the account or workspace is sealed or signed out. Document
+/// creation through [`Self::create_doc_with_markdown`] enforces the same scope, render, and
+/// workspace writability guards.
 #[derive(Clone)]
 pub struct ShellDocDirectory {
     shell: WeakEntity<DesktopShellView>,
@@ -258,6 +259,30 @@ impl ShellDocDirectory {
     pub fn is_doc_synced(&self, scope: &DocScope, doc_id: &str, cx: &App) -> bool {
         self.doc_sync_status(scope, doc_id, cx) == DocSyncStatus::Synced
     }
+
+    /// Atomically create a new Page document in `scope`'s active workspace with `title` and
+    /// Markdown `markdown` body, returning the new `doc_id` without changing the active route.
+    ///
+    /// Rejects calls during render, calls targeting an inactive or inaccessible workspace scope,
+    /// read-only or write-fenced workspaces, and invalid Markdown payloads without leaving a
+    /// partial document in the store.
+    pub fn create_doc_with_markdown(
+        &self,
+        scope: &DocScope,
+        title: &str,
+        markdown: &str,
+        cx: &mut App,
+    ) -> Result<String, String> {
+        if self.live.borrow().rendering.get() || ui::draw_in_progress() {
+            return Err("Cannot create a document while rendering.".into());
+        }
+        let Some(entity) = self.shell.upgrade() else {
+            return Err("The shell is no longer available.".into());
+        };
+        entity.update(cx, |shell, cx| {
+            shell.create_doc_with_markdown(scope, title, markdown, cx)
+        })
+    }
 }
 
 fn eval_cloud_doc_sync_status(session: &Mutex<WorkspaceSession>, doc_id: &str) -> DocSyncStatus {
@@ -292,6 +317,36 @@ impl DesktopShellView {
         }
         let views = self.state.store.views();
         selectable_docs(&self.state.store, &views).collect()
+    }
+
+    pub(super) fn create_doc_with_markdown(
+        &mut self,
+        scope: &DocScope,
+        title: &str,
+        markdown: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        if !self.directory_scope_is_accessible(scope) {
+            return Err("The target workspace is not active or accessible.".into());
+        }
+        if self.is_workspace_readonly() {
+            return Err("This workspace is read-only.".into());
+        }
+        self.check_import_workspace()
+            .map_err(|error| format!("{error:#}"))?;
+        let doc = crate::import_export::ImportedDoc::from_markdown(title, markdown)
+            .map_err(|error| format!("{error:#}"))?;
+        self.sync_editors(cx);
+        let now_ms = self.state.logical_clock_ms.saturating_add(10);
+        let id = doc
+            .install(&mut self.state.store, now_ms)
+            .map_err(|error| format!("{error:#}"))?;
+        self.state.logical_clock_ms = now_ms;
+        self.flush_persistence();
+        self.sync_editors(cx);
+        self.sync_live_directory();
+        cx.notify();
+        Ok(id)
     }
 
     pub(super) fn read_doc_sync_status(&self, scope: &DocScope, doc_id: &str) -> DocSyncStatus {
@@ -924,5 +979,594 @@ mod tests {
             );
         }
         dir.live.borrow().rendering.set(false);
+    }
+
+    #[test]
+    fn create_doc_with_markdown_writes_title_and_blocks_without_navigating() {
+        use blocksuite_playground_doc::{
+            read::BlockContent,
+            schema::{ListType, ParagraphType},
+        };
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, nav, scope, initial_route) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let slots = WindowContributions { shell };
+                    let dir = slots.doc_directory();
+                    let nav = slots.navigation();
+                    let scope = shell.doc_scope("");
+                    let route = shell.state.split.active().active_route().clone();
+                    (dir, nav, scope, route)
+                })
+                .unwrap()
+        });
+
+        let cases = [
+            (
+                "normal",
+                "Meeting Notes",
+                "First paragraph\n\nSecond paragraph",
+                "Meeting Notes",
+                vec!["First paragraph", "Second paragraph"],
+            ),
+            ("empty title and empty markdown", "", "", "", vec![""]),
+            (
+                "explicit title preserves leading h1",
+                "Explicit Title",
+                "# Section One\n\nBody text",
+                "Explicit Title",
+                vec!["Section One", "Body text"],
+            ),
+            (
+                "rich markdown blocks",
+                "Technical Spec",
+                "## Heading Two\n\n- Bullet item\n- [x] Done item\n\n```rust\nfn answer() -> u32 { 42 }\n```\n\nSee [AFFiNE](https://affine.pro).",
+                "Technical Spec",
+                vec![
+                    "Heading Two",
+                    "Bullet item",
+                    "Done item",
+                    "fn answer() -> u32 { 42 }",
+                    "See AFFiNE.",
+                ],
+            ),
+        ];
+
+        let mut last_doc_id = String::new();
+        for (label, title, markdown, expected_title, expected_texts) in cases {
+            let doc_id = app
+                .update(|cx| dir.create_doc_with_markdown(&scope, title, markdown, cx))
+                .unwrap_or_else(|err| panic!("{label}: expected Ok, got Err({err})"));
+            assert!(!doc_id.is_empty(), "{label}");
+            last_doc_id = doc_id.clone();
+
+            app.update(|cx| {
+                // Directory lists the newly created doc immediately without waiting for a frame.
+                let listed = dir.list_docs(&scope, cx);
+                let listed_entry = listed
+                    .iter()
+                    .find(|entry| entry.doc_id == doc_id)
+                    .unwrap_or_else(|| panic!("{label}: doc missing from directory"));
+                assert_eq!(listed_entry.title, expected_title, "{label}");
+                assert_eq!(listed_entry.primary_mode, DocViewMode::Page, "{label}");
+
+                handle
+                    .update(cx, |shell, _, _| {
+                        // Creating does not force navigation away from the current route.
+                        assert_eq!(
+                            shell.state.split.active().active_route(),
+                            &initial_route,
+                            "{label}"
+                        );
+                        let entry = shell.state.store.get_doc(&doc_id).expect("stored doc");
+                        assert_eq!(entry.meta.title, expected_title, "{label}");
+                        let snapshot = entry.snapshot();
+                        assert_eq!(snapshot.title(), expected_title, "{label}");
+                        let root = snapshot.root.as_ref().expect("page root");
+                        let note = root
+                            .children
+                            .iter()
+                            .find(|node| node.id == entry.note_id)
+                            .expect("note block");
+                        let actual_texts: Vec<String> = note
+                            .children
+                            .iter()
+                            .map(|node| match &node.content {
+                                BlockContent::Paragraph { text, .. }
+                                | BlockContent::List { text, .. } => text.plain.clone(),
+                                BlockContent::Code { text, .. } => text.clone(),
+                                other => format!("{other:?}"),
+                            })
+                            .collect();
+                        assert_eq!(actual_texts, expected_texts, "{label}");
+
+                        if label == "rich markdown blocks" {
+                            assert!(matches!(
+                                &note.children[0].content,
+                                BlockContent::Paragraph {
+                                    kind: ParagraphType::H2,
+                                    ..
+                                }
+                            ));
+                            assert!(matches!(
+                                &note.children[1].content,
+                                BlockContent::List {
+                                    kind: ListType::Bulleted,
+                                    ..
+                                }
+                            ));
+                            assert!(matches!(
+                                &note.children[2].content,
+                                BlockContent::List {
+                                    kind: ListType::Todo,
+                                    checked: true,
+                                    ..
+                                }
+                            ));
+                            assert!(matches!(
+                                &note.children[3].content,
+                                BlockContent::Code { language, .. } if language == "rust"
+                            ));
+                            if let BlockContent::Paragraph { text, .. } = &note.children[4].content
+                            {
+                                assert!(
+                                    text.delta.iter().any(|op| matches!(
+                                        op,
+                                        y_octo::TextDeltaOp::Insert {
+                                            format: Some(attrs),
+                                            ..
+                                        } if attrs.get("link")
+                                            == Some(&y_octo::Any::String(
+                                                "https://affine.pro".into()
+                                            ))
+                                    )),
+                                    "expected link attribute on AFFiNE delta op"
+                                );
+                            } else {
+                                panic!("expected paragraph with link");
+                            }
+                        }
+                    })
+                    .unwrap();
+            });
+        }
+
+        // Caller can open the created document explicitly through ShellNavigation.
+        assert!(app.update(|cx| nav.open_doc(&last_doc_id, cx)));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert_eq!(
+                        shell.state.split.active().active_route(),
+                        &crate::DesktopRoute::Doc(last_doc_id.clone())
+                    );
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn create_doc_with_markdown_rejects_readonly_bad_scope_render_and_invalid_markdown_atomically()
+    {
+        use affine_store::{
+            sqlite::SqliteDocStorage,
+            workspace_db::{LOCAL_USER_ID, PageIdSource, WorkspaceDb},
+        };
+        use blocksuite_playground_doc::client_id_from_seed;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, active_scope) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                    )
+                })
+                .unwrap()
+        });
+
+        let doc_count = |app: &ui::ApplicationHandle| {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| shell.state.store.docs.len())
+                    .unwrap()
+            })
+        };
+        let before_count = doc_count(&app);
+
+        // 1. Foreign workspace scope rejected.
+        let mut wrong_scope = active_scope.clone();
+        wrong_scope.workspace_id = "other-workspace".into();
+        assert!(
+            app.update(|cx| dir.create_doc_with_markdown(&wrong_scope, "Title", "Body", cx))
+                .is_err()
+        );
+        assert_eq!(doc_count(&app), before_count);
+
+        // 2. Render re-entrancy rejected.
+        dir.live.borrow().rendering.set(true);
+        assert!(
+            app.update(|cx| dir.create_doc_with_markdown(&active_scope, "Title", "Body", cx))
+                .is_err()
+        );
+        dir.live.borrow().rendering.set(false);
+        assert_eq!(doc_count(&app), before_count);
+
+        // 3. Invalid Markdown (nesting depth exceeds MAX_BLOCK_DEPTH) rejected atomically.
+        let deep_markdown = (0..=blocksuite_playground_doc::read::MAX_BLOCK_DEPTH)
+            .map(|depth| format!("{}- level {depth}", "  ".repeat(depth)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            app.update(|cx| dir.create_doc_with_markdown(
+                &active_scope,
+                "Deep",
+                &deep_markdown,
+                cx
+            ))
+            .is_err()
+        );
+        assert_eq!(doc_count(&app), before_count);
+
+        // 4. Read-only cloud workspace rejected atomically.
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse("https://ro.example").unwrap(),
+            user_id: "reader".into(),
+        };
+        let cloud_scope = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let ws_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let sess = WorkspaceSession::new(
+                        "remote-ro",
+                        "reader",
+                        1,
+                        HostKind::Native,
+                        "ro-test",
+                        "https://ro.example",
+                        1,
+                    )
+                    .unwrap();
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-ro".into(),
+                                name: "ReadOnly Cloud".into(),
+                                read_only: true,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell
+                        .cloud
+                        .mounted_keys
+                        .insert((account.clone(), "remote-ro".into()), ws_id.clone());
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-ro".into(),
+                        shell_id: ws_id,
+                        session: Arc::new(Mutex::new(sess)),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    shell.doc_scope("")
+                })
+                .unwrap()
+        });
+        assert!(
+            app.update(|cx| dir.create_doc_with_markdown(&cloud_scope, "Blocked", "Body", cx))
+                .is_err()
+        );
+        assert_eq!(doc_count(&app), before_count);
+
+        // 5. Read-only SQLite workspace rejected atomically.
+        let temp_dir =
+            std::env::temp_dir().join(format!("affine-doc-dir-ro-sqlite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("ro.affine");
+        let mut ws_db = WorkspaceDb::new("ws-ro-sqlite", LOCAL_USER_ID, client_id_from_seed(77));
+        ws_db.initialize_meta().unwrap();
+        ws_db
+            .create_page(PageIdSource::Explicit("doc-existing"), "Existing", 1_000)
+            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let storage = SqliteDocStorage::new(db_path.to_string_lossy().into_owned());
+            storage.connect().await.unwrap();
+            storage.set_space_id("ws-ro-sqlite").await.unwrap();
+            storage
+                .push_update(
+                    "ws-ro-sqlite",
+                    ws_db.root().encode_update_v1().unwrap(),
+                    1_000,
+                )
+                .await
+                .unwrap();
+            storage.checkpoint().await.unwrap();
+            storage.close().await;
+        });
+        let (ro_store, _) = DesktopDocStore::open_sqlite_file(&db_path).unwrap();
+        assert!(ro_store.is_readonly_sqlite());
+        let ro_state =
+            DesktopAppState::from_doc_store_in_memory(ro_store, ThemeMode::Light, "2026-12-02");
+        let (_, ro_app, ro_handle, _) = open_test_shell(ro_state, 1280, 800);
+        let (ro_dir, ro_scope, ro_before) = ro_app.update(|cx| {
+            ro_handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                        shell.state.store.docs.len(),
+                    )
+                })
+                .unwrap()
+        });
+        assert!(
+            ro_app
+                .update(|cx| ro_dir.create_doc_with_markdown(&ro_scope, "Blocked", "Body", cx))
+                .is_err()
+        );
+        let ro_after = ro_app.update(|cx| {
+            ro_handle
+                .update(cx, |shell, _, _| shell.state.store.docs.len())
+                .unwrap()
+        });
+        assert_eq!(ro_after, ro_before);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn create_doc_with_markdown_rolls_back_bound_session_on_push_failure_and_preserves_existing_docs()
+     {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use affine_client::{SqliteWorkspaceStore, remote::RemoteError};
+        use affine_store::address::{DocRoute, WorkspaceResource};
+
+        struct FaultPeer {
+            fail_on_page_push: Arc<AtomicBool>,
+            push_count: Arc<AtomicUsize>,
+        }
+
+        impl DocumentPeer for FaultPeer {
+            fn state(&self) -> PeerSyncState {
+                PeerSyncState::Ready
+            }
+            fn pending_pushes(&self) -> usize {
+                0
+            }
+            fn load(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn diff(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn push(&mut self, update: PushUpdate, _: i64) -> RemoteResult<()> {
+                self.push_count.fetch_add(1, Ordering::Relaxed);
+                // Reject page pushes while fault is armed, so root metadata write succeeds first
+                // and `merge_local_doc_update` fails afterwards.
+                if self.fail_on_page_push.load(Ordering::Relaxed)
+                    && matches!(
+                        update.address.route,
+                        DocRoute::Workspace {
+                            resource: WorkspaceResource::Page(_),
+                            ..
+                        }
+                    )
+                {
+                    return Err(RemoteError::TransientNetwork);
+                }
+                Ok(())
+            }
+            fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn discard(&mut self, _: &DocAddress) {}
+            fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+                Vec::new()
+            }
+            fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+                None
+            }
+        }
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "affine-doc-dir-bound-rollback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let ws_id = state.store.active_workspace().id.clone();
+        let fail_on_page_push = Arc::new(AtomicBool::new(true));
+        let push_count = Arc::new(AtomicUsize::new(0));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (mut session, existing_id) = rt.block_on(async {
+            let sqlite = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let mut session = sqlite
+                .load_workspace_session(
+                    "tester",
+                    101,
+                    HostKind::Native,
+                    "rollback-test",
+                    "https://app.affine.pro",
+                    1_000,
+                )
+                .await
+                .unwrap();
+            let (existing_summary, existing_updates) = session
+                .create_document("Existing Doc", EditorDocMode::Page, None, 1_000)
+                .unwrap();
+            session.enqueue_pending_persist_updates(existing_updates);
+            sqlite
+                .flush_session_mutations(&mut session, None, 1_000)
+                .await
+                .unwrap();
+            sqlite.close().await;
+            (session, existing_summary.id.as_str().to_owned())
+        });
+        let loaded_before = session.loaded_doc_count();
+        session
+            .bind_document_peer(Box::new(FaultPeer {
+                fail_on_page_push: Arc::clone(&fail_on_page_push),
+                push_count: Arc::clone(&push_count),
+            }))
+            .unwrap();
+        let shared_session = Arc::new(Mutex::new(session));
+        state
+            .store
+            .bind_writer(crate::doc_store::SessionWriter::new(
+                ws_id.clone(),
+                Arc::clone(&shared_session),
+                PendingUpdates::default(),
+                1_000,
+            ));
+
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (dir, scope) = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    (
+                        WindowContributions { shell }.doc_directory(),
+                        shell.doc_scope(""),
+                    )
+                })
+                .unwrap()
+        });
+
+        // 1. First attempt fails during page push: rollback must leave 0 orphan docs in root,
+        //    loaded docs, and SQLite after flush + cold reopen, while keeping `existing_id`.
+        let err = app
+            .update(|cx| dir.create_doc_with_markdown(&scope, "Should Roll Back", "Body", cx))
+            .expect_err("fault-injected page push must fail");
+        assert!(!err.is_empty());
+
+        {
+            let mut guard = shared_session.lock().unwrap();
+            let root_pages = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(root_pages.len(), 1, "no orphan page in session root");
+            assert_eq!(root_pages[0].id, existing_id);
+            assert_eq!(
+                guard.loaded_doc_count(),
+                loaded_before,
+                "no orphan loaded page in session"
+            );
+            rt.block_on(async {
+                let store = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                    .await
+                    .unwrap();
+                store
+                    .flush_session_mutations(&mut guard, None, 2_000)
+                    .await
+                    .unwrap();
+                store.close().await;
+            });
+        }
+
+        // Cold reopen from SQLite confirms 0 orphan pages survived persistence.
+        rt.block_on(async {
+            let reopened = SqliteWorkspaceStore::open(&temp_dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let loaded = reopened
+                .load_workspace_session(
+                    "tester",
+                    102,
+                    HostKind::Native,
+                    "reopen",
+                    "https://app.affine.pro",
+                    2_000,
+                )
+                .await
+                .unwrap();
+            let pages = loaded
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(pages.len(), 1, "cold reopen must see 0 orphan pages");
+            assert_eq!(pages[0].id, existing_id);
+            reopened.close().await;
+        });
+
+        // 2. Disarm fault and retry: creates exactly 1 new document beside `existing_id`.
+        fail_on_page_push.store(false, Ordering::Relaxed);
+        let created_id = app
+            .update(|cx| dir.create_doc_with_markdown(&scope, "Recovered Doc", "Hello world", cx))
+            .expect("retry after peer recovery must succeed");
+        assert_ne!(created_id, existing_id);
+
+        {
+            let guard = shared_session.lock().unwrap();
+            let pages = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap();
+            assert_eq!(pages.len(), 2, "retry must create exactly one new document");
+            assert!(pages.iter().any(|p| p.id == existing_id));
+            assert!(
+                pages
+                    .iter()
+                    .any(|p| p.id == created_id && p.title == "Recovered Doc")
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

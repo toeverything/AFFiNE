@@ -89,6 +89,14 @@ pub(crate) fn deliver(
     }
 }
 
+pub(crate) fn save_file_bytes(
+    _suggested_name: &str,
+    _bytes: Vec<u8>,
+    _cx: &mut App,
+) -> ui::Task<Result<crate::contributions::SaveFileOutcome, String>> {
+    ui::Task::ready(Ok(crate::contributions::SaveFileOutcome::Unsupported))
+}
+
 fn message(error: JsValue) -> String {
     error
         .as_string()

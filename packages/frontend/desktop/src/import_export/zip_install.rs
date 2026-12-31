@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use affine_client::ClientError;
 use anyhow::{Context as _, Result, ensure};
 
 use super::{
@@ -165,31 +164,7 @@ pub(super) fn commit_validated_zip_import(
             .map(|(key, blob)| (key, Arc::new(blob.bytes))),
     );
     let bound = if let Some(result) = store.with_session_mirroring(now_ms, |session| {
-        for doc in &docs {
-            let root = session.directory().lock_directory();
-            let existing = root
-                .db()
-                .root()
-                .get_page(&doc.meta.id)
-                .map_err(|error| ClientError::Store(error.to_string()))?;
-            if existing.is_some() {
-                return Err(ClientError::Store(
-                    "The document ID is already in use.".into(),
-                ));
-            }
-        }
-        super::portable::apply_batch(
-            session,
-            &docs,
-            |session, doc| doc.save(session, now_ms).map_err(Into::into),
-            |session, doc| {
-                session
-                    .delete_document_permanently(&doc.meta.id, now_ms)
-                    .map(|_| ())
-                    .map_err(Into::into)
-            },
-        )
-        .map_err(|error| ClientError::Store(format!("{error:#}")))?;
+        super::PreparedDoc::save_batch(&docs, session, now_ms)?;
         if media == MediaTarget::Cloud {
             for (key, bytes) in &blobs {
                 let mime = image_mime::sniff(bytes).unwrap_or("application/octet-stream");
