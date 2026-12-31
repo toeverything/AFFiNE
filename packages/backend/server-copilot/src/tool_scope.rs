@@ -80,6 +80,8 @@ pub(super) fn normalize_tool_name(raw: &str) -> Option<&'static str> {
   match raw.trim() {
     "doc_read" | "docRead" => Some("doc_read"),
     "doc_search" | "docSearch" => Some("doc_search"),
+    "doc_compose" | "docCompose" => Some("doc_compose"),
+    "code_artifact" | "codeArtifact" => Some("code_artifact"),
     "artifact_read" | "artifactRead" => Some("artifact_read"),
     "artifact_search" | "artifactSearch" => Some("artifact_search"),
     "frontend_get_editor_state" | "frontendGetEditorState" => Some("frontend_get_editor_state"),
@@ -218,4 +220,66 @@ pub async fn resolve_tool_scope(
     query,
     false,
   ))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::{collections::BTreeMap, sync::Arc};
+
+  use serde_json::json;
+  use server_spi::{CommunityCopilotPolicySpi, CommunityQuotaGate};
+  use server_types::DeploymentMode;
+
+  use super::{CopilotRuntime, load_prompt_configured_tools, resolve_tool_scope_sync};
+
+  #[test]
+  fn artifact_tools_follow_builtin_chat_and_explicit_scope() {
+    let runtime = CopilotRuntime::new(
+      Arc::new(CommunityCopilotPolicySpi),
+      Arc::new(CommunityQuotaGate),
+      "test-root-secret-32-bytes-minimum!!",
+      DeploymentMode::Selfhosted,
+      Default::default(),
+    )
+    .unwrap();
+    let chat = "Chat With AFFiNE AI";
+    let query = BTreeMap::from([(
+      "toolsConfig".to_owned(),
+      r#"{"searchWorkspace":false,"readingDocs":false}"#.to_owned(),
+    )]);
+    for (prompt, params, has_doc, expected) in [
+      (chat, None, false, &["code_artifact", "doc_compose"][..]),
+      (
+        chat,
+        Some(json!({"tools": ["docCompose", "doc_compose"]})),
+        true,
+        &["doc_compose"],
+      ),
+      (
+        chat,
+        Some(json!({"enabledTools": ["codeArtifact", "code_artifact"]})),
+        false,
+        &["code_artifact"],
+      ),
+      (chat, Some(json!({"tools": []})), true, &[]),
+      (
+        "Write an article about this",
+        Some(json!({"tools": ["docCompose", "codeArtifact"]})),
+        true,
+        &[],
+      ),
+    ] {
+      let mut tools = resolve_tool_scope_sync(
+        prompt,
+        load_prompt_configured_tools(&runtime, prompt),
+        None,
+        params.as_ref(),
+        &query,
+        has_doc,
+      )
+      .enabled_tools;
+      tools.sort();
+      assert_eq!(tools, expected, "{prompt}: {params:?}");
+    }
+  }
 }

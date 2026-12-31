@@ -11,7 +11,7 @@ use super::{
   build_upstream_http_client, build_upstream_request_with_tools,
   protocol::TokenUsage,
   resolve_protocol, sanitize_byok_error,
-  tool_exec::{ToolExecContext, execute_copilot_tool},
+  tool_exec::{ToolExecContext, execute_copilot_tool_with_target},
   tool_loop::{
     MAX_STREAM_OBJECTS, MAX_TOOL_ROUNDS, MAX_TOTAL_TOOL_CALLS, TextStreamCalloutState, ToolLoopFootnotes,
     V2StreamParams, apply_final_tool_calls, apply_reasoning_chunk, apply_text_chunk, copilot_tool_definitions,
@@ -270,7 +270,14 @@ pub(super) async fn run_v2_upstream_stream(
           break;
         }
       }
-      let output = execute_copilot_tool(&runtime, &exec_ctx, call).await;
+      let (output, usage) = tokio::select! {
+        () = tx.closed() => {
+          aborted = true;
+          break;
+        }
+        result = execute_copilot_tool_with_target(&runtime, &exec_ctx, Some(&params.target), call) => result,
+      };
+      total_usage.accumulate_round(usage);
       footnotes.record_tool_result(&call.name, &output);
       if matches!(params.mode, StreamMode::Object) {
         if stream_objects.len() >= MAX_STREAM_OBJECTS {

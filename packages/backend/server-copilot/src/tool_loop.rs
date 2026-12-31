@@ -68,6 +68,38 @@ pub fn copilot_tool_definitions(enabled_tools: &[String]) -> Vec<Value> {
     json!({
       "type": "function",
       "function": {
+        "name": "doc_compose",
+        "description": "Write a new document with markdown content. This tool creates structured markdown content for documents including titles, sections, and formatting.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": { "type": "string", "description": "The title of the document" },
+            "userPrompt": { "type": "string", "description": "The user description of the document, will be used to generate the document" },
+          },
+          "required": ["title", "userPrompt"]
+        }
+      }
+    }),
+    json!({
+      "type": "function",
+      "function": {
+        "name": "code_artifact",
+        "description": "Generate a single-file HTML snippet (with inline <style> and <script>) that accomplishes the requested functionality. The final HTML should be runnable when saved as an .html file and opened in a browser. Do NOT reference external resources (CSS, JS, images) except through data URIs.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": { "type": "string", "description": "The title of the HTML page" },
+            "userPrompt": { "type": "string", "description": "The user description of the code artifact, will be used to generate the code artifact" },
+          },
+          "required": ["title", "userPrompt"]
+        }
+      }
+    }),
+    json!({
+      "type": "function",
+      "function": {
         "name": "artifact_read",
         "description": "Read an indexed workspace artifact by artifact_id.",
         "parameters": {
@@ -356,4 +388,72 @@ pub(super) fn apply_final_tool_calls(
     }
   }
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{copilot_tool_definitions, json, merge_stream_objects};
+
+  #[test]
+  fn artifact_tool_definitions_require_title_and_user_prompt() {
+    for (name, title, prompt) in [
+      (
+        "doc_compose",
+        "The title of the document",
+        "The user description of the document, will be used to generate the document",
+      ),
+      (
+        "code_artifact",
+        "The title of the HTML page",
+        "The user description of the code artifact, will be used to generate the code artifact",
+      ),
+    ] {
+      let tools = copilot_tool_definitions(&[name.to_owned()]);
+      assert_eq!(tools.len(), 1);
+      let def = &tools[0];
+      assert_eq!(def["type"], "function");
+      assert_eq!(def["function"]["name"], name);
+      assert_eq!(
+        def["function"]["parameters"],
+        json!({
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": {"type": "string", "description": title},
+            "userPrompt": {"type": "string", "description": prompt},
+          },
+          "required": ["title", "userPrompt"],
+        }),
+      );
+    }
+  }
+
+  #[test]
+  fn merge_stream_objects_keeps_artifact_results_in_call_order() {
+    for (name, result) in [
+      (
+        "doc_compose",
+        json!({"title": "Article", "markdown": "# Title", "wordCount": 2}),
+      ),
+      (
+        "code_artifact",
+        json!({"title": "Page", "html": "<p>Hi</p>", "size": 9}),
+      ),
+    ] {
+      let call = json!({
+        "type": "tool-call",
+        "toolCallId": "artifact",
+        "toolName": name,
+        "args": {"title": result["title"], "userPrompt": "Create an example"},
+      });
+      let mut finished = call.clone();
+      finished["type"] = json!("tool-result");
+      finished["result"] = result;
+      let delta = json!({"type": "text-delta", "textDelta": "Artifact ready."});
+      assert_eq!(
+        merge_stream_objects(vec![call, delta.clone(), finished.clone()]),
+        [finished, delta],
+      );
+    }
+  }
 }
