@@ -262,7 +262,9 @@ impl MobileShellView {
             self.state.cloud.clear_pending_sign_out_prompt();
             self.state.close_sheet(now_ms);
         } else {
-            self.state.cloud.sign_out_error = Some("Server port is not connected.".to_string());
+            let locale = self.state.locale();
+            self.state.cloud.sign_out_error =
+                Some(Key::CloudSignInServerError.t(locale).to_owned());
         }
     }
 
@@ -315,7 +317,9 @@ impl MobileShellView {
         let all_devices = kind == PendingSignOutKind::RevokeAllDevices;
         let locale = self.state.locale();
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_out_error = Some("Server port is not connected.".to_string());
+            let locale = self.state.locale();
+            self.state.cloud.sign_out_error =
+                Some(Key::CloudSignInServerError.t(locale).to_owned());
             return;
         };
         if self.state.cloud.session_epoch_for(&scope) != expected_epoch {
@@ -340,14 +344,14 @@ impl MobileShellView {
             return;
         }
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
-            self.state.cloud.sign_out_error =
-                Some("Another account operation is in progress. Please try again.".to_string());
+            let locale = self.state.locale();
+            self.state.cloud.sign_out_error = Some(Key::SettingsCloudErrBusy.t(locale).to_owned());
             return;
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
-            self.state.cloud.sign_out_error =
-                Some("Another account operation is in progress. Please try again.".to_string());
+            let locale = self.state.locale();
+            self.state.cloud.sign_out_error = Some(Key::SettingsCloudErrBusy.t(locale).to_owned());
             return;
         };
         // Only clear the prompt state once the async request actually owns the host.
@@ -362,7 +366,7 @@ impl MobileShellView {
                 Err(String),
             }
             let outcome = match checkout.as_mut().and_then(|h| h.session_and_vault()) {
-                None => RevokeOutcome::Err("Server port is not connected.".to_string()),
+                None => RevokeOutcome::Err(Key::CloudSignInServerError.t(locale).to_owned()),
                 Some((port, vault)) => {
                     let initial = if all_devices {
                         auth.revoke_all_sessions(vault, port, &scope, pending_count, choice)
@@ -404,9 +408,9 @@ impl MobileShellView {
                                     let _ = view.update(cx, |shell, cx| {
                                         shell.state.cloud.return_auth(auth);
                                         shell.state.cloud.finish_cloud_request(req_gen);
+                                        let locale = shell.state.locale();
                                         shell.state.cloud.sign_out_error = Some(
-                                            "Failed to collect local workspace copy before sign-out."
-                                                .to_string(),
+                                            Key::CloudDialogLocalCopyFailed.t(locale).to_owned(),
                                         );
                                         cx.notify();
                                     });
@@ -417,7 +421,7 @@ impl MobileShellView {
                                 match checkout.as_mut() {
                                     Some(host) => host.persist_local_copy(&scope, &copies).await,
                                     None => {
-                                        Err("Local copy host is not connected.".to_string())
+                                        Err(Key::CloudDialogLocalCopyFailed.t(locale).to_owned())
                                     }
                                 }
                             } else {
@@ -432,20 +436,16 @@ impl MobileShellView {
                                     let new_pending = view
                                         .update(cx, |shell, _| {
                                             if should_save && !already_persisted {
-                                                shell.state.cloud.saved_local_copy_cache =
-                                                    Some((
-                                                        scope.clone(),
-                                                        pre_fp.clone(),
-                                                        copies.clone(),
-                                                    ));
+                                                shell.state.cloud.saved_local_copy_cache = Some((
+                                                    scope.clone(),
+                                                    pre_fp.clone(),
+                                                    copies.clone(),
+                                                ));
                                             }
                                             let post_fp =
                                                 scope_edit_fingerprint(&shell.state, &scope);
                                             if post_fp != pre_fp {
-                                                shell
-                                                    .state
-                                                    .pending_updates_for_scope(&scope)
-                                                    .max(1)
+                                                shell.state.pending_updates_for_scope(&scope).max(1)
                                             } else {
                                                 0
                                             }
@@ -455,7 +455,7 @@ impl MobileShellView {
                                         None => {
                                             auth.cancel_pending_sign_out(&scope);
                                             RevokeOutcome::Err(
-                                                "Server port is not connected.".to_string(),
+                                                Key::CloudSignInServerError.t(locale).to_owned(),
                                             )
                                         }
                                         Some((port, vault)) => {
@@ -478,23 +478,19 @@ impl MobileShellView {
                                             };
                                             match completed {
                                                 Ok(
-                                                    progress @ SignOutProgress::SignedOut {
-                                                        ..
-                                                    },
+                                                    progress @ SignOutProgress::SignedOut { .. },
                                                 ) => RevokeOutcome::LocalCopiesSavedThenSignedOut(
                                                     copies, progress,
                                                 ),
-                                                Ok(progress) => {
-                                                    RevokeOutcome::Progress(progress)
-                                                }
-                                                Err(err) => RevokeOutcome::Err(
-                                                    format_revoke_auth_error(
+                                                Ok(progress) => RevokeOutcome::Progress(progress),
+                                                Err(err) => {
+                                                    RevokeOutcome::Err(format_revoke_auth_error(
                                                         &err,
                                                         now_ms as i64,
                                                         locale,
                                                         all_devices,
-                                                    ),
-                                                ),
+                                                    ))
+                                                }
                                             }
                                         }
                                     }
@@ -574,11 +570,10 @@ impl MobileShellView {
                         shell.state.cloud.sign_out_error = Some(msg);
                         if pending_count > 0 || cleanup_pending {
                             shell.state.cloud.pending_sign_out_scope = Some(scope);
-                            shell.state.cloud.pending_sign_out_guard = Some(
-                                affine_client::AuthCoordinator::sign_out_guard(
+                            shell.state.cloud.pending_sign_out_guard =
+                                Some(affine_client::AuthCoordinator::sign_out_guard(
                                     pending_count.max(1),
-                                ),
-                            );
+                                ));
                             shell.state.cloud.pending_sign_out_kind = kind;
                             shell.state.cloud.pending_sign_out_epoch = expected_epoch;
                         }
@@ -612,7 +607,7 @@ impl MobileShellView {
             let mut err_msg = None;
             let mut revoked = false;
             match checkout.as_mut() {
-                None => err_msg = Some("Server port is not connected.".to_string()),
+                None => err_msg = Some(Key::CloudSignInServerError.t(locale).to_owned()),
                 Some(host) => match host.revoke_account_session(&scope, &session_id).await {
                     Ok(()) => revoked = true,
                     Err(err) => {

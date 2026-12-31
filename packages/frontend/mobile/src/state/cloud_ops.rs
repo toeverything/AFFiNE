@@ -419,10 +419,10 @@ impl MobileAppState {
         }
         self.cloud.sign_in_flow = None;
         if self.cloud.ensure_sign_in_flow().is_none() {
-            return Err("missing server".to_string());
+            return Err(Key::CloudSignInSelectServer.t(self.locale()).to_owned());
         }
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
-            return Err("missing server".to_string());
+            return Err(Key::CloudSignInSelectServer.t(self.locale()).to_owned());
         };
         let res = flow.submit_email(port, &email, now_ms).await;
         let next_field = match flow.step() {
@@ -470,7 +470,7 @@ impl MobileAppState {
         now_ms: i64,
     ) -> Result<(), String> {
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
-            return Err("no active sign-in flow".to_string());
+            return Err(Key::CloudSignInSignInFailed.t(self.locale()).to_owned());
         };
         let res = flow.request_code(port, now_ms).await;
         self.cloud.sign_in_flow = Some(flow);
@@ -483,7 +483,7 @@ impl MobileAppState {
         now_ms: i64,
     ) -> Result<(), String> {
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
-            return Err("no active sign-in flow".to_string());
+            return Err(Key::CloudSignInSignInFailed.t(self.locale()).to_owned());
         };
         let res = flow
             .request_magic_link_for_host(port, self.cloud.registry.platform().host_kind(), now_ms)
@@ -499,7 +499,7 @@ impl MobileAppState {
         now_ms: i64,
     ) -> Result<(), String> {
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
-            return Err("no active sign-in flow".to_string());
+            return Err(Key::CloudSignInSignInFailed.t(self.locale()).to_owned());
         };
         let res = flow.provide_captcha(port, proof, now_ms).await;
         let next_field =
@@ -518,7 +518,7 @@ impl MobileAppState {
         let password = self.cloud.password_field.text.clone();
         let code = self.cloud.code_field.text.trim().to_string();
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
-            return Err("no active sign-in flow".to_string());
+            return Err(Key::CloudSignInSignInFailed.t(self.locale()).to_owned());
         };
         let step = flow.step().clone();
         let res = match step {
@@ -735,7 +735,8 @@ impl MobileAppState {
             } else {
                 // Keep pending_sign_out_* intact so the sheet stays retryable and never degrades
                 // to single-device offline sign-out on subsequent taps.
-                self.cloud.sign_out_error = Some("Server port is not connected.".to_string());
+                let locale = self.locale();
+                self.cloud.sign_out_error = Some(Key::CloudSignInServerError.t(locale).to_owned());
             }
             return;
         }

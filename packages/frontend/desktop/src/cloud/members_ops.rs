@@ -448,7 +448,11 @@ impl DesktopShellView {
                 match result {
                     Ok(info) => {
                         this.collab.members.invite_link = Some(info);
-                        this.collab.members.notice = Some("Invite link created.".to_owned());
+                        this.collab.members.notice = Some(
+                            affine_i18n::Key::SettingsWorkspaceInviteLinkCreated
+                                .t(this.state.locale())
+                                .to_owned(),
+                        );
                     }
                     Err(error) => this.collab.members.error = Some(error.to_string()),
                 }
@@ -497,7 +501,11 @@ impl DesktopShellView {
                     Ok(()) => {
                         this.collab.members.invite_link = None;
                         this.collab.members.copied_link = false;
-                        this.collab.members.notice = Some("Invite link revoked.".to_owned());
+                        this.collab.members.notice = Some(
+                            affine_i18n::Key::SettingsWorkspaceInviteLinkRevoked
+                                .t(this.state.locale())
+                                .to_owned(),
+                        );
                     }
                     Err(error) => this.collab.members.error = Some(error.to_string()),
                 }
@@ -538,7 +546,11 @@ impl DesktopShellView {
                 }
                 match result {
                     Ok(()) => {
-                        this.collab.members.notice = Some("Member approved.".to_owned());
+                        this.collab.members.notice = Some(
+                            affine_i18n::Key::SettingsWorkspaceMemberApproved
+                                .t(this.state.locale())
+                                .to_owned(),
+                        );
                         this.reload_workspace_members_preserving_feedback(cx);
                     }
                     Err(error) => this.collab.members.error = Some(error.to_string()),
@@ -590,7 +602,11 @@ impl DesktopShellView {
                 }
                 match result {
                     Ok(()) => {
-                        this.collab.members.notice = Some("Member role updated.".to_owned());
+                        this.collab.members.notice = Some(
+                            affine_i18n::Key::SettingsWorkspaceMemberRoleUpdated
+                                .t(this.state.locale())
+                                .to_owned(),
+                        );
                         this.reload_workspace_members_preserving_feedback(cx);
                     }
                     Err(error) => this.collab.members.error = Some(error.to_string()),

@@ -351,7 +351,11 @@ impl DesktopShellView {
         if let DesktopSignInAction::Email(value) = &action {
             email.clone_from(value);
             if !super::valid_sign_in_email(value) {
-                self.cloud.error = Some("Enter a valid email address.".into());
+                self.cloud.error = Some(
+                    affine_i18n::Key::CloudSignInEmailError
+                        .t(self.state.locale())
+                        .to_owned(),
+                );
                 cx.notify();
                 return None;
             }

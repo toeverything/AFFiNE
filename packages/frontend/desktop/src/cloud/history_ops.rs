@@ -356,6 +356,7 @@ impl DesktopShellView {
             )
         };
 
+        let locale = self.state.locale();
         // Guard 2: reject write-protected workspaces or non-editable/trashed docs before archiving.
         if self.state.store.is_readonly_sqlite()
             || self.is_cloud_workspace_readonly()
@@ -363,7 +364,11 @@ impl DesktopShellView {
         {
             if let Some(state) = self.collab.history.as_mut() {
                 state.confirm_restore = false;
-                state.error = Some("This workspace is currently write-protected.".to_owned());
+                state.error = Some(
+                    affine_i18n::Key::DocHistoryErrWriteProtected
+                        .t(locale)
+                        .to_owned(),
+                );
             }
             cx.notify();
             return false;
@@ -371,7 +376,7 @@ impl DesktopShellView {
         if !self.can_edit_doc(&doc_id) {
             if let Some(state) = self.collab.history.as_mut() {
                 state.confirm_restore = false;
-                state.error = Some("This document is read-only and cannot be restored.".to_owned());
+                state.error = Some(affine_i18n::Key::DocHistoryErrReadOnly.t(locale).to_owned());
             }
             cx.notify();
             return false;
@@ -385,7 +390,11 @@ impl DesktopShellView {
         else {
             if let Some(state) = self.collab.history.as_mut() {
                 state.confirm_restore = false;
-                state.error = Some("The cloud workspace is no longer active.".to_owned());
+                state.error = Some(
+                    affine_i18n::Key::DocHistoryErrWorkspaceInactive
+                        .t(locale)
+                        .to_owned(),
+                );
             }
             cx.notify();
             return false;
@@ -398,8 +407,11 @@ impl DesktopShellView {
         if has_queued_for_doc {
             if let Some(state) = self.collab.history.as_mut() {
                 state.confirm_restore = false;
-                state.error =
-                    Some("Wait for local changes to finish syncing before restoring.".to_owned());
+                state.error = Some(
+                    affine_i18n::Key::MobileCollabHistoryUnsynced
+                        .t(locale)
+                        .to_owned(),
+                );
             }
             cx.notify();
             return false;
@@ -408,7 +420,11 @@ impl DesktopShellView {
         let Some(auth_generation) = self.cloud.auth_generation(&scope) else {
             if let Some(state) = self.collab.history.as_mut() {
                 state.confirm_restore = false;
-                state.error = Some("Account session changed. Sign in and try again.".to_owned());
+                state.error = Some(
+                    affine_i18n::Key::MobileCollabHistoryAuthChanged
+                        .t(locale)
+                        .to_owned(),
+                );
             }
             cx.notify();
             return false;
@@ -420,7 +436,11 @@ impl DesktopShellView {
             if session.space_id() != workspace_id {
                 if let Some(state) = self.collab.history.as_mut() {
                     state.confirm_restore = false;
-                    state.error = Some("Active workspace session does not match.".to_owned());
+                    state.error = Some(
+                        affine_i18n::Key::DocHistoryErrWorkspaceInactive
+                            .t(locale)
+                            .to_owned(),
+                    );
                 }
                 cx.notify();
                 return false;
@@ -429,7 +449,9 @@ impl DesktopShellView {
                 if let Some(state) = self.collab.history.as_mut() {
                     state.confirm_restore = false;
                     state.error = Some(
-                        "This document was permanently deleted and cannot be restored.".to_owned(),
+                        affine_i18n::Key::MobileCollabHistoryDeleted
+                            .t(locale)
+                            .to_owned(),
                     );
                 }
                 cx.notify();
@@ -439,7 +461,9 @@ impl DesktopShellView {
                 if let Some(state) = self.collab.history.as_mut() {
                     state.confirm_restore = false;
                     state.error = Some(
-                        "Wait for local changes to finish syncing before restoring.".to_owned(),
+                        affine_i18n::Key::MobileCollabHistoryUnsynced
+                            .t(locale)
+                            .to_owned(),
                     );
                 }
                 cx.notify();
@@ -448,8 +472,7 @@ impl DesktopShellView {
             let Ok(live) = session.open_document(&doc_id) else {
                 if let Some(state) = self.collab.history.as_mut() {
                     state.confirm_restore = false;
-                    state.error =
-                        Some("Open the document before restoring a historical version.".to_owned());
+                    state.error = Some(affine_i18n::Key::DocHistoryErrOpenDoc.t(locale).to_owned());
                 }
                 cx.notify();
                 return false;
@@ -474,7 +497,7 @@ impl DesktopShellView {
             Err(error) => {
                 if let Some(state) = self.collab.history.as_mut() {
                     state.confirm_restore = false;
-                    state.error = Some(format_revert_error(&error));
+                    state.error = Some(format_revert_error(&error, locale));
                 }
                 cx.notify();
                 return false;
@@ -543,33 +566,45 @@ impl DesktopShellView {
                     }
                 };
 
+                let locale = this.state.locale();
                 if readonly {
-                    state.error = Some("This workspace is currently write-protected.".to_owned());
+                    state.error = Some(
+                        affine_i18n::Key::DocHistoryErrWriteProtected
+                            .t(locale)
+                            .to_owned(),
+                    );
                     cx.notify();
                     return;
                 }
                 if !can_edit {
                     state.error =
-                        Some("This document is read-only and cannot be restored.".to_owned());
+                        Some(affine_i18n::Key::DocHistoryErrReadOnly.t(locale).to_owned());
                     cx.notify();
                     return;
                 }
 
                 let Some(active_scope) = this.cloud.active_scope.clone() else {
-                    state.error =
-                        Some("Account session changed. Sign in and try again.".to_owned());
+                    state.error = Some(
+                        affine_i18n::Key::MobileCollabHistoryAuthChanged
+                            .t(locale)
+                            .to_owned(),
+                    );
                     cx.notify();
                     return;
                 };
                 let Some(active_auth_generation) = this.cloud.auth_generation(&active_scope) else {
-                    state.error =
-                        Some("Account session changed. Sign in and try again.".to_owned());
+                    state.error = Some(
+                        affine_i18n::Key::MobileCollabHistoryAuthChanged
+                            .t(locale)
+                            .to_owned(),
+                    );
                     cx.notify();
                     return;
                 };
                 let (applied, updated_bytes) = {
                     let Ok(mut session) = binding.session.lock() else {
-                        state.error = Some("Could not lock workspace session.".to_owned());
+                        state.error =
+                            Some(affine_i18n::Key::SettingsCloudErrBusy.t(locale).to_owned());
                         cx.notify();
                         return;
                     };
@@ -582,6 +617,7 @@ impl DesktopShellView {
                     {
                         state.error = Some(format_revert_error(
                             &HistoryRevertError::ConcurrentModification,
+                            locale,
                         ));
                         cx.notify();
                         return;
@@ -625,8 +661,10 @@ impl DesktopShellView {
                                 state.doc_title.clone_from(title);
                             }
                             state.error = Some(match result {
-                                Err(error) => format_revert_error(&error),
-                                Ok(_) => "Could not refresh the restored document.".to_owned(),
+                                Err(error) => format_revert_error(&error, locale),
+                                Ok(_) => affine_i18n::Key::MobileCollabRequestFailed
+                                    .t(locale)
+                                    .to_owned(),
                             });
                         }
                     }
@@ -700,18 +738,17 @@ async fn archive_with_dyn_port(
     prepared.archive_before_recover(&mut adapter).await
 }
 
-fn format_revert_error(error: &HistoryRevertError) -> String {
+fn format_revert_error(error: &HistoryRevertError, locale: ui_i18n::Locale) -> String {
     match error {
-        HistoryRevertError::ConcurrentModification => {
-            "Document changed before restore completed. Review the latest version and try again."
-                .to_owned()
-        }
-        HistoryRevertError::AuthChanged => {
-            "Account session changed. Sign in and try again.".to_owned()
-        }
-        HistoryRevertError::QueuedRecovery(_) => {
-            "Recovery update is queued. Reload the document to see the restored version.".to_owned()
-        }
+        HistoryRevertError::ConcurrentModification => affine_i18n::Key::MobileCollabHistoryConflict
+            .t(locale)
+            .to_owned(),
+        HistoryRevertError::AuthChanged => affine_i18n::Key::MobileCollabHistoryAuthChanged
+            .t(locale)
+            .to_owned(),
+        HistoryRevertError::QueuedRecovery(_) => affine_i18n::Key::MobileCollabHistoryQueued
+            .t(locale)
+            .to_owned(),
         other => other.to_string(),
     }
 }
@@ -796,5 +833,20 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    #[test]
+    fn format_revert_error_localizes_all_variants() {
+        for locale in [ui_i18n::Locale::ZhHans, ui_i18n::Locale::Ja] {
+            for err in [
+                HistoryRevertError::ConcurrentModification,
+                HistoryRevertError::AuthChanged,
+                HistoryRevertError::QueuedRecovery(ClientError::Store("queued".into())),
+            ] {
+                let en = format_revert_error(&err, ui_i18n::Locale::En);
+                let got = format_revert_error(&err, locale);
+                assert_ne!(got, en, "{err:?} {locale:?} must localize");
+            }
+        }
     }
 }

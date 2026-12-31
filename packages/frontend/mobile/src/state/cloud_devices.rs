@@ -237,7 +237,12 @@ impl MobileAppState {
         self.cloud.sign_out_error = None;
         match AuthCoordinator::sign_out_guard(pending_count) {
             SignOutGuard::Clear => {
-                self.cloud.sign_out_error = Some("Server port is not connected.".to_string());
+                let locale = self.locale();
+                self.cloud.sign_out_error = Some(
+                    affine_i18n::Key::CloudSignInServerError
+                        .t(locale)
+                        .to_owned(),
+                );
             }
             guard @ SignOutGuard::UnsyncedChanges { .. } => {
                 self.cloud.pending_sign_out_scope = Some(scope.clone());

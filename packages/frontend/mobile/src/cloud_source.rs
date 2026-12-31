@@ -138,11 +138,17 @@ pub(crate) async fn sample_copy_source(
     held: Option<&CopyStore>,
     now_ms: i64,
 ) -> Result<(), String> {
-    let store = view
-        .update(cx, |shell, _| shell.prepare_copy_store(ws_id, held, now_ms))
-        .map_err(|e| e.to_string())??;
+    let (locale, store) = view
+        .update(cx, |shell, _| {
+            (
+                shell.state.locale(),
+                shell.prepare_copy_store(ws_id, held, now_ms),
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    let store = store?;
     let stored = match store {
-        Some(store) => Some(read_store(store, now_ms).await?),
+        Some(store) => Some(read_store(store, now_ms, locale).await?),
         None => None,
     };
     view.update(cx, |shell, _| {
@@ -152,7 +158,11 @@ pub(crate) async fn sample_copy_source(
 }
 
 #[cfg(not(target_family = "wasm"))]
-async fn read_store((bridge, host): CopyStore, now_ms: i64) -> Result<StoredWorkspace, String> {
+async fn read_store(
+    (bridge, host): CopyStore,
+    now_ms: i64,
+    locale: ui_i18n::Locale,
+) -> Result<StoredWorkspace, String> {
     use std::sync::{Arc, Mutex};
     let out: Arc<Mutex<Option<Result<StoredWorkspace, String>>>> = Arc::new(Mutex::new(None));
     let slot = out.clone();
@@ -172,11 +182,15 @@ async fn read_store((bridge, host): CopyStore, now_ms: i64) -> Result<StoredWork
     .await
     .map_err(|e| e.to_string())?;
     let read = out.lock().unwrap_or_else(|e| e.into_inner()).take();
-    read.unwrap_or_else(|| Err("The workspace store did not answer.".to_string()))
+    read.unwrap_or_else(|| {
+        Err(affine_i18n::Key::CloudEnableCloudFailed
+            .t(locale)
+            .to_owned())
+    })
 }
 
 #[cfg(target_family = "wasm")]
-async fn read_store(_: CopyStore, _: i64) -> Result<StoredWorkspace, String> {
+async fn read_store(_: CopyStore, _: i64, _: ui_i18n::Locale) -> Result<StoredWorkspace, String> {
     Ok(StoredWorkspace::default())
 }
 

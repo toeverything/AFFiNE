@@ -364,7 +364,11 @@ impl DesktopShellView {
                         },
                         Some(Err(error)) => inbox.error = Some(error.to_string()),
                         Some(Ok(Receipt::Read(false))) => {
-                            inbox.error = Some("Could not mark notifications as read.".into())
+                            inbox.error = Some(
+                                affine_i18n::Key::CollabDiscussionMarkReadFailed
+                                    .t(this.state.locale())
+                                    .to_owned(),
+                            )
                         }
                         None => {}
                     }

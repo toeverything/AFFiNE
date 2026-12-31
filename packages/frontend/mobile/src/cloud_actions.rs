@@ -124,6 +124,10 @@ impl MobileShellView {
         self.cloud_host = Some(Arc::new(Mutex::new(Some(host))));
     }
 
+    fn set_sign_in_error(&mut self, key: Key) {
+        self.state.cloud.sign_in_error = Some(key.t(self.state.locale()).to_owned());
+    }
+
     fn dispatch_native_auth_with_version_probe(
         &mut self,
         action: NativeAuthAction,
@@ -135,7 +139,7 @@ impl MobileShellView {
         }
         let locale = self.state.locale();
         let Some(selected) = self.state.cloud.selected_server_entry().cloned() else {
-            self.state.cloud.sign_in_error = Some("missing server".to_string());
+            self.set_sign_in_error(Key::CloudSignInSelectServer);
             return;
         };
         let Ok(selected_origin) = CanonicalOrigin::parse(&selected.base_url) else {
@@ -151,11 +155,12 @@ impl MobileShellView {
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            self.set_sign_in_error(Key::CloudSignInServerError);
             return;
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
-            self.state.cloud.sign_in_error = Some("Server port is busy.".to_string());
+            self.state.cloud.sign_in_error =
+                Some(Key::SettingsCloudErrBusy.t(self.state.locale()).to_owned());
             return;
         };
         let Some((probe_gen, session_gen)) = self.begin_native_auth_probe(selected_origin.clone())
@@ -219,11 +224,11 @@ impl MobileShellView {
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            self.set_sign_in_error(Key::CloudSignInServerError);
             return;
         };
         let Some(selected) = self.state.cloud.selected_server_entry().cloned() else {
-            self.state.cloud.sign_in_error = Some("missing server".to_string());
+            self.set_sign_in_error(Key::CloudSignInSelectServer);
             return;
         };
         let Ok(selected_origin) = CanonicalOrigin::parse(&selected.base_url) else {
@@ -239,7 +244,8 @@ impl MobileShellView {
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
-            self.state.cloud.sign_in_error = Some("Server port is busy.".to_string());
+            self.state.cloud.sign_in_error =
+                Some(Key::SettingsCloudErrBusy.t(self.state.locale()).to_owned());
             return;
         };
         if self.state.cloud.ensure_sign_in_flow().is_none() {
@@ -274,7 +280,7 @@ impl MobileShellView {
                         .start_oauth(port, provider.id(), "")
                         .await
                         .map_err(|e| e.to_string()),
-                    None => Err("Server port is not connected.".to_string()),
+                    None => Err(Key::CloudSignInServerError.t(locale).to_owned()),
                 },
             };
             let _ = view.update(cx, |shell, cx| {
@@ -324,11 +330,11 @@ impl MobileShellView {
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            self.set_sign_in_error(Key::CloudSignInServerError);
             return;
         };
         let Some(selected) = self.state.cloud.selected_server_entry().cloned() else {
-            self.state.cloud.sign_in_error = Some("missing server".to_string());
+            self.set_sign_in_error(Key::CloudSignInSelectServer);
             return;
         };
         let Ok(selected_origin) = CanonicalOrigin::parse(&selected.base_url) else {
@@ -344,12 +350,12 @@ impl MobileShellView {
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
-            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            self.set_sign_in_error(Key::CloudSignInServerError);
             return;
         };
         if self.state.cloud.ensure_sign_in_flow().is_none() {
             self.state.cloud.finish_cloud_request(req_gen);
-            self.state.cloud.sign_in_error = Some("missing server".to_string());
+            self.set_sign_in_error(Key::CloudSignInSelectServer);
             return;
         }
         let Some(mut flow) = self.state.cloud.sign_in_flow.take() else {
@@ -403,8 +409,11 @@ impl MobileShellView {
                             }
                         }
                         None => {
-                            shell.state.cloud.sign_in_error =
-                                Some("Server port is not connected.".to_string());
+                            shell.state.cloud.sign_in_error = Some(
+                                Key::CloudSignInServerError
+                                    .t(shell.state.locale())
+                                    .to_owned(),
+                            );
                         }
                     }
                 }
@@ -431,7 +440,7 @@ impl MobileShellView {
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            self.set_sign_in_error(Key::CloudSignInServerError);
             return;
         };
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
@@ -439,12 +448,12 @@ impl MobileShellView {
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
-            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            self.set_sign_in_error(Key::CloudSignInServerError);
             return;
         };
         let Some(mut flow) = self.state.cloud.sign_in_flow.take() else {
             self.state.cloud.finish_cloud_request(req_gen);
-            self.state.cloud.sign_in_error = Some("no active sign-in flow".to_string());
+            self.set_sign_in_error(Key::CloudSignInSignInFailed);
             return;
         };
         let password = self.state.cloud.password_field.text.clone();
@@ -508,8 +517,11 @@ impl MobileShellView {
                         if shell.state.cloud.sign_in_flow.is_none() {
                             shell.state.cloud.sign_in_flow = Some(flow);
                         }
-                        shell.state.cloud.sign_in_error =
-                            Some("Server port is not connected.".to_string());
+                        shell.state.cloud.sign_in_error = Some(
+                            Key::CloudSignInServerError
+                                .t(shell.state.locale())
+                                .to_owned(),
+                        );
                     }
                     SecretOutcome::Err(msg) if is_current => {
                         if shell.state.cloud.sign_in_flow.is_none() {
@@ -603,7 +615,7 @@ impl MobileShellView {
             > + 'static,
     {
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            self.set_sign_in_error(Key::CloudSignInServerError);
             return;
         };
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {

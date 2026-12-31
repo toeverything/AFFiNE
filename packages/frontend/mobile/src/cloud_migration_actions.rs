@@ -243,13 +243,13 @@ impl MobileShellView {
         };
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
             self.state.cloud.sign_out_error =
-                Some("Another account operation is in progress. Please try again.".to_string());
+                Some(Key::SettingsCloudErrBusy.t(self.state.locale()).to_owned());
             return;
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
             self.state.cloud.sign_out_error =
-                Some("Another account operation is in progress. Please try again.".to_string());
+                Some(Key::SettingsCloudErrBusy.t(self.state.locale()).to_owned());
             return;
         };
         self.state.cloud.clear_pending_sign_out_prompt();
@@ -263,7 +263,7 @@ impl MobileShellView {
                 Err(String),
             }
             let outcome = match checkout.as_mut().and_then(|h| h.session_and_vault()) {
-                None => SignOutOutcome::Err("Server port is not connected.".to_string()),
+                None => SignOutOutcome::Err(Key::CloudSignInServerError.t(locale).to_owned()),
                 Some((port, vault)) => {
                     let res = if let Some(pending) = auth.pending_local_cleanup(&scope) {
                         auth.retry_local_cleanup(vault, &scope, pending.epoch)
@@ -291,9 +291,11 @@ impl MobileShellView {
                                         let _ = view.update(cx, |shell, cx| {
                                             shell.state.cloud.return_auth(auth);
                                             shell.state.cloud.finish_cloud_request(req_gen);
+                                            let locale = shell.state.locale();
                                             shell.state.cloud.sign_out_error = Some(
-                                                "Failed to collect local workspace copy before sign-out."
-                                                    .to_string(),
+                                                Key::CloudDialogLocalCopyFailed
+                                                    .t(locale)
+                                                    .to_owned(),
                                             );
                                             cx.notify();
                                         });
@@ -316,7 +318,7 @@ impl MobileShellView {
                                     )
                                     .await
                                 }
-                                None => Err("Local copy host is not connected.".to_string()),
+                                None => Err(Key::CloudDialogLocalCopyFailed.t(locale).to_owned()),
                             };
                             match res {
                                 Ok((saved_copies, final_progress)) => {
@@ -378,10 +380,9 @@ impl MobileShellView {
                         shell.state.cloud.sign_out_error = Some(msg);
                         if pending_count > 0 {
                             shell.state.cloud.pending_sign_out_scope = Some(scope);
-                            shell.state.cloud.pending_sign_out_guard =
-                                Some(affine_client::AuthCoordinator::sign_out_guard(
-                                    pending_count,
-                                ));
+                            shell.state.cloud.pending_sign_out_guard = Some(
+                                affine_client::AuthCoordinator::sign_out_guard(pending_count),
+                            );
                         }
                     }
                     _ => {}
@@ -446,12 +447,19 @@ impl MobileShellView {
         let locale = self.state.locale();
         let active_scope = self.state.cloud.active_account.clone();
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.enable_cloud_error =
-                Some("Cloud migration host is not connected.".to_string());
+            self.state.cloud.enable_cloud_error = Some(
+                Key::CloudEnableCloudFailed
+                    .t(self.state.locale())
+                    .to_owned(),
+            );
             return;
         };
         let Some(ec_ref) = self.state.cloud.enable_cloud.as_ref() else {
-            self.state.cloud.enable_cloud_error = Some("no active cloud migration".to_string());
+            self.state.cloud.enable_cloud_error = Some(
+                Key::CloudEnableCloudFailed
+                    .t(self.state.locale())
+                    .to_owned(),
+            );
             return;
         };
         let local_ws_id = ec_ref.snapshot().local_workspace_id.clone();
@@ -463,7 +471,8 @@ impl MobileShellView {
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
-            self.state.cloud.enable_cloud_error = Some("Cloud migration host is busy.".to_string());
+            self.state.cloud.enable_cloud_error =
+                Some(Key::SettingsCloudErrBusy.t(self.state.locale()).to_owned());
             return;
         };
         let Some(mut ec) = self.state.cloud.enable_cloud.take() else {
@@ -543,7 +552,11 @@ impl MobileShellView {
         let scope = scope.clone();
         let now_ms = self.now_ms(cx);
         let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_in_error = Some("Cloud host is not connected.".to_string());
+            self.state.cloud.sign_in_error = Some(
+                Key::CloudSignInServerError
+                    .t(self.state.locale())
+                    .to_owned(),
+            );
             return;
         };
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
@@ -603,7 +616,7 @@ async fn run_enable_cloud_steps(
     cx: &mut ui::AsyncApp,
 ) -> EnableCloudRunOutcome {
     let Some(host) = checkout.as_mut() else {
-        return EnableCloudRunOutcome::Err("Cloud migration host is not connected.".to_string());
+        return EnableCloudRunOutcome::Err(Key::CloudEnableCloudFailed.t(locale).to_owned());
     };
     if run_prepare
         && matches!(
@@ -716,7 +729,7 @@ async fn run_enable_cloud_steps(
         if matches!(ec.phase(), EnableCloudPhase::Switching) {
             let _ = ec.release_switch(source).await;
         }
-        return EnableCloudRunOutcome::Err("Missing account scope for switch commit.".to_string());
+        return EnableCloudRunOutcome::Err(Key::CloudEnableCloudFailed.t(locale).to_owned());
     };
     const MAX_SWITCH_POLLS: usize = 32;
     for _ in 0..MAX_SWITCH_POLLS {
@@ -754,5 +767,5 @@ async fn run_enable_cloud_steps(
             "Target workspace did not confirm coverage of local changes.".to_string(),
         );
     }
-    EnableCloudRunOutcome::Err("Cloud migration did not reach target commit.".to_string())
+    EnableCloudRunOutcome::Err(Key::CloudEnableCloudFailed.t(locale).to_owned())
 }

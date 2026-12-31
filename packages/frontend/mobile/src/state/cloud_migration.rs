@@ -295,7 +295,9 @@ pub(crate) async fn prepare_and_create_on_host(
             EnableCloudPhase::Local | EnableCloudPhase::Preparing
         ) {
             let Some(catalog) = host.catalog_port() else {
-                return Err("Catalog port is not connected.".to_string());
+                return Err(affine_i18n::Key::CloudEnableCloudFailed
+                    .t(locale)
+                    .to_owned());
             };
             let snapshot = ec
                 .prepare_create(catalog, source)
@@ -304,7 +306,9 @@ pub(crate) async fn prepare_and_create_on_host(
             host.persist_enable_cloud_snapshot(&snapshot).await?;
         }
         let Some(catalog) = host.catalog_port() else {
-            return Err("Catalog port is not connected.".to_string());
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         };
         match ec.create_remote(catalog, source).await {
             Ok(()) => Ok(None),
@@ -322,17 +326,18 @@ pub(crate) async fn prepare_and_create_on_host(
         }
     } else {
         let Some(catalog) = host.catalog_port() else {
-            return Err("Catalog port is not connected.".to_string());
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         };
         match confirm_pending_enable_cloud(ec, catalog, active_scope)
             .await
             .map_err(|e| format_client_error(&e, locale))?
         {
             Some(cands) => Ok(Some(cands)),
-            None => Err(
-                "Pending cloud workspace creation has not confirmed yet; retry or cancel."
-                    .to_string(),
-            ),
+            None => Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned()),
         }
     }
 }
@@ -346,7 +351,9 @@ pub(crate) async fn drive_enable_cloud_initial_copy(
 ) -> Result<(), String> {
     if matches!(ec.phase(), EnableCloudPhase::Copying) {
         let Some((peer, _blobs)) = host.migration_ports() else {
-            return Err("Migration peer port is not connected.".to_string());
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         };
         ec.copy(source, peer, &mut NoReferences, now_ms)
             .await
@@ -368,7 +375,9 @@ pub(crate) async fn drive_enable_cloud_fenced_switch(
 ) -> Result<(), String> {
     if matches!(ec.phase(), EnableCloudPhase::CatchingUp) {
         let Some((peer, blobs)) = host.migration_ports() else {
-            return Err("Migration ports are not connected.".to_string());
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         };
         ec.copy(source, peer, &mut NoReferences, now_ms)
             .await
@@ -379,12 +388,16 @@ pub(crate) async fn drive_enable_cloud_fenced_switch(
             .map_err(|e| format_client_error(&e, locale))?;
         let events = peer.drain_events();
         ec.on_peer_events(&events);
-        if let Some(failure) = ec.failure().cloned() {
-            return Err(format!("Cloud migration stopped: {failure:?}"));
+        if ec.failure().is_some() {
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         }
         host.persist_enable_cloud_snapshot(&ec.snapshot()).await?;
         let Some((peer, blobs)) = host.migration_ports() else {
-            return Err("Migration ports are not connected.".to_string());
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         };
         ec.begin_switch(source, peer, blobs, &mut NoReferences, now_ms)
             .await
@@ -406,16 +419,20 @@ pub(crate) async fn poll_enable_cloud_switch_step(
     locale: Locale,
 ) -> Result<Option<SwitchCommit>, String> {
     let Some(remote_id) = ec.remote_workspace_id().map(str::to_string) else {
-        return Err("Missing remote workspace id during switch.".to_string());
+        return Err(affine_i18n::Key::CloudEnableCloudFailed
+            .t(locale)
+            .to_owned());
     };
     let target_view = host.drive_migration_target(scope, &remote_id).await?;
     if let Some((peer, _)) = host.migration_ports() {
         let events = peer.drain_events();
         ec.on_peer_events(&events);
     }
-    if let Some(failure) = ec.failure().cloned() {
+    if ec.failure().is_some() {
         let _ = ec.release_switch(source).await;
-        return Err(format!("Cloud migration stopped: {failure:?}"));
+        return Err(affine_i18n::Key::CloudEnableCloudFailed
+            .t(locale)
+            .to_owned());
     }
     ec.try_commit(source, &target_view)
         .await
@@ -430,12 +447,16 @@ pub async fn advance_enable_cloud_prepare(
     let active_scope = state.cloud.active_account.clone();
     let mut source = {
         let Some(ec) = state.cloud.enable_cloud.as_ref() else {
-            return Err("no active cloud migration".to_string());
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         };
         build_copy_source(state, &ec.snapshot().local_workspace_id)
     };
     let Some(mut ec) = state.cloud.enable_cloud.take() else {
-        return Err("no active cloud migration".to_string());
+        return Err(affine_i18n::Key::CloudEnableCloudFailed
+            .t(locale)
+            .to_owned());
     };
     let was_unconfirmed = matches!(ec.phase(), EnableCloudPhase::PendingConfirmation);
     let outcome = if !was_unconfirmed {
@@ -512,7 +533,9 @@ pub(crate) async fn complete_saving_local_copy_sign_out_on_host(
         host.persist_local_copy(scope, &copies).await?;
     }
     let Some((port, vault)) = host.session_and_vault() else {
-        return Err("Server port is not connected.".to_string());
+        return Err(affine_i18n::Key::CloudSignInServerError
+            .t(locale)
+            .to_owned());
     };
     let final_progress = auth
         .complete_local_copy_sign_out(vault, port, scope)
@@ -529,7 +552,9 @@ impl MobileAppState {
     ) -> Result<RootCheck, String> {
         let locale = self.locale();
         let Some(ec) = self.cloud.enable_cloud.as_mut() else {
-            return Err("no active cloud migration".to_string());
+            return Err(affine_i18n::Key::CloudEnableCloudFailed
+                .t(locale)
+                .to_owned());
         };
         let check = ec
             .verify_candidate_root(workspace_id, root_update_v1)
@@ -568,7 +593,9 @@ impl MobileAppState {
         let locale = self.locale();
         let commit = {
             let Some(ec) = self.cloud.enable_cloud.as_mut() else {
-                return Err("no active cloud migration".to_string());
+                return Err(affine_i18n::Key::CloudEnableCloudFailed
+                    .t(locale)
+                    .to_owned());
             };
             let commit = ec
                 .try_commit(source, target)
@@ -599,7 +626,9 @@ impl MobileAppState {
         let locale = self.locale();
         let progress = {
             let Some((port, vault)) = host.session_and_vault() else {
-                return Err("Server port is not connected.".to_string());
+                return Err(affine_i18n::Key::CloudSignInServerError
+                    .t(locale)
+                    .to_owned());
             };
             self.cloud
                 .auth

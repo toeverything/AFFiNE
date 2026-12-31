@@ -1930,15 +1930,14 @@ fn history_preview_paginates_and_restores_with_confirmation_and_retry() {
         view.request_restore_history(cx);
         assert!(!view.confirm_restore_history(cx));
         assert_eq!(history_port.inner.borrow().archive_calls, 0);
-        assert!(
+        assert_eq!(
             view.collab_state()
                 .history
                 .as_ref()
                 .unwrap()
                 .error
-                .as_deref()
-                .unwrap()
-                .contains("Wait for local changes")
+                .as_deref(),
+            Some(affine_i18n::Key::MobileCollabHistoryUnsynced.t(affine_desktop::Locale::En))
         );
     });
 

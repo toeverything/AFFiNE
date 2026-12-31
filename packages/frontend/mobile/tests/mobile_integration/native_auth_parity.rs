@@ -998,7 +998,7 @@ fn native_probe_checkout_contention_fails_closed_and_propagates_captcha() {
     app.read(|v| {
         assert_eq!(
             v.state.cloud.sign_in_error.as_deref(),
-            Some("Server port is busy.")
+            Some(affine_i18n::Key::SettingsCloudErrBusy.t(ui_i18n::Locale::En))
         );
         assert!(!v.state.cloud.native_sign_in_busy);
     });

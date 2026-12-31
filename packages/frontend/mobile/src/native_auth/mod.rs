@@ -156,11 +156,21 @@ impl MobileShellView {
             .selected_server_entry()
             .and_then(|entry| CanonicalOrigin::parse(&entry.base_url).ok())
         else {
-            self.state.cloud.sign_in_error = Some("Select a server.".into());
+            let locale = self.state.locale();
+            self.state.cloud.sign_in_error = Some(
+                affine_i18n::Key::CloudSignInSelectServer
+                    .t(locale)
+                    .to_owned(),
+            );
             return true;
         };
         let Some(attempt) = dispatch(origin.clone(), action) else {
-            self.state.cloud.sign_in_error = Some("Sign-in service is unavailable.".into());
+            let locale = self.state.locale();
+            self.state.cloud.sign_in_error = Some(
+                affine_i18n::Key::CloudSignInCloudUnavailableHint
+                    .t(locale)
+                    .to_owned(),
+            );
             return true;
         };
         self.state.cloud.sign_in_error = None;

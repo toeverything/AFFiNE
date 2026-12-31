@@ -126,8 +126,11 @@ impl DesktopShellView {
                 }
             } else if let Some(invite) = self.collab.invite.as_mut() {
                 invite.loading = false;
-                invite.error =
-                    Some("Workspace invitations are unavailable in this session.".to_owned());
+                invite.error = Some(
+                    affine_i18n::Key::CollabSurfacesInviteUnavailable
+                        .t(self.state.locale())
+                        .to_owned(),
+                );
             }
             cx.notify();
             return;

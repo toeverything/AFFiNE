@@ -267,8 +267,9 @@ impl DesktopShellView {
             .entry(scope.clone())
             .or_default();
         if !self.cloud.background_read {
+            let locale = self.state.locale();
             state.sessions_error =
-                Some("Another account operation is in progress. Please try again.".to_owned());
+                Some(affine_i18n::Key::SettingsCloudErrBusy.t(locale).to_owned());
             cx.notify();
             return;
         }

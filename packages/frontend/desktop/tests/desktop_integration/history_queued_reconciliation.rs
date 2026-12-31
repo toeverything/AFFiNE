@@ -51,7 +51,7 @@ const DOC: &str = "history-doc";
 const OTHER: &str = "other-doc";
 const SPACE: &str = "history-space";
 const ORIGIN: &str = "https://app.affine.pro";
-const QUEUED: &str = "Recovery update is queued. Reload the document to see the restored version.";
+const QUEUED: &str = "The restore is queued. The document reloads when it syncs.";
 
 fn origin() -> CanonicalOrigin {
     CanonicalOrigin::parse(ORIGIN).unwrap()
@@ -893,7 +893,7 @@ fn restore(rejected_doc: Option<&str>, step: DuringArchive) -> RestoredWorkspace
                         .error
                         .as_deref()
                         .unwrap()
-                        .contains("Document changed")
+                        .contains("document changed")
                 );
                 assert!(
                     editor_updates
@@ -912,7 +912,7 @@ fn restore(rejected_doc: Option<&str>, step: DuringArchive) -> RestoredWorkspace
                         .error
                         .as_deref()
                         .unwrap()
-                        .contains("Document changed")
+                        .contains("document changed")
                 );
             }
             DuringArchive::Switch { .. } => unreachable!("switch checked above"),

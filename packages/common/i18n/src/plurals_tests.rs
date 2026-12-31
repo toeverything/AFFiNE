@@ -226,3 +226,33 @@ fn community_locales_sync_trash_confirm_and_devices_copy_from_js_0275() {
         );
     }
 }
+
+#[test]
+fn cloud_error_and_notice_keys_translate_in_every_tier1_locale() {
+    let keys = [
+        Key::CloudDialogLocalCopyFailed,
+        Key::CloudSignInSelectServer,
+        Key::CollabDiscussionMarkReadFailed,
+        Key::CollabSurfacesInviteUnavailable,
+        Key::DocHistoryErrOpenDoc,
+        Key::DocHistoryErrReadOnly,
+        Key::DocHistoryErrWorkspaceInactive,
+        Key::DocHistoryErrWriteProtected,
+        Key::SettingsWorkspaceInviteLinkCreated,
+        Key::SettingsWorkspaceInviteLinkRevoked,
+        Key::SettingsWorkspaceMemberApproved,
+        Key::SettingsWorkspaceMemberRoleUpdated,
+    ];
+    for key in keys {
+        let en = key.t(Locale::En);
+        assert!(!en.is_empty(), "{key:?} en");
+        for locale in Locale::ALL
+            .into_iter()
+            .filter(|l| l.is_tier1() && *l != Locale::En)
+        {
+            let got = key.t(locale);
+            assert!(!got.is_empty(), "{key:?} {locale:?}");
+            assert_ne!(got, en, "{key:?} {locale:?} must not fall back to English");
+        }
+    }
+}
