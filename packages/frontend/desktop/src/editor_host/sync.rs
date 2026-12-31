@@ -93,6 +93,7 @@ impl DesktopEditorHost {
 
         let directory = directory::resolve_workspace_directory(
             &mut self.directories,
+            &self.readonly_workspaces,
             &mut self.today,
             &mut self.last_store_today,
             store,

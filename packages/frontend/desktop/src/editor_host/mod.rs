@@ -25,7 +25,7 @@ pub(crate) use references::{
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
 };
 
@@ -121,6 +121,7 @@ pub struct DesktopEditorHost {
     workspace_blobs: HashMap<String, WorkspaceBlobs>,
     local_workspaces: Weak<LocalWorkspaces>,
     directories: HashMap<String, DesktopDirectory>,
+    readonly_workspaces: HashSet<String>,
     peek_editor: Option<MountedEditor>,
     rendered_panes_this_frame: Vec<PaneId>,
     focused_pane: Option<PaneId>,
@@ -153,6 +154,24 @@ impl DesktopEditorHost {
         Self::default()
     }
 
+    pub(crate) fn set_workspace_readonly(&mut self, workspace_id: &str, readonly: bool) {
+        if readonly {
+            self.readonly_workspaces.insert(workspace_id.to_owned());
+        } else {
+            self.readonly_workspaces.remove(workspace_id);
+        }
+        if let Some(directory) = self.directories.get(workspace_id) {
+            directory.set_workspace_readonly(readonly);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn directory_is_readonly(&self, workspace_id: &str) -> Option<bool> {
+        self.directories
+            .get(workspace_id)
+            .map(directory::DesktopDirectory::is_readonly)
+    }
+
     /// Load the known targets before the editor mounts.
     fn load_shown_docs(
         &mut self,
@@ -162,6 +181,7 @@ impl DesktopEditorHost {
     ) {
         let directory = directory::resolve_workspace_directory(
             &mut self.directories,
+            &self.readonly_workspaces,
             &mut self.today,
             &mut self.last_store_today,
             store,

@@ -512,7 +512,7 @@ impl RenderOnce for OutlinePanel {
                             || pane.active_tab().id != tab_id
                             || pane.active_route().doc_id() != Some(reorder_doc.as_ref())
                             || shell.state.store.active_workspace().id != reorder_workspace.as_ref()
-                            || shell.state.store.is_readonly_sqlite()
+                            || shell.is_pane_readonly(pane_id, tab_id, reorder_doc.as_ref())
                         {
                             return;
                         }

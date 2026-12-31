@@ -112,7 +112,8 @@ impl DesktopShellView {
             ensure!(
                 !self
                     .cloud
-                    .is_workspace_write_fenced(&binding.scope, &binding.remote_id),
+                    .is_workspace_write_fenced(&binding.scope, &binding.remote_id)
+                    && !self.is_cloud_workspace_readonly(),
                 "This cloud workspace is read-only."
             );
         }

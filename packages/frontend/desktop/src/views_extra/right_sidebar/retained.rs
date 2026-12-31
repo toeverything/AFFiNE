@@ -218,7 +218,10 @@ pub(crate) fn mount_retained_doc_inspector(
         return build_right_sidebar_element(tab, resolved_doc, width, shell, palette, cx);
     }
 
-    let readonly = shell.state.store.is_readonly_sqlite();
+    let readonly = resolved_doc.map_or_else(
+        || shell.is_workspace_readonly(),
+        |doc| shell.is_pane_readonly(pane_id, pane_tab_id, doc),
+    );
     let (writable, outline_headings_rev, rows) = if effective == Some(DocInspectorTab::Outline)
         && let Some(doc) = resolved_doc
     {

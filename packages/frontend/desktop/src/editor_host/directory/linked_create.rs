@@ -16,6 +16,19 @@ impl DesktopDirectory {
         if catalog.pending.is_empty() {
             return false;
         }
+        if catalog.readonly {
+            let dropped: Vec<_> = catalog.pending.drain(..).collect();
+            for request in dropped {
+                catalog.docs.remove_pending(request.doc.id.as_str());
+                catalog.intents.remove(&request.intent);
+                if let Some((date, _)) = &request.journal
+                    && catalog.journal_dates.get(date) == Some(&request.doc.id)
+                {
+                    catalog.journal_dates.remove(date);
+                }
+            }
+            return false;
+        }
         let mut changed = false;
         for _ in 0..catalog.pending.len() {
             let Some(request) = catalog.pending.pop_front() else {

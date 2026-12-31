@@ -366,6 +366,9 @@ pub(super) fn template_selector(
         Rc::new(move |doc_id: Option<String>, app: &mut App| {
             scroll.reset();
             let _ = shell.update(app, |view, cx| {
+                if !view.can_edit_user_workspace_prefs() {
+                    return;
+                }
                 let mut current = view.state.store.template_settings();
                 match target {
                     TemplateTarget::Journal => current.journal_template_id = doc_id,

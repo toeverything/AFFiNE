@@ -286,6 +286,10 @@ impl DesktopShellView {
         collect_editor_changes: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let active_ws_id = self.state.store.active_workspace().id.clone();
+        let workspace_readonly = self.is_workspace_readonly();
+        self.editor_host
+            .set_workspace_readonly(&active_ws_id, workspace_readonly);
         // Collect media before a closed pane or deleted page can lose its editor.
         let media_changed =
             self.editor_host

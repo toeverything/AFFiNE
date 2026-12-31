@@ -243,11 +243,18 @@ impl Controls {
     }
 
     pub(super) fn pin_collection(&self, col_id: &str, app: &mut App) {
-        self.shell.update(app, |shell, _| {
+        let allowed = self.shell.update(app, |shell, _| {
+            if shell.is_workspace_readonly() {
+                return false;
+            }
             if shell.state.store.pin_collection_in_db(col_id) {
                 shell.flush_persistence();
             }
+            true
         });
+        if !allowed {
+            return;
+        }
         self.mutate_ws_prefs(app, |prefs, ws| {
             prefs.workspace_prefs(ws).pin_collection(col_id)
         });
@@ -259,6 +266,9 @@ impl Controls {
 
     pub(super) fn unpin_collection(&self, col_id: &str, app: &mut App) {
         let removed = self.shell.update(app, |shell, cx| {
+            if shell.is_workspace_readonly() {
+                return false;
+            }
             self.prefs.update(cx, |prefs, cx| {
                 let ws = shell.state.store.active_workspace().id.clone();
                 Self::hydrate_prefs(prefs, shell, &ws);
@@ -288,6 +298,9 @@ impl Controls {
 
     pub(super) fn create_and_pin_collection(&self, app: &mut App) {
         let created_id = self.shell.update(app, |shell, cx| {
+            if shell.is_workspace_readonly() {
+                return None;
+            }
             let before: BTreeSet<String> = shell
                 .state
                 .store
@@ -540,6 +553,7 @@ impl Controls {
                 }
                 let can_create = shell.can_create_doc_in_workspace();
                 let can_favorite = shell.can_favorite_doc(id);
+                let can_edit = shell.can_edit_doc(id);
                 let state = &mut shell.state;
                 match action {
                     DocAction::NewTab => open_in_new_tab(shell, id),
@@ -555,7 +569,7 @@ impl Controls {
                         }
                     }
                     DocAction::Tag(tag) => {
-                        if update_tag(state, id, tag, true) {
+                        if can_edit && update_tag(state, id, tag, true) {
                             completed.push(id);
                         }
                     }
@@ -806,5 +820,231 @@ mod tests {
         let probe_window = platform.windows().into_iter().nth(1).expect("probe window");
         probe_window.request_frame();
         assert!(same_rc.get());
+    }
+
+    #[test]
+    fn readonly_workspace_blocks_collection_pin_unpin_create_and_tag_but_allows_viewer_favorite() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{auth::AccountAccess, remote::RemoteWorkspace};
+        use affine_store::{AccountScope, CanonicalOrigin};
+
+        use super::DocAction;
+        use crate::{
+            WorkspaceKind,
+            doc_store::{PendingUpdates, SessionWriter},
+        };
+
+        let (mut state, mut sessions) = DesktopAppState::open_local(
+            &StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-03",
+            1_796_385_600_000,
+        )
+        .expect("open workspace");
+        let ws_id = state.store.active_workspace().id.clone();
+        let index = sessions
+            .iter()
+            .position(|(id, _)| id == &ws_id)
+            .expect("workspace session");
+        let (_, session) = sessions.swap_remove(index);
+        let session = Arc::new(Mutex::new(session));
+        let editor_updates = PendingUpdates::default();
+        state.store.bind_writer(SessionWriter::new(
+            &ws_id,
+            session.clone(),
+            editor_updates.clone(),
+            1_796_385_600_000,
+        ));
+        state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+        let doc_id = state.store.visible_docs()[0].id.clone();
+        let tag_id = state
+            .store
+            .create_tag_with_color("ViewerTag", "#2574a9")
+            .expect("create tag");
+        if state.store.collections.is_empty() {
+            assert!(state.store.create_collection("ViewerCol"));
+        }
+        let col_id = state.store.collections[0].id.clone();
+        state.navigate_active_pane(DesktopRoute::AllDocs);
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let shell_window = app.update(|cx| {
+            register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .expect("desktop window")
+        });
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://example.com").expect("origin"),
+            user_id: "viewer-user".into(),
+        };
+        let remote_id = "remote-ws-1".to_owned();
+        let (shell_entity, location) = app.update(|cx| {
+            shell_window
+                .update(cx, |view, _, cx| {
+                    view.cloud.active_scope = Some(scope.clone());
+                    view.cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    view.cloud
+                        .accounts
+                        .entry(scope.clone())
+                        .or_default()
+                        .workspaces
+                        .push(RemoteWorkspace {
+                            id: remote_id.clone(),
+                            name: "Team Cloud".into(),
+                            read_only: true,
+                        });
+                    view.cloud
+                        .mounted_keys
+                        .insert((scope.clone(), remote_id.clone()), ws_id.clone());
+                    view.cloud.binding = Some(crate::cloud::CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: remote_id.clone(),
+                        shell_id: ws_id.clone(),
+                        session: session.clone(),
+                        editor_updates: editor_updates.clone(),
+                        doc_id: Some(doc_id.clone()),
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+                    (cx.entity(), PaneLocation::read(view, 0).expect("pane 0"))
+                })
+                .expect("read shell")
+        });
+
+        let captured: Rc<std::cell::RefCell<Option<Controls>>> = Rc::default();
+        struct CaptureControls {
+            shell: ui::Entity<DesktopShellView>,
+            location: PaneLocation,
+            out: Rc<std::cell::RefCell<Option<Controls>>>,
+        }
+        impl Render for CaptureControls {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                *self.out.borrow_mut() = Some(Controls::keyed(
+                    self.shell.clone(),
+                    self.location.clone(),
+                    window,
+                    cx,
+                ));
+                ui::div()
+            }
+        }
+        let out = Rc::clone(&captured);
+        let probe_shell = shell_entity.clone();
+        app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(400.0), px(300.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| CaptureControls {
+                        shell: probe_shell,
+                        location,
+                        out,
+                    })
+                },
+            )
+            .expect("capture window")
+        });
+        platform
+            .windows()
+            .into_iter()
+            .nth(1)
+            .expect("capture window")
+            .request_frame();
+        let controls = captured.borrow().clone().expect("captured controls");
+
+        app.update(|cx| {
+            let cols_before = shell_entity.read(cx).state.store.collections.len();
+            let docs_before = shell_entity.read(cx).state.store.visible_docs().len();
+            let pinned_before = shell_entity
+                .read(cx)
+                .state
+                .store
+                .pinned_collection_ids_from_db();
+            let tags_before = shell_entity
+                .read(cx)
+                .state
+                .store
+                .get_doc(&doc_id)
+                .unwrap()
+                .meta
+                .tags
+                .clone();
+            let fav_before = shell_entity
+                .read(cx)
+                .state
+                .store
+                .get_doc(&doc_id)
+                .unwrap()
+                .meta
+                .is_favorite;
+
+            // Cloud viewer: collection pin/unpin/create, doc tag, and duplicate are blocked.
+            controls.pin_collection(&col_id, cx);
+            controls.unpin_collection(&col_id, cx);
+            controls.create_and_pin_collection(cx);
+            controls.run(&[doc_id.as_str()], &DocAction::Tag(tag_id.clone()), cx);
+            controls.run(&[doc_id.as_str()], &DocAction::Duplicate, cx);
+
+            let shell = shell_entity.read(cx);
+            assert_eq!(shell.state.store.collections.len(), cols_before);
+            assert_eq!(shell.state.store.visible_docs().len(), docs_before);
+            assert_eq!(
+                shell.state.store.pinned_collection_ids_from_db(),
+                pinned_before
+            );
+            assert_eq!(
+                shell.state.store.get_doc(&doc_id).unwrap().meta.tags,
+                tags_before
+            );
+
+            // Cloud viewer: personal favorite IS allowed.
+            controls.run(&[doc_id.as_str()], &DocAction::Favorite, cx);
+            let fav_after_viewer = shell_entity
+                .read(cx)
+                .state
+                .store
+                .get_doc(&doc_id)
+                .unwrap()
+                .meta
+                .is_favorite;
+            assert_ne!(fav_after_viewer, fav_before);
+
+            // Write-fenced workspace: even personal favorite is blocked.
+            shell_entity.update(cx, |view, _| {
+                view.cloud
+                    .set_workspace_write_fenced(scope.clone(), remote_id.clone(), true);
+            });
+            controls.run(&[doc_id.as_str()], &DocAction::Favorite, cx);
+            let fav_after_fenced = shell_entity
+                .read(cx)
+                .state
+                .store
+                .get_doc(&doc_id)
+                .unwrap()
+                .meta
+                .is_favorite;
+            assert_eq!(fav_after_fenced, fav_after_viewer);
+        });
     }
 }

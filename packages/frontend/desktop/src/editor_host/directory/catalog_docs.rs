@@ -190,7 +190,8 @@ pub(super) struct CatalogDocs {
 
 impl Catalog {
     pub(super) fn read_store(&mut self, store: &DesktopDocStore) -> BTreeSet<String> {
-        self.readonly = store.is_readonly_sqlite();
+        self.store_readonly = store.is_readonly_sqlite();
+        self.readonly = self.store_readonly || self.workspace_readonly;
         let revision = store.derived.meta_rev;
         let today = self.explicit_today.or_else(|| store.today());
         let cursor = store.docs.cursor();
@@ -355,6 +356,11 @@ impl CatalogDocs {
                 snapshot: None,
             },
         );
+    }
+
+    pub(super) fn remove_pending(&mut self, id: &str) {
+        self.pending.remove(id);
+        self.table.pending_displays.remove(id);
     }
 
     pub(super) fn seed_pending(

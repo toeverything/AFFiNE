@@ -196,6 +196,7 @@ impl SettingsModal {
         let storage = super::WorkspaceStorage::of(shell_read);
         let can_reset_sync = shell_read.can_reset_active_workspace_sync();
         let readonly = state.store.is_readonly_sqlite();
+        let templates_readonly = !shell_read.can_edit_user_workspace_prefs();
         let mode = state.theme;
         let palette = self.palette;
         let locale = state.locale();
@@ -237,7 +238,7 @@ impl SettingsModal {
             JOURNAL_TEMPLATE_ID,
             TemplateTarget::Journal,
             template_settings.journal_template_id.as_deref(),
-            readonly,
+            templates_readonly,
             locale,
             &tpl_menu,
             &self.shell,
@@ -250,7 +251,7 @@ impl SettingsModal {
         let page_toggle = toggle_switch(
             PAGE_TEMPLATE_TOGGLE_ID,
             template_settings.enable_page_template,
-            readonly,
+            templates_readonly,
             mode,
             stops,
             window,
@@ -259,6 +260,9 @@ impl SettingsModal {
                 let shell = self.shell.downgrade();
                 Rc::new(move |next, app| {
                     let _ = shell.update(app, |view, cx| {
+                        if !view.can_edit_user_workspace_prefs() {
+                            return;
+                        }
                         let mut current = view.state.store.template_settings();
                         current.enable_page_template = next;
                         if view.state.store.set_template_settings(current) {
@@ -290,7 +294,7 @@ impl SettingsModal {
                 PAGE_TEMPLATE_ID,
                 TemplateTarget::Page,
                 template_settings.page_template_id.as_deref(),
-                readonly,
+                templates_readonly,
                 locale,
                 &tpl_menu,
                 &self.shell,

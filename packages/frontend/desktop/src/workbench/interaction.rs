@@ -248,7 +248,8 @@ impl DesktopShellView {
             .editor_host
             .pane_entity(pane.id)
             .is_some_and(|editor| editor.read(cx).editor_input_is_focused(window));
-        if editor_focused && !entry.meta.trashed && !self.state.store.is_readonly_sqlite() {
+        let tab_id = pane.active_tab().id;
+        if editor_focused && !self.is_pane_readonly(pane.id, tab_id, &entry.meta.id) {
             return false;
         }
         if (window.focused(cx).is_none()

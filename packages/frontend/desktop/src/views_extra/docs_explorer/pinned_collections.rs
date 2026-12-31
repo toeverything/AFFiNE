@@ -137,7 +137,7 @@ pub(super) fn render_pinned_collections(
                         .truncate()
                         .child(title),
                 )
-                .when(is_active, |pill| {
+                .when(is_active && writable, |pill| {
                     pill.child(
                         div()
                             .id(ElementId::NamedInteger(
@@ -324,17 +324,19 @@ pub(super) fn render_add_pinned_menu(
                     ),
                     title,
                     Some(icons::COLLECTIONS.svg.as_bytes()),
-                    MenuRowKind::Normal,
+                    MenuRowKind::Normal.enabled(writable),
                     palette,
                 )
                 .snapshot(
                     ui::snap_id!("desktop.explorer.pinned.add_option.{col_id}"),
                     Some(ui::snap_id!("desktop.explorer.menu")),
                 )
-                .on_click(move |_: &ClickEvent, window, app| {
-                    app.stop_propagation();
-                    window.focus(&controls.pinned_add_focus, app);
-                    controls.pin_collection(&id_click, app);
+                .when(writable, |row| {
+                    row.on_click(move |_: &ClickEvent, window, app| {
+                        app.stop_propagation();
+                        window.focus(&controls.pinned_add_focus, app);
+                        controls.pin_collection(&id_click, app);
+                    })
                 })
                 .child(
                     svg()

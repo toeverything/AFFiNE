@@ -48,6 +48,8 @@ struct Catalog {
     explicit_today: Option<CivilDate>,
     last_today: Option<CivilDate>,
     readonly: bool,
+    store_readonly: bool,
+    workspace_readonly: bool,
     now_ms: i64,
     pending: VecDeque<CreateRequest>,
     intents: HashMap<String, (EditorDocId, bool)>,
@@ -88,6 +90,7 @@ pub(super) struct DesktopDirectory {
 /// Resolve `store`'s workspace directory and synchronize `today` without borrowing `&mut DesktopEditorHost`.
 pub(super) fn resolve_workspace_directory<'a>(
     directories: &'a mut HashMap<String, DesktopDirectory>,
+    readonly_workspaces: &HashSet<String>,
     today: &mut Option<CivilDate>,
     last_store_today: &mut Option<CivilDate>,
     store: &DesktopDocStore,
@@ -106,6 +109,7 @@ pub(super) fn resolve_workspace_directory<'a>(
         );
     }
     let directory = &directories[workspace_id];
+    directory.set_workspace_readonly(readonly_workspaces.contains(workspace_id));
     directory.sync_today(effective_today);
     directory
 }
@@ -138,6 +142,17 @@ impl DesktopDirectory {
         &self,
     ) -> Option<(affine_client::mention_members::MentionScope, u64)> {
         self.mentions.borrow().as_ref()?.scope()
+    }
+
+    pub(super) fn set_workspace_readonly(&self, readonly: bool) {
+        let mut catalog = self.catalog.borrow_mut();
+        catalog.workspace_readonly = readonly;
+        catalog.readonly = catalog.store_readonly || catalog.workspace_readonly;
+    }
+
+    #[cfg(test)]
+    pub(in crate::editor_host) fn is_readonly(&self) -> bool {
+        self.catalog.borrow().readonly
     }
 
     pub(super) fn sync_today(&self, today: Option<CivilDate>) {
@@ -2691,7 +2706,7 @@ mod tests {
     fn tier0_steady_frame_skips_doc_scan_and_preserves_readonly_and_pending() {
         let mut store = DesktopDocStore::seed_showcase(DATE);
         let ws_id = store.active_workspace().id.clone();
-        let directory = DesktopDirectory::new(ws_id.clone());
+        let mut directory = DesktopDirectory::new(ws_id.clone());
         let _ = directory.refresh(&store);
 
         let before_cursor = directory.catalog.borrow().doc_cursor;
@@ -2704,6 +2719,50 @@ mod tests {
         store.set_workspace_frozen(None);
         assert!(directory.read_store(&store).is_empty());
         assert!(!directory.catalog.borrow().readonly);
+
+        directory.set_workspace_readonly(true);
+        assert!(directory.catalog.borrow().readonly);
+        assert!(directory.read_store(&store).is_empty());
+        assert!(
+            directory.catalog.borrow().readonly,
+            "workspace_readonly must survive read_store on a writable sqlite store"
+        );
+        assert!(
+            directory
+                .create_linked_doc("Blocked", EditorDocMode::Page, Some("intent-ro"))
+                .is_err(),
+            "linked doc creation must be rejected when workspace_readonly is true"
+        );
+        directory.set_workspace_readonly(false);
+        assert!(!directory.catalog.borrow().readonly);
+        let queued = directory
+            .create_linked_doc("Queued", EditorDocMode::Page, Some("intent-ro-commit"))
+            .expect("linked doc creation succeeds once workspace_readonly clears");
+        directory.set_workspace_readonly(true);
+        assert!(
+            !directory.commit_creates(&mut store),
+            "commit_creates must drop pending requests if workspace turns readonly before commit"
+        );
+        assert!(store.get_doc(queued.id.as_str()).is_none());
+        assert!(
+            directory.catalog.borrow().docs.get(&queued.id).is_none(),
+            "dropped pending doc must be removed from catalog"
+        );
+        assert!(
+            !directory
+                .catalog
+                .borrow()
+                .intents
+                .contains_key("intent-ro-commit"),
+            "dropped create intent must not poison retries"
+        );
+        directory.set_workspace_readonly(false);
+        let retried = directory
+            .create_linked_doc("Queued", EditorDocMode::Page, Some("intent-ro-commit"))
+            .expect("retrying same intent after writable restore succeeds");
+        assert_eq!(retried.id, queued.id);
+        assert!(directory.commit_creates(&mut store));
+        assert!(store.get_doc(retried.id.as_str()).is_some());
 
         let doc_id = store.views().visible.first().unwrap().clone();
         let note_id = store

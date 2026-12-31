@@ -375,7 +375,7 @@ pub(super) fn build_right_sidebar_element(
         }
         (Some(DocInspectorTab::Outline), Some(id)) => {
             let writable = shell.editor_host().pane_page_writable(pane_id, id)
-                && !shell.state.store.is_readonly_sqlite();
+                && !shell.is_pane_readonly(pane_id, pane_tab_id, id);
             let (_, rows) = shell
                 .retained_sidebars
                 .outline_cache

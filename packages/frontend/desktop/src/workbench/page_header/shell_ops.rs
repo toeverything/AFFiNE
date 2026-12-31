@@ -92,10 +92,11 @@ impl DesktopShellView {
             || self.is_cloud_workspace_readonly()
     }
 
-    /// Whether the active workspace allows toggling per-user favorites (`userdata$<uid>$favorite`).
+    /// Whether the active workspace allows writing per-user workspace preferences
+    /// (`userdata$<uid>$favorite`, `userdata$<uid>$settings`).
     /// Allowed for signed-in cloud viewers (`ws.read_only`), blocked for external read-only
     /// SQLite files, write-fenced workspaces, and sealed/signed-out/vault-locked cloud accounts.
-    pub fn can_favorite_in_workspace(&self) -> bool {
+    pub fn can_edit_user_workspace_prefs(&self) -> bool {
         if self.state.store.is_readonly_sqlite() || self.is_workspace_write_fenced() {
             return false;
         }
@@ -106,6 +107,11 @@ impl DesktopShellView {
             return true;
         };
         !self.is_cloud_access_blocked(&binding.scope, &binding.remote_id)
+    }
+
+    /// Whether the active workspace allows toggling per-user favorites (`userdata$<uid>$favorite`).
+    pub fn can_favorite_in_workspace(&self) -> bool {
+        self.can_edit_user_workspace_prefs()
     }
 
     /// Whether `doc_id` can be favorited or unfavorited (favorite-capable workspace and not trashed).
@@ -1633,6 +1639,82 @@ mod tests {
                         } else {
                             assert_eq!(default_after, default_before, "{mode:?}: Convert blocked");
                         }
+                    })
+                    .expect("window update");
+            });
+        }
+    }
+
+    #[test]
+    fn workspace_readonly_propagates_to_catalog_and_user_prefs_honor_four_states() {
+        #[derive(Clone, Copy, Debug)]
+        enum State {
+            Writable,
+            CloudViewer,
+            WriteFenced,
+            SignedOut,
+            VaultLocked,
+            ReadonlySqlite,
+        }
+
+        let cases = [
+            (State::Writable, false, true),
+            (State::CloudViewer, true, true),
+            (State::WriteFenced, true, false),
+            (State::SignedOut, true, false),
+            (State::VaultLocked, true, false),
+            (State::ReadonlySqlite, true, false),
+        ];
+
+        for (state, exp_catalog_ro, exp_user_prefs) in cases {
+            let read_only = matches!(state, State::CloudViewer);
+            let write_fenced = matches!(state, State::WriteFenced);
+            let access = match state {
+                State::SignedOut => AccountAccess::SignedOut,
+                State::VaultLocked => AccountAccess::VaultLocked,
+                _ => AccountAccess::Active,
+            };
+            let (app, view, _session, _scope, _remote_id, doc_id) =
+                open_bound_cloud_shell(read_only, write_fenced, access);
+            app.update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                let handle = cx
+                    .open_window(ui::WindowOptions::default(), |_, _| view.clone())
+                    .expect("test window");
+                handle
+                    .update(cx, |shell, _window, cx| {
+                        if matches!(state, State::ReadonlySqlite) {
+                            shell.state.store.sqlite_backing =
+                                Some(crate::sqlite_loader::SqliteLazyBacking::new(
+                                    "readonly-preview.affine",
+                                    "preview",
+                                    0,
+                                ));
+                        }
+                        let ws_id = shell.state.store.active_workspace().id.clone();
+                        let pane = shell.state.split.active().id;
+                        let tab = shell.state.split.active().active_tab().id;
+                        shell.sync_editors(cx);
+                        assert_eq!(
+                            shell.editor_host().directory_is_readonly(&ws_id),
+                            Some(exp_catalog_ro),
+                            "{state:?}: catalog readonly"
+                        );
+                        assert_eq!(
+                            shell.can_edit_user_workspace_prefs(),
+                            exp_user_prefs,
+                            "{state:?}: can_edit_user_workspace_prefs"
+                        );
+                        assert_eq!(
+                            shell.is_pane_readonly(pane, tab, &doc_id),
+                            exp_catalog_ro,
+                            "{state:?}: is_pane_readonly"
+                        );
+                        assert_eq!(
+                            shell.check_import_workspace().is_ok(),
+                            !exp_catalog_ro,
+                            "{state:?}: check_import_workspace"
+                        );
                     })
                     .expect("window update");
             });

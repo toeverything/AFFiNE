@@ -49,7 +49,7 @@ pub(super) fn render_journal_template_setting(
     let bounds = TriggerBounds::default();
     let view = shell.read(app);
     let store = &view.state.store;
-    let writable = !view.is_workspace_readonly();
+    let writable = view.can_edit_user_workspace_prefs();
     let locale = view.state.locale();
     let settings = store.template_settings();
     let tpl_id = settings.journal_template_id.filter(|id| !id.is_empty());
@@ -220,7 +220,7 @@ pub(super) fn render_journal_template_setting(
                     .on_click(move |_, _, app| {
                         let id = candidate_id.clone();
                         let _ = shell.update(app, |shell, cx| {
-                            if shell.is_workspace_readonly() {
+                            if !shell.can_edit_user_workspace_prefs() {
                                 return;
                             }
                             let mut next = shell.state.store.template_settings();
@@ -257,7 +257,7 @@ pub(super) fn render_journal_template_setting(
                 .snapshot_text(delete_label)
                 .on_click(move |_, _, app| {
                     let _ = shell.update(app, |shell, cx| {
-                        if shell.is_workspace_readonly() {
+                        if !shell.can_edit_user_workspace_prefs() {
                             return;
                         }
                         let mut next = shell.state.store.template_settings();
