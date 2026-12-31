@@ -273,7 +273,6 @@ impl RenderOnce for TreePopup {
         if let Some(prompt) = &self.tree.confirm {
             return CollectionConfirm::render(prompt, &self.shell, self.palette, window, app);
         }
-        let readonly = self.shell.read(app).is_workspace_readonly();
         let viewport = window.viewport_size();
         let max_h = (viewport.height - px(16.0)).max(px(0.0));
         let mut panel = self.panel;
@@ -297,7 +296,7 @@ impl RenderOnce for TreePopup {
                 MenuRowKind::Normal
             };
             let target = self.tree.target.clone();
-            let enabled = !readonly || !command.writes();
+            let enabled = command.is_enabled(self.shell.read(app));
             let shell = self.shell.clone();
             let is_add_others = matches!(command, Command::AddOthers);
             let mut row = menu_row(key, label, Some(icon), kind.enabled(enabled), self.palette)
@@ -366,42 +365,43 @@ impl RenderOnce for TreePopup {
             panel = panel.child(row);
         }
 
-        let submenu = (self.tree.add_others_open && !readonly).then(|| {
-            let theme = self.shell.read(app).state.theme;
-            let mut sub_panel = menu_surface("sidebar-tree-add-others-menu", theme, self.palette)
-                .snapshot(
-                    ui::snap_id!("desktop.sidebar.tree_menu.add_others_menu"),
-                    Some(ui::snap_id!("desktop.sidebar.tree_menu")),
-                );
-            for command in [Command::AddTags, Command::AddCollections] {
-                let (text, icon) = command.presentation(false);
-                let (key, label) = (command.id(), text.t(self.locale));
-                let target = self.tree.target.clone();
-                let shell = self.shell.clone();
-                let row = menu_row(key, label, Some(icon), MenuRowKind::Normal, self.palette)
-                    .snapshot(
-                        ui::snap_id!("{key}"),
-                        Some(ui::snap_id!("desktop.sidebar.tree_menu.add_others_menu")),
-                    )
-                    .snapshot_text(label)
-                    .on_click(move |_, window, app| {
-                        shell.update(app, |this, cx| {
-                            command.run(this, &target, window, cx);
-                            cx.notify();
+        let submenu = (self.tree.add_others_open && !self.shell.read(app).is_workspace_readonly())
+            .then(|| {
+                let theme = self.shell.read(app).state.theme;
+                let mut sub_panel =
+                    menu_surface("sidebar-tree-add-others-menu", theme, self.palette).snapshot(
+                        ui::snap_id!("desktop.sidebar.tree_menu.add_others_menu"),
+                        Some(ui::snap_id!("desktop.sidebar.tree_menu")),
+                    );
+                for command in [Command::AddTags, Command::AddCollections] {
+                    let (text, icon) = command.presentation(false);
+                    let (key, label) = (command.id(), text.t(self.locale));
+                    let target = self.tree.target.clone();
+                    let shell = self.shell.clone();
+                    let row = menu_row(key, label, Some(icon), MenuRowKind::Normal, self.palette)
+                        .snapshot(
+                            ui::snap_id!("{key}"),
+                            Some(ui::snap_id!("desktop.sidebar.tree_menu.add_others_menu")),
+                        )
+                        .snapshot_text(label)
+                        .on_click(move |_, window, app| {
+                            shell.update(app, |this, cx| {
+                                command.run(this, &target, window, cx);
+                                cx.notify();
+                            });
                         });
-                    });
-                sub_panel = sub_panel.child(row);
-            }
-            let sub_root = command_root("sidebar-tree-add-others-root", sub_panel);
-            AnchoredOverlay::for_trigger(
-                self.tree.add_others_trigger.clone(),
-                OverlayPlacement::Submenu,
-                sub_root,
-            )
-            .margin(px(8.0))
-            .priority(1)
-            .bounds_out(self.tree.add_others_bounds.clone())
-        });
+                    sub_panel = sub_panel.child(row);
+                }
+                let sub_root = command_root("sidebar-tree-add-others-root", sub_panel);
+                AnchoredOverlay::for_trigger(
+                    self.tree.add_others_trigger.clone(),
+                    OverlayPlacement::Submenu,
+                    sub_root,
+                )
+                .margin(px(8.0))
+                .priority(1)
+                .bounds_out(self.tree.add_others_bounds.clone())
+            });
         let root = command_root("desktop.sidebar.tree_menu.root", panel);
         let main = AnchoredOverlay::at_point(self.tree.position, root)
             .margin(px(8.0))

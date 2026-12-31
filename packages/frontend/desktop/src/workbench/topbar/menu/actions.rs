@@ -24,20 +24,37 @@ pub(super) enum MenuAction {
 }
 
 impl MenuAction {
-    pub(super) fn edits_doc(self) -> bool {
-        matches!(
-            self,
-            Self::Rename
-                | Self::SwitchMode(..)
-                | Self::Favorite
-                | Self::Duplicate
-                | Self::Import
-                | Self::Trash
-        )
-    }
-
-    pub(super) fn edits_locked_pane(self) -> bool {
-        matches!(self, Self::Rename | Self::SwitchMode(..) | Self::Trash)
+    pub(super) fn is_enabled(
+        self,
+        shell: &DesktopShellView,
+        target: &DocTarget,
+        is_hydrated: bool,
+    ) -> bool {
+        match self {
+            Self::Favorite => shell.can_favorite_doc(&target.doc),
+            Self::Duplicate => {
+                shell.can_create_doc_in_workspace()
+                    && shell
+                        .state
+                        .store
+                        .get_doc(&target.doc)
+                        .is_some_and(|entry| !entry.meta.trashed)
+                    && is_hydrated
+            }
+            Self::Import => shell.can_create_doc_in_workspace(),
+            Self::Rename | Self::SwitchMode(..) | Self::Trash => {
+                !shell.is_pane_readonly(target.pane, target.tab, &target.doc)
+            }
+            Self::NewTab
+            | Self::Outline
+            | Self::Frames
+            | Self::ToggleLock
+            | Self::Info
+            | Self::Split
+            | Self::Export
+            | Self::History
+            | Self::Share => true,
+        }
     }
 }
 
@@ -53,10 +70,12 @@ pub(super) fn run_menu_action(
         shell.close_header_overlay(window, cx);
         return;
     }
-    if (!shell.can_edit_doc(&target.doc) && action.edits_doc())
-        || (action.edits_locked_pane()
-            && shell.is_pane_readonly(target.pane, target.tab, &target.doc))
-    {
+    let is_hydrated = shell
+        .state
+        .store
+        .get_doc(&target.doc)
+        .is_some_and(|entry| entry.is_hydrated());
+    if !action.is_enabled(shell, target, is_hydrated) {
         return;
     }
     match action {

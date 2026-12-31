@@ -50,9 +50,25 @@ impl DesktopShellView {
             .is_some_and(|(_, access)| *access == AccountAccess::Sealed)
     }
 
+    fn is_cloud_access_blocked(&self, scope: &affine_store::AccountScope, remote_id: &str) -> bool {
+        use affine_client::auth::AccountAccess;
+        let workspace_access = self
+            .cloud
+            .workspace_access
+            .iter()
+            .find(|((s, id), _)| s == scope && id == remote_id)
+            .map(|(_, access)| access);
+        matches!(
+            workspace_access,
+            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
+        ) || matches!(
+            self.cloud.access.get(scope),
+            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
+        )
+    }
+
     /// Whether the active cloud workspace is read-only by server role or account access.
     pub fn is_cloud_workspace_readonly(&self) -> bool {
-        use affine_client::auth::AccountAccess;
         let Some(binding) = self
             .cloud
             .active_cloud_binding(&self.state.store.active_workspace().id)
@@ -65,20 +81,7 @@ impl DesktopShellView {
             .get(&binding.scope)
             .and_then(|acct| acct.workspaces.iter().find(|ws| ws.id == binding.remote_id))
             .is_some_and(|ws| ws.read_only);
-        let workspace_access = self
-            .cloud
-            .workspace_access
-            .iter()
-            .find(|((scope, id), _)| scope == &binding.scope && id == &binding.remote_id)
-            .map(|(_, access)| access);
-        let access_blocked = matches!(
-            workspace_access,
-            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
-        ) || matches!(
-            self.cloud.access.get(&binding.scope),
-            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
-        );
-        catalog_readonly || access_blocked
+        catalog_readonly || self.is_cloud_access_blocked(&binding.scope, &binding.remote_id)
     }
 
     /// Whether the active workspace blocks all writes (readonly SQLite, write-fenced, or
@@ -87,6 +90,37 @@ impl DesktopShellView {
         self.state.store.is_readonly_sqlite()
             || self.is_workspace_write_fenced()
             || self.is_cloud_workspace_readonly()
+    }
+
+    /// Whether the active workspace allows toggling per-user favorites (`userdata$<uid>$favorite`).
+    /// Allowed for signed-in cloud viewers (`ws.read_only`), blocked for external read-only
+    /// SQLite files, write-fenced workspaces, and sealed/signed-out/vault-locked cloud accounts.
+    pub fn can_favorite_in_workspace(&self) -> bool {
+        if self.state.store.is_readonly_sqlite() || self.is_workspace_write_fenced() {
+            return false;
+        }
+        let Some(binding) = self
+            .cloud
+            .active_cloud_binding(&self.state.store.active_workspace().id)
+        else {
+            return true;
+        };
+        !self.is_cloud_access_blocked(&binding.scope, &binding.remote_id)
+    }
+
+    /// Whether `doc_id` can be favorited or unfavorited (favorite-capable workspace and not trashed).
+    pub fn can_favorite_doc(&self, doc_id: &str) -> bool {
+        self.can_favorite_in_workspace()
+            && self
+                .state
+                .store
+                .get_doc(doc_id)
+                .is_some_and(|entry| !entry.meta.trashed)
+    }
+
+    /// Whether the active workspace allows creating new documents (`New`, `Duplicate`, `Import`).
+    pub fn can_create_doc_in_workspace(&self) -> bool {
+        !self.is_workspace_readonly()
     }
 
     /// Whether the user has edit permission on `doc_id` (writable workspace, not write-fenced,
@@ -1360,6 +1394,247 @@ mod tests {
                         Some(s) if !s.section_collapsed && !s.show_hidden
                     ));
                 });
+            });
+        }
+    }
+
+    #[test]
+    fn readonly_sqlite_cloud_viewer_doc_locked_and_trashed_permission_matrix() {
+        use affine_client::auth::AccountAccess;
+        use affine_store::directory::DocMode;
+
+        use crate::{
+            DocViewMode,
+            quick_search::{DocCommand, QuickCommandId, QuickSearchItem},
+            sqlite_loader::SqliteLazyBacking,
+        };
+
+        #[derive(Clone, Copy, Debug)]
+        enum Mode {
+            ReadonlySqlite,
+            CloudViewer,
+            WritableDocLocked,
+            Trashed,
+        }
+
+        let cases = [
+            (
+                Mode::ReadonlySqlite,
+                false, // can_favorite_ws
+                false, // can_favorite_doc
+                false, // can_create_doc
+                false, // can_edit_doc
+                false, // qs_has_favorite
+                false, // qs_has_convert
+                false, // qs_has_duplicate
+                true,  // qs_has_switch_mode
+            ),
+            (
+                Mode::CloudViewer,
+                true,
+                true,
+                false,
+                false,
+                true,
+                false,
+                false,
+                true,
+            ),
+            (
+                Mode::WritableDocLocked,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+            ),
+            (
+                Mode::Trashed,
+                true,
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+        ];
+
+        for (
+            mode,
+            exp_fav_ws,
+            exp_fav_doc,
+            exp_create,
+            exp_edit,
+            exp_qs_fav,
+            exp_qs_convert,
+            exp_qs_dup,
+            exp_qs_switch,
+        ) in cases
+        {
+            let read_only_cloud = matches!(mode, Mode::CloudViewer);
+            let (app, view, _session, _scope, _remote_id, doc_id) =
+                open_bound_cloud_shell(read_only_cloud, false, AccountAccess::Active);
+            app.update(|cx| {
+                crate::register_desktop_fonts(cx).expect("desktop fonts");
+                let handle = cx
+                    .open_window(ui::WindowOptions::default(), |_, _| view.clone())
+                    .expect("test window");
+                handle
+                    .update(cx, |shell, window, cx| {
+                        match mode {
+                            Mode::ReadonlySqlite => {
+                                shell.state.store.sqlite_backing = Some(SqliteLazyBacking::new(
+                                    "readonly-preview.affine",
+                                    "preview",
+                                    0,
+                                ));
+                            }
+                            Mode::CloudViewer => {}
+                            Mode::WritableDocLocked => {
+                                let pane = shell.state.split.active().id;
+                                let tab = shell.state.split.active().active_tab().id;
+                                assert!(shell.toggle_pane_lock(pane, tab, &doc_id));
+                            }
+                            Mode::Trashed => {
+                                if let Some(entry) = shell.state.store.docs.get_mut(&doc_id) {
+                                    entry.meta.trashed = true;
+                                }
+                            }
+                        }
+
+                        assert_eq!(shell.can_favorite_in_workspace(), exp_fav_ws, "{mode:?}");
+                        assert_eq!(shell.can_favorite_doc(&doc_id), exp_fav_doc, "{mode:?}");
+                        assert_eq!(shell.can_create_doc_in_workspace(), exp_create, "{mode:?}");
+                        assert_eq!(shell.can_edit_doc(&doc_id), exp_edit, "{mode:?}");
+
+                        // Quick Search command visibility + execution guards.
+                        shell.open_search(window, cx);
+                        let items = shell
+                            .state
+                            .quick_search
+                            .items_with_split(&shell.state.store, &shell.state.split);
+                        let has_doc_cmd = |pred: &dyn Fn(DocCommand) -> bool| {
+                            items.iter().any(|item| {
+                                matches!(
+                                    item,
+                                    QuickSearchItem::Command(QuickCommandId::Doc(cmd, _))
+                                        if pred(*cmd)
+                                )
+                            })
+                        };
+                        assert_eq!(
+                            has_doc_cmd(&|c| matches!(c, DocCommand::Favorite(_))),
+                            exp_qs_fav,
+                            "{mode:?}: Favorite visibility"
+                        );
+                        assert_eq!(
+                            has_doc_cmd(&|c| matches!(c, DocCommand::Convert)),
+                            exp_qs_convert,
+                            "{mode:?}: Convert visibility"
+                        );
+                        assert_eq!(
+                            has_doc_cmd(&|c| matches!(c, DocCommand::Duplicate)),
+                            exp_qs_dup,
+                            "{mode:?}: Duplicate visibility"
+                        );
+                        assert_eq!(
+                            has_doc_cmd(&|c| matches!(c, DocCommand::SwitchMode)),
+                            exp_qs_switch,
+                            "{mode:?}: SwitchMode visibility"
+                        );
+                        let has_set_width = items.iter().any(|item| {
+                            matches!(
+                                item,
+                                QuickSearchItem::Command(QuickCommandId::SetPageWidth(_))
+                            )
+                        });
+                        assert_eq!(has_set_width, exp_edit, "{mode:?}: SetPageWidth visibility");
+
+                        // Direct SetPageWidth execution honors can_edit_doc (db$docProperties).
+                        let width_before =
+                            shell.state.store.get_doc(&doc_id).unwrap().meta.page_width;
+                        shell.run_search_command(
+                            QuickCommandId::SetPageWidth(crate::doc_store::PageWidth::Full),
+                            window,
+                            cx,
+                        );
+                        let width_after =
+                            shell.state.store.get_doc(&doc_id).unwrap().meta.page_width;
+                        assert_eq!(
+                            width_after == Some(crate::doc_store::PageWidth::Full),
+                            exp_edit,
+                            "{mode:?}: SetPageWidth run"
+                        );
+                        if !exp_edit {
+                            assert_eq!(width_after, width_before, "{mode:?}: SetPageWidth blocked");
+                        }
+
+                        // Direct Favorite execution honors can_favorite_doc.
+                        let fav_before =
+                            shell.state.store.get_doc(&doc_id).unwrap().meta.is_favorite;
+                        shell.run_search_command(
+                            QuickCommandId::Doc(
+                                DocCommand::Favorite(!fav_before),
+                                DocViewMode::Page,
+                            ),
+                            window,
+                            cx,
+                        );
+                        let fav_after =
+                            shell.state.store.get_doc(&doc_id).unwrap().meta.is_favorite;
+                        assert_eq!(
+                            fav_after != fav_before,
+                            exp_fav_doc,
+                            "{mode:?}: Favorite run"
+                        );
+
+                        // Direct Convert execution persists default_mode only when can_edit_doc.
+                        let default_before = shell
+                            .state
+                            .store
+                            .get_doc(&doc_id)
+                            .unwrap()
+                            .meta
+                            .default_mode;
+                        shell.run_search_command(
+                            QuickCommandId::Doc(DocCommand::Convert, DocViewMode::Page),
+                            window,
+                            cx,
+                        );
+                        let default_after = shell
+                            .state
+                            .store
+                            .get_doc(&doc_id)
+                            .unwrap()
+                            .meta
+                            .default_mode;
+                        if exp_edit {
+                            assert_eq!(
+                                default_after,
+                                DocMode::Edgeless,
+                                "{mode:?}: Convert persists"
+                            );
+                            assert_ne!(default_after, default_before);
+                            // Reopening the doc preserves the newly persisted default mode.
+                            shell
+                                .state
+                                .navigate_active_pane(crate::DesktopRoute::AllDocs);
+                            shell.state.open_doc_in_active_pane(&doc_id);
+                            assert_eq!(
+                                shell.state.split.active().active_mode(),
+                                DocViewMode::Edgeless,
+                                "{mode:?}: reopened doc keeps persisted Edgeless default mode"
+                            );
+                        } else {
+                            assert_eq!(default_after, default_before, "{mode:?}: Convert blocked");
+                        }
+                    })
+                    .expect("window update");
             });
         }
     }

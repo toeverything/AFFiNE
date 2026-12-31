@@ -254,8 +254,12 @@ impl Command {
         favorite && matches!(self, Self::ToggleFavorite | Self::FavoriteFolder)
     }
 
-    pub(super) fn writes(self) -> bool {
-        !matches!(self, Self::ViewInfo | Self::OpenTab | Self::OpenSplit)
+    pub(super) fn is_enabled(self, shell: &DesktopShellView) -> bool {
+        match self {
+            Self::ViewInfo | Self::OpenTab | Self::OpenSplit => true,
+            Self::ToggleFavorite | Self::FavoriteFolder => shell.can_favorite_in_workspace(),
+            _ => !shell.is_workspace_readonly(),
+        }
     }
 
     pub(super) fn dangerous(self) -> bool {
@@ -272,7 +276,7 @@ impl Command {
         window: &mut Window,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if (self.writes() && shell.is_workspace_readonly())
+        if !self.is_enabled(shell)
             || (matches!(self, Self::OpenSplit) && window.viewport_size().width < SPLIT_BREAKPOINT)
         {
             return;

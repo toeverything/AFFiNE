@@ -169,12 +169,16 @@ pub(super) fn render_popup(
         Menu::Row(id) => {
             let destination = controls.destination(app);
             let collection = destination == Destination::Collections;
-            let favorite = controls.shell.read(app).state.store.is_favorite(
-                &affine_store::workspace_db::FavoriteRef::new(
-                    super::cache::favorite_kind(destination),
-                    id.as_ref(),
-                ),
-            );
+            let shell_read = controls.shell.read(app);
+            let can_favorite = shell_read.can_favorite_in_workspace();
+            let favorite =
+                shell_read
+                    .state
+                    .store
+                    .is_favorite(&affine_store::workspace_db::FavoriteRef::new(
+                        super::cache::favorite_kind(destination),
+                        id.as_ref(),
+                    ));
             let (favorite_label, favorite_icon, favorite_kind) = if favorite {
                 (
                     Key::ShellWorkbenchRemoveFromFavourites.t(locale),
@@ -210,7 +214,7 @@ pub(super) fn render_popup(
                         ),
                         favorite_label,
                         favorite_icon,
-                        favorite_kind.enabled(writable),
+                        favorite_kind.enabled(can_favorite),
                         RowAction::Favorite,
                     ))
                     .when(writable, |menu| {

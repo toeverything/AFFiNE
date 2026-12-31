@@ -217,6 +217,7 @@ pub(super) fn render_menu(
             }
         }
         Menu::Row(id) => {
+            let can_favorite = controls.shell.read(app).can_favorite_doc(id);
             let info_label = Key::ShellWorkbenchViewInfo.t(locale);
             let one = || vec![id.clone()];
             let (favorite_label, favorite_icon, favorite_kind) = if favorite {
@@ -238,9 +239,9 @@ pub(super) fn render_menu(
                         "favorite",
                         favorite_label,
                         favorite_icon,
-                        favorite_kind.enabled(writable),
+                        favorite_kind.enabled(can_favorite),
                     )
-                    .when(writable, |row| {
+                    .when(can_favorite, |row| {
                         row.on_click(controls.doc_action(one(), DocAction::Favorite))
                     }),
                 )

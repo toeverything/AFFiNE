@@ -70,7 +70,7 @@ impl DesktopShellView {
 
         let label = Key::ShellJournalToday.t(self.state.locale());
         let enabled = placeholder
-            || !self.state.store.is_readonly_sqlite()
+            || self.can_create_doc_in_workspace()
             || self.state.journal_doc_id(&self.state.today_date).is_some();
         let tokens = crate::theme_tokens_for(self.state.theme);
         let bg = crate::theme_color(
@@ -118,13 +118,30 @@ impl DesktopShellView {
                 .hover(move |style| style.bg(bg.blend(palette.hover_overlay)))
                 .focus_visible(move |style| style.border_color(palette.accent))
                 .block_mouse_except_scroll()
-                .on_click(journal_action(&shell, &location, move |state| {
-                    if placeholder {
-                        state.select_journal_date(&state.today_date.clone());
-                    } else {
-                        state.replace_with_today_journal();
+                .on_click({
+                    let shell = shell.clone();
+                    let location = location.clone();
+                    move |_, _, app| {
+                        shell.update(app, |shell, cx| {
+                            if let Some(pane) = location.pane_index(shell) {
+                                shell.sync_editors(cx);
+                                shell.state.split.focus_pane(pane);
+                                if placeholder {
+                                    let today = shell.state.today_date.clone();
+                                    shell.state.select_journal_date(&today);
+                                } else if shell.can_create_doc_in_workspace()
+                                    || shell
+                                        .state
+                                        .journal_doc_id(&shell.state.today_date)
+                                        .is_some()
+                                {
+                                    shell.state.replace_with_today_journal();
+                                }
+                                cx.notify();
+                            }
+                        });
                     }
-                }))
+                })
                 .into_any_element()
         } else {
             button.opacity(0.5).into_any_element()
@@ -646,5 +663,120 @@ mod tests {
                 .elements
                 .contains_key("desktop.pane.1.topbar.day.2026-12-02")
         );
+    }
+
+    #[test]
+    fn cloud_viewer_today_button_blocks_creation_but_opens_existing_today_journal() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{
+            HostKind, WorkspaceSession, auth::AccountAccess, remote::RemoteWorkspace,
+        };
+        use affine_store::{AccountScope, CanonicalOrigin};
+
+        let bind_cloud_viewer = |shell: &TestShell| {
+            shell.app.update(|cx| {
+                shell
+                    .handle
+                    .update(cx, |view, _, _| {
+                        let ws_id = view.state.store.active_workspace().id.clone();
+                        let scope = AccountScope {
+                            origin: CanonicalOrigin::parse("https://example.com").expect("origin"),
+                            user_id: "viewer-user".into(),
+                        };
+                        let remote_id = "remote-ws-viewer".to_owned();
+                        let session = WorkspaceSession::new(
+                            &remote_id,
+                            "viewer-user",
+                            1,
+                            HostKind::Native,
+                            "srv",
+                            "https://example.com",
+                            100,
+                        )
+                        .expect("session");
+                        view.cloud.active_scope = Some(scope.clone());
+                        view.cloud
+                            .access
+                            .insert(scope.clone(), AccountAccess::Active);
+                        view.cloud
+                            .accounts
+                            .entry(scope.clone())
+                            .or_default()
+                            .workspaces
+                            .push(RemoteWorkspace {
+                                id: remote_id.clone(),
+                                name: "Team Cloud".into(),
+                                read_only: true,
+                            });
+                        view.cloud
+                            .mounted_keys
+                            .insert((scope.clone(), remote_id.clone()), ws_id.clone());
+                        view.cloud.binding = Some(crate::cloud::CloudBinding {
+                            scope,
+                            remote_id,
+                            shell_id: ws_id,
+                            session: Arc::new(Mutex::new(session)),
+                            editor_updates: Default::default(),
+                            doc_id: None,
+                            collaborators: Vec::new(),
+                            #[cfg(target_arch = "wasm32")]
+                            web_root_revision: None,
+                            #[cfg(target_arch = "wasm32")]
+                            web_doc_revisions: Default::default(),
+                        });
+                        assert!(view.is_cloud_workspace_readonly());
+                        assert!(!view.can_create_doc_in_workspace());
+                    })
+                    .expect("bind cloud viewer");
+            });
+        };
+
+        // 1. Cloud viewer without today's journal: Today button is disabled and creates no doc.
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, TODAY);
+        assert!(state.trash_doc("doc-journal-today"));
+        assert!(state.journal_doc_id(TODAY).is_none());
+        let yesterday = "2026-12-01";
+        let yesterday_id = state.create_journal(yesterday);
+        assert!(!yesterday_id.is_empty());
+        state.navigate_active_pane(DesktopRoute::Doc(yesterday_id.clone()));
+        let count_before = state.store.docs.len();
+
+        let shell = TestShell::open(state, 1280);
+        bind_cloud_viewer(&shell);
+        assert!(
+            !shell.frame().elements["desktop.topbar.today"].interactive,
+            "cloud viewer without today's journal must disable topbar Today button"
+        );
+        shell.state(|state| {
+            assert_eq!(state.store.docs.len(), count_before);
+            assert_eq!(
+                state.split.active().active_route(),
+                &DesktopRoute::Doc(yesterday_id.clone())
+            );
+        });
+
+        // 2. Cloud viewer when today's journal already exists: Today button is enabled
+        //    and opens the existing today journal without creating any new doc.
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, TODAY);
+        let yesterday_id = state.create_journal(yesterday);
+        assert!(!yesterday_id.is_empty());
+        state.navigate_active_pane(DesktopRoute::Doc(yesterday_id));
+        let count_before = state.store.docs.len();
+
+        let shell = TestShell::open(state, 1280);
+        bind_cloud_viewer(&shell);
+        assert!(
+            shell.frame().elements["desktop.topbar.today"].interactive,
+            "cloud viewer with an existing today journal must keep Today button enabled"
+        );
+        shell.click("desktop.topbar.today");
+        shell.state(|state| {
+            assert_eq!(state.store.docs.len(), count_before);
+            assert_eq!(
+                state.split.active().active_route(),
+                &DesktopRoute::Doc("doc-journal-today".into())
+            );
+        });
     }
 }

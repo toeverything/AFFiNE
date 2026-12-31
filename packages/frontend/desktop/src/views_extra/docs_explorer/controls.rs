@@ -538,15 +538,19 @@ impl Controls {
                 {
                     continue;
                 }
+                let can_create = shell.can_create_doc_in_workspace();
+                let can_favorite = shell.can_favorite_doc(id);
                 let state = &mut shell.state;
                 match action {
                     DocAction::NewTab => open_in_new_tab(shell, id),
                     DocAction::Split => state.open_doc_in_split(id),
                     DocAction::Duplicate => {
-                        state.duplicate_header_doc(id);
+                        if can_create {
+                            state.duplicate_header_doc(id);
+                        }
                     }
                     DocAction::Favorite => {
-                        if !state.store.is_readonly_sqlite() {
+                        if can_favorite {
                             state.store.toggle_favorite(id);
                         }
                     }

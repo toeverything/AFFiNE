@@ -2087,6 +2087,180 @@ fn history_preview_paginates_and_restores_with_confirmation_and_retry() {
 }
 
 #[test]
+fn history_restore_blocks_trashed_doc_at_entry_and_before_async_writeback() {
+    let shell = TestShell::new();
+    let cloud = MockCloud::new("alice");
+    cloud.add_signed_in_account("alice");
+    let alice_scope = scope("alice");
+    let history_port = MockHistoryPort::default();
+    let v1_bytes = make_doc_snapshot("doc-h", "Title V1", &["First version body"]);
+    let v2_bytes = make_doc_snapshot(
+        "doc-h",
+        "Title V2",
+        &["Second version body", "Extra paragraph"],
+    );
+    let make_signed_in_session = || {
+        let mut s = WorkspaceSession::new(
+            "ws-team",
+            "alice",
+            1,
+            affine_client::HostKind::Native,
+            "srv",
+            "https://app.affine.pro",
+            100,
+        )
+        .unwrap();
+        let mut host =
+            affine_client::host::MemoryHostBridge::new(affine_client::HostKind::Native, "inst-1");
+        s.refresh_sync_credentials(&mut host, "https://app.affine.pro", Some("tok".into()), 100)
+            .unwrap();
+        let mut live = PageDocSession::new("doc-h", 3).unwrap();
+        live.apply_remote_update_v1(&v2_bytes).unwrap();
+        s.directory()
+            .lock_directory()
+            .db_mut()
+            .create_page(
+                affine_store::workspace_db::PageIdSource::Explicit("doc-h"),
+                "Title V2",
+                1,
+            )
+            .unwrap();
+        s.register_loaded_doc("doc-h", live);
+        s
+    };
+    {
+        let mut cloud_inner = cloud.inner.borrow_mut();
+        cloud_inner.workspace_sessions.insert(
+            (alice_scope.clone(), "ws-team".into()),
+            Arc::new(Mutex::new(make_signed_in_session())),
+        );
+        cloud_inner.workspace_docs.insert(
+            (alice_scope.clone(), "ws-team".into()),
+            vec![("doc-h".into(), "Title V2".into(), v2_bytes.clone())],
+        );
+    }
+    {
+        let mut inner = history_port.inner.borrow_mut();
+        inner.pages = vec![DocHistoryPage {
+            entries: vec![
+                DocHistoryEntry {
+                    timestamp_ms: 1_700_000_200_000,
+                    opaque_version_token: "tok-v2".into(),
+                    editor_name: Some("Alice".into()),
+                    editor_avatar_url: None,
+                },
+                DocHistoryEntry {
+                    timestamp_ms: 1_700_000_100_000,
+                    opaque_version_token: "tok-v1".into(),
+                    editor_name: Some("Bob".into()),
+                    editor_avatar_url: None,
+                },
+            ],
+            has_more: false,
+        }];
+        inner.snapshots.insert(
+            "tok-v2".into(),
+            DocHistorySnapshot {
+                timestamp_ms: 1_700_000_200_000,
+                update_v1: v2_bytes.clone(),
+            },
+        );
+        inner.snapshots.insert(
+            "tok-v1".into(),
+            DocHistorySnapshot {
+                timestamp_ms: 1_700_000_100_000,
+                update_v1: v1_bytes,
+            },
+        );
+    }
+
+    shell.update(|view, _, cx| {
+        view.attach_cloud(cloud.controller(), cx);
+        view.attach_collab_ports(
+            DesktopCollabPorts {
+                history: Some(Box::new(history_port.clone())),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    shell.update(|view, _, cx| {
+        view.select_cloud_workspace(
+            alice_scope.clone(),
+            "ws-team".into(),
+            "Team Space".into(),
+            cx,
+        );
+    });
+    shell.update(|view, _, cx| {
+        view.state_mut().open_doc_in_active_pane("doc-h");
+        view.open_doc_history("doc-h", cx);
+    });
+    shell.run_parked();
+    shell.update(|view, _, cx| {
+        view.select_history_entry(1, cx);
+    });
+    shell.run_parked();
+
+    // 1. Entry guard blocks restore when the target document is trashed.
+    shell.update(|view, _, cx| {
+        assert!(view.state_mut().store.trash_doc("doc-h", 300));
+        view.request_restore_history(cx);
+        assert!(!view.confirm_restore_history(cx));
+        assert_eq!(history_port.inner.borrow().archive_calls, 0);
+        assert!(
+            view.collab_state()
+                .history
+                .as_ref()
+                .unwrap()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("read-only and cannot be restored")
+        );
+        assert_eq!(
+            view.state()
+                .store
+                .get_doc("doc-h")
+                .unwrap()
+                .snapshot()
+                .title(),
+            "Title V2"
+        );
+    });
+
+    // 2. Async writeback guard blocks apply_and_commit when the doc is trashed while archiving.
+    shell.update(|view, _, cx| {
+        assert!(view.state_mut().store.restore_doc("doc-h", 301));
+        view.request_restore_history(cx);
+        assert!(view.confirm_restore_history(cx));
+        assert!(view.state_mut().store.trash_doc("doc-h", 302));
+    });
+    shell.run_parked();
+    shell.update(|view, _, _| {
+        assert_eq!(history_port.inner.borrow().archive_calls, 1);
+        let history = view.collab_state().history.as_ref().unwrap();
+        assert!(!history.restoring);
+        assert!(
+            history
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("read-only and cannot be restored")
+        );
+        assert_eq!(
+            view.state()
+                .store
+                .get_doc("doc-h")
+                .unwrap()
+                .snapshot()
+                .title(),
+            "Title V2"
+        );
+    });
+}
+
+#[test]
 fn leave_workspace_guards_pending_favorite_and_missing_local_copy_host() {
     let shell = TestShell::new();
     let cloud = MockCloud::new("alice");

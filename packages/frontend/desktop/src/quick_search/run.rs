@@ -44,7 +44,9 @@ impl DesktopShellView {
             QuickCommandId::SetPageWidth(width) => {
                 if let Some(doc_id) = self.state.split.active().active_route().doc_id() {
                     let doc_id = doc_id.to_owned();
-                    self.apply_doc_page_width(&doc_id, width, cx);
+                    if self.can_edit_doc(&doc_id) {
+                        self.apply_doc_page_width(&doc_id, width, cx);
+                    }
                 }
                 false
             }
@@ -115,27 +117,42 @@ impl DesktopShellView {
             .get_doc(&doc_id)
             .is_some_and(|entry| !entry.meta.trashed);
         match command {
-            DocCommand::SwitchMode | DocCommand::Convert if live => {
+            DocCommand::SwitchMode if live => {
                 self.sync_editors(cx);
                 let mode = self.state.split.active().active_mode().toggle();
                 self.state.split.active_mut().set_mode(mode);
-                if command == DocCommand::Convert {
-                    self.show_line_toast(
-                        match mode {
-                            DocViewMode::Edgeless => Key::DesktopQsToastEdgelessMode,
-                            DocViewMode::Page => Key::DesktopQsToastPageMode,
-                        }
-                        .t(self.state.locale()),
-                        cx,
-                    );
+            }
+            DocCommand::Convert if self.can_edit_doc(&doc_id) => {
+                self.sync_editors(cx);
+                let next_view_mode = self.state.split.active().active_mode().toggle();
+                let next_doc_mode = match next_view_mode {
+                    DocViewMode::Page => DocMode::Page,
+                    DocViewMode::Edgeless => DocMode::Edgeless,
+                };
+                if self
+                    .state
+                    .store
+                    .set_doc_default_mode(&doc_id, next_doc_mode)
+                {
+                    self.flush_persistence();
                 }
+                self.state.split.active_mut().set_mode(next_view_mode);
+                self.show_line_toast(
+                    match next_view_mode {
+                        DocViewMode::Edgeless => Key::DesktopQsToastEdgelessMode,
+                        DocViewMode::Page => Key::DesktopQsToastPageMode,
+                    }
+                    .t(self.state.locale()),
+                    cx,
+                );
             }
             DocCommand::ViewInfo => self.show_sidebar_doc_dialog(&doc_id, false, window, cx),
             DocCommand::MoveToTrash if live && !self.is_workspace_readonly() => {
                 self.confirm_move_to_trash(&doc_id, window, cx);
             }
-            DocCommand::Favorite(_) if self.can_edit_doc(&doc_id) => {
+            DocCommand::Favorite(_) if self.can_favorite_doc(&doc_id) => {
                 let favorite = self.state.store.toggle_favorite(&doc_id);
+                self.flush_persistence();
                 self.show_line_toast(
                     if favorite {
                         Key::ShellWorkbenchAddToFavourites
@@ -146,7 +163,7 @@ impl DesktopShellView {
                     cx,
                 );
             }
-            DocCommand::Duplicate if self.can_edit_doc(&doc_id) => {
+            DocCommand::Duplicate if self.can_create_doc_in_workspace() && live => {
                 self.sync_editors(cx);
                 if let Some(copy) = self.state.duplicate_header_doc(&doc_id) {
                     self.state.open_doc_in_active_pane(&copy);

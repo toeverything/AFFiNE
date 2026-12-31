@@ -14,10 +14,10 @@ const TODAY: &str = "2026-12-02";
 const YESTERDAY: &str = "2026-12-01";
 
 pub(super) struct TestShell {
-    app: ApplicationHandle,
+    pub(super) app: ApplicationHandle,
     platform: std::rc::Rc<HeadlessPlatform>,
     pub(super) window: HeadlessWindow,
-    handle: WindowHandle<DesktopShellView>,
+    pub(super) handle: WindowHandle<DesktopShellView>,
 }
 
 impl TestShell {

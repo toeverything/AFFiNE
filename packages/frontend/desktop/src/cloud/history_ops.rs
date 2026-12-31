@@ -356,7 +356,7 @@ impl DesktopShellView {
             )
         };
 
-        // Guard 2: reject write-protected workspaces before making the archive request.
+        // Guard 2: reject write-protected workspaces or non-editable/trashed docs before archiving.
         if self.state.store.is_readonly_sqlite()
             || self.is_cloud_workspace_readonly()
             || self.cloud.is_workspace_write_fenced(&scope, &workspace_id)
@@ -364,6 +364,14 @@ impl DesktopShellView {
             if let Some(state) = self.collab.history.as_mut() {
                 state.confirm_restore = false;
                 state.error = Some("This workspace is currently write-protected.".to_owned());
+            }
+            cx.notify();
+            return false;
+        }
+        if !self.can_edit_doc(&doc_id) {
+            if let Some(state) = self.collab.history.as_mut() {
+                state.confirm_restore = false;
+                state.error = Some("This document is read-only and cannot be restored.".to_owned());
             }
             cx.notify();
             return false;
@@ -511,6 +519,7 @@ impl DesktopShellView {
                 let readonly = this.state.store.is_readonly_sqlite()
                     || this.is_cloud_workspace_readonly()
                     || this.cloud.is_workspace_write_fenced(&scope, &workspace_id);
+                let can_edit = this.can_edit_doc(&doc_id);
                 let Some(state) = this.collab.history.as_mut() else {
                     cx.notify();
                     return;
@@ -536,6 +545,12 @@ impl DesktopShellView {
 
                 if readonly {
                     state.error = Some("This workspace is currently write-protected.".to_owned());
+                    cx.notify();
+                    return;
+                }
+                if !can_edit {
+                    state.error =
+                        Some("This document is read-only and cannot be restored.".to_owned());
                     cx.notify();
                     return;
                 }

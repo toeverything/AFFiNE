@@ -227,6 +227,8 @@ pub struct QuickSearchState {
     pub(crate) today_journal_exists: bool,
     /// Whether the shell refused writes to the workspace when the palette opened.
     pub(crate) workspace_readonly: bool,
+    /// Whether the active workspace allowed per-user favorites when the palette opened.
+    pub(crate) can_favorite: bool,
     sidebar_open: Cell<bool>,
     pub(crate) account_settings_available: bool,
     pub(crate) explorer_overview_request: Cell<Option<(u64, u64, crate::views_extra::Destination)>>,
@@ -253,6 +255,7 @@ impl Default for QuickSearchState {
             font_style: EditorFontStyle::default(),
             today_journal_exists: false,
             workspace_readonly: false,
+            can_favorite: true,
             sidebar_open: Cell::new(true),
             account_settings_available: false,
             explorer_overview_request: Cell::default(),

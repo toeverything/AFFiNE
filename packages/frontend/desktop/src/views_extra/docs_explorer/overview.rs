@@ -498,7 +498,9 @@ fn row_actions(
     app: &App,
 ) -> Stateful<Div> {
     let id = &row.id;
-    let locale = controls.shell.read(app).state.locale();
+    let shell_read = controls.shell.read(app);
+    let locale = shell_read.state.locale();
+    let can_favorite = shell_read.can_favorite_in_workspace();
     let tip_snap = ui::snap_id!("desktop.explorer.overview.action.tooltip");
     let allow_tip = writable && explorer_tooltips_allowed(controls, app);
     let icon = if row.favorite {
@@ -525,9 +527,11 @@ fn row_actions(
                 palette,
             ))
         })
-        .child(action("favorite", icon, writable).when(writable, |b| {
-            b.on_click(row_action(controls, id, RowAction::Favorite))
-        }))
+        .child(
+            action("favorite", icon, can_favorite).when(can_favorite, |b| {
+                b.on_click(row_action(controls, id, RowAction::Favorite))
+            }),
+        )
         .child(with_optional_top_tooltip(
             action("edit", icons::EDIT, writable).when(writable, |b| {
                 b.on_click(row_action(controls, id, RowAction::Rename))
@@ -594,7 +598,7 @@ pub(super) fn row_action(
                 };
                 let route = DesktopRoute::Collection(id.to_string());
                 match action {
-                    RowAction::Favorite if !shell.is_workspace_readonly() => {
+                    RowAction::Favorite if shell.can_favorite_in_workspace() => {
                         let target = FavoriteRef::new(favorite_kind(destination), id.as_ref());
                         // `0.27.5` shows a toast for a collection row and none for a tag row.
                         if destination == Destination::Collections {

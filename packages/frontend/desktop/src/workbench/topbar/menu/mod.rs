@@ -313,7 +313,6 @@ pub(in crate::workbench) fn render_header_overlay(
     }
     let target = &overlay.target;
     let entry = shell.state.store.get_doc(&target.doc)?;
-    let locked = !shell.can_edit_doc(&entry.meta.id);
     let (width, height) = size;
     if let OverlayKind::Menu {
         ref anchor,
@@ -460,9 +459,7 @@ pub(in crate::workbench) fn render_header_overlay(
             }
             for &(action, id, label, icon) in group.iter().flatten() {
                 let label = label.t(locale);
-                let disabled = (locked && action.edits_doc())
-                    || (pane_locked && action.edits_locked_pane())
-                    || (matches!(action, Duplicate) && !entry.is_hydrated());
+                let disabled = !action.is_enabled(shell, target, entry.is_hydrated());
                 let kind = match action {
                     Trash => MenuRowKind::Danger,
                     Favorite if entry.meta.is_favorite => MenuRowKind::Accent,

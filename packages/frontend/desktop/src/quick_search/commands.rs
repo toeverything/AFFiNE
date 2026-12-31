@@ -211,6 +211,7 @@ pub(super) struct CommandContext {
     pub(super) locale: Locale,
     pub(super) account_settings: bool,
     pub(super) readonly: bool,
+    pub(super) can_favorite: bool,
     pub(super) doc: Option<DocContext>,
 }
 
@@ -272,13 +273,17 @@ pub(super) fn available(ctx: CommandContext) -> Vec<CommandEntry> {
     }
     out.extend([Q::NewWorkspace, Q::WhatsNew, Q::ContactUs].map(Quick));
     if let Some(doc) = ctx.doc {
-        out.extend(doc_commands(doc, ctx.readonly).map(Quick));
+        out.extend(doc_commands(doc, ctx.readonly, ctx.can_favorite).map(Quick));
     }
     out.push(Quick(Q::OpenTodayJournal));
     out
 }
 
-fn doc_commands(doc: DocContext, readonly: bool) -> impl Iterator<Item = QuickCommandId> {
+fn doc_commands(
+    doc: DocContext,
+    readonly: bool,
+    can_favorite: bool,
+) -> impl Iterator<Item = QuickCommandId> {
     let live = !doc.trashed;
     let writable = live && !readonly;
     let page = doc.mode == DocViewMode::Page;
@@ -290,8 +295,8 @@ fn doc_commands(doc: DocContext, readonly: bool) -> impl Iterator<Item = QuickCo
     [
         (live, DocCommand::SwitchMode),
         (live, DocCommand::ViewInfo),
-        (writable, DocCommand::Favorite(!doc.favorite)),
-        (live, DocCommand::Convert),
+        (live && can_favorite, DocCommand::Favorite(!doc.favorite)),
+        (writable, DocCommand::Convert),
     ]
     .into_iter()
     .filter_map(move |(shown, command)| shown.then_some(QuickCommandId::Doc(command, doc.mode)))

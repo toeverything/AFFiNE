@@ -523,14 +523,15 @@ pub(in crate::workbench) fn render_detail_header(
     }
     if show_doc_actions {
         let favorite = entry.meta.is_favorite;
+        let can_favorite = shell.can_favorite_in_workspace();
         let target = target.clone();
         header = header.child(
             block_split_target(icon_frame(
                 id("favorite"),
-                readonly,
+                !can_favorite,
                 palette,
                 cx.listener(move |this, _, _, cx| {
-                    if target.activate(this) && !this.is_workspace_readonly() {
+                    if target.activate(this) && this.can_favorite_in_workspace() {
                         this.toggle_favorite_with_toast(
                             &FavoriteRef::new(FavoriteKind::Doc, &target.doc),
                             cx,
