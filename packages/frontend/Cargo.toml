@@ -192,6 +192,7 @@ pollster = "0.4.0"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng", "small_rng", "thread_rng"] }
 raw-window-handle = "0.6"
 resvg = { version = "0.47.0", default-features = false }
+hashbrown = { version = "0.17.1", default-features = false }
 rustc-hash = "2.1.0"
 seahash = "4.1"
 semver = { version = "1.0", features = ["serde"] }

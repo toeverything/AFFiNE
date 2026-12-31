@@ -3,11 +3,12 @@ use crate::{
     Bounds, Direction, FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size,
     point, px, size,
 };
+use hashbrown::{Equivalent, HashMap};
 use itertools::Itertools;
+use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::{
-    borrow::Borrow,
     cell::RefCell,
     hash::{Hash, Hasher},
     ops::Range,
@@ -1599,10 +1600,10 @@ struct LineLayoutCacheState {
 
 #[derive(Default)]
 pub(crate) struct FrameCache {
-    pub(crate) lines: FxHashMap<Arc<CacheKey>, Arc<LineLayout>>,
-    pub(crate) wrapped_lines: FxHashMap<Arc<CacheKey>, Arc<WrappedLineLayout>>,
-    pub(crate) used_lines: Vec<Arc<CacheKey>>,
-    pub(crate) used_wrapped_lines: Vec<Arc<CacheKey>>,
+    pub(crate) lines: HashMap<Arc<LineCacheKey>, Arc<LineLayout>, FxBuildHasher>,
+    pub(crate) wrapped_lines: HashMap<Arc<WrappedCacheKey>, Arc<WrappedLineLayout>, FxBuildHasher>,
+    pub(crate) used_lines: Vec<Arc<LineCacheKey>>,
+    pub(crate) used_wrapped_lines: Vec<Arc<WrappedCacheKey>>,
 }
 
 #[derive(Clone, Default)]
@@ -1727,15 +1728,16 @@ impl LineLayoutCache {
         SharedString: From<Text>,
     {
         let _font_generation = self.clear_if_font_generation_changed();
-        let key = &CacheKeyRef {
-            text: text.as_ref(),
-            font_size,
-            runs,
-            wrap_width,
+        let options = WrappedKeyOptions {
+            line: LineKeyOptions::new(font_size, None, base_direction),
+            wrap_width_bits: wrap_width.map(canonical_px_bits),
             max_lines,
-            force_width: None,
-            base_direction,
-        } as &dyn AsCacheKeyRef;
+        };
+        let key = &WrappedCacheKeyRef {
+            text: text.as_ref(),
+            runs,
+            options,
+        };
 
         let state = self.state.borrow();
         if let Some(layout) = state.current_frame.wrapped_lines.get(key) {
@@ -1787,16 +1789,11 @@ impl LineLayoutCache {
                 wrap_width,
                 visual_rows,
             });
-            let key = Arc::new(CacheKey {
+            let key = Arc::new(WrappedCacheKey {
                 text,
-                font_size,
                 runs: SmallVec::from(runs),
-                wrap_width,
-                max_lines,
-                force_width: None,
-                base_direction,
+                options,
             });
-
             let mut state = self.state.borrow_mut();
             state
                 .current_frame
@@ -1832,15 +1829,11 @@ impl LineLayoutCache {
         base_direction: BaseDirection,
     ) -> Result<(SharedString, Arc<LineLayout>), usize> {
         let font_generation = self.clear_if_font_generation_changed();
-        let key = &CacheKeyRef {
+        let key = &LineCacheKeyRef {
             text,
-            font_size,
             runs,
-            wrap_width: None,
-            max_lines: None,
-            force_width,
-            base_direction,
-        } as &dyn AsCacheKeyRef;
+            options: LineKeyOptions::new(font_size, force_width, base_direction),
+        };
 
         let state = self.state.borrow();
         if let Some((cached_key, layout)) = state.current_frame.lines.get_key_value(key) {
@@ -1883,14 +1876,10 @@ impl LineLayoutCache {
         if self.clear_if_font_generation_changed() == font_generation {
             let mut state = self.state.borrow_mut();
             if self.font_generation.load(Ordering::Acquire) == font_generation {
-                let key = Arc::new(CacheKey {
+                let key = Arc::new(LineCacheKey {
                     text: text.clone(),
-                    font_size,
                     runs: SmallVec::from(runs),
-                    wrap_width: None,
-                    max_lines: None,
-                    force_width,
-                    base_direction,
+                    options: LineKeyOptions::new(font_size, force_width, base_direction),
                 });
                 state
                     .current_frame
@@ -2061,87 +2050,237 @@ pub struct FontRun {
     pub font_id: FontId,
 }
 
-trait AsCacheKeyRef {
-    fn as_cache_key_ref(&self) -> CacheKeyRef<'_>;
-}
-
-#[derive(Clone, Debug, Eq)]
-pub(crate) struct CacheKey {
-    text: SharedString,
-    font_size: Pixels,
-    runs: SmallVec<[FontRun; 1]>,
-    wrap_width: Option<Pixels>,
-    max_lines: Option<usize>,
-    force_width: Option<Pixels>,
-    base_direction: BaseDirection,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
-struct CacheKeyRef<'a> {
-    text: &'a str,
-    font_size: Pixels,
-    runs: &'a [FontRun],
-    wrap_width: Option<Pixels>,
-    max_lines: Option<usize>,
-    force_width: Option<Pixels>,
-    base_direction: BaseDirection,
-}
-
-impl PartialEq for dyn AsCacheKeyRef + '_ {
-    fn eq(&self, other: &dyn AsCacheKeyRef) -> bool {
-        self.as_cache_key_ref() == other.as_cache_key_ref()
+fn canonical_px_bits(px: Pixels) -> u32 {
+    if px.0 == 0.0 {
+        0
+    } else if px.0.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        px.0.to_bits()
     }
 }
 
-impl Eq for dyn AsCacheKeyRef + '_ {}
-
-impl Hash for dyn AsCacheKeyRef + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_cache_key_ref().hash(state)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LineKeyOptions {
+    packed: u64,
+    force_width_bits: u32,
 }
 
-impl AsCacheKeyRef for CacheKey {
-    fn as_cache_key_ref(&self) -> CacheKeyRef<'_> {
-        CacheKeyRef {
-            text: &self.text,
-            font_size: self.font_size,
-            runs: self.runs.as_slice(),
-            wrap_width: self.wrap_width,
-            max_lines: self.max_lines,
-            force_width: self.force_width,
-            base_direction: self.base_direction,
+impl LineKeyOptions {
+    fn new(font_size: Pixels, force_width: Option<Pixels>, direction: BaseDirection) -> Self {
+        Self {
+            packed: u64::from(canonical_px_bits(font_size))
+                | (u64::from(direction as u8) << 32)
+                | (u64::from(force_width.is_some()) << 40),
+            force_width_bits: force_width.map_or(0, canonical_px_bits),
         }
     }
 }
 
-impl PartialEq for CacheKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_cache_key_ref().eq(&other.as_cache_key_ref())
-    }
-}
-
-impl Hash for CacheKey {
+impl Hash for LineKeyOptions {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_cache_key_ref().hash(state);
+        state.write_u64(self.packed);
+        if self.packed >> 40 != 0 {
+            state.write_u32(self.force_width_bits);
+        }
     }
 }
 
-impl<'a> Borrow<dyn AsCacheKeyRef + 'a> for Arc<CacheKey> {
-    fn borrow(&self) -> &(dyn AsCacheKeyRef + 'a) {
-        self.as_ref() as &dyn AsCacheKeyRef
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CacheKey<T, R, O> {
+    text: T,
+    runs: R,
+    options: O,
+}
+
+impl<T: AsRef<str>, R: AsRef<[FontRun]>, O: Hash> Hash for CacheKey<T, R, O> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.text.as_ref().hash(state);
+        self.runs.as_ref().hash(state);
+        self.options.hash(state);
     }
 }
 
-impl AsCacheKeyRef for CacheKeyRef<'_> {
-    fn as_cache_key_ref(&self) -> CacheKeyRef<'_> {
-        *self
+impl<O: Eq> Equivalent<Arc<CacheKey<SharedString, SmallVec<[FontRun; 1]>, O>>>
+    for CacheKey<&str, &[FontRun], O>
+{
+    fn equivalent(&self, key: &Arc<CacheKey<SharedString, SmallVec<[FontRun; 1]>, O>>) -> bool {
+        self.options == key.options
+            && self.text == key.text.as_str()
+            && self.runs == key.runs.as_slice()
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WrappedKeyOptions {
+    line: LineKeyOptions,
+    wrap_width_bits: Option<u32>,
+    max_lines: Option<usize>,
+}
+
+pub(crate) type LineCacheKey = CacheKey<SharedString, SmallVec<[FontRun; 1]>, LineKeyOptions>;
+type LineCacheKeyRef<'a> = CacheKey<&'a str, &'a [FontRun], LineKeyOptions>;
+pub(crate) type WrappedCacheKey = CacheKey<SharedString, SmallVec<[FontRun; 1]>, WrappedKeyOptions>;
+type WrappedCacheKeyRef<'a> = CacheKey<&'a str, &'a [FontRun], WrappedKeyOptions>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn line_cache_key_has_a_64_byte_footprint() {
+        assert_eq!(std::mem::size_of::<LineCacheKey>(), 64);
+    }
+
+    #[test]
+    fn borrowed_cache_keys_use_the_same_canonical_pixel_fields_as_owned_keys() {
+        use std::hash::BuildHasher as _;
+
+        let hasher = FxBuildHasher;
+        let runs = [FontRun {
+            len: 3,
+            font_id: FontId(0),
+        }];
+        let text = "abc";
+        let line = |size, width: Option<f32>, direction| {
+            LineKeyOptions::new(px(size), width.map(px), direction)
+        };
+        let directions = [
+            BaseDirection::Ltr,
+            BaseDirection::Rtl,
+            BaseDirection::AutoFirstStrong,
+        ];
+        for direction in directions {
+            for (left, right) in [(0.0, -0.0), (f32::NAN, f32::from_bits(0xffc0_1234))] {
+                assert_eq!(canonical_px_bits(px(left)), canonical_px_bits(px(right)));
+                let a = line(left, Some(left), direction);
+                let b = line(right, Some(right), direction);
+                assert_eq!(a, b);
+                let owned = Arc::new(LineCacheKey {
+                    text: text.into(),
+                    runs: SmallVec::from_slice(&runs),
+                    options: a,
+                });
+                let lookup = LineCacheKeyRef {
+                    text,
+                    runs: &runs,
+                    options: b,
+                };
+                let absent = LineCacheKeyRef {
+                    text,
+                    runs: &runs,
+                    options: line(right, None, direction),
+                };
+                assert!(lookup.equivalent(&owned));
+                assert!(!absent.equivalent(&owned));
+                assert_eq!(hasher.hash_one(&owned), hasher.hash_one(&lookup));
+                let mut map = HashMap::with_hasher(hasher);
+                map.insert(owned, ());
+                assert_eq!(map.get(&lookup), Some(&()));
+                assert_eq!(map.get(&absent), None);
+
+                let wrapped_options = |size, width: Option<f32>| WrappedKeyOptions {
+                    line: line(size, None, direction),
+                    wrap_width_bits: width.map(|value| canonical_px_bits(px(value))),
+                    max_lines: Some(2),
+                };
+                let wrapped = Arc::new(WrappedCacheKey {
+                    text: text.into(),
+                    runs: SmallVec::from_slice(&runs),
+                    options: wrapped_options(left, Some(left)),
+                });
+                let wrapped_lookup = WrappedCacheKeyRef {
+                    text,
+                    runs: &runs,
+                    options: wrapped_options(right, Some(right)),
+                };
+                assert!(wrapped_lookup.equivalent(&wrapped));
+                assert_eq!(hasher.hash_one(&wrapped), hasher.hash_one(&wrapped_lookup));
+                let mut map = HashMap::with_hasher(hasher);
+                map.insert(wrapped, ());
+                assert_eq!(map.get(&wrapped_lookup), Some(&()));
+                for options in [
+                    WrappedKeyOptions {
+                        wrap_width_bits: None,
+                        ..wrapped_lookup.options
+                    },
+                    WrappedKeyOptions {
+                        max_lines: Some(3),
+                        ..wrapped_lookup.options
+                    },
+                ] {
+                    assert_eq!(
+                        map.get(&WrappedCacheKeyRef {
+                            text,
+                            runs: &runs,
+                            options
+                        }),
+                        None
+                    );
+                }
+            }
+        }
+        for (i, direction) in directions.into_iter().enumerate() {
+            for other in directions.into_iter().skip(i + 1) {
+                let left = line(16.0, None, direction);
+                let right = line(16.0, None, other);
+                assert_ne!(left, right);
+                assert_ne!(hasher.hash_one(left), hasher.hash_one(right));
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn carried_and_reused_line_keys_keep_order_and_skip_shaping() {
+        #[cfg(target_os = "macos")]
+        let platform: Arc<dyn PlatformTextSystem> = Arc::new(crate::AppleTextSystem::new());
+        #[cfg(target_os = "linux")]
+        let platform: Arc<dyn PlatformTextSystem> =
+            Arc::new(crate::CosmicTextSystem::new("sans-serif"));
+        let system = crate::TextSystem::new(platform.clone());
+        let cache = LineLayoutCache::new(platform, Arc::new(AtomicUsize::new(0)));
+        let runs = [FontRun {
+            len: 3,
+            font_id: system.resolve_font(&crate::font("sans-serif")),
+        }];
+        let shape = |text| cache.layout_line(text, px(16.0), &runs, None);
+        let wrap = |text| cache.layout_wrapped_line(text, px(16.0), &runs, Some(px(40.0)), None);
+        let start = cache.layout_index();
+        let one = shape("one");
+        let two = shape("two");
+        let wrapped_one = wrap("one");
+        let retained = cache.layout_index();
+        let third = shape("end");
+        let wrapped_two = wrap("two");
+        let end = cache.layout_index();
+        let calls = cache.shaping.stats().0;
+        assert_eq!(calls, 3);
+        cache.finish_frame();
+        cache.reuse_layouts(start..end);
+        cache.truncate_layouts(retained);
+        {
+            let state = cache.state.borrow();
+            let current = &state.current_frame;
+            let order: Vec<_> = current
+                .used_lines
+                .iter()
+                .map(|key| key.text.as_str())
+                .collect();
+            assert_eq!(order, ["one", "two"]);
+            assert_eq!(current.used_wrapped_lines.len(), 1);
+            assert_eq!(current.used_wrapped_lines[0].text.as_str(), "one");
+        }
+
+        cache.finish_frame();
+        for (text, layout) in [("one", one), ("two", two), ("end", third)] {
+            assert!(Arc::ptr_eq(&shape(text), &layout));
+        }
+        assert!(Arc::ptr_eq(&wrap("one"), &wrapped_one));
+        assert!(Arc::ptr_eq(&wrap("two"), &wrapped_two));
+        assert_eq!(cache.shaping.stats().0, calls);
+    }
 
     #[test]
     fn bidi_override_mark_matches_paragraph_direction() {

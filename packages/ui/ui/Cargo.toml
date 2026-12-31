@@ -40,6 +40,7 @@ parking_lot.workspace = true
 pin-project.workspace = true
 rand.workspace = true
 raw-window-handle.workspace = true
+hashbrown.workspace = true
 rustc-hash.workspace = true
 seahash.workspace = true
 serde.workspace = true

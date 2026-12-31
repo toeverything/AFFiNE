@@ -726,8 +726,8 @@ impl Window {
 /// frame that asked for little costs little, and so does one that asked for
 /// everything.
 fn carry_over<K: Eq + Hash, V>(
-    previous: &mut FxHashMap<Arc<K>, Arc<V>>,
-    current: &mut FxHashMap<Arc<K>, Arc<V>>,
+    previous: &mut hashbrown::HashMap<Arc<K>, Arc<V>, rustc_hash::FxBuildHasher>,
+    current: &mut hashbrown::HashMap<Arc<K>, Arc<V>, rustc_hash::FxBuildHasher>,
 ) {
     previous.retain(|_, layout| Arc::strong_count(layout) > 1);
     if previous.len() < current.len() {
