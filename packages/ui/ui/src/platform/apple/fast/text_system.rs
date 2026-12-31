@@ -5,12 +5,15 @@ use crate::{FontId, Pixels};
 use core_foundation::{
     array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef},
     attributed_string::{CFAttributedString, CFAttributedStringCreate},
-    base::{CFGetTypeID, CFIndex, CFRange, CFRelease, CFTypeRef, TCFType, kCFAllocatorDefault},
+    base::{
+        CFEqual, CFGetTypeID, CFHash, CFHashCode, CFIndex, CFRange, CFRelease, CFTypeRef, TCFType,
+        kCFAllocatorDefault,
+    },
     dictionary::{
         CFDictionaryCreate, CFDictionaryGetValueIfPresent, CFDictionaryRef,
         kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
     },
-    string::CFString,
+    string::{CFString, CFStringRef},
 };
 use core_graphics::{
     base::{CGFloat, CGGlyph},
@@ -23,10 +26,13 @@ use core_text::{
     string_attributes::kCTFontAttributeName,
 };
 use font_kit::font::Font as FontKitFont;
+use smallvec::SmallVec;
 use std::{ffi::c_void, ptr, slice};
 
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
+    static kCTFontURLAttribute: CFStringRef;
+    fn CTFontCopyAttribute(font: CTFontRef, attribute: CFStringRef) -> CFTypeRef;
     fn CTLineGetGlyphRuns(line: CTLineRef) -> CFArrayRef;
     fn CTLineGetTypographicBounds(
         line: CTLineRef,
@@ -199,32 +205,199 @@ impl FontVerticalMetrics {
     }
 }
 
-/// Bounded map from retained `CTFontRef` pointer addresses to packed `(FontId, is_emoji)`.
+#[inline]
+fn pack_font_id(font_id: FontId, is_emoji: bool) -> usize {
+    (font_id.0 << 1) | usize::from(is_emoji)
+}
+
+#[inline]
+fn unpack_font_id(packed: usize) -> (FontId, bool) {
+    (FontId(packed >> 1), (packed & 1) != 0)
+}
+
+/// Checks whether CoreText reports a file URL attribute for this font.
+pub(crate) fn has_disk_font_url(font: &CTFont) -> bool {
+    let url = unsafe { CTFontCopyAttribute(font.as_concrete_TypeRef(), kCTFontURLAttribute) };
+    if url.is_null() {
+        return false;
+    }
+    unsafe { CFRelease(url) };
+    true
+}
+
+/// Result of looking up a borrowed native font pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeFontLookup {
+    Pointer(FontId, bool),
+    Equivalent(FontId, bool),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NativeFontCacheStats {
+    pub(crate) line_slot_hits: usize,
+    pub(crate) ptr_hits: usize,
+    pub(crate) equiv_hits: usize,
+    pub(crate) cold_misses: usize,
+}
+
+/// Holds raw pointers for exact hits and disk-backed fonts for value lookups.
 ///
-/// Holding a strong `CTFont` reference in each entry guarantees that
-/// CoreFoundation does not recycle that pointer address while it stays cached.
+/// Each cached entry keeps a strong `CTFont` reference so its address stays valid.
+/// `last_static` stores the address of a `CTFont` owned by `by_hash` and clears with it.
 #[derive(Default)]
-pub(crate) struct NativeFontIds(HashMap<usize, (CTFont, usize)>);
+pub(crate) struct NativeFontIds {
+    by_ptr: HashMap<usize, (CTFont, usize)>,
+    last_static: Option<(usize, usize)>,
+    by_hash: HashMap<CFHashCode, SmallVec<[(CTFont, usize); 1]>>,
+    by_hash_len: usize,
+    #[cfg(test)]
+    stats: NativeFontCacheStats,
+}
 
 impl NativeFontIds {
     pub(crate) const MAX_ENTRIES: usize = 1024;
 
     pub(crate) fn get(&self, ptr: usize) -> Option<(FontId, bool)> {
-        self.0
+        self.by_ptr
             .get(&ptr)
-            .map(|(_, packed)| (FontId(*packed >> 1), (*packed & 1) != 0))
+            .map(|(_, packed)| unpack_font_id(*packed))
+    }
+
+    /// Returns the cached font ID and emoji flag for a borrowed `CFTypeRef`.
+    ///
+    /// Returns `None` on a cache miss, a null pointer, or a non-`CTFont` object.
+    ///
+    /// # Safety
+    /// When non-null, `font_val` must stay a valid `CFTypeRef` during this call.
+    pub(crate) unsafe fn lookup(&mut self, font_val: CFTypeRef) -> Option<NativeFontLookup> {
+        if font_val.is_null() {
+            return None;
+        }
+        let font_ptr = font_val as usize;
+        if let Some(&(_, packed)) = self.by_ptr.get(&font_ptr) {
+            #[cfg(test)]
+            {
+                self.stats.ptr_hits += 1;
+            }
+            let (font_id, is_emoji) = unpack_font_id(packed);
+            return Some(NativeFontLookup::Pointer(font_id, is_emoji));
+        }
+        if unsafe { CFGetTypeID(font_val) } != CTFont::type_id() {
+            return None;
+        }
+        if let Some((cached_ptr, packed)) = self.last_static
+            && (cached_ptr == font_ptr
+                || unsafe { CFEqual(cached_ptr as CFTypeRef, font_val) != 0 })
+        {
+            #[cfg(test)]
+            {
+                self.stats.equiv_hits += 1;
+            }
+            let (font_id, is_emoji) = unpack_font_id(packed);
+            return Some(NativeFontLookup::Equivalent(font_id, is_emoji));
+        }
+        let hash = unsafe { CFHash(font_val) };
+        if let Some(bucket) = self.by_hash.get(&hash) {
+            for (cached_font, packed) in bucket {
+                let cached_ref = cached_font.as_CFTypeRef();
+                if cached_ref as usize == font_ptr || unsafe { CFEqual(cached_ref, font_val) != 0 }
+                {
+                    self.last_static = Some((cached_ref as usize, *packed));
+                    #[cfg(test)]
+                    {
+                        self.stats.equiv_hits += 1;
+                    }
+                    let (font_id, is_emoji) = unpack_font_id(*packed);
+                    return Some(NativeFontLookup::Equivalent(font_id, is_emoji));
+                }
+            }
+        }
+        None
+    }
+
+    fn total_entries(&self) -> usize {
+        self.by_ptr.len() + self.by_hash_len
+    }
+
+    fn bucket_contains_equal(&self, hash: CFHashCode, font_ref: CFTypeRef) -> bool {
+        self.by_hash.get(&hash).is_some_and(|bucket| {
+            bucket.iter().any(|(cached, _)| {
+                let cached_ref = cached.as_CFTypeRef();
+                cached_ref == font_ref || unsafe { CFEqual(cached_ref, font_ref) != 0 }
+            })
+        })
     }
 
     pub(crate) fn insert(&mut self, ptr: usize, font: CTFont, font_id: FontId, is_emoji: bool) {
-        if self.0.len() >= Self::MAX_ENTRIES && !self.0.contains_key(&ptr) {
-            self.0.clear();
+        let packed = pack_font_id(font_id, is_emoji);
+        let in_ptr = self.by_ptr.contains_key(&ptr);
+        let disk_backed = has_disk_font_url(&font);
+        let hash = if disk_backed {
+            Some(unsafe { CFHash(font.as_CFTypeRef()) })
+        } else {
+            None
+        };
+        let in_hash = hash.is_some_and(|h| self.bucket_contains_equal(h, font.as_CFTypeRef()));
+        let added = usize::from(!in_ptr) + usize::from(disk_backed && !in_hash);
+        if added > 0 && self.total_entries() + added > Self::MAX_ENTRIES {
+            self.clear();
         }
-        let packed = (font_id.0 << 1) | usize::from(is_emoji);
-        self.0.insert(ptr, (font, packed));
+        if let Some(h) = hash {
+            let font_ref = font.as_CFTypeRef();
+            let bucket = self.by_hash.entry(h).or_default();
+            if let Some((cached_font, cached_packed)) = bucket.iter_mut().find(|(cached, _)| {
+                let cached_ref = cached.as_CFTypeRef();
+                cached_ref == font_ref || unsafe { CFEqual(cached_ref, font_ref) != 0 }
+            }) {
+                *cached_packed = packed;
+                self.last_static = Some((cached_font.as_CFTypeRef() as usize, packed));
+            } else {
+                let cloned = font.clone();
+                let cached_ptr = cloned.as_CFTypeRef() as usize;
+                bucket.push((cloned, packed));
+                self.by_hash_len += 1;
+                self.last_static = Some((cached_ptr, packed));
+            }
+        }
+        self.by_ptr.insert(ptr, (font, packed));
     }
 
     pub(crate) fn clear(&mut self) {
-        self.0.clear();
+        self.last_static = None;
+        self.by_ptr.clear();
+        self.by_hash.clear();
+        self.by_hash_len = 0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn note_line_slot_hit(&mut self) {
+        self.stats.line_slot_hits += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn note_cold_miss(&mut self) {
+        self.stats.cold_misses += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> NativeFontCacheStats {
+        self.stats
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_stats(&mut self) {
+        self.stats = NativeFontCacheStats::default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn entry_counts(&self) -> (usize, usize) {
+        (self.by_ptr.len(), self.by_hash_len)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bucket_len(&self, hash: CFHashCode) -> usize {
+        self.by_hash.get(&hash).map_or(0, SmallVec::len)
     }
 }
 
