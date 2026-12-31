@@ -404,12 +404,12 @@ pub(super) fn render_starter_bar(
     ))
     .on_click(move |_, _, app| {
         let _ = edgeless_shell.update(app, |view, cx| {
-            if view.is_workspace_readonly() || view.state.store.active_workspace().id != edgeless_ws
-            {
+            if view.state.store.active_workspace().id != edgeless_ws {
                 return;
             }
             if let Some(pane) = view.state.split.panes.get(pane_idx)
                 && pane.active_route().doc_id() == Some(edgeless_doc.as_str())
+                && !view.is_pane_readonly(pane.id, pane.active_tab().id, &edgeless_doc)
             {
                 view.sync_editors(cx);
                 view.state.split.focus_pane(pane_idx);
@@ -549,13 +549,12 @@ pub(super) fn render_starter_bar(
                                 .remove(&close_key);
                             cx.notify();
                             let (target_pane, target_ws, target_doc) = &close_key;
-                            if view.is_workspace_readonly()
-                                || view.state.store.active_workspace().id != *target_ws
-                            {
+                            if view.state.store.active_workspace().id != *target_ws {
                                 return;
                             }
                             if let Some(pane) = view.state.split.panes.get(*target_pane)
                                 && pane.active_route().doc_id() == Some(target_doc.as_str())
+                                && !view.is_pane_readonly(pane.id, pane.active_tab().id, target_doc)
                             {
                                 view.state.split.focus_pane(*target_pane);
                                 view.sync_editors(cx);

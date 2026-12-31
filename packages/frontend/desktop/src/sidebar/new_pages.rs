@@ -37,7 +37,10 @@ pub(super) fn create_linked_page(
     state: &mut crate::DesktopAppState,
     parent: &str,
 ) -> Option<String> {
-    if !state.is_openable_doc(parent) || !state.store.ensure_doc_hydrated(parent).ok()? {
+    if state.store.is_readonly_sqlite()
+        || !state.is_openable_doc(parent)
+        || !state.store.ensure_doc_hydrated(parent).ok()?
+    {
         return None;
     }
     let entry = state.store.get_doc(parent)?;

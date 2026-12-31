@@ -1790,7 +1790,10 @@ mod tests {
                             "{id}"
                         );
                     }
+                    assert!(store.ensure_doc_hydrated(LINKED).is_ok());
+                    let backing = store.sqlite_backing.take();
                     assert!(store.rename_doc(LINKED, "New title", 3_010));
+                    store.sqlite_backing = backing;
                     let (_, display) = directory.refresh_changes(store);
                     assert_eq!(display, BTreeSet::from([LINKED.into()]));
                     assert!(directory.shows_any_with_display(

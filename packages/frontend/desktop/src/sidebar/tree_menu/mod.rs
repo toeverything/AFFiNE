@@ -296,7 +296,7 @@ impl RenderOnce for TreePopup {
                 MenuRowKind::Normal
             };
             let target = self.tree.target.clone();
-            let enabled = command.is_enabled(self.shell.read(app));
+            let enabled = command.is_enabled(self.shell.read(app), &target);
             let shell = self.shell.clone();
             let is_add_others = matches!(command, Command::AddOthers);
             let mut row = menu_row(key, label, Some(icon), kind.enabled(enabled), self.palette)
@@ -417,6 +417,13 @@ fn begin_rename(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
+    let disallowed = match target {
+        TreeTarget::Doc { id, .. } => !shell.can_edit_doc(id),
+        _ => shell.is_workspace_readonly(),
+    };
+    if disallowed {
+        return;
+    }
     let store = &shell.state.store;
     let name = match target {
         TreeTarget::Doc { id, .. } => store.get_doc(id).map(|doc| doc.meta.title.clone()),
@@ -507,9 +514,11 @@ fn submit_name(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>)
             }
             _ if name.is_empty() || !changes_name => {}
             TreeTarget::Doc { id, .. } => {
-                shell.state.logical_clock_ms += 10;
-                let ts = shell.state.logical_clock_ms;
-                shell.state.store.rename_doc(&id, name, ts);
+                if shell.can_edit_doc(&id) {
+                    shell.state.logical_clock_ms += 10;
+                    let ts = shell.state.logical_clock_ms;
+                    shell.state.store.rename_doc(&id, name, ts);
+                }
             }
             TreeTarget::Folder(id) => {
                 shell.state.store.rename_folder(&id, name);

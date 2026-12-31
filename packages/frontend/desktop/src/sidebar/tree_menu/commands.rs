@@ -70,6 +70,9 @@ pub(crate) fn add_doc_or_folder(
             }
         }
         TreeTarget::Doc { id, path, .. } => {
+            if !shell.can_edit_doc(id) {
+                return;
+            }
             shell.sync_editors(cx);
             if let Some(child) = create_linked_page(&mut shell.state, id) {
                 if let Some(path) = path {
@@ -254,10 +257,14 @@ impl Command {
         favorite && matches!(self, Self::ToggleFavorite | Self::FavoriteFolder)
     }
 
-    pub(super) fn is_enabled(self, shell: &DesktopShellView) -> bool {
+    pub(super) fn is_enabled(self, shell: &DesktopShellView, target: &TreeTarget) -> bool {
         match self {
             Self::ViewInfo | Self::OpenTab | Self::OpenSplit => true,
             Self::ToggleFavorite | Self::FavoriteFolder => shell.can_favorite_in_workspace(),
+            Self::AddLinkedPage | Self::Rename => match target {
+                TreeTarget::Doc { id, .. } => shell.can_edit_doc(id),
+                _ => !shell.is_workspace_readonly(),
+            },
             _ => !shell.is_workspace_readonly(),
         }
     }
@@ -276,7 +283,7 @@ impl Command {
         window: &mut Window,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if !self.is_enabled(shell)
+        if !self.is_enabled(shell, target)
             || (matches!(self, Self::OpenSplit) && window.viewport_size().width < SPLIT_BREAKPOINT)
         {
             return;
@@ -533,5 +540,62 @@ mod tests {
         }
         let (text, _) = Command::AddTags.presentation(false);
         assert_ne!(text.t(Locale::ZhHans), text.t(Locale::En));
+    }
+
+    #[test]
+    fn doc_add_linked_and_rename_require_can_edit_doc() {
+        use ui::{AppContext as _, Application, HeadlessPlatform, WindowOptions, point, px};
+        use ui_tokens::ThemeMode;
+
+        use super::{TreeTarget, add_doc_or_folder};
+        use crate::{DesktopAppState, StoredWorkspaces, workbench::DesktopShellView};
+
+        let (state, _) = DesktopAppState::open_local(
+            &StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-06",
+            1_765_000_000_000,
+        )
+        .expect("open local state");
+        let doc_id = state.store.visible_docs()[0].id.clone();
+        let target = TreeTarget::Doc {
+            id: doc_id.clone(),
+            folder_id: None,
+            path: None,
+        };
+        let app =
+            Application::with_platform(HeadlessPlatform::new(800, 600, 1.0)).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            crate::register_desktop_fonts(cx).expect("desktop fonts");
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| DesktopShellView::new(state, cx))
+            })
+            .expect("desktop window")
+        });
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    assert!(Command::AddLinkedPage.is_enabled(shell, &target));
+                    assert!(Command::Rename.is_enabled(shell, &target));
+
+                    // Trashing the doc disables AddLinkedPage & Rename even in a writable workspace.
+                    shell
+                        .state
+                        .store
+                        .docs
+                        .get_mut(&doc_id)
+                        .unwrap()
+                        .meta
+                        .trashed = true;
+                    assert!(!Command::AddLinkedPage.is_enabled(shell, &target));
+                    assert!(!Command::Rename.is_enabled(shell, &target));
+                    let docs_before = shell.state.store.docs.len();
+                    add_doc_or_folder(shell, &target, point(px(10.0), px(10.0)), window, cx);
+                    assert_eq!(shell.state.store.docs.len(), docs_before);
+                    Command::Rename.run(shell, &target, window, cx);
+                    assert!(shell.state.sidebar.popup.is_none());
+                })
+                .expect("window update");
+        });
     }
 }

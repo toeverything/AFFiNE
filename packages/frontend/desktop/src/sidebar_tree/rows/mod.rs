@@ -353,6 +353,11 @@ fn add_target_action(
     hover: ui::Hsla,
 ) -> ui::AnyElement {
     let on_click = cx.listener(move |this, event: &ClickEvent, window, cx| {
+        if let TreeTarget::Doc { id, .. } = &target
+            && !this.can_edit_doc(id)
+        {
+            return;
+        }
         this.state.sidebar.dismiss_popups();
         add_doc_or_folder(this, &target, event.position(), window, cx);
         cx.stop_propagation();

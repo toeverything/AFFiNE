@@ -340,30 +340,7 @@ impl DesktopShellView {
     /// allows an active cloud `viewer` (`ws.read_only`), while rejecting read-only SQLite
     /// previews, write-fenced workspaces, and blocked cloud access (`Sealed`/`SignedOut`/`VaultLocked`).
     pub(super) fn can_favorite_drop(&self) -> bool {
-        if self.state.store.is_readonly_sqlite() || self.is_workspace_write_fenced() {
-            return false;
-        }
-        let Some(binding) = self
-            .cloud
-            .active_cloud_binding(&self.state.store.active_workspace().id)
-        else {
-            return true;
-        };
-        use affine_client::AccountAccess;
-        let workspace_access = self
-            .cloud
-            .workspace_access
-            .iter()
-            .find(|((scope, id), _)| scope == &binding.scope && id == &binding.remote_id)
-            .map(|(_, access)| access);
-        let access_blocked = matches!(
-            workspace_access,
-            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
-        ) || matches!(
-            self.cloud.access.get(&binding.scope),
-            Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
-        );
-        !access_blocked
+        self.can_favorite_in_workspace()
     }
 
     /// Run the command of `plan`. Returns whether it changed the workspace or the layout, or
@@ -413,6 +390,9 @@ impl DesktopShellView {
                 .add_doc_to_collection(collection, doc)
                 .unwrap_or(false),
             DropPlan::LinkChild { parent, child } => {
+                if !self.can_edit_doc(parent) {
+                    return false;
+                }
                 let now = self.state.next_timestamp_ms();
                 self.state.store.link_child_doc(parent, child, now)
             }

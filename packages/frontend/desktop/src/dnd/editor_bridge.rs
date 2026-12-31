@@ -178,6 +178,11 @@ impl DesktopShellView {
         let pointer = session.pointer;
         let drop = doc.filter(|_| free && !shell_target).and_then(|doc| {
             let pane = self.dnd.hits.pane_at(pointer)?;
+            let pane_state = self.state.split.panes.iter().find(|p| p.id == pane)?;
+            let target_doc = pane_state.active_route().doc_id()?;
+            if self.is_pane_readonly(pane, pane_state.active_tab().id, target_doc) {
+                return None;
+            }
             let editor = self.editor_host.pane_entity(pane)?;
             let drop = editor.update(cx, |view, _| view.external_doc_drop(&doc, pointer))?;
             Some((pane, drop))
@@ -204,6 +209,15 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Some(pane_state) = self.state.split.panes.iter().find(|p| p.id == pane) else {
+            return false;
+        };
+        let Some(target_doc) = pane_state.active_route().doc_id() else {
+            return false;
+        };
+        if self.is_pane_readonly(pane, pane_state.active_tab().id, target_doc) {
+            return false;
+        }
         let Some(editor) = self.editor_host.pane_entity(pane) else {
             return false;
         };

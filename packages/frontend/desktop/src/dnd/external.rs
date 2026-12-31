@@ -82,7 +82,7 @@ impl DesktopShellView {
             .find(|entry| entry.id == pane)?;
         let tab = pane.active_tab();
         let doc = tab.route.doc_id()?;
-        if !self.state.is_openable_doc(doc) {
+        if !self.state.is_openable_doc(doc) || self.is_pane_readonly(pane.id, tab.id, doc) {
             return None;
         }
         let editor = self.editor_host.pane_entity(pane.id)?;
@@ -108,7 +108,7 @@ impl DesktopShellView {
         if (require_active && (!window.is_window_active() || cx.has_active_drag()))
             || self.has_open_shell_overlay()
             || ui_kit::DismissStack::has_blocking_modal(window, cx)
-            || self.state.store.is_readonly_sqlite()
+            || self.is_workspace_readonly()
             || self.dnd.session.is_some()
         {
             return None;
@@ -168,7 +168,7 @@ impl DesktopShellView {
                 (!pending.require_active || window_active)
                     && self.dnd.session.is_none()
                     && !self.has_open_shell_overlay()
-                    && !self.state.store.is_readonly_sqlite()
+                    && !self.is_workspace_readonly()
                     && pending.workspace == self.state.store.active_workspace().id
                     && self.external_editor(pending.target.pane, cx).as_ref()
                         == Some(&pending.target)
@@ -183,7 +183,7 @@ impl DesktopShellView {
         let lost_hover = self.dnd.external_hover.is_some_and(|pane| {
             lost_native_focus
                 || self.has_open_shell_overlay()
-                || self.state.store.is_readonly_sqlite()
+                || self.is_workspace_readonly()
                 || self.external_editor(pane, cx).is_none()
         });
         if lost_hover

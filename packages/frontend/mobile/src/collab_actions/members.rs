@@ -96,8 +96,26 @@ impl MobileShellView {
         }
     }
 
+    fn can_manage_member_invites(&self) -> bool {
+        if self.state.collab.is_busy() || self.state.active_sheet != MobileSheet::Members {
+            return false;
+        }
+        let Some(panel) = &self.state.collab.members else {
+            return false;
+        };
+        let target = self.state.active_cloud_target();
+        target.as_ref().map(|(scope, ws, _)| (scope, ws))
+            == Some((&panel.scope, &panel.workspace_id))
+            && self.state.cloud.effective_access(&panel.scope)
+                == affine_client::AccountAccess::Active
+            && panel.can_invite()
+    }
+
     /// Invite the address in the invitation field.
     pub(crate) fn send_invite_action(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_member_invites() {
+            return;
+        }
         let locale = self.state.locale();
         let email = self.state.collab.invite_email.text.trim().to_string();
         let Some(panel) = &mut self.state.collab.members else {
@@ -210,6 +228,9 @@ impl MobileShellView {
     }
 
     pub(crate) fn create_invite_link_action(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_member_invites() {
+            return;
+        }
         let Some(panel) = &self.state.collab.members else {
             return;
         };
@@ -233,6 +254,9 @@ impl MobileShellView {
     }
 
     pub(crate) fn revoke_invite_link_action(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_member_invites() {
+            return;
+        }
         let Some(panel) = &self.state.collab.members else {
             return;
         };
@@ -664,5 +688,200 @@ impl MobileShellView {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{
+        AccountAccess,
+        remote::{InviteLinkTtl, WorkspaceCapabilities},
+    };
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui::{AppContext as _, Application, HeadlessPlatform, WindowOptions};
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        Locale, MobileShellView, register_mobile_fonts, seed_showcase_state,
+        state::{MembersPanel, MobileAccountInfo, MobileSheet},
+    };
+
+    #[test]
+    fn invite_actions_enforce_sheet_target_access_busy_and_can_invite() {
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://example.com").expect("origin"),
+            user_id: "u-owner".into(),
+        };
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
+        let remote_id = state.active_workspace_id().to_owned();
+        let ws = state.active_workspace_mut();
+        ws.summary.is_cloud = true;
+        ws.scope.account_id = "u-owner".into();
+        ws.scope.server_endpoint = "https://example.com".into();
+        state.cloud.accounts.insert(
+            scope.clone(),
+            MobileAccountInfo {
+                scope: scope.clone(),
+                display_name: "Owner".into(),
+                email: "owner@example.com".into(),
+                server_id: "srv-1".into(),
+                plan_label: "Pro".into(),
+                access: AccountAccess::Active,
+            },
+        );
+        state.active_sheet = MobileSheet::Members;
+
+        state.collab.members = Some(MembersPanel {
+            workspace_id: remote_id.clone(),
+            workspace_name: "Team".into(),
+            scope: scope.clone(),
+            capabilities: Some(WorkspaceCapabilities {
+                users_read: true,
+                users_manage: true,
+                administrators_manage: false,
+                transfer_owner: false,
+                is_owner: false,
+                is_admin: true,
+                seat_limit: None,
+                member_count: 1,
+                is_team: true,
+                is_selfhosted: false,
+            }),
+            members: Vec::new(),
+            total_count: 1,
+            has_more: false,
+            invite_link: None,
+            link_ttl: InviteLinkTtl::OneDay,
+            selected: None,
+            confirm: None,
+            leave: None,
+            message: None,
+        });
+        // Invalid email so an unguarded send_invite_action would mutate `panel.message`.
+        state.collab.invite_email.text = "not-an-email".into();
+
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let shell = app.update(|cx| {
+            register_mobile_fonts(cx).expect("mobile fonts");
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| MobileShellView::new(state, cx))
+            })
+            .expect("mobile window")
+        });
+
+        app.update(|cx| {
+            shell
+                .update(cx, |view, _, cx| {
+                    assert!(view.can_manage_member_invites());
+
+                    // 1. Missing invite capability blocks all three actions.
+                    view.state
+                        .collab
+                        .members
+                        .as_mut()
+                        .unwrap()
+                        .capabilities
+                        .as_mut()
+                        .unwrap()
+                        .users_manage = false;
+                    assert!(!view.can_manage_member_invites());
+                    view.send_invite_action(cx);
+                    view.create_invite_link_action(cx);
+                    view.revoke_invite_link_action(cx);
+                    assert!(
+                        view.state
+                            .collab
+                            .members
+                            .as_ref()
+                            .unwrap()
+                            .message
+                            .is_none()
+                    );
+                    assert!(!view.state.collab.is_busy());
+                    view.state
+                        .collab
+                        .members
+                        .as_mut()
+                        .unwrap()
+                        .capabilities
+                        .as_mut()
+                        .unwrap()
+                        .users_manage = true;
+
+                    // 2. SignedOut account access blocks all three actions.
+                    view.state.cloud.accounts.get_mut(&scope).unwrap().access =
+                        AccountAccess::SignedOut;
+                    assert!(!view.can_manage_member_invites());
+                    view.send_invite_action(cx);
+                    view.create_invite_link_action(cx);
+                    view.revoke_invite_link_action(cx);
+                    assert!(
+                        view.state
+                            .collab
+                            .members
+                            .as_ref()
+                            .unwrap()
+                            .message
+                            .is_none()
+                    );
+                    view.state.cloud.accounts.get_mut(&scope).unwrap().access =
+                        AccountAccess::Active;
+
+                    // 3. Wrong active sheet blocks all three actions.
+                    view.state.active_sheet = MobileSheet::None;
+                    assert!(!view.can_manage_member_invites());
+                    view.send_invite_action(cx);
+                    view.create_invite_link_action(cx);
+                    view.revoke_invite_link_action(cx);
+                    assert!(
+                        view.state
+                            .collab
+                            .members
+                            .as_ref()
+                            .unwrap()
+                            .message
+                            .is_none()
+                    );
+                    view.state.active_sheet = MobileSheet::Members;
+
+                    // 4. Stale panel workspace target blocks all three actions.
+                    view.state.collab.members.as_mut().unwrap().workspace_id = "ws-other".into();
+                    assert!(!view.can_manage_member_invites());
+                    view.send_invite_action(cx);
+                    view.create_invite_link_action(cx);
+                    view.revoke_invite_link_action(cx);
+                    assert!(
+                        view.state
+                            .collab
+                            .members
+                            .as_ref()
+                            .unwrap()
+                            .message
+                            .is_none()
+                    );
+                    view.state.collab.members.as_mut().unwrap().workspace_id = remote_id.clone();
+
+                    // 5. In-flight collab request (`is_busy`) blocks all three actions.
+                    let in_flight = view.state.collab.begin().expect("begin collab");
+                    assert!(!view.can_manage_member_invites());
+                    view.send_invite_action(cx);
+                    view.create_invite_link_action(cx);
+                    view.revoke_invite_link_action(cx);
+                    assert!(
+                        view.state
+                            .collab
+                            .members
+                            .as_ref()
+                            .unwrap()
+                            .message
+                            .is_none()
+                    );
+                    view.state.collab.finish(in_flight);
+
+                    assert!(view.can_manage_member_invites());
+                })
+                .expect("window update");
+        });
     }
 }

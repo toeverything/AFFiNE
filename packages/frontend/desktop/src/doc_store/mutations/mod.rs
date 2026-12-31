@@ -501,7 +501,10 @@ impl DesktopDocStore {
     /// With a connected session, the session renames the document and its page, and the store
     /// merges the renamed page.
     pub fn rename_doc(&mut self, doc_id: &str, new_title: &str, now_ms: i64) -> bool {
-        if self.ensure_doc_hydrated(doc_id).is_err() || !self.docs.contains_key(doc_id) {
+        if self.is_readonly_sqlite()
+            || self.ensure_doc_hydrated(doc_id).is_err()
+            || !self.docs.contains_key(doc_id)
+        {
             return false;
         }
         let now_ms = self.doc_time_ms(now_ms);
@@ -1795,5 +1798,19 @@ pub(crate) mod tests {
                 "local root must mirror DeleteTag definition removal ({local_client_id} vs {auth_client_id})"
             );
         }
+    }
+
+    #[test]
+    fn rename_doc_rejects_readonly_sqlite() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        let doc_id = store.visible_docs()[0].id.clone();
+        let before = store.get_doc(&doc_id).unwrap().meta.title.clone();
+        store.sqlite_backing = Some(crate::sqlite_loader::SqliteLazyBacking::new(
+            "readonly-rename.affine",
+            "preview",
+            0,
+        ));
+        assert!(!store.rename_doc(&doc_id, "Blocked Title", 1_765_000_000_000));
+        assert_eq!(store.get_doc(&doc_id).unwrap().meta.title, before);
     }
 }

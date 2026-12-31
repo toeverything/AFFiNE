@@ -54,14 +54,20 @@ impl RowPresentation<'_> {
                     _ => Key::DesktopSidebarAddDocTooltip,
                 }
                 .t(self.locale);
+                let add_readonly = self.readonly
+                    || matches!(
+                        &target,
+                        TreeTarget::Doc { id, .. }
+                            if self.store.get_doc(id).is_none_or(|d| d.meta.trashed)
+                    );
                 let button = add_target_action(
                     self.cx,
-                    self.readonly,
+                    add_readonly,
                     button.snapshot_text(label),
                     target.clone(),
                     self.palette.hover_overlay,
                 );
-                if !self.readonly && self.sidebar.popup.is_none() {
+                if !add_readonly && self.sidebar.popup.is_none() {
                     el.child(ui::ViewElement::new(AddDocTooltip {
                         button,
                         label,
