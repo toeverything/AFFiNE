@@ -124,11 +124,13 @@ impl FlowPass<'_> {
                             .count();
                         (layout, prefix..old.len() - suffix)
                     });
+                let font = self.resolved_base_font(&paragraph, &style);
                 FlowTextLayout::Rich(std::sync::Arc::new(paragraph.into_layout_after_edit(
                     self.window.text_system(),
                     &style,
                     width_for_text.max(1.0),
                     (environment, &text.plain, previous),
+                    font,
                 )))
             }
             (_, prepared) => {

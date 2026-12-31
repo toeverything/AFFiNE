@@ -1271,6 +1271,7 @@ mod tests {
                             utc_offset_at: None,
                         };
                         let pass = FlowPass {
+                            resolved_fonts: Default::default(),
                             dirty: None,
                             input: &input,
                             palette: theme.palette(),
@@ -1709,6 +1710,7 @@ mod tests {
                     };
                     let empty = BTreeSet::new();
                     let pass = FlowPass {
+                        resolved_fonts: Default::default(),
                         dirty: None,
                         input: &input,
                         palette: PlaygroundTheme::Light.palette(),
@@ -2126,6 +2128,7 @@ mod tests {
             let empty_embeds = HashMap::new();
             let cs = ContainerTextStyle::default();
             let pass = FlowPass {
+                resolved_fonts: Default::default(),
                 dirty: None,
                 input: &input,
                 palette: PlaygroundTheme::Light.palette(),
@@ -2561,6 +2564,7 @@ mod tests {
                                                 utc_offset_at: None,
                                             };
                                             let pass = FlowPass {
+                                                resolved_fonts: Default::default(),
                                                 dirty: None,
                                                 input: &input,
                                                 palette: PlaygroundTheme::Light.palette(),

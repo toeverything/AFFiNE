@@ -152,7 +152,21 @@ impl PreparedRichParagraph<'_> {
         style: &RichParagraphStyle,
         width: f32,
     ) -> LaidOutRichParagraph {
-        let (finish, _) = self.view().layout_counted(ts, style, width, None);
+        self.into_layout_with_font(ts, style, width, None)
+    }
+
+    pub(crate) fn has_plain_span(&self) -> bool {
+        matches!(self.view().spans, [span] if !span.chip && span.marks == Default::default())
+    }
+
+    pub(crate) fn into_layout_with_font(
+        self,
+        ts: &WindowTextSystem,
+        style: &RichParagraphStyle,
+        width: f32,
+        font: Option<ui::ResolvedFont>,
+    ) -> LaidOutRichParagraph {
+        let (finish, _) = self.view().layout_counted(ts, style, width, None, font);
         finish(ParagraphIndex::Owned(self.index))
     }
 
@@ -162,8 +176,11 @@ impl PreparedRichParagraph<'_> {
         style: &RichParagraphStyle,
         width: f32,
         history: WrapHistory<'_>,
+        font: Option<ui::ResolvedFont>,
     ) -> LaidOutRichParagraph {
-        let (finish, _) = self.view().layout_counted(ts, style, width, Some(history));
+        let (finish, _) = self
+            .view()
+            .layout_counted(ts, style, width, Some(history), font);
         finish(ParagraphIndex::Owned(self.index))
     }
 }
@@ -201,6 +218,7 @@ impl ParagraphView<'_> {
         style: &RichParagraphStyle,
         max_width: f32,
         history: Option<WrapHistory<'_>>,
+        font: Option<ui::ResolvedFont>,
     ) -> (
         impl FnOnce(ParagraphIndex) -> LaidOutRichParagraph + use<>,
         usize,
@@ -234,7 +252,7 @@ impl ParagraphView<'_> {
             ((line_height + ascent - descent) / 2.).round()
         });
         let layout = ParagraphLayout {
-            shaper: ParagraphShaper::new(self, style, ts),
+            shaper: ParagraphShaper::new(self, style, ts).with_base_font(font),
             limit: px(max_width.max(0.)),
             line_height,
             baseline,
@@ -397,7 +415,9 @@ impl RichParagraph {
         max_width: f32,
         history: Option<WrapHistory<'_>>,
     ) -> (LaidOutRichParagraph, usize) {
-        let (finish, shapes) = self.view().layout_counted(ts, style, max_width, history);
+        let (finish, shapes) = self
+            .view()
+            .layout_counted(ts, style, max_width, history, None);
         (
             finish(ParagraphIndex::Shared(Arc::clone(&self.index))),
             shapes,

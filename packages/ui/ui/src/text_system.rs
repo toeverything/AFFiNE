@@ -41,6 +41,14 @@ use std::{
 #[repr(C)]
 pub struct FontId(pub usize);
 
+/// A font resolved for one text system and one version of its font set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedFont {
+    id: FontId,
+    system_id: u64,
+    generation: usize,
+}
+
 /// An opaque identifier for a specific font family.
 #[derive(Hash, PartialEq, Eq, Clone, Copy, Debug)]
 pub struct FontFamilyId(pub usize);
@@ -335,6 +343,17 @@ impl TextSystem {
     /// Panics if the font and none of the fallbacks can be resolved.
     pub fn resolve_font(&self, font: &Font) -> FontId {
         crate::fast::text::resolve_font(self, font)
+    }
+
+    /// Resolve a font for reuse while the font set for this text system stays unchanged.
+    pub fn resolve_font_handle(&self, font: &Font) -> Option<ResolvedFont> {
+        let (system_id, generation) = self.font_cache_key();
+        let id = self.resolve_font(font);
+        (self.font_cache_key() == (system_id, generation)).then_some(ResolvedFont {
+            id,
+            system_id,
+            generation,
+        })
     }
 
     /// Prewarm any system font caches needed to shape text.
@@ -787,6 +806,66 @@ impl WindowTextSystem {
         }
     }
 
+    /// Shape a single unadorned run using a font resolved by this text system.
+    pub fn shape_resolved_line(
+        &self,
+        text: LineText<'_>,
+        font_size: Pixels,
+        resolved: ResolvedFont,
+        color: Hsla,
+        letter_spacing_px: f32,
+        base_direction: BaseDirection,
+    ) -> Option<ShapedLine> {
+        if self.font_cache_key() != (resolved.system_id, resolved.generation) {
+            return None;
+        }
+        let run = FontRun {
+            len: text.as_str().len(),
+            font_id: resolved.id,
+        };
+        let (text, layout) = self.line_layout_cache.layout_line_with_generation(
+            text,
+            font_size,
+            &[run],
+            base_direction,
+            resolved.generation,
+        )?;
+        Some(Self::plain_line(
+            text,
+            layout,
+            run.len,
+            color,
+            letter_spacing_px,
+        ))
+    }
+
+    fn plain_line(
+        text: SharedString,
+        mut layout: Arc<LineLayout>,
+        len: usize,
+        color: Hsla,
+        letter_spacing_px: f32,
+    ) -> ShapedLine {
+        debug_assert!(
+            !text.as_str().contains('\n'),
+            "text argument cannot have newlines"
+        );
+        if letter_spacing_px != 0.0 {
+            Arc::make_mut(&mut layout).apply_letter_spacing(crate::px(letter_spacing_px));
+        }
+        ShapedLine {
+            text,
+            layout,
+            decoration_runs: SmallVec::from_buf([DecorationRun {
+                len: len as u32,
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }]),
+        }
+    }
+
     /// Shape a paintable line with the given pixel tracking per cluster.
     ///
     /// Allocates a [`SharedString`] only on a line cache miss.
@@ -797,6 +876,24 @@ impl WindowTextSystem {
         runs: &[TextRun],
         letter_spacing_px: f32,
     ) -> ShapedLine {
+        if let [run] = runs
+            && run.background_color.is_none()
+            && run.underline.is_none()
+            && run.strikethrough.is_none()
+        {
+            let font_run = FontRun {
+                len: run.len,
+                font_id: self.resolve_font(&run.font),
+            };
+            let (text, layout) = self.line_layout_cache.layout_line_with_text(
+                text,
+                font_size,
+                &[font_run],
+                None,
+                BaseDirection::Ltr,
+            );
+            return Self::plain_line(text, layout, run.len, run.color, letter_spacing_px);
+        }
         let mut fonts = self.font_runs_buffer.take();
         fonts.clear();
         for run in runs {
@@ -1367,6 +1464,111 @@ pub fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_font_matches_one_run_and_keeps_spacing_out_of_cached_layouts() {
+        let platform = Arc::new(StubTextSystem::new(10));
+        let text_system = Arc::new(TextSystem::new(platform.clone()));
+        let window = WindowTextSystem::new(text_system.clone());
+        let mut font = font("A");
+        font.fallbacks = Some(FontFallbacks(Arc::new(vec!["B".into()])));
+        let handle = window.resolve_font_handle(&font).unwrap();
+        for text in ["", "中文👩‍🔬", "مرحبا (Hello) — שלום!"] {
+            for direction in [BaseDirection::Ltr, BaseDirection::Rtl] {
+                let run = [TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    ..TextRun::default()
+                }];
+                let shape = |spacing| {
+                    window
+                        .shape_resolved_line(
+                            LineText::Borrowed(text),
+                            px(15.0),
+                            handle,
+                            run[0].color,
+                            spacing,
+                            direction,
+                        )
+                        .unwrap()
+                };
+                let expected = window.shape_line_borrowed_with_direction(
+                    LineText::Borrowed(text),
+                    px(15.0),
+                    &run,
+                    None,
+                    direction,
+                );
+                assert_eq!(expected.decoration_runs.len(), 1);
+                let before = platform.layout_calls.load(Ordering::Relaxed);
+                let zero = shape(0.0);
+                assert!(Arc::ptr_eq(&zero.layout, &expected.layout));
+                for spacing in [-1.0, 1.0] {
+                    let spaced = shape(spacing);
+                    assert_eq!(spaced.ascent, expected.ascent);
+                    assert_eq!(spaced.descent, expected.descent);
+                    assert_eq!(spaced.decoration_runs[0].len as usize, text.len());
+                    assert_eq!(spaced.decoration_runs[0].color, run[0].color);
+                    assert!(Arc::ptr_eq(&shape(0.0).layout, &zero.layout));
+                }
+                window.finish_frame();
+                assert!(Arc::ptr_eq(&shape(0.0).layout, &zero.layout));
+                assert_eq!(platform.layout_calls.load(Ordering::Relaxed), before);
+            }
+        }
+        let no_runs = window.shape_line_with_spacing(LineText::Borrowed(""), px(15.0), &[], 0.0);
+        assert!(no_runs.decoration_runs.is_empty());
+        let one_run = [TextRun {
+            background_color: Some(crate::black()),
+            len: 0,
+            font,
+            ..TextRun::default()
+        }];
+        let decorated =
+            window.shape_line_with_spacing(LineText::Borrowed(""), px(15.0), &one_run, 0.0);
+        assert_eq!(
+            decorated.decoration_runs[0].background_color,
+            one_run[0].background_color
+        );
+    }
+
+    #[test]
+    fn resolved_font_rejects_other_systems_and_a_previous_font_generation() {
+        let platform = Arc::new(StubTextSystem::new(10));
+        let text_system = Arc::new(TextSystem::new(platform.clone()));
+        let window = WindowTextSystem::new(text_system.clone());
+        let other =
+            WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(StubTextSystem::new(10)))));
+        let run = [TextRun {
+            len: 3,
+            font: font("A"),
+            ..TextRun::default()
+        }];
+        let handle = window.resolve_font_handle(&run[0].font).unwrap();
+        let shape = |ts: &WindowTextSystem| {
+            ts.shape_resolved_line(
+                LineText::Borrowed("abc"),
+                px(15.0),
+                handle,
+                run[0].color,
+                0.0,
+                BaseDirection::Ltr,
+            )
+        };
+        assert!(shape(&other).is_none());
+        let platform_for_hook = platform.clone();
+        let text_for_hook = text_system.clone();
+        *platform.on_layout.lock() = Some(Box::new(move || {
+            text_for_hook.add_fonts(Vec::new()).unwrap();
+            platform_for_hook.glyph_step.store(20, Ordering::Relaxed);
+        }));
+        assert_eq!(shape(&window).unwrap().width(), px(30.0));
+        assert!(shape(&window).is_none());
+        let fallback =
+            window.shape_line_with_spacing(LineText::Borrowed("abc"), px(15.0), &run, 0.0);
+        assert_eq!(fallback.width(), px(60.0));
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 2);
+    }
 
     #[test]
     fn paintable_line_reserves_exact_capacity_and_preserves_decoration_runs() {

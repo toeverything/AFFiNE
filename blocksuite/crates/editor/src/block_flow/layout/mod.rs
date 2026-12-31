@@ -80,6 +80,7 @@ pub(super) struct FlowPass<'a> {
     pub(super) input: &'a FlowInput<'a>,
     pub(super) palette: Palette,
     pub(super) window: &'a Window,
+    pub(super) resolved_fonts: super::table_block::PassFonts,
     pub(super) direction: ui::Direction,
     // Incremental passes update this map in place. Full passes move live entries into next.
     pub(super) previous: FxHashMap<SharedString, (u64, Rc<BlockBody>)>,
@@ -220,6 +221,7 @@ impl BlockFlow {
         let previous = std::mem::take(&mut self.bodies);
         let expected_blocks = previous.len();
         let mut pass = FlowPass {
+            resolved_fonts: Default::default(),
             dirty,
             input,
             palette: input.theme.palette(),

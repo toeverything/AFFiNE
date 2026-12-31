@@ -1902,6 +1902,32 @@ impl LineLayoutCache {
         (text, layout)
     }
 
+    pub(crate) fn layout_line_with_generation(
+        &self,
+        text: LineText<'_>,
+        font_size: Pixels,
+        runs: &[FontRun],
+        base_direction: BaseDirection,
+        generation: usize,
+    ) -> Option<(SharedString, Arc<LineLayout>)> {
+        let result = self.lookup_cached_line(text.as_str(), font_size, runs, None, base_direction);
+        if self.font_generation.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        match result {
+            Ok(hit) => Some(hit),
+            Err(current) if current == generation => Some(self.insert_line_layout(
+                text.into_shared(),
+                font_size,
+                runs,
+                None,
+                base_direction,
+                generation,
+            )),
+            Err(_) => None,
+        }
+    }
+
     pub(crate) fn layout_line_with_text(
         &self,
         text: LineText<'_>,

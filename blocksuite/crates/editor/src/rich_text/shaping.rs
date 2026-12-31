@@ -456,6 +456,7 @@ pub(super) struct ParagraphShaper<'a> {
     latex_color: Cell<Option<Hsla>>,
     latex_error_color: Cell<Option<Hsla>>,
     shape_calls: Cell<usize>,
+    base_font: Option<ui::ResolvedFont>,
 }
 
 impl<'a> ParagraphShaper<'a> {
@@ -472,7 +473,13 @@ impl<'a> ParagraphShaper<'a> {
             latex_color: Cell::new(None),
             latex_error_color: Cell::new(None),
             shape_calls: Cell::new(0),
+            base_font: None,
         }
+    }
+
+    pub(super) fn with_base_font(mut self, base_font: Option<ui::ResolvedFont>) -> Self {
+        self.base_font = base_font;
+        self
     }
 
     pub(super) fn shape_calls(&self) -> usize {
@@ -593,6 +600,34 @@ impl<'a> ParagraphShaper<'a> {
         }
 
         let text = &p.source[bytes.clone()];
+        let shaped = self.base_font.and_then(|font| {
+            self.ts.shape_resolved_line(
+                LineText::Borrowed(text),
+                px(self.style.font_size),
+                font,
+                self.style.text_color,
+                self.style.letter_spacing,
+                ui::BaseDirection::Ltr,
+            )
+        });
+        let shaped = if let Some(shaped) = shaped {
+            self.shape_calls.set(self.shape_calls.get() + 1);
+            shaped
+        } else {
+            self.shape_plain_text(text)
+        };
+        Some(StyledFragment {
+            spans: p.spans,
+            bytes,
+            shaped,
+            inset_start: Pixels::ZERO,
+            inset_end: Pixels::ZERO,
+            math: None,
+            base_rtl: None,
+        })
+    }
+
+    fn shape_plain_text(&self, text: &str) -> ShapedLine {
         let mut font = ui::font(&self.style.font_family);
         font.fallbacks = Some(self.fallbacks.clone());
         font.weight = self.style.base_weight;
@@ -607,21 +642,12 @@ impl<'a> ParagraphShaper<'a> {
             underline: None,
             strikethrough: None,
         };
-        let shaped = self.shape_runs(
+        self.shape_runs(
             LineText::Borrowed(text),
             px(self.style.font_size),
             &[run],
             None,
-        );
-        Some(StyledFragment {
-            spans: p.spans,
-            bytes,
-            shaped,
-            inset_start: Pixels::ZERO,
-            inset_end: Pixels::ZERO,
-            math: None,
-            base_rtl: None,
-        })
+        )
     }
 
     pub(super) fn fragments(
@@ -761,6 +787,35 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+
+    #[test]
+    fn plain_fragment_retries_shaping_when_pass_font_is_stale_or_foreign() {
+        let paragraph =
+            crate::rich_text::RichParagraph::from_delta(vec![y_octo::TextDeltaOp::Insert {
+                insert: y_octo::TextInsert::Text("abc".into()),
+                format: None,
+            }])
+            .unwrap();
+        let platform = Arc::new(FixedTextSystem(vec![(0, 0.0), (1, 9.0), (2, 18.0)], 27.0));
+        let system = Arc::new(ui::TextSystem::new(platform));
+        let ts = WindowTextSystem::new(system.clone());
+        let foreign = ui::TextSystem::new(Arc::new(FixedTextSystem(Vec::new(), 99.0)));
+        let style = RichParagraphStyle::default();
+        let font = ui::font(&style.font_family);
+        let expected = ParagraphShaper::new(paragraph.view(), &style, &ts);
+        let plain = expected.plain_fragment(0, 3).unwrap();
+        let ours = system.resolve_font_handle(&font).unwrap();
+        let other = foreign.resolve_font_handle(&font).unwrap();
+        system.add_fonts(Vec::new()).unwrap();
+        for handle in [ours, other] {
+            let shaper =
+                ParagraphShaper::new(paragraph.view(), &style, &ts).with_base_font(Some(handle));
+            let actual = shaper.plain_fragment(0, 3).unwrap();
+            assert_eq!(actual.width(), plain.width());
+            assert_eq!(actual.bytes, plain.bytes);
+            assert_eq!(shaper.shape_calls(), 1);
+        }
+    }
     use ui::{
         FontId, FontMetrics, FontRun, GlyphId, LineLayout, PlatformTextSystem, Point,
         RenderGlyphParams, ShapedGlyph, ShapedRun, TextRenderingMode,

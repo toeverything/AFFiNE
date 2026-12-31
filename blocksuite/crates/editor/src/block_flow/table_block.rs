@@ -8,7 +8,7 @@
 //!   `column.background_color ?? row.background_color ?? default`.
 //! - Tables wider than the available container width expose horizontal scrolling via `code_scroll`.
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use blocksuite_playground_doc::read::{RichText, TableData, TextAlign as BlockAlign};
 use ui::{FontWeight, Hsla, TextAlign};
@@ -23,6 +23,10 @@ use super::{
     FlowTextLayout, InlineAlign, InlineBaseline, InlineStyle, Prim, TableCells, TextSpec,
     body::TableCellHit, layout_inline,
 };
+
+type BaseFontKey = (ui::SharedString, u32, ui::FontStyle);
+type BaseFontEntry = (BaseFontKey, ui::ResolvedFont);
+pub(super) type PassFonts = RefCell<[Option<BaseFontEntry>; 6]>;
 
 const DEFAULT_COLUMN_WIDTH: f32 = 120.0;
 const COLUMN_MAX_WIDTH: f32 = 240.0;
@@ -148,6 +152,50 @@ impl FlowPass<'_> {
         Some((paragraph, style))
     }
 
+    pub(super) fn resolved_base_font(
+        &self,
+        paragraph: &PreparedRichParagraph<'_>,
+        style: &RichParagraphStyle,
+    ) -> Option<ui::ResolvedFont> {
+        if style.gfx_per_delta_rtl || !paragraph.has_plain_span() {
+            return None;
+        }
+        let family = &style.font_family;
+        let weight = style.base_weight.0.to_bits();
+        let slant = if style.base_italic {
+            ui::FontStyle::Italic
+        } else {
+            ui::FontStyle::Normal
+        };
+        if let Some((_, handle)) = self
+            .resolved_fonts
+            .borrow()
+            .iter()
+            .map_while(Option::as_ref)
+            .find(|((name, w, s), _)| {
+                *w == weight
+                    && *s == slant
+                    && (std::ptr::eq(name.as_str(), family.as_str()) || name == family)
+            })
+        {
+            return Some(*handle);
+        }
+        let mut font = ui::font(family);
+        font.weight = style.base_weight;
+        font.style = slant;
+        font.fallbacks = Some(crate::default_font_fallbacks());
+        let handle = self.window.text_system().resolve_font_handle(&font)?;
+        if let Some(slot) = self
+            .resolved_fonts
+            .borrow_mut()
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
+            *slot = Some(((family.clone(), weight, slant), handle));
+        }
+        Some(handle)
+    }
+
     pub(super) fn layout_block_text(
         &self,
         prepared: Option<(PreparedRichParagraph<'_>, RichParagraphStyle)>,
@@ -159,10 +207,12 @@ impl FlowPass<'_> {
     ) -> FlowTextLayout {
         let width = width.max(1.0);
         if let Some((paragraph, style)) = prepared {
-            return FlowTextLayout::Rich(Arc::new(paragraph.into_layout(
+            let font = self.resolved_base_font(&paragraph, &style);
+            return FlowTextLayout::Rich(Arc::new(paragraph.into_layout_with_font(
                 self.window.text_system(),
                 &style,
                 width,
+                font,
             )));
         }
         let family = self.input.font_family();
