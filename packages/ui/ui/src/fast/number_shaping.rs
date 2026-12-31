@@ -23,6 +23,7 @@ use crate::{
     FontId, FontRun, GlyphId, LineLayout, Pixels, PlatformTextSystem, ShapedGlyph, ShapedRun,
     point, px,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The characters numbers are put together from. Letters other than the
 /// units `K`, `M`, `B` and `T`, and anything a font might shape in context,
@@ -101,9 +102,8 @@ impl Font {
 #[derive(Default)]
 pub(crate) struct NumberShaping {
     fonts: FxHashMap<(FontId, u32), Font>,
-    /// The fonts generation the measurements were taken in. See
-    /// [`crate::fast::text::fonts_changed`].
-    fonts_generation: u64,
+    /// Stores the text system font generation for these measurements.
+    fonts_generation: usize,
 }
 
 impl NumberShaping {
@@ -112,6 +112,8 @@ impl NumberShaping {
     pub(crate) fn shape(
         &mut self,
         platform: &dyn PlatformTextSystem,
+        font_generation: &AtomicUsize,
+        generation: usize,
         text: &str,
         font_size: Pixels,
         runs: &[FontRun],
@@ -130,35 +132,42 @@ impl NumberShaping {
             return None;
         }
 
-        let fonts_generation = crate::fast::text::fonts_generation();
-        if fonts_generation != self.fonts_generation {
+        if generation != self.fonts_generation {
             self.fonts.clear();
-            self.fonts_generation = fonts_generation;
+            self.fonts_generation = generation;
         }
-        let font_id = run.font_id;
-        let font = self
-            .fonts
-            .entry((font_id, font_size.0.to_bits()))
-            .or_insert_with(Font::new);
-        if font.disagreed {
-            return None;
-        }
-
-        let layout = put_together(font, platform, bytes, font_id, font_size)?;
-        font.lines += 1;
-        if font.checked < CHECKED_FIRST || font.lines.is_multiple_of(CHECKED_EVERY) {
-            let shaped = platform.layout_line(text, font_size, runs);
-            if !agree(&layout, &shaped) {
-                log::debug!(
-                    "numbers in font {font_id:?} at {font_size:?} are left to the platform: \
-                     it shapes {text:?} differently"
-                );
-                font.disagreed = true;
-                return Some(shaped);
+        let result = (|| {
+            let font_id = run.font_id;
+            let font = self
+                .fonts
+                .entry((font_id, font_size.0.to_bits()))
+                .or_insert_with(Font::new);
+            if font.disagreed {
+                return None;
             }
-            font.checked = font.checked.saturating_add(1);
+
+            let layout = put_together(font, platform, bytes, font_id, font_size)?;
+            font.lines += 1;
+            if font.checked < CHECKED_FIRST || font.lines.is_multiple_of(CHECKED_EVERY) {
+                let shaped = platform.layout_line(text, font_size, runs);
+                if !agree(&layout, &shaped) {
+                    log::debug!(
+                        "numbers in font {font_id:?} at {font_size:?} are left to the platform: \
+                         it shapes {text:?} differently"
+                    );
+                    font.disagreed = true;
+                    return Some(shaped);
+                }
+                font.checked = font.checked.saturating_add(1);
+            }
+            Some(layout)
+        })();
+        let current_generation = font_generation.load(Ordering::Acquire);
+        if current_generation != generation {
+            self.fonts.clear();
+            self.fonts_generation = current_generation;
         }
-        Some(layout)
+        result
     }
 }
 

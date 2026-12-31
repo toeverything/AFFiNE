@@ -23,7 +23,7 @@ use std::{
     mem,
     rc::Rc,
     sync::Arc,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 /// Everything a text element's measurement is taken from, and the layout it
@@ -822,35 +822,50 @@ impl LineShaping {
     pub(crate) fn shape_line(
         &self,
         platform_text_system: &dyn PlatformTextSystem,
+        font_generation: &AtomicUsize,
         text: &str,
         font_size: Pixels,
         runs: &[FontRun],
         base_direction: crate::BaseDirection,
     ) -> LineLayout {
+        let generation = font_generation.load(Ordering::Acquire);
         let hash = RecentShapes::hash(text, font_size, runs, base_direction);
-        if let Some(layout) = self
-            .recent
-            .lock()
-            .get(hash, text, font_size, runs, base_direction)
+        if let Some(layout) =
+            self.recent
+                .lock()
+                .get(generation, hash, text, font_size, runs, base_direction)
         {
             return layout;
         }
-        let layout =
-            self.shape_line_uncached(platform_text_system, text, font_size, runs, base_direction);
-        self.recent.lock().insert(
-            hash,
+        let layout = self.shape_line_uncached(
+            platform_text_system,
+            font_generation,
+            generation,
             text,
             font_size,
             runs,
             base_direction,
-            copy_layout(&layout),
         );
+        if font_generation.load(Ordering::Acquire) == generation {
+            self.recent.lock().insert(
+                generation,
+                hash,
+                text,
+                font_size,
+                runs,
+                base_direction,
+                copy_layout(&layout),
+            );
+        }
         layout
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn shape_line_uncached(
         &self,
         platform_text_system: &dyn PlatformTextSystem,
+        font_generation: &AtomicUsize,
+        generation: usize,
         text: &str,
         font_size: Pixels,
         runs: &[FontRun],
@@ -858,9 +873,14 @@ impl LineShaping {
     ) -> LineLayout {
         let started_at = self.shape_timed.load(Ordering::Relaxed).then(Instant::now);
         let layout = if base_direction == crate::BaseDirection::Ltr {
-            self.numbers
-                .lock()
-                .shape(platform_text_system, text, font_size, runs)
+            self.numbers.lock().shape(
+                platform_text_system,
+                font_generation,
+                generation,
+                text,
+                font_size,
+                runs,
+            )
         } else {
             None
         }
@@ -874,22 +894,6 @@ impl LineShaping {
         }
         layout
     }
-}
-
-/// Bumped whenever fonts are added to a text system, which can change how a
-/// line already shaped would shape now (a fallback font it lacked).
-static FONTS_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-/// How many times fonts have been added to a text system.
-pub(crate) fn fonts_generation() -> u64 {
-    FONTS_GENERATION.load(Ordering::Relaxed)
-}
-
-/// Called when fonts are added to a text system, so no line shaped before is
-/// taken from [`RecentShapes`] again.
-#[inline(always)]
-pub(crate) fn fonts_changed() {
-    FONTS_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
 /// How many glyphs the lines of one generation of [`RecentShapes`] may hold
@@ -918,7 +922,7 @@ pub(crate) struct RecentShapes {
     /// The glyphs in `current`, counting each line at least as one.
     current_glyphs: usize,
     old: FxHashMap<u64, SmallVec<[RecentShape; 1]>>,
-    fonts_generation: u64,
+    fonts_generation: usize,
 }
 
 impl RecentShapes {
@@ -938,13 +942,13 @@ impl RecentShapes {
 
     pub(crate) fn get(
         &mut self,
+        fonts_generation: usize,
         hash: u64,
         text: &str,
         font_size: Pixels,
         runs: &[FontRun],
         base_direction: crate::BaseDirection,
     ) -> Option<LineLayout> {
-        let fonts_generation = FONTS_GENERATION.load(Ordering::Relaxed);
         if fonts_generation != self.fonts_generation {
             self.current.clear();
             self.current_glyphs = 0;
@@ -976,8 +980,10 @@ impl RecentShapes {
         Some(layout)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert(
         &mut self,
+        fonts_generation: usize,
         hash: u64,
         text: &str,
         font_size: Pixels,
@@ -985,7 +991,7 @@ impl RecentShapes {
         base_direction: crate::BaseDirection,
         layout: LineLayout,
     ) {
-        if self.fonts_generation != FONTS_GENERATION.load(Ordering::Relaxed) {
+        if self.fonts_generation != fonts_generation {
             return;
         }
         self.push(
@@ -1051,6 +1057,7 @@ pub(crate) fn shape_line(
 ) -> LineLayout {
     cache.shaping.shape_line(
         &*cache.platform_text_system,
+        &cache.font_generation,
         text,
         font_size,
         runs,
@@ -1134,11 +1141,11 @@ impl WindowTextSystem {
 /// How many fonts [`resolve_font`] remembers, most recently resolved last.
 const RESOLVED_FONTS: usize = 16;
 
-/// A font resolved lately: the text system that resolved it, the fonts
-/// generation it was resolved in, the font asked for and what it resolved to.
+/// A font resolved lately: the text system identity, the instance font
+/// generation, the font asked for, and the resolved font ID.
 struct ResolvedFont {
-    text_system: std::sync::Weak<dyn PlatformTextSystem>,
-    generation: u64,
+    system_id: u64,
+    generation: usize,
     font: crate::Font,
     font_id: crate::FontId,
 }
@@ -1154,14 +1161,10 @@ thread_local! {
 /// frame's text uses a handful of fonts.
 #[inline]
 pub(crate) fn resolve_font(text_system: &crate::TextSystem, font: &crate::Font) -> crate::FontId {
-    let generation = FONTS_GENERATION.load(Ordering::Relaxed);
-    let platform = &text_system.platform_text_system;
+    let (system_id, generation) = text_system.font_cache_key();
     let remembered = RESOLVED.with_borrow(|resolved| {
         resolved.iter().rev().find_map(|entry| {
-            (entry.generation == generation
-                && entry.text_system.strong_count() > 0
-                && std::ptr::addr_eq(entry.text_system.as_ptr(), Arc::as_ptr(platform))
-                && entry.font == *font)
+            (entry.system_id == system_id && entry.generation == generation && entry.font == *font)
                 .then_some(entry.font_id)
         })
     });
@@ -1169,17 +1172,19 @@ pub(crate) fn resolve_font(text_system: &crate::TextSystem, font: &crate::Font) 
         return font_id;
     }
     let font_id = resolve_font_uncached(text_system, font);
-    RESOLVED.with_borrow_mut(|resolved| {
-        if resolved.len() == RESOLVED_FONTS {
-            resolved.remove(0);
-        }
-        resolved.push(ResolvedFont {
-            text_system: Arc::downgrade(platform),
-            generation,
-            font: font.clone(),
-            font_id,
+    if text_system.font_generation() == generation {
+        RESOLVED.with_borrow_mut(|resolved| {
+            if resolved.len() == RESOLVED_FONTS {
+                resolved.remove(0);
+            }
+            resolved.push(ResolvedFont {
+                system_id,
+                generation,
+                font: font.clone(),
+                font_id,
+            });
         });
-    });
+    }
     font_id
 }
 

@@ -1580,7 +1580,7 @@ pub(crate) struct LineLayoutCache {
     wrap_scratch: RefCell<WrapScratch>,
     pub(crate) platform_text_system: Arc<dyn PlatformTextSystem>,
     /// Advances when [`TextSystem::add_fonts`] successfully changes the font database.
-    font_generation: Arc<AtomicUsize>,
+    pub(crate) font_generation: Arc<AtomicUsize>,
     /// Records the generation represented by both frame caches.
     cached_font_generation: AtomicUsize,
     pub(crate) shaping: crate::fast::text::LineShaping,

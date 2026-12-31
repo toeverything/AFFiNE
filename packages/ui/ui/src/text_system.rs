@@ -317,7 +317,6 @@ impl TextSystem {
     /// Cached font resolution and line layouts are invalidated after installation.
     /// Layouts already in progress may complete against the previous font set.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        crate::fast::text::fonts_changed();
         self.platform_text_system.add_fonts(fonts)?;
         self.font_ids_by_font.write().clear();
         self.missing_glyph_reporter.reset();
@@ -1659,7 +1658,10 @@ mod tests {
 
     struct StubTextSystem {
         layout_calls: AtomicUsize,
+        font_id_calls: AtomicUsize,
+        font_id_offset: AtomicUsize,
         glyph_step: AtomicUsize,
+        char_glyph_ids: bool,
         on_layout: Mutex<Option<Box<dyn FnOnce() + Send + Sync>>>,
     }
 
@@ -1667,8 +1669,18 @@ mod tests {
         fn new(glyph_step: usize) -> Self {
             Self {
                 layout_calls: AtomicUsize::new(0),
+                font_id_calls: AtomicUsize::new(0),
+                font_id_offset: AtomicUsize::new(0),
                 glyph_step: AtomicUsize::new(glyph_step),
+                char_glyph_ids: false,
                 on_layout: Mutex::new(None),
+            }
+        }
+
+        fn with_char_glyph_ids(glyph_step: usize) -> Self {
+            Self {
+                char_glyph_ids: true,
+                ..Self::new(glyph_step)
             }
         }
     }
@@ -1681,7 +1693,9 @@ mod tests {
             Vec::new()
         }
         fn font_id(&self, font: &Font) -> Result<FontId> {
-            Ok(FontId(usize::from(font.family.as_ref() != "A")))
+            self.font_id_calls.fetch_add(1, Ordering::Relaxed);
+            let offset = self.font_id_offset.load(Ordering::Relaxed);
+            Ok(FontId(offset + usize::from(font.family.as_ref() != "A")))
         }
         fn font_metrics(&self, _: FontId) -> FontMetrics {
             FontMetrics {
@@ -1725,8 +1739,12 @@ mod tests {
             let glyphs = text
                 .char_indices()
                 .enumerate()
-                .map(|(ix, (byte_ix, _))| ShapedGlyph {
-                    id: GlyphId(ix as u32),
+                .map(|(ix, (byte_ix, ch))| ShapedGlyph {
+                    id: GlyphId(if self.char_glyph_ids {
+                        ch as u32
+                    } else {
+                        ix as u32
+                    }),
                     position: Point::new(px(ix as f32 * step), px(0.0)),
                     index: byte_ix,
                     is_emoji: false,
@@ -1918,5 +1936,224 @@ mod tests {
         assert_eq!(cached.width(), expected_new_width);
         assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 2);
         assert!(Arc::ptr_eq(&cached.layout, &fresh.layout));
+    }
+
+    #[test]
+    fn add_fonts_isolates_recent_shapes_number_shaping_and_resolve_font_across_systems() {
+        let platform_a = Arc::new(StubTextSystem::with_char_glyph_ids(10));
+        let text_a = Arc::new(TextSystem::new(platform_a.clone()));
+        let win_a = WindowTextSystem::new(text_a.clone());
+
+        let platform_b = Arc::new(StubTextSystem::with_char_glyph_ids(10));
+        let text_b = Arc::new(TextSystem::new(platform_b.clone()));
+        let win_b = WindowTextSystem::new(text_b.clone());
+
+        let font_a = font("A");
+        let prose = "isolated-recent-shapes-text-for-force-width-reuse";
+        let prose_runs = [TextRun {
+            len: prose.len(),
+            font: font_a.clone(),
+            ..TextRun::default()
+        }];
+
+        // Prime RecentShapes on text_a.
+        let unforced = win_a.shape_line_borrowed_with_direction(
+            LineText::Borrowed(prose),
+            px(15.0),
+            &prose_runs,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(platform_a.layout_calls.load(Ordering::Relaxed), 1);
+
+        // Prime NumberShaping on text_a past CHECKED_FIRST using digits '1' and '2'.
+        for i in 0..crate::fast::number_shaping::CHECKED_FIRST {
+            let mut digits = String::with_capacity(6);
+            for bit in 0..6 {
+                digits.push(if (i >> bit) & 1 == 0 { '1' } else { '2' });
+            }
+            let num_runs = [TextRun {
+                len: digits.len(),
+                font: font_a.clone(),
+                ..TextRun::default()
+            }];
+            let _ = win_a.shape_line_borrowed_with_direction(
+                LineText::Borrowed(digits.as_str()),
+                px(15.0),
+                &num_runs,
+                None,
+                BaseDirection::Ltr,
+            );
+        }
+        let calls_after_number_warmup = platform_a.layout_calls.load(Ordering::Relaxed);
+        let fast_num_before = "1212121";
+        let _ = win_a.shape_line_borrowed_with_direction(
+            LineText::Borrowed(fast_num_before),
+            px(15.0),
+            &[TextRun {
+                len: fast_num_before.len(),
+                font: font_a.clone(),
+                ..TextRun::default()
+            }],
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            platform_a.layout_calls.load(Ordering::Relaxed),
+            calls_after_number_warmup,
+            "NumberShaping should shape warmed digits with zero platform calls"
+        );
+
+        // Prime thread-local resolve_font on text_a and clear the inner map of text_a so a miss
+        // calls platform_a.font_id().
+        let resolved_a_before = crate::fast::text::resolve_font(&text_a, &font_a);
+        assert_eq!(resolved_a_before, FontId(0));
+        text_a.font_ids_by_font.write().clear();
+        let font_id_calls_a_before = platform_a.font_id_calls.load(Ordering::Relaxed);
+
+        // Prime text_b before mutating it.
+        let b_prose = "system-b-line-for-invalidation";
+        let b_runs = [TextRun {
+            len: b_prose.len(),
+            font: font_a.clone(),
+            ..TextRun::default()
+        }];
+        let _ = win_b.shape_line_borrowed_with_direction(
+            LineText::Borrowed(b_prose),
+            px(15.0),
+            &b_runs,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(crate::fast::text::resolve_font(&text_b, &font_a), FontId(0));
+
+        // Mutate text_b only.
+        platform_b.font_id_offset.store(10, Ordering::Relaxed);
+        platform_b.glyph_step.store(20, Ordering::Relaxed);
+        text_b.add_fonts(Vec::new()).unwrap();
+
+        // text_a RecentShapes must stay warm: force_width reuses cached unforced layout with 0 calls.
+        let calls_a_before = platform_a.layout_calls.load(Ordering::Relaxed);
+        let forced = win_a.shape_line_borrowed_with_direction(
+            LineText::Borrowed(prose),
+            px(15.0),
+            &prose_runs,
+            Some(px(12.0)),
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            platform_a.layout_calls.load(Ordering::Relaxed),
+            calls_a_before,
+            "add_fonts on text_b must not clear RecentShapes on text_a"
+        );
+        assert_ne!(
+            forced.runs[0].glyphs[1].position.x,
+            unforced.runs[0].glyphs[1].position.x
+        );
+
+        // text_a NumberShaping must stay warm for a fresh uncached number string.
+        let fast_num_after = "2121212";
+        let shaped_num = win_a.shape_line_borrowed_with_direction(
+            LineText::Borrowed(fast_num_after),
+            px(15.0),
+            &[TextRun {
+                len: fast_num_after.len(),
+                font: font_a.clone(),
+                ..TextRun::default()
+            }],
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(shaped_num.width(), px(70.0));
+        assert_eq!(
+            platform_a.layout_calls.load(Ordering::Relaxed),
+            calls_a_before,
+            "add_fonts on text_b must not clear NumberShaping on text_a"
+        );
+
+        // text_a thread-local resolve_font must stay warm (0 platform_a.font_id calls).
+        assert_eq!(
+            crate::fast::text::resolve_font(&text_a, &font_a),
+            resolved_a_before
+        );
+        assert_eq!(
+            platform_a.font_id_calls.load(Ordering::Relaxed),
+            font_id_calls_a_before,
+            "add_fonts on text_b must not invalidate resolve_font on text_a"
+        );
+
+        // text_b itself must invalidate resolve_font and reshape with the new font metrics.
+        assert_eq!(
+            crate::fast::text::resolve_font(&text_b, &font_a),
+            FontId(10)
+        );
+        let b_after = win_b.shape_line_borrowed_with_direction(
+            LineText::Borrowed(b_prose),
+            px(15.0),
+            &b_runs,
+            Some(px(12.0)),
+            BaseDirection::Ltr,
+        );
+        assert_eq!(b_after.runs[0].font_id, FontId(10));
+        assert_eq!(platform_b.layout_calls.load(Ordering::Relaxed), 2);
+
+        // Reentrant add_fonts during text_b layout must not pollute RecentShapes for the new generation.
+        let reentrant_text = "system-b-reentrant-recent-shapes-guard";
+        let reentrant_runs = [TextRun {
+            len: reentrant_text.len(),
+            font: font_a,
+            ..TextRun::default()
+        }];
+        let platform_b_hook = platform_b.clone();
+        let text_b_hook = text_b.clone();
+        *platform_b.on_layout.lock() = Some(Box::new(move || {
+            platform_b_hook.glyph_step.store(30, Ordering::Relaxed);
+            text_b_hook.add_fonts(Vec::new()).unwrap();
+        }));
+        let stale_b = win_b.shape_line_borrowed_with_direction(
+            LineText::Borrowed(reentrant_text),
+            px(15.0),
+            &reentrant_runs,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            stale_b.width(),
+            px(reentrant_text.chars().count() as f32 * 20.0)
+        );
+        // Next lookup in the new generation must miss RecentShapes and reshape at step 30.
+        let calls_b_before_fresh = platform_b.layout_calls.load(Ordering::Relaxed);
+        let fresh_b = win_b.shape_line_borrowed_with_direction(
+            LineText::Borrowed(reentrant_text),
+            px(15.0),
+            &reentrant_runs,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            platform_b.layout_calls.load(Ordering::Relaxed),
+            calls_b_before_fresh + 1,
+            "reentrant add_fonts must prevent stale layout from entering RecentShapes"
+        );
+        assert_eq!(
+            fresh_b.width(),
+            px(reentrant_text.chars().count() as f32 * 30.0)
+        );
+        // Once shaped in the new generation, force_width reuses it from RecentShapes with 0 calls.
+        let forced_b = win_b.shape_line_borrowed_with_direction(
+            LineText::Borrowed(reentrant_text),
+            px(15.0),
+            &reentrant_runs,
+            Some(px(12.0)),
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            platform_b.layout_calls.load(Ordering::Relaxed),
+            calls_b_before_fresh + 1
+        );
+        assert_ne!(
+            forced_b.runs[0].glyphs[1].position.x,
+            fresh_b.runs[0].glyphs[1].position.x
+        );
     }
 }
