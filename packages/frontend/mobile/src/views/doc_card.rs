@@ -19,7 +19,7 @@ pub(super) fn doc_card(
     doc: &HomeDocRow,
     workspace: &WorkspaceData,
     visible: bool,
-    writable: bool,
+    can_favorite: bool,
     palette: MobilePalette,
     dir: Direction,
     bounds: &A11yBoundsMap,
@@ -52,7 +52,7 @@ pub(super) fn doc_card(
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             let now = this.now_ms(cx);
-            if this.state.can_write_doc(&ws, &doc_id) {
+            if this.state.can_favorite_doc(&ws, &doc_id) {
                 this.toggle_favorite_action(&ws, &doc_id, now);
             }
             cx.notify();
@@ -124,7 +124,7 @@ pub(super) fn doc_card(
                         .text_size(px(16.0))
                         .child(doc.title.clone()),
                 )
-                .children(writable.then_some(favorite)),
+                .children(can_favorite.then_some(favorite)),
         )
         .child(
             div()

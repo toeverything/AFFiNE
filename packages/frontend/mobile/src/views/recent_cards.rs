@@ -62,7 +62,7 @@ pub(super) fn recent_cards(
                 doc,
                 state.active_workspace(),
                 visible,
-                state.can_write_doc(state.active_workspace_id(), &doc.id),
+                state.can_favorite_doc(state.active_workspace_id(), &doc.id),
                 palette,
                 dir,
                 bounds,

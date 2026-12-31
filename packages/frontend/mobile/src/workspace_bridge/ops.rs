@@ -30,7 +30,7 @@ impl MobileWorkspaceBridge {
         let Some(doc) = state.doc_by_id(source_id).filter(|doc| !doc.trashed) else {
             return Ok(false);
         };
-        if !state.can_write_doc(ws_id, source_id) {
+        if !state.can_duplicate_doc(ws_id, source_id) {
             return Ok(false);
         }
         let mode = match doc.primary_mode {
@@ -312,7 +312,10 @@ impl MobileWorkspaceBridge {
         target: &FavoriteRef,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() {
+        if ws_id != self.session.space_id()
+            || state.is_workspace_write_fenced(ws_id)
+            || !state.can_favorite_target(state.active_workspace_id(), target)
+        {
             return Ok(false);
         }
         let currently = self
@@ -766,5 +769,106 @@ mod tests {
         }
         reopened.close().await;
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn toggle_favorite_target_enforces_readonly_and_reader_permissions() {
+        let mut state = crate::seed_showcase_state(
+            crate::Locale::En,
+            ui_tokens::ThemeMode::Light,
+            "2026-12-02",
+        );
+        let scope = state.active_workspace().scope.clone();
+        let ws_id = scope.workspace_id.clone();
+        let mut session = WorkspaceSession::new(
+            &ws_id,
+            &scope.account_id,
+            9825,
+            HostKind::Native,
+            "local",
+            if scope.server_endpoint.is_empty() {
+                "https://app.affine.pro"
+            } else {
+                &scope.server_endpoint
+            },
+            1_000,
+        )
+        .unwrap();
+        let (created, _) = session
+            .create_document(
+                "Target Doc",
+                affine_client::EditorDocMode::Page,
+                Some("doc-fav-gate"),
+                1_000,
+            )
+            .unwrap();
+        let doc_id = created.id.as_str().to_owned();
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        bridge.sync_into_state(&mut state, 1_000);
+        let target = FavoriteRef::new(FavoriteKind::Doc, &doc_id);
+
+        // 1. catalog_read_only blocks write to session.
+        state.active_workspace_mut().catalog_read_only = true;
+        assert!(
+            !bridge
+                .toggle_favorite_target(&mut state, &ws_id, &target, 1_001)
+                .unwrap()
+        );
+        assert!(bridge.session().favorites().is_empty());
+        state.active_workspace_mut().catalog_read_only = false;
+
+        // 2. write_fenced blocks write to session.
+        state.cloud.local_write_fenced_ws_id = Some(ws_id.clone());
+        assert!(
+            !bridge
+                .toggle_favorite_target(&mut state, &ws_id, &target, 1_002)
+                .unwrap()
+        );
+        assert!(bridge.session().favorites().is_empty());
+        state.cloud.local_write_fenced_ws_id = None;
+
+        // 3. DocRole::Unknown blocks write to session.
+        state
+            .active_workspace_mut()
+            .set_doc_role(&doc_id, crate::state::DocRole::Unknown);
+        assert!(
+            !bridge
+                .toggle_favorite_target(&mut state, &ws_id, &target, 1_003)
+                .unwrap()
+        );
+        assert!(bridge.session().favorites().is_empty());
+
+        // 4. Trashed document blocks write to session.
+        state
+            .active_workspace_mut()
+            .set_doc_role(&doc_id, crate::state::DocRole::Editor);
+        state
+            .active_workspace_mut()
+            .doc_mut(&doc_id)
+            .unwrap()
+            .trashed = true;
+        assert!(
+            !bridge
+                .toggle_favorite_target(&mut state, &ws_id, &target, 1_004)
+                .unwrap()
+        );
+        assert!(bridge.session().favorites().is_empty());
+        state
+            .active_workspace_mut()
+            .doc_mut(&doc_id)
+            .unwrap()
+            .trashed = false;
+
+        // 5. DocRole::Reader in writable workspace is allowed and persists to session.
+        state
+            .active_workspace_mut()
+            .set_doc_role(&doc_id, crate::state::DocRole::Reader);
+        assert!(
+            bridge
+                .toggle_favorite_target(&mut state, &ws_id, &target, 1_005)
+                .unwrap()
+        );
+        assert_eq!(bridge.session().favorites().len(), 1);
+        assert!(state.doc_by_id(&doc_id).unwrap().is_favorite);
     }
 }

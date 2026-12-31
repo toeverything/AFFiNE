@@ -207,9 +207,9 @@ fn render_card(
         }
     });
     let doc_id = doc_id.clone();
-    let writable = state.can_write_doc(state.active_workspace_id(), &doc_id);
+    let has_actions = state.can_open_explorer_doc_actions(state.active_workspace_id(), &doc_id);
     let actions_id = &meta.card_menu_id;
-    let menu = writable.then(|| {
+    let menu = has_actions.then(|| {
         let trigger = actions_id.clone();
         let doc_id = doc_id.clone();
         div()
@@ -318,7 +318,7 @@ fn render_card(
                 div()
                     .w_full()
                     .flex_shrink(0.0)
-                    .when(writable, |el| el.pe(px(30.0), env.dir))
+                    .when(has_actions, |el| el.pe(px(30.0), env.dir))
                     .line_clamp(CARD_TITLE_LINES)
                     .text_ellipsis()
                     .font_weight(ui::FontWeight::SEMIBOLD)
@@ -351,7 +351,7 @@ fn render_card(
                     .child(label)
             }))
             .children(tags)
-            .when(writable, |el| {
+            .when(has_actions, |el| {
                 el.child(super::touch_strokes::stroke_claim_overlay(
                     |state| {
                         state.route == crate::state::MobileRoute::Explorer
@@ -828,5 +828,207 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    #[test]
+    fn readonly_permission_matrix_for_favorite_duplicate_and_explorer_actions() {
+        use crate::{
+            a11y::MobileA11yAction,
+            state::{DocRole, MobileSheet},
+        };
+
+        let cases = [
+            (
+                "writable editor",
+                Some(DocRole::Editor),
+                false,
+                false,
+                false,
+                true,
+                true,
+                true,
+                vec![MENU_FAVORITE, MENU_DUPLICATE, MENU_TRASH],
+            ),
+            (
+                "per-doc reader in writable workspace",
+                Some(DocRole::Reader),
+                false,
+                false,
+                false,
+                true,
+                true,
+                false,
+                vec![MENU_FAVORITE, MENU_DUPLICATE],
+            ),
+            (
+                "unknown doc role",
+                Some(DocRole::Unknown),
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                vec![],
+            ),
+            (
+                "readonly workspace (catalog_read_only)",
+                None,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                vec![],
+            ),
+            (
+                "write-fenced workspace",
+                None,
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                vec![],
+            ),
+            (
+                "trashed doc",
+                Some(DocRole::Editor),
+                false,
+                false,
+                true,
+                false,
+                false,
+                false,
+                vec![],
+            ),
+        ];
+
+        for (
+            label,
+            role,
+            catalog_ro,
+            fenced,
+            trashed,
+            expect_fav,
+            expect_dup,
+            expect_trash,
+            expected_menu,
+        ) in cases
+        {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-02");
+            let ws_id = state.active_workspace_id().to_owned();
+            if let Some(role) = role {
+                state.active_workspace_mut().set_doc_role("doc-arch", role);
+            }
+            state.active_workspace_mut().catalog_read_only = catalog_ro;
+            if fenced {
+                state.cloud.local_write_fenced_ws_id = Some(ws_id.clone());
+            }
+            if trashed {
+                state
+                    .active_workspace_mut()
+                    .doc_mut("doc-arch")
+                    .unwrap()
+                    .trashed = true;
+            }
+
+            assert_eq!(
+                state.can_favorite_doc(&ws_id, "doc-arch"),
+                expect_fav,
+                "{label}"
+            );
+            assert_eq!(
+                state.can_duplicate_doc(&ws_id, "doc-arch"),
+                expect_dup,
+                "{label}"
+            );
+            assert_eq!(
+                state.can_open_explorer_doc_actions(&ws_id, "doc-arch"),
+                !expected_menu.is_empty(),
+                "{label}"
+            );
+
+            // Home Recent star a11y visibility follows can_favorite_doc.
+            state.switch_tab(MobileTab::Home, 0.0);
+            let home_tree = crate::build_accessibility_tree(&mut state, 390.0, 844.0);
+            assert_eq!(
+                home_tree.nodes.contains_key("mobile.home.star.doc-arch"),
+                expect_fav,
+                "{label}: home star a11y"
+            );
+
+            // Explorer card menu a11y visibility follows can_open_explorer_doc_actions.
+            state.switch_tab(MobileTab::Explorer, 0.0);
+            let explorer_tree = crate::build_accessibility_tree(&mut state, 390.0, 844.0);
+            let menu_id = "mobile.explorer.card_menu.mobile.explorer.doc.14:ws-mobile-rustdoc-arch";
+            assert_eq!(
+                explorer_tree.nodes.contains_key(menu_id),
+                !expected_menu.is_empty(),
+                "{label}: explorer card menu a11y"
+            );
+
+            // Opening ExplorerDocActions & inspecting menu_actions.
+            let opened = state.open_explorer_doc_actions("doc-arch", menu_id, 10.0);
+            assert_eq!(opened, !expected_menu.is_empty(), "{label}");
+            if opened {
+                let ids: Vec<&str> = super::menu_actions(&state)
+                    .into_iter()
+                    .map(|(id, _, _)| id)
+                    .collect();
+                assert_eq!(ids, expected_menu, "{label}");
+            }
+
+            // For DocRole::Reader, verify Home star a11y dispatch, Explorer Favorite, Explorer Duplicate
+            // all succeed while Explorer Trash is refused.
+            if label == "per-doc reader in writable workspace" {
+                state.close_sheet(20.0);
+                state.switch_tab(MobileTab::Home, 20.0);
+                let platform = HeadlessPlatform::new(390, 844, 1.0);
+                let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+                let shell = app.update(|cx| {
+                    register_mobile_fonts(cx).unwrap();
+                    cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| MobileShellView::new(state, cx))
+                    })
+                    .unwrap()
+                });
+                app.update(|cx| {
+                    shell
+                        .update(cx, |view, _, cx| {
+                            view.published_a11y_tree =
+                                crate::build_accessibility_tree(&mut view.state, 390.0, 844.0);
+                            let before_fav = view.state.doc_by_id("doc-arch").unwrap().is_favorite;
+                            assert!(view.perform_a11y_action(
+                                "mobile.home.star.doc-arch",
+                                MobileA11yAction::Activate,
+                                cx,
+                            ));
+                            assert_eq!(
+                                view.state.doc_by_id("doc-arch").unwrap().is_favorite,
+                                !before_fav
+                            );
+
+                            assert!(
+                                view.state
+                                    .open_explorer_doc_actions("doc-arch", menu_id, 30.0)
+                            );
+                            assert!(!view.perform_explorer_menu_action(MENU_TRASH, 40.0));
+                            assert_eq!(view.state.active_sheet, MobileSheet::ExplorerDocActions);
+                            let before_count = view.state.active_workspace().docs().len();
+                            assert!(view.perform_explorer_menu_action(MENU_DUPLICATE, 50.0));
+                            assert_eq!(
+                                view.state.active_workspace().docs().len(),
+                                before_count + 1
+                            );
+                            assert_eq!(view.state.active_sheet, MobileSheet::None);
+                        })
+                        .unwrap();
+                });
+            }
+            let _ = expect_trash;
+        }
     }
 }

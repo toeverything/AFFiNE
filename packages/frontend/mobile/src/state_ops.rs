@@ -378,6 +378,38 @@ impl MobileAppState {
         }
     }
 
+    /// Whether `doc_id` in `ws_id` may be starred or unstarred.
+    ///
+    /// Permits read-only documents (`DocRole::Reader`) in a writable workspace while blocking
+    /// read-only/write-fenced workspaces, trashed documents, and `DocRole::Unknown`.
+    pub(crate) fn can_favorite_doc(&self, ws_id: &str, doc_id: &str) -> bool {
+        self.can_favorite_target(ws_id, &FavoriteRef::new(FavoriteKind::Doc, doc_id))
+    }
+
+    /// Whether `doc_id` in `ws_id` may be duplicated into a new document in the same workspace.
+    ///
+    /// Duplicating creates a new document in the workspace (requiring a writable workspace) while
+    /// only reading the source (`Doc_Copy = Doc_Read`, permitting `DocRole::Reader` and blocking
+    /// `DocRole::Unknown`, trashed documents, and read-only/write-fenced workspaces).
+    pub(crate) fn can_duplicate_doc(&self, ws_id: &str, doc_id: &str) -> bool {
+        let ws = self.active_workspace();
+        ws.scope.workspace_id == ws_id
+            && !self.active_workspace_read_only()
+            && ws.doc(doc_id).is_some_and(|doc| !doc.trashed)
+            && ws
+                .doc_roles
+                .get(doc_id)
+                .is_none_or(|role| *role != crate::state::DocRole::Unknown)
+    }
+
+    /// Whether the Explorer document card exposes the `⋯` / swipe actions sheet.
+    pub(crate) fn can_open_explorer_doc_actions(&self, ws_id: &str, doc_id: &str) -> bool {
+        self.can_favorite_doc(ws_id, doc_id)
+            || self.can_duplicate_doc(ws_id, doc_id)
+            || (self.can_write_doc(ws_id, doc_id)
+                && self.doc_by_id(doc_id).is_some_and(|doc| !doc.trashed))
+    }
+
     /// Toggle favorite membership for a document, collection, or tag scoped to `ws_id`.
     pub fn toggle_favorite_target_scoped(&mut self, ws_id: &str, target: &FavoriteRef) -> bool {
         if !self.can_favorite_target(ws_id, target) {

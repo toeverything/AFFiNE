@@ -397,19 +397,24 @@ impl MobileShellView {
                     .as_ref()
                     .is_some_and(|id| comments.thread(id).is_none());
                 if focused_missing && comments.has_more() {
+                    self.clear_composer_if_thread_resolved();
                     self.run_comment_action(CommentAction::List, cx);
                     return;
                 }
+                self.clear_composer_if_thread_resolved();
             }
-            Answer::Sync(receipt) => match comments.session.accept_change_sync(receipt) {
-                Some(CommentSync::Changes(page)) => {
-                    for change in page.items {
-                        comments.rows.project(change);
+            Answer::Sync(receipt) => {
+                match comments.session.accept_change_sync(receipt) {
+                    Some(CommentSync::Changes(page)) => {
+                        for change in page.items {
+                            comments.rows.project(change);
+                        }
                     }
+                    Some(CommentSync::Snapshot(snapshot)) => comments.rows.replace(snapshot),
+                    None => {}
                 }
-                Some(CommentSync::Snapshot(snapshot)) => comments.rows.replace(snapshot),
-                None => {}
-            },
+                self.clear_composer_if_thread_resolved();
+            }
             Answer::NewComment(thread) => {
                 comments.focused = Some(thread.entry.id.clone());
                 comments.filter = CommentFilter::Open;
@@ -425,11 +430,7 @@ impl MobileShellView {
                 if let Some(thread) = comments.rows.threads.iter_mut().find(|t| t.entry.id == id) {
                     thread.resolved = resolved;
                 }
-                if resolved
-                    && comments.composer == CommentComposer::New(CommentDraftTarget::Reply(id))
-                {
-                    self.state.set_comment_composer(CommentComposer::default());
-                }
+                self.clear_composer_if_thread_resolved();
             }
             Answer::Delete((id, parent)) => {
                 let editing_deleted = match &comments.composer {
@@ -462,6 +463,21 @@ impl MobileShellView {
             self.state.set_comment_composer(CommentComposer::default());
         }
         self.schedule_comment_sync(cx);
+    }
+
+    /// Clear an active `Reply` or `Edit` composer when its target thread is resolved.
+    fn clear_composer_if_thread_resolved(&mut self) {
+        let comments = &self.state.discussion.comments;
+        let target_thread = match &comments.composer {
+            CommentComposer::New(CommentDraftTarget::Reply(thread)) => Some(thread.as_str()),
+            CommentComposer::Edit { id, parent, .. } => {
+                Some(parent.as_deref().unwrap_or(id.as_str()))
+            }
+            CommentComposer::New(CommentDraftTarget::Root) => None,
+        };
+        if target_thread.is_some_and(|tid| comments.thread(tid).is_some_and(|t| t.resolved)) {
+            self.state.set_comment_composer(CommentComposer::default());
+        }
     }
 
     /// Change the comment mark in the editor while it shows the document of `target`. A
@@ -720,6 +736,99 @@ impl MobileShellView {
                 true
             }
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::remote::{
+        Comment, CommentAuthor, CommentChange, CommentDocMode, CommentDraftTarget, CommentEntry,
+        Reply, comment_body,
+    };
+    use ui::{AppContext as _, Application, HeadlessPlatform, WindowOptions};
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        Locale, MobileShellView, register_mobile_fonts, seed_showcase_state, state::CommentComposer,
+    };
+
+    #[test]
+    fn remote_resolve_clears_active_edit_and_reply_composers() {
+        let author = Some(CommentAuthor {
+            id: "author-1".into(),
+            name: "Lin".into(),
+            avatar_url: None,
+        });
+        let make_thread = |resolved: bool| Comment {
+            entry: CommentEntry {
+                id: "c-1".into(),
+                author: author.clone(),
+                content: comment_body("Root", None, CommentDocMode::Page),
+                created_at_ms: 1_000,
+                updated_at_ms: 1_000,
+            },
+            resolved,
+            replies: vec![Reply {
+                entry: CommentEntry {
+                    id: "r-1".into(),
+                    author: author.clone(),
+                    content: comment_body("Reply", None, CommentDocMode::Page),
+                    created_at_ms: 2_000,
+                    updated_at_ms: 2_000,
+                },
+                comment_id: "c-1".into(),
+            }],
+        };
+
+        let composers = [
+            CommentComposer::Edit {
+                id: "c-1".into(),
+                parent: None,
+                original: comment_body("Root", None, CommentDocMode::Page),
+            },
+            CommentComposer::Edit {
+                id: "r-1".into(),
+                parent: Some("c-1".into()),
+                original: comment_body("Reply", None, CommentDocMode::Page),
+            },
+            CommentComposer::New(CommentDraftTarget::Reply("c-1".into())),
+        ];
+
+        for composer in composers {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-02");
+            state.discussion.comments.rows.threads = vec![make_thread(false)];
+            state.discussion.comments.composer = composer;
+
+            let platform = HeadlessPlatform::new(390, 844, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let shell = app.update(|cx| {
+                register_mobile_fonts(cx).unwrap();
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| MobileShellView::new(state, cx))
+                })
+                .unwrap()
+            });
+            app.update(|cx| {
+                shell
+                    .update(cx, |view, _, _| {
+                        let resolved_entry = make_thread(true).entry;
+                        view.state
+                            .discussion
+                            .comments
+                            .rows
+                            .project(CommentChange::UpdateComment {
+                                entry: resolved_entry,
+                                resolved: true,
+                            });
+                        view.clear_composer_if_thread_resolved();
+                        assert_eq!(
+                            view.state.discussion.comments.composer,
+                            CommentComposer::default()
+                        );
+                    })
+                    .unwrap();
+            });
         }
     }
 }

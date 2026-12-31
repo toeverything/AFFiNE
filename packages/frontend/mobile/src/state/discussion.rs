@@ -129,8 +129,14 @@ impl CommentsPanel {
     }
 
     /// Whether an edit can replace the text of `entry` without losing marks or blocks.
+    ///
+    /// Resolved threads cannot be edited (neither root comment nor replies), matching JS
+    /// `0.27.5` `comment/sidebar/index.tsx` and desktop comments actions.
     pub fn editable(&self, (id, parent): (&str, Option<&str>)) -> bool {
-        self.owns((id, parent))
+        let thread_id = parent.unwrap_or(id);
+        self.thread(thread_id)
+            .is_some_and(|thread| !thread.resolved)
+            && self.owns((id, parent))
             && self
                 .rows
                 .entry(id, parent)
@@ -521,5 +527,181 @@ impl MobileAppState {
             inbox.session.open(scope.clone());
             inbox.scope = Some(scope);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::remote::{
+        Comment, CommentAuthor, CommentDocMode, CommentEntry, CommentTarget, Reply, comment_body,
+    };
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui::{Application, HeadlessPlatform, WindowOptions, prelude::*};
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        Locale, MobileShellView, build_accessibility_tree, register_mobile_fonts,
+        seed_showcase_state,
+    };
+
+    #[test]
+    fn resolved_thread_disables_edit_on_root_and_replies_across_panel_a11y_and_action() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-02");
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "author-1".into(),
+        };
+        let ws_id = state.active_workspace_id().to_owned();
+        state.active_workspace_mut().scope.account_id = "author-1".into();
+        state.active_workspace_mut().scope.server_endpoint = "https://app.affine.pro".into();
+        state.active_workspace_mut().summary.is_cloud = true;
+        state.cloud.active_account = Some(scope.clone());
+        state.cloud.accounts.insert(
+            scope.clone(),
+            crate::state::MobileAccountInfo {
+                scope: scope.clone(),
+                display_name: "Lin".into(),
+                email: "lin@example.com".into(),
+                server_id: "official".into(),
+                plan_label: String::new(),
+                access: AccountAccess::Active,
+            },
+        );
+        state.discussion.comments_supported = true;
+
+        let target = CommentTarget {
+            workspace_id: ws_id,
+            doc_id: "doc-arch".into(),
+        };
+        let author = Some(CommentAuthor {
+            id: "author-1".into(),
+            name: "Lin".into(),
+            avatar_url: None,
+        });
+        let make_thread = |id: &str, reply_id: &str, resolved: bool| Comment {
+            entry: CommentEntry {
+                id: id.into(),
+                author: author.clone(),
+                content: comment_body("Root body", None, CommentDocMode::Page),
+                created_at_ms: 1_000,
+                updated_at_ms: 1_000,
+            },
+            resolved,
+            replies: vec![Reply {
+                entry: CommentEntry {
+                    id: reply_id.into(),
+                    author: author.clone(),
+                    content: comment_body("Reply body", None, CommentDocMode::Page),
+                    created_at_ms: 2_000,
+                    updated_at_ms: 2_000,
+                },
+                comment_id: id.into(),
+            }],
+        };
+
+        let comments = &mut state.discussion.comments;
+        comments.session.open(scope, target);
+        comments.loaded = true;
+        comments.rows.threads = vec![
+            make_thread("t-open", "r-open", false),
+            make_thread("t-resolved", "r-resolved", true),
+        ];
+
+        assert!(comments.editable(("t-open", None)));
+        assert!(comments.editable(("r-open", Some("t-open"))));
+        assert!(!comments.editable(("t-resolved", None)));
+        assert!(!comments.editable(("r-resolved", Some("t-resolved"))));
+        assert!(comments.owns(("t-resolved", None)));
+        assert!(comments.owns(("r-resolved", Some("t-resolved"))));
+
+        state.open_sheet_from(MobileSheet::Comments, Some("mobile.page.more_btn"), 0.0);
+        state.settle_animations(500.0);
+
+        // Open filter: edit nodes present for root and reply.
+        state.discussion.comments.filter = CommentFilter::Open;
+        let open_tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+        assert!(
+            open_tree
+                .nodes
+                .contains_key("mobile.sheet.comments.thread.0.edit")
+        );
+        assert!(
+            open_tree
+                .nodes
+                .contains_key("mobile.sheet.comments.thread.0.reply.0.edit")
+        );
+
+        // Resolved filter: edit nodes absent for both root and reply, delete & reopen remain.
+        state.discussion.comments.filter = CommentFilter::Resolved;
+        let resolved_tree = build_accessibility_tree(&mut state, 390.0, 844.0);
+        assert!(
+            !resolved_tree
+                .nodes
+                .contains_key("mobile.sheet.comments.thread.0.edit")
+        );
+        assert!(
+            !resolved_tree
+                .nodes
+                .contains_key("mobile.sheet.comments.thread.0.reply.0.edit")
+        );
+        assert!(
+            resolved_tree
+                .nodes
+                .contains_key("mobile.sheet.comments.thread.0.delete")
+        );
+        assert!(
+            resolved_tree
+                .nodes
+                .contains_key("mobile.sheet.comments.thread.0.reply.0.delete")
+        );
+        assert!(
+            resolved_tree
+                .nodes
+                .contains_key("mobile.sheet.comments.thread.0.resolve")
+        );
+
+        // Action layer: resolved root/reply edit rejected; open root/reply edit accepted.
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let shell = app.update(|cx| {
+            register_mobile_fonts(cx).unwrap();
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| MobileShellView::new(state, cx))
+            })
+            .unwrap()
+        });
+        app.update(|cx| {
+            shell
+                .update(cx, |view, _, cx| {
+                    assert!(
+                        !view.perform_comments_a11y_action(
+                            "mobile.sheet.comments.thread.0.edit",
+                            cx,
+                        )
+                    );
+                    assert!(!view.perform_comments_a11y_action(
+                        "mobile.sheet.comments.thread.0.reply.0.edit",
+                        cx,
+                    ));
+                    assert_eq!(
+                        view.state.discussion.comments.composer,
+                        CommentComposer::default()
+                    );
+
+                    view.state.discussion.comments.filter = CommentFilter::Open;
+                    assert!(
+                        view.perform_comments_a11y_action(
+                            "mobile.sheet.comments.thread.0.edit",
+                            cx,
+                        )
+                    );
+                    assert!(matches!(
+                        &view.state.discussion.comments.composer,
+                        CommentComposer::Edit { id, parent: None, .. } if id == "t-open"
+                    ));
+                })
+                .unwrap();
+        });
     }
 }

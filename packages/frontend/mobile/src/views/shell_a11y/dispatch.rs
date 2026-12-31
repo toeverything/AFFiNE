@@ -132,7 +132,7 @@ impl MobileShellView {
                 !self.create_doc_action(None, now_ms).is_empty()
             } else if let Some(doc_id) = node_id.strip_prefix("mobile.home.star.") {
                 let ws_id = self.state.active_workspace_id().to_string();
-                self.state.can_write_doc(&ws_id, doc_id)
+                self.state.can_favorite_doc(&ws_id, doc_id)
                     && self.toggle_favorite_action(&ws_id, doc_id, now_ms)
             } else if let Some((ws_id, target)) = parse_explorer_star_id(node_id) {
                 ws_id == self.state.active_workspace_id()

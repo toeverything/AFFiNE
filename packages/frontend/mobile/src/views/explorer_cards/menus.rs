@@ -20,10 +20,8 @@ pub(crate) const MENU_TRASH: &str = "mobile.sheet.explorer_doc.trash";
 
 impl MobileAppState {
     pub(crate) fn open_explorer_doc_actions(&mut self, doc: &str, trigger: &str, now: f64) -> bool {
-        let ws = self.active_workspace();
-        if !self.can_write_doc(&ws.scope.workspace_id, doc)
-            || ws.doc(doc).is_none_or(|doc| doc.trashed)
-        {
+        let ws_id = self.active_workspace_id().to_owned();
+        if !self.can_open_explorer_doc_actions(&ws_id, doc) {
             return false;
         }
         self.home.explorer_action_doc = Some(doc.to_string());
@@ -32,16 +30,18 @@ impl MobileAppState {
     }
 }
 
-pub(crate) fn menu_actions(state: &MobileAppState) -> [MenuItem; 3] {
+pub(crate) fn menu_actions(state: &MobileAppState) -> Vec<MenuItem> {
     let locale = state.locale();
-    let starred = state
-        .home
-        .explorer_action_doc
-        .as_deref()
-        .and_then(|id| state.doc_by_id(id))
-        .is_some_and(|doc| doc.is_favorite);
-    [
-        (
+    let ws_id = state.active_workspace_id();
+    let Some(doc_id) = state.home.explorer_action_doc.as_deref() else {
+        return Vec::new();
+    };
+    let doc = state.doc_by_id(doc_id);
+    let starred = doc.is_some_and(|doc| doc.is_favorite);
+    let not_trashed = doc.is_some_and(|doc| !doc.trashed);
+    let mut items = Vec::with_capacity(3);
+    if state.can_favorite_doc(ws_id, doc_id) {
+        items.push((
             MENU_FAVORITE,
             if starred {
                 Key::ShellWorkbenchRemoveFromFavourites.t(locale)
@@ -53,18 +53,23 @@ pub(crate) fn menu_actions(state: &MobileAppState) -> [MenuItem; 3] {
             } else {
                 icons::FAVORITE
             },
-        ),
-        (
+        ));
+    }
+    if state.can_duplicate_doc(ws_id, doc_id) {
+        items.push((
             MENU_DUPLICATE,
             Key::MobileShellDuplicateDoc.t(locale),
             icons::DUPLICATE,
-        ),
-        (
+        ));
+    }
+    if state.can_write_doc(ws_id, doc_id) && not_trashed {
+        items.push((
             MENU_TRASH,
             Key::MobileShellMoveToTrash.t(locale),
             icons::DELETE,
-        ),
-    ]
+        ));
+    }
+    items
 }
 
 /// Menu item: accessibility ID, label, and icon.
@@ -90,7 +95,7 @@ pub(in crate::views) fn render_menu(
         .flex_col()
         .overflow_hidden();
     for (idx, &(id, label, icon)) in items.iter().enumerate() {
-        if id == MENU_TRASH {
+        if id == MENU_TRASH && idx > 0 {
             list = list.child(
                 div()
                     .w_full()
@@ -175,23 +180,30 @@ impl MobileShellView {
             return false;
         };
         let ws_id = self.state.active_workspace_id().to_string();
-        if self.state.active_sheet != MobileSheet::ExplorerDocActions
-            || !self.state.can_write_doc(&ws_id, &doc_id)
-        {
+        if self.state.active_sheet != MobileSheet::ExplorerDocActions {
             return false;
         }
         match id {
             MENU_FAVORITE => {
+                if !self.state.can_favorite_doc(&ws_id, &doc_id) {
+                    return false;
+                }
                 let changed = self.toggle_favorite_action(&ws_id, &doc_id, now);
                 self.state.close_sheet(now);
                 changed
             }
             MENU_TRASH => {
+                if !self.state.can_write_doc(&ws_id, &doc_id) {
+                    return false;
+                }
                 let trigger = self.state.sheet_trigger_a11y_id.clone();
                 self.state
                     .request_trash_doc_scoped(&ws_id, &doc_id, trigger.as_deref(), now)
             }
             MENU_DUPLICATE => {
+                if !self.state.can_duplicate_doc(&ws_id, &doc_id) {
+                    return false;
+                }
                 #[cfg(not(target_family = "wasm"))]
                 if self.connection.is_some()
                     && self
@@ -310,7 +322,7 @@ impl MobileShellView {
                 let (workspace, doc) = crate::decode_scoped_doc_target(raw)?;
                 let bounds = node.bounds;
                 (workspace == view.state.active_workspace_id()
-                    && view.state.can_write_doc(workspace, doc)
+                    && view.state.can_open_explorer_doc_actions(workspace, doc)
                     && x >= bounds.x
                     && x <= bounds.x + bounds.width
                     && y >= bounds.y

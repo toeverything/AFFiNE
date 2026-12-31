@@ -218,15 +218,16 @@ pub(super) fn append_collab_sheet_a11y_nodes(
             let Some(panel) = &state.collab.history else {
                 return disabled;
             };
+            let can_restore = state.can_restore_history();
             if busy {
                 disabled.extend(
-                    [
-                        "load_more",
-                        "restore_btn",
-                        "restore_cancel",
-                        "restore_confirm",
-                    ]
-                    .map(|id| format!("mobile.sheet.history.{id}")),
+                    ["load_more", "restore_cancel"].map(|id| format!("mobile.sheet.history.{id}")),
+                );
+            }
+            if busy || !can_restore {
+                disabled.extend(
+                    ["restore_btn", "restore_confirm"]
+                        .map(|id| format!("mobile.sheet.history.{id}")),
                 );
             }
             for (idx, entry) in panel.entries.iter().enumerate() {

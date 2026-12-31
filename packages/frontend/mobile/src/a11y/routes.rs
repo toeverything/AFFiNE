@@ -902,7 +902,7 @@ pub(super) fn insert_home_a11y_nodes(
                 visible_w,
                 h,
             );
-            if !state.can_write_doc(state.active_workspace_id(), &doc.id) {
+            if !state.can_favorite_doc(state.active_workspace_id(), &doc.id) {
                 continue;
             }
             let star_x = x + CARD_W - 48.5;

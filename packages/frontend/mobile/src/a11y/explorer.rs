@@ -246,7 +246,7 @@ pub(super) fn insert_explorer_a11y_nodes(
             };
             add(row.id.to_string(), row.label.to_string(), bounds);
             if let crate::explorer_model::RowAction::Doc(doc) = &row.action
-                && state.can_write_doc(state.active_workspace_id(), doc)
+                && state.can_open_explorer_doc_actions(state.active_workspace_id(), doc)
                 && let Some((menu_y, menu_h)) = clip(y + 1.0, 44.0)
             {
                 add(

@@ -298,6 +298,24 @@ impl MobileAppState {
             && self.doc_role_allows_write(doc_id)
     }
 
+    /// Whether `doc_id` in `ws_id` may accept a history restore (writable and not trashed).
+    pub(crate) fn can_restore_history_doc(&self, ws_id: &str, doc_id: &str) -> bool {
+        self.can_write_doc(ws_id, doc_id) && self.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
+    }
+
+    /// Whether the open `History` sheet may restore its selected version.
+    pub(crate) fn can_restore_history(&self) -> bool {
+        let Some(panel) = &self.collab.history else {
+            return false;
+        };
+        self.can_restore_history_doc(&panel.workspace_id, &panel.doc_id)
+            && panel
+                .selected
+                .and_then(|idx| panel.entries.get(idx))
+                .is_some()
+            && panel.preview.current().is_some()
+    }
+
     /// Whether the header shows the `Read-only` / `Editing` toggle: an untrashed document outside a
     /// write fence in Page mode, or in Edgeless mode with `enable_mobile_edgeless_editing`
     /// (Edgeless is read-only on mobile without it).
