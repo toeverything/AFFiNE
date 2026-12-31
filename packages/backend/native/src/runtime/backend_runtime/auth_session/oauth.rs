@@ -20,19 +20,26 @@ pub(super) use identity::bind_and_issue;
 
 const OAUTH_PURPOSE: &str = AuthChallengePurpose::OAuthState.as_str();
 
-pub(super) async fn available_providers(runtime: &BackendRuntimeConfig) -> RuntimeResult<Vec<String>> {
+pub(super) fn available_providers(runtime: &BackendRuntimeConfig) -> Vec<String> {
   let mut providers = Vec::new();
   for name in ["google", "github", "apple"] {
     if runtime.auth.oauth.providers.contains_key(name) {
       providers.push(name.to_string());
     }
   }
-  if let Some(config) = runtime.auth.oauth.providers.get("oidc")
-    && oauth_http::discover_oidc(config).await.is_ok()
+  if runtime
+    .auth
+    .oauth
+    .providers
+    .get("oidc")
+    .and_then(|config| config.issuer.as_deref())
+    .is_some_and(|issuer| {
+      url::Url::parse(issuer).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+    })
   {
     providers.push("oidc".to_string());
   }
-  Ok(providers)
+  providers
 }
 
 #[derive(Serialize, Deserialize)]
