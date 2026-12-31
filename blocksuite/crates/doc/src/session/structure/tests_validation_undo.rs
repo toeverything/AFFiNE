@@ -68,7 +68,10 @@ fn assert_shadow_matches_live(page: &PageDocSession, label: &str) -> DocResult {
 }
 
 fn note_page(count: usize) -> DocResult<PageDocSession> {
-    let mut page = page()?;
+    note_page_from(page()?, count)
+}
+
+fn note_page_from(mut page: PageDocSession, count: usize) -> DocResult<PageDocSession> {
     page.untracked_edit(|p| {
         p.add_block(
             "note",
@@ -231,7 +234,11 @@ fn target_undo_scenarios_reuse_validation_shadow_without_rebuilding() -> DocResu
 /// 2. Case A: live GC merges adjacent tombstones while the shadow keeps unmerged deleted items.
 #[test]
 fn gc_and_tombstone_merge_divergence_preserves_shadow_and_exact_parity() -> DocResult {
-    let mut page = note_page(6)?;
+    // Use explicit auto_gc(true) while default PageDocSession::new disables auto_gc on y-octo
+    // 0.5.1. Switch back to note_page(6) once y-octo 0.5.2 restores `.auto_gc(enable_undo)`.
+    let mut gc_page = PageDocSession::new_with_auto_gc("val-page", 1)?;
+    gc_page.add_block("root", BlockSpec::Page { title: "A".into() }, None, None, 1)?;
+    let mut page = note_page_from(gc_page, 6)?;
     let sid = shadow_id(&page).expect("warm shadow");
 
     // Seed p1 with 60 ASCII bytes so deleting [4..44] then [0..4] triggers tombstone merge on GC.

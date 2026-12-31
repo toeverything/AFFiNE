@@ -326,7 +326,11 @@ impl PageDocSession {
 
     fn with_undo(page_id: String, client_id: u64, enable_undo: bool) -> DocResult<Self> {
         let client_id = validate_client_id(client_id)?;
-        let options = DocOptions::from_identity(client_id, page_id).auto_gc(enable_undo);
+        // Keep auto_gc disabled on y-octo 0.5.1. During undo, SessionHistoryHub::pop_stack calls
+        // sync_retained before on_commit pushes the inverse redo stack item, so auto_gc collects a
+        // newly created block map when any of its keys were overwritten in the same undo step.
+        // Restore `.auto_gc(enable_undo)` after adopting y-octo 0.5.2 from crates.io.
+        let options = DocOptions::from_identity(client_id, page_id).auto_gc(false);
         let undo = if enable_undo {
             SessionUndoConfig::Custom
         } else {
@@ -335,6 +339,21 @@ impl PageDocSession {
         Self::from_session(
             new_doc_session(options, SessionConfig { undo }),
             enable_undo,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_auto_gc(page_id: impl Into<String>, client_id: u64) -> DocResult<Self> {
+        let client_id = validate_client_id(client_id)?;
+        let options = DocOptions::from_identity(client_id, page_id.into()).auto_gc(true);
+        Self::from_session(
+            new_doc_session(
+                options,
+                SessionConfig {
+                    undo: SessionUndoConfig::Custom,
+                },
+            ),
+            true,
         )
     }
 
@@ -829,8 +848,11 @@ mod validation_tests {
 
 #[cfg(test)]
 mod undo_history_tests {
+    use y_octo::{Any, SessionReadValue, TypePath, TypeTarget};
+
     use super::{
         DocError, DocResult, HistoryGroupId, JwstCodecError, PageDocSession, SessionTxOrigin,
+        block_target,
         history_origin::{DirectHistoryOp, HistorySpliceOrigin},
         validation_tests,
     };
@@ -1016,6 +1038,358 @@ mod undo_history_tests {
         page.clear_undo_history()?;
         assert!(page.had_raw_inner_mut && page.had_failed_remote_apply);
         assert!(page.registration_order.borrow().raw_mutation);
+        Ok(())
+    }
+
+    fn read_block_prop_any(
+        page: &PageDocSession,
+        block_id: &str,
+        key: &str,
+    ) -> DocResult<Option<Any>> {
+        match page.inner().get_map_value(&block_target(block_id), key)? {
+            Some(SessionReadValue::Any(any)) => Ok(Some(any)),
+            _ => Ok(None),
+        }
+    }
+
+    fn assert_block_presence_on_local_and_replica(
+        page: &PageDocSession,
+        parent_id: &str,
+        block_ids: &[&str],
+        present: bool,
+        label: &str,
+    ) -> DocResult<crate::read::PageSnapshot> {
+        let local_snap = page.read_page_snapshot()?;
+        let mut replica = PageDocSession::new(page.guid(), page.client_id() + 1)?;
+        replica.apply_remote_update_v1(&page.encode_update_v1()?)?;
+        let remote_snap = replica.read_page_snapshot()?;
+        assert_eq!(
+            remote_snap, local_snap,
+            "{label}: replica snapshot mismatch"
+        );
+
+        let children_target =
+            TypeTarget::Path(TypePath::root("blocks").key(parent_id).key("sys:children"));
+        for (side, doc) in [("local", page), ("replica", &replica)] {
+            let raw_children = doc.inner().read_array(&children_target)?;
+            for &id in block_ids {
+                assert_eq!(
+                    doc.read_unknown_block(id).is_ok(),
+                    present,
+                    "{label}: {side} blocks[{id}] presence"
+                );
+                let in_children = raw_children
+                    .iter()
+                    .any(|v| matches!(v, SessionReadValue::Any(Any::String(s)) if s == id));
+                assert_eq!(
+                    in_children, present,
+                    "{label}: {side} {parent_id}.sys:children presence for {id}"
+                );
+            }
+        }
+        Ok(local_snap)
+    }
+
+    #[test]
+    fn redo_preserves_blocks_after_same_step_map_key_overwrites() -> DocResult {
+        use crate::schema::{ListType, json_to_session_value};
+
+        // 1. Full 8-factor matrix: Note creation with same-tx xywh, displayMode, and index writes.
+        for case in 0..8u8 {
+            let has_xywh = case & 1 != 0;
+            let set_display_mode = case & 2 != 0;
+            let set_index = case & 4 != 0;
+            let label = format!("note_case_{case}");
+            let mut page = PageDocSession::new("redo-note", 42)?;
+            page.structural_edit_checked(
+                1,
+                None,
+                |p| {
+                    p.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: "Redo".into(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )?;
+                    p.add_block(
+                        "note",
+                        BlockSpec::Note { xywh: None },
+                        Some("root"),
+                        None,
+                        1,
+                    )?;
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )?;
+            let before = page.read_page_snapshot()?;
+            page.stop_capturing()?;
+
+            page.structural_edit_checked(
+                10,
+                None,
+                |p| {
+                    p.add_block(
+                        "new",
+                        BlockSpec::Note {
+                            xywh: has_xywh.then(|| "[1,2,498,92]".into()),
+                        },
+                        Some("root"),
+                        None,
+                        10,
+                    )?;
+                    if set_display_mode {
+                        p.set_block_prop(
+                            "new",
+                            "prop:displayMode",
+                            json_to_session_value(&"edgeless".into()),
+                            10,
+                        )?;
+                    }
+                    if set_index {
+                        p.set_block_index("new", "a9", 10)?;
+                    }
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )?;
+            let after = assert_block_presence_on_local_and_replica(
+                &page,
+                "root",
+                &["new"],
+                true,
+                &format!("{label} after"),
+            )?;
+
+            for cycle in 0..3 {
+                assert!(page.can_undo(), "{label} cycle {cycle}: can_undo");
+                page.stop_capturing()?;
+                assert!(page.undo()?.is_some(), "{label} cycle {cycle}: undo");
+                let undone = assert_block_presence_on_local_and_replica(
+                    &page,
+                    "root",
+                    &["new"],
+                    false,
+                    &format!("{label} cycle {cycle} undone"),
+                )?;
+                assert_eq!(undone, before, "{label} cycle {cycle}: single-step undo");
+
+                assert!(page.can_redo(), "{label} cycle {cycle}: can_redo");
+                page.stop_capturing()?;
+                assert!(page.redo()?.is_some(), "{label} cycle {cycle}: redo");
+                let redone = assert_block_presence_on_local_and_replica(
+                    &page,
+                    "root",
+                    &["new"],
+                    true,
+                    &format!("{label} cycle {cycle} redone"),
+                )?;
+                assert_eq!(redone, after, "{label} cycle {cycle}: redo snapshot");
+                let expected_dm = if set_display_mode { "edgeless" } else { "both" };
+                assert_eq!(
+                    read_block_prop_any(&page, "new", "prop:displayMode")?,
+                    Some(Any::String(expected_dm.into())),
+                    "{label} cycle {cycle}: displayMode"
+                );
+                let expected_idx = if set_index { "a9" } else { "a0" };
+                assert_eq!(
+                    read_block_prop_any(&page, "new", "prop:index")?,
+                    Some(Any::String(expected_idx.into())),
+                    "{label} cycle {cycle}: index"
+                );
+                if has_xywh {
+                    assert_eq!(
+                        read_block_prop_any(&page, "new", "prop:xywh")?,
+                        Some(Any::String("[1,2,498,92]".into())),
+                        "{label} cycle {cycle}: xywh"
+                    );
+                }
+            }
+        }
+
+        // 2. Same-tx List creation followed by correct_numbered_order_from overwriting prop:order.
+        {
+            let mut page = PageDocSession::new("redo-list", 42)?;
+            page.structural_edit_checked(
+                1,
+                None,
+                |p| {
+                    p.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: "Redo".into(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )?;
+                    p.add_block(
+                        "note",
+                        BlockSpec::Note { xywh: None },
+                        Some("root"),
+                        None,
+                        1,
+                    )?;
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )?;
+            let before = page.read_page_snapshot()?;
+            page.stop_capturing()?;
+
+            page.structural_edit_checked(
+                10,
+                None,
+                |p| {
+                    for (i, id) in ["child", "child2"].into_iter().enumerate() {
+                        p.add_block(
+                            id,
+                            BlockSpec::List {
+                                list_type: ListType::Numbered,
+                                text: id.into(),
+                                checked: false,
+                                order: Some(5 + i as i32),
+                            },
+                            Some("note"),
+                            Some(i as u64),
+                            10,
+                        )?;
+                    }
+                    p.correct_numbered_order_from("note", 0, 1)?;
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )?;
+            let after = assert_block_presence_on_local_and_replica(
+                &page,
+                "note",
+                &["child", "child2"],
+                true,
+                "list after",
+            )?;
+
+            for cycle in 0..3 {
+                page.stop_capturing()?;
+                assert!(page.undo()?.is_some(), "list cycle {cycle}: undo");
+                let undone = assert_block_presence_on_local_and_replica(
+                    &page,
+                    "note",
+                    &["child", "child2"],
+                    false,
+                    &format!("list cycle {cycle} undone"),
+                )?;
+                assert_eq!(undone, before, "list cycle {cycle}: single-step undo");
+
+                page.stop_capturing()?;
+                assert!(page.redo()?.is_some(), "list cycle {cycle}: redo");
+                let redone = assert_block_presence_on_local_and_replica(
+                    &page,
+                    "note",
+                    &["child", "child2"],
+                    true,
+                    &format!("list cycle {cycle} redone"),
+                )?;
+                assert_eq!(redone, after, "list cycle {cycle}: redo snapshot");
+                assert_eq!(
+                    read_block_prop_any(&page, "child", "prop:order")?,
+                    Some(Any::Integer(1)),
+                    "list cycle {cycle}: child order"
+                );
+                assert_eq!(
+                    read_block_prop_any(&page, "child2", "prop:order")?,
+                    Some(Any::Integer(2)),
+                    "list cycle {cycle}: child2 order"
+                );
+            }
+        }
+
+        // 3. Separate commits merged inside the 500 ms capture window (add_block + set_block_prop).
+        {
+            let mut page = PageDocSession::new("redo-window", 42)?;
+            page.structural_edit_checked(
+                1,
+                None,
+                |p| {
+                    p.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: "Redo".into(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )?;
+                    p.add_block(
+                        "note",
+                        BlockSpec::Note { xywh: None },
+                        Some("root"),
+                        None,
+                        1,
+                    )?;
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )?;
+            let before = page.read_page_snapshot()?;
+            page.stop_capturing()?;
+
+            page.add_block(
+                "new",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                100,
+            )?;
+            page.set_block_prop(
+                "new",
+                "prop:displayMode",
+                json_to_session_value(&"edgeless".into()),
+                200,
+            )?;
+            let after = assert_block_presence_on_local_and_replica(
+                &page,
+                "root",
+                &["new"],
+                true,
+                "capture_window after",
+            )?;
+
+            for cycle in 0..3 {
+                page.stop_capturing()?;
+                assert!(page.undo()?.is_some(), "capture_window cycle {cycle}: undo");
+                let undone = assert_block_presence_on_local_and_replica(
+                    &page,
+                    "root",
+                    &["new"],
+                    false,
+                    &format!("capture_window cycle {cycle} undone"),
+                )?;
+                assert_eq!(
+                    undone, before,
+                    "capture_window cycle {cycle}: single-step undo"
+                );
+
+                page.stop_capturing()?;
+                assert!(page.redo()?.is_some(), "capture_window cycle {cycle}: redo");
+                let redone = assert_block_presence_on_local_and_replica(
+                    &page,
+                    "root",
+                    &["new"],
+                    true,
+                    &format!("capture_window cycle {cycle} redone"),
+                )?;
+                assert_eq!(redone, after, "capture_window cycle {cycle}: redo snapshot");
+                assert_eq!(
+                    read_block_prop_any(&page, "new", "prop:displayMode")?,
+                    Some(Any::String("edgeless".into())),
+                    "capture_window cycle {cycle}: displayMode"
+                );
+            }
+        }
+
         Ok(())
     }
 }
