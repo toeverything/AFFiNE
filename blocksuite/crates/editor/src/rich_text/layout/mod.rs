@@ -23,14 +23,58 @@ use super::{
 #[derive(Debug)]
 pub(super) struct Fragment {
     pub(super) shaped: ShapedLine,
-    pub(super) x: Pixels,
     pub(super) math: Option<(Arc<ui::RenderImage>, Size<Pixels>, Pixels)>,
     cell_left: Pixels,
     cell_right: Pixels,
     inset_start: Pixels,
-    bytes: Range<usize>,
+    bytes_start: usize,
     is_chip: bool,
     base_rtl: Option<bool>,
+}
+
+impl Fragment {
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        shaped: ShapedLine,
+        math: Option<(Arc<ui::RenderImage>, Size<Pixels>, Pixels)>,
+        cell_left: Pixels,
+        cell_right: Pixels,
+        inset_start: Pixels,
+        bytes: Range<usize>,
+        is_chip: bool,
+        base_rtl: Option<bool>,
+    ) -> Self {
+        let built = Self {
+            shaped,
+            math,
+            cell_left,
+            cell_right,
+            inset_start,
+            bytes_start: bytes.start,
+            is_chip,
+            base_rtl,
+        };
+        debug_assert_eq!(built.bytes().len(), bytes.len());
+        built
+    }
+
+    pub(super) fn bytes(&self) -> Range<usize> {
+        let len = if self.is_chip {
+            1
+        } else {
+            self.shaped.text.len()
+        };
+        self.bytes_start..self.bytes_start + len
+    }
+
+    pub(super) fn text_x(&self, line_x: Pixels) -> Pixels {
+        let mut x = (self.cell_left + self.inset_start).min(self.cell_right);
+        if line_x > Pixels::ZERO {
+            x += line_x;
+        }
+        x
+    }
 }
 
 #[derive(Debug)]
@@ -42,19 +86,28 @@ pub struct LaidOutRichLine {
     pub width: Pixels,
     pub baseline_y: Pixels,
     pub top: Pixels,
-    cells: OnceLock<Vec<GraphemeCell>>,
-    pub(super) fragments: Box<[Fragment]>,
+    cells: OnceLock<Box<[GraphemeCell]>>,
+    many_fragments: Box<[Fragment]>,
 }
 
 impl LaidOutRichLine {
-    pub(super) fn cells(&self, index: &TextBiIndex) -> &[GraphemeCell] {
+    pub(super) fn cells(&self, index: &TextBiIndex, fragments: &[Fragment]) -> &[GraphemeCell] {
         self.cells.get_or_init(|| {
-            let mut cells = Vec::new();
-            for fragment in &self.fragments {
+            let total_cells = fragments.iter().fold(0usize, |acc, fragment| {
+                acc + if fragment.is_chip {
+                    1
+                } else {
+                    let bytes = fragment.bytes();
+                    index.grapheme_range_for_bytes(bytes.start, bytes.end).len()
+                }
+            });
+            let mut cells = Vec::with_capacity(total_cells);
+            for fragment in fragments {
+                let bytes = fragment.bytes();
                 append_fragment_cells(
                     index,
                     &fragment.shaped,
-                    &fragment.bytes,
+                    &bytes,
                     fragment.inset_start,
                     fragment.is_chip,
                     fragment.base_rtl,
@@ -69,12 +122,13 @@ impl LaidOutRichLine {
                     cell.trailing += self.x;
                 }
             }
-            cells
+            debug_assert_eq!(cells.len(), total_cells);
+            cells.into_boxed_slice()
         })
     }
 
-    fn x_for_offset(&self, index: &TextBiIndex, offset: u64) -> Pixels {
-        let cells = self.cells(index);
+    fn x_for_offset(&self, index: &TextBiIndex, fragments: &[Fragment], offset: u64) -> Pixels {
+        let cells = self.cells(index, fragments);
         cells
             .get(cells.partition_point(|c| c.source.end <= offset))
             .map(|c| c.leading)
@@ -82,8 +136,8 @@ impl LaidOutRichLine {
             .unwrap_or(self.x)
     }
 
-    fn nearest_offset(&self, index: &TextBiIndex, x: Pixels) -> u64 {
-        let cells = self.cells(index);
+    fn nearest_offset(&self, index: &TextBiIndex, fragments: &[Fragment], x: Pixels) -> u64 {
+        let cells = self.cells(index, fragments);
         cells
             .iter()
             .map(|c| (c.source.start, c.leading))
@@ -97,8 +151,93 @@ impl LaidOutRichLine {
 }
 
 #[derive(Debug)]
+enum ParagraphLines {
+    Single(Box<(LaidOutRichLine, Fragment)>),
+    Many(Box<[LaidOutRichLine]>),
+}
+
+impl ParagraphLines {
+    fn as_slice(&self) -> &[LaidOutRichLine] {
+        match self {
+            Self::Single(pair) => std::slice::from_ref(&pair.0),
+            Self::Many(lines) => lines,
+        }
+    }
+
+    fn line_fragments(&self, idx: usize) -> &[Fragment] {
+        match self {
+            Self::Single(pair) => {
+                debug_assert_eq!(idx, 0);
+                std::slice::from_ref(&pair.1)
+            }
+            Self::Many(lines) => &lines[idx].many_fragments,
+        }
+    }
+}
+
+pub(super) enum LineAccum {
+    Empty,
+    Single(Box<(LaidOutRichLine, Fragment)>),
+    Many(Vec<LaidOutRichLine>),
+}
+
+impl LineAccum {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    #[inline]
+    pub(super) fn push_single_boxed(&mut self, boxed: Box<(LaidOutRichLine, Fragment)>) {
+        debug_assert!(matches!(self, Self::Empty));
+        *self = Self::Single(boxed);
+    }
+
+    pub(super) fn push_many(&mut self, line: LaidOutRichLine, capacity_hint: usize) {
+        match self {
+            Self::Empty => {
+                let mut vec = Vec::with_capacity(capacity_hint.max(1));
+                vec.push(line);
+                *self = Self::Many(vec);
+            }
+            Self::Single(_) => {
+                let Self::Single(boxed) = std::mem::replace(self, Self::Empty) else {
+                    return;
+                };
+                let (mut first_line, first_frag) = *boxed;
+                first_line.many_fragments = Box::new([first_frag]);
+                let mut vec = Vec::with_capacity(capacity_hint.max(2));
+                vec.push(first_line);
+                vec.push(line);
+                *self = Self::Many(vec);
+            }
+            Self::Many(vec) => {
+                vec.push(line);
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Single(_) => 1,
+            Self::Many(vec) => vec.len(),
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> ParagraphLines {
+        match self {
+            Self::Empty => ParagraphLines::Many(Box::default()),
+            Self::Single(boxed) => ParagraphLines::Single(boxed),
+            Self::Many(vec) => ParagraphLines::Many(vec.into_boxed_slice()),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct LaidOutRichParagraph {
-    pub(super) lines: Box<[LaidOutRichLine]>,
+    lines: ParagraphLines,
     pub(super) decorations: Box<[InlineDecoration]>,
     index: ParagraphIndex,
     pub(super) style: ParagraphPaintStyle,
@@ -235,9 +374,10 @@ impl ParagraphView<'_> {
         let mut prior =
             history.as_ref().and_then(|(env, plain, edit)| {
                 let (old, edit) = edit.as_ref()?;
-                let len = old.lines.last()?.source_utf16.end as usize;
+                let old_lines = old.lines();
+                let len = old_lines.last()?.source_utf16.end as usize;
                 (old.wrap_key == Some(key(*env)) && edit.start < len && eligible(*plain))
-                    .then_some((old.lines.iter().peekable(), edit, len))
+                    .then_some((old_lines.iter().peekable(), edit, len))
             });
         let line_height = px(style.line_height.max(1.));
         let baseline = style.baseline_offset.map(px).unwrap_or_else(|| {
@@ -262,16 +402,23 @@ impl ParagraphView<'_> {
             stable_window: prior_valid,
             ..WrapState::default()
         };
-        let (mut lines, mut decorations) = (
-            Vec::with_capacity(prior.as_ref().map_or(1, |(old, _, _)| old.len().max(1))),
-            Vec::new(),
-        );
+        let capacity_hint = prior.as_ref().map_or(1, |(old, _, _)| old.len().max(1));
+        let (mut lines, mut decorations) = (LineAccum::Empty, Vec::new());
         let (mut width, mut top, mut start) = (Pixels::ZERO, Pixels::ZERO, 0usize);
-        let mut layout_hard_segment = |end: usize| {
+        let mut layout_hard_segment = |end: usize, is_last_segment: bool| {
             let mut push = |a, b, frags| {
-                let line = layout.line_from_fragments(a, b, top, frags, &mut decorations);
-                width = width.max(line.x + line.width);
-                lines.push(line);
+                let is_only_line = lines.is_empty() && is_last_segment && b == end;
+                let line_right = layout.push_line_from_fragments(
+                    a,
+                    b,
+                    top,
+                    frags,
+                    is_only_line,
+                    capacity_hint,
+                    &mut lines,
+                    &mut decorations,
+                );
+                width = width.max(line_right);
                 top += line_height;
             };
             if start == end {
@@ -355,24 +502,24 @@ impl ParagraphView<'_> {
         let maybe_hard_break = |b| ascii_br(b) || b == 0xc2 || b == 0xe2;
         if self.index.is_ascii() {
             for (i, _) in bytes.iter().enumerate().filter(|&(_, &b)| ascii_br(b)) {
-                layout_hard_segment(i);
+                layout_hard_segment(i, false);
             }
         } else if bytes.iter().copied().any(maybe_hard_break) {
             for i in 0..self.index.grapheme_count() {
                 let r = self.index.grapheme_byte(i)..self.index.grapheme_byte(i + 1);
                 match &self.source[r] {
                     "\n" | "\r" | "\r\n" | "\u{000b}" | "\u{000c}" | "\u{0085}" | "\u{2028}"
-                    | "\u{2029}" => layout_hard_segment(i),
+                    | "\u{2029}" => layout_hard_segment(i, false),
                     _ => {}
                 }
             }
         }
-        layout_hard_segment(self.index.grapheme_count());
+        layout_hard_segment(self.index.grapheme_count(), true);
         let wrap_key = history
             .filter(|(_, plain, _)| lines.len() > 1 && (prior_valid || eligible(*plain)))
             .map(|(env, _, _)| key(env));
         let shape_calls = layout.shaper.shape_calls();
-        let lines = lines.into_boxed_slice();
+        let lines = lines.finish();
         let decorations = decorations.into_boxed_slice();
         let paint_style = ParagraphPaintStyle::from_style(style);
         let finish = move |index| LaidOutRichParagraph {
@@ -430,7 +577,18 @@ impl LaidOutRichParagraph {
         self.size
     }
     pub fn lines(&self) -> &[LaidOutRichLine] {
-        &self.lines
+        self.lines.as_slice()
+    }
+    pub(super) fn line_fragments(&self, idx: usize) -> &[Fragment] {
+        self.lines.line_fragments(idx)
+    }
+    pub(super) fn iter_lines_with_fragments(
+        &self,
+    ) -> impl Iterator<Item = (&LaidOutRichLine, &[Fragment])> {
+        self.lines()
+            .iter()
+            .enumerate()
+            .map(|(idx, line)| (line, self.line_fragments(idx)))
     }
     pub fn inline_decorations(&self) -> &[InlineDecoration] {
         &self.decorations
@@ -442,14 +600,12 @@ impl LaidOutRichParagraph {
     /// Return the shared text of the shaped line when this paragraph has a single non-math
     /// fragment covering `expected` verbatim, avoiding a duplicate heap allocation.
     pub fn shared_full_text(&self, expected: &str) -> Option<ui::SharedString> {
-        let [line] = self.lines.as_ref() else {
+        let ParagraphLines::Single(pair) = &self.lines else {
             return None;
         };
-        let [frag] = line.fragments.as_ref() else {
-            return None;
-        };
+        let frag = &pair.1;
         if frag.math.is_none()
-            && frag.bytes == (0..expected.len())
+            && frag.bytes() == (0..expected.len())
             && frag.shaped.text.as_ref() == expected
         {
             return Some(frag.shaped.text.clone());
@@ -460,11 +616,11 @@ impl LaidOutRichParagraph {
     /// Append the shaped text, including the displayed labels of inline references.
     pub(crate) fn append_accessibility_text(&self, text: &mut String) {
         let mut prev_end = None;
-        for line in &self.lines {
+        for (line, fragments) in self.iter_lines_with_fragments() {
             if prev_end.is_some_and(|end| line.source_utf16.start > end) {
                 text.push('\n');
             }
-            for fragment in &line.fragments {
+            for fragment in fragments {
                 text.push_str(fragment.shaped.text.as_ref());
             }
             prev_end = Some(line.source_utf16.end);
@@ -482,36 +638,38 @@ impl LaidOutRichParagraph {
 
     /// Index of the line holding `position` and the caret's x on that line.
     pub fn caret_line_and_x(&self, position: CaretPosition) -> (usize, Pixels) {
+        let lines = self.lines();
         let offset = position.utf16_offset;
         let i = match position.affinity {
-            WrapAffinity::Upstream => self.lines.partition_point(|l| l.source_utf16.end < offset),
-            WrapAffinity::Downstream => self
-                .lines
+            WrapAffinity::Upstream => lines.partition_point(|l| l.source_utf16.end < offset),
+            WrapAffinity::Downstream => lines
                 .partition_point(|l| l.source_utf16.start <= offset)
                 .saturating_sub(1),
         };
-        let i = i.min(self.lines.len().saturating_sub(1));
-        (i, self.lines[i].x_for_offset(&self.index, offset))
+        let i = i.min(lines.len().saturating_sub(1));
+        (
+            i,
+            lines[i].x_for_offset(&self.index, self.line_fragments(i), offset),
+        )
     }
 
     pub fn caret_rect(&self, position: CaretPosition) -> Bounds<Pixels> {
         let (line, x) = self.caret_line_and_x(position);
         Bounds::new(
-            point(x, self.lines[line].top),
+            point(x, self.lines()[line].top),
             size(px(1.), self.line_height),
         )
     }
 
     pub fn hit_test(&self, local_point: Point<Pixels>) -> CaretPosition {
-        let i = self
-            .lines
+        let lines = self.lines();
+        let i = lines
             .partition_point(|l| l.top + self.line_height <= local_point.y)
-            .min(self.lines.len().saturating_sub(1));
-        let line = &self.lines[i];
-        let offset = line.nearest_offset(&self.index, local_point.x);
+            .min(lines.len().saturating_sub(1));
+        let line = &lines[i];
+        let offset = line.nearest_offset(&self.index, self.line_fragments(i), local_point.x);
         let at_wrap_end = offset == line.source_utf16.end
-            && self
-                .lines
+            && lines
                 .get(i + 1)
                 .is_some_and(|next| next.source_utf16.start == offset);
         CaretPosition {
@@ -529,12 +687,15 @@ impl LaidOutRichParagraph {
         if start == end {
             return Vec::new();
         }
-        let first = self.lines.partition_point(|l| l.source_utf16.end <= start);
-        self.lines[first..]
+        let lines = self.lines();
+        let first = lines.partition_point(|l| l.source_utf16.end <= start);
+        lines[first..]
             .iter()
-            .take_while(|line| line.source_utf16.start < end)
-            .flat_map(|line| {
-                visual_ranges(line.cells(&self.index), start..end)
+            .enumerate()
+            .take_while(|(_, line)| line.source_utf16.start < end)
+            .flat_map(|(rel, line)| {
+                let fragments = self.line_fragments(first + rel);
+                visual_ranges(line.cells(&self.index, fragments), start..end)
                     .into_iter()
                     .map(|r| {
                         Bounds::new(
@@ -750,10 +911,13 @@ mod tests {
                 ])
                 .unwrap();
                 let layout = paragraph.layout(&ts, &style, 320.);
-                let line = &layout.lines[0];
-                let title = &line.fragments[1];
-                let following = &line.fragments[2];
-                let title_end = title.x + title.shaped.width();
+                let line = &layout.lines()[0];
+                let frags = layout.line_fragments(0);
+                let title = &frags[1];
+                let following = &frags[2];
+                let title_x = title.text_x(line.x);
+                let following_x = following.text_x(line.x);
+                let title_end = title_x + title.shaped.width();
                 let decorations = layout.inline_decorations();
                 let chip = decorations
                     .iter()
@@ -763,15 +927,15 @@ mod tests {
                     .iter()
                     .find(|d| d.kind == DecorationKind::ReferenceDivider)
                     .unwrap();
-                assert_eq!(stroke.bounds.origin.x, title.x);
+                assert_eq!(stroke.bounds.origin.x, title_x);
                 assert!((stroke.bounds.right() - title_end).abs() <= px(0.001));
-                assert_eq!(chip.bounds.right(), following.x);
-                assert!((following.x - title_end - px(gap)).abs() <= px(0.001));
+                assert_eq!(chip.bounds.right(), following_x);
+                assert!((following_x - title_end - px(gap)).abs() <= px(0.001));
                 let caret = layout.caret_rect(CaretPosition {
                     utf16_offset: 5,
                     affinity: WrapAffinity::Downstream,
                 });
-                assert_eq!(caret.origin.x, following.x);
+                assert_eq!(caret.origin.x, following_x);
                 assert_eq!(layout.hit_test(caret.origin).utf16_offset, 5);
                 assert_eq!(layout.selection_rects(4, 5)[0], chip.bounds);
             }
@@ -1152,7 +1316,7 @@ mod tests {
                 assert!(
                     edge(i) > edge(i + 1) && edge(i + 1) > edge(i + 2),
                     "{text}: {:?}",
-                    layout.lines()[0].cells(&layout.index)
+                    layout.lines()[0].cells(&layout.index, layout.line_fragments(0))
                 );
                 for n in 0..p.index().utf16_len() {
                     assert!(layout.selection_rects(n, n + 1)[0].size.width > px(0.));
@@ -1478,16 +1642,24 @@ mod tests {
         };
         let breaks = reference_break_opportunities(paragraph);
         assert_eq!(paragraph.view().break_opportunities(), breaks);
-        let mut lines = Vec::new();
+        let mut lines = LineAccum::Empty;
         let mut decorations = Vec::new();
         let mut width = Pixels::ZERO;
         let mut top = Pixels::ZERO;
         let mut start = 0;
         let mut append = |a, b| {
             let frags = layout.shaper.fragments(a, b).collect();
-            let line = layout.line_from_fragments(a, b, top, frags, &mut decorations);
-            width = width.max(line.x + line.width);
-            lines.push(line);
+            let line_right = layout.push_line_from_fragments(
+                a,
+                b,
+                top,
+                frags,
+                false,
+                1,
+                &mut lines,
+                &mut decorations,
+            );
+            width = width.max(line_right);
             top += line_height;
         };
         for end in (0..paragraph.index.grapheme_count())
@@ -1530,7 +1702,7 @@ mod tests {
         let shape_calls = layout.shaper.shape_calls();
         (
             LaidOutRichParagraph {
-                lines: lines.into_boxed_slice(),
+                lines: lines.finish(),
                 decorations: decorations.into_boxed_slice(),
                 index: ParagraphIndex::Shared(Arc::clone(&paragraph.index)),
                 style: ParagraphPaintStyle::from_style(style),
@@ -1579,12 +1751,14 @@ mod tests {
                 f32::from(e.top).to_bits(),
                 "{label}: line {idx} top"
             );
+            let a_frags = actual.line_fragments(idx);
+            let e_frags = expected.line_fragments(idx);
             assert_eq!(
-                a.fragments.len(),
-                e.fragments.len(),
+                a_frags.len(),
+                e_frags.len(),
                 "{label}: line {idx} fragment count"
             );
-            for (fi, (af, ef)) in a.fragments.iter().zip(&e.fragments).enumerate() {
+            for (fi, (af, ef)) in a_frags.iter().zip(e_frags).enumerate() {
                 assert_eq!(
                     af.shaped.runs.len(),
                     ef.shaped.runs.len(),
@@ -1599,15 +1773,19 @@ mod tests {
                         assert_eq!(bits(ag), bits(eg), "{label}: line {idx} frag {fi} glyph");
                     }
                 }
-                assert_eq!(af.bytes, ef.bytes, "{label}: line {idx} frag {fi} bytes");
+                assert_eq!(
+                    af.bytes(),
+                    ef.bytes(),
+                    "{label}: line {idx} frag {fi} bytes"
+                );
                 assert_eq!(af.is_chip, ef.is_chip, "{label}: line {idx} frag {fi} chip");
                 assert_eq!(
                     af.base_rtl, ef.base_rtl,
                     "{label}: line {idx} frag {fi} base_rtl"
                 );
                 assert_eq!(
-                    f32::from(af.x).to_bits(),
-                    f32::from(ef.x).to_bits(),
+                    f32::from(af.text_x(a.x)).to_bits(),
+                    f32::from(ef.text_x(e.x)).to_bits(),
                     "{label}: line {idx} frag {fi} x"
                 );
                 assert_eq!(
@@ -1958,18 +2136,14 @@ mod tests {
                     }
                     let (expected, _) = legacy_layout_counted(&para, &ts, &style, max_width);
                     assert_layouts_bit_identical(&label, &para, &actual, &expected);
-                    for line in actual.lines() {
+                    for (idx, line) in actual.lines().iter().enumerate() {
                         assert!(
                             line.cells.get().is_some(),
                             "{label}: cells must be populated after interaction"
                         );
-                        let actual_cells = line.cells(&actual.index);
-                        let expected_cells = expected.lines()[actual
-                            .lines()
-                            .iter()
-                            .position(|l| std::ptr::eq(l, line))
-                            .unwrap()]
-                        .cells(&expected.index);
+                        let actual_cells = line.cells(&actual.index, actual.line_fragments(idx));
+                        let expected_cells = expected.lines()[idx]
+                            .cells(&expected.index, expected.line_fragments(idx));
                         assert_eq!(actual_cells.len(), expected_cells.len(), "{label}: cell len");
                         for (a, e) in actual_cells.iter().zip(expected_cells) {
                             assert_eq!(a.source, e.source, "{label}: cell source");
@@ -2002,7 +2176,7 @@ mod tests {
                     baseline: ((line_height + ascent - descent) / 2.).round(),
                 };
                 let mut ws = WrapState::default();
-                let (mut lines, mut decorations) = (Vec::new(), Vec::new());
+                let (mut lines, mut decorations) = (LineAccum::Empty, Vec::new());
                 let (mut width, mut top, mut start) = (Pixels::ZERO, Pixels::ZERO, 0usize);
                 let end = para.index.grapheme_count();
                 while start < end {
@@ -2040,14 +2214,22 @@ mod tests {
                         layout.snap(start, end, (fitted, fitted_frags), &mut ws);
                     let frags =
                         frags.unwrap_or_else(|| layout.shaper.fragments(start, next).collect());
-                    let line = layout.line_from_fragments(start, next, top, frags, &mut decorations);
-                    width = width.max(line.x + line.width);
-                    lines.push(line);
+                    let line_right = layout.push_line_from_fragments(
+                        start,
+                        next,
+                        top,
+                        frags,
+                        false,
+                        1,
+                        &mut lines,
+                        &mut decorations,
+                    );
+                    width = width.max(line_right);
                     top += line_height;
                     start = next;
                 }
                 LaidOutRichParagraph {
-                    lines: lines.into_boxed_slice(),
+                    lines: lines.finish(),
                     decorations: decorations.into_boxed_slice(),
                     index: ParagraphIndex::Shared(Arc::clone(&para.index)),
                     style: ParagraphPaintStyle::from_style(&base_style),
@@ -2388,16 +2570,16 @@ mod tests {
             let text = "aaaa bbbb c dddddddd ee ffffffff gg hh";
             let prior = RichParagraph::from_delta(vec![insert(text, None)]).unwrap();
             let (prior, _) = prior.layout_counted(&ts, &style, 10., Some((1, text, None)));
-            assert_eq!(prior.lines[0].source_utf16, 0..10);
-            assert_eq!(prior.lines[1].source_utf16, 10..12);
+            assert_eq!(prior.lines()[0].source_utf16, 0..10);
+            assert_eq!(prior.lines()[1].source_utf16, 10..12);
 
             let new_text = format!("x {text}");
             let edited = RichParagraph::from_delta(vec![insert(&new_text, None)]).unwrap();
             let (cold, cold_probes) = edited.layout_counted(&ts, &style, 10., None);
             let (actual, edit_probes) =
                 edited.layout_counted(&ts, &style, 10., Some((1, &new_text, Some((&prior, 0..0)))));
-            assert_eq!(actual.lines[0].source_utf16, 0..7);
-            assert_eq!(actual.lines[1].source_utf16, 7..14);
+            assert_eq!(actual.lines()[0].source_utf16, 0..7);
+            assert_eq!(actual.lines()[1].source_utf16, 7..14);
             assert_layouts_bit_identical("absorbed cascade", &edited, &actual, &cold);
             assert!(
                 edit_probes + 3 <= cold_probes,
@@ -2456,7 +2638,7 @@ mod tests {
                 &ts, &style, 300., Some((1, text, Some((&old, 0..100)))),
             );
             let cold = edited.layout(&text_system(), &style, 300.);
-            assert_eq!(actual.lines[0].source_utf16, 0..300);
+            assert_eq!(actual.lines()[0].source_utf16, 0..300);
             assert_layouts_bit_identical("fit reaches the probe budget", &edited, &actual, &cold);
         });
     }
@@ -2600,6 +2782,222 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn compact_layout_types_match_exact_64bit_sizes() {
+        assert_eq!(std::mem::size_of::<Fragment>(), 184);
+        assert_eq!(std::mem::size_of::<LaidOutRichLine>(), 72);
+        assert_eq!(std::mem::size_of::<(LaidOutRichLine, Fragment)>(), 256);
+        assert_eq!(std::mem::size_of::<ParagraphLines>(), 16);
+        assert_eq!(std::mem::size_of::<LaidOutRichParagraph>(), 136);
+    }
+
+    #[test]
+    fn compact_single_and_many_layouts_match_independent_geometry_invariants() {
+        let platform = HeadlessPlatform::new(400, 160, 1.);
+        let app = Application::with_platform(platform.clone())
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let reference = Any::Object(Box::new(
+            [
+                ("type".into(), Any::String("LinkedPage".into())),
+                ("pageId".into(), Any::String("doc-1".into())),
+                ("title".into(), Any::String("Spec".into())),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+
+        app.update(|cx| {
+            let ts = WindowTextSystem::new(cx.text_system().clone());
+            let style = RichParagraphStyle::default();
+
+            let check_fragment_oracle =
+                |layout: &LaidOutRichParagraph,
+                 line_idx: usize,
+                 expected_ranges: &[Range<usize>]| {
+                    let line = &layout.lines()[line_idx];
+                    let frags = layout.line_fragments(line_idx);
+                    assert_eq!(frags.len(), expected_ranges.len());
+                    for (frag, expected_range) in frags.iter().zip(expected_ranges) {
+                        assert_eq!(frag.bytes(), *expected_range);
+                        let raw = (frag.cell_left + frag.inset_start).min(frag.cell_right);
+                        let expected_x = if line.x > Pixels::ZERO {
+                            raw + line.x
+                        } else {
+                            raw
+                        };
+                        assert_eq!(frag.text_x(line.x), expected_x);
+                    }
+                };
+
+            // 1. Plain single line uses the inline Single box and preserves shared text.
+            let plain_text = "Short plain line";
+            let plain = RichParagraph::from_delta(vec![insert(plain_text, None)])
+                .unwrap()
+                .layout(&ts, &style, 400.0);
+            assert!(matches!(plain.lines, ParagraphLines::Single(_)));
+            assert!(plain.wrap_key.is_none());
+            assert_eq!(
+                plain.shared_full_text(plain_text).as_deref(),
+                Some(plain_text)
+            );
+            check_fragment_oracle(&plain, 0, &[0..plain_text.len()]);
+            assert_eq!(
+                plain.lines()[0]
+                    .cells(&plain.index, plain.line_fragments(0))
+                    .len(),
+                plain_text.len()
+            );
+
+            // 2. Rich multi-span with inline code uses Many and matches exact byte ranges.
+            let rich = RichParagraph::from_delta(vec![
+                insert("Run ", None),
+                insert("cargo", Some([("code".into(), Any::True)].into())),
+                insert(" now", None),
+            ])
+            .unwrap()
+            .layout(&ts, &style, 400.0);
+            assert!(matches!(rich.lines, ParagraphLines::Many(_)));
+            check_fragment_oracle(&rich, 0, &[0..4, 4..9, 9..13]);
+            let code_pill = rich
+                .inline_decorations()
+                .iter()
+                .find(|d| d.kind == DecorationKind::CodePill)
+                .unwrap();
+            let code_frag = &rich.line_fragments(0)[1];
+            assert!(code_frag.text_x(rich.lines()[0].x) >= code_pill.bounds.origin.x);
+            assert_eq!(
+                rich.lines()[0]
+                    .cells(&rich.index, rich.line_fragments(0))
+                    .len(),
+                13
+            );
+
+            // 3. Inline math chip keeps 1-byte source range and exact geometry.
+            let math = RichParagraph::from_delta(vec![
+                insert("E=", None),
+                insert(
+                    " ",
+                    Some([("latex".into(), Any::String("mc^2".into()))].into()),
+                ),
+            ])
+            .unwrap()
+            .layout(&ts, &style, 400.0);
+            assert!(matches!(math.lines, ParagraphLines::Many(_)));
+            check_fragment_oracle(&math, 0, &[0..2, 2..3]);
+            assert_eq!(
+                math.lines()[0]
+                    .cells(&math.index, math.line_fragments(0))
+                    .len(),
+                3
+            );
+
+            // 4. Wrapped 4+ line paragraph, non-first-line selection, width change, and shrink back to Single.
+            let wrapped_text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+            let wrapped_para = RichParagraph::from_delta(vec![insert(wrapped_text, None)]).unwrap();
+            let (wrapped, _) =
+                wrapped_para.layout_counted(&ts, &style, 110.0, Some((7, wrapped_text, None)));
+            assert!(wrapped.lines().len() >= 4);
+            assert!(matches!(wrapped.lines, ParagraphLines::Many(_)));
+            assert!(wrapped.wrap_key.is_some());
+            // Select strictly across lines 2 and 3 to verify global line indexing (first + rel).
+            let l2 = &wrapped.lines()[2];
+            let l3 = &wrapped.lines()[3];
+            let sel_start = l2.source_utf16.start + 1;
+            let sel_end = l3
+                .source_utf16
+                .end
+                .saturating_sub(1)
+                .max(l3.source_utf16.start + 1);
+            let sel_rects = wrapped.selection_rects(sel_start, sel_end);
+            assert_eq!(sel_rects.len(), 2);
+            assert_eq!(sel_rects[0].origin.y, l2.top);
+            assert_eq!(sel_rects[1].origin.y, l3.top);
+            let c_start = wrapped.caret_rect(CaretPosition {
+                utf16_offset: sel_start,
+                affinity: WrapAffinity::Downstream,
+            });
+            let c_end = wrapped.caret_rect(CaretPosition {
+                utf16_offset: sel_end,
+                affinity: WrapAffinity::Upstream,
+            });
+            assert_eq!(sel_rects[0].origin.x, c_start.origin.x);
+            assert_eq!(sel_rects[1].right(), c_end.origin.x);
+            assert_eq!(wrapped.hit_test(c_start.origin).utf16_offset, sel_start);
+
+            // Widening relayout collapses to Single. Editing to one line clears wrap_key.
+            let widened = wrapped_para.layout(&ts, &style, 900.0);
+            assert_eq!(widened.lines().len(), 1);
+            assert!(matches!(widened.lines, ParagraphLines::Single(_)));
+            let shrunk_text = "Short";
+            let shrunk_para = RichParagraph::from_delta(vec![insert(shrunk_text, None)]).unwrap();
+            let (shrunk, _) = shrunk_para.layout_counted(
+                &ts,
+                &style,
+                110.0,
+                Some((7, shrunk_text, Some((&wrapped, 0..wrapped_text.len())))),
+            );
+            assert_eq!(shrunk.lines().len(), 1);
+            assert!(matches!(shrunk.lines, ParagraphLines::Single(_)));
+            assert!(shrunk.wrap_key.is_none());
+
+            // 5. Clipped inline code clamps text_x to cell_right.
+            let clipped_code = RichParagraph::from_delta(vec![insert(
+                "very_long_code_token",
+                Some([("code".into(), Any::True)].into()),
+            )])
+            .unwrap()
+            .layout(&ts, &style, 2.0);
+            let clipped_line = &clipped_code.lines()[0];
+            let clipped_frag = &clipped_code.line_fragments(0)[0];
+            assert_eq!(clipped_frag.cell_right, px(2.0));
+            assert_eq!(clipped_frag.text_x(clipped_line.x), px(2.0));
+
+            // 6. Centered RTL shifts text_x, carets, and selection by line.x.
+            let center_style = RichParagraphStyle {
+                align: TextAlign::Center,
+                ..style.clone()
+            };
+            let rtl_text = "مرحبا بالعالم";
+            let rtl = RichParagraph::from_delta(vec![insert(rtl_text, None)])
+                .unwrap()
+                .layout(&ts, &center_style, 320.0);
+            assert!(matches!(rtl.lines, ParagraphLines::Single(_)));
+            assert!(rtl.lines()[0].x > Pixels::ZERO);
+            check_fragment_oracle(&rtl, 0, &[0..rtl_text.len()]);
+            assert_eq!(
+                rtl.line_fragments(0)[0].text_x(rtl.lines()[0].x),
+                rtl.lines()[0].x
+            );
+            let rtl_sel = rtl.selection_rects(0, rtl.index.utf16_len());
+            assert_eq!(rtl_sel.len(), 1);
+            assert_eq!(rtl_sel[0].origin.x, rtl.lines()[0].x);
+
+            // 7. Reference chip and ZWJ emoji preserve exact byte ranges and cell counts.
+            let chip_emoji = RichParagraph::from_delta(vec![
+                insert("Hi ", None),
+                insert(" ", Some([("reference".into(), reference)].into())),
+                insert(" 👩‍🔬😀", None),
+            ])
+            .unwrap()
+            .layout(&ts, &style, 400.0);
+            let expected_tail_end = "Hi   👩‍🔬😀".len();
+            check_fragment_oracle(&chip_emoji, 0, &[0..3, 3..4, 4..expected_tail_end]);
+            let cells =
+                chip_emoji.lines()[0].cells(&chip_emoji.index, chip_emoji.line_fragments(0));
+            assert_eq!(cells.len(), 7);
+            let emoji_end = chip_emoji.index.utf16_len();
+            let emoji_caret = chip_emoji.caret_rect(CaretPosition {
+                utf16_offset: emoji_end,
+                affinity: WrapAffinity::Downstream,
+            });
+            assert_eq!(
+                chip_emoji.hit_test(emoji_caret.origin).utf16_offset,
+                emoji_end
+            );
+        });
+    }
+
+    #[test]
     fn laid_out_rich_paragraph_compact_sizes_and_single_line_layout() {
         assert!(
             std::mem::size_of::<ParagraphPaintStyle>() <= 32,
@@ -2628,17 +3026,23 @@ mod tests {
             let single = RichParagraph::from_delta(vec![insert("Short single line", None)])
                 .unwrap()
                 .layout(&ts, &style, 400.0);
-            assert_eq!(single.lines.len(), 1);
+            assert_eq!(single.lines().len(), 1);
+            assert!(matches!(single.lines, ParagraphLines::Single(_)));
             assert!(single.decorations.is_empty());
-            assert_eq!(single.lines[0].fragments.len(), 1);
+            assert_eq!(single.line_fragments(0).len(), 1);
             let wrapped = RichParagraph::from_delta(vec![insert(
                 "One two three four five six seven eight nine ten",
                 None,
             )])
             .unwrap()
             .layout(&ts, &style, 80.0);
-            assert!(wrapped.lines.len() > 2);
-            assert!(wrapped.lines.iter().all(|l| !l.fragments.is_empty()));
+            assert!(wrapped.lines().len() > 2);
+            assert!(matches!(wrapped.lines, ParagraphLines::Many(_)));
+            assert!(
+                wrapped
+                    .iter_lines_with_fragments()
+                    .all(|(_, frags)| !frags.is_empty())
+            );
         });
     }
 }

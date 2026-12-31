@@ -83,7 +83,7 @@ impl LaidOutRichParagraph {
                 f32::from(d.bounds.bottom()),
             );
         }
-        for line in &self.lines {
+        for (line, fragments) in self.iter_lines_with_fragments() {
             if TRANSFORMED {
                 // The hovered underline sits two pixels below the baseline.
                 glyphs.include(
@@ -92,7 +92,7 @@ impl LaidOutRichParagraph {
                     f32::from(line.baseline_y) + 2.0,
                 );
             }
-            for fragment in &line.fragments {
+            for fragment in fragments {
                 if let Some((_, img_size, ascent)) = &fragment.math {
                     let top = f32::from((line.baseline_y - *ascent).max(line.top));
                     glyphs.include(&mut span, top, top + f32::from(img_size.height));
@@ -190,11 +190,12 @@ impl LaidOutRichParagraph {
                 window.paint_quad(fill(translated(rect), *color));
             }
         }
-        for line in &self.lines {
-            for fragment in &line.fragments {
+        for (line, fragments) in self.iter_lines_with_fragments() {
+            for fragment in fragments {
+                let frag_x = fragment.text_x(line.x);
                 if let Some((image, img_size, ascent)) = &fragment.math {
                     let top_y = (line.baseline_y - *ascent).max(line.top);
-                    let bounds = Bounds::new(origin + point(fragment.x, top_y), *img_size);
+                    let bounds = Bounds::new(origin + point(frag_x, top_y), *img_size);
                     let _ = window.paint_image(
                         bounds,
                         bounds,
@@ -206,7 +207,7 @@ impl LaidOutRichParagraph {
                     continue;
                 }
                 let shaped = &fragment.shaped;
-                let glyph_origin = origin + point(fragment.x, line.baseline_y - shaped.ascent);
+                let glyph_origin = origin + point(frag_x, line.baseline_y - shaped.ascent);
                 shaped
                     .paint(
                         glyph_origin,
@@ -239,9 +240,8 @@ impl LaidOutRichParagraph {
                 && hovered_link
                     .is_some_and(|r| r.start < d.source_utf16.end && d.source_utf16.start < r.end)
             {
-                let line = &self.lines[self
-                    .lines
-                    .partition_point(|line| line.top < d.bounds.origin.y)];
+                let lines = self.lines();
+                let line = &lines[lines.partition_point(|line| line.top < d.bounds.origin.y)];
                 let stroke = Bounds::new(
                     point(d.bounds.origin.x, line.baseline_y + px(1.)),
                     size(d.bounds.size.width, px(1.)),

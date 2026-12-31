@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use ui::{Pixels, TextAlign};
 
 use super::{
-    Fragment, InlineDecoration, LaidOutRichLine, ParagraphShaper, ParagraphView,
+    Fragment, InlineDecoration, LaidOutRichLine, LineAccum, ParagraphShaper, ParagraphView,
     RichParagraphStyle, RichSpan, StyledFragment, is_complex_bidi, is_wide_cjk,
 };
 
@@ -44,14 +44,6 @@ impl<'a> LineFrags<'a> {
                     *self = Self::Many(fragments);
                 }
             }
-        }
-    }
-
-    fn for_each(self, mut visit: impl FnMut(StyledFragment<'a>)) {
-        match self {
-            Self::Empty => {}
-            Self::One(fragment) => visit(fragment),
-            Self::Many(fragments) => fragments.into_iter().for_each(visit),
         }
     }
 }
@@ -426,20 +418,23 @@ impl<'a> ParagraphLayout<'a> {
         res
     }
 
-    pub(super) fn line_from_fragments(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn push_line_from_fragments(
         &self,
         start: usize,
         end: usize,
         top: Pixels,
         styled_fragments: LineFrags<'a>,
+        is_only_line: bool,
+        capacity_hint: usize,
+        lines: &mut LineAccum,
         decorations: &mut Vec<InlineDecoration>,
-    ) -> LaidOutRichLine {
+    ) -> Pixels {
         let (index, style) = (&self.shaper.paragraph.index, self.shaper.style);
         let baseline_y = top + self.baseline;
         let first_decoration = decorations.len();
         let mut x = Pixels::ZERO;
-        let mut fragments = Vec::with_capacity(styled_fragments.as_slice().len());
-        styled_fragments.for_each(|fragment| {
+        let mut build_fragment = |fragment: StyledFragment<'a>| {
             let right = (x + fragment.width()).min(self.limit);
             let text_x = (x + fragment.inset_start).min(right);
             if fragment.spans.iter().any(RichSpan::has_visual_decoration) {
@@ -453,44 +448,76 @@ impl<'a> ParagraphLayout<'a> {
                     decorations,
                 );
             }
-            fragments.push(Fragment {
-                x: text_x,
-                shaped: fragment.shaped,
-                math: fragment.math,
-                cell_left: x,
-                cell_right: right,
-                inset_start: fragment.inset_start,
-                bytes: fragment.bytes,
-                is_chip: fragment.spans.first().is_some_and(|s| s.chip),
-                base_rtl: fragment.base_rtl,
-            });
+            let built = Fragment::new(
+                fragment.shaped,
+                fragment.math,
+                x,
+                right,
+                fragment.inset_start,
+                fragment.bytes,
+                fragment.spans.first().is_some_and(|s| s.chip),
+                fragment.base_rtl,
+            );
             x = right;
-        });
-        // The line was laid out from the left edge; move it to its aligned position. An
-        // empty line keeps its caret there too.
-        let free = (self.limit - x).max(Pixels::ZERO);
-        let offset = match style.align {
-            TextAlign::Left => Pixels::ZERO,
-            TextAlign::Center => (free * 0.5).floor(),
-            TextAlign::Right => free.floor(),
+            built
         };
-        if offset > Pixels::ZERO {
-            for fragment in &mut fragments {
-                fragment.x += offset;
+        let align_offset = |line_width: Pixels| match style.align {
+            TextAlign::Left => Pixels::ZERO,
+            TextAlign::Center => ((self.limit - line_width).max(Pixels::ZERO) * 0.5).floor(),
+            TextAlign::Right => (self.limit - line_width).max(Pixels::ZERO).floor(),
+        };
+        if is_only_line && let LineFrags::One(fragment) = styled_fragments {
+            let built = build_fragment(fragment);
+            let offset = align_offset(x);
+            if offset > Pixels::ZERO {
+                for decoration in &mut decorations[first_decoration..] {
+                    decoration.bounds.origin.x += offset;
+                }
             }
+            let line = LaidOutRichLine {
+                source_utf16: index.grapheme_utf16(start)..index.grapheme_utf16(end),
+                x: offset,
+                width: x,
+                baseline_y,
+                top,
+                cells: OnceLock::new(),
+                many_fragments: Box::default(),
+            };
+            lines.push_single_boxed(Box::new((line, built)));
+            return offset + x;
+        }
+        let many_fragments: Box<[Fragment]> = match styled_fragments {
+            LineFrags::Empty => Box::default(),
+            LineFrags::One(fragment) => Box::new([build_fragment(fragment)]),
+            LineFrags::Many(styled_vec) => {
+                let mut fragments = Vec::with_capacity(styled_vec.len());
+                for fragment in styled_vec {
+                    fragments.push(build_fragment(fragment));
+                }
+                fragments.into_boxed_slice()
+            }
+        };
+        // Shift the left-aligned line to its aligned position. An empty line keeps its
+        // caret at that position too.
+        let offset = align_offset(x);
+        if offset > Pixels::ZERO {
             for decoration in &mut decorations[first_decoration..] {
                 decoration.bounds.origin.x += offset;
             }
         }
-        LaidOutRichLine {
-            source_utf16: index.grapheme_utf16(start)..index.grapheme_utf16(end),
-            x: offset,
-            width: x,
-            baseline_y,
-            top,
-            cells: OnceLock::new(),
-            fragments: fragments.into_boxed_slice(),
-        }
+        lines.push_many(
+            LaidOutRichLine {
+                source_utf16: index.grapheme_utf16(start)..index.grapheme_utf16(end),
+                x: offset,
+                width: x,
+                baseline_y,
+                top,
+                cells: OnceLock::new(),
+                many_fragments,
+            },
+            capacity_hint,
+        );
+        offset + x
     }
 }
 
@@ -650,25 +677,37 @@ mod tests {
                     }
                     let mut direct_decorations = Vec::new();
                     let mut generic_decorations = Vec::new();
-                    let direct = layout.line_from_fragments(
+                    let mut direct_accum = LineAccum::Empty;
+                    let mut generic_accum = LineAccum::Empty;
+                    layout.push_line_from_fragments(
                         start,
                         next,
                         px(0.0),
                         fragments,
+                        true,
+                        1,
+                        &mut direct_accum,
                         &mut direct_decorations,
                     );
-                    let generic = layout.line_from_fragments(
+                    layout.push_line_from_fragments(
                         start,
                         next,
                         px(0.0),
                         expected,
+                        true,
+                        1,
+                        &mut generic_accum,
                         &mut generic_decorations,
                     );
+                    let direct_lines = direct_accum.finish();
+                    let generic_lines = generic_accum.finish();
+                    let direct = &direct_lines.as_slice()[0];
+                    let generic = &generic_lines.as_slice()[0];
                     assert_eq!(direct.source_utf16, generic.source_utf16, "{name}");
                     assert_eq!(direct.width, generic.width, "{name}");
                     assert_eq!(
-                        direct.cells(view.index),
-                        generic.cells(view.index),
+                        direct.cells(view.index, direct_lines.line_fragments(0)),
+                        generic.cells(view.index, generic_lines.line_fragments(0)),
                         "{name}"
                     );
                     assert_eq!(
