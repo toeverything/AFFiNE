@@ -447,21 +447,35 @@ impl DesktopShellView {
     }
 
     fn sync_leave_editors(&mut self, cx: &mut Context<Self>) {
-        let readonly = self.state.store.is_readonly_sqlite();
-        for editor in self
+        let workspace_readonly = self.is_workspace_readonly();
+        let panes: Vec<_> = self
             .state
             .split
-            .mounted_pane_ids()
-            .into_iter()
-            .filter_map(|id| self.editor_host.pane_entity(id))
-            .chain(self.editor_host.peek_entity())
-        {
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                let editor = self.editor_host.pane_entity(pane.id)?;
+                Some((pane.id, pane.active_tab().id, editor))
+            })
+            .collect();
+        for (pane_id, tab_id, editor) in panes {
+            let readonly = editor
+                .read(cx)
+                .active_doc_id()
+                .map_or(workspace_readonly, |doc_id| {
+                    self.is_pane_readonly(pane_id, tab_id, doc_id)
+                });
             editor.update(cx, |view, cx| {
-                let trashed = view
-                    .active_doc_id()
-                    .and_then(|id| self.state.store.get_doc(id))
-                    .is_some_and(|doc| doc.meta.trashed);
-                view.set_readonly_immediate(readonly || trashed, cx);
+                view.set_readonly_immediate(readonly, cx);
+            });
+        }
+        if let Some(peek) = self.editor_host.peek_entity() {
+            let readonly = peek
+                .read(cx)
+                .active_doc_id()
+                .map_or(workspace_readonly, |doc_id| !self.can_edit_doc(doc_id));
+            peek.update(cx, |view, cx| {
+                view.set_readonly_immediate(readonly, cx);
             });
         }
         self.sync_editors(cx);
@@ -538,5 +552,191 @@ impl DesktopShellView {
         }
         self.save_local_workspaces();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{AccountAccess, remote::RemoteWorkspace};
+    use affine_store::AccountScope;
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        DesktopAppState, WorkspaceKind,
+        cloud::CloudBinding,
+        doc_store::{PendingUpdates, SessionWriter},
+        editor_host::tests::open_test_shell,
+        split_view::{DesktopRoute, DocViewMode},
+        workbench::StoredWorkspaces,
+    };
+
+    #[test]
+    fn sync_leave_editors_preserves_viewer_write_fence_and_locked_pane_readonly_on_rollback() {
+        const TIME: i64 = 1_796_385_600_000;
+        let (mut state, mut sessions) = DesktopAppState::open_local(
+            &StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-03",
+            TIME,
+        )
+        .expect("open workspace");
+        let workspace = state.store.active_workspace().id.clone();
+        let index = sessions
+            .iter()
+            .position(|(id, _)| id == &workspace)
+            .expect("active session");
+        let (_, mut session) = sessions.swap_remove(index);
+        let _ = session.drain_persist_updates();
+        let session = Arc::new(Mutex::new(session));
+        let editor_updates = PendingUpdates::default();
+        state.store.bind_writer(SessionWriter::new(
+            &workspace,
+            session.clone(),
+            editor_updates.clone(),
+            TIME,
+        ));
+        state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+        state.navigate_active_pane(DesktopRoute::Doc("doc-arch".into()));
+        state.open_doc_in_split("doc-board");
+
+        let (_platform, app, handle, _window) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let scope = AccountScope {
+                        origin: "https://example.com".parse().expect("origin"),
+                        user_id: "member-1".into(),
+                    };
+                    shell.cloud.active_scope = Some(scope.clone());
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    shell
+                        .cloud
+                        .accounts
+                        .entry(scope.clone())
+                        .or_default()
+                        .workspaces
+                        .push(RemoteWorkspace {
+                            id: "remote-ws-1".into(),
+                            name: "Team".into(),
+                            read_only: false,
+                        });
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: "remote-ws-1".into(),
+                        shell_id: workspace.clone(),
+                        session: session.clone(),
+                        editor_updates: editor_updates.clone(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                        #[cfg(target_arch = "wasm32")]
+                        web_root_revision: None,
+                        #[cfg(target_arch = "wasm32")]
+                        web_doc_revisions: Default::default(),
+                    });
+
+                    let pane0 = shell.state.split.panes[0].id;
+                    let tab0 = shell.state.split.panes[0].active_tab().id;
+                    let pane1 = shell.state.split.panes[1].id;
+                    let ed0 = shell
+                        .editor_host
+                        .ensure_pane_editor(
+                            pane0,
+                            "doc-arch",
+                            DocViewMode::Page,
+                            ThemeMode::Light,
+                            false,
+                            0.0,
+                            0.0,
+                            640.0,
+                            720.0,
+                            &mut shell.state.store,
+                            cx,
+                        )
+                        .expect("pane0 editor");
+                    let ed1 = shell
+                        .editor_host
+                        .ensure_pane_editor(
+                            pane1,
+                            "doc-board",
+                            DocViewMode::Page,
+                            ThemeMode::Light,
+                            false,
+                            0.0,
+                            0.0,
+                            640.0,
+                            720.0,
+                            &mut shell.state.store,
+                            cx,
+                        )
+                        .expect("pane1 editor");
+                    let peek = shell
+                        .editor_host
+                        .ensure_peek_editor(
+                            "doc-sync",
+                            DocViewMode::Page,
+                            ThemeMode::Light,
+                            false,
+                            640.0,
+                            680.0,
+                            &mut shell.state.store,
+                            cx,
+                        )
+                        .expect("peek editor");
+
+                    // Case 1: Locked pane0 + writable pane1 & peek.
+                    assert!(shell.toggle_pane_lock(pane0, tab0, "doc-arch"));
+                    // Start leave: freezes workspace, locking every editor.
+                    shell
+                        .state
+                        .store
+                        .set_workspace_frozen(Some(workspace.clone()));
+                    shell.sync_leave_editors(cx);
+                    assert!(ed0.read(cx).page_readonly());
+                    assert!(ed1.read(cx).page_readonly());
+                    assert!(peek.read(cx).page_readonly());
+                    // Rollback leave: locked pane0 stays readonly; unlocked pane1 & peek unlock.
+                    shell.state.store.set_workspace_frozen(None);
+                    shell.sync_leave_editors(cx);
+                    assert!(ed0.read(cx).page_readonly());
+                    assert!(!ed1.read(cx).page_readonly());
+                    assert!(!peek.read(cx).page_readonly());
+
+                    // Case 2: Cloud viewer (ws.read_only == true) stays readonly on rollback.
+                    shell.cloud.accounts.get_mut(&scope).unwrap().workspaces[0].read_only = true;
+                    shell
+                        .state
+                        .store
+                        .set_workspace_frozen(Some(workspace.clone()));
+                    shell.sync_leave_editors(cx);
+                    shell.state.store.set_workspace_frozen(None);
+                    shell.sync_leave_editors(cx);
+                    assert!(ed0.read(cx).page_readonly());
+                    assert!(ed1.read(cx).page_readonly());
+                    assert!(peek.read(cx).page_readonly());
+
+                    // Case 3: Write-fenced workspace stays readonly on rollback even if ws.read_only == false.
+                    shell.cloud.accounts.get_mut(&scope).unwrap().workspaces[0].read_only = false;
+                    shell
+                        .cloud
+                        .write_fenced_workspaces
+                        .insert((scope.clone(), "remote-ws-1".into()));
+                    shell
+                        .state
+                        .store
+                        .set_workspace_frozen(Some(workspace.clone()));
+                    shell.sync_leave_editors(cx);
+                    shell.state.store.set_workspace_frozen(None);
+                    shell.sync_leave_editors(cx);
+                    assert!(ed0.read(cx).page_readonly());
+                    assert!(ed1.read(cx).page_readonly());
+                    assert!(peek.read(cx).page_readonly());
+                })
+                .expect("desktop shell");
+        });
     }
 }
