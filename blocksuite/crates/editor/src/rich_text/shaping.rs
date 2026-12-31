@@ -578,6 +578,52 @@ impl<'a> ParagraphShaper<'a> {
         }
     }
 
+    pub(super) fn plain_fragment(&self, from: usize, to: usize) -> Option<StyledFragment<'a>> {
+        let p = self.paragraph;
+        let [span] = p.spans else { return None };
+        if span.chip || self.style.gfx_per_delta_rtl || span.marks != Default::default() {
+            return None;
+        }
+        let bytes = p.index.grapheme_byte(from)..p.index.grapheme_byte(to);
+        if bytes.is_empty()
+            || span.source_bytes.start > bytes.start
+            || span.source_bytes.end < bytes.end
+        {
+            return None;
+        }
+
+        let text = &p.source[bytes.clone()];
+        let mut font = ui::font(&self.style.font_family);
+        font.fallbacks = Some(self.fallbacks.clone());
+        font.weight = self.style.base_weight;
+        if self.style.base_italic {
+            font.style = FontStyle::Italic;
+        }
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color: self.style.text_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = self.shape_runs(
+            LineText::Borrowed(text),
+            px(self.style.font_size),
+            &[run],
+            None,
+        );
+        Some(StyledFragment {
+            spans: p.spans,
+            bytes,
+            shaped,
+            inset_start: Pixels::ZERO,
+            inset_end: Pixels::ZERO,
+            math: None,
+            base_rtl: None,
+        })
+    }
+
     pub(super) fn fragments(
         &self,
         from: usize,

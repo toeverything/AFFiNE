@@ -326,8 +326,7 @@ impl ParagraphView<'_> {
                 });
                 let (next, fitted) =
                     fitted_hint.unwrap_or_else(|| layout.fit_wrapped_line(start, end, &mut ws));
-                let frags =
-                    fitted.unwrap_or_else(|| layout.shaper.fragments(start, next).collect());
+                let frags = fitted.unwrap_or_else(|| layout.line_fragments(start, next));
                 push(start, next, frags);
                 start = next;
             }

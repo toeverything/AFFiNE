@@ -209,7 +209,22 @@ fn probe_window_for(
 }
 
 impl<'a> ParagraphLayout<'a> {
+    pub(super) fn line_fragments(&self, start: usize, end: usize) -> LineFrags<'a> {
+        self.shaper.plain_fragment(start, end).map_or_else(
+            || self.shaper.fragments(start, end).collect(),
+            LineFrags::One,
+        )
+    }
+
     pub(super) fn probe(&self, start: usize, end: usize) -> ProbeResult<'a> {
+        if let Some(fragment) = self.shaper.plain_fragment(start, end) {
+            return if fragment.width() <= self.limit {
+                ProbeResult::Fits(LineFrags::One(fragment))
+            } else {
+                ProbeResult::Overflow(Pixels::ZERO, fragment)
+            };
+        }
+
         let mut acc = Pixels::ZERO;
         let mut frags = LineFrags::Empty;
         for frag in self.shaper.fragments(start, end) {
@@ -341,7 +356,7 @@ impl<'a> ParagraphLayout<'a> {
         ws: &mut WrapState,
     ) -> FitResult<'a> {
         if end <= start + 1 {
-            return (end, Some(self.shaper.fragments(start, end).collect()));
+            return (end, Some(self.line_fragments(start, end)));
         }
         let pe = start
             .saturating_add(self.probe_window(start, end, ws.prev_fitted))
@@ -486,6 +501,203 @@ mod tests {
     use crate::rich_text::{RichParagraph, TextBiIndex};
     use ui::px;
     use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
+
+    fn compare_fragments(
+        actual: &[StyledFragment<'_>],
+        expected: &[StyledFragment<'_>],
+        name: &str,
+    ) {
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        for (a, b) in actual.iter().zip(expected) {
+            assert_eq!(a.shaped.text, b.shaped.text, "{name}");
+            assert_eq!(a.shaped.runs.len(), b.shaped.runs.len(), "{name}");
+            for (a, b) in a.shaped.runs.iter().zip(&b.shaped.runs) {
+                assert_eq!(a.font_id, b.font_id, "{name}");
+                assert_eq!(a.bidi_level, b.bidi_level, "{name}");
+                assert_eq!(a.glyphs.len(), b.glyphs.len(), "{name}");
+                for (a, b) in a.glyphs.iter().zip(&b.glyphs) {
+                    assert_eq!(
+                        (a.id, a.index, a.position, a.is_emoji),
+                        (b.id, b.index, b.position, b.is_emoji),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plain_span_and_fallback_preserve_fragment_width_and_utf16_caret_positions() {
+        let platform = ui::HeadlessPlatform::new(400, 120, 1.0);
+        let app = ui::Application::with_platform(platform)
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let insert = |text: &str, mark: Option<(&str, Any)>| TextDeltaOp::Insert {
+            insert: TextInsert::Text(text.into()),
+            format: mark.map(|(name, value)| TextAttributes::from([(name.into(), value)])),
+        };
+        let cases = [
+            ("plain", vec![insert("A👩‍🔬界 B", None)], false, true),
+            (
+                "ascii",
+                vec![insert("An editable line of text", None)],
+                false,
+                true,
+            ),
+            ("cjk", vec![insert("这是一行中文。", None)], false, true),
+            (
+                "combining",
+                vec![insert("e\u{301} and a\u{300}", None)],
+                false,
+                true,
+            ),
+            ("one grapheme", vec![insert("界", None)], false, true),
+            ("empty", vec![], false, false),
+            ("rtl", vec![insert("שלום (😀)!", None)], false, true),
+            (
+                "forced direction",
+                vec![insert("שלום (😀)!", None)],
+                true,
+                false,
+            ),
+            (
+                "bold",
+                vec![insert("abc", Some(("bold", Any::True)))],
+                false,
+                false,
+            ),
+            (
+                "code",
+                vec![insert("abc", Some(("code", Any::True)))],
+                false,
+                false,
+            ),
+            (
+                "latex chip",
+                vec![insert(" ", Some(("latex", Any::String("x".into()))))],
+                false,
+                false,
+            ),
+            (
+                "multiple spans",
+                vec![insert("a", None), insert("b", Some(("italic", Any::True)))],
+                false,
+                false,
+            ),
+        ];
+
+        app.update(|cx| {
+            let ts = ui::WindowTextSystem::new(cx.text_system().clone());
+            for (name, delta, gfx_per_delta_rtl, eligible) in cases {
+                let paragraph = RichParagraph::from_delta(delta).unwrap();
+                let view = paragraph.view();
+                let end = view.index.grapheme_count();
+                let style = RichParagraphStyle {
+                    gfx_per_delta_rtl,
+                    base_italic: true,
+                    base_weight: ui::FontWeight::MEDIUM,
+                    letter_spacing: 0.5,
+                    ..Default::default()
+                };
+                let shaper = ParagraphShaper::new(view, &style, &ts);
+                assert_eq!(shaper.plain_fragment(0, end).is_some(), eligible, "{name}");
+                let layout = ParagraphLayout {
+                    shaper,
+                    limit: px(22.0),
+                    line_height: px(style.line_height),
+                    baseline: px(style.font_size),
+                };
+                let mut state = WrapState::default();
+                let mut start = 0;
+                let mut line_count = 0;
+                loop {
+                    line_count += 1;
+                    let (next, fragments) = layout.fit_wrapped_line(start, end, &mut state);
+                    let before = layout.shaper.shape_calls();
+                    let expected: LineFrags<'_> = layout.shaper.fragments(start, next).collect();
+                    let generic_calls = layout.shaper.shape_calls() - before;
+                    let before = layout.shaper.shape_calls();
+                    let direct = layout.line_fragments(start, next);
+                    assert_eq!(
+                        layout.shaper.shape_calls() - before,
+                        generic_calls,
+                        "{name}"
+                    );
+                    compare_fragments(direct.as_slice(), expected.as_slice(), name);
+                    let fragments =
+                        fragments.unwrap_or_else(|| layout.shaper.fragments(start, next).collect());
+                    let actual = fragments.as_slice();
+                    compare_fragments(actual, expected.as_slice(), name);
+                    for (a, b) in actual.iter().zip(expected.as_slice()) {
+                        assert_eq!(a.bytes, b.bytes, "{name}");
+                        assert_eq!(a.width(), b.width(), "{name}");
+                        assert_eq!(a.base_rtl, b.base_rtl, "{name}");
+                        if eligible {
+                            let text = &view.source[a.bytes.clone()];
+                            for (byte, _) in text.char_indices().chain([(text.len(), '\0')]) {
+                                assert_eq!(
+                                    a.shaped.x_for_index(byte),
+                                    b.shaped.x_for_index(byte),
+                                    "{name}"
+                                );
+                                let source_byte = a.bytes.start + byte;
+                                assert_eq!(
+                                    view.index.utf8_to_utf16(source_byte),
+                                    view.source[..source_byte].encode_utf16().count() as u64,
+                                    "{name}",
+                                );
+                            }
+                        }
+                    }
+                    let mut direct_decorations = Vec::new();
+                    let mut generic_decorations = Vec::new();
+                    let direct = layout.line_from_fragments(
+                        start,
+                        next,
+                        px(0.0),
+                        fragments,
+                        &mut direct_decorations,
+                    );
+                    let generic = layout.line_from_fragments(
+                        start,
+                        next,
+                        px(0.0),
+                        expected,
+                        &mut generic_decorations,
+                    );
+                    assert_eq!(direct.source_utf16, generic.source_utf16, "{name}");
+                    assert_eq!(direct.width, generic.width, "{name}");
+                    assert_eq!(
+                        direct.cells(view.index),
+                        generic.cells(view.index),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        direct_decorations.len(),
+                        generic_decorations.len(),
+                        "{name}"
+                    );
+                    for (a, b) in direct_decorations.iter().zip(generic_decorations.iter()) {
+                        assert_eq!(a.bounds, b.bounds, "{name}");
+                        assert_eq!(a.source_utf16, b.source_utf16, "{name}");
+                        assert_eq!(a.color, b.color, "{name}");
+                        assert_eq!(
+                            std::mem::discriminant(&a.kind),
+                            std::mem::discriminant(&b.kind),
+                            "{name}"
+                        );
+                    }
+                    if next == end {
+                        break;
+                    }
+                    assert!(next > start, "{name}");
+                    start = next;
+                }
+                if name == "ascii" {
+                    assert!(line_count > 1);
+                }
+            }
+        });
+    }
 
     fn reference_probe_window(
         s: &RichParagraphStyle,
