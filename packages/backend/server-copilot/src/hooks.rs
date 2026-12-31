@@ -16,6 +16,11 @@ pub struct CopilotHooks {
   pub retrieval: Option<Arc<dyn ScopedRetrieval>>,
 }
 
+pub enum PromptSource {
+  UseBuiltinCatalog,
+  ExternalSystemPrompt(String),
+}
+
 #[async_trait]
 pub trait OfficialRouting: Send + Sync {
   async fn resolve(
@@ -26,7 +31,7 @@ pub trait OfficialRouting: Send + Sync {
     request: StreamRouteRequest<'_>,
   ) -> Result<StreamTarget, DomainError>;
 
-  fn system_prompt(&self, name: &str) -> Result<String, DomainError>;
+  fn prompt_source(&self, name: &str) -> Result<PromptSource, DomainError>;
 
   async fn options(
     &self,

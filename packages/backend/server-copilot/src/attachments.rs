@@ -79,7 +79,7 @@ fn has_bmp_file_header(bytes: &[u8]) -> bool {
   let pixel_offset = u32::from_le_bytes(header[10..14].try_into().unwrap()) as usize;
   let dib_size = u32::from_le_bytes(header[14..18].try_into().unwrap()) as usize;
 
-  matches!(dib_size, 12 | 40 | 52 | 56 | 108 | 124)
+  matches!(dib_size, 12 | 40 | 52 | 56 | 64 | 108 | 124)
     && (FILE_HEADER_LEN + dib_size..file_size).contains(&pixel_offset)
     && file_size <= bytes.len()
 }
@@ -397,7 +397,7 @@ impl CopilotRuntime {
 
 #[cfg(test)]
 mod tests {
-  use super::sniff_mime_type;
+  use super::{normalize_image_to_webp, sniff_mime_type};
 
   fn one_pixel_bmp(dib_size: u32) -> Vec<u8> {
     let pixel_offset = 14 + dib_size;
@@ -416,10 +416,18 @@ mod tests {
   }
 
   #[test]
+  fn os2_v2_bmp_reports_unsupported_image_on_decode() {
+    let err = normalize_image_to_webp(&one_pixel_bmp(64)).unwrap_err();
+    assert!(matches!(err, server_types::DomainError::Validation(message)
+      if message.starts_with("bad_request:Invalid image:") && message.contains("size=64")));
+  }
+
+  #[test]
   fn sniff_mime_type_checks_bmp_headers_and_preserves_other_formats() {
     let text = b"BM25 ranks documents by relevance";
     let core = one_pixel_bmp(12);
     let info = one_pixel_bmp(40);
+    let os2_v2 = one_pixel_bmp(64);
     let mut reserved_first = info.clone();
     reserved_first[6] = 1;
     let mut reserved_second = info.clone();
@@ -449,6 +457,7 @@ mod tests {
       ("missing pixels", &missing_pixels, None, fallback),
       ("short file size", &short_file_size, None, fallback),
       ("OS/2 core bitmap", &core, None, "image/bmp"),
+      ("OS/2 v2 bitmap", &os2_v2, None, "image/bmp"),
       ("Windows bitmap", &info, Some("text/plain"), "image/bmp"),
       ("PNG", b"\x89PNG\r\n\x1a\n", Some("text/plain"), "image/png"),
       ("JPEG", b"\xff\xd8\xff", None, "image/jpeg"),

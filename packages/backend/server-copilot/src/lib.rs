@@ -54,7 +54,8 @@ mod upstream_stream;
 pub use cleanup::{DailyCleanupReport, spawn_copilot_cleanup};
 pub use extension::CommunityCopilot;
 pub use hooks::{
-  CopilotHooks, DocumentPassage, OfficialRouting, QuotaReservation, RecordSubmission, ReserveTurn, ScopedRetrieval,
+  CopilotHooks, DocumentPassage, OfficialRouting, PromptSource, QuotaReservation, RecordSubmission, ReserveTurn,
+  ScopedRetrieval,
 };
 pub use prompt_catalog::summarize_utf16;
 pub use service::CopilotService;

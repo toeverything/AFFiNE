@@ -1586,6 +1586,173 @@ async fn hydrate_upstream_messages_handles_custom_system_and_legacy_action_templ
   }
 }
 
+#[tokio::test]
+async fn provider_prompt_source_routes_text_structured_and_image_requests() {
+  use std::sync::Arc;
+
+  use chrono::DateTime;
+  use serde_json::json;
+  use server_spi::{CommunityCopilotPolicySpi, CommunityQuotaGate, CopilotRouteOptionsRecord};
+
+  struct FixedRouting(Option<&'static str>);
+
+  #[async_trait::async_trait]
+  impl OfficialRouting for FixedRouting {
+    async fn resolve(
+      &self,
+      _: &CopilotRuntime,
+      _: &str,
+      _: &str,
+      _: StreamRouteRequest<'_>,
+    ) -> Result<StreamTarget, DomainError> {
+      unreachable!()
+    }
+
+    fn prompt_source(&self, name: &str) -> Result<PromptSource, DomainError> {
+      match self.0 {
+        Some(_) if matches!(name, "Missing" | "Generate image" | "image.filter.sketch") => {
+          Err(DomainError::NotFound(name.to_owned()))
+        }
+        Some(system) => Ok(PromptSource::ExternalSystemPrompt(system.to_owned())),
+        None => Ok(PromptSource::UseBuiltinCatalog),
+      }
+    }
+
+    async fn options(
+      &self,
+      _: &CopilotRuntime,
+      _: &str,
+      _: DeploymentMode,
+      _: bool,
+      _: &str,
+    ) -> Result<Option<CopilotRouteOptionsRecord>, DomainError> {
+      Ok(None)
+    }
+
+    fn prompt_action(&self, _: &str) -> Option<Option<String>> {
+      None
+    }
+  }
+
+  let mut target = StreamTarget {
+    base_url: "https://example.com".into(),
+    byok_endpoint: None,
+    api_key: Zeroizing::new("test-key".into()),
+    provider: "openai".into(),
+    model: "test-model".into(),
+    using_byok: false,
+    provider_source: "test",
+    requires_unlimited_copilot: false,
+    prompt_reasoning_effort: None,
+  };
+  let fixed_at = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+  let history = [CopilotMessage {
+    id: "m1".into(),
+    session_id: "s1".into(),
+    role: CopilotMessageRole::User,
+    content: "Text to process".into(),
+    attachments: None,
+    params: Some(json!({"language": "French", "tone": "friendly", "currentDocId": "doc-1"})),
+    scope_snapshot: None,
+    created_at: fixed_at,
+    updated_at: fixed_at,
+  }];
+  let external = "External template override";
+
+  for (configured, using_byok) in [(None, false), (Some(external), false), (Some(external), true)] {
+    target.using_byok = using_byok;
+    let runtime = CopilotRuntime::new(
+      Arc::new(CommunityCopilotPolicySpi),
+      Arc::new(CommunityQuotaGate::new()),
+      "test-root-secret-0123456789abcdef",
+      DeploymentMode::Selfhosted,
+      CopilotHooks {
+        routing: Some(Arc::new(FixedRouting(configured))),
+        ..CopilotHooks::default()
+      },
+    )
+    .unwrap();
+    let expected_override = configured.filter(|_| !using_byok);
+
+    for (name, legacy, marker) in [
+      (
+        "Chat With AFFiNE AI",
+        false,
+        "The active persisted document id is doc-1.",
+      ),
+      ("Translate to", true, "Translate to French"),
+      ("Change tone to", true, "Change tone to friendly"),
+    ] {
+      let mode = if legacy { StreamMode::Object } else { StreamMode::Text };
+      let (public, system) = runtime.stream_text_prompt(mode, &target, name, legacy).unwrap();
+      assert_eq!(public, (expected_override.is_none() || legacy).then_some(name));
+      assert_eq!(system.as_deref(), expected_override);
+      let messages = hydrate_upstream_messages(&runtime, "u1", "ws1", public, system.as_deref(), &history, None, None)
+        .await
+        .unwrap();
+      let rendered = messages
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+      assert_eq!(rendered.contains(external), expected_override.is_some());
+      assert_eq!(
+        rendered.contains(marker),
+        expected_override.is_none() || legacy,
+        "{name}"
+      );
+      assert!(!rendered.contains("{{"), "{name}: {rendered}");
+    }
+
+    for (name, marker) in [
+      ("slides.outline", "Output Language: French"),
+      ("Change tone to", "Change tone to friendly"),
+      ("Chat With AFFiNE AI", "The active persisted document id is doc-1."),
+    ] {
+      let messages = runtime
+        .render_provider_action(&target, name, &history[0].content, history[0].params.as_ref())
+        .unwrap();
+      let rendered = messages
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+      assert_eq!(rendered.contains(external), expected_override.is_some());
+      assert_eq!(
+        rendered.contains(marker),
+        expected_override.is_none() || name != "Chat With AFFiNE AI",
+        "{name}"
+      );
+      assert!(!rendered.contains("{{"), "{name}: {rendered}");
+    }
+
+    for (mode, name) in [
+      (StreamMode::Images, "Generate image"),
+      (StreamMode::Action, "image.filter.sketch"),
+    ] {
+      assert_eq!(
+        runtime.stream_text_prompt(mode, &target, name, false).unwrap(),
+        (None, None)
+      );
+    }
+    assert_eq!(
+      render_image_prompt("image.filter.sketch", "An image", None),
+      "An image\n\nRestyle the referenced image as sketch for art examination, monochrome."
+    );
+
+    if expected_override.is_some() {
+      assert!(matches!(
+        runtime.stream_text_prompt(StreamMode::Text, &target, "Missing", false),
+        Err(DomainError::NotFound(name)) if name == "Missing"
+      ));
+      assert!(matches!(
+        runtime.render_provider_action(&target, "Missing", "", None),
+        Err(DomainError::NotFound(name)) if name == "Missing"
+      ));
+    }
+  }
+}
+
 #[test]
 fn four_protocol_request_building_preserves_v0275_contracts() {
   use serde_json::json;

@@ -418,9 +418,10 @@ impl CopilotRuntime {
     if target.using_byok && !valid_template {
       return Err(DomainError::Validation("copilot_prompt_invalid".into()));
     }
-    let (preflight_system_prompt, preflight_prompt_tools, mut preloaded_attachments, preflight_source_images) =
+    let (public_prompt, system) =
+      self.stream_text_prompt(mode, &target, &lookup.prompt_name, lookup.is_legacy_action)?;
+    let (preflight_prompt_tools, mut preloaded_attachments, preflight_source_images) =
       if !matches!(mode, StreamMode::Images | StreamMode::Action) {
-        let system = self.provider_system_prompt(&target, &lookup.prompt_name)?;
         let tools = super::tool_scope::load_prompt_configured_tools(&self, &lookup.prompt_name);
         let protocol = super::resolve_protocol(&target.provider, target.byok_endpoint.as_ref(), &target.model)?;
         let preloaded = super::image_stream_helpers::preflight_target_user_attachments(
@@ -432,7 +433,7 @@ impl CopilotRuntime {
           Some(protocol),
         )
         .await?;
-        (system, tools, preloaded, Vec::new())
+        (tools, preloaded, Vec::new())
       } else if matches!(mode, StreamMode::Images) || is_image_action {
         let source_images = super::preflight_image_turn_attachments(
           &self,
@@ -444,13 +445,11 @@ impl CopilotRuntime {
         .await?;
         (
           None,
-          None,
           super::image_stream_helpers::PreloadedTurnAttachments::new(),
           source_images,
         )
       } else {
         (
-          None,
           None,
           super::image_stream_helpers::PreloadedTurnAttachments::new(),
           Vec::new(),
@@ -527,8 +526,8 @@ impl CopilotRuntime {
         &self,
         &input.user_id,
         &lookup.workspace_id,
-        (target.using_byok || lookup.is_legacy_action).then_some(lookup.prompt_name.as_str()),
-        preflight_system_prompt.as_deref(),
+        public_prompt,
+        system.as_deref(),
         &turn.history,
         Some(&turn.user_message.id),
         Some(&mut preloaded_attachments),

@@ -1,7 +1,7 @@
 use server_spi::CopilotRouteOptionsRecord;
 use server_types::{DeploymentMode, DomainError};
 
-use super::CopilotRuntime;
+use super::{CopilotRuntime, PromptSource, StreamMode, StreamTarget};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ResolvedPromptMeta {
@@ -31,24 +31,45 @@ impl CopilotRuntime {
     Ok(None)
   }
 
-  pub fn provider_system_prompt(
-    &self,
-    target: &super::StreamTarget,
-    name: &str,
-  ) -> Result<Option<String>, DomainError> {
-    if target.using_byok {
-      return Ok(None);
+  pub fn provider_system_prompt(&self, target: &StreamTarget, name: &str) -> Result<Option<String>, DomainError> {
+    match self.provider_prompt_source(target, name)? {
+      PromptSource::UseBuiltinCatalog => Ok(None),
+      PromptSource::ExternalSystemPrompt(system) => Ok(Some(system)),
     }
-    self.official_system_prompt(name).map(Some)
   }
 
-  pub fn official_system_prompt(&self, prompt_name: &str) -> Result<String, DomainError> {
+  pub(super) fn stream_text_prompt<'a>(
+    &self,
+    mode: StreamMode,
+    target: &StreamTarget,
+    name: &'a str,
+    is_legacy_action: bool,
+  ) -> Result<(Option<&'a str>, Option<String>), DomainError> {
+    if matches!(mode, StreamMode::Images | StreamMode::Action) {
+      return Ok((None, None));
+    }
+
+    match self.provider_prompt_source(target, name)? {
+      PromptSource::UseBuiltinCatalog => {
+        if !super::prompt_catalog::has_builtin_prompt(name) {
+          return Err(DomainError::Validation("copilot_prompt_invalid".into()));
+        }
+        Ok((Some(name), None))
+      }
+      PromptSource::ExternalSystemPrompt(system) => Ok((is_legacy_action.then_some(name), Some(system))),
+    }
+  }
+
+  fn provider_prompt_source(&self, target: &StreamTarget, prompt_name: &str) -> Result<PromptSource, DomainError> {
+    if target.using_byok {
+      return Ok(PromptSource::UseBuiltinCatalog);
+    }
     self
       .hooks
       .routing
       .as_ref()
       .ok_or_else(|| DomainError::Validation("copilot_prompt_invalid".into()))?
-      .system_prompt(prompt_name)
+      .prompt_source(prompt_name)
   }
 
   pub(super) async fn route_options_v2(
