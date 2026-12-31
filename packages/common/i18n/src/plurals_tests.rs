@@ -256,3 +256,10 @@ fn cloud_error_and_notice_keys_translate_in_every_tier1_locale() {
         }
     }
 }
+
+#[test]
+fn spanish_regional_september_calendar_month_uses_sep_while_es_keeps_sept() {
+    assert_eq!(Key::ShellCalendarDateMonthsSeptember.t(Locale::Es), "sept");
+    assert_eq!(Key::ShellCalendarDateMonthsSeptember.t(Locale::EsAr), "sep");
+    assert_eq!(Key::ShellCalendarDateMonthsSeptember.t(Locale::EsCl), "sep");
+}
