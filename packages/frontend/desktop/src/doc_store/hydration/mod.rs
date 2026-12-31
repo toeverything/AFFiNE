@@ -218,14 +218,31 @@ impl DesktopDocStore {
             let merged = self.encode_workspace()?;
             let mut session = merged.session_with_pages(&space_id, now_ms)?;
             session.enqueue_pending_persist_updates(merged.updates(&space_id));
+            let existing_folder_ids: std::collections::BTreeSet<String> = self
+                .directory
+                .db()
+                .db_table(affine_store::workspace_db::WorkspaceDbTableName::Folders)
+                .and_then(|table| {
+                    table
+                        .list_rows::<affine_store::workspace_db::FolderRow>()
+                        .ok()
+                })
+                .into_iter()
+                .flatten()
+                .map(|row| row.id)
+                .collect();
             for row in &self.folder_rows {
-                session.upsert_folder_row(row, now_ms)?;
+                if !existing_folder_ids.contains(&row.id) {
+                    session.upsert_folder_row(row, now_ms)?;
+                }
             }
             for entry in self.docs.values() {
                 if let Some(date) = &entry.meta.journal_date {
                     session.set_doc_journal_date(&entry.meta.id, date.as_str(), now_ms)?;
                 }
-                session.set_document_tags(&entry.meta.id, &entry.meta.tags, now_ms)?;
+                if !entry.meta.tags.is_empty() {
+                    session.set_document_tags(&entry.meta.id, &entry.meta.tags, now_ms)?;
+                }
             }
             return Ok(session);
         };

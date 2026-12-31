@@ -5,9 +5,10 @@ use std::{
     rc::Rc,
 };
 
-use affine_client::WorkspaceSession;
+use affine_client::{WorkspaceSession, onboarding::ONBOARDING_ZIP_BYTES};
 use affine_desktop::{
     DesktopAppState, DesktopRoute, DesktopShellView, DocViewMode, WebDesktopMountOptions,
+    WorkspaceBootstrap,
     cloud::{WorkspaceLinkDestination, WorkspaceLinkRoute},
 };
 use affine_store::directory::DocMode;
@@ -87,6 +88,8 @@ pub struct Boot {
     sessions: Vec<(String, WorkspaceSession)>,
     link: Option<WorkspaceTarget>,
     now_ms: i64,
+    mark_first_open: bool,
+    embedded_onboarding: bool,
 }
 
 /// A window of the running app. The pool holds the data directory lock until it drops.
@@ -109,6 +112,28 @@ pub fn boot(
 impl WorkspaceSessionPool {
     /// Save the open windows and read the local workspaces for a new window.
     pub fn boot(self: &Rc<Self>, link: Option<&WorkspaceTarget>, theme: ThemeMode) -> Result<Boot> {
+        self.boot_with_bootstrap(
+            link,
+            theme,
+            WorkspaceBootstrap::Onboarding(ONBOARDING_ZIP_BYTES),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn boot_showcase(
+        self: &Rc<Self>,
+        link: Option<&WorkspaceTarget>,
+        theme: ThemeMode,
+    ) -> Result<Boot> {
+        self.boot_with_bootstrap(link, theme, WorkspaceBootstrap::Showcase)
+    }
+
+    fn boot_with_bootstrap(
+        self: &Rc<Self>,
+        link: Option<&WorkspaceTarget>,
+        theme: ThemeMode,
+        bootstrap: WorkspaceBootstrap<'_>,
+    ) -> Result<Boot> {
         self.save()?;
         let now_ms = (self.clock)();
         let mut stored = self.store.load_for_boot()?;
@@ -130,7 +155,13 @@ impl WorkspaceSessionPool {
             }
         };
         set_route(&mut options, &stored);
-        let (state, sessions) = match options.build_state(Some(&stored), now_ms) {
+        let is_first_open = self.store.is_first_open();
+        let (state, sessions) = match options.build_state_with_bootstrap(
+            Some(&stored),
+            now_ms,
+            bootstrap,
+            is_first_open,
+        ) {
             Ok(ready) => ready,
             Err(error) => {
                 // Find which workspace the shell could not decode. Keep the other workspaces.
@@ -153,7 +184,12 @@ impl WorkspaceSessionPool {
                 }
                 stored = self.store.load_for_boot()?;
                 set_route(&mut options, &stored);
-                options.build_state(Some(&stored), now_ms)?
+                options.build_state_with_bootstrap(
+                    Some(&stored),
+                    now_ms,
+                    bootstrap,
+                    is_first_open,
+                )?
             }
         };
         Ok(Boot {
@@ -163,6 +199,8 @@ impl WorkspaceSessionPool {
             sessions,
             link: link.cloned(),
             now_ms,
+            mark_first_open: is_first_open,
+            embedded_onboarding: matches!(bootstrap, WorkspaceBootstrap::Onboarding(_)),
         })
     }
 
@@ -214,6 +252,9 @@ impl Boot {
             self.pool.store.data_dir().join("icon-recents"),
         );
         let mut shell = self.options.mount_shell(self.state, cx);
+        if self.embedded_onboarding {
+            shell.enable_embedded_onboarding();
+        }
         shell.set_clock(self.pool.clock.clone(), cx);
         if self.pool.window_count() == 0 {
             affine_desktop::sidebar::import_workspace::set_import_workspace_port(
@@ -225,6 +266,9 @@ impl Boot {
         }
         let (window, store) = self.pool.window_store();
         let workspaces = shell.bind_local_workspaces(self.sessions, store.clone(), self.now_ms, cx);
+        if self.mark_first_open {
+            let _ = self.pool.store.mark_first_open_completed();
+        }
         if let Some(cloud) = self.pool.cloud()
             && let Err(error) = cloud.attach(&mut shell, cx)
         {
@@ -594,8 +638,8 @@ mod tests {
         let dir = fresh_dir("inactive");
         let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
         let app = headless();
-        let (a, first) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
-        let (b, second) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (a, first) = mount(&app, pool.boot_showcase(None, ThemeMode::Light).unwrap());
+        let (b, second) = mount(&app, pool.boot_showcase(None, ThemeMode::Light).unwrap());
         let (workspace, old) = app.update(|cx| a.update(cx, |shell, _| edit_new_page(shell)));
         first.save().unwrap();
         app.update(|cx| {
@@ -670,9 +714,9 @@ mod tests {
         let dir = fresh_dir("committed-link");
         let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
         let app = headless();
-        let (a, first) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
-        let (b, second) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
-        let (c, third) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        let (a, first) = mount(&app, pool.boot_showcase(None, ThemeMode::Light).unwrap());
+        let (b, second) = mount(&app, pool.boot_showcase(None, ThemeMode::Light).unwrap());
+        let (c, third) = mount(&app, pool.boot_showcase(None, ThemeMode::Light).unwrap());
         let workspace = app.update(|cx| {
             pool.deliver(cx);
             let workspace = a.read(cx).state.store.active_workspace().id.clone();
@@ -864,7 +908,10 @@ mod tests {
     #[test]
     fn a_deep_link_opens_the_same_route_at_start_and_in_the_running_shell() {
         let dir = fresh_dir("link");
-        let first = boot(&dir, None, ThemeMode::Light, clock()).unwrap();
+        let first = WorkspaceSessionPool::open(&dir, &[], clock())
+            .unwrap()
+            .boot_showcase(None, ThemeMode::Light)
+            .unwrap();
         let workspace = first.state.store.active_workspace().id.clone();
         let doc = first.state.store.visible_docs()[1].id.clone();
         drop(first);
@@ -918,7 +965,10 @@ mod tests {
                 Some(affine_desktop::DesktopModal::Settings),
             ),
         ] {
-            let cold = boot(&dir, Some(&target), ThemeMode::Light, clock()).unwrap();
+            let cold = WorkspaceSessionPool::open(&dir, &[], clock())
+                .unwrap()
+                .boot_showcase(Some(&target), ThemeMode::Light)
+                .unwrap();
             let (cold_shown, hot_shown) = app.update(|cx| {
                 let mut running = None;
                 let shell = cx.new(|cx| {
@@ -983,6 +1033,71 @@ mod tests {
         });
         running.close().unwrap();
         drop(running);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn blob_rows(dir: &Path, workspace: &str) -> i64 {
+        use sqlx::{Connection as _, Row as _};
+        let url = format!(
+            "sqlite://{}?mode=ro",
+            dir.join(format!("workspaces/workspace/local/{workspace}.db"))
+                .display()
+        );
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut db = sqlx::SqliteConnection::connect(&url).await.unwrap();
+            let rows = sqlx::query("SELECT count(*) FROM blobs")
+                .fetch_one(&mut db)
+                .await
+                .unwrap()
+                .get(0);
+            db.close().await.unwrap();
+            rows
+        })
+    }
+
+    #[test]
+    fn first_open_boots_onboarding_zip_with_19_blobs_and_persists_first_open_completed() {
+        let dir = fresh_dir("onboarding-first-open");
+        let pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
+        assert!(pool.store.is_first_open());
+        let app = headless();
+        let (shell, running) = mount(&app, pool.boot(None, ThemeMode::Light).unwrap());
+        assert!(!pool.store.is_first_open());
+        let workspace = app.update(|cx| {
+            let shell = shell.read(cx);
+            let ws = shell.state.store.active_workspace();
+            assert_eq!(ws.name, "Demo Workspace");
+            assert_eq!(shell.state.store.visible_docs().len(), 2);
+            assert!(
+                shell
+                    .state
+                    .store
+                    .folder_rows
+                    .iter()
+                    .any(|r| r.folder_type == "folder" && r.data == "First Folder"),
+                "expected First Folder in {:?}",
+                shell.state.store.folder_rows
+            );
+            ws.id.clone()
+        });
+        running.close().unwrap();
+        drop(running);
+        drop(pool);
+
+        assert_eq!(blob_rows(&dir, &workspace), 19);
+
+        let reopened_pool = WorkspaceSessionPool::open(&dir, &[], clock()).unwrap();
+        assert!(!reopened_pool.store.is_first_open());
+        let (reopened_shell, reopened_running) =
+            mount(&app, reopened_pool.boot(None, ThemeMode::Light).unwrap());
+        app.update(|cx| {
+            let shell = reopened_shell.read(cx);
+            assert_eq!(shell.state.store.active_workspace().id, workspace);
+            assert_eq!(shell.state.store.visible_docs().len(), 2);
+        });
+        reopened_running.close().unwrap();
+        drop(reopened_running);
+        drop(reopened_pool);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

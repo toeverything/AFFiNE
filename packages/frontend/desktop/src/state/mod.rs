@@ -159,6 +159,8 @@ pub struct DesktopAppState {
     doc_routes_revision: Option<u64>,
     /// Documents of each workspace that a link opened while the workspace held none of them.
     missing_targets: BTreeMap<String, BTreeSet<String>>,
+    /// Newly seeded local workspace blobs queued for persistence on `bind_local_workspaces_with_blobs`.
+    pub(crate) pending_seed_blobs: BTreeMap<String, crate::workbench::StoredBlobs>,
 }
 
 impl DesktopAppState {
@@ -346,6 +348,7 @@ impl DesktopAppState {
             collection_editor: None,
             doc_routes_revision: None,
             missing_targets: BTreeMap::new(),
+            pending_seed_blobs: BTreeMap::new(),
         }
     }
 

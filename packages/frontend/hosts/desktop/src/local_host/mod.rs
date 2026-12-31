@@ -58,6 +58,9 @@ pub(crate) struct LocalIndex {
     /// Workspaces that the user deleted. Their databases stay on disk.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     deleted: Vec<String>,
+    /// Set to `true` once first-open local workspace creation has succeeded.
+    #[serde(default)]
+    first_open_completed: bool,
 }
 
 enum Write {
@@ -241,6 +244,19 @@ impl SqliteLocalStore {
     /// The app tabs that the store kept, as JSON by workspace ID.
     pub fn saved_tabs(&self) -> BTreeMap<String, String> {
         self.latest(|index| index.tabs.clone())
+    }
+
+    /// Whether the first-open local workspace bootstrap has not yet completed.
+    pub fn is_first_open(&self) -> bool {
+        !self.latest(|index| index.first_open_completed)
+    }
+
+    /// Persist that first-open workspace creation has succeeded so deleting all workspaces
+    /// does not re-seed onboarding on subsequent launches.
+    pub fn mark_first_open_completed(&self) -> Result<()> {
+        self.edit_index(|index| {
+            index.first_open_completed = true;
+        })
     }
 
     /// The workspace and the document that the app showed last.

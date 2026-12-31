@@ -1,41 +1,7 @@
-use std::collections::BTreeMap;
-
-use affine_store::directory::DocMode;
-
-#[derive(Debug, Eq, PartialEq)]
-pub(super) enum SnapshotKind {
-    WorkspaceDb,
-    Zip,
-    Unsupported,
-}
-
-pub(super) fn snapshot_kind(bytes: &[u8]) -> SnapshotKind {
-    if bytes.starts_with(b"SQLite format 3\0") {
-        SnapshotKind::WorkspaceDb
-    } else if bytes.starts_with(super::mini_zip::LOCAL) {
-        SnapshotKind::Zip
-    } else {
-        SnapshotKind::Unsupported
-    }
-}
-
-pub(super) struct PortableDoc {
-    pub id: String,
-    pub client: u64,
-    pub update_v1: Vec<u8>,
-    pub mode: DocMode,
-    pub create_date_ms: i64,
-    pub tags: Vec<String>,
-}
-
-pub(super) struct PortableBlob {
-    pub bytes: Vec<u8>,
-}
-
-pub(super) struct PortableDocBundle {
-    pub docs: Vec<PortableDoc>,
-    pub blobs: BTreeMap<String, PortableBlob>,
-}
+#[allow(unused_imports)]
+pub(super) use affine_client::onboarding::portable::{
+    PortableBlob, PortableDoc, PortableDocBundle, SnapshotKind, snapshot_kind,
+};
 
 /// Compensate an interrupted batch in reverse order, including the write that failed.
 pub(super) fn apply_batch<T, Item>(

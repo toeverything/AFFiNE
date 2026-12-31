@@ -47,7 +47,7 @@ impl WorkspaceSession {
 
     /// Pushes a local `db$*` table delta through the per-document sync coordinator and stamps
     /// the drained directory updates with its watermark for SQLite WAL persistence.
-    pub(super) fn push_db_table_update(
+    pub(crate) fn push_db_table_update(
         &mut self,
         table: WorkspaceDbTableName,
         diff: Vec<u8>,

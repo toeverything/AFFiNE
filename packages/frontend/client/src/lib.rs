@@ -32,6 +32,7 @@ mod ids;
 pub mod links;
 pub mod mention_members;
 pub mod nav;
+pub mod onboarding;
 pub mod organize;
 pub mod remote;
 pub mod search;

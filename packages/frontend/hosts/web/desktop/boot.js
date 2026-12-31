@@ -88,6 +88,9 @@ async function bootDesktop(bootOverlay) {
   if (typeof manifest?.assetBaseUrl === 'string' && manifest.assetBaseUrl) {
     window.__AFFINE_ASSET_BASE_URL__ = manifest.assetBaseUrl;
   }
+  if (typeof manifest?.onboarding === 'string' && manifest.onboarding) {
+    window.__AFFINE_ONBOARDING_ZIP__ = manifest.onboarding;
+  }
 
   const fontAssets = desktopFontUrls(
     manifest?.fonts,

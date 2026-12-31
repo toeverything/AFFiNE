@@ -1560,6 +1560,20 @@ export function stageCanaryDualShell(options) {
       bytes: item.bytes.byteLength,
     };
   }
+  const onboardingSrc = join(
+    FRONTEND_ROOT,
+    'templates/onboarding/onboarding.zip'
+  );
+  let desktopOnboardingUrl = null;
+  if (existsSync(onboardingSrc)) {
+    const onboardingBytes = readFileSync(onboardingSrc);
+    const onboardingHash = sha256Hex(onboardingBytes).slice(0, 12);
+    const onboardingFileName = `onboarding.${onboardingHash}.zip`;
+    const desktopOnboardingDir = join(outDir, 'assets/onboarding');
+    mkdirSync(desktopOnboardingDir, { recursive: true });
+    copyFileSync(onboardingSrc, join(desktopOnboardingDir, onboardingFileName));
+    desktopOnboardingUrl = `/assets/onboarding/${onboardingFileName}`;
+  }
   const stagedDesktopHtmlPath = join(outDir, 'desktop/index.html');
   if (existsSync(stagedDesktopHtmlPath)) {
     const desktopHtml = readFileSync(stagedDesktopHtmlPath, 'utf8');
@@ -1674,6 +1688,7 @@ export function stageCanaryDualShell(options) {
       const nextManifest = {
         ...existing,
         illustrations: htmlIllustrations,
+        ...(desktopOnboardingUrl ? { onboarding: desktopOnboardingUrl } : {}),
         ...(Object.keys(wasmUrls).length > 0 ? { wasm: wasmUrls } : {}),
         ...(Object.keys(wasmRawBytes).length > 0 ? { wasmRawBytes } : {}),
         ...(Object.keys(fontRawBytes).length > 0 ? { fontRawBytes } : {}),

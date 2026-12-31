@@ -27,7 +27,13 @@ use ui_tokens::ThemeMode;
 mod append;
 mod blobs;
 mod deferred;
+mod onboarding;
 mod persistence;
+
+pub use onboarding::WorkspaceBootstrap;
+pub(crate) use onboarding::{
+    OnboardingSource, build_empty_local_doc_store, build_onboarding_doc_store,
+};
 
 use super::{DesktopAppState, DesktopShellView, registry, topbar::SavedTabs};
 use crate::{
@@ -384,7 +390,33 @@ impl DesktopAppState {
         today_date: &str,
         now_ms: i64,
     ) -> Result<(Self, Vec<(String, WorkspaceSession)>)> {
-        let (mut store, seeded) = registry::init_local_store(stored, today_date)?;
+        Self::open_local_with_bootstrap(
+            stored,
+            theme,
+            today_date,
+            now_ms,
+            WorkspaceBootstrap::Showcase,
+            true,
+        )
+    }
+
+    /// Open local workspaces from `stored`, using `bootstrap` on an empty first-open store.
+    pub fn open_local_with_bootstrap(
+        stored: &StoredWorkspaces,
+        theme: ThemeMode,
+        today_date: &str,
+        now_ms: i64,
+        bootstrap: WorkspaceBootstrap<'_>,
+        is_first_open: bool,
+    ) -> Result<(Self, Vec<(String, WorkspaceSession)>)> {
+        let (mut store, seeded_showcase, seeded_onboarding) =
+            registry::init_local_store_with_bootstrap(
+                stored,
+                today_date,
+                now_ms,
+                bootstrap,
+                is_first_open,
+            )?;
         // The old local registry labeled the showcase as cloud without an account.
         for workspace in &mut store.workspaces {
             workspace.kind = WorkspaceKind::Local;
@@ -401,8 +433,16 @@ impl DesktopAppState {
         store.switch_workspace(0);
         let mut state = Self::from_doc_store_in_memory(store, theme, today_date);
         state.seed_clock_ms(now_ms);
-        if seeded {
+        if seeded_showcase {
             state.add_showcase_draft();
+        }
+        if let Some(onboarding) = seeded_onboarding {
+            state.navigate_active_pane(DesktopRoute::Doc(onboarding.default_doc_id));
+            if !onboarding.blobs.is_empty() {
+                state
+                    .pending_seed_blobs
+                    .insert(onboarding.workspace_id, onboarding.blobs);
+            }
         }
         Ok((state, sessions))
     }
@@ -491,6 +531,13 @@ impl DesktopShellView {
             cx.notify();
         }
         self.editor_host.bind_local_media(&workspaces, cx);
+        let pending_seed_blobs = std::mem::take(&mut self.state.pending_seed_blobs);
+        for (ws_id, blobs) in pending_seed_blobs {
+            self.editor_host.seed_workspace_blobs(&ws_id, &blobs);
+            for (blob_id, bytes) in blobs {
+                workspaces.record_blob(&ws_id, blob_id, bytes);
+            }
+        }
         self.local = Some(LocalBinding {
             workspaces: workspaces.clone(),
             bound: None,
@@ -523,16 +570,60 @@ impl DesktopShellView {
     }
 
     pub(crate) fn seed_new_local_workspace(&mut self) -> Result<()> {
+        self.seed_new_local_workspace_inner(false)
+    }
+
+    pub(crate) fn seed_new_local_workspace_created(&mut self) -> Result<()> {
+        self.seed_new_local_workspace_inner(true)
+    }
+
+    fn seed_new_local_workspace_inner(&mut self, seed_onboarding: bool) -> Result<()> {
+        let workspace = self.state.store.active_workspace().id.clone();
+        if seed_onboarding {
+            let _ = onboarding::write_active_workspace_root_name(&mut self.state.store);
+        }
+        let mut seeded_blobs: Option<StoredBlobs> = None;
+        let mut seeded_default_doc: Option<String> = None;
+        if seed_onboarding && let Some(zip_bytes) = self.onboarding_source.bytes() {
+            match onboarding::seed_onboarding_into_active_local_workspace(
+                &mut self.state.store,
+                zip_bytes,
+                self.state.logical_clock_ms,
+                affine_client::onboarding::OnboardingIdMode::Random,
+            ) {
+                Ok((blobs, default_doc_id)) => {
+                    seeded_blobs = Some(blobs);
+                    seeded_default_doc = Some(default_doc_id);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "AFFiNE skipped onboarding seed for local workspace `{workspace}`: {err:#}"
+                    );
+                }
+            }
+        }
+        if let Some(default_doc_id) = seeded_default_doc {
+            self.state
+                .navigate_active_pane(DesktopRoute::Doc(default_doc_id));
+        }
         let Some(local) = &mut self.local else {
+            if let Some(blobs) = seeded_blobs {
+                self.editor_host.seed_workspace_blobs(&workspace, &blobs);
+            }
             return Ok(());
         };
         let store = &mut self.state.store;
-        let workspace = store.active_workspace().id.clone();
         let session = open_active_workspace(store, None, self.state.logical_clock_ms)?;
         local.workspaces.sessions.borrow_mut().insert(
-            workspace,
+            workspace.clone(),
             LocalSession::new(session, StoredBlobs::default()),
         );
+        if let Some(blobs) = seeded_blobs {
+            self.editor_host.seed_workspace_blobs(&workspace, &blobs);
+            for (blob_id, bytes) in blobs {
+                local.workspaces.record_blob(&workspace, blob_id, bytes);
+            }
+        }
         local.bound = None;
         Ok(())
     }

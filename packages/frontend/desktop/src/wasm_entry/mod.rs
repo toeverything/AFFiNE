@@ -9,7 +9,7 @@ use ui_tokens::ThemeMode;
 use crate::{
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
     state::{EditorFontPreferences, ThemePreference},
-    workbench::{BlockReveal, DesktopAppState, StoredWorkspaces},
+    workbench::{BlockReveal, DesktopAppState, StoredWorkspaces, WorkspaceBootstrap},
 };
 
 /// Configuration parsed from host query parameters or host bridge for Web Desktop boot.
@@ -95,10 +95,26 @@ impl WebDesktopMountOptions {
         stored: Option<&StoredWorkspaces>,
         now_ms: i64,
     ) -> anyhow::Result<(DesktopAppState, Vec<(String, WorkspaceSession)>)> {
+        self.build_state_with_bootstrap(stored, now_ms, WorkspaceBootstrap::Showcase, true)
+    }
+
+    /// Build a ready-to-render [`DesktopAppState`] with an explicit first-open bootstrap strategy.
+    pub fn build_state_with_bootstrap(
+        &self,
+        stored: Option<&StoredWorkspaces>,
+        now_ms: i64,
+        bootstrap: WorkspaceBootstrap<'_>,
+        is_first_open: bool,
+    ) -> anyhow::Result<(DesktopAppState, Vec<(String, WorkspaceSession)>)> {
         let (mut state, sessions) = match stored {
-            Some(stored) => {
-                DesktopAppState::open_local(stored, self.theme, &self.today_date, now_ms)?
-            }
+            Some(stored) => DesktopAppState::open_local_with_bootstrap(
+                stored,
+                self.theme,
+                &self.today_date,
+                now_ms,
+                bootstrap,
+                is_first_open,
+            )?,
             None => (
                 DesktopAppState::seed_showcase(self.theme, &self.today_date),
                 Vec::new(),
@@ -433,6 +449,31 @@ pub fn web_desktop_workspace_ids() -> Vec<String> {
         .to_vec()
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn prewarm_web_onboarding_zip() {
+    use wasm_bindgen::JsCast as _;
+    let global = js_sys::global();
+    if let Ok(func) = js_sys::Reflect::get(&global, &"__affinePrewarmOnboardingZip".into())
+        && let Ok(func) = func.dyn_into::<js_sys::Function>()
+    {
+        let _ = func.call0(&global);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn cached_web_onboarding_zip() -> Option<Vec<u8>> {
+    use wasm_bindgen::JsCast as _;
+    let global = js_sys::global();
+    let func = js_sys::Reflect::get(&global, &"__affineCachedOnboardingZip".into())
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    let value = func.call0(&global).ok()?;
+    let array = value.dyn_into::<js_sys::Uint8Array>().ok()?;
+    let bytes = array.to_vec();
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 /// Mount Web Desktop. If the store is unavailable, the shell keeps the showcase in memory.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -444,6 +485,7 @@ pub fn wasm_desktop_main(
     store: Option<WebDesktopStore>,
     now_ms: f64,
     host: Option<WebDesktopHost>,
+    onboarding_zip: Option<Vec<u8>>,
 ) -> Result<(), wasm_bindgen::JsError> {
     mount_web_desktop_with_configure(
         dark,
@@ -453,6 +495,7 @@ pub fn wasm_desktop_main(
         store,
         now_ms,
         host,
+        onboarding_zip,
         false,
         |_| {},
         |_, _| {},
@@ -461,6 +504,7 @@ pub fn wasm_desktop_main(
 
 /// Mount the shell and let the host attach its ports before the first frame.
 #[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
 pub fn mount_web_desktop_with_configure(
     dark: bool,
     split_view: bool,
@@ -469,6 +513,7 @@ pub fn mount_web_desktop_with_configure(
     store: Option<WebDesktopStore>,
     now_ms: f64,
     host: Option<WebDesktopHost>,
+    onboarding_zip: Option<Vec<u8>>,
     public_only: bool,
     flush_cloud: impl Fn(i64) + 'static,
     configure: impl FnOnce(&mut crate::DesktopShellView, &mut ui::Context<crate::DesktopShellView>)
@@ -555,29 +600,38 @@ pub fn mount_web_desktop_with_configure(
     let stored = store
         .as_ref()
         .map(|store| store.stored_workspaces(&web_desktop_workspace_ids()));
-    let (mut state, local) = match options.build_state(stored.as_ref(), now_ms) {
-        Ok((state, sessions)) => {
-            let local = store.map(|store| {
-                // Read the startup bytes before JavaScript releases them. Graphics start later.
-                let initial_blobs = affine_client::collect_btree_map(
-                    sessions
-                        .iter()
-                        .map(|(id, _)| (id.clone(), store.load_blobs(id))),
-                );
-                (sessions, store, initial_blobs)
-            });
-            (state, local)
-        }
-        Err(err) => {
-            if let Some(store) = &store {
-                store.report_error(&format!("{err:#}"));
-            }
-            let (state, _) = options
-                .build_state(None, now_ms)
-                .map_err(|err| wasm_bindgen::JsError::new(&format!("{err:#}")))?;
-            (state, None)
-        }
+    let is_first_open = web_local_storage_get("is-first-open").is_none();
+    let onboarding_zip = onboarding_zip.filter(|bytes| !bytes.is_empty());
+    let bootstrap = match onboarding_zip.as_deref() {
+        Some(bytes) => WorkspaceBootstrap::Onboarding(bytes),
+        None => WorkspaceBootstrap::Showcase,
     };
+    let (mut state, local) =
+        match options.build_state_with_bootstrap(stored.as_ref(), now_ms, bootstrap, is_first_open)
+        {
+            Ok((state, sessions)) => {
+                let local = store.map(|store| {
+                    // Read the startup bytes before JavaScript releases them. Graphics start later.
+                    let initial_blobs = affine_client::collect_btree_map(
+                        sessions
+                            .iter()
+                            .map(|(id, _)| (id.clone(), store.load_blobs(id))),
+                    );
+                    (sessions, store, initial_blobs)
+                });
+                (state, local)
+            }
+            Err(err) => {
+                if let Some(store) = &store {
+                    store.report_error(&format!("{err:#}"));
+                }
+                let (state, _) = options
+                    .build_state(None, now_ms)
+                    .map_err(|err| wasm_bindgen::JsError::new(&format!("{err:#}")))?;
+                (state, None)
+            }
+        };
+    let onboarding_arc = onboarding_zip.map(std::sync::Arc::new);
     state.set_full_width_layout(matches!(
         web_local_storage_get(FULL_WIDTH_LAYOUT_KEY).as_deref(),
         Some("true")
@@ -591,6 +645,7 @@ pub fn mount_web_desktop_with_configure(
         if let Err(err) = cx.open_window(ui::WindowOptions::default(), |window, cx| {
             cx.new(|cx| {
                 let mut shell = options.mount_shell(state, cx);
+                shell.set_onboarding_zip(onboarding_arc);
                 shell.set_clock(std::rc::Rc::new(|| js_sys::Date::now() as i64), cx);
                 crate::dnd::wasm_external_drop::bind(window.to_async(cx), cx.weak_entity());
                 if let Some(host) = &host {

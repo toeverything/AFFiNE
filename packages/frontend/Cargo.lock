@@ -72,6 +72,7 @@ dependencies = [
  "affine-store",
  "blocksuite-editor",
  "blocksuite-playground-doc",
+ "flate2",
  "getrandom 0.3.4",
  "serde",
  "serde_json",

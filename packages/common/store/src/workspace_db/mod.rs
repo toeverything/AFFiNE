@@ -6,6 +6,7 @@ mod root_doc_readonly;
 pub mod share_destinations;
 mod table_serde;
 pub mod tables;
+mod tables_batch;
 #[cfg(test)]
 use blocksuite_playground_doc::session::any_to_normalized_json;
 #[cfg(test)]
@@ -401,6 +402,22 @@ impl WorkspaceDb {
     ) -> StoreResult<Vec<u8>> {
         let doc_id = table.local_doc_id();
         let diff = self.db_table_mut(table).upsert_row(row)?;
+        self.record_update(doc_id, diff.clone());
+        Ok(diff)
+    }
+
+    /// Upsert multiple rows in a `db$` table in a single CRDT transaction and record the emitted
+    /// update in `pending_updates`.
+    pub fn upsert_db_rows<T: Serialize>(
+        &mut self,
+        table: WorkspaceDbTableName,
+        rows: &[T],
+    ) -> StoreResult<Vec<u8>> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let doc_id = table.local_doc_id();
+        let diff = self.db_table_mut(table).upsert_rows(rows)?;
         self.record_update(doc_id, diff.clone());
         Ok(diff)
     }

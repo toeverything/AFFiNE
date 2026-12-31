@@ -95,6 +95,7 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.wasm': 'application/wasm',
   '.ttf': 'font/ttf',
+  '.zip': 'application/zip',
 };
 
 function parseArgs(argv) {
@@ -163,6 +164,11 @@ function staticFile(pkgDir, urlPath) {
   )
     return join(WEB_ROOT, 'desktop/index.html');
   if (urlPath === '/preview-workers.js') return PREVIEW_BRIDGE;
+  if (urlPath === '/assets/onboarding/onboarding.zip')
+    return join(
+      REPO_ROOT,
+      'packages/frontend/templates/onboarding/onboarding.zip'
+    );
   if (urlPath === '/desktop/search-worker.wasm')
     return join(pkgDir, 'search-worker.wasm');
   if (urlPath === '/workers/pdf-worker.wasm')
@@ -789,6 +795,16 @@ async function checkExternalDrop(page, url, save, workTmp) {
   const shield = () =>
     page.evaluate("!!document.querySelector('[data-external-drag-shield]')");
   try {
+    await page.load('Page.navigate', { url });
+    await settledFrame(page);
+    await page.evaluate(`(() => {
+      const key = 'affine.desktop.workspaceRegistry';
+      const list = JSON.parse(localStorage.getItem(key) || '[]');
+      if (!list.some(entry => entry && entry.id === ${JSON.stringify(SCRATCH_WORKSPACE)})) {
+        list.push({ id: ${JSON.stringify(SCRATCH_WORKSPACE)}, name: 'Local Research Vault', cloud: false });
+        localStorage.setItem(key, JSON.stringify(list));
+      }
+    })()`);
     await page.load('Page.navigate', {
       url: `${url}&workspace=${SCRATCH_WORKSPACE}`,
     });
@@ -3346,7 +3362,7 @@ async function checkPersistence(page, url, save) {
     assert.equal(await page.evaluate('location.search'), route);
     assert.deepEqual(
       new Set(await readStore(page, MAIN_WORKSPACE)),
-      new Set([...seeded, boardId, docId]),
+      new Set([...seeded, DOC_PROPERTIES, boardId, docId]),
       'the workspace contains exactly the two new documents'
     );
     const changed = differentPixelRatio(before.img, after.img);
@@ -3368,6 +3384,14 @@ async function checkPersistence(page, url, save) {
       'the reloaded frame is not the seeded first frame'
     );
 
+    await page.evaluate(`(() => {
+      const key = 'affine.desktop.workspaceRegistry';
+      const list = JSON.parse(localStorage.getItem(key) || '[]');
+      if (!list.some(entry => entry && entry.id === ${JSON.stringify(SCRATCH_WORKSPACE)})) {
+        list.push({ id: ${JSON.stringify(SCRATCH_WORKSPACE)}, name: 'Local Research Vault', cloud: false });
+        localStorage.setItem(key, JSON.stringify(list));
+      }
+    })()`);
     await page.load('Page.navigate', {
       url: url + '&workspace=ws-local-scratch',
     });

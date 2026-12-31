@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   bootstrapOpenInApp,
   buildDesktopAppDeepLink,
+  fetchOnboardingZip,
   OPEN_LINK_MODE_KEY,
   readOpenLinkMode,
   resolveDesktopAppTarget,
@@ -450,4 +451,129 @@ void test('startDesktop keeps a showcase document in the browser when the regist
       );
     }
   }
+});
+
+void test('startDesktop fetches onboarding.zip once on cold first open and skips fetch on warm or offline boot', async () => {
+  const payload = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
+  const calls = [];
+  const localStorage = createMemoryStorage();
+  const mountedArgs = [];
+  const env = {
+    location: new URL('https://app.affine.pro/desktop/'),
+    localStorage,
+    document: createFakeDocument(),
+    __AFFINE_ONBOARDING_ZIP__: '/assets/onboarding/onboarding.deadbeef1234.zip',
+    fetch: async url => {
+      calls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => payload.buffer.slice(0),
+      };
+    },
+  };
+  let expectedSeed = null;
+  await startDesktop(
+    {
+      default: async () => {},
+      is_web_desktop_public_url: () => false,
+      mount_web_desktop_host: (...args) => mountedArgs.push(args),
+      web_desktop_workspace_ids: () => ['ws-affine-desktop'],
+    },
+    [],
+    '',
+    false,
+    {},
+    async () => ({
+      docIds: () => [],
+      seeded: Promise.resolve(),
+      setExpectedSeedWorkspaces: ids => {
+        expectedSeed = ids;
+      },
+    }),
+    { request: (_name, run) => run() },
+    env
+  );
+  assert.deepEqual(calls, ['/assets/onboarding/onboarding.deadbeef1234.zip']);
+  assert.deepEqual(expectedSeed, ['ws-affine-desktop']);
+  assert.deepEqual(mountedArgs[0]?.[14], payload);
+  assert.equal(localStorage.getItem('is-first-open'), 'false');
+
+  const cached = await fetchOnboardingZip(env);
+  assert.deepEqual(cached, payload);
+  assert.equal(calls.length, 1);
+
+  await startDesktop(
+    {
+      default: async () => {},
+      is_web_desktop_public_url: () => false,
+      mount_web_desktop_host: () => {},
+      web_desktop_workspace_ids: () => ['ws-affine-desktop'],
+    },
+    [],
+    '',
+    false,
+    {},
+    async () => ({
+      docIds: () => ['existing-doc'],
+      seeded: Promise.resolve(),
+    }),
+    { request: (_name, run) => run() },
+    {
+      location: new URL('https://app.affine.pro/desktop/'),
+      localStorage,
+      document: createFakeDocument(),
+      fetch: () => assert.fail('warm boot must not fetch onboarding.zip'),
+    }
+  );
+
+  const offlineBytes = await fetchOnboardingZip({
+    navigator: { onLine: false },
+    fetch: () => assert.fail('offline boot must not fetch onboarding.zip'),
+  });
+  assert.equal(offlineBytes, null);
+});
+
+void test('non-first-open empty boot without workspaceRegistry narrows expected seed workspaces without fetching', async () => {
+  const storage = new Map([['is-first-open', 'false']]);
+  const localStorage = {
+    getItem: key => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+  };
+  let expectedSeed = null;
+  let fetchCount = 0;
+  await startDesktop(
+    {
+      default: async () => {},
+      is_web_desktop_public_url: () => false,
+      mount_web_desktop_host: () => {},
+      web_desktop_workspace_ids: () => [
+        'ws-affine-desktop',
+        'ws-local-scratch',
+      ],
+    },
+    [],
+    '',
+    false,
+    {},
+    async () => ({
+      docIds: () => [],
+      seeded: Promise.resolve(),
+      setExpectedSeedWorkspaces: ids => {
+        expectedSeed = ids;
+      },
+    }),
+    { request: (_name, run) => run() },
+    {
+      location: new URL('https://app.affine.pro/desktop/'),
+      localStorage,
+      document: createFakeDocument(),
+      fetch: () => {
+        fetchCount += 1;
+        assert.fail('non-first-open boot must not fetch onboarding.zip');
+      },
+    }
+  );
+  assert.deepEqual(expectedSeed, ['ws-affine-desktop']);
+  assert.equal(fetchCount, 0);
 });

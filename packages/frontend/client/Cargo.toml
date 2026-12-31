@@ -23,13 +23,12 @@ affine-legacy-import = { path = "../legacy-import" }
 affine-store = { path = "../../common/store" }
 blocksuite-editor = { path = "../../../blocksuite/crates/editor", default-features = false }
 blocksuite-playground-doc = { path = "../../../blocksuite/crates/doc", default-features = false }
+flate2.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
-
-[dev-dependencies]
 y-octo.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

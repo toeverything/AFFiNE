@@ -216,6 +216,7 @@ mod mount {
 
     /// Mount the Web Desktop shell with its cloud and collaboration ports.
     #[cfg(feature = "entry")]
+    #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen]
     pub fn mount_web_desktop_host(
         dark: bool,
@@ -232,8 +233,9 @@ mod mount {
         watch_online: Option<js_sys::Function>,
         cookie_transport: Option<WebHttpTransport>,
         browser_cloud: Option<BrowserCloud>,
+        onboarding_zip: Option<Vec<u8>>,
     ) -> Result<(), JsError> {
-        mount_web_desktop(
+        mount_web_desktop_inner(
             dark,
             split_view,
             workspace_id,
@@ -248,12 +250,14 @@ mod mount {
             watch_online,
             cookie_transport,
             browser_cloud,
+            onboarding_zip,
             None,
         )
     }
 
     /// Mount the shell of `mount_web_desktop_host` and run `configure` on it after the host
     /// attaches its ports.
+    #[allow(clippy::too_many_arguments)]
     pub fn mount_web_desktop(
         dark: bool,
         split_view: bool,
@@ -269,6 +273,45 @@ mod mount {
         watch_online: Option<js_sys::Function>,
         cookie_transport: Option<WebHttpTransport>,
         browser_cloud: Option<BrowserCloud>,
+        configure: Option<affine_desktop::ShellConfigure>,
+    ) -> Result<(), JsError> {
+        mount_web_desktop_inner(
+            dark,
+            split_view,
+            workspace_id,
+            doc_id,
+            store,
+            now_ms,
+            host,
+            transport,
+            public_url,
+            origin,
+            leave_public_view,
+            watch_online,
+            cookie_transport,
+            browser_cloud,
+            None,
+            configure,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mount_web_desktop_inner(
+        dark: bool,
+        split_view: bool,
+        workspace_id: Option<String>,
+        doc_id: Option<String>,
+        store: Option<WebDesktopStore>,
+        now_ms: f64,
+        host: Option<WebDesktopHost>,
+        transport: Option<WebHttpTransport>,
+        public_url: Option<String>,
+        origin: &str,
+        leave_public_view: Option<js_sys::Function>,
+        watch_online: Option<js_sys::Function>,
+        cookie_transport: Option<WebHttpTransport>,
+        browser_cloud: Option<BrowserCloud>,
+        onboarding_zip: Option<Vec<u8>>,
         configure: Option<affine_desktop::ShellConfigure>,
     ) -> Result<(), JsError> {
         let address = public_url.and_then(|url| public_address(&url, origin));
@@ -289,6 +332,7 @@ mod mount {
             if public_only { None } else { store },
             now_ms,
             host,
+            if public_only { None } else { onboarding_zip },
             public_only,
             move |now| {
                 for replica in to_save.borrow_mut().values_mut() {

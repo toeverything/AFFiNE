@@ -262,7 +262,7 @@ pub struct DocIntegrationRefRow {
 /// Primary-key `Y.Map` table backed by a single `y-octo::Doc`, matching `YjsTableAdapter`.
 pub struct YjsTableDoc {
     doc_id: String,
-    key_field: &'static str,
+    pub(super) key_field: &'static str,
     known_fields: &'static [&'static str],
     pub(super) client_id: u64,
     pub(super) doc: Doc,
@@ -272,7 +272,7 @@ pub struct YjsTableDoc {
     pub(super) revision: u64,
 }
 
-fn y_octo_err(err: impl std::fmt::Display) -> StoreError {
+pub(super) fn y_octo_err(err: impl std::fmt::Display) -> StoreError {
     StoreError::YOcto(err.to_string())
 }
 
@@ -386,7 +386,7 @@ impl YjsTableDoc {
 
     /// Capture only the incremental Yjs V1 update emitted by `f` (without re-encoding the
     /// document's entire historical delete set on every row mutation).
-    fn capture_local_mutation<F>(&mut self, f: F) -> StoreResult<Option<Vec<u8>>>
+    pub(super) fn capture_local_mutation<F>(&mut self, f: F) -> StoreResult<Option<Vec<u8>>>
     where
         F: FnOnce(&mut Doc) -> StoreResult<bool>,
     {
@@ -571,7 +571,7 @@ impl YjsTableDoc {
         self.row_maps.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn write_cache(&self) -> RwLockWriteGuard<'_, AHashMap<String, Map>> {
+    pub(super) fn write_cache(&self) -> RwLockWriteGuard<'_, AHashMap<String, Map>> {
         self.row_maps.write().unwrap_or_else(|e| e.into_inner())
     }
 

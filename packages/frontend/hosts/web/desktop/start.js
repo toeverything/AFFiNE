@@ -708,6 +708,13 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
      * the first failed write.
      */
     seeded,
+    setExpectedSeedWorkspaces(ids) {
+      const keep = new Set(ids);
+      for (const id of unseeded) {
+        if (!keep.has(id)) unseeded.delete(id);
+      }
+      if (!unseeded.size) markSeeded();
+    },
     /** The number of write transactions that committed. */
     committedWrites: () => committedWrites,
     /** Starts queued writes now and waits for writes queued during the flush. */
@@ -1132,7 +1139,7 @@ export async function startDesktop(
           credentialsMode,
         })
       : undefined;
-  const mountShell = (store, publicUrl) => {
+  const mountShell = (store, publicUrl, onboardingZip) => {
     const route = publicUrl ? new URLSearchParams() : params;
     const args = [
       media?.matches ?? prefersDark,
@@ -1166,10 +1173,13 @@ export async function startDesktop(
                 await store?.flush();
               },
               blockSearch
-            )
+            ),
+        publicUrl ? undefined : onboardingZip
       );
     }
-    return wasm.wasm_desktop_main(...args);
+    return onboardingZip && !publicUrl
+      ? wasm.wasm_desktop_main(...args, onboardingZip)
+      : wasm.wasm_desktop_main(...args);
   };
   if (href && origin && wasm.is_web_desktop_public_url?.(href, origin)) {
     await mountShell(undefined, href);
@@ -1181,6 +1191,7 @@ export async function startDesktop(
       fallbackLocalWorkspaceIds: wasm.web_desktop_workspace_ids?.() ?? [],
     });
   }
+  installOnboardingZipHooks(env);
 
   // Tabs of one origin read the stores and seed the empty workspaces one at a
   // time: a tab holds the lock until its seed writes commit or a write fails.
@@ -1193,9 +1204,34 @@ export async function startDesktop(
       blockSearch
     );
     localStore = store;
+    let isFirstOpen = false;
+    let returningWithoutRegistry = false;
+    try {
+      const hasRegistry = hasValidWorkspaceRegistry(env.localStorage);
+      const firstOpenFlag = env.localStorage?.getItem?.('is-first-open');
+      isFirstOpen = firstOpenFlag === null && !hasRegistry;
+      returningWithoutRegistry = firstOpenFlag === 'false' && !hasRegistry;
+    } catch {
+      isFirstOpen = false;
+      returningWithoutRegistry = false;
+    }
+    const needsOnboardingSeed =
+      isFirstOpen &&
+      typeof store?.docIds === 'function' &&
+      store.docIds('ws-affine-desktop').length === 0;
+    const onboardingZip = needsOnboardingSeed
+      ? await fetchOnboardingZip(env)
+      : null;
+    if (
+      onboardingZip ||
+      returningWithoutRegistry ||
+      (isFirstOpen && !needsOnboardingSeed)
+    ) {
+      store?.setExpectedSeedWorkspaces?.(['ws-affine-desktop']);
+    }
     let mounted;
     try {
-      mounted = mountShell(store);
+      mounted = mountShell(store, undefined, onboardingZip ?? undefined);
     } finally {
       store?.releaseInitialFrames?.();
     }
@@ -1207,11 +1243,114 @@ export async function startDesktop(
     }
     installDesktopExternalDrop(wasm, preview, env);
     await store?.seeded;
+    if (isFirstOpen) {
+      try {
+        env.localStorage?.setItem?.('is-first-open', 'false');
+      } catch {
+        // Storage may be unavailable.
+      }
+    }
     return store;
   };
   return typeof locks?.request === 'function'
     ? locks.request(DESKTOP_START_LOCK, mount)
     : mount();
+}
+
+const DEFAULT_ONBOARDING_ZIP_URL = '/assets/onboarding/onboarding.zip';
+/** @type {WeakMap<object, { promise: Promise<Uint8Array | null> | null, bytes: Uint8Array | null }>} */
+const onboardingZipCache = new WeakMap();
+
+function onboardingCacheEntry(env) {
+  const key = env && typeof env === 'object' ? env : globalThis;
+  let entry = onboardingZipCache.get(key);
+  if (!entry) {
+    entry = { promise: null, bytes: null };
+    onboardingZipCache.set(key, entry);
+  }
+  return entry;
+}
+
+/**
+ * Returns `true` when `storage` contains a valid non-empty desktop workspace registry.
+ *
+ * @param {Pick<Storage, 'getItem'> | null | undefined} storage
+ */
+export function hasValidWorkspaceRegistry(storage) {
+  try {
+    const raw = storage?.getItem?.('affine.desktop.workspaceRegistry');
+    if (!raw) return false;
+    const entries = JSON.parse(raw);
+    return (
+      Array.isArray(entries) &&
+      entries.some(
+        entry =>
+          entry &&
+          typeof entry === 'object' &&
+          typeof entry.id === 'string' &&
+          entry.id.length > 0
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetch `onboarding.zip` once per environment and keep its bytes in memory.
+ * Returns `null` when offline, when `fetch` is unavailable, or if the download fails.
+ *
+ * @param {{
+ *   __AFFINE_ONBOARDING_ZIP__?: string,
+ *   navigator?: { onLine?: boolean },
+ *   fetch?: typeof fetch,
+ * }} [env]
+ * @returns {Promise<Uint8Array | null>}
+ */
+export function fetchOnboardingZip(env = globalThis) {
+  const entry = onboardingCacheEntry(env);
+  if (entry.bytes) return Promise.resolve(entry.bytes);
+  if (entry.promise) return entry.promise;
+  if (env?.navigator?.onLine === false || typeof env?.fetch !== 'function') {
+    return Promise.resolve(null);
+  }
+  const url =
+    typeof env?.__AFFINE_ONBOARDING_ZIP__ === 'string' &&
+    env.__AFFINE_ONBOARDING_ZIP__
+      ? env.__AFFINE_ONBOARDING_ZIP__
+      : DEFAULT_ONBOARDING_ZIP_URL;
+  entry.promise = Promise.resolve()
+    .then(() => env.fetch(url, { credentials: 'omit' }))
+    .then(async response => {
+      if (!response?.ok) {
+        throw new Error(`HTTP ${response?.status ?? 'error'}`);
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength === 0) {
+        throw new Error('empty onboarding archive');
+      }
+      entry.bytes = bytes;
+      return bytes;
+    })
+    .catch(error => {
+      entry.promise = null;
+      console.warn('AFFiNE onboarding.zip fetch skipped:', error);
+      return null;
+    });
+  return entry.promise;
+}
+
+function installOnboardingZipHooks(env) {
+  if (!env || typeof env !== 'object') return;
+  try {
+    env.__affinePrewarmOnboardingZip = () => {
+      void fetchOnboardingZip(env);
+    };
+    env.__affineCachedOnboardingZip = () =>
+      onboardingCacheEntry(env).bytes ?? undefined;
+  } catch {
+    // Non-extensible test env objects can skip global hook installation.
+  }
 }
 
 function leavePublicView(env, wasm) {

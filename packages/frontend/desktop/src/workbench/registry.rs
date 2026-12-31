@@ -1,10 +1,14 @@
 //! Persistent local workspace registry helpers for [`super::local_workspace`].
 
+use affine_client::onboarding::{DEFAULT_ONBOARDING_WORKSPACE_NAME, OnboardingIdMode};
 use affine_store::{directory::WorkspaceDirectory, workspace_db::WorkspaceDb};
 use anyhow::Result;
 use blocksuite_playground_doc::try_random_client_id;
 
-use super::local_workspace::{LocalDocStore, StoredWorkspaces};
+use super::local_workspace::{
+    LocalDocStore, StoredBlobs, StoredWorkspaces, WorkspaceBootstrap, build_empty_local_doc_store,
+    build_onboarding_doc_store,
+};
 use crate::{
     doc_store::{DesktopDocStore, DesktopWorkspace, WorkspaceKind},
     showcase::SHOWCASE_WORKSPACE_ID,
@@ -45,19 +49,57 @@ pub(super) fn decode_workspace_registry(
     )
 }
 
-pub(super) fn init_local_store(
+pub(super) struct SeededOnboarding {
+    pub(super) workspace_id: String,
+    pub(super) blobs: StoredBlobs,
+    pub(super) default_doc_id: String,
+}
+
+pub(super) fn init_local_store_with_bootstrap(
     stored: &StoredWorkspaces,
     today_date: &str,
-) -> Result<(DesktopDocStore, bool)> {
+    now_ms: i64,
+    bootstrap: WorkspaceBootstrap<'_>,
+    is_first_open: bool,
+) -> Result<(DesktopDocStore, bool, Option<SeededOnboarding>)> {
     let registered = decode_workspace_registry(stored);
     let has_legacy_workspace = stored
         .iter()
         .any(|(id, docs)| id != LOCAL_REGISTRY_WORKSPACE_ID && !docs.is_empty());
-    let seeded = registered.is_none() && !has_legacy_workspace;
+    let empty_store = registered.is_none() && !has_legacy_workspace;
+    if empty_store {
+        if !is_first_open {
+            let store = build_empty_local_doc_store(SHOWCASE_WORKSPACE_ID)?;
+            return Ok((store, false, None));
+        }
+        return match bootstrap {
+            WorkspaceBootstrap::Showcase => {
+                Ok((DesktopDocStore::seed_showcase(today_date), true, None))
+            }
+            WorkspaceBootstrap::Onboarding(zip_bytes) => {
+                let (store, blobs, default_doc_id) = build_onboarding_doc_store(
+                    SHOWCASE_WORKSPACE_ID,
+                    DEFAULT_ONBOARDING_WORKSPACE_NAME,
+                    zip_bytes,
+                    now_ms,
+                    OnboardingIdMode::Deterministic {
+                        space_id: SHOWCASE_WORKSPACE_ID,
+                    },
+                )?;
+                Ok((
+                    store,
+                    false,
+                    Some(SeededOnboarding {
+                        workspace_id: SHOWCASE_WORKSPACE_ID.to_owned(),
+                        blobs,
+                        default_doc_id,
+                    }),
+                ))
+            }
+        };
+    }
     let store =
-        if seeded {
-            DesktopDocStore::seed_showcase(today_date)
-        } else if let Some(mut entries) = registered.filter(|list| !list.is_empty()) {
+        if let Some(mut entries) = registered.filter(|list| !list.is_empty()) {
             let client_id = try_random_client_id()?;
             let first_id = entries[0].id.clone();
             let mut shell = DesktopDocStore::showcase_shell(WorkspaceDirectory::new(
@@ -74,7 +116,7 @@ pub(super) fn init_local_store(
                 client_id,
             )))
         };
-    Ok((store, seeded))
+    Ok((store, false, None))
 }
 
 pub(super) fn sync_registry_update(

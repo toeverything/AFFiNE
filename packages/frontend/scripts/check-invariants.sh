@@ -989,6 +989,42 @@ echo "==> Checking hardcoded English UI literals ratchet"
 node --test "$SCRIPT_DIR/check-i18n-literals.test.mjs"
 node "$SCRIPT_DIR/check-i18n-literals.mjs"
 
+echo "==> Checking onboarding.zip include_bytes! single non-wasm invariant (Q-INV-1)"
+REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
+import os
+import re
+from pathlib import Path
+
+repo_root = Path(os.environ["REPO_ROOT"]).resolve()
+matches = []
+pattern = re.compile(r"include_bytes!\s*\([^)]*onboarding\.zip[^)]*\)")
+cfg_re = re.compile(r'#\s*\[\s*cfg\s*\(\s*not\s*\(\s*target_family\s*=\s*"wasm"\s*\)\s*\)\s*\]')
+
+for path in (repo_root / "packages").rglob("*.rs"):
+    text = path.read_text(encoding="utf-8")
+    for m in pattern.finditer(text):
+        rel = path.relative_to(repo_root).as_posix()
+        line_no = text.count("\n", 0, m.start()) + 1
+        prefix = text[max(0, m.start() - 240):m.start()]
+        guarded = bool(cfg_re.search(prefix))
+        matches.append((rel, line_no, guarded))
+
+if len(matches) != 1:
+    raise SystemExit(
+        f"Expected exactly 1 include_bytes! for onboarding.zip, found {len(matches)}: {matches}"
+    )
+rel, line_no, guarded = matches[0]
+if not rel.startswith("packages/frontend/client/src/onboarding/"):
+    raise SystemExit(
+        f"onboarding.zip include_bytes! must live in packages/frontend/client/src/onboarding/, found {rel}:{line_no}"
+    )
+if not guarded:
+    raise SystemExit(
+        f"onboarding.zip include_bytes! at {rel}:{line_no} must be guarded by #[cfg(not(target_family = \"wasm\"))]"
+    )
+print(f"Verified single non-wasm onboarding.zip include_bytes! at {rel}:{line_no}")
+PY
+
 echo "==> Checking RIIR parity harness tests"
 node --test "$REPO_ROOT/scripts/riir/"*.test.mjs
 

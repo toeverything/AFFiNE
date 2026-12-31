@@ -19,8 +19,10 @@ use serde_json::Value as JsonValue;
 
 pub(super) use clone::{clone_template_body, clone_template_body_checked};
 use properties::{DOC_PROPERTIES, copied_template_properties};
-pub(crate) use root_profile::{read_root_workspace_name, read_root_workspace_profile};
-pub(super) use root_profile::{write_root_workspace_field, write_root_workspace_name};
+pub(super) use root_profile::write_root_workspace_field;
+pub(crate) use root_profile::{
+    read_root_workspace_name, read_root_workspace_profile, write_root_workspace_name,
+};
 
 use root_profile::write_root_page_updated_date;
 

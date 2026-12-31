@@ -34,7 +34,9 @@ pub(crate) mod sidebar_retention_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub use local_workspace::StoredBlobReader;
 pub(crate) use local_workspace::StoredBlobs;
-pub use local_workspace::{LocalDocStore, LocalWorkspaces, StoredDocs, StoredWorkspaces};
+pub use local_workspace::{
+    LocalDocStore, LocalWorkspaces, StoredDocs, StoredWorkspaces, WorkspaceBootstrap,
+};
 pub use registry::LOCAL_REGISTRY_WORKSPACE_ID;
 
 pub(crate) use interaction::backdrop;
@@ -137,6 +139,7 @@ pub struct DesktopShellView {
     #[cfg(not(target_family = "wasm"))]
     connection: Option<connected_workspace::ConnectedWorkspace>,
     local: Option<local_workspace::LocalBinding>,
+    pub(crate) onboarding_source: local_workspace::OnboardingSource,
     pub(crate) contributions: crate::contributions::Contributions,
     pub(crate) admin: crate::admin_modal::AdminState,
     pub(crate) notifications: notifications::DesktopNotificationHost,
@@ -191,6 +194,7 @@ impl DesktopShellView {
             #[cfg(not(target_family = "wasm"))]
             connection: None,
             local: None,
+            onboarding_source: local_workspace::OnboardingSource::default(),
             focus_handle: cx.focus_handle(),
             quick_search_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
@@ -232,6 +236,20 @@ impl DesktopShellView {
     /// window without a system titlebar. The strip then moves the window from its empty area.
     pub fn set_window_controls_inset(&mut self, inset: f32) {
         self.window_controls_inset = inset;
+    }
+
+    /// Enable seeding newly created local workspaces from the embedded `onboarding.zip`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn enable_embedded_onboarding(&mut self) {
+        self.onboarding_source = local_workspace::OnboardingSource::Embedded;
+    }
+
+    /// Set or clear fetched `onboarding.zip` bytes used when creating new local workspaces.
+    pub fn set_onboarding_zip(&mut self, bytes: Option<std::sync::Arc<Vec<u8>>>) {
+        self.onboarding_source = match bytes {
+            Some(bytes) => local_workspace::OnboardingSource::Bytes(bytes),
+            None => local_workspace::OnboardingSource::Disabled,
+        };
     }
 
     pub fn state(&self) -> &DesktopAppState {

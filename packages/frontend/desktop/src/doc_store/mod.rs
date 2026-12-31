@@ -39,7 +39,7 @@ pub(crate) use explorer_prefs::{
     DisplayPreference, ExplorerGroupBy, ExplorerOrder, ExplorerPrefsStore,
     ExplorerPropertySnapshot, ExplorerRouteScope, ExplorerViewMode, RouteExplorerState,
 };
-pub(crate) use hydration::DocEditImpact;
+pub(crate) use hydration::{DocEditImpact, snapshot_summary};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use load::LoadedWorkspace;
 pub(crate) use load::load_workspace;
@@ -50,7 +50,7 @@ pub(crate) use properties::{CustomPropertyRowsCache, CustomRows};
 pub(crate) use skeleton::{build_basic_doc_session, populate_note_and_surface_ids};
 #[cfg(test)]
 pub(crate) use template::read_root_workspace_name;
-pub(crate) use template::read_root_workspace_profile;
+pub(crate) use template::{read_root_workspace_profile, write_root_workspace_name};
 pub use views::DerivedWork;
 pub(crate) use views::{
     DerivedCache, DocViews, FolderChild, QUICK_SEARCH_DOC_LIMIT, SidebarFolderTree,

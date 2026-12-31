@@ -153,6 +153,8 @@ single_line_ime!(CreateWorkspaceForm);
 impl DesktopShellView {
     /// Open the dialog that names a new workspace, from the workspace menu or Quick Search.
     pub(crate) fn open_create_workspace(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        crate::wasm_entry::prewarm_web_onboarding_zip();
         self.state.quick_search.close();
         self.state.peek_view.close();
         self.state.modal = Some(DesktopModal::CreateWorkspace);
@@ -161,6 +163,12 @@ impl DesktopShellView {
 
     /// Create a local workspace with `name` and switch to it.
     pub(crate) fn create_local_workspace(&mut self, name: String, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        if self.onboarding_source.bytes().is_none()
+            && let Some(bytes) = crate::wasm_entry::cached_web_onboarding_zip()
+        {
+            self.set_onboarding_zip(Some(std::sync::Arc::new(bytes)));
+        }
         let index = self.state.store.append_local_workspace(name);
         self.select_local_workspace(index, true, cx);
     }

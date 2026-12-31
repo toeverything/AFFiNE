@@ -22,7 +22,7 @@ mod mini_zip;
 #[path = "../../src/import_export/portable.rs"]
 mod portable;
 
-use portable::{PortableBlob, PortableDoc, PortableDocBundle, SnapshotKind, snapshot_kind};
+use portable::{PortableDocBundle, SnapshotKind, snapshot_kind};
 
 const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 

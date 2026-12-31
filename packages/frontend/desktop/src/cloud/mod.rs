@@ -566,7 +566,7 @@ impl crate::DesktopShellView {
 
     fn ensure_cloud_local_workspace_session(&mut self, create: bool) -> anyhow::Result<()> {
         if create {
-            return self.seed_new_local_workspace();
+            return self.seed_new_local_workspace_created();
         }
         #[cfg(target_arch = "wasm32")]
         self.bind_web_local_copy()?;

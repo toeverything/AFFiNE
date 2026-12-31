@@ -76,7 +76,7 @@ mod cases {
             WorkspaceSessionPool::open(&data_dir, &[], Rc::new(move || clock_now.get())).unwrap();
         let app =
             Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
-        let boot = pool.boot(None, ThemeMode::Light).unwrap();
+        let boot = pool.boot_showcase(None, ThemeMode::Light).unwrap();
         let shell = app.update(|cx| cx.new(|cx| boot.mount(cx).0));
         app.update(|cx| pool.deliver(cx));
 
@@ -582,7 +582,7 @@ mod cases {
         let pool = WorkspaceSessionPool::open(&data_dir, &[], Rc::new(|| NOW_MS)).unwrap();
         let app =
             Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
-        let boot = pool.boot(None, ThemeMode::Light).unwrap();
+        let boot = pool.boot_showcase(None, ThemeMode::Light).unwrap();
         let shell = app.update(|cx| cx.new(|cx| boot.mount(cx).0));
         app.update(|cx| pool.deliver(cx));
         (dir, data_dir, pool, app, shell)
@@ -1404,7 +1404,7 @@ mod cases {
         let pool = WorkspaceSessionPool::open(&data_dir, &[], Rc::new(|| NOW_MS)).unwrap();
         let app =
             Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
-        let boot = pool.boot(None, ThemeMode::Light).unwrap();
+        let boot = pool.boot_showcase(None, ThemeMode::Light).unwrap();
         let shell = app.update(|cx| cx.new(|cx| boot.mount(cx).0));
         app.update(|cx| pool.deliver(cx));
         app.update(|cx| {
