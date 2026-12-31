@@ -37,6 +37,9 @@ impl DesktopAppState {
     /// Open `EditCollection` in `Rules` mode, in `Pages` mode, or in the mode that the
     /// collection's filters choose when `rules` is `None`.
     pub fn open_collection_editor(&mut self, id: &str, rules: Option<bool>) -> bool {
+        if self.store.is_readonly_sqlite() {
+            return false;
+        }
         let Some(init) = self.store.collection_record(id) else {
             return false;
         };
@@ -58,6 +61,10 @@ impl DesktopAppState {
 
     /// Write the edited collection and close the dialog. A blank name keeps it open.
     pub fn save_collection_editor(&mut self) -> bool {
+        if self.store.is_readonly_sqlite() {
+            self.collection_editor = None;
+            return false;
+        }
         match self.collection_editor.take() {
             Some(editor) if editor.value.name.trim().is_empty() => {
                 self.collection_editor = Some(editor);

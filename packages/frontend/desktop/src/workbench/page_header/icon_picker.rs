@@ -9,6 +9,8 @@ use ui::{
     svg,
 };
 
+#[cfg(test)]
+use super::PageHeaderOverlayKind;
 use super::{PageHeaderOverlay, emoji_font};
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -50,16 +52,7 @@ pub(super) fn prepare(
     let pick = std::rc::Rc::new(
         move |icon: Option<ExplorerIconData>, window: &mut Window, app: &mut App| {
             let _ = weak.update(app, |shell, cx| {
-                if !shell.page_header_overlay.as_ref().is_some_and(|active| {
-                    active.search.entity_id() == search_id && active.is_current(shell)
-                }) {
-                    return;
-                }
-                IconPicker::remember(icon.as_ref(), cx);
-                if shell.state.store.set_doc_icon(&doc, icon.as_ref()) {
-                    shell.flush_persistence();
-                }
-                shell.close_page_header_overlay(window, cx);
+                apply_icon_pick(shell, search_id, &doc, icon, window, cx);
             });
         },
     );
@@ -388,4 +381,193 @@ pub(super) fn handle_picker_key(
     }
     window.prevent_default();
     cx.stop_propagation();
+}
+
+fn apply_icon_pick(
+    shell: &mut DesktopShellView,
+    search_id: EntityId,
+    doc: &str,
+    icon: Option<ExplorerIconData>,
+    window: &mut Window,
+    cx: &mut Context<DesktopShellView>,
+) {
+    let Some((pane_id, tab_id, current)) = shell.page_header_overlay.as_ref().and_then(|active| {
+        (active.search.entity_id() == search_id).then_some((
+            active.pane_id,
+            active.tab_id,
+            active.is_current(shell),
+        ))
+    }) else {
+        return;
+    };
+    if !current
+        || shell.is_workspace_readonly()
+        || !shell.can_edit_doc(doc)
+        || shell.is_pane_readonly(pane_id, tab_id, doc)
+    {
+        shell.close_page_header_overlay(window, cx);
+        return;
+    }
+    IconPicker::remember(icon.as_ref(), cx);
+    if shell.state.store.set_doc_icon(doc, icon.as_ref()) {
+        shell.flush_persistence();
+    }
+    shell.close_page_header_overlay(window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{AccountAccess, HostKind, WorkspaceSession, remote::RemoteWorkspace};
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        DesktopAppState, WorkspaceKind,
+        cloud::{CloudBinding, DesktopCloudAccount},
+        doc_store::PendingUpdates,
+        editor_host::tests::open_test_shell,
+    };
+
+    #[derive(Clone, Copy)]
+    enum ReadonlyCase {
+        CloudViewer,
+        WriteFence,
+        LockedPane,
+    }
+
+    #[test]
+    fn icon_picker_pick_rejects_readonly_downgrade_and_closes_overlay() {
+        for (label, case) in [
+            ("cloud viewer", ReadonlyCase::CloudViewer),
+            ("write fence", ReadonlyCase::WriteFence),
+            ("locked pane", ReadonlyCase::LockedPane),
+        ] {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        let doc_id = shell
+                            .state
+                            .split
+                            .active()
+                            .active_route()
+                            .doc_id()
+                            .expect("active doc")
+                            .to_owned();
+                        let pane_id = shell.state.split.active().id;
+                        let tab_id = shell.state.split.active().active_tab().id;
+                        let ws_id = shell.state.store.active_workspace().id.clone();
+                        let before_icon = shell.state.store.doc_icon(&doc_id);
+                        let owner = cx.entity_id();
+                        let search = cx.new(|cx| PickerSearch::new(owner, cx.focus_handle()));
+                        let search_id = search.entity_id();
+                        shell.page_header_overlay = Some(PageHeaderOverlay {
+                            workspace_id: ws_id.clone(),
+                            pane_id,
+                            tab_id,
+                            doc_id: doc_id.clone(),
+                            anchor_x: 100.0,
+                            anchor_y: 100.0,
+                            kind: PageHeaderOverlayKind::Icon,
+                            search,
+                        });
+
+                        match case {
+                            ReadonlyCase::CloudViewer | ReadonlyCase::WriteFence => {
+                                let read_only = matches!(case, ReadonlyCase::CloudViewer);
+                                let write_fenced = matches!(case, ReadonlyCase::WriteFence);
+                                let account = AccountScope {
+                                    origin: CanonicalOrigin::parse("https://icon-ro.example")
+                                        .unwrap(),
+                                    user_id: "user-1".into(),
+                                };
+                                shell.state.store.workspaces
+                                    [shell.state.store.active_workspace_idx]
+                                    .kind = WorkspaceKind::Cloud;
+                                let sess = WorkspaceSession::new(
+                                    "remote-icon",
+                                    "user-1",
+                                    1,
+                                    HostKind::Native,
+                                    "icon-ro-test",
+                                    "https://icon-ro.example",
+                                    1,
+                                )
+                                .unwrap();
+                                shell
+                                    .cloud
+                                    .access
+                                    .insert(account.clone(), AccountAccess::Active);
+                                shell.cloud.accounts.insert(
+                                    account.clone(),
+                                    DesktopCloudAccount {
+                                        profile: None,
+                                        workspaces: vec![RemoteWorkspace {
+                                            id: "remote-icon".into(),
+                                            name: "Cloud".into(),
+                                            read_only,
+                                        }],
+                                    },
+                                );
+                                shell.cloud.session_epochs.insert(account.clone(), 1);
+                                shell
+                                    .cloud
+                                    .mounted_keys
+                                    .insert((account.clone(), "remote-icon".into()), ws_id.clone());
+                                shell.cloud.write_fenced_workspaces.clear();
+                                if write_fenced {
+                                    shell
+                                        .cloud
+                                        .write_fenced_workspaces
+                                        .insert((account.clone(), "remote-icon".into()));
+                                }
+                                shell.cloud.binding = Some(CloudBinding {
+                                    scope: account,
+                                    remote_id: "remote-icon".into(),
+                                    shell_id: ws_id,
+                                    session: Arc::new(Mutex::new(sess)),
+                                    editor_updates: PendingUpdates::default(),
+                                    doc_id: None,
+                                    collaborators: Vec::new(),
+                                    #[cfg(target_arch = "wasm32")]
+                                    web_root_revision: None,
+                                    #[cfg(target_arch = "wasm32")]
+                                    web_doc_revisions: Default::default(),
+                                });
+                            }
+                            ReadonlyCase::LockedPane => {
+                                // Lock the pane directly in locked_panes to simulate racing a
+                                // pick callback before the overlay is torn down.
+                                shell
+                                    .locked_panes
+                                    .insert((ws_id, pane_id, tab_id, doc_id.clone()));
+                            }
+                        }
+
+                        apply_icon_pick(
+                            shell,
+                            search_id,
+                            &doc_id,
+                            Some(ExplorerIconData::Emoji("🚀".into())),
+                            window,
+                            cx,
+                        );
+                        assert!(
+                            shell.page_header_overlay.is_none(),
+                            "{label}: stale icon picker must close"
+                        );
+                        assert_eq!(
+                            shell.state.store.doc_icon(&doc_id),
+                            before_icon,
+                            "{label}: icon must not be mutated while readonly"
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+    }
 }

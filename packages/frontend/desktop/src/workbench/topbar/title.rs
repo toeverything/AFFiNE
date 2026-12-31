@@ -33,6 +33,12 @@ impl TitleEdit {
 }
 
 impl DesktopShellView {
+    fn can_edit_title_target(&self, target: &DocTarget) -> bool {
+        !self.is_workspace_readonly()
+            && self.can_edit_doc(&target.doc)
+            && !self.is_pane_readonly(target.pane, target.tab, &target.doc)
+    }
+
     pub(super) fn begin_title_edit(
         &mut self,
         target: DocTarget,
@@ -41,7 +47,7 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.store.is_readonly_sqlite() || !target.activate(self) {
+        if !self.can_edit_title_target(&target) || !target.activate(self) {
             return;
         }
         self.finish_title_edit(true, cx);
@@ -57,7 +63,7 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_edit_doc(&target.doc) {
+        if !self.can_edit_title_target(&target) {
             return;
         }
         self.finish_title_edit(true, cx);
@@ -125,7 +131,7 @@ impl DesktopShellView {
             return;
         };
         if commit
-            && !self.state.store.is_readonly_sqlite()
+            && self.can_edit_title_target(&edit.target)
             && edit.target.workspace == self.state.store.active_workspace().id
         {
             let text = committed_text.unwrap_or_else(|| {
@@ -331,3 +337,194 @@ impl SingleLineHost for TitleInput {
     }
 }
 single_line_ime!(TitleInput);
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{AccountAccess, HostKind, WorkspaceSession, remote::RemoteWorkspace};
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        DesktopAppState, WorkspaceKind,
+        cloud::{CloudBinding, DesktopCloudAccount},
+        doc_store::PendingUpdates,
+        editor_host::tests::open_test_shell,
+    };
+
+    #[derive(Clone, Copy)]
+    enum ReadonlyCase {
+        CloudViewer,
+        WriteFence,
+        LockedPane,
+        TrashedDoc,
+    }
+
+    fn bind_cloud_workspace(shell: &mut DesktopShellView, read_only: bool, write_fenced: bool) {
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse("https://title-ro.example").unwrap(),
+            user_id: "user-1".into(),
+        };
+        let ws_id = shell.state.store.active_workspace().id.clone();
+        shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+            WorkspaceKind::Cloud;
+        let sess = WorkspaceSession::new(
+            "remote-title",
+            "user-1",
+            1,
+            HostKind::Native,
+            "title-ro-test",
+            "https://title-ro.example",
+            1,
+        )
+        .unwrap();
+        shell
+            .cloud
+            .access
+            .insert(account.clone(), AccountAccess::Active);
+        shell.cloud.accounts.insert(
+            account.clone(),
+            DesktopCloudAccount {
+                profile: None,
+                workspaces: vec![RemoteWorkspace {
+                    id: "remote-title".into(),
+                    name: "Cloud".into(),
+                    read_only,
+                }],
+            },
+        );
+        shell.cloud.session_epochs.insert(account.clone(), 1);
+        shell
+            .cloud
+            .mounted_keys
+            .insert((account.clone(), "remote-title".into()), ws_id.clone());
+        shell.cloud.write_fenced_workspaces.clear();
+        if write_fenced {
+            shell
+                .cloud
+                .write_fenced_workspaces
+                .insert((account.clone(), "remote-title".into()));
+        }
+        shell.cloud.binding = Some(CloudBinding {
+            scope: account,
+            remote_id: "remote-title".into(),
+            shell_id: ws_id,
+            session: Arc::new(Mutex::new(sess)),
+            editor_updates: PendingUpdates::default(),
+            doc_id: None,
+            collaborators: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web_root_revision: None,
+            #[cfg(target_arch = "wasm32")]
+            web_doc_revisions: Default::default(),
+        });
+    }
+
+    #[test]
+    fn begin_and_finish_title_edit_block_viewer_write_fence_locked_pane_and_trashed_doc() {
+        for (label, case) in [
+            ("cloud viewer", ReadonlyCase::CloudViewer),
+            ("write fence", ReadonlyCase::WriteFence),
+            ("locked pane", ReadonlyCase::LockedPane),
+            ("trashed doc", ReadonlyCase::TrashedDoc),
+        ] {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+            let palette = crate::palette_for(ThemeMode::Light);
+
+            // 1. Mid-edit downgrade: start editing while writable, change input text, apply
+            //    readonly condition, then attempt commit -> dismissed cleanly with title unchanged.
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        let doc_id = shell
+                            .state
+                            .split
+                            .active()
+                            .active_route()
+                            .doc_id()
+                            .expect("active doc")
+                            .to_owned();
+                        let original = shell
+                            .state
+                            .store
+                            .get_doc(&doc_id)
+                            .expect("doc entry")
+                            .meta
+                            .title
+                            .clone();
+                        let target = DocTarget {
+                            workspace: shell.state.store.active_workspace().id.clone(),
+                            pane: shell.state.split.active().id,
+                            tab: shell.state.split.active().active_tab().id,
+                            doc: doc_id.clone(),
+                        };
+
+                        shell.begin_title_edit(
+                            target.clone(),
+                            original.clone(),
+                            palette,
+                            window,
+                            cx,
+                        );
+                        assert!(
+                            shell.title_edit.is_some(),
+                            "{label}: writable begin_title_edit must open"
+                        );
+                        shell
+                            .title_edit
+                            .as_ref()
+                            .unwrap()
+                            .input
+                            .update(cx, |input, _| {
+                                input.core.buffer.replace(None, "Mutated Title");
+                            });
+
+                        match case {
+                            ReadonlyCase::CloudViewer => bind_cloud_workspace(shell, true, false),
+                            ReadonlyCase::WriteFence => bind_cloud_workspace(shell, false, true),
+                            ReadonlyCase::LockedPane => {
+                                assert!(shell.toggle_pane_lock(target.pane, target.tab, &doc_id));
+                            }
+                            ReadonlyCase::TrashedDoc => {
+                                assert!(shell.state.store.trash_doc(&doc_id, 9_999));
+                            }
+                        }
+
+                        shell.finish_title_edit(true, cx);
+                        assert!(
+                            shell.title_edit.is_none(),
+                            "{label}: finish_title_edit must clear edit state"
+                        );
+                        assert_eq!(
+                            shell.state.store.get_doc(&doc_id).unwrap().meta.title,
+                            original,
+                            "{label}: downgraded commit must not mutate title"
+                        );
+
+                        // 2. Subsequent begin_title_edit and begin_dialog_title_edit must both be
+                        //    refused while readonly.
+                        shell.begin_title_edit(
+                            target.clone(),
+                            original.clone(),
+                            palette,
+                            window,
+                            cx,
+                        );
+                        assert!(
+                            shell.title_edit.is_none(),
+                            "{label}: begin_title_edit must be blocked"
+                        );
+                        shell.begin_dialog_title_edit(target, original, palette, window, cx);
+                        assert!(
+                            shell.title_edit.is_none(),
+                            "{label}: begin_dialog_title_edit must be blocked"
+                        );
+                    })
+                    .unwrap();
+            });
+        }
+    }
+}

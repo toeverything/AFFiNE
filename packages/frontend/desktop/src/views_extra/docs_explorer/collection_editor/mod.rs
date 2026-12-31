@@ -2,6 +2,8 @@
 //! (`Rules` mode) of a collection.
 
 mod pages_mode;
+#[cfg(test)]
+mod readonly_tests;
 mod rules_mode;
 #[cfg(test)]
 mod tests;
@@ -197,6 +199,7 @@ struct EditorCx {
     theme: ThemeMode,
     locale: Locale,
     today_date: String,
+    writable: bool,
 }
 
 impl EditorCx {
@@ -228,6 +231,11 @@ impl EditorCx {
     fn save(&self, app: &mut App) {
         self.close_menu(app);
         self.shell.update(app, |shell, cx| {
+            if shell.is_workspace_readonly() {
+                shell.state.collection_editor = None;
+                cx.notify();
+                return;
+            }
             shell.sync_editors(cx);
             shell.state.save_collection_editor();
             cx.notify();
@@ -315,6 +323,7 @@ impl DesktopShellView {
             theme,
             locale,
             today_date: self.state.today_date.clone(),
+            writable: !self.is_workspace_readonly(),
         };
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 64.0).clamp(0.0, MAX_WIDTH);
@@ -480,10 +489,10 @@ fn mode_switch(rules: bool, ecx: &EditorCx) -> impl IntoElement {
         ))
 }
 
-/// `Cancel` and `Save`. `Save` is off while the name is blank.
+/// `Cancel` and `Save`. `Save` is off while the workspace is read-only or the name is blank.
 fn action_buttons(editor: &CollectionEditor, ecx: &EditorCx) -> impl IntoElement {
     let palette = ecx.palette;
-    let can_save = editor.can_save();
+    let can_save = ecx.writable && editor.can_save();
     let cancel = ecx.clone();
     let save = ecx.clone();
     div()

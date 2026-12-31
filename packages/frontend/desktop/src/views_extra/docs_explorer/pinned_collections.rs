@@ -228,6 +228,9 @@ pub(super) fn render_pinned_collections(
                 .on_click(move |_: &ClickEvent, _, app| {
                     app.stop_propagation();
                     shell.update(app, |shell, cx| {
+                        if shell.is_workspace_readonly() {
+                            return;
+                        }
                         shell.state.open_collection_editor(&active_col_id, None);
                         cx.notify();
                     });

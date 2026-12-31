@@ -237,6 +237,9 @@ fn open_collection_editor_click(
     move |_, _, app| {
         app.stop_propagation();
         shell.update(app, |shell, cx| {
+            if shell.is_workspace_readonly() {
+                return;
+            }
             shell.state.open_collection_editor(&id, rules);
             cx.notify();
         });

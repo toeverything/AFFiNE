@@ -89,6 +89,9 @@ impl DesktopShellView {
         width: PageWidth,
         cx: &mut ui::Context<Self>,
     ) {
+        if !self.can_edit_doc(doc_id) {
+            return;
+        }
         self.sync_editors(cx);
         if self.state.store.set_doc_page_width(doc_id, width) {
             self.flush_persistence();
@@ -344,5 +347,142 @@ impl DesktopShellView {
             export.set_local_files(local.workspaces.store.blob_reader(&ws.id));
         }
         self.editor_host.workspace_blobs_snapshot(&ws.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{AccountAccess, HostKind, WorkspaceSession, remote::RemoteWorkspace};
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        DesktopAppState, WorkspaceKind,
+        cloud::{CloudBinding, DesktopCloudAccount},
+        doc_store::{PageWidth, PendingUpdates},
+        editor_host::tests::open_test_shell,
+        workbench::DesktopShellView,
+    };
+
+    fn bind_cloud_workspace(shell: &mut DesktopShellView, read_only: bool, write_fenced: bool) {
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse("https://width-ro.example").unwrap(),
+            user_id: "user-1".into(),
+        };
+        let ws_id = shell.state.store.active_workspace().id.clone();
+        shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+            WorkspaceKind::Cloud;
+        let sess = WorkspaceSession::new(
+            "remote-width",
+            "user-1",
+            1,
+            HostKind::Native,
+            "width-ro-test",
+            "https://width-ro.example",
+            1,
+        )
+        .unwrap();
+        shell
+            .cloud
+            .access
+            .insert(account.clone(), AccountAccess::Active);
+        shell.cloud.accounts.insert(
+            account.clone(),
+            DesktopCloudAccount {
+                profile: None,
+                workspaces: vec![RemoteWorkspace {
+                    id: "remote-width".into(),
+                    name: "Cloud".into(),
+                    read_only,
+                }],
+            },
+        );
+        shell.cloud.session_epochs.insert(account.clone(), 1);
+        shell
+            .cloud
+            .mounted_keys
+            .insert((account.clone(), "remote-width".into()), ws_id.clone());
+        shell.cloud.write_fenced_workspaces.clear();
+        if write_fenced {
+            shell
+                .cloud
+                .write_fenced_workspaces
+                .insert((account.clone(), "remote-width".into()));
+        }
+        shell.cloud.binding = Some(CloudBinding {
+            scope: account,
+            remote_id: "remote-width".into(),
+            shell_id: ws_id,
+            session: Arc::new(Mutex::new(sess)),
+            editor_updates: PendingUpdates::default(),
+            doc_id: None,
+            collaborators: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web_root_revision: None,
+            #[cfg(target_arch = "wasm32")]
+            web_doc_revisions: Default::default(),
+        });
+    }
+
+    #[test]
+    fn apply_doc_page_width_rejects_readonly_and_trashed_docs() {
+        for case in ["cloud-viewer", "write-fence", "trashed"] {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        let doc_id = shell
+                            .state
+                            .split
+                            .active()
+                            .active_route()
+                            .doc_id()
+                            .expect("active doc")
+                            .to_owned();
+                        // Baseline: writable doc accepts width update.
+                        shell.apply_doc_page_width(&doc_id, PageWidth::Full, cx);
+                        assert_eq!(
+                            shell
+                                .state
+                                .store
+                                .get_doc(&doc_id)
+                                .and_then(|d| d.meta.page_width),
+                            Some(PageWidth::Full),
+                            "{case}: baseline writable update should apply"
+                        );
+
+                        match case {
+                            "cloud-viewer" => {
+                                bind_cloud_workspace(shell, true, false);
+                                assert!(shell.is_workspace_readonly());
+                            }
+                            "write-fence" => {
+                                bind_cloud_workspace(shell, false, true);
+                                assert!(shell.is_workspace_readonly());
+                            }
+                            "trashed" => {
+                                let now = shell.state.logical_clock_ms;
+                                assert!(shell.state.store.trash_doc(&doc_id, now));
+                            }
+                            _ => unreachable!(),
+                        }
+
+                        shell.apply_doc_page_width(&doc_id, PageWidth::Standard, cx);
+                        assert_eq!(
+                            shell
+                                .state
+                                .store
+                                .get_doc(&doc_id)
+                                .and_then(|d| d.meta.page_width),
+                            Some(PageWidth::Full),
+                            "{case}: read-only/trashed doc must reject page width mutation"
+                        );
+                    })
+                    .unwrap();
+            });
+        }
     }
 }
