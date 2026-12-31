@@ -2300,9 +2300,9 @@ mod code_more_menu_measured_anchor {
             session.settle()
         };
 
-        // 1. Copy / Collapse code / Caption / More tooltips.
+        // 1. Copy code / Collapse code / Caption / More tooltips.
         for (suffix, expected) in [
-            ("copy", "Copy"),
+            ("copy", "Copy code"),
             ("collapse", "Collapse code"),
             ("caption_btn", "Caption"),
             ("more", "More"),
@@ -2365,7 +2365,7 @@ mod code_more_menu_measured_anchor {
             element(&copy_hovered, "overlay.toolbar_tooltip")
                 .text
                 .as_deref(),
-            Some("Copy")
+            Some("Copy code")
         );
         session.overlay(OverlayEvent::OpenCodeLangPicker(code_id.into()));
         let lang_open = session.settle();
@@ -2429,7 +2429,7 @@ mod code_more_menu_measured_anchor {
         let bar_frame = rtl.settle();
 
         for (suffix, expected) in [
-            ("copy", "Copy"),
+            ("copy", "Copy code"),
             ("collapse", "Collapse code"),
             ("caption_btn", "Caption"),
             ("more", "More"),
@@ -2529,14 +2529,14 @@ mod code_more_menu_measured_anchor {
             "stale Copied tooltip must clear once copied timer expires"
         );
 
-        // Re-hovering shows "Copy" again.
+        // Re-hovering shows "Copy code" again.
         session.pointer(cx_pt + 1.0, cy_pt, false);
         let refreshed_frame = session.settle();
         assert_eq!(
             element(&refreshed_frame, "overlay.toolbar_tooltip")
                 .text
                 .as_deref(),
-            Some("Copy")
+            Some("Copy code")
         );
     }
 
@@ -2628,9 +2628,9 @@ mod code_more_menu_measured_anchor {
                 session.settle()
             };
 
-            // 1. Desktop hover on Copy / Caption / More buttons shows localized tooltips inside viewport.
+            // 1. Desktop hover on Copy code / Caption / More buttons shows localized tooltips inside viewport.
             for (id, expected) in [
-                ("page.block.code-1.toolbar.copy", "Copy"),
+                ("page.block.code-1.toolbar.copy", "Copy code"),
                 ("page.block.code-1.toolbar.caption_btn", "Caption"),
                 ("page.block.code-1.toolbar.more", "More"),
             ] {
@@ -2770,7 +2770,7 @@ mod code_more_menu_measured_anchor {
             let ro_tip = hover_btn(&ro_bar, "page.block.code-1.toolbar.copy");
             assert_eq!(
                 element(&ro_tip, "overlay.toolbar_tooltip").text.as_deref(),
-                Some("Copy")
+                Some("Copy code")
             );
 
             // 7. Touch modality suppresses Active Note code toolbar tooltips.

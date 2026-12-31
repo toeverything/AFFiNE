@@ -1,6 +1,16 @@
 use super::*;
 use blocksuite_editor::i18n::Key;
 
+/// Match a BMP file header (`BM` + valid DIB header size including 64-byte `OS22XBITMAPHEADER`).
+pub(crate) fn is_bmp_header(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"BM") || bytes.len() < 18 {
+        return false;
+    }
+    let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+    matches!(dib_size, 12 | 16 | 40 | 52 | 56 | 64 | 108 | 124)
+        && bytes.len() >= 14 + dib_size as usize
+}
+
 pub(super) fn sniff_image_mime_and_ext(bytes: &[u8]) -> (&'static str, &'static str) {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         ("image/png", "png")
@@ -10,7 +20,7 @@ pub(super) fn sniff_image_mime_and_ext(bytes: &[u8]) -> (&'static str, &'static 
         ("image/gif", "gif")
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         ("image/webp", "webp")
-    } else if bytes.starts_with(b"BM") {
+    } else if is_bmp_header(bytes) {
         ("image/bmp", "bmp")
     } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
         ("image/tiff", "tiff")
@@ -500,6 +510,64 @@ impl PlaygroundView {
                 true
             }
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bmp_header_sniffer_accepts_all_valid_dib_sizes_including_os22x_64_and_rejects_plain_text() {
+        let make_bmp = |dib_size: u32, total_len: usize| {
+            let mut bytes = vec![0u8; total_len];
+            bytes[0..2].copy_from_slice(b"BM");
+            if total_len >= 18 {
+                bytes[14..18].copy_from_slice(&dib_size.to_le_bytes());
+            }
+            bytes
+        };
+
+        for dib_size in [12u32, 16, 40, 52, 56, 64, 108, 124] {
+            let valid = make_bmp(dib_size, 14 + dib_size as usize);
+            assert!(is_bmp_header(&valid), "DIB size {dib_size} must be valid");
+            assert_eq!(
+                sniff_image_mime_and_ext(&valid),
+                ("image/bmp", "bmp"),
+                "DIB size {dib_size}"
+            );
+
+            let truncated = make_bmp(dib_size, 14 + dib_size as usize - 1);
+            assert!(
+                !is_bmp_header(&truncated),
+                "truncated DIB size {dib_size} must be rejected"
+            );
+            assert_eq!(
+                sniff_image_mime_and_ext(&truncated),
+                ("image/png", "png"),
+                "truncated DIB size {dib_size}"
+            );
+        }
+
+        for (label, bytes) in [
+            ("short BM text", b"BMhello".as_slice()),
+            (
+                "long BM text",
+                b"BMfakebmpdata-plain-text-payload-long-enough-to-exceed-18-bytes",
+            ),
+            ("invalid DIB 0", &make_bmp(0, 64)),
+            ("invalid DIB 20", &make_bmp(20, 64)),
+            ("invalid DIB 63", &make_bmp(63, 128)),
+            ("invalid DIB 65", &make_bmp(65, 128)),
+            ("invalid DIB 256", &make_bmp(256, 300)),
+        ] {
+            assert!(!is_bmp_header(bytes), "{label} must be rejected");
+            assert_eq!(
+                sniff_image_mime_and_ext(bytes),
+                ("image/png", "png"),
+                "{label}"
+            );
         }
     }
 }

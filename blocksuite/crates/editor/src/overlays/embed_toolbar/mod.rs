@@ -151,9 +151,15 @@ impl Overlays {
                 !caption.is_empty(),
                 false,
             ),
-            BlockContent::ExternalEmbed { url, caption, .. } => (
+            BlockContent::ExternalEmbed {
+                kind, url, caption, ..
+            } => (
                 "external",
-                hostname_preview(url),
+                if *kind == ExternalEmbedKind::Iframe {
+                    String::new()
+                } else {
+                    hostname_preview(url)
+                },
                 None,
                 !caption.is_empty(),
                 false,
@@ -204,14 +210,23 @@ impl Overlays {
         };
         let sep_w = TOOLBAR_SEP_SLOT;
 
+        let is_iframe_open = matches!(
+            &node.content,
+            BlockContent::ExternalEmbed {
+                kind: ExternalEmbedKind::Iframe,
+                url,
+                ..
+            } if !url.trim().is_empty()
+        );
         let desktop_open_menu = super::link_popup::desktop_open_menu_active(self, scene);
-        let hide_open =
-            kind_tag == "external" || (kind_tag == "synced" && scene.screen_transform.is_some());
+        let hide_open = (kind_tag == "external" && !is_iframe_open)
+            || (kind_tag == "synced" && scene.screen_transform.is_some());
         let raw_view_open = matches!(
             &self.block_submenu,
             Some(BlockToolbarSubmenu::EmbedView(id)) if id == block_id
         );
         let open_menu_open = !hide_open
+            && !is_iframe_open
             && desktop_open_menu
             && raw_view_open
             && super::link_popup::embed_open_menu_flag(self, block_id);
@@ -256,6 +271,8 @@ impl Overlays {
         };
         let open_w = if hide_open {
             0.0
+        } else if is_iframe_open {
+            btn
         } else if desktop_open_menu {
             OpenTarget::Doc.split_width()
         } else {
@@ -316,7 +333,7 @@ impl Overlays {
         let (_, allow_split, _) = super::link_popup::desktop_open_items_available(self, scene);
         let split_probe =
             open_menu_open.then(|| super::link_popup::viewport_split_probe(self, allow_split));
-        let open_btn_measure = (open_w > 0.0 && desktop_open_menu)
+        let open_btn_measure = (open_w > 0.0 && !is_iframe_open && desktop_open_menu)
             .then(|| self.toolbar_bounds.measure("embed-tb-open", open_menu_open));
         let embed_same_doc = target_page_id.is_some_and(|page_id| {
             super::link_popup::is_same_open_doc(scene, page_id, target_mode)
@@ -344,13 +361,32 @@ impl Overlays {
         let mut cursor_x = rect.x + TOOLBAR_CHROME_BORDER + TOOLBAR_CHROME_PX;
 
         if open_w > 0.0 {
-            let el = Self::render_embed_open_button(
-                &menu_ctx,
-                embed_same_doc,
-                open_menu_open,
-                open_btn_measure,
-                cx,
-            );
+            let el = if is_iframe_open {
+                toolbar_icon_button(
+                    "embed-tb-open",
+                    ui::snap_id!("overlay.embed_toolbar.open"),
+                    ui::snap_id!("overlay.embed_toolbar"),
+                    Key::EditorEmbedToolbarOriginal.t(scene.locale),
+                    FlowRect::new(cursor_x, btn_y, btn, btn),
+                    false,
+                    true,
+                    chrome_icon(ChromeIcon::OpenInNew, TOOLBAR_CHROME_ICON, palette.icon),
+                    OverlayEvent::EmbedToolbarAction {
+                        block_id: block_id.to_string(),
+                        action: EmbedToolbarAction::Open,
+                    },
+                    palette,
+                    cx,
+                )
+            } else {
+                Self::render_embed_open_button(
+                    &menu_ctx,
+                    embed_same_doc,
+                    open_menu_open,
+                    open_btn_measure,
+                    cx,
+                )
+            };
             groups.push(vec![el]);
             cursor_x += open_w + group_gap + sep_w + group_gap;
         }

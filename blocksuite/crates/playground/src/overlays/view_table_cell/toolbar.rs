@@ -877,6 +877,7 @@ mod tests {
         // any active tooltip immediately.
         for (block_id, button_id, expected_label) in [
             ("c1", "overlay.callout_toolbar.color", "Background Color"),
+            ("c1", "overlay.callout_toolbar.icon", "Change Icon"),
             ("b1", "overlay.bookmark_toolbar.caption", "Caption"),
         ] {
             session.overlay(OverlayEvent::SelectBlock(block_id.into()));
@@ -898,6 +899,120 @@ mod tests {
                 "hiding {block_id} toolbar must not leave a ghost tooltip"
             );
         }
+
+        // Opening the Callout icon picker suppresses the hover tooltip without ghosting.
+        session.overlay(OverlayEvent::SelectBlock("c1".into()));
+        let selected = session.settle();
+        let icon_b = element(&selected, "overlay.callout_toolbar.icon").bounds;
+        session.pointer(
+            icon_b.x + icon_b.width * 0.5,
+            icon_b.y + icon_b.height * 0.5,
+            false,
+        );
+        assert_eq!(
+            element(&session.frame(), "overlay.toolbar_tooltip")
+                .text
+                .as_deref(),
+            Some("Change Icon")
+        );
+        session.click(&selected, "overlay.callout_toolbar.icon");
+        let picker_open = session.settle();
+        assert!(
+            picker_open
+                .elements
+                .contains_key("overlay.callout_icon_picker")
+        );
+        assert!(
+            !picker_open.elements.contains_key("overlay.toolbar_tooltip"),
+            "opening callout icon picker must clear hover tooltip"
+        );
+        session.key("escape");
+        let _ = session.settle();
+
+        // EmbedIframe toolbar: non-empty URL exposes OpenInNew `Original` button with desktop
+        // hover tooltip, suppressed while submenu open or on touch; empty URL omits it.
+        let iframe_session = open_doc(PlaygroundOptions::default(), |state| {
+            let page = state.workspace.page_mut(HOME_PAGE_ID).unwrap();
+            page.add_block(
+                "iframe-with-url",
+                BlockSpec::ExternalEmbed {
+                    kind: blocksuite_playground_doc::read::ExternalEmbedKind::Iframe,
+                    url: "https://example.com/embed".into(),
+                    title: None,
+                    description: None,
+                    html: None,
+                    caption: String::new(),
+                },
+                Some("n"),
+                None,
+                3,
+            )
+            .unwrap();
+            page.add_block(
+                "iframe-empty",
+                BlockSpec::ExternalEmbed {
+                    kind: blocksuite_playground_doc::read::ExternalEmbedKind::Iframe,
+                    url: String::new(),
+                    title: None,
+                    description: None,
+                    html: None,
+                    caption: String::new(),
+                },
+                Some("n"),
+                None,
+                4,
+            )
+            .unwrap();
+        });
+        iframe_session.overlay(OverlayEvent::SelectBlock("iframe-empty".into()));
+        let empty_bar = iframe_session.settle();
+        assert!(empty_bar.elements.contains_key("overlay.embed_toolbar"));
+        assert!(
+            !empty_bar
+                .elements
+                .contains_key("overlay.embed_toolbar.open"),
+            "empty iframe URL must omit Original button"
+        );
+
+        iframe_session.overlay(OverlayEvent::SelectBlock("iframe-with-url".into()));
+        let iframe_bar = iframe_session.settle();
+        let open_b = element(&iframe_bar, "overlay.embed_toolbar.open").bounds;
+        iframe_session.pointer(
+            open_b.x + open_b.width * 0.5,
+            open_b.y + open_b.height * 0.5,
+            false,
+        );
+        let iframe_tip = iframe_session.frame();
+        assert_eq!(
+            element(&iframe_tip, "overlay.toolbar_tooltip")
+                .text
+                .as_deref(),
+            Some("Original")
+        );
+        iframe_session.click(&iframe_bar, "overlay.embed_toolbar.more");
+        let more_open = iframe_session.settle();
+        assert!(
+            !more_open.elements.contains_key("overlay.toolbar_tooltip"),
+            "opening embed More menu must suppress Original tooltip"
+        );
+        iframe_session.key("escape");
+        let _ = iframe_session.settle();
+        iframe_session.view(|v, cx| {
+            v.pointer_kind = crate::PointerKind::Touch;
+            cx.notify();
+        });
+        iframe_session.pointer(
+            open_b.x + open_b.width * 0.5,
+            open_b.y + open_b.height * 0.5,
+            false,
+        );
+        assert!(
+            !iframe_session
+                .frame()
+                .elements
+                .contains_key("overlay.toolbar_tooltip"),
+            "touch modality must suppress embed Original tooltip"
+        );
     }
 
     #[test]

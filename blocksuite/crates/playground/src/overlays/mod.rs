@@ -15,6 +15,7 @@ mod view_code_toolbar;
 mod view_context_menu;
 mod view_edits;
 mod view_embed_controls;
+pub(crate) use view_embed_controls::is_bmp_header;
 mod view_embed_toolbar;
 mod view_format_bar;
 mod view_link_popup;
@@ -2343,7 +2344,7 @@ mod tests {
         assert_no_violations(&hovered, "code hovered");
         let copy = element(&hovered, "page.block.showcase-code.copy");
         let more = element(&hovered, "page.block.showcase-code.more");
-        assert_eq!(copy.text.as_deref(), Some("Copy"));
+        assert_eq!(copy.text.as_deref(), Some("Copy code"));
         assert!(copy.interactive);
         assert_eq!((copy.bounds.width, copy.bounds.height), (28.0, 28.0));
         assert_eq!(more.bounds.right(), code.right() - 20.0);

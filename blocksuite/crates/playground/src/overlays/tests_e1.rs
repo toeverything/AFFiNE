@@ -300,7 +300,7 @@ mod tests {
             element(&reverted, &format!("page.block.{code_id}.copy"))
                 .text
                 .as_deref(),
-            Some("Copy")
+            Some("Copy code")
         );
 
         // 2. Link popup on desktop caret: Open / Edit / Copy / Unlink without stealing focus.

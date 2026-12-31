@@ -565,7 +565,7 @@ impl Overlays {
         let copy_label = if copied {
             Key::EditorCommonCopied
         } else {
-            Key::EditorCommonCopy
+            Key::EditorCodeToolbarCopyCode
         }
         .t(scene.locale);
         let copy_glyph = if copied {

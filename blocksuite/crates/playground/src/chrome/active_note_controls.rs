@@ -225,7 +225,7 @@ impl PlaygroundView {
         let copy_label = if copied {
             Key::EditorCommonCopied
         } else {
-            Key::EditorCommonCopy
+            Key::EditorCodeToolbarCopyCode
         }
         .t(self.locale);
         let mut copy_btn = div()

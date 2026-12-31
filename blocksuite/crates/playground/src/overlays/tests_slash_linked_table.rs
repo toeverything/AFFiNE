@@ -2056,6 +2056,44 @@ mod tests {
             assert_eq!(entry.description(&context), date, "{id}");
             assert_eq!(entry.icon(), icon, "{id}");
         }
+        // Embed item descriptions match Web 0.27.5.
+        for (id, expected_desc) in [
+            ("embed_iframe", "For Google Drive, and more."),
+            ("embed_github", "Link to a GitHub repository."),
+            ("embed_figma", "Embed a Figma document."),
+            ("embed_loom", "Embed a Loom video."),
+        ] {
+            let entry = entries.iter().find(|entry| entry.id() == id).unwrap();
+            assert_eq!(entry.description(&context), expected_desc, "{id}");
+        }
+        // Programmatic `OpenSlashMenu` also populates the local calendar clock for Date subtitles.
+        session.overlay(OverlayEvent::CloseSlashMenu);
+        session.overlay(OverlayEvent::OpenSlashMenu {
+            block_id: block.to_string(),
+            utf16_offset: 0,
+        });
+        let _ = session.frame();
+        let open_ctx = session
+            .app
+            .update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, _, _| {
+                        v.overlays().slash_menu().map(|menu| menu.context.clone())
+                    })
+                    .unwrap()
+            })
+            .expect("OpenSlashMenu opens the Slash menu");
+        let open_entries = slash_entries_in_context("", true, true, true, open_ctx.clone());
+        for (id, date) in [
+            ("date_today", "2026-03-09"),
+            ("date_tomorrow", "2026-03-10"),
+            ("date_yesterday", "2026-03-08"),
+            ("date_now", "2026-03-09 12:00"),
+        ] {
+            let entry = open_entries.iter().find(|entry| entry.id() == id).unwrap();
+            assert_eq!(entry.description(&open_ctx), date, "OpenSlashMenu {id}");
+        }
         // The showcase frame and group follow `Mind Map` in `Edgeless Element`.
         let edgeless: Vec<&str> = entries
             .iter()

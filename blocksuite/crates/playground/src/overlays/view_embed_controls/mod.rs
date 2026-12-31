@@ -14,6 +14,7 @@ pub(super) use super::{
     AttachmentToolbarAction, BlockMenuAction, DocEdit, ImageResizeSide, ImageToolbarAction,
     InlineTargetEnd, OverlayEvent, external_drop::attachment_spec, find_parent, sha256_base64url,
 };
+pub(crate) use media_insert::is_bmp_header;
 use media_insert::sniff_image_mime_and_ext;
 
 impl PlaygroundView {

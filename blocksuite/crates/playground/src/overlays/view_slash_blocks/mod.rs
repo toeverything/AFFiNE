@@ -53,7 +53,11 @@ impl PlaygroundView {
         Some((slash_offset, !query.is_empty()))
     }
 
-    fn slash_context_for_block(&self, block_id: &str, cx: &Context<Self>) -> SlashContext {
+    pub(super) fn slash_context_for_block(
+        &self,
+        block_id: &str,
+        cx: &Context<Self>,
+    ) -> SlashContext {
         let calendar_now = Some(self.local_calendar_now(cx));
         let in_edgeless_canvas = self.mode == crate::PlaygroundMode::Edgeless;
         let flatten_submenus = self.is_touch_host() || self.form_factor.is_touch_form_factor();

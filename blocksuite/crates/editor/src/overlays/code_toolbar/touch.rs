@@ -317,7 +317,7 @@ impl Overlays {
             if copied {
                 Key::EditorCommonCopied
             } else {
-                Key::EditorCommonCopy
+                Key::EditorCodeToolbarCopyCode
             }
             .t(scene.locale),
             OverlayEvent::CopyCode(block_id.to_string()),

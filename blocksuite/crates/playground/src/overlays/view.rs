@@ -282,6 +282,10 @@ impl PlaygroundView {
         }
         let now_ms = self.now_ms(cx);
         let direction = window.layout_direction();
+        let open_slash_block = match &event {
+            OverlayEvent::OpenSlashMenu { block_id, .. } => Some(block_id.clone()),
+            _ => None,
+        };
         let capture_equation = matches!(
             event,
             OverlayEvent::OpenEquationEditor { .. }
@@ -306,6 +310,12 @@ impl PlaygroundView {
                 None => self.overlays.handle(event, None, now_ms),
             }
         };
+        if let Some(block_id) = open_slash_block
+            && self.overlays.slash_menu().is_some()
+        {
+            self.overlays
+                .set_slash_context(self.slash_context_for_block(&block_id, cx));
+        }
         if capture_equation {
             self.capture_equation_snapshot();
         }

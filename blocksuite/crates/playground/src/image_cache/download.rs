@@ -35,7 +35,7 @@ fn image_ext_and_mime(bytes: &[u8]) -> (&'static str, &'static str) {
         ("gif", "image/gif")
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         ("webp", "image/webp")
-    } else if bytes.starts_with(b"BM") {
+    } else if crate::overlays::is_bmp_header(bytes) {
         ("bmp", "image/bmp")
     } else {
         ("bin", "application/octet-stream")
@@ -204,5 +204,23 @@ impl PlaygroundView {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_ext_and_mime_accepts_bmp_dib_64_and_rejects_plain_text_bm() {
+        let mut bmp64 = vec![0u8; 14 + 64];
+        bmp64[0..2].copy_from_slice(b"BM");
+        bmp64[14..18].copy_from_slice(&64u32.to_le_bytes());
+        assert_eq!(image_ext_and_mime(&bmp64), ("bmp", "image/bmp"));
+
+        assert_eq!(
+            image_ext_and_mime(b"BMplain-text-not-a-bitmap-header"),
+            ("bin", "application/octet-stream")
+        );
     }
 }

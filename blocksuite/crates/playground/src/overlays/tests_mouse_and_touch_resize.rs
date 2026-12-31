@@ -362,9 +362,10 @@ fn touch_image_toolbar_and_corner_handle_resize_plus_banner_and_bmp() {
                             v.page_snapshot().unwrap().block(&banner_id).is_some(),
                             "missing blob must leave affine:image intact"
                         );
-                        v.state
-                            .blobs
-                            .insert(src, std::sync::Arc::new(b"BMfakebmpdata".to_vec()));
+                        let mut bmp_bytes = vec![0u8; 54];
+                        bmp_bytes[0..2].copy_from_slice(b"BM");
+                        bmp_bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+                        v.state.blobs.insert(src, std::sync::Arc::new(bmp_bytes));
                         v.dispatch_overlay(
                             OverlayEvent::ImageToolbarAction {
                                 block_id: banner_id.clone(),
