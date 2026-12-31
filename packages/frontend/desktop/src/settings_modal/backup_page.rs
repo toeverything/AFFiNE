@@ -170,8 +170,12 @@ pub(super) fn display_name(item: &ArchivedWorkspace, locale: Locale) -> String {
     }
 }
 
-fn archive_date(ms: i64, zone: Option<&LocalZone>) -> String {
-    backup_format::format_archived_at_with_offset(ms, zone.map_or(0, |z| z.offset_minutes(ms)))
+fn archive_date(ms: i64, zone: Option<&LocalZone>, locale: Locale) -> (String, String) {
+    backup_format::format_archived_at_with_offset(
+        ms,
+        zone.map_or(0, |z| z.offset_minutes(ms)),
+        locale,
+    )
 }
 
 pub(super) fn row(gap: f32) -> Div {
@@ -613,7 +617,7 @@ impl SettingsModal {
                 .skip(panel.page * PAGE_SIZE)
                 .take(PAGE_SIZE)
                 .map(|item| {
-                    let date = archive_date(item.archived_at_ms, panel.local_zone.as_ref());
+                    let date = archive_date(item.archived_at_ms, panel.local_zone.as_ref(), locale);
                     (item.clone(), date)
                 })
                 .collect::<Vec<_>>();

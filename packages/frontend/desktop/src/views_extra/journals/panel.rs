@@ -426,7 +426,10 @@ pub(super) fn journal_panel(
                     .text_size(px(14.0))
                     .text_color(palette.text_secondary)
                     .hover(move |style| style.bg(palette.hover_color))
-                    .child(affine_i18n::shell_journal_more_articles(locale, &more))
+                    .child(affine_i18n::shell_journal_more_articles(
+                        locale,
+                        more as u64,
+                    ))
                     .on_click({
                         let state = state.clone();
                         move |_, _, app| {

@@ -274,9 +274,14 @@ pub(super) fn render_journal_template_setting(
                 }),
             );
         }
+        let placement = if window.layout_direction().is_rtl() {
+            OverlayPlacement::End
+        } else {
+            OverlayPlacement::Start
+        };
         root = root.child(menu_popover(
             bounds,
-            OverlayPlacement::Start,
+            placement,
             menu,
             focus,
             move |_, app| {
@@ -306,93 +311,109 @@ mod tests {
 
     #[test]
     fn unset_journal_template_renders_icon_only_without_placeholder_label() {
-        let platform = HeadlessPlatform::new(1280, 800, 1.0);
-        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
-        let handle = app.update(|cx| {
-            register_desktop_fonts(cx).expect("desktop fonts");
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.0), px(0.0)),
-                        size(px(1280.0), px(800.0)),
-                    ))),
-                    ..WindowOptions::default()
-                },
-                |_, cx| {
-                    cx.new(|cx| {
-                        let mut state =
-                            DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
-                        state.open_doc_in_active_pane("doc-sync");
-                        state.split.active_mut().set_mode(DocViewMode::Page);
-                        state.inspector_tab = Some(DocInspectorTab::Journal);
-                        DesktopShellView::new(state, cx)
+        for (locale, direction) in [
+            (ui_i18n::Locale::En, ui::Direction::Ltr),
+            (ui_i18n::Locale::Ar, ui::Direction::Rtl),
+        ] {
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let handle = app.update(|cx| {
+                register_desktop_fonts(cx).expect("desktop fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |window, cx| {
+                        window.set_root_layout_direction(direction);
+                        cx.new(|cx| {
+                            let mut state =
+                                DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-08");
+                            state.display_language = locale.code().to_owned();
+                            state.open_doc_in_active_pane("doc-sync");
+                            state.split.active_mut().set_mode(DocViewMode::Page);
+                            state.inspector_tab = Some(DocInspectorTab::Journal);
+                            DesktopShellView::new(state, cx)
+                        })
+                    },
+                )
+                .expect("desktop window")
+            });
+            let window = platform.windows().into_iter().next().expect("window");
+            window.request_frame();
+            let trigger_bounds = app
+                .update(|cx| {
+                    handle.update(cx, |_, window, _| {
+                        let trigger = &window.frame_snapshot().elements
+                            ["desktop.inspector.journal.template_setting"];
+                        assert_eq!(
+                            trigger.text.as_deref(),
+                            Some(""),
+                            "{locale:?}: unset journal template button must not show non-JS placeholder text"
+                        );
+                        assert!(
+                            trigger.bounds.width <= 40.0,
+                            "{locale:?}: icon-only journal template button must stay compact, got {}px",
+                            trigger.bounds.width
+                        );
+                        trigger.bounds
                     })
-                },
-            )
-            .expect("desktop window")
-        });
-        let window = platform.windows().into_iter().next().expect("window");
-        window.request_frame();
-        let trigger_bounds = app
-            .update(|cx| {
-                handle.update(cx, |_, window, _| {
-                    let trigger = &window.frame_snapshot().elements
-                        ["desktop.inspector.journal.template_setting"];
-                    assert_eq!(
-                        trigger.text.as_deref(),
-                        Some(""),
-                        "unset journal template button must not show non-JS placeholder text"
+                })
+                .expect("trigger bounds");
+
+            // Opening the menu from the compact icon-only trigger must stay anchored inside
+            // the right sidebar in both LTR and RTL layouts.
+            window.simulate_click(point(
+                px(trigger_bounds.x + trigger_bounds.width / 2.0),
+                px(trigger_bounds.y + trigger_bounds.height / 2.0),
+            ));
+            window.request_frame();
+            app.update(|cx| {
+                let _ = handle.update(cx, |_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    let inspector = &elements["desktop.inspector"];
+                    let menu = &elements["desktop.inspector.journal.template_menu"];
+                    let menu_right = menu.bounds.x + menu.bounds.width;
+                    let inspector_right = inspector.bounds.x + inspector.bounds.width;
+                    assert!(
+                        menu.bounds.x >= inspector.bounds.x - 4.0,
+                        "{locale:?} ({direction:?}): template menu left edge overflows inspector: menu.x={}, inspector.x={}",
+                        menu.bounds.x,
+                        inspector.bounds.x
                     );
                     assert!(
-                        trigger.bounds.width <= 40.0,
-                        "icon-only journal template button must stay compact, got {}px",
-                        trigger.bounds.width
+                        menu_right <= inspector_right + 4.0,
+                        "{locale:?} ({direction:?}): template menu right edge overflows inspector: menu_right={menu_right}, inspector_right={inspector_right}",
                     );
-                    trigger.bounds
-                })
-            })
-            .expect("trigger bounds");
-
-        // Opening the menu from the compact icon-only trigger must stay anchored inside the right sidebar.
-        window.simulate_click(point(
-            px(trigger_bounds.x + trigger_bounds.width / 2.0),
-            px(trigger_bounds.y + trigger_bounds.height / 2.0),
-        ));
-        window.request_frame();
-        app.update(|cx| {
-            let _ = handle.update(cx, |_, window, _| {
-                let elements = &window.frame_snapshot().elements;
-                let inspector = &elements["desktop.inspector"];
-                let menu = &elements["desktop.inspector.journal.template_menu"];
-                assert!(
-                    menu.bounds.x >= inspector.bounds.x - 4.0,
-                    "template menu must remain anchored inside right sidebar: menu.x={}, inspector.x={}",
-                    menu.bounds.x,
-                    inspector.bounds.x
-                );
+                });
             });
-        });
 
-        // A dangling (deleted/missing) journal template ID must fall back to "Page not found".
-        let _ = app.update(|cx| {
-            handle.update(cx, |view, _, cx| {
-                let mut settings = view.state.store.template_settings();
-                settings.journal_template_id = Some("missing-journal-template-id".into());
-                assert!(view.state.store.set_template_settings(settings));
-                cx.notify();
-            })
-        });
-        window.request_frame();
-        app.update(|cx| {
-            let _ = handle.update(cx, |_, window, _| {
-                let trigger =
-                    &window.frame_snapshot().elements["desktop.inspector.journal.template_setting"];
-                assert_eq!(
-                    trigger.text.as_deref(),
-                    Some("Page not found"),
-                    "dangling journal template ID must fall back to Page not found"
-                );
-            });
-        });
+            if locale == ui_i18n::Locale::En {
+                // A dangling (deleted/missing) journal template ID must fall back to "Page not found".
+                let _ = app.update(|cx| {
+                    handle.update(cx, |view, _, cx| {
+                        let mut settings = view.state.store.template_settings();
+                        settings.journal_template_id = Some("missing-journal-template-id".into());
+                        assert!(view.state.store.set_template_settings(settings));
+                        cx.notify();
+                    })
+                });
+                window.request_frame();
+                app.update(|cx| {
+                    let _ = handle.update(cx, |_, window, _| {
+                        let trigger = &window.frame_snapshot().elements
+                            ["desktop.inspector.journal.template_setting"];
+                        assert_eq!(
+                            trigger.text.as_deref(),
+                            Some("Page not found"),
+                            "dangling journal template ID must fall back to Page not found"
+                        );
+                    });
+                });
+            }
+        }
     }
 }

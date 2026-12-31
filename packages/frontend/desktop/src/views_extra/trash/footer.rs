@@ -426,7 +426,7 @@ pub(super) fn confirmation(
         },
         title: Key::ShellLabelsTrashDeleteConfirmTitle.t(locale).into(),
         description: crate::locale_format::permanent_delete_description(locale, ids.len()).into(),
-        confirm_label: Key::ShellWorkbenchDelete.t(locale).into(),
+        confirm_label: Key::ShellLabelsTrashDeleteConfirmAction.t(locale).into(),
         language,
         writable,
         focus: &focus.buttons,

@@ -76,7 +76,7 @@ fn license_card(license: &WorkspaceLicense, locale: Locale, palette: DesktopPale
         || Key::CloudBillingNeverExpires.t(locale).to_owned(),
         format_day,
     );
-    let seats = affine_i18n::cloud_billing_seats_value(locale, &license.quantity);
+    let seats = affine_i18n::cloud_billing_seats_value(locale, u64::from(license.quantity));
     let mode_text = license
         .activation_mode
         .as_ref()

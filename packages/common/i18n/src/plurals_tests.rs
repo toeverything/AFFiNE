@@ -1,0 +1,174 @@
+use super::{Key, Locale};
+
+#[test]
+fn seats_import_journal_plurals_and_devices_trash_keys_match_js_0275() {
+    for (
+        locale,
+        count,
+        used,
+        billing_seats,
+        mobile_seats,
+        import_ready,
+        admin_seats,
+        ws_seats,
+        more_articles,
+    ) in [
+        (
+            Locale::En,
+            1,
+            1,
+            "1 seat",
+            "1 of 1 seat",
+            "1 account is ready to import.",
+            "1 of 1 seat used",
+            "1 of 1 seat",
+            "1 more article",
+        ),
+        (
+            Locale::En,
+            5,
+            1,
+            "5 seats",
+            "1 of 5 seats",
+            "5 accounts are ready to import.",
+            "1 of 5 seats used",
+            "1 of 5 seats",
+            "5 more articles",
+        ),
+        (
+            Locale::De,
+            1,
+            1,
+            "1 Platz",
+            "1 von 1 Platz",
+            "1 Konto kann importiert werden.",
+            "1 von 1 Platz belegt",
+            "1 von 1 Platz",
+            "1 weiterer Artikel",
+        ),
+        (
+            Locale::De,
+            5,
+            1,
+            "5 Plätze",
+            "1 von 5 Plätzen",
+            "5 Konten können importiert werden.",
+            "1 von 5 Plätzen belegt",
+            "1 von 5 Plätzen",
+            "5 weitere Artikel",
+        ),
+        (
+            Locale::Fr,
+            1,
+            1,
+            "1 place",
+            "1 sur 1 place",
+            "1 compte est prêt à être importé.",
+            "1 sur 1 place utilisée",
+            "1 sur 1 place",
+            "Encore 1 article",
+        ),
+        (
+            Locale::Fr,
+            5,
+            1,
+            "5 places",
+            "1 sur 5 places",
+            "5 comptes sont prêts à être importés.",
+            "1 sur 5 places utilisées",
+            "1 sur 5 places",
+            "Encore 5 articles",
+        ),
+        (
+            Locale::Ja,
+            1,
+            1,
+            "1 シート",
+            "1 シート中 1 シート使用",
+            "1 件のアカウントをインポートできます。",
+            "1 シート中 1 を使用中",
+            "1 / 1 シート",
+            "他1件の投稿",
+        ),
+        (
+            Locale::ZhHans,
+            1,
+            1,
+            "1 个席位",
+            "已用 1 / 1 个席位",
+            "1 个账户可以导入。",
+            "已使用 1/1 个席位",
+            "已用 1 / 1 个席位",
+            "还有 1 篇文章",
+        ),
+        (
+            Locale::ZhHk,
+            1,
+            1,
+            "1 個席位",
+            "已使用 1 / 1 個席位",
+            "1 個帳戶可以匯入。",
+            "已使用 1/1 個席位",
+            "已使用 1 / 1 個席位",
+            "還有 1 篇文章",
+        ),
+        (
+            Locale::ZhTw,
+            1,
+            1,
+            "1 個席位",
+            "已使用 1 / 1 個席位",
+            "1 個帳號可以匯入。",
+            "已使用 1/1 個席位",
+            "已使用 1 / 1 個席位",
+            "還有 1 篇文章",
+        ),
+    ] {
+        assert_eq!(
+            super::cloud_billing_seats_value(locale, count),
+            billing_seats,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::mobile_collab_members_seats(locale, count, &used),
+            mobile_seats,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::settings_admin_import_ready(locale, count),
+            import_ready,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::settings_admin_seats(locale, count, &used),
+            admin_seats,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::settings_workspace_seats(locale, count, &used),
+            ws_seats,
+            "{locale:?} {count}"
+        );
+        assert_eq!(
+            super::shell_journal_more_articles(locale, count),
+            more_articles,
+            "{locale:?} {count}"
+        );
+    }
+
+    assert_eq!(
+        Key::SettingsRowDevicesDesc.t(Locale::En),
+        "Devices with an active sign-in session"
+    );
+    assert_eq!(Key::SettingsRowDevicesLoading.t(Locale::En), "Loading…");
+    assert_eq!(Key::SettingsRowCurrent.t(Locale::En), "Current");
+    assert_eq!(
+        Key::ShellLabelsTrashDeleteConfirmAction.t(Locale::En),
+        "Delete"
+    );
+    assert_eq!(
+        Key::ShellLabelsTrashDeleteConfirmAction.t(Locale::Fr),
+        "Supprimer objet"
+    );
+    assert_eq!(Key::ShellWorkbenchDelete.t(Locale::Fr), "Supprimer");
+}

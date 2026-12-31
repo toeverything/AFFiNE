@@ -18,7 +18,7 @@ use ui_tokens::ThemeMode;
 
 use super::{
     MODAL_ID, SettingsModal,
-    controls::{FocusStops, focus_stop_named, section},
+    controls::{FocusStops, description_text, focus_stop_named, section},
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -537,7 +537,37 @@ impl SettingsModal {
             rows.push(div().flex().pt(px(4.0)).child(div().flex_1()).child(btn));
         }
 
-        section(Some(Key::SettingsRowDevices.t(locale)), rows, palette)
+        let description = Key::SettingsRowDevicesDesc.t(locale);
+        div()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(palette.border)
+            .pb(px(24.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .mb(px(16.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .line_height(px(22.0))
+                            .text_color(palette.text_secondary)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(Key::SettingsRowDevices.t(locale)),
+                    )
+                    .child(
+                        description_text(description, palette)
+                            .snapshot(
+                                ui::snap_id!("desktop.settings.account.devices.description"),
+                                Some(ui::snap_id!("{MODAL_ID}")),
+                            )
+                            .snapshot_text(description),
+                    ),
+            )
+            .child(div().flex().flex_col().gap(px(24.0)).children(rows))
     }
 
     #[allow(clippy::too_many_arguments)]

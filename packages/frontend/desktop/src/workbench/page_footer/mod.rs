@@ -602,14 +602,31 @@ fn render_backlinks_section(
     shell: &WeakEntity<DesktopShellView>,
 ) -> ui::Div {
     let total_refs: usize = links.iter().map(|item| item.excerpts.len().max(1)).sum();
-    let mut section = div().flex().flex_col().gap(px(2.0)).child(
-        div()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text_muted)
-            .py(px(2.0))
-            .child(format!("{title} · {total_refs}")),
-    );
+    let header_text = format!("{title} · {total_refs}");
+    let group_snapshot = if pane_idx == 0 {
+        ui::snap_id!("desktop.page_footer.backlinks_group")
+    } else {
+        ui::snap_id!("desktop.pane.{pane_idx}.page_footer.backlinks_group")
+    };
+    let parent_snapshot = if pane_idx == 0 {
+        ui::snap_id!("desktop.page_footer")
+    } else {
+        ui::snap_id!("desktop.pane.{pane_idx}.page_footer")
+    };
+    let mut section = div()
+        .snapshot(group_snapshot, Some(parent_snapshot))
+        .snapshot_text(header_text.clone())
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text_muted)
+                .py(px(2.0))
+                .child(header_text),
+        );
     if links.is_empty() {
         return section;
     }
@@ -642,14 +659,31 @@ fn render_outgoing_group(
     palette: DesktopPalette,
     shell: &WeakEntity<DesktopShellView>,
 ) -> ui::Div {
-    let mut section = div().flex().flex_col().gap(px(2.0)).child(
-        div()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text_muted)
-            .py(px(2.0))
-            .child(format!("{title} · {}", links.len())),
-    );
+    let header_text = format!("{title} · {}", links.len());
+    let group_snapshot = if pane_idx == 0 {
+        ui::snap_id!("desktop.page_footer.outgoing_group")
+    } else {
+        ui::snap_id!("desktop.pane.{pane_idx}.page_footer.outgoing_group")
+    };
+    let parent_snapshot = if pane_idx == 0 {
+        ui::snap_id!("desktop.page_footer")
+    } else {
+        ui::snap_id!("desktop.pane.{pane_idx}.page_footer")
+    };
+    let mut section = div()
+        .snapshot(group_snapshot, Some(parent_snapshot))
+        .snapshot_text(header_text.clone())
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text_muted)
+                .py(px(2.0))
+                .child(header_text),
+        );
     if links.is_empty() {
         return section;
     }
@@ -1184,106 +1218,124 @@ mod tests {
             .expect("desktop window")
         });
         let window = platform.windows().into_iter().next().expect("window");
-        let (doc_id, expected_empty_height) = app
+        let (empty_doc, src_doc, dst_doc) = app
             .update(|cx| {
                 handle.update(cx, |view, _, cx| {
-                    let doc_id = view.state.create_new_doc(DocMode::Page);
-                    let ws_id = view.state.store.active_workspace().id.clone();
-                    view.state.open_doc_in_active_pane(&doc_id);
-                    view.page_footer_expanded.insert((ws_id, doc_id.clone()));
-                    let palette = crate::palette_for(ThemeMode::Light);
-                    let (slot, _) = view.prepare_page_footer_slot(0, &doc_id, palette, cx);
-                    let height = f32::from_bits(slot.expect("expanded empty footer slot").key.0);
+                    let empty_doc = view.state.create_new_doc(DocMode::Page);
+                    let src_doc = view.state.create_new_doc(DocMode::Page);
+                    let dst_doc = view.state.create_new_doc(DocMode::Page);
+                    assert!(
+                        view.state
+                            .store
+                            .link_child_doc(&src_doc, &dst_doc, 1_796_688_000_000),
+                        "linking src -> dst should succeed"
+                    );
                     cx.notify();
-                    (doc_id, height)
+                    (empty_doc, src_doc, dst_doc)
                 })
             })
-            .expect("prepare footer slot");
-        window.request_frame();
+            .expect("create test docs");
 
-        // Expected height must NOT reserve 2 * LINK_ROW_HEIGHT for removed placeholder rows.
-        let heading_only_links_height =
-            COLLAPSED_HEIGHT + 16.0 + (SECTION_HEADER_HEIGHT * 2.0) + 12.0;
-        let expected_with_starter = STARTER_BAR_HEIGHT + 8.0 + heading_only_links_height;
+        let measure = |target_id: &str, expected_bl: usize, expected_out: usize| {
+            let estimated = app
+                .update(|cx| {
+                    handle.update(cx, |view, _, cx| {
+                        let ws_id = view.state.store.active_workspace().id.clone();
+                        view.state.open_doc_in_active_pane(target_id);
+                        view.page_footer_expanded
+                            .insert((ws_id, target_id.to_owned()));
+                        let palette = crate::palette_for(ThemeMode::Light);
+                        let (slot, _) = view.prepare_page_footer_slot(0, target_id, palette, cx);
+                        let height = f32::from_bits(slot.expect("expanded footer slot").key.0);
+                        cx.notify();
+                        height
+                    })
+                })
+                .expect("prepare footer slot");
+            let expected_links_height = COLLAPSED_HEIGHT
+                + 16.0
+                + (SECTION_HEADER_HEIGHT * 2.0)
+                + ((expected_bl + expected_out) as f32 * LINK_ROW_HEIGHT)
+                + 12.0;
+            let expected_with_starter = STARTER_BAR_HEIGHT + 8.0 + expected_links_height;
+            assert!(
+                (estimated - expected_links_height).abs() < 0.01
+                    || (estimated - expected_with_starter).abs() < 0.01,
+                "estimated footer height ({estimated}) for {target_id} (bl={expected_bl}, out={expected_out}) must omit placeholder rows (expected {expected_links_height} or {expected_with_starter})"
+            );
+
+            window.request_frame();
+            app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        let elements = &window.frame_snapshot().elements;
+                        assert!(
+                            elements.contains_key("desktop.page_footer"),
+                            "expected desktop.page_footer in frame snapshot"
+                        );
+                        let bl_group = &elements["desktop.page_footer.backlinks_group"];
+                        let out_group = &elements["desktop.page_footer.outgoing_group"];
+                        assert_eq!(
+                            bl_group.text.as_deref(),
+                            Some(format!("Backlinks · {expected_bl}").as_str())
+                        );
+                        assert_eq!(
+                            out_group.text.as_deref(),
+                            Some(format!("Outgoing links · {expected_out}").as_str())
+                        );
+                        if expected_bl == 0 {
+                            assert!(
+                                !elements
+                                    .keys()
+                                    .any(|k| k.starts_with("desktop.page_footer.backlink.")),
+                                "empty backlinks section must not render any link rows"
+                            );
+                            assert!(
+                                bl_group.bounds.height < SECTION_HEADER_HEIGHT + LINK_ROW_HEIGHT,
+                                "empty backlinks section height ({}) must not include a placeholder row",
+                                bl_group.bounds.height
+                            );
+                        }
+                        if expected_out == 0 {
+                            assert!(
+                                !elements
+                                    .keys()
+                                    .any(|k| k.starts_with("desktop.page_footer.outgoing.")),
+                                "empty outgoing section must not render any link rows"
+                            );
+                            assert!(
+                                out_group.bounds.height < SECTION_HEADER_HEIGHT + LINK_ROW_HEIGHT,
+                                "empty outgoing section height ({}) must not include a placeholder row",
+                                out_group.bounds.height
+                            );
+                        }
+                        (bl_group.bounds.height, out_group.bounds.height)
+                    })
+                    .expect("rendered group heights")
+            })
+        };
+
+        // 1. Both sides empty.
+        let (empty_bl_h, empty_out_h) = measure(&empty_doc, 0, 0);
+        // 2. Only Backlinks empty (src -> dst: bl == 0, out == 1).
+        let (src_bl_h, src_out_h) = measure(&src_doc, 0, 1);
         assert!(
-            (expected_empty_height - heading_only_links_height).abs() < 0.01
-                || (expected_empty_height - expected_with_starter).abs() < 0.01,
-            "empty expanded footer height ({expected_empty_height}) must omit placeholder rows for {doc_id}"
+            (src_bl_h - empty_bl_h).abs() < 1.0,
+            "backlinks-only-empty rendered height ({src_bl_h}) should match both-empty ({empty_bl_h})"
         );
-
-        app.update(|cx| {
-            let _ = handle.update(cx, |_, window, _| {
-                let elements = &window.frame_snapshot().elements;
-                assert!(
-                    elements.contains_key("desktop.page_footer"),
-                    "expected desktop.page_footer in frame snapshot"
-                );
-                assert!(
-                    !elements
-                        .keys()
-                        .any(|k| k.starts_with("desktop.page_footer.backlink.")
-                            || k.starts_with("desktop.page_footer.outgoing.")),
-                    "empty bidirectional links panel must not render any link rows"
-                );
-            });
-        });
-
-        // Single-side empty doc (either backlinks == 0 or outgoing == 0, not both):
-        // must reserve height only for actual non-empty rows, not a placeholder row on the empty side.
-        let (single_side_id, single_side_height, single_side_expected) = app
-            .update(|cx| {
-                handle.update(cx, |view, _, cx| {
-                    let candidate = view
-                        .state
-                        .store
-                        .visible_docs()
-                        .into_iter()
-                        .find_map(|doc| {
-                            if doc.trashed {
-                                return None;
-                            }
-                            let bl = view
-                                .state
-                                .store
-                                .backlinks_for(&doc.id)
-                                .iter()
-                                .filter(|m| !m.trashed)
-                                .count();
-                            let out = doc
-                                .outgoing_refs
-                                .iter()
-                                .filter(|id| {
-                                    view.state
-                                        .store
-                                        .get_doc(id)
-                                        .is_some_and(|e| !e.meta.trashed)
-                                })
-                                .count();
-                            ((bl == 0) ^ (out == 0)).then(|| (doc.id.clone(), bl, out))
-                        })
-                        .expect("showcase should contain at least one single-side-linked doc");
-                    let (target_id, bl_count, out_count) = candidate;
-                    let ws_id = view.state.store.active_workspace().id.clone();
-                    view.state.open_doc_in_active_pane(&target_id);
-                    view.page_footer_expanded.insert((ws_id, target_id.clone()));
-                    let palette = crate::palette_for(ThemeMode::Light);
-                    let (slot, _) = view.prepare_page_footer_slot(0, &target_id, palette, cx);
-                    let height = f32::from_bits(slot.expect("single-side expanded footer").key.0);
-                    let expected = COLLAPSED_HEIGHT
-                        + 16.0
-                        + (SECTION_HEADER_HEIGHT * 2.0)
-                        + ((bl_count + out_count) as f32 * LINK_ROW_HEIGHT)
-                        + 12.0;
-                    cx.notify();
-                    (target_id, height, expected)
-                })
-            })
-            .expect("single-side footer slot");
         assert!(
-            (single_side_height - single_side_expected).abs() < 0.01
-                || (single_side_height - (STARTER_BAR_HEIGHT + 8.0 + single_side_expected)).abs()
-                    < 0.01,
-            "single-side empty footer height for {single_side_id} ({single_side_height}) must equal exact non-empty rows height ({single_side_expected})"
+            src_out_h >= empty_out_h + LINK_ROW_HEIGHT - 4.0,
+            "non-empty outgoing section ({src_out_h}) should grow by one link row over empty ({empty_out_h})"
+        );
+        // 3. Only Outgoing links empty (dst <- src: bl == 1, out == 0).
+        let (dst_bl_h, dst_out_h) = measure(&dst_doc, 1, 0);
+        assert!(
+            (dst_out_h - empty_out_h).abs() < 1.0,
+            "outgoing-only-empty rendered height ({dst_out_h}) should match both-empty ({empty_out_h})"
+        );
+        assert!(
+            dst_bl_h >= empty_bl_h + LINK_ROW_HEIGHT - 4.0,
+            "non-empty backlinks section ({dst_bl_h}) should grow by one link row over empty ({empty_bl_h})"
         );
     }
 }

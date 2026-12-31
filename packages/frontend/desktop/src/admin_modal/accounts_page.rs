@@ -60,7 +60,7 @@ fn seats((used, limit): (u32, u32), locale: Locale, palette: DesktopPalette) -> 
     } else {
         (used as f32 / limit as f32).min(1.0)
     };
-    let text = affine_i18n::settings_admin_seats(locale, &used, &limit);
+    let text = affine_i18n::settings_admin_seats(locale, u64::from(limit), &used);
     div()
         .snapshot(
             ui::snap_id!("desktop.admin.accounts.seats"),

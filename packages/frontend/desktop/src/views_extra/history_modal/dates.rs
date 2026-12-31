@@ -93,6 +93,36 @@ pub(crate) fn date_time(ms: i64, offset: i32, locale: Locale) -> String {
     )
 }
 
+/// The short local date and hour:minute clock of `ms` at `offset`, matching JS `i18nTime`
+/// `{ absolute: { accuracy: 'day' } }` and `{ absolute: { accuracy: 'minute', noDate: true, noYear: true } }`.
+/// Tier-1 locales and community locales with localized backup templates (`es`, `es-AR`, `es-CL`,
+/// `ko`, `pt-BR`) use their own date/time patterns; other locales take the whole `en` format.
+pub(crate) fn short_date_and_clock(ms: i64, offset: i32, locale: Locale) -> (String, String) {
+    let locale = if locale.is_tier1()
+        || matches!(
+            locale,
+            Locale::Es | Locale::EsAr | Locale::EsCl | Locale::Ko | Locale::PtBr
+        ) {
+        locale
+    } else {
+        Locale::En
+    };
+    let local = local_time(ms, offset);
+    let (year, month, day) = blocksuite_editor::block_flow::civil_from_days(local.day);
+    let zero = ClockStyle::of(locale).zero;
+    let year = u32::try_from(year).map_or_else(
+        |_| year.to_string(),
+        |year| localized_number(year, false, zero),
+    );
+    let date = affine_i18n::shell_calendar_date(
+        locale,
+        &MONTHS[month as usize - 1].t(locale),
+        &localized_number(day, false, zero),
+        &year,
+    );
+    (date, local.clock(locale))
+}
+
 pub(super) fn day_label(day: i64, today: Option<i64>, locale: Locale) -> String {
     match today.map(|today| day - today) {
         Some(0) => Key::DocHistoryDatesToday.t(locale).to_owned(),
@@ -156,11 +186,13 @@ impl ClockStyle {
             | Locale::Hi
             | Locale::Ur
             | Locale::Hu => (12, false, '0'),
-            Locale::Ja | Locale::Es | Locale::EsAr | Locale::EsCl | Locale::Ca => (23, false, '0'),
+            Locale::Ja | Locale::Es | Locale::Ca => (23, false, '0'),
             Locale::Fa => (23, false, '\u{06f0}'),
             Locale::ZhHans
             | Locale::De
             | Locale::Fr
+            | Locale::EsAr
+            | Locale::EsCl
             | Locale::PtBr
             | Locale::Ru
             | Locale::Pl

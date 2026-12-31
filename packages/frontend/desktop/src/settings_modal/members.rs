@@ -117,8 +117,7 @@ impl SettingsModal {
             },
             |caps| match caps.seat_limit {
                 Some(limit) => {
-                    let count = caps.member_count.to_string();
-                    affine_i18n::settings_workspace_seats(locale, &count, &limit)
+                    affine_i18n::settings_workspace_seats(locale, limit as u64, &caps.member_count)
                 }
                 None => {
                     affine_i18n::settings_workspace_member_count(locale, caps.member_count as u64)

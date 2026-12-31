@@ -392,7 +392,7 @@ fn form(
             }
             if !users.is_empty() {
                 body.push(line(
-                    affine_i18n::settings_admin_import_ready(locale, &users.len()),
+                    affine_i18n::settings_admin_import_ready(locale, users.len() as u64),
                     palette.text_primary,
                 ));
             }

@@ -19,4 +19,6 @@ pub use catalog::*;
 pub use ui_i18n::{Locale, Plural};
 
 #[cfg(test)]
+mod plurals_tests;
+#[cfg(test)]
 mod tests;
