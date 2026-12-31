@@ -3,7 +3,7 @@ mod thread;
 
 use std::{cmp::Reverse, rc::Rc};
 
-use affine_client::remote::{Comment, CommentDraftTarget, CommentEntry};
+use affine_client::remote::{Comment, CommentDraftTarget, CommentEntry, comment_mentions_user};
 use affine_i18n::Key;
 use ui::{
     AnyElement, App, AppContext as _, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -40,15 +40,19 @@ fn authored_by(entry: &CommentEntry, user: &str) -> bool {
         .is_some_and(|author| author.id == user)
 }
 
+pub(super) fn involves_user(entry: &CommentEntry, user: &str) -> bool {
+    authored_by(entry, user) || comment_mentions_user(&entry.content, user)
+}
+
 impl Filters {
     fn shows(self, row: &Comment, user: Option<&str>, mode: &str) -> bool {
         (self.resolved || !row.resolved)
             && user.is_none_or(|user| {
-                authored_by(&row.entry, user)
+                involves_user(&row.entry, user)
                     || row
                         .replies
                         .iter()
-                        .any(|reply| authored_by(&reply.entry, user))
+                        .any(|reply| involves_user(&reply.entry, user))
             })
             && (!self.mode
                 || row.entry.content["mode"]
@@ -801,5 +805,171 @@ mod tests {
             desktop.update(|shell, _, _| shell.cloud.comments.pending_delete.clone()),
             Some(("reply-own".into(), Some(THREAD.into())))
         );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn only_my_replies_filter_matches_authored_and_mentioned_roots_and_replies() {
+        use affine_client::remote::{CommentAuthor, Reply};
+        use serde_json::json;
+
+        use super::super::comments_tests::{Desktop, DiscussionPorts, TIME};
+
+        let make_entry = |id: &str, author_id: &str, text: &str, mention: Option<&str>, ts: i64| {
+            let mut ops = vec![json!({ "insert": text })];
+            if let Some(member) = mention {
+                ops.push(json!({
+                    "insert": " ",
+                    "attributes": { "mention": { "member": member } }
+                }));
+            }
+            CommentEntry {
+                id: id.into(),
+                author: Some(CommentAuthor {
+                    id: author_id.into(),
+                    name: author_id.into(),
+                    avatar_url: None,
+                }),
+                content: json!({
+                    "mode": "page",
+                    "snapshot": {
+                        "type": "page",
+                        "blocks": {
+                            "type": "block", "id": "root", "flavour": "affine:page", "version": 2,
+                            "props": { "title": { "delta": [] } },
+                            "children": [{
+                                "type": "block", "id": "note", "flavour": "affine:note", "version": 1,
+                                "props": { "displayMode": "both" },
+                                "children": [{
+                                    "type": "block", "id": "p", "flavour": "affine:paragraph", "version": 1,
+                                    "props": { "type": "text", "text": { "delta": ops } },
+                                    "children": []
+                                }]
+                            }]
+                        }
+                    }
+                }),
+                created_at_ms: ts,
+                updated_at_ms: ts,
+            }
+        };
+
+        let threads = vec![
+            Comment {
+                entry: make_entry("t-authored", "lin", "My thread", None, TIME),
+                resolved: false,
+                replies: vec![
+                    Reply {
+                        entry: make_entry(
+                            "r-authored-other",
+                            "alex",
+                            "Other reply",
+                            None,
+                            TIME + 1,
+                        ),
+                        comment_id: "t-authored".into(),
+                    },
+                    Reply {
+                        entry: make_entry(
+                            "r-authored-mention",
+                            "alex",
+                            "Ping",
+                            Some("lin"),
+                            TIME + 2,
+                        ),
+                        comment_id: "t-authored".into(),
+                    },
+                ],
+            },
+            Comment {
+                entry: make_entry(
+                    "t-root-mention",
+                    "alex",
+                    "Root ping",
+                    Some("lin"),
+                    TIME - 10,
+                ),
+                resolved: false,
+                replies: vec![Reply {
+                    entry: make_entry("r-root-other", "sam", "Side note", None, TIME - 9),
+                    comment_id: "t-root-mention".into(),
+                }],
+            },
+            Comment {
+                entry: make_entry("t-reply-mention", "alex", "Other root", None, TIME - 20),
+                resolved: false,
+                replies: vec![
+                    Reply {
+                        entry: make_entry("r-reply-other", "sam", "Unrelated", None, TIME - 19),
+                        comment_id: "t-reply-mention".into(),
+                    },
+                    Reply {
+                        entry: make_entry(
+                            "r-reply-ping",
+                            "sam",
+                            "Reply ping",
+                            Some("lin"),
+                            TIME - 18,
+                        ),
+                        comment_id: "t-reply-mention".into(),
+                    },
+                ],
+            },
+            Comment {
+                entry: make_entry(
+                    "t-unrelated",
+                    "alex",
+                    "Unrelated root",
+                    Some("kai"),
+                    TIME - 30,
+                ),
+                resolved: false,
+                replies: vec![Reply {
+                    entry: make_entry(
+                        "r-unrelated",
+                        "sam",
+                        "Also unrelated",
+                        Some("kai"),
+                        TIME - 29,
+                    ),
+                    comment_id: "t-unrelated".into(),
+                }],
+            },
+        ];
+
+        let desktop = Desktop::open_with(
+            ui_tokens::ThemeMode::Light,
+            DiscussionPorts {
+                threads: Some(threads),
+                ..Default::default()
+            },
+            Box::new(DiscussionPorts::default()),
+        );
+        // Before enabling filter, all 4 threads are visible.
+        for id in [
+            "desktop.comments.thread.t-authored",
+            "desktop.comments.thread.t-root-mention",
+            "desktop.comments.thread.t-reply-mention",
+            "desktop.comments.thread.t-unrelated",
+        ] {
+            assert!(desktop.has(id), "expected {id} before filter");
+        }
+
+        // Toggle "Only my replies & mentions".
+        desktop.click("desktop.comments.filter");
+        desktop.click("desktop.comments.filter.mine");
+
+        // Authored, root-mention, and reply-mention threads stay visible; unrelated is hidden.
+        assert!(desktop.has("desktop.comments.thread.t-authored"));
+        assert!(desktop.has("desktop.comments.thread.t-root-mention"));
+        assert!(desktop.has("desktop.comments.thread.t-reply-mention"));
+        assert!(!desktop.has("desktop.comments.thread.t-unrelated"));
+
+        // Inside surviving threads, only replies authored by or mentioning `lin` remain.
+        assert!(!desktop.has("desktop.comments.entry.r-authored-other"));
+        assert!(desktop.has("desktop.comments.entry.r-authored-mention"));
+        assert!(!desktop.has("desktop.comments.entry.r-root-other"));
+        assert!(!desktop.has("desktop.comments.entry.r-reply-other"));
+        assert!(desktop.has("desktop.comments.entry.r-reply-ping"));
     }
 }

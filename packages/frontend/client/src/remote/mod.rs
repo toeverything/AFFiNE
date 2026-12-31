@@ -45,7 +45,8 @@ pub use blob::{
 };
 pub use catalog::{AccountProfile, CatalogPort, Quota, RemoteWorkspace};
 pub use comment_body::{
-    comment_body, comment_plain_text, comment_quote, comment_text, with_comment_plain_text,
+    comment_body, comment_mentions, comment_mentions_user, comment_plain_text, comment_quote,
+    comment_text, with_comment_plain_text,
 };
 pub use comment_rows::CommentRows;
 pub use comments::{

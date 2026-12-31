@@ -35,6 +35,64 @@ pub fn comment_text(content: &Value) -> String {
     lines.join("\n")
 }
 
+/// Extract deduplicated user IDs mentioned in a comment or reply body, in first-seen order.
+///
+/// Mirrors JS `findMentions` (`packages/frontend/core/src/modules/comment/entities/utils.ts`):
+/// recursively walks `content.snapshot.blocks` and collects `op.attributes.mention.member`
+/// from blocks with `props.type == "text"`.
+pub fn comment_mentions(content: &Value) -> Vec<String> {
+    fn visit<'a>(block: &'a Value, out: &mut Vec<&'a str>) {
+        if block.pointer("/props/type").and_then(Value::as_str) == Some("text")
+            && let Some(delta) = block.pointer("/props/text/delta").and_then(Value::as_array)
+        {
+            for op in delta {
+                if let Some(member) = op
+                    .pointer("/attributes/mention/member")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    && !out.contains(&member)
+                {
+                    out.push(member);
+                }
+            }
+        }
+        if let Some(children) = block.get("children").and_then(Value::as_array) {
+            for child in children {
+                visit(child, out);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if let Some(blocks) = content.pointer("/snapshot/blocks") {
+        visit(blocks, &mut found);
+    }
+    found.into_iter().map(str::to_owned).collect()
+}
+
+/// Zero-allocation check for whether a comment or reply body mentions `user_id`.
+pub fn comment_mentions_user(content: &Value, user_id: &str) -> bool {
+    fn visit(block: &Value, user_id: &str) -> bool {
+        if block.pointer("/props/type").and_then(Value::as_str) == Some("text")
+            && let Some(delta) = block.pointer("/props/text/delta").and_then(Value::as_array)
+            && delta.iter().any(|op| {
+                op.pointer("/attributes/mention/member")
+                    .and_then(Value::as_str)
+                    == Some(user_id)
+            })
+        {
+            return true;
+        }
+        block
+            .get("children")
+            .and_then(Value::as_array)
+            .is_some_and(|children| children.iter().any(|child| visit(child, user_id)))
+    }
+    !user_id.is_empty()
+        && content
+            .pointer("/snapshot/blocks")
+            .is_some_and(|blocks| visit(blocks, user_id))
+}
+
 /// Find the delta of a body that a plain text edit can replace without loss: exactly one
 /// `affine:paragraph` of type `text` with no children and unformatted text, inside only
 /// `affine:page` and `affine:note` blocks. Other bodies keep links, marks, lists, embeds, and
@@ -199,5 +257,98 @@ mod tests {
             Some("Ship it today")
         );
         assert_eq!(edited, with(&delta, json!([{ "insert": "Ship it today" }])));
+    }
+
+    #[test]
+    fn comment_mentions_extracts_deduplicated_members_across_nested_text_blocks() {
+        let content = json!({
+            "mode": "page",
+            "snapshot": {
+                "type": "page",
+                "blocks": {
+                    "type": "block",
+                    "id": "root",
+                    "flavour": "affine:page",
+                    "props": { "title": { "delta": [] } },
+                    "children": [{
+                        "type": "block",
+                        "id": "note",
+                        "flavour": "affine:note",
+                        "props": { "displayMode": "both" },
+                        "children": [
+                            {
+                                "type": "block",
+                                "id": "p1",
+                                "flavour": "affine:paragraph",
+                                "props": {
+                                    "type": "text",
+                                    "text": {
+                                        "delta": [
+                                            { "insert": "Hi " },
+                                            { "insert": " ", "attributes": { "mention": { "member": "u-alice" } } },
+                                            { "insert": " and " },
+                                            { "insert": " ", "attributes": { "mention": { "member": "u-bob" } } },
+                                            { "insert": " again " },
+                                            { "insert": " ", "attributes": { "mention": { "member": "u-alice" } } },
+                                            { "insert": " empty " },
+                                            { "insert": " ", "attributes": { "mention": { "member": "" } } }
+                                        ]
+                                    }
+                                },
+                                "children": [{
+                                    "type": "block",
+                                    "id": "p2",
+                                    "flavour": "affine:paragraph",
+                                    "props": {
+                                        "type": "text",
+                                        "text": {
+                                            "delta": [
+                                                { "insert": " ", "attributes": { "mention": { "member": "u-carol" } } }
+                                            ]
+                                        }
+                                    },
+                                    "children": []
+                                }]
+                            },
+                            {
+                                "type": "block",
+                                "id": "h1",
+                                "flavour": "affine:paragraph",
+                                "props": {
+                                    "type": "h1",
+                                    "text": {
+                                        "delta": [
+                                            { "insert": " ", "attributes": { "mention": { "member": "u-ignored-heading" } } }
+                                        ]
+                                    }
+                                },
+                                "children": []
+                            }
+                        ]
+                    }]
+                }
+            }
+        });
+
+        assert_eq!(
+            comment_mentions(&content),
+            vec!["u-alice", "u-bob", "u-carol"]
+        );
+        assert!(comment_mentions_user(&content, "u-alice"));
+        assert!(comment_mentions_user(&content, "u-bob"));
+        assert!(comment_mentions_user(&content, "u-carol"));
+        assert!(!comment_mentions_user(&content, "u-ignored-heading"));
+        assert!(!comment_mentions_user(&content, "u-al"));
+        assert!(!comment_mentions_user(&content, ""));
+
+        for missing in [
+            Value::Null,
+            json!({}),
+            json!({ "preview": "only quote" }),
+            comment_body("Plain text without mentions", None, CommentDocMode::Page),
+        ] {
+            assert!(comment_mentions(&missing).is_empty());
+            assert!(!comment_mentions_user(&missing, "u-alice"));
+        }
     }
 }

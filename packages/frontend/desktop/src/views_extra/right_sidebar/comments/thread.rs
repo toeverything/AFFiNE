@@ -9,7 +9,7 @@ use ui_i18n::Locale;
 use super::{
     ROOT,
     actions::{Actions, action_group},
-    authored_by, button, display_time,
+    button, display_time, involves_user,
 };
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView, cloud::comments::CommentAction,
@@ -105,7 +105,7 @@ pub(super) fn thread(
     for reply in comment
         .replies
         .iter()
-        .filter(|reply| mine.is_none_or(|user| authored_by(&reply.entry, user)))
+        .filter(|reply| mine.is_none_or(|user| involves_user(&reply.entry, user)))
     {
         card = card.child(
             div()
