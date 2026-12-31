@@ -32,7 +32,7 @@ use super::{
     },
     cache_searchable::assemble_searchable_snapshot,
     cache_splice::{AssembledUpdate, DirectTopologyHint},
-    decode_leaf::read_raw_block,
+    decode_leaf::{cold_load_and_assemble_snapshot, read_raw_block},
 };
 
 pub(super) use super::decode_leaf::{decode_leaf_block, decode_surface_prop_elements};
@@ -69,6 +69,14 @@ pub(crate) struct SnapshotReadCache {
     pub(super) reparent_splice_hits: usize,
     #[cfg(test)]
     pub(super) insert_batch_splice_hits: usize,
+    #[cfg(test)]
+    pub(super) cold_stream_hits: usize,
+    #[cfg(test)]
+    pub(super) cold_stream_fallbacks: usize,
+    #[cfg(test)]
+    pub(super) cold_stream_direct_move_blocks: usize,
+    #[cfg(test)]
+    pub(super) cold_stream_decoded_blocks: usize,
 }
 
 impl SnapshotReadCache {
@@ -184,7 +192,7 @@ impl SnapshotReadCache {
         }
     }
 
-    fn store_leaf(&mut self, block_id: String, leaf: CachedLeafBlock) {
+    pub(super) fn store_leaf(&mut self, block_id: String, leaf: CachedLeafBlock) {
         if leaf.flavour == "affine:surface" {
             self.surface_ids.insert(block_id.clone());
         } else {
@@ -280,6 +288,21 @@ impl PageDocSession {
         &self,
         cache: &'a mut SnapshotReadCache,
     ) -> DocResult<&'a Arc<PageSnapshot>> {
+        if !cache.initialized {
+            match cold_load_and_assemble_snapshot(self, cache) {
+                Ok(true) => {
+                    cache.searchable_projector = Some(refresh_and_assemble_searchable);
+                    return cache.assembled.as_ref().ok_or_else(|| {
+                        DocError::InvalidState("assembled snapshot missing".into())
+                    });
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    cache.clear();
+                    return Err(err);
+                }
+            }
+        }
         if let Err(err) = self
             .refresh_block_leaves(cache)
             .and_then(|()| self.refresh_surface_elements(cache))

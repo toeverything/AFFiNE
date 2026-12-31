@@ -306,7 +306,7 @@ pub(super) fn patch_surface_leaf_parts(
     Ok(true)
 }
 
-fn reset_derived_content_fields(content: &mut BlockContent) {
+pub(super) fn reset_derived_content_fields(content: &mut BlockContent) {
     match content {
         BlockContent::List { numbered_index, .. } => *numbered_index = None,
         BlockContent::Database(db) => db.rows.clear(),
@@ -727,7 +727,7 @@ fn row_created_at(child: &BlockNode, sys_created_at: Option<i64>) -> Option<i64>
         .or(sys_created_at)
 }
 
-fn build_database_rows(leaves: &LeafMap, children: &[BlockNode]) -> Vec<DatabaseRow> {
+pub(super) fn build_database_rows(leaves: &LeafMap, children: &[BlockNode]) -> Vec<DatabaseRow> {
     children
         .iter()
         .map(|child| {
