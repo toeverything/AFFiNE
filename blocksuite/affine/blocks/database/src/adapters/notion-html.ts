@@ -7,6 +7,7 @@ import {
 } from '@blocksuite/affine-shared/adapters';
 import { getTagColor } from '@blocksuite/data-view';
 import { type BlockSnapshot, nanoid } from '@blocksuite/store';
+import type { Element } from 'hast';
 
 const ColumnClassMap: Record<string, string> = {
   typesSelect: 'select',
@@ -43,6 +44,47 @@ type BlocksuiteTableRow = Record<
 >;
 
 const DATABASE_NODE_TYPES = new Set(['table', 'th', 'tr']);
+
+const parseDate = (text: string) =>
+  new Date(
+    text
+      .trim()
+      .replace(/^@/, '')
+      .replace(/\s*→.*|(\d:\d\d(?: [AP]M)?)-.*/, '$1')
+  ).getTime();
+
+const isDateCell = (cell: Element) => {
+  const text = HastUtils.getTextContent(cell).trim();
+  const time = HastUtils.querySelector(cell, 'time');
+  return (
+    HastUtils.getTextContent(time).trim() === text &&
+    !Number.isNaN(parseDate(text))
+  );
+};
+
+const isNumberCell = (cell: Element) =>
+  !Number.isNaN(Number(HastUtils.getTextContent(cell)));
+
+const resolveColumnTypes = (
+  columns: BlocksuiteTableColumn[],
+  rows: Element[]
+) => {
+  const rowCells = rows.map(row => HastUtils.getElementChildren(row));
+  columns.forEach((column, index) => {
+    const cells = rowCells
+      .flatMap(cells => cells[index] ?? [])
+      .filter(cell => HastUtils.getTextContent(cell).trim());
+    if (!cells.length) return;
+    if (cells.every(isDateCell)) {
+      column.type = 'date';
+    } else if (
+      column.type === 'date' ||
+      (column.type === 'number' && !cells.every(isNumberCell))
+    ) {
+      column.type = 'rich-text';
+    }
+  });
+};
 
 export const databaseBlockNotionHtmlAdapterMatcher: BlockNotionHtmlAdapterMatcher =
   {
@@ -88,6 +130,14 @@ export const databaseBlockNotionHtmlAdapterMatcher: BlockNotionHtmlAdapterMatche
                 walkerContext.getGlobalContextStack<BlocksuiteTableColumn>(
                   'hast:table:column'
                 );
+              if (
+                !walkerContext.getGlobalContextStack('hast:table:rows').length
+              ) {
+                resolveColumnTypes(
+                  columns,
+                  HastUtils.getElementChildren(o.parent.node)
+                );
+              }
               const row = Object.create(null);
               let plainTable = false;
               HastUtils.getElementChildren(o.node).forEach((child, index) => {
@@ -167,32 +217,12 @@ export const databaseBlockNotionHtmlAdapterMatcher: BlockNotionHtmlAdapterMatche
                   return;
                 }
 
-                // Check for <time> element to find date field from Notion.
-                if (HastUtils.querySelector(child, 'time')) {
-                  const timeElement = HastUtils.querySelector(child, 'time');
-                  let rawColumnData =
-                    HastUtils.getTextContent(timeElement).trim();
-
-                  if (rawColumnData.startsWith('@')) {
-                    rawColumnData = rawColumnData.slice(1);
-                  }
-
-                  const columnDate = new Date(rawColumnData);
-                  const timestamp = columnDate.getTime();
-
-                  if (!Number.isNaN(timestamp)) {
-                    column.data = {};
-                    if (column.type !== 'date') {
-                      column.type = 'date';
-                    }
+                const text = HastUtils.getTextContent(child);
+                if (column.type === 'date') {
+                  if (text.trim()) {
                     row[column.id] = {
                       columnId: column.id,
-                      value: timestamp,
-                    };
-                  } else {
-                    row[column.id] = {
-                      columnId: column.id,
-                      value: HastUtils.getTextContent(child),
+                      value: parseDate(text),
                     };
                   }
                 } else if (HastUtils.querySelector(child, '.selected-value')) {
@@ -243,24 +273,16 @@ export const databaseBlockNotionHtmlAdapterMatcher: BlockNotionHtmlAdapterMatche
                       : false,
                   };
                 } else if (column.type === 'number') {
-                  const text = HastUtils.getTextContent(child);
-                  const number = Number(text);
-                  if (Number.isNaN(number)) {
-                    column.type = 'rich-text';
+                  if (text.trim()) {
                     row[column.id] = {
                       columnId: column.id,
-                      value: AdapterTextUtils.createText(text),
-                    };
-                  } else {
-                    row[column.id] = {
-                      columnId: column.id,
-                      value: number,
+                      value: Number(text),
                     };
                   }
                 } else {
                   row[column.id] = {
                     columnId: column.id,
-                    value: HastUtils.getTextContent(child),
+                    value: text,
                   };
                 }
                 if (

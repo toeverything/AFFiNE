@@ -1753,6 +1753,112 @@ describe('notion html to snapshot', () => {
     expect(nanoidReplacement(rawBlockSnapshot)).toEqual(blockSnapshot);
   });
 
+  describe('table column', () => {
+    const importColumn = async (typeClass: string, cells: string[]) => {
+      const rows = cells.map(
+        cell =>
+          `<tr><td class="cell-title"><a>Row</a></td><td class="cell-Kruh">${cell}</td></tr>`
+      );
+      const html = `<div class="page-body">
+        <table class="collection-content">
+          <thead>
+            <tr>
+              <th><span class="icon property-icon"><svg class="typesTitle"></svg></span>Name</th>
+              <th><span class="icon property-icon"><svg class="${typeClass}"></svg></span>Value</th>
+            </tr>
+          </thead>
+          <tbody>${rows.join('')}</tbody>
+        </table>
+      </div>`;
+      const adapter = new NotionHtmlAdapter(createJob(), provider);
+      const snapshot = await adapter.toBlockSnapshot({ file: html });
+      const [database] = snapshot.children;
+      const column = (
+        database.props.columns as { id: string; type: string }[]
+      )[1];
+      const values = database.children.map(row => {
+        const cell = (
+          database.props.cells as Record<
+            string,
+            Record<string, { value: unknown }>
+          >
+        )[row.id][column.id];
+        const text = cell?.value as
+          | { delta?: { insert: string }[] }
+          | undefined;
+        return text?.delta
+          ? text.delta.map(({ insert }) => insert).join('')
+          : cell?.value;
+      });
+      return { type: column.type, values };
+    };
+    const time = (text: string) => `<time>@${text}</time>`;
+
+    test('with dates and date ranges', async () => {
+      const cells = [
+        time('January 8, 2025'),
+        time('January 13, 2025 → February 2, 2025'),
+        time('February 4, 2025 9:00 PM-10:00 PM'),
+        '',
+      ];
+      const expected = {
+        type: 'date',
+        values: [
+          +new Date('January 8, 2025'),
+          +new Date('January 13, 2025'),
+          +new Date('February 4, 2025 9:00 PM'),
+          undefined,
+        ],
+      };
+
+      expect(await importColumn('typesDate', cells)).toEqual(expected);
+      expect(await importColumn('typesCreatedAt', cells)).toEqual(expected);
+    });
+
+    test('with dates in another language', async () => {
+      expect(
+        await importColumn('typesDate', [
+          time('12 mars 2025'),
+          time('3 avril 2025'),
+        ])
+      ).toEqual({
+        type: 'rich-text',
+        values: ['@12 mars 2025', '@3 avril 2025'],
+      });
+    });
+
+    test('with text that mentions dates', async () => {
+      expect(
+        await importColumn('typesText', [
+          'Room 4',
+          time('January 24, 2025'),
+          `Draft ready by ${time('January 24, 2025')}`,
+        ])
+      ).toEqual({
+        type: 'rich-text',
+        values: [
+          'Room 4',
+          '@January 24, 2025',
+          'Draft ready by @January 24, 2025',
+        ],
+      });
+    });
+
+    test('with empty numbers', async () => {
+      expect(await importColumn('typesNumber', ['3', '', '8'])).toEqual({
+        type: 'number',
+        values: [3, undefined, 8],
+      });
+    });
+
+    test('with plain and formatted numbers', async () => {
+      expect(await importColumn('typesNumber', ['950', '12,400', ''])).toEqual({
+        type: 'rich-text',
+        values: ['950', '12,400', ''],
+      });
+    });
+  });
+
   test('plain table', async () => {
     const html = `<div class="page-body">
     <table id="511819ef-9f6a-4aff-9d11-174e04311b6e" class="simple-table"><tbody><tr id="2d1f2bc0-8c5f-457f-b248-b30096c2d4dd"><td id="ldE" class="">aa</td><td id="KwQz" class=""></td></tr><tr id="459350cc-7a96-44bf-8859-b74d7f4df29d"><td id="ldE" class="">1</td><td id="KwQz" class=""></td></tr><tr id="1425a8de-12d0-4aa1-b120-2bff9eeb4ee8"><td id="ldE" class=""></td><td id="KwQz" class=""></td></tr></tbody></table>
