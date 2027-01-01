@@ -20,6 +20,7 @@ chrono.workspace             = true
 encoding_rs.workspace        = true
 futures-util.workspace       = true
 hex.workspace                = true
+htmlize.workspace            = true
 http.workspace               = true
 image.workspace              = true
 multer.workspace             = true

@@ -44,6 +44,7 @@ hex                = "0.4"
 hickory-resolver   = "0.26.2"
 hkdf               = "0.12"
 hmac               = "0.12"
+htmlize            = { version = "1.1.0", default-features = false, features = ["unescape"] }
 http               = "1"
 image              = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 jiff               = { version = "0.2", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-concatenated"] }

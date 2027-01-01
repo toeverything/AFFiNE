@@ -783,56 +783,30 @@ fn clamp_utf8_bytes(s: &str, max_bytes: usize) -> &str {
   &s[..end]
 }
 
-fn decode_html_entities(input: &str) -> String {
-  let input = clamp_utf8_bytes(input, MAX_PREVIEW_TEXT_BYTES);
-  if !input.contains('&') {
-    return input.to_owned();
+fn clamp_html_entity_input(input: &str, max_bytes: usize) -> &str {
+  if input.len() <= max_bytes {
+    return input;
   }
-  let mut out = String::with_capacity(input.len());
-  let bytes = input.as_bytes();
-  let mut i = 0;
-  while i < bytes.len() {
-    if bytes[i] == b'&'
-      && let Some(semi_rel) = bytes[i + 1..].iter().take(13).position(|&b| b == b';')
-      && semi_rel > 0
-      && semi_rel <= 12
-    {
-      let entity = &input[i + 1..i + 1 + semi_rel];
-      let decoded = match entity {
-        "amp" => Some('&'.to_string()),
-        "lt" => Some('<'.to_string()),
-        "gt" => Some('>'.to_string()),
-        "quot" => Some('"'.to_string()),
-        "apos" => Some('\''.to_string()),
-        "nbsp" => Some('\u{00A0}'.to_string()),
-        "ndash" => Some('\u{2013}'.to_string()),
-        "mdash" => Some('\u{2014}'.to_string()),
-        "hellip" => Some('\u{2026}'.to_string()),
-        "copy" => Some('\u{00A9}'.to_string()),
-        "reg" => Some('\u{00AE}'.to_string()),
-        "trade" => Some('\u{2122}'.to_string()),
-        s if s.starts_with("#x") || s.starts_with("#X") => u32::from_str_radix(&s[2..], 16)
-          .ok()
-          .and_then(char::from_u32)
-          .map(|c| c.to_string()),
-        s if s.starts_with('#') => s[1..]
-          .parse::<u32>()
-          .ok()
-          .and_then(char::from_u32)
-          .map(|c| c.to_string()),
-        _ => None,
-      };
-      if let Some(rep) = decoded {
-        out.push_str(&rep);
-        i += semi_rel + 2;
-        continue;
-      }
+  let clamped = clamp_utf8_bytes(input, max_bytes);
+  let bytes = clamped.as_bytes();
+  let tail_start = bytes.len().saturating_sub(htmlize::ENTITY_MAX_LENGTH);
+  if let Some(amp_rel) = bytes[tail_start..].iter().rposition(|&b| b == b'&') {
+    let amp = tail_start + amp_rel;
+    if bytes[amp + 1..].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'#') {
+      return &clamped[..amp];
     }
-    let ch = input[i..].chars().next().unwrap();
-    out.push(ch);
-    i += ch.len_utf8();
   }
-  out
+  clamped
+}
+
+fn decode_html_text(input: &str) -> String {
+  let decoded = htmlize::unescape(clamp_html_entity_input(input, MAX_PREVIEW_TEXT_BYTES));
+  clamp_utf8_bytes(&decoded, MAX_PREVIEW_TEXT_BYTES).to_owned()
+}
+
+fn decode_html_attribute(input: &str) -> String {
+  let decoded = htmlize::unescape_attribute(clamp_html_entity_input(input, MAX_PREVIEW_TEXT_BYTES));
+  clamp_utf8_bytes(&decoded, MAX_PREVIEW_TEXT_BYTES).to_owned()
 }
 
 fn parse_html_preview(html: &str, final_url: &Url) -> (serde_json::Map<String, Value>, Vec<String>) {
@@ -843,7 +817,7 @@ fn parse_html_preview(html: &str, final_url: &Url) -> (serde_json::Map<String, V
     && let Some(gt) = lower[ts..].find('>')
     && let Some(te) = lower[ts + gt + 1..].find("</title>")
   {
-    let t = decode_html_entities(html[ts + gt + 1..ts + gt + 1 + te].trim());
+    let t = decode_html_text(html[ts + gt + 1..ts + gt + 1 + te].trim());
     title = (!t.is_empty()).then_some(t);
   }
   let mut cursor = 0usize;
@@ -864,7 +838,7 @@ fn parse_html_preview(html: &str, final_url: &Url) -> (serde_json::Map<String, V
           extract_attr(tag, "property").or_else(|| extract_attr(tag, "name")),
           extract_attr(tag, "content"),
         ) {
-          let c = decode_html_entities(&raw_c);
+          let c = decode_html_attribute(&raw_c);
           match p.to_ascii_lowercase().as_str() {
             "og:title" => title = Some(c),
             "og:site_name" => site_name = Some(c),
@@ -879,13 +853,13 @@ fn parse_html_preview(html: &str, final_url: &Url) -> (serde_json::Map<String, V
       }
       "link" if extract_attr(tag, "rel").is_some_and(|r| r.to_ascii_lowercase().contains("icon")) => {
         if let Some(href) = extract_attr(tag, "href") {
-          push_unique_url(&decode_html_entities(&href), final_url, &mut favicons);
+          push_unique_url(&decode_html_attribute(&href), final_url, &mut favicons);
         }
       }
       "img" | "video" => {
         if let Some(src) = extract_attr(tag, "src") {
           push_unique_url(
-            &decode_html_entities(&src),
+            &decode_html_attribute(&src),
             final_url,
             if name == "img" { &mut images } else { &mut videos },
           );
@@ -1007,7 +981,11 @@ async fn handle_link_preview(
 
 #[cfg(test)]
 mod tests {
-  use super::{extract_origin_from_url, push_normalized_origin};
+  use super::{
+    MAX_PREVIEW_TEXT_BYTES, decode_html_attribute, decode_html_text, extract_origin_from_url, parse_html_preview,
+    push_normalized_origin,
+  };
+  use url::Url;
 
   #[test]
   fn worker_allowed_origins_normalize_custom_schemes_and_ip_hosts() {
@@ -1045,5 +1023,145 @@ mod tests {
       allowed,
       ["http://192.168.1.20:3010", "custom-app://client", "http://[::1]:3010"]
     );
+  }
+
+  #[test]
+  fn decode_html_text_and_attribute_follow_whatwg_rules() {
+    for (raw, expected_text, expected_attr) in [
+      // Basic and typography entities.
+      ("&amp; &lt; &gt; &quot; &apos;", "& < > \" '", "& < > \" '"),
+      (
+        "&nbsp;&ndash;&mdash;&hellip;&copy;&reg;&trade;",
+        "\u{00A0}–—…©®™",
+        "\u{00A0}–—…©®™",
+      ),
+      // HTML5 named entities beyond the old 12-entry table, including case sensitivity.
+      ("&eacute; &Eacute; &rsquo; &laquo; &notin;", "é É ’ « ∉", "é É ’ « ∉"),
+      // Multi-codepoint HTML5 named entities.
+      (
+        "&nvlt; &nLl; &fjlig;",
+        "<\u{20D2} \u{22D8}\u{0338} fj",
+        "<\u{20D2} \u{22D8}\u{0338} fj",
+      ),
+      // Longest HTML5 named entity (31 chars inside &...;).
+      ("&CounterClockwiseContourIntegral;", "∳", "∳"),
+      // Numeric entities (decimal, hex, emoji, leading zeros, semicolon-less legacy).
+      (
+        "&#65; &#x42; &#X43; &#128512; &#x1F600; &#8217",
+        "A B C 😀 😀 ’",
+        "A B C 😀 😀 ’",
+      ),
+      ("&#0000000000000000000000000000000000000065;", "A", "A"),
+      // WHATWG Windows-1252 C1 controls and invalid/out-of-range/NUL/surrogate handling.
+      ("&#128; &#146; &#151; &#x80;", "€ ’ — €", "€ ’ — €"),
+      (
+        "&#0; &#x0; &#xD800; &#x110000; &#99999999999999999999;",
+        "\u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD}",
+        "\u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD}",
+      ),
+      // Attribute mode protects URL query params followed by `=` or alphanumeric characters.
+      (
+        "https://cdn.example.com/img.png?w=640&s=1f&copy=2&reg=foo&not=bar",
+        "https://cdn.example.com/img.png?w=640&s=1f©=2®=foo¬=bar",
+        "https://cdn.example.com/img.png?w=640&s=1f&copy=2&reg=foo&not=bar",
+      ),
+      ("?foo=1&amp=2", "?foo=1&=2", "?foo=1&amp=2"),
+      ("?w=640&amp;s=1f", "?w=640&s=1f", "?w=640&s=1f"),
+      // Legacy semicolon-less entities allowed in both text and attribute contexts.
+      ("Tom &amp Jerry", "Tom & Jerry", "Tom & Jerry"),
+      ("&copy 2027 Acme", "© 2027 Acme", "© 2027 Acme"),
+      // Single-pass decoding (no double-unescape).
+      ("&amp;lt; &amp;#65;", "&lt; &#65;", "&lt; &#65;"),
+      // Unknown, malformed, and adjacent ampersand cases (WHATWG text vs attribute rules).
+      (
+        "&unknownentity; &#; &#x; &#12a;",
+        "&unknownentity; &#; &#x; \u{000C}a;",
+        "&unknownentity; &#; &#x; \u{000C}a;",
+      ),
+      ("&notarealentity;", "¬arealentity;", "&notarealentity;"),
+      ("&notanentity&eacute;", "¬anentityé", "&notanentityé"),
+    ] {
+      assert_eq!(decode_html_text(raw), expected_text, "text input: {raw}");
+      assert_eq!(decode_html_attribute(raw), expected_attr, "attr input: {raw}");
+    }
+
+    // Odd-offset multi-byte clamp hits the middle of a 2-byte UTF-8 character safely.
+    let odd_prefix = format!("a{}", "é".repeat(MAX_PREVIEW_TEXT_BYTES / 2));
+    let decoded_odd = decode_html_text(&odd_prefix);
+    assert_eq!(decoded_odd, format!("a{}", "é".repeat(MAX_PREVIEW_TEXT_BYTES / 2 - 1)));
+    assert!(decoded_odd.len() <= MAX_PREVIEW_TEXT_BYTES);
+
+    // Truncation cutting inside `&notin;` drops the incomplete `&not` tail instead of emitting `¬`.
+    let entity_prefix = "x".repeat(MAX_PREVIEW_TEXT_BYTES - 4);
+    let cut_entity = format!("{entity_prefix}&notin;");
+    assert_eq!(decode_html_text(&cut_entity), entity_prefix);
+    assert_eq!(decode_html_attribute(&cut_entity), entity_prefix);
+
+    // Entities that expand from 5 bytes to 6 bytes (`&nGg;`, `&nLl;`) still clamp decoded output.
+    let expanded_ngg = decode_html_text(&"&nGg;".repeat(819));
+    assert!(expanded_ngg.len() <= MAX_PREVIEW_TEXT_BYTES);
+    assert!(expanded_ngg.starts_with("\u{22D9}\u{0338}"));
+
+    let expanded_ngt = decode_html_text(&"&nGt;".repeat(1000));
+    assert!(expanded_ngt.len() <= MAX_PREVIEW_TEXT_BYTES);
+    assert!(expanded_ngt.starts_with("\u{226B}\u{20D2}"));
+  }
+
+  #[test]
+  fn parse_html_preview_decodes_entities_and_preserves_query_params() {
+    let base = Url::parse("https://example.com/article").unwrap();
+    let html = r#"
+      <html>
+        <head>
+          <meta property="og:title" content="&Eacute;dition &laquo;2&raquo; &CounterClockwiseContourIntegral;">
+          <meta property="og:site_name" content="AFFiNE &mdash; &#x1F600; &copy 2027">
+          <meta property="og:description" content="a &notin; b &amp;lt;b&amp;gt;">
+          <meta name="description" content="fallback desc">
+          <meta property="og:type" content="article">
+          <meta property="og:image" content="https://cdn.example.com/og.png?w=640&s=1f&copy=2&amp;fmt=webp">
+          <meta property="og:video" content="https://cdn.example.com/v.mp4?a=1&reg=1&not=2&amp;hd=1">
+          <link rel="icon" href="/icon.png?v=1&copy=2&amp;sz=32">
+        </head>
+        <body>
+          <img src="/pic.jpg?w=320&amp=1&amp;q=80">
+          <video src="/clip.mp4?t=5&not=1&amp;lang=en"></video>
+        </body>
+      </html>
+    "#;
+
+    let (map, favicons) = parse_html_preview(html, &base);
+    assert_eq!(map.get("title").and_then(|v| v.as_str()), Some("Édition «2» ∳"));
+    assert_eq!(map.get("siteName").and_then(|v| v.as_str()), Some("AFFiNE — 😀 © 2027"));
+    assert_eq!(map.get("description").and_then(|v| v.as_str()), Some("a ∉ b &lt;b&gt;"));
+    assert_eq!(map.get("mediaType").and_then(|v| v.as_str()), Some("article"));
+    assert_eq!(
+      map.get("images").unwrap(),
+      &serde_json::json!([
+        "https://cdn.example.com/og.png?w=640&s=1f&copy=2&fmt=webp",
+        "https://example.com/pic.jpg?w=320&amp=1&q=80"
+      ])
+    );
+    assert_eq!(
+      map.get("videos").unwrap(),
+      &serde_json::json!([
+        "https://cdn.example.com/v.mp4?a=1&reg=1&not=2&hd=1",
+        "https://example.com/clip.mp4?t=5&not=1&lang=en"
+      ])
+    );
+    assert_eq!(favicons, vec!["https://example.com/icon.png?v=1&copy=2&sz=32"]);
+
+    // Also cover <title> (text context) and fallback <meta name="description"> when og:* are absent.
+    let minimal = r#"
+      <html><head>
+        <title>Tom &amp Jerry &amp;lt;Raw&amp;gt; &#8217</title>
+        <meta name="description" content="R&amp;D &laquo;notes&raquo;">
+      </head></html>
+    "#;
+    let (min_map, _) = parse_html_preview(minimal, &base);
+    assert_eq!(
+      min_map.get("title").and_then(|v| v.as_str()),
+      Some("Tom & Jerry &lt;Raw&gt; ’")
+    );
+    assert_eq!(min_map.get("description").and_then(|v| v.as_str()), Some("R&D «notes»"));
   }
 }
