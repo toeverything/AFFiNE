@@ -102,7 +102,7 @@ export class GeneralTokenizer implements Tokenizer {
   }
 
   testLang(c: string): string {
-    if (c.match(/[\p{Emoji}]/u)) {
+    if (c.match(/(?!\d$)\p{Emoji}/u)) {
       return 'emoji';
     } else if (c.match(/[\p{sc=Han}\p{scx=Hira}\p{scx=Kana}\p{sc=Hang}]/u)) {
       return 'cjk';

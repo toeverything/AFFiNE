@@ -41,6 +41,17 @@ test('tokenizer', () => {
   }
 
   {
+    const tokens = new GeneralTokenizer().tokenize('1️⃣Invoice 4711, v2');
+
+    expect(tokens).toEqual([
+      { term: '1️⃣', start: 0, end: 3 },
+      { term: 'invoice', start: 3, end: 10 },
+      { term: '4711', start: 11, end: 15 },
+      { term: 'v2', start: 17, end: 19 },
+    ]);
+  }
+
+  {
     const tokens = new GeneralTokenizer().tokenize('1阿2芬');
 
     expect(tokens).toEqual([
