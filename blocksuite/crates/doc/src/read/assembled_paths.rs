@@ -61,7 +61,7 @@ impl NodePath {
 #[derive(Default)]
 pub(super) struct AssembledPaths {
     nodes: Vec<(u32, u32)>,
-    ids: HashMap<String, u32>,
+    ids: HashMap<Box<str>, u32>,
     live_len: usize,
 }
 
@@ -99,7 +99,7 @@ impl AssembledPaths {
             return None;
         }
         let idx = self.nodes.len() as u32;
-        let Entry::Vacant(entry) = self.ids.entry(id) else {
+        let Entry::Vacant(entry) = self.ids.entry(id.into_boxed_str()) else {
             self.clear();
             return None;
         };
@@ -388,7 +388,7 @@ impl AssembledPaths {
 
     #[cfg(test)]
     pub(super) fn iter(&self) -> impl Iterator<Item = (&str, Option<NodePath>)> {
-        self.ids.keys().map(|id| (id.as_str(), self.get(id)))
+        self.ids.keys().map(|id| (id.as_ref(), self.get(id)))
     }
 }
 

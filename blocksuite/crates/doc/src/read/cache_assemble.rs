@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::Value as JsonValue;
-use y_octo::{SessionReadValue, TypeIdentity, TypeTarget};
+use y_octo::{SessionReadValue, TypeTarget};
 
 use crate::{DocResult, schema::ListType, session::PageDocSession};
 
@@ -20,37 +20,13 @@ use super::{
     content_summary::{NodeContentFlags, RootContentSummary},
 };
 
+pub(crate) use super::cached_leaf::CachedLeafBlock;
+pub(super) use super::cached_leaf::{CachedSurfaceElements, LeafPayload, OwnedLeafPayload};
+
 #[derive(Default)]
 pub(super) struct SurfaceElementDirtyPatch {
     pub(super) dirty_ids: BTreeSet<String>,
     pub(super) membership_changed: bool,
-}
-
-pub(super) struct CachedSurfaceElements {
-    pub(super) value_map_id: TypeIdentity,
-    pub(super) order: Vec<String>,
-}
-
-pub(super) struct OwnedLeafPayload {
-    pub(super) props: BTreeMap<String, JsonValue>,
-    pub(super) content: BlockContent,
-}
-
-pub(super) enum LeafPayload {
-    Owned(Box<OwnedLeafPayload>),
-    InAssembled,
-}
-
-pub(crate) struct CachedLeafBlock {
-    pub(super) flavour: String,
-    pub(super) version: Option<i64>,
-    pub(crate) children: Vec<String>,
-    pub(super) sys_created_at: Option<i64>,
-    pub(super) payload: LeafPayload,
-    pub(super) surface: Option<Box<CachedSurfaceElements>>,
-    pub(super) visited_mark: u32,
-    pub(super) trimmed_flags: u8,
-    pub(crate) irregular_children: bool,
 }
 
 impl SnapshotReadCache {
@@ -411,7 +387,7 @@ pub(super) fn assemble_snapshot(
     if visited.count < leaves.len() {
         let referenced: HashSet<String> = leaves
             .values()
-            .flat_map(|leaf| leaf.children.iter().cloned())
+            .flat_map(|leaf| leaf.children().iter().cloned())
             .collect();
         let mut detached_ids: Vec<String> = leaves
             .iter()
@@ -446,7 +422,7 @@ pub(super) fn assemble_snapshot(
 
     let mut non_standard_flags = BTreeMap::new();
     for (id, leaf) in leaves.iter() {
-        if leaf.trimmed_flags != standard_trimmed_mask(&leaf.flavour) {
+        if leaf.trimmed_flags != standard_trimmed_mask(leaf.flavour()) {
             non_standard_flags.insert(id.clone(), leaf.trimmed_flags);
         }
     }
@@ -463,7 +439,7 @@ pub(super) fn assemble_snapshot(
 }
 
 struct AssemblyVisit {
-    generation: u32,
+    generation: u16,
     count: usize,
 }
 
@@ -497,8 +473,8 @@ fn build_cached_node(
     );
     let mut children = Vec::new();
     let mut db_rows = Vec::new();
-    if !leaf.children.is_empty() {
-        let child_ids = std::mem::take(&mut leaf.children);
+    if !leaf.children().is_empty() {
+        let child_ids = leaf.take_children();
         children.reserve_exact(child_ids.len());
         for child_id in &child_ids {
             if let Some(child) = build_cached_node(
@@ -517,10 +493,10 @@ fn build_cached_node(
             db_rows = build_database_rows(leaves, &children);
         }
         leaf = leaves.get_mut(id)?;
-        leaf.children = child_ids;
+        leaf.set_children(child_ids);
     }
-    let flavour = leaf.flavour.clone();
-    let version = leaf.version;
+    let flavour = leaf.flavour().to_owned();
+    let version = leaf.version();
     let (props, mut content) = match &mut leaf.payload {
         LeafPayload::Owned(owned) if surface_has_mindmap(&owned.content) => {
             let mut projected = owned.content.clone();
@@ -568,12 +544,12 @@ pub(super) fn can_patch_node_from_leaf(node: &BlockNode, id: &str, leaf: &Cached
     };
     let new_content = &owned.content;
     if node.id != id
-        || node.flavour != leaf.flavour
-        || node.children.len() != leaf.children.len()
+        || node.flavour != leaf.flavour()
+        || node.children.len() != leaf.children().len()
         || !node
             .children
             .iter()
-            .zip(&leaf.children)
+            .zip(leaf.children())
             .all(|(child, child_id)| child.id == *child_id)
     {
         return false;
@@ -635,7 +611,7 @@ pub(super) fn apply_patch_node_from_leaf(node: &mut BlockNode, leaf: &mut Cached
         }
         _ => {}
     }
-    node.version = leaf.version;
+    node.version = leaf.version();
     node.content = next_content;
     node.props = next_props;
 }
@@ -662,7 +638,7 @@ pub(super) fn try_patch_assembled(
                     return false;
                 }
                 let old_f = in_root.then(|| NodeContentFlags::of(node));
-                let update = (leaf.flavour.clone(), leaf.trimmed_flags);
+                let update = (leaf.flavour().to_owned(), leaf.trimmed_flags);
                 apply_patch_node_from_leaf(node, leaf);
                 let new_f = in_root.then(|| NodeContentFlags::of(node));
                 (update.0, update.1, [old_f.zip(new_f), None])
@@ -682,8 +658,8 @@ pub(super) fn try_patch_assembled(
                 }
                 let old_p = (in_root && is_db).then(|| NodeContentFlags::of(parent));
                 let old_c = in_root.then(|| NodeContentFlags::of(node));
-                let sys_created_at = leaf.sys_created_at;
-                let update = (leaf.flavour.clone(), leaf.trimmed_flags);
+                let sys_created_at = leaf.sys_created_at();
+                let update = (leaf.flavour().to_owned(), leaf.trimmed_flags);
                 if let Some(node) = parent.children.get_mut(slot) {
                     apply_patch_node_from_leaf(node, leaf);
                 }
@@ -731,7 +707,7 @@ pub(super) fn build_database_rows(leaves: &LeafMap, children: &[BlockNode]) -> V
     children
         .iter()
         .map(|child| {
-            let sys_created_at = leaves.get(&child.id).and_then(|raw| raw.sys_created_at);
+            let sys_created_at = leaves.get(&child.id).and_then(|raw| raw.sys_created_at());
             DatabaseRow {
                 row_id: child.id.clone(),
                 title: row_title_from_content(&child.content),

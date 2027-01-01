@@ -205,12 +205,13 @@ impl PageDocSession {
         let mut nodes = HashMap::with_capacity(leaves.len() + dirty_blocks.len());
         let mut non_empty_leaves: Vec<(Arc<str>, &[String])> = Vec::new();
         for (id, leaf) in leaves {
-            if leaf.irregular_children {
+            if leaf.irregular_children() {
                 return Ok(None);
             }
             let id_arc: Arc<str> = Arc::from(id.as_str());
-            if !leaf.children.is_empty() {
-                non_empty_leaves.push((Arc::clone(&id_arc), leaf.children.as_slice()));
+            let children = leaf.children();
+            if !children.is_empty() {
+                non_empty_leaves.push((Arc::clone(&id_arc), children));
             }
             nodes.insert(Arc::clone(&id_arc), Node::new(id_arc, None, true, false));
         }

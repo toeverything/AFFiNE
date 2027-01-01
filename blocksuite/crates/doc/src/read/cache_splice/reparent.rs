@@ -110,12 +110,12 @@ fn visible_body_path(snap: &PageSnapshot, path: &NodePath) -> Option<()> {
 }
 
 fn same_children(node: &BlockNode, leaf: &CachedLeafBlock) -> bool {
-    node.flavour == leaf.flavour
-        && node.children.len() == leaf.children.len()
+    node.flavour == leaf.flavour()
+        && node.children.len() == leaf.children().len()
         && node
             .children
             .iter()
-            .zip(&leaf.children)
+            .zip(leaf.children())
             .all(|(child, id)| child.id == *id)
 }
 
@@ -158,7 +158,7 @@ impl SnapshotReadCache {
         else {
             return false;
         };
-        let children = &parent.children;
+        let children = parent.children();
         if parent_node.id != parent_id
             || matches!(parent_node.content, BlockContent::Database(_))
             || self.assembled_paths.child_slot_of(block_id, parent_id) != Some(old_slot)
@@ -332,7 +332,7 @@ impl SnapshotReadCache {
 
             if old_slot != new_slot {
                 let parent = resolve_node_mut(snap, old_path)?;
-                let children = &mut self.leaves.get_mut(old_parent_id)?.children;
+                let children = self.leaves.get_mut(old_parent_id)?.children_mut();
                 let child_id = children.remove(old_slot);
                 children.insert(new_slot, child_id);
                 let moved = parent.children.remove(old_slot);
@@ -402,12 +402,10 @@ impl SnapshotReadCache {
 
         let patch = snap.prepare_reparent_child(old_parent_id, new_parent_id, moved_id, old_slot);
         let outer = resolve_node_mut(snap, outer_path)?;
-        let moved_child_id = self
-            .leaves
-            .get_mut(old_parent_id)?
-            .children
-            .remove(old_slot);
-        let new_children = &mut self.leaves.get_mut(new_parent_id)?.children;
+        let old_parent_leaf = self.leaves.get_mut(old_parent_id)?;
+        let moved_child_id = old_parent_leaf.children_mut().remove(old_slot);
+        old_parent_leaf.compact_children();
+        let new_children = self.leaves.get_mut(new_parent_id)?.children_mut();
         super::reserve_block_children(new_children, 1);
         new_children.insert(new_slot, moved_child_id);
 
@@ -1270,8 +1268,8 @@ mod tests {
                 assert!(!cache.has_pending_topology_patch(), "{interrupt}");
                 assert!(cache.assembled_full_rebuild, "{interrupt}");
                 if interrupt == "search" {
-                    assert_eq!(cache.leaves["p1"].children, ["p2"]);
-                    assert!(!cache.leaves["note"].children.iter().any(|id| id == "p2"));
+                    assert_eq!(cache.leaves["p1"].children(), ["p2"]);
+                    assert!(!cache.leaves["note"].children().iter().any(|id| id == "p2"));
                 } else {
                     assert!(cache.dirty_blocks.contains("note"), "{interrupt}");
                     assert!(cache.dirty_blocks.contains("p1"), "{interrupt}");

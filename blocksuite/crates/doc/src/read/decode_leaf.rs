@@ -35,44 +35,48 @@ struct BlockFields {
     children: Vec<String>,
     irregular_children: bool,
     sys_created_at: Option<i64>,
+    extracted_indices: [Option<usize>; 3],
 }
 
 impl BlockFields {
-    fn read(
-        page: &PageDocSession,
-        entries: &mut Vec<(String, SessionReadValue)>,
-    ) -> DocResult<Self> {
+    fn read(page: &PageDocSession, entries: &mut [(String, SessionReadValue)]) -> DocResult<Self> {
         let mut fields = Self::default();
-        let session = page.inner();
-        for (key, value) in entries.extract_if(.., |(key, value)| match (key.as_str(), value) {
-            ("sys:flavour", SessionReadValue::Any(Any::String(_)))
-            | ("sys:version", SessionReadValue::Any(_))
-            | ("sys:children", SessionReadValue::Array(_)) => true,
-            ("sys:createdAt", SessionReadValue::Any(any)) => {
-                fields.sys_created_at = any_as_f64(any).map(|v| v as i64);
-                false
-            }
-            _ => false,
-        }) {
+        let (mut flavour_idx, mut version_idx, mut children_idx) = (None, None, None);
+        for (idx, (key, value)) in entries.iter().enumerate() {
             match (key.as_str(), value) {
-                ("sys:flavour", SessionReadValue::Any(Any::String(flavour))) => {
-                    fields.flavour = flavour;
-                }
-                ("sys:version", SessionReadValue::Any(any)) => {
-                    fields.version = any_as_f64(&any).map(|v| v as i64);
-                }
-                ("sys:children", SessionReadValue::Array(array)) => {
-                    let items = session.read_array(&TypeTarget::Identity(array))?;
-                    fields.children.reserve_exact(items.len());
-                    for item in items {
-                        if let SessionReadValue::Any(Any::String(child)) = item {
-                            fields.children.push(child);
-                        } else {
-                            fields.irregular_children = true;
-                        }
-                    }
+                ("sys:flavour", SessionReadValue::Any(Any::String(_))) => flavour_idx = Some(idx),
+                ("sys:version", SessionReadValue::Any(_)) => version_idx = Some(idx),
+                ("sys:children", SessionReadValue::Array(_)) => children_idx = Some(idx),
+                ("sys:createdAt", SessionReadValue::Any(any)) => {
+                    fields.sys_created_at = any_as_f64(any).map(|v| v as i64);
                 }
                 _ => {}
+            }
+        }
+        fields.extracted_indices = [flavour_idx, version_idx, children_idx];
+        if let Some(idx) = flavour_idx
+            && let SessionReadValue::Any(Any::String(flavour)) = &mut entries[idx].1
+        {
+            fields.flavour = std::mem::take(flavour);
+        }
+        if let Some(idx) = version_idx
+            && let SessionReadValue::Any(any) = &entries[idx].1
+        {
+            fields.version = any_as_f64(any).map(|v| v as i64);
+        }
+        if let Some(idx) = children_idx
+            && let SessionReadValue::Array(array) = &entries[idx].1
+        {
+            let items = page
+                .inner()
+                .read_array(&TypeTarget::Identity(array.clone()))?;
+            fields.children.reserve_exact(items.len());
+            for item in items {
+                if let SessionReadValue::Any(Any::String(child)) = item {
+                    fields.children.push(child);
+                } else {
+                    fields.irregular_children = true;
+                }
             }
         }
         Ok(fields)
@@ -80,7 +84,10 @@ impl BlockFields {
 
     fn into_raw(self, entries: Vec<(String, SessionReadValue)>) -> RawBlock {
         let mut ordered_entries = BTreeMap::new();
-        for (key, value) in entries {
+        for (idx, (key, value)) in entries.into_iter().enumerate() {
+            if self.extracted_indices.contains(&Some(idx)) {
+                continue;
+            }
             ordered_entries.insert(key, value);
         }
         RawBlock {
@@ -131,7 +138,7 @@ pub(super) fn decode_leaf_parts(
     page: &PageDocSession,
     block_id: &str,
     identity: TypeIdentity,
-) -> DocResult<(CachedLeafBlock, OwnedLeafPayload)> {
+) -> DocResult<(CachedLeafBlock, OwnedLeafPayload, String)> {
     #[cfg(test)]
     if TEST_FAIL_DECODE_BLOCK_ID.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -194,23 +201,21 @@ pub(super) fn decode_leaf_parts(
             children: raw.children,
             irregular_children: raw.irregular_children,
             sys_created_at,
+            extracted_indices: [None; 3],
         };
         (fields, content, surface)
     };
-    Ok((
-        CachedLeafBlock {
-            flavour: fields.flavour,
-            version: fields.version,
-            children: fields.children,
-            irregular_children: fields.irregular_children,
-            sys_created_at: fields.sys_created_at,
-            payload: LeafPayload::InAssembled,
-            surface: surface.map(Box::new),
-            trimmed_flags,
-            visited_mark: 0,
-        },
-        OwnedLeafPayload { props, content },
-    ))
+    let leaf = CachedLeafBlock::new(
+        &fields.flavour,
+        fields.version,
+        fields.children,
+        fields.irregular_children,
+        fields.sys_created_at,
+        LeafPayload::InAssembled,
+        surface,
+        trimmed_flags,
+    );
+    Ok((leaf, OwnedLeafPayload { props, content }, fields.flavour))
 }
 
 pub(super) fn decode_leaf_block(
@@ -218,7 +223,7 @@ pub(super) fn decode_leaf_block(
     block_id: &str,
     identity: TypeIdentity,
 ) -> DocResult<CachedLeafBlock> {
-    let (mut leaf, payload) = decode_leaf_parts(page, block_id, identity)?;
+    let (mut leaf, payload, _flavour) = decode_leaf_parts(page, block_id, identity)?;
     leaf.payload = LeafPayload::Owned(Box::new(payload));
     Ok(leaf)
 }
@@ -252,25 +257,17 @@ pub(super) fn cold_load_and_assemble_snapshot(
                 "non-map block in single-author cold load".into(),
             ));
         };
-        cache.leaves.insert(
-            id,
-            CachedLeafBlock {
-                flavour: String::new(),
-                version: Some(item_id.clock as i64),
-                children: Vec::new(),
-                sys_created_at: None,
-                payload: LeafPayload::InAssembled,
-                surface: None,
-                visited_mark: 0,
-                trimmed_flags: 0,
-                irregular_children: false,
-            },
-        );
+        cache
+            .leaves
+            .insert(id, CachedLeafBlock::cold_seed(item_id.clock));
     }
 
     let total_blocks = cache.leaves.len();
     cache.assembly_generation = cache.assembly_generation.wrapping_add(1);
     if cache.assembly_generation == 0 {
+        for leaf in cache.leaves.values_mut() {
+            leaf.visited_mark = 0;
+        }
         cache.assembly_generation = 1;
     }
     let generation = cache.assembly_generation;
@@ -338,7 +335,7 @@ pub(super) fn cold_load_and_assemble_snapshot(
         .leaves
         .iter()
         .filter(|(_, leaf)| leaf.visited_mark == 0)
-        .filter_map(|(id, leaf)| leaf.version.map(|v| (id.clone(), v as u64)))
+        .filter_map(|(id, leaf)| leaf.seed_clock().map(|clock| (id.clone(), clock)))
         .collect();
     for (id, clock) in unconsumed {
         let leaf = decode_leaf_block(page, &id, TypeIdentity::Item(Id::new(client, clock)))?;
@@ -400,7 +397,7 @@ struct ColdStreamCtx<'a> {
     page: &'a PageDocSession,
     cache: &'a mut SnapshotReadCache,
     client: u64,
-    generation: u32,
+    generation: u16,
     visited_count: usize,
     paths: &'a mut AssembledPaths,
     non_standard_flags: &'a mut BTreeMap<String, u8>,
@@ -429,19 +426,19 @@ fn stream_build_node(
         ctx.aborted = true;
         return Ok(None);
     }
-    let Some(clock_bits) = slot.version else {
+    let Some(clock) = slot.seed_clock() else {
         ctx.aborted = true;
         return Ok(None);
     };
-    let identity = TypeIdentity::Item(Id::new(ctx.client, clock_bits as u64));
-    let (mut leaf, payload) = decode_leaf_parts(ctx.page, id, identity)?;
+    let identity = TypeIdentity::Item(Id::new(ctx.client, clock));
+    let (mut leaf, payload, flavour) = decode_leaf_parts(ctx.page, id, identity)?;
     #[cfg(test)]
     {
         ctx.decoded_blocks += 1;
     }
 
-    let is_page = leaf.flavour == "affine:page";
-    let is_surface = leaf.flavour == "affine:surface";
+    let is_page = flavour == "affine:page";
+    let is_surface = flavour == "affine:surface";
     if (depth == 0 && !is_page) || (depth > 0 && is_page) {
         leaf.visited_mark = ctx.generation;
         leaf.payload = LeafPayload::Owned(Box::new(payload));
@@ -457,9 +454,8 @@ fn stream_build_node(
         return Ok(None);
     }
 
-    let child_ids = std::mem::take(&mut leaf.children);
-    let flavour = leaf.flavour.clone();
-    let version = leaf.version;
+    let child_ids = leaf.take_children();
+    let version = leaf.version();
     let trimmed_flags = leaf.trimmed_flags;
     let is_database = matches!(payload.content, BlockContent::Database(_));
     let (node_props, mut node_content) = if surface_has_mindmap(&payload.content) {
@@ -521,7 +517,7 @@ fn stream_build_node(
             }
         }
         if let Some(leaf) = ctx.cache.leaves.get_mut(id) {
-            leaf.children = child_ids;
+            leaf.set_children(child_ids);
         }
     }
 
@@ -907,8 +903,8 @@ mod tests {
             panic!("note block missing");
         };
         let note_leaf = super::decode_leaf_block(&page, "note", note_id)?;
-        assert_eq!(note_leaf.children.len(), 10_000);
-        assert_eq!(note_leaf.children.capacity(), 10_000);
+        assert_eq!(note_leaf.children().len(), 10_000);
+        assert_eq!(note_leaf.children_capacity(), 10_000);
 
         let Some(SessionReadValue::Map(para_id)) =
             page.inner().get_map_value(page.blocks_target(), "p0")?
@@ -916,8 +912,8 @@ mod tests {
             panic!("paragraph block missing");
         };
         let para_leaf = super::decode_leaf_block(&page, "p0", para_id)?;
-        assert!(para_leaf.children.is_empty());
-        assert_eq!(para_leaf.children.capacity(), 0);
+        assert!(para_leaf.children().is_empty());
+        assert_eq!(para_leaf.children_capacity(), 0);
         Ok(())
     }
 
@@ -1039,11 +1035,16 @@ mod tests {
                 .leaves
                 .get(id)
                 .unwrap_or_else(|| panic!("{label}: missing leaf {id}"));
-            assert_eq!(leaf.flavour, ref_leaf.flavour, "{label}: flavour {id}");
-            assert_eq!(leaf.version, ref_leaf.version, "{label}: version {id}");
-            assert_eq!(leaf.children, ref_leaf.children, "{label}: children {id}");
+            assert_eq!(leaf.flavour(), ref_leaf.flavour(), "{label}: flavour {id}");
+            assert_eq!(leaf.version(), ref_leaf.version(), "{label}: version {id}");
             assert_eq!(
-                leaf.sys_created_at, ref_leaf.sys_created_at,
+                leaf.children(),
+                ref_leaf.children(),
+                "{label}: children {id}"
+            );
+            assert_eq!(
+                leaf.sys_created_at(),
+                ref_leaf.sys_created_at(),
                 "{label}: sys_created_at {id}"
             );
             assert_eq!(
@@ -1051,12 +1052,13 @@ mod tests {
                 "{label}: trimmed_flags {id}"
             );
             assert_eq!(
-                leaf.irregular_children, ref_leaf.irregular_children,
+                leaf.irregular_children(),
+                ref_leaf.irregular_children(),
                 "{label}: irregular_children {id}"
             );
             assert_eq!(
-                leaf.surface.is_some(),
-                ref_leaf.surface.is_some(),
+                leaf.surface().is_some(),
+                ref_leaf.surface().is_some(),
                 "{label}: surface {id}"
             );
             assert_eq!(
@@ -1627,6 +1629,220 @@ mod tests {
 
         // Subsequent valid cold read succeeds cleanly with zero leaked state.
         assert_cold_stream_parity(&corrupt, true, "recover_after_err")?;
+        Ok(())
+    }
+
+    #[test]
+    fn compact_leaf_and_non_extract_decode_match_export_json_across_edge_cases() -> DocResult {
+        use y_octo::{TypePath, TypeTarget};
+
+        let mut page = PageDocSession::new("compact-leaf-edge-parity", 123)?;
+        let blocks = TypeTarget::Path(TypePath::root("blocks"));
+
+        // Page root with irregular child entry + normal children.
+        page.inner_mut().map_set(
+            &blocks,
+            "root".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:page".into())),
+                ),
+                ("sys:version".into(), SessionValue::Any(Any::Integer(2))),
+                (
+                    "sys:children".into(),
+                    SessionValue::Array(vec![
+                        SessionValue::Any(Any::String("note".into())),
+                        SessionValue::Any(Any::Integer(99)),
+                    ]),
+                ),
+            ]),
+        )?;
+        page.inner_mut().map_set(
+            &blocks,
+            "note".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:note".into())),
+                ),
+                (
+                    "sys:children".into(),
+                    SessionValue::Array(vec![
+                        SessionValue::Any(Any::String("empty-map".into())),
+                        SessionValue::Any(Any::String("unknown-ver-neg".into())),
+                        SessionValue::Any(Any::String("unknown-ver-max".into())),
+                        SessionValue::Any(Any::String("para-bigint".into())),
+                    ]),
+                ),
+            ]),
+        )?;
+        // Empty map block (missing sys:flavour, sys:version, sys:children).
+        page.inner_mut()
+            .map_set(&blocks, "empty-map".into(), SessionValue::Map(vec![]))?;
+        // Unknown flavour with negative version and sys:createdAt.
+        page.inner_mut().map_set(
+            &blocks,
+            "unknown-ver-neg".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("vendor:custom-card".into())),
+                ),
+                ("sys:version".into(), SessionValue::Any(Any::Integer(-7))),
+                (
+                    "sys:createdAt".into(),
+                    SessionValue::Any(Any::BigInt64(1_700_000_000_123)),
+                ),
+                (
+                    "prop:custom".into(),
+                    SessionValue::Any(Any::String("keep".into())),
+                ),
+            ]),
+        )?;
+        // Unknown flavour with i64::MAX version (BigInt64, exceeds i32).
+        page.inner_mut().map_set(
+            &blocks,
+            "unknown-ver-max".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("vendor:max-ver".into())),
+                ),
+                (
+                    "sys:version".into(),
+                    SessionValue::Any(Any::BigInt64(i64::MAX)),
+                ),
+            ]),
+        )?;
+        // Simple paragraph with BigInt64 prop and missing sys:version (None).
+        page.inner_mut().map_set(
+            &blocks,
+            "para-bigint".into(),
+            SessionValue::Map(vec![
+                (
+                    "prop:extraBig".into(),
+                    SessionValue::Any(Any::BigInt64(9_007_199_254_740_993)),
+                ),
+                (
+                    "prop:type".into(),
+                    SessionValue::Any(Any::String("text".into())),
+                ),
+                (
+                    "prop:text".into(),
+                    SessionValue::Text(vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text("BigInt".into()),
+                        format: None,
+                    }]),
+                ),
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:paragraph".into())),
+                ),
+            ]),
+        )?;
+        // Non-map value in blocks map forces fallback path.
+        page.inner_mut().map_set(
+            &blocks,
+            "not-a-map".into(),
+            SessionValue::Any(Any::String("stray".into())),
+        )?;
+
+        let snap = assert_cold_stream_parity(&page, false, "edge_cases_with_non_map")?;
+        assert!(page.snapshot_cache_mut().leaves["root"].irregular_children());
+        assert_eq!(
+            page.snapshot_cache_mut().leaves["unknown-ver-neg"].version(),
+            Some(-7)
+        );
+        assert_eq!(
+            page.snapshot_cache_mut().leaves["unknown-ver-neg"].sys_created_at(),
+            Some(1_700_000_000_123)
+        );
+        assert_eq!(
+            page.snapshot_cache_mut().leaves["unknown-ver-max"].version(),
+            Some(i64::MAX)
+        );
+        assert_eq!(
+            page.snapshot_cache_mut().leaves["para-bigint"].version(),
+            None
+        );
+        assert_eq!(
+            snap.block("unknown-ver-max").and_then(|n| n.version),
+            Some(i64::MAX)
+        );
+        assert_eq!(
+            snap.block("unknown-ver-neg").map(|n| n.flavour.as_str()),
+            Some("vendor:custom-card")
+        );
+
+        // Materialized prop map matches export_doc_json per block.
+        let exported = page.export_doc_json()?;
+        let blocks_json = exported["blocks"].as_object().expect("blocks object");
+        for id in [
+            "root",
+            "note",
+            "empty-map",
+            "unknown-ver-neg",
+            "unknown-ver-max",
+            "para-bigint",
+        ] {
+            let node = snap.block(id).unwrap_or_else(|| panic!("missing {id}"));
+            let expected_props: std::collections::BTreeMap<String, serde_json::Value> = blocks_json
+                [id]
+                .as_object()
+                .expect("block json object")
+                .iter()
+                .filter(|(k, _)| k.starts_with("prop:"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            assert_eq!(
+                &snap.materialized_props(node),
+                &expected_props,
+                "materialized props mismatch for {id}"
+            );
+        }
+
+        // Warm edit + undo + u16 generation wrap on cold-streamable doc.
+        let mut warm = PageDocSession::new("warm-wrap-undo", 124)?;
+        warm.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Warm".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        warm.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )?;
+        warm.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: crate::schema::ParagraphType::Text,
+                text: "before".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )?;
+        warm.snapshot_cache_mut().clear();
+        warm.snapshot_cache_mut().assembly_generation = u16::MAX;
+        let cold_snap = assert_cold_stream_parity(&warm, true, "cold_u16_wrap")?;
+        assert_eq!(warm.snapshot_cache_mut().assembly_generation, 1);
+
+        warm.stop_capturing()?;
+        warm.set_block_title_text("root", "Warm Edited", 10)?;
+        let edited = warm.read_page_snapshot()?;
+        assert_eq!(edited, warm.read_page_snapshot_uncached()?);
+        assert!(warm.undo()?.is_some());
+        let undone = warm.read_page_snapshot()?;
+        assert_eq!(undone, *cold_snap);
+        assert_eq!(undone, warm.read_page_snapshot_uncached()?);
         Ok(())
     }
 }

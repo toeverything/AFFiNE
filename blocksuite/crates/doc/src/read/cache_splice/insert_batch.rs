@@ -109,13 +109,13 @@ fn inserted_set<'a>(
 }
 
 fn is_body_leaf_block(leaf: &CachedLeafBlock) -> bool {
-    leaf.children.is_empty()
+    leaf.children().is_empty()
         && matches!(&leaf.payload, LeafPayload::Owned(owned)
             if is_body_content(&owned.content, &owned.props))
 }
 
 fn is_divider(leaf: &CachedLeafBlock) -> bool {
-    leaf.children.is_empty()
+    leaf.children().is_empty()
         && matches!(&leaf.payload, LeafPayload::Owned(owned)
             if matches!(owned.content, BlockContent::Divider))
 }
@@ -152,15 +152,19 @@ impl SnapshotReadCache {
         let anchor_children = self
             .leaves
             .get(anchor_id)
-            .map(|leaf| &leaf.children)
-            .or_else(|| self.evicted_topology.get(anchor_id).map(|(_, ids)| ids));
+            .map(CachedLeafBlock::children)
+            .or_else(|| {
+                self.evicted_topology
+                    .get(anchor_id)
+                    .map(|(_, ids)| ids.as_slice())
+            });
         self.initialized
             && self.pending_topology_patch.is_none()
             && self.dirty_surface_elements.is_empty()
             && !self.assembled_full_rebuild
             && self.assembled.is_some()
             && !self.non_map_blocks.contains(anchor_id)
-            && anchor_children.is_some_and(Vec::is_empty)
+            && anchor_children.is_some_and(<[String]>::is_empty)
             && (self.dirty_blocks.iter())
                 .chain(&self.assembled_dirty_blocks)
                 .all(|id| id == anchor_id)
@@ -184,10 +188,10 @@ impl SnapshotReadCache {
         let tops = usize::from(snap.root.is_some()) + snap.detached.len();
         let mut slots = 0;
         for leaf in self.leaves.values() {
-            if leaf.irregular_children {
+            if leaf.irregular_children() {
                 return false;
             }
-            slots += leaf.children.len();
+            slots += leaf.children().len();
         }
         self.assembled_paths.len() == blocks && slots + tops == blocks
     }
@@ -300,18 +304,18 @@ impl SnapshotReadCache {
                 .as_ref()
                 .is_some_and(|root| root.flavour == "affine:page")
             || parent.id != parent_id
-            || parent_leaf.flavour != "affine:note"
+            || parent_leaf.flavour() != "affine:note"
             || !parent.is_page_visible_note()
-            || parent.children.len() != parent_leaf.children.len()
+            || parent.children.len() != parent_leaf.children().len()
             || parent.children.get(slot).is_none_or(|node| {
                 node.id != anchor_id
-                    || node.flavour != anchor_leaf.flavour
+                    || node.flavour != anchor_leaf.flavour()
                     || !node.children.is_empty()
                     || !is_body_content(&node.content, &node.props)
             })
-            || parent_leaf.children.get(slot).map(String::as_str) != Some(anchor_id)
-            || !anchor_leaf.children.is_empty()
-            || parent_leaf.children.get(next_slot) != next.map(|node| &node.id)
+            || parent_leaf.children().get(slot).map(String::as_str) != Some(anchor_id)
+            || !anchor_leaf.children().is_empty()
+            || parent_leaf.children().get(next_slot) != next.map(|node| &node.id)
             || next.is_some_and(|node| is_numbered_list(&node.content))
             || prev
                 .and_then(|at| parent.children.get(at))
@@ -487,17 +491,18 @@ impl SnapshotReadCache {
         let mut flags = Vec::with_capacity(fresh.len() + 1);
         flags.push((
             anchor_id.clone(),
-            anchor.flavour.clone(),
+            anchor.flavour().to_owned(),
             anchor.trimmed_flags,
         ));
         let mut nodes = Vec::with_capacity(fresh.len());
         let mut leaves = Vec::with_capacity(fresh.len());
         for (id, (leaf, owned)) in inserted_ids.iter().zip(fresh) {
-            flags.push((id.clone(), leaf.flavour.clone(), leaf.trimmed_flags));
+            let flavour = leaf.flavour().to_owned();
+            flags.push((id.clone(), flavour.clone(), leaf.trimmed_flags));
             nodes.push(BlockNode {
                 id: id.clone(),
-                flavour: leaf.flavour.clone(),
-                version: leaf.version,
+                flavour,
+                version: leaf.version(),
                 content: owned.content,
                 props: owned.props,
                 children: Vec::new(),
@@ -508,14 +513,13 @@ impl SnapshotReadCache {
         let first = if *before { slot } else { slot + 1 };
         reserve_block_children(&mut parent.children, nodes.len());
         parent.children.splice(first..first, nodes);
-        reserve_block_children(&mut parent_leaf.children, inserted_ids.len());
-        parent_leaf
-            .children
-            .splice(first..first, inserted_ids.iter().cloned());
+        let parent_children = parent_leaf.children_mut();
+        reserve_block_children(parent_children, inserted_ids.len());
+        parent_children.splice(first..first, inserted_ids.iter().cloned());
         self.assembled_paths.insert_children(
             parent_id,
             first,
-            &parent_leaf.children,
+            parent_leaf.children(),
             inserted_ids.iter().map(String::as_str),
         );
         snap.insert_lookup_children(parent_id, first, inserted_ids);

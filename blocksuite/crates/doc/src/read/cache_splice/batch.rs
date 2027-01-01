@@ -221,9 +221,9 @@ impl SnapshotReadCache {
         let parent = resolve_node_ref(snap, parent_path)?;
         let parent_leaf = self.leaves.get(parent_id)?;
         if parent.id != parent_id
-            || parent_leaf.flavour != "affine:note"
+            || parent_leaf.flavour() != "affine:note"
             || !parent.is_page_visible_note()
-            || parent.children.len() != parent_leaf.children.len()
+            || parent.children.len() != parent_leaf.children().len()
         {
             return None;
         }
@@ -246,11 +246,11 @@ impl SnapshotReadCache {
         let preceding = parent.children.get(..span_start)?;
         if let (Some(eid), Some(eslot)) = (edited_id, edited_slot)
             && (parent.children.get(eslot).map(|n| n.id.as_str()) != Some(eid)
-                || parent_leaf.children.get(eslot).map(String::as_str) != Some(eid))
+                || parent_leaf.children().get(eslot).map(String::as_str) != Some(eid))
         {
             return None;
         }
-        if parent_leaf.children.get(first..end)? != removed_ids
+        if parent_leaf.children().get(first..end)? != removed_ids
             || preceding
                 .last()
                 .is_some_and(|node| is_numbered_list(&node.content))
@@ -275,10 +275,10 @@ impl SnapshotReadCache {
             let removable_divider =
                 Some(slot) != edited_slot && matches!(node.content, BlockContent::Divider);
             if node.id != id
-                || parent_leaf.children.get(slot).map(String::as_str) != Some(id)
+                || parent_leaf.children().get(slot).map(String::as_str) != Some(id)
                 || !(is_body_leaf(node) || (removable_divider && node.children.is_empty()))
-                || !leaf.children.is_empty()
-                || leaf.flavour != node.flavour
+                || !leaf.children().is_empty()
+                || leaf.flavour() != node.flavour
                 || self.assembled_paths.child_slot_of(id, parent_id) != Some(slot)
             {
                 return None;
@@ -368,11 +368,12 @@ impl SnapshotReadCache {
         let first = range.start;
         let removed_summary = SubtreeSummary::of_slice(&parent.children[range.clone()]);
         parent.children.drain(range.clone());
-        parent_leaf.children.drain(range);
+        parent_leaf.children_mut().drain(range);
+        parent_leaf.compact_children();
         self.assembled_paths.remove_children(
             parent_id,
             first,
-            &parent_leaf.children,
+            parent_leaf.children(),
             removed_ids.iter().map(String::as_str),
             snap,
         );
@@ -387,7 +388,7 @@ impl SnapshotReadCache {
         snap.lookup.remove_root_summary(removed_summary);
         if let Some((id, leaf)) = edited {
             snap.lookup
-                .update_trimmed_flag(id, &leaf.flavour, leaf.trimmed_flags);
+                .update_trimmed_flag(id, leaf.flavour(), leaf.trimmed_flags);
             self.leaves.insert(id.to_owned(), leaf);
         }
         #[cfg(test)]

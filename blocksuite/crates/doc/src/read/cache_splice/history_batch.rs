@@ -99,7 +99,7 @@ impl SnapshotReadCache {
             .assembled_paths
             .child_slot_of(&removed_ids[0], parent_id)?;
         let end_slot = first_slot.checked_add(removed_ids.len())?;
-        if parent_leaf.children.get(first_slot..end_slot)? != removed_ids
+        if parent_leaf.children().get(first_slot..end_slot)? != removed_ids
             || !removed_ids.iter().all(|id| self.leaf_is_childless(id))
         {
             return None;
@@ -107,7 +107,7 @@ impl SnapshotReadCache {
         let patch_slot = match (edited_id, edited_after) {
             (Some(eid), false) => {
                 let slot = first_slot.checked_sub(1)?;
-                if parent_leaf.children.get(slot).map(String::as_str) != Some(eid)
+                if parent_leaf.children().get(slot).map(String::as_str) != Some(eid)
                     || !self.leaf_is_childless(eid)
                 {
                     return None;
@@ -115,7 +115,7 @@ impl SnapshotReadCache {
                 slot
             }
             (Some(eid), true) => {
-                if parent_leaf.children.get(end_slot).map(String::as_str) != Some(eid)
+                if parent_leaf.children().get(end_slot).map(String::as_str) != Some(eid)
                     || !self.leaf_is_childless(eid)
                 {
                     return None;
@@ -126,7 +126,10 @@ impl SnapshotReadCache {
             (None, true) => return None,
         };
 
-        let new_len = parent_leaf.children.len().checked_sub(removed_ids.len())?;
+        let new_len = parent_leaf
+            .children()
+            .len()
+            .checked_sub(removed_ids.len())?;
         if new_len == 0 {
             return None;
         }
@@ -151,9 +154,9 @@ impl SnapshotReadCache {
         let arr_target = TypeTarget::Identity(arr_id);
         let prev = first_slot
             .checked_sub(1)
-            .and_then(|slot| parent_leaf.children.get(slot))
+            .and_then(|slot| parent_leaf.children().get(slot))
             .map(String::as_str);
-        let next = parent_leaf.children.get(end_slot).map(String::as_str);
+        let next = parent_leaf.children().get(end_slot).map(String::as_str);
         let (check_start, seam): (usize, Vec<&str>) = match (prev, next) {
             (Some(p), Some(n)) => (first_slot - 1, vec![p, n]),
             (Some(p), None) => (first_slot - 1, vec![p]),

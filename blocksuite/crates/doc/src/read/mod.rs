@@ -92,6 +92,7 @@ mod cache;
 mod cache_assemble;
 mod cache_searchable;
 mod cache_splice;
+mod cached_leaf;
 mod content_summary;
 mod database;
 mod database_views;

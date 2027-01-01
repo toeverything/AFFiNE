@@ -146,7 +146,7 @@ impl SnapshotReadCache {
         }
         let parent_leaf = self.leaves.get(parent_id)?;
         let survivor_leaf = self.leaves.get(survivor_id)?;
-        if !survivor_leaf.children.is_empty() {
+        if !survivor_leaf.children().is_empty() {
             return None;
         }
         let snap = self.assembled.as_deref()?;
@@ -156,14 +156,14 @@ impl SnapshotReadCache {
             return None;
         }
         let slot = self.assembled_paths.child_slot_of(survivor_id, parent_id)?;
-        (parent_leaf.children.get(slot).map(String::as_str) == Some(survivor_id))
-            .then_some((parent_leaf.children.as_slice(), slot))
+        (parent_leaf.children().get(slot).map(String::as_str) == Some(survivor_id))
+            .then_some((parent_leaf.children(), slot))
     }
 
     pub(crate) fn leaf_is_childless(&self, block_id: &str) -> bool {
         self.leaves
             .get(block_id)
-            .is_some_and(|leaf| leaf.children.is_empty())
+            .is_some_and(|leaf| leaf.children().is_empty())
     }
 
     pub(crate) fn contains_leaf(&self, block_id: &str) -> bool {
@@ -294,11 +294,13 @@ impl SnapshotReadCache {
                 let Some(parent_leaf) = self.leaves.get_mut(parent_id) else {
                     return false;
                 };
-                if parent_leaf.children.get(*slot).map(String::as_str) != Some(edited_id.as_str()) {
+                if parent_leaf.children().get(*slot).map(String::as_str) != Some(edited_id.as_str())
+                {
                     return false;
                 }
-                reserve_block_children(&mut parent_leaf.children, 1);
-                parent_leaf.children.insert(*slot + 1, new_id.clone());
+                let parent_children = parent_leaf.children_mut();
+                reserve_block_children(parent_children, 1);
+                parent_children.insert(*slot + 1, new_id.clone());
                 if text_touched {
                     self.mark_dirty(edited_id);
                 }
@@ -323,12 +325,13 @@ impl SnapshotReadCache {
                 let Some(parent_leaf) = self.leaves.get_mut(source_parent_id) else {
                     return false;
                 };
-                if parent_leaf.children.get(*source_slot).map(String::as_str)
+                if parent_leaf.children().get(*source_slot).map(String::as_str)
                     != Some(source_id.as_str())
                 {
                     return false;
                 }
-                parent_leaf.children.remove(*source_slot);
+                parent_leaf.children_mut().remove(*source_slot);
+                parent_leaf.compact_children();
                 self.leaves.remove(source_id);
                 self.surface_ids.remove(source_id);
                 self.page_block_ids.remove(source_id);
@@ -418,17 +421,14 @@ fn try_splice_split(
     ) else {
         return false;
     };
-    if !edited_leaf.children.is_empty() || !new_leaf.children.is_empty() {
+    if !edited_leaf.children().is_empty() || !new_leaf.children().is_empty() {
         return false;
     }
     let LeafPayload::Owned(new_owned) = &new_leaf.payload else {
         return false;
     };
-    if matches!(new_leaf.flavour.as_str(), "affine:page" | "affine:surface")
-        || matches!(
-            edited_leaf.flavour.as_str(),
-            "affine:page" | "affine:surface"
-        )
+    if matches!(new_leaf.flavour(), "affine:page" | "affine:surface")
+        || matches!(edited_leaf.flavour(), "affine:page" | "affine:surface")
         || surface_has_mindmap(&new_owned.content)
         || matches!(new_owned.content, BlockContent::Database(_))
         || is_numbered_list(&new_owned.content)
@@ -446,12 +446,12 @@ fn try_splice_split(
     };
     if parent.id != parent_id
         || matches!(parent.content, BlockContent::Database(_))
-        || parent.children.len() + 1 != parent_leaf.children.len()
+        || parent.children.len() + 1 != parent_leaf.children().len()
         || slot >= parent.children.len()
         || parent.children[slot].id != edited_id
         || !parent.children[slot].children.is_empty()
-        || parent_leaf.children.get(slot).map(String::as_str) != Some(edited_id)
-        || parent_leaf.children.get(slot + 1).map(String::as_str) != Some(new_id)
+        || parent_leaf.children().get(slot).map(String::as_str) != Some(edited_id)
+        || parent_leaf.children().get(slot + 1).map(String::as_str) != Some(new_id)
     {
         return false;
     }
@@ -486,11 +486,11 @@ fn try_splice_split(
         else {
             return false;
         };
-        let flavour = leaf.flavour.clone();
+        let flavour = leaf.flavour().to_owned();
         let node = BlockNode {
             id: new_id.to_owned(),
             flavour: flavour.clone(),
-            version: leaf.version,
+            version: leaf.version(),
             content: owned.content,
             props: owned.props,
             children: Vec::new(),
@@ -507,7 +507,7 @@ fn try_splice_split(
             return false;
         };
         let old_flags = in_root.then(|| NodeContentFlags::of(&parent.children[slot]));
-        let update = (leaf.flavour.clone(), leaf.trimmed_flags);
+        let update = (leaf.flavour().to_owned(), leaf.trimmed_flags);
         apply_patch_node_from_leaf(&mut parent.children[slot], leaf);
         let new_flags = in_root.then(|| NodeContentFlags::of(&parent.children[slot]));
         Some((update.0, update.1, old_flags.zip(new_flags)))
@@ -525,7 +525,7 @@ fn try_splice_split(
     assembled_paths.insert_children(
         parent_id,
         slot + 1,
-        &parent_leaf.children,
+        parent_leaf.children(),
         std::iter::once(new_id),
     );
     snap.insert_lookup_children(parent_id, slot + 1, &[new_id]);
@@ -578,7 +578,7 @@ fn try_splice_merge(
     };
     if source_parent.id != source_parent_id
         || matches!(source_parent.content, BlockContent::Database(_))
-        || source_parent.children.len() != parent_leaf.children.len() + 1
+        || source_parent.children.len() != parent_leaf.children().len() + 1
         || source_slot >= source_parent.children.len()
         || source_parent.children[source_slot].id != source_id
         || !source_parent.children[source_slot].children.is_empty()
@@ -638,7 +638,7 @@ fn try_splice_merge(
             return false;
         };
         let old_flags = target_in_root.then(|| NodeContentFlags::of(target_node));
-        let update = (leaf.flavour.clone(), leaf.trimmed_flags);
+        let update = (leaf.flavour().to_owned(), leaf.trimmed_flags);
         apply_patch_node_from_leaf(target_node, leaf);
         let new_flags = target_in_root.then(|| NodeContentFlags::of(target_node));
         Some((update.0, update.1, old_flags.zip(new_flags)))
@@ -658,7 +658,7 @@ fn try_splice_merge(
     assembled_paths.remove_children(
         source_parent_id,
         source_slot,
-        &parent_leaf.children,
+        parent_leaf.children(),
         std::iter::once(source_id),
         snap,
     );
@@ -1707,7 +1707,7 @@ mod tests {
         let snap = page.read_page_snapshot_arc()?;
         drop(snap);
         assert_eq!(
-            page.snapshot_cache_mut().leaves["note"].children.capacity(),
+            page.snapshot_cache_mut().leaves["note"].children_capacity(),
             10_000
         );
 
@@ -1723,7 +1723,7 @@ mod tests {
         )?;
         let snap = page.read_page_snapshot_arc()?;
         assert_eq!(snap.block_count(), 10_003);
-        let cap = page.snapshot_cache_mut().leaves["note"].children.capacity();
+        let cap = page.snapshot_cache_mut().leaves["note"].children_capacity();
         assert_eq!(cap, 10_312);
         Ok(())
     }

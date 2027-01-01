@@ -48,7 +48,7 @@ pub(super) type LeafMap = HashMap<String, CachedLeafBlock>;
 #[derive(Default)]
 pub(crate) struct SnapshotReadCache {
     pub(super) initialized: bool,
-    pub(super) assembly_generation: u32,
+    pub(super) assembly_generation: u16,
     pub(super) leaves: LeafMap,
     pub(crate) non_map_blocks: BTreeSet<String>,
     pub(super) dirty_blocks: BTreeSet<String>,
@@ -111,10 +111,10 @@ impl SnapshotReadCache {
             return;
         }
         self.discard_pending_topology_patch();
-        if let Some(old_leaf) = self.leaves.remove(block_id) {
+        if let Some(mut old_leaf) = self.leaves.remove(block_id) {
             self.evicted_topology
                 .entry(block_id.to_owned())
-                .or_insert((old_leaf.flavour, old_leaf.children));
+                .or_insert((old_leaf.flavour().to_owned(), old_leaf.take_children()));
         } else if !self.dirty_blocks.contains(block_id) {
             self.assembled_full_rebuild = true;
         }
@@ -132,7 +132,7 @@ impl SnapshotReadCache {
     fn mark_surface_dirty(&mut self, sid: &str, el_ids: &[String], membership_changed: bool) {
         self.discard_pending_topology_patch();
         if self.dirty_blocks.contains(sid)
-            || !self.leaves.get(sid).is_some_and(|l| l.surface.is_some())
+            || !self.leaves.get(sid).is_some_and(|l| l.surface().is_some())
         {
             return self.mark_dirty(sid);
         }
@@ -193,12 +193,12 @@ impl SnapshotReadCache {
     }
 
     pub(super) fn store_leaf(&mut self, block_id: String, leaf: CachedLeafBlock) {
-        if leaf.flavour == "affine:surface" {
+        if leaf.flavour() == "affine:surface" {
             self.surface_ids.insert(block_id.clone());
         } else {
             self.surface_ids.remove(&block_id);
         }
-        if leaf.flavour == "affine:page" {
+        if leaf.flavour() == "affine:page" {
             self.page_block_ids.insert(block_id.clone());
         } else {
             self.page_block_ids.remove(&block_id);
@@ -391,10 +391,10 @@ impl PageDocSession {
                     .as_ref()
                     .is_some_and(|hint| hint.expects_new_split(&id));
                 let topology_unchanged = if expected_new_split {
-                    leaf.children.is_empty()
+                    leaf.children().is_empty()
                 } else {
                     old_topology.as_ref().is_some_and(|(old_f, old_c)| {
-                        *old_f == leaf.flavour && *old_c == leaf.children
+                        old_f == leaf.flavour() && old_c.as_slice() == leaf.children()
                     })
                 };
                 if !topology_unchanged {
@@ -423,12 +423,14 @@ impl PageDocSession {
                 cache.mark_dirty(&sid);
                 continue;
             };
-            match &mut leaf.payload {
+            let is_surface = leaf.flavour() == "affine:surface";
+            let (payload, surface) = leaf.payload_and_surface_mut();
+            match payload {
                 LeafPayload::Owned(owned) => {
                     if !patch_surface_leaf_parts(
                         self,
                         &sid,
-                        leaf.surface.as_deref_mut(),
+                        surface,
                         &mut owned.content,
                         &mut owned.props,
                         &patch,
@@ -445,12 +447,12 @@ impl PageDocSession {
                         && let Some(node) = resolve_node_mut(snap, &path)
                         && node.id == sid
                         && node.flavour == "affine:surface"
-                        && leaf.flavour == "affine:surface"
+                        && is_surface
                     {
                         let ok = patch_surface_leaf_parts(
                             self,
                             &sid,
-                            leaf.surface.as_deref_mut(),
+                            surface,
                             &mut node.content,
                             &mut node.props,
                             &patch,
@@ -463,7 +465,7 @@ impl PageDocSession {
                         && let Some(node) = resolve_node_ref(snap, &path)
                         && node.id == sid
                         && node.flavour == "affine:surface"
-                        && leaf.flavour == "affine:surface"
+                        && is_surface
                         && !surface_has_mindmap(&node.content)
                     {
                         let mut props = node.props.clone();
@@ -471,12 +473,12 @@ impl PageDocSession {
                         if patch_surface_leaf_parts(
                             self,
                             &sid,
-                            leaf.surface.as_deref_mut(),
+                            surface,
                             &mut content,
                             &mut props,
                             &patch,
                         )? {
-                            leaf.payload =
+                            *payload =
                                 LeafPayload::Owned(Box::new(OwnedLeafPayload { props, content }));
                             promoted_to_owned = true;
                         }
@@ -497,7 +499,7 @@ impl PageDocSession {
                 cache
                     .leaves
                     .get(*sid)
-                    .and_then(|l| l.surface.as_ref())
+                    .and_then(|l| l.surface())
                     .is_some_and(|s| !self.surface_element_order_matches(sid, &s.order))
             })
             .cloned()
@@ -765,7 +767,7 @@ mod tests {
         );
         let mut cache = SnapshotReadCache::default();
         page.refresh_block_leaves(&mut cache)?;
-        for (previous, next) in [(0, 1), (u32::MAX, 1), (u32::MAX - 1, u32::MAX)] {
+        for (previous, next) in [(0, 1), (u16::MAX, 1), (u16::MAX - 1, u16::MAX)] {
             cache.assembly_generation = previous;
             let mut paths = AssembledPaths::with_capacity(cache.leaves.len());
             let snap = assemble_snapshot(
@@ -3229,7 +3231,7 @@ mod tests {
             "boxed LeafPayload::Owned must niche-optimize to pointer size"
         );
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(std::mem::size_of::<CachedLeafBlock>(), 104);
+        assert_eq!(std::mem::size_of::<CachedLeafBlock>(), 32);
         let mut page = PageDocSession::new("doc:trim-props", 211)?;
         page.add_block(
             "root",

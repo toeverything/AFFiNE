@@ -38,7 +38,7 @@ fn project_database_searchable<'a>(
 ) -> Result<DatabaseData, ()> {
     let mut rows = Vec::new();
     if depth < MAX_BLOCK_DEPTH {
-        for cid in &leaf.children {
+        for cid in leaf.children() {
             let Some((child_id, child_leaf)) = leaves.get_key_value(cid.as_str()) else {
                 continue;
             };
@@ -46,7 +46,7 @@ fn project_database_searchable<'a>(
                 continue;
             }
             if depth + 1 < MAX_BLOCK_DEPTH {
-                for gid in &child_leaf.children {
+                for gid in child_leaf.children() {
                     visit_searchable_cached(
                         leaves,
                         assembled,
@@ -244,7 +244,7 @@ fn visit_searchable_cached<'a>(
     let mut content = BlockContent::Divider;
     let mut walk = true;
     if keep {
-        match leaf.flavour.as_str() {
+        match leaf.flavour() {
             "affine:surface" | "affine:frame" | "affine:edgeless-text" => keep = false,
             "affine:database" => {
                 content = BlockContent::Database(project_database_searchable(
@@ -277,7 +277,7 @@ fn visit_searchable_cached<'a>(
     let keep_children = keep && !content.attachment_hides_children();
     let mut children = Vec::new();
     if walk && depth < MAX_BLOCK_DEPTH {
-        for cid in &leaf.children {
+        for cid in leaf.children() {
             if let Some(child) = visit_searchable_cached(
                 leaves,
                 assembled,
@@ -296,7 +296,7 @@ fn visit_searchable_cached<'a>(
     }
     Ok(keep.then(|| BlockNode {
         id: stored_id.clone(),
-        flavour: leaf.flavour.clone(),
+        flavour: leaf.flavour().to_owned(),
         version: None,
         content,
         props: BTreeMap::new(),
