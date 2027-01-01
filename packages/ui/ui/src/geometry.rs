@@ -18,6 +18,245 @@ use std::{
 
 use crate::{App, DisplayId};
 
+macro_rules! impl_refineable {
+    ($ty:ident, $refinement:ident, $($field:ident),+ $(,)?) => {
+        impl<T: Clone + Debug + Default + PartialEq> crate::refineable::IsEmpty for $refinement<T> {
+            fn is_empty(&self) -> bool {
+                $(self.$field.is_none())&&+
+            }
+        }
+
+        impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for $ty<T> {
+            type Refinement = $refinement<T>;
+
+            fn refine(&mut self, refinement: &Self::Refinement) {
+                $(
+                    if let Some(ref val) = refinement.$field {
+                        self.$field = val.clone();
+                    }
+                )+
+            }
+
+            fn refined(mut self, refinement: Self::Refinement) -> Self {
+                self.refine(&refinement);
+                self
+            }
+
+            fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
+                $(refinement.$field.as_ref().is_none_or(|v| &self.$field == v))&&+
+            }
+
+            fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
+                let mut out = $refinement::default();
+                $(
+                    if refinement.$field.as_ref() != Some(&self.$field) {
+                        out.$field = Some(self.$field.clone());
+                    }
+                )+
+                out
+            }
+        }
+
+        impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable
+            for $refinement<T>
+        {
+            type Refinement = $refinement<T>;
+
+            fn refine(&mut self, refinement: &Self::Refinement) {
+                $(
+                    if let Some(ref val) = refinement.$field {
+                        self.$field = Some(val.clone());
+                    }
+                )+
+            }
+
+            fn refined(mut self, refinement: Self::Refinement) -> Self {
+                self.refine(&refinement);
+                self
+            }
+
+            fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
+                $(
+                    refinement
+                        .$field
+                        .as_ref()
+                        .is_none_or(|v| self.$field.as_ref() == Some(v))
+                )&&+
+            }
+
+            fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
+                let mut out = $refinement::default();
+                $(
+                    if self.$field != refinement.$field {
+                        out.$field = self.$field.clone();
+                    }
+                )+
+                out
+            }
+        }
+    };
+}
+
+macro_rules! impl_f32_pixel_ops {
+    ($ty:ident) => {
+        impl Div for $ty {
+            type Output = f32;
+
+            fn div(self, rhs: Self) -> Self::Output {
+                self.0 / rhs.0
+            }
+        }
+
+        impl std::ops::DivAssign for $ty {
+            fn div_assign(&mut self, rhs: Self) {
+                *self = Self(self.0 / rhs.0);
+            }
+        }
+
+        impl std::ops::RemAssign for $ty {
+            fn rem_assign(&mut self, rhs: Self) {
+                self.0 %= rhs.0;
+            }
+        }
+
+        impl std::ops::Rem for $ty {
+            type Output = Self;
+
+            fn rem(self, rhs: Self) -> Self {
+                Self(self.0 % rhs.0)
+            }
+        }
+
+        impl Mul<f32> for $ty {
+            type Output = Self;
+
+            fn mul(self, rhs: f32) -> Self {
+                Self(self.0 * rhs)
+            }
+        }
+
+        impl Mul<$ty> for f32 {
+            type Output = $ty;
+
+            fn mul(self, rhs: $ty) -> Self::Output {
+                rhs * self
+            }
+        }
+
+        impl Mul<usize> for $ty {
+            type Output = Self;
+
+            fn mul(self, rhs: usize) -> Self {
+                self * (rhs as f32)
+            }
+        }
+
+        impl Mul<$ty> for usize {
+            type Output = $ty;
+
+            fn mul(self, rhs: $ty) -> $ty {
+                rhs * self
+            }
+        }
+
+        impl MulAssign<f32> for $ty {
+            fn mul_assign(&mut self, rhs: f32) {
+                self.0 *= rhs;
+            }
+        }
+
+        impl Eq for $ty {}
+
+        impl PartialOrd for $ty {
+            fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl Ord for $ty {
+            fn cmp(&self, other: &Self) -> cmp::Ordering {
+                self.0.total_cmp(&other.0)
+            }
+        }
+    };
+}
+
+macro_rules! impl_scalar_from {
+    ($ty:ident, $inner:ty; into_as: [$($into_ty:ty),*]; from_as: [$($from_ty:ty),*]) => {
+        $(
+            impl From<$ty> for $into_ty {
+                fn from(value: $ty) -> Self {
+                    value.0 as $into_ty
+                }
+            }
+        )*
+        $(
+            impl From<$from_ty> for $ty {
+                fn from(value: $from_ty) -> Self {
+                    Self(value as $inner)
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! impl_str_serde_and_debug {
+    ($ty:ident, $expected:ident) => {
+        impl Debug for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                Display::fmt(self, f)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct StringVisitor;
+
+                impl de::Visitor<'_> for StringVisitor {
+                    type Value = $ty;
+
+                    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                        write!(f, "{}", $expected)
+                    }
+
+                    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                        $ty::try_from(value).map_err(E::custom)
+                    }
+                }
+
+                deserializer.deserialize_str(StringVisitor)
+            }
+        }
+
+        impl Serialize for $ty {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                serializer.serialize_str(&format!("{self}"))
+            }
+        }
+    };
+}
+
+macro_rules! impl_f32_half_and_is_zero {
+    ($($ty:ident),+ $(,)?) => {
+        $(
+            impl Half for $ty {
+                fn half(&self) -> Self {
+                    Self(self.0 / 2.)
+                }
+            }
+
+            impl IsZero for $ty {
+                fn is_zero(&self) -> bool {
+                    self.0 == 0.
+                }
+            }
+        )+
+    };
+}
+
 /// Axis in a 2D cartesian space.
 #[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum Axis {
@@ -91,106 +330,7 @@ pub struct PointRefinement<T: Clone + Debug + Default + PartialEq> {
     pub y: Option<T>,
 }
 
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::IsEmpty for PointRefinement<T> {
-    fn is_empty(&self) -> bool {
-        let mut empty = true;
-        {
-            empty = empty && self.x.is_none();
-        }
-        {
-            empty = empty && self.y.is_none();
-        }
-        empty
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for Point<T> {
-    type Refinement = PointRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.x {
-            self.x = val.clone();
-        }
-        if let Some(ref val) = refinement.y {
-            self.y = val.clone();
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup && refinement.x.as_ref().is_none_or(|v| &self.x == v);
-        }
-        {
-            sup = sup && refinement.y.as_ref().is_none_or(|v| &self.y == v);
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = PointRefinement::default();
-        if refinement.x.as_ref() != Some(&self.x) {
-            out.x = Some(self.x.clone());
-        }
-        if refinement.y.as_ref() != Some(&self.y) {
-            out.y = Some(self.y.clone());
-        }
-        out
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for PointRefinement<T> {
-    type Refinement = PointRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.x {
-            self.x = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.y {
-            self.y = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .x
-                    .as_ref()
-                    .is_none_or(|v| self.x.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .y
-                    .as_ref()
-                    .is_none_or(|v| self.y.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = PointRefinement::default();
-        if self.x != refinement.x {
-            out.x = self.x.clone();
-        }
-        if self.y != refinement.y {
-            out.y = self.y.clone();
-        }
-        out
-    }
-}
+impl_refineable!(Point, PointRefinement, x, y);
 
 /// Constructs a new `Point<T>` with the given x and y coordinates.
 ///
@@ -496,106 +636,7 @@ pub struct SizeRefinement<T: Clone + Debug + Default + PartialEq> {
     pub height: Option<T>,
 }
 
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::IsEmpty for SizeRefinement<T> {
-    fn is_empty(&self) -> bool {
-        let mut empty = true;
-        {
-            empty = empty && self.width.is_none();
-        }
-        {
-            empty = empty && self.height.is_none();
-        }
-        empty
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for Size<T> {
-    type Refinement = SizeRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.width {
-            self.width = val.clone();
-        }
-        if let Some(ref val) = refinement.height {
-            self.height = val.clone();
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup && refinement.width.as_ref().is_none_or(|v| &self.width == v);
-        }
-        {
-            sup = sup && refinement.height.as_ref().is_none_or(|v| &self.height == v);
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = SizeRefinement::default();
-        if refinement.width.as_ref() != Some(&self.width) {
-            out.width = Some(self.width.clone());
-        }
-        if refinement.height.as_ref() != Some(&self.height) {
-            out.height = Some(self.height.clone());
-        }
-        out
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for SizeRefinement<T> {
-    type Refinement = SizeRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.width {
-            self.width = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.height {
-            self.height = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .width
-                    .as_ref()
-                    .is_none_or(|v| self.width.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .height
-                    .as_ref()
-                    .is_none_or(|v| self.height.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = SizeRefinement::default();
-        if self.width != refinement.width {
-            out.width = self.width.clone();
-        }
-        if self.height != refinement.height {
-            out.height = self.height.clone();
-        }
-        out
-    }
-}
+impl_refineable!(Size, SizeRefinement, width, height);
 
 impl<T: Clone + Debug + Default + PartialEq> Size<T> {
     /// Create a new Size, a synonym for [`size`]
@@ -928,106 +969,7 @@ pub struct BoundsRefinement<T: Clone + Debug + Default + PartialEq> {
     pub size: Option<Size<T>>,
 }
 
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::IsEmpty for BoundsRefinement<T> {
-    fn is_empty(&self) -> bool {
-        let mut empty = true;
-        {
-            empty = empty && self.origin.is_none();
-        }
-        {
-            empty = empty && self.size.is_none();
-        }
-        empty
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for Bounds<T> {
-    type Refinement = BoundsRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.origin {
-            self.origin = val.clone();
-        }
-        if let Some(ref val) = refinement.size {
-            self.size = val.clone();
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup && refinement.origin.as_ref().is_none_or(|v| &self.origin == v);
-        }
-        {
-            sup = sup && refinement.size.as_ref().is_none_or(|v| &self.size == v);
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = BoundsRefinement::default();
-        if refinement.origin.as_ref() != Some(&self.origin) {
-            out.origin = Some(self.origin.clone());
-        }
-        if refinement.size.as_ref() != Some(&self.size) {
-            out.size = Some(self.size.clone());
-        }
-        out
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for BoundsRefinement<T> {
-    type Refinement = BoundsRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.origin {
-            self.origin = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.size {
-            self.size = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .origin
-                    .as_ref()
-                    .is_none_or(|v| self.origin.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .size
-                    .as_ref()
-                    .is_none_or(|v| self.size.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = BoundsRefinement::default();
-        if self.origin != refinement.origin {
-            out.origin = self.origin.clone();
-        }
-        if self.size != refinement.size {
-            out.size = self.size.clone();
-        }
-        out
-    }
-}
+impl_refineable!(Bounds, BoundsRefinement, origin, size);
 
 /// Create a bounds with the given origin and size
 pub fn bounds<T: Clone + Debug + Default + PartialEq>(
@@ -2057,156 +1999,7 @@ pub struct EdgesRefinement<T: Clone + Debug + Default + PartialEq> {
     pub left: Option<T>,
 }
 
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::IsEmpty for EdgesRefinement<T> {
-    fn is_empty(&self) -> bool {
-        let mut empty = true;
-        {
-            empty = empty && self.top.is_none();
-        }
-        {
-            empty = empty && self.right.is_none();
-        }
-        {
-            empty = empty && self.bottom.is_none();
-        }
-        {
-            empty = empty && self.left.is_none();
-        }
-        empty
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for Edges<T> {
-    type Refinement = EdgesRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.top {
-            self.top = val.clone();
-        }
-        if let Some(ref val) = refinement.right {
-            self.right = val.clone();
-        }
-        if let Some(ref val) = refinement.bottom {
-            self.bottom = val.clone();
-        }
-        if let Some(ref val) = refinement.left {
-            self.left = val.clone();
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup && refinement.top.as_ref().is_none_or(|v| &self.top == v);
-        }
-        {
-            sup = sup && refinement.right.as_ref().is_none_or(|v| &self.right == v);
-        }
-        {
-            sup = sup && refinement.bottom.as_ref().is_none_or(|v| &self.bottom == v);
-        }
-        {
-            sup = sup && refinement.left.as_ref().is_none_or(|v| &self.left == v);
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = EdgesRefinement::default();
-        if refinement.top.as_ref() != Some(&self.top) {
-            out.top = Some(self.top.clone());
-        }
-        if refinement.right.as_ref() != Some(&self.right) {
-            out.right = Some(self.right.clone());
-        }
-        if refinement.bottom.as_ref() != Some(&self.bottom) {
-            out.bottom = Some(self.bottom.clone());
-        }
-        if refinement.left.as_ref() != Some(&self.left) {
-            out.left = Some(self.left.clone());
-        }
-        out
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for EdgesRefinement<T> {
-    type Refinement = EdgesRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.top {
-            self.top = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.right {
-            self.right = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.bottom {
-            self.bottom = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.left {
-            self.left = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .top
-                    .as_ref()
-                    .is_none_or(|v| self.top.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .right
-                    .as_ref()
-                    .is_none_or(|v| self.right.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .bottom
-                    .as_ref()
-                    .is_none_or(|v| self.bottom.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .left
-                    .as_ref()
-                    .is_none_or(|v| self.left.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = EdgesRefinement::default();
-        if self.top != refinement.top {
-            out.top = self.top.clone();
-        }
-        if self.right != refinement.right {
-            out.right = self.right.clone();
-        }
-        if self.bottom != refinement.bottom {
-            out.bottom = self.bottom.clone();
-        }
-        if self.left != refinement.left {
-            out.left = self.left.clone();
-        }
-        out
-    }
-}
+impl_refineable!(Edges, EdgesRefinement, top, right, bottom, left);
 
 impl<T> Add for Edges<T>
 where
@@ -2841,174 +2634,14 @@ pub struct CornersRefinement<T: Clone + Debug + Default + PartialEq> {
     pub bottom_left: Option<T>,
 }
 
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::IsEmpty for CornersRefinement<T> {
-    fn is_empty(&self) -> bool {
-        let mut empty = true;
-        {
-            empty = empty && self.top_left.is_none();
-        }
-        {
-            empty = empty && self.top_right.is_none();
-        }
-        {
-            empty = empty && self.bottom_right.is_none();
-        }
-        {
-            empty = empty && self.bottom_left.is_none();
-        }
-        empty
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable for Corners<T> {
-    type Refinement = CornersRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.top_left {
-            self.top_left = val.clone();
-        }
-        if let Some(ref val) = refinement.top_right {
-            self.top_right = val.clone();
-        }
-        if let Some(ref val) = refinement.bottom_right {
-            self.bottom_right = val.clone();
-        }
-        if let Some(ref val) = refinement.bottom_left {
-            self.bottom_left = val.clone();
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .top_left
-                    .as_ref()
-                    .is_none_or(|v| &self.top_left == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .top_right
-                    .as_ref()
-                    .is_none_or(|v| &self.top_right == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .bottom_right
-                    .as_ref()
-                    .is_none_or(|v| &self.bottom_right == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .bottom_left
-                    .as_ref()
-                    .is_none_or(|v| &self.bottom_left == v);
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = CornersRefinement::default();
-        if refinement.top_left.as_ref() != Some(&self.top_left) {
-            out.top_left = Some(self.top_left.clone());
-        }
-        if refinement.top_right.as_ref() != Some(&self.top_right) {
-            out.top_right = Some(self.top_right.clone());
-        }
-        if refinement.bottom_right.as_ref() != Some(&self.bottom_right) {
-            out.bottom_right = Some(self.bottom_right.clone());
-        }
-        if refinement.bottom_left.as_ref() != Some(&self.bottom_left) {
-            out.bottom_left = Some(self.bottom_left.clone());
-        }
-        out
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> crate::refineable::Refineable
-    for CornersRefinement<T>
-{
-    type Refinement = CornersRefinement<T>;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.top_left {
-            self.top_left = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.top_right {
-            self.top_right = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.bottom_right {
-            self.bottom_right = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.bottom_left {
-            self.bottom_left = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .top_left
-                    .as_ref()
-                    .is_none_or(|v| self.top_left.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .top_right
-                    .as_ref()
-                    .is_none_or(|v| self.top_right.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .bottom_right
-                    .as_ref()
-                    .is_none_or(|v| self.bottom_right.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .bottom_left
-                    .as_ref()
-                    .is_none_or(|v| self.bottom_left.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = CornersRefinement::default();
-        if self.top_left != refinement.top_left {
-            out.top_left = self.top_left.clone();
-        }
-        if self.top_right != refinement.top_right {
-            out.top_right = self.top_right.clone();
-        }
-        if self.bottom_right != refinement.bottom_right {
-            out.bottom_right = self.bottom_right.clone();
-        }
-        if self.bottom_left != refinement.bottom_left {
-            out.bottom_left = self.bottom_left.clone();
-        }
-        out
-    }
-}
+impl_refineable!(
+    Corners,
+    CornersRefinement,
+    top_left,
+    top_right,
+    bottom_right,
+    bottom_left
+);
 
 impl<T: Clone + Debug + Default + PartialEq> Corners<T> {
     /// Constructs physical `Corners` from logical corners for `direction`.
@@ -3536,71 +3169,7 @@ impl From<Percentage> for Radians {
 #[repr(transparent)]
 pub struct Pixels(pub(crate) f32);
 
-impl Div for Pixels {
-    type Output = f32;
-
-    fn div(self, rhs: Self) -> Self::Output {
-        self.0 / rhs.0
-    }
-}
-
-impl std::ops::DivAssign for Pixels {
-    fn div_assign(&mut self, rhs: Self) {
-        *self = Self(self.0 / rhs.0);
-    }
-}
-
-impl std::ops::RemAssign for Pixels {
-    fn rem_assign(&mut self, rhs: Self) {
-        self.0 %= rhs.0;
-    }
-}
-
-impl std::ops::Rem for Pixels {
-    type Output = Self;
-
-    fn rem(self, rhs: Self) -> Self {
-        Self(self.0 % rhs.0)
-    }
-}
-
-impl Mul<f32> for Pixels {
-    type Output = Self;
-
-    fn mul(self, rhs: f32) -> Self {
-        Self(self.0 * rhs)
-    }
-}
-
-impl Mul<Pixels> for f32 {
-    type Output = Pixels;
-
-    fn mul(self, rhs: Pixels) -> Self::Output {
-        rhs * self
-    }
-}
-
-impl Mul<usize> for Pixels {
-    type Output = Self;
-
-    fn mul(self, rhs: usize) -> Self {
-        self * (rhs as f32)
-    }
-}
-
-impl Mul<Pixels> for usize {
-    type Output = Pixels;
-
-    fn mul(self, rhs: Pixels) -> Pixels {
-        rhs * self
-    }
-}
-
-impl MulAssign<f32> for Pixels {
-    fn mul_assign(&mut self, rhs: f32) {
-        self.0 *= rhs;
-    }
-}
+impl_f32_pixel_ops!(Pixels);
 
 impl Display for Pixels {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -3734,29 +3303,9 @@ impl Pixels {
     }
 }
 
-impl Eq for Pixels {}
-
-impl PartialOrd for Pixels {
-    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Pixels {
-    fn cmp(&self, other: &Self) -> cmp::Ordering {
-        self.0.total_cmp(&other.0)
-    }
-}
-
 impl std::hash::Hash for Pixels {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.0.to_bits().hash(state);
-    }
-}
-
-impl From<f64> for Pixels {
-    fn from(pixels: f64) -> Self {
-        Pixels(pixels as f32)
     }
 }
 
@@ -3778,41 +3327,13 @@ impl From<&Pixels> for f32 {
     }
 }
 
-impl From<Pixels> for f64 {
-    fn from(pixels: Pixels) -> Self {
-        pixels.0 as f64
-    }
-}
-
-impl From<Pixels> for u32 {
-    fn from(pixels: Pixels) -> Self {
-        pixels.0 as u32
-    }
-}
-
 impl From<&Pixels> for u32 {
     fn from(pixels: &Pixels) -> Self {
         pixels.0 as u32
     }
 }
 
-impl From<u32> for Pixels {
-    fn from(pixels: u32) -> Self {
-        Pixels(pixels as f32)
-    }
-}
-
-impl From<Pixels> for usize {
-    fn from(pixels: Pixels) -> Self {
-        pixels.0 as usize
-    }
-}
-
-impl From<usize> for Pixels {
-    fn from(pixels: usize) -> Self {
-        Pixels(pixels as f32)
-    }
-}
+impl_scalar_from!(Pixels, f32; into_as: [f64, u32, usize]; from_as: [f64, u32, usize]);
 
 /// Represents physical pixels on the display.
 ///
@@ -3887,41 +3408,7 @@ impl From<i32> for DevicePixels {
     }
 }
 
-impl From<u32> for DevicePixels {
-    fn from(device_pixels: u32) -> Self {
-        DevicePixels(device_pixels as i32)
-    }
-}
-
-impl From<DevicePixels> for u32 {
-    fn from(device_pixels: DevicePixels) -> Self {
-        device_pixels.0 as u32
-    }
-}
-
-impl From<DevicePixels> for u64 {
-    fn from(device_pixels: DevicePixels) -> Self {
-        device_pixels.0 as u64
-    }
-}
-
-impl From<u64> for DevicePixels {
-    fn from(device_pixels: u64) -> Self {
-        DevicePixels(device_pixels as i32)
-    }
-}
-
-impl From<DevicePixels> for usize {
-    fn from(device_pixels: DevicePixels) -> Self {
-        device_pixels.0 as usize
-    }
-}
-
-impl From<usize> for DevicePixels {
-    fn from(device_pixels: usize) -> Self {
-        DevicePixels(device_pixels as i32)
-    }
-}
+impl_scalar_from!(DevicePixels, i32; into_as: [u32, u64, usize]; from_as: [u32, u64, usize]);
 
 /// Represents scaled pixels that take into account the device's scale factor.
 ///
@@ -3968,19 +3455,7 @@ impl ScaledPixels {
     }
 }
 
-impl Eq for ScaledPixels {}
-
-impl PartialOrd for ScaledPixels {
-    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ScaledPixels {
-    fn cmp(&self, other: &Self) -> cmp::Ordering {
-        self.0.total_cmp(&other.0)
-    }
-}
+impl_f32_pixel_ops!(ScaledPixels);
 
 impl Debug for ScaledPixels {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -4000,89 +3475,13 @@ impl From<DevicePixels> for ScaledPixels {
     }
 }
 
-impl From<ScaledPixels> for f64 {
-    fn from(scaled_pixels: ScaledPixels) -> Self {
-        scaled_pixels.0 as f64
-    }
-}
-
-impl From<ScaledPixels> for u32 {
-    fn from(pixels: ScaledPixels) -> Self {
-        pixels.0 as u32
-    }
-}
-
 impl From<f32> for ScaledPixels {
     fn from(pixels: f32) -> Self {
         Self(pixels)
     }
 }
 
-impl Div for ScaledPixels {
-    type Output = f32;
-
-    fn div(self, rhs: Self) -> Self::Output {
-        self.0 / rhs.0
-    }
-}
-
-impl std::ops::DivAssign for ScaledPixels {
-    fn div_assign(&mut self, rhs: Self) {
-        *self = Self(self.0 / rhs.0);
-    }
-}
-
-impl std::ops::RemAssign for ScaledPixels {
-    fn rem_assign(&mut self, rhs: Self) {
-        self.0 %= rhs.0;
-    }
-}
-
-impl std::ops::Rem for ScaledPixels {
-    type Output = Self;
-
-    fn rem(self, rhs: Self) -> Self {
-        Self(self.0 % rhs.0)
-    }
-}
-
-impl Mul<f32> for ScaledPixels {
-    type Output = Self;
-
-    fn mul(self, rhs: f32) -> Self {
-        Self(self.0 * rhs)
-    }
-}
-
-impl Mul<ScaledPixels> for f32 {
-    type Output = ScaledPixels;
-
-    fn mul(self, rhs: ScaledPixels) -> Self::Output {
-        rhs * self
-    }
-}
-
-impl Mul<usize> for ScaledPixels {
-    type Output = Self;
-
-    fn mul(self, rhs: usize) -> Self {
-        self * (rhs as f32)
-    }
-}
-
-impl Mul<ScaledPixels> for usize {
-    type Output = ScaledPixels;
-
-    fn mul(self, rhs: ScaledPixels) -> ScaledPixels {
-        rhs * self
-    }
-}
-
-impl MulAssign<f32> for ScaledPixels {
-    fn mul_assign(&mut self, rhs: f32) {
-        self.0 *= rhs;
-    }
-}
+impl_scalar_from!(ScaledPixels, f32; into_as: [f64, u32]; from_as: []);
 
 /// Represents a length in rems, a unit based on the font-size of the window, which can be assigned with [`Window::set_rem_size`][set_rem_size].
 ///
@@ -4225,11 +3624,7 @@ impl Display for AbsoluteLength {
     }
 }
 
-impl Debug for AbsoluteLength {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(self, f)
-    }
-}
+impl_str_serde_and_debug!(AbsoluteLength, EXPECTED_ABSOLUTE_LENGTH);
 
 const EXPECTED_ABSOLUTE_LENGTH: &str = "number with 'px' or 'rem' suffix";
 
@@ -4246,35 +3641,6 @@ impl TryFrom<&'_ str> for AbsoluteLength {
                 "invalid AbsoluteLength '{value}', expected {EXPECTED_ABSOLUTE_LENGTH}"
             ))
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for AbsoluteLength {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StringVisitor;
-
-        impl de::Visitor<'_> for StringVisitor {
-            type Value = AbsoluteLength;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "{EXPECTED_ABSOLUTE_LENGTH}")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                AbsoluteLength::try_from(value).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(StringVisitor)
-    }
-}
-
-impl Serialize for AbsoluteLength {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format!("{self}"))
     }
 }
 
@@ -4331,11 +3697,7 @@ impl DefiniteLength {
     }
 }
 
-impl Debug for DefiniteLength {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(self, f)
-    }
-}
+impl_str_serde_and_debug!(DefiniteLength, EXPECTED_DEFINITE_LENGTH);
 
 impl Display for DefiniteLength {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -4364,35 +3726,6 @@ impl TryFrom<&'_ str> for DefiniteLength {
                 "invalid DefiniteLength '{value}', expected {EXPECTED_DEFINITE_LENGTH}"
             ))
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for DefiniteLength {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StringVisitor;
-
-        impl de::Visitor<'_> for StringVisitor {
-            type Value = DefiniteLength;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "{EXPECTED_DEFINITE_LENGTH}")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                DefiniteLength::try_from(value).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(StringVisitor)
-    }
-}
-
-impl Serialize for DefiniteLength {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format!("{self}"))
     }
 }
 
@@ -4429,11 +3762,7 @@ pub enum Length {
     Auto,
 }
 
-impl Debug for Length {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(self, f)
-    }
-}
+impl_str_serde_and_debug!(Length, EXPECTED_LENGTH);
 
 impl Display for Length {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -4459,35 +3788,6 @@ impl TryFrom<&'_ str> for Length {
                 "invalid Length '{value}', expected {EXPECTED_LENGTH}"
             ))
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for Length {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StringVisitor;
-
-        impl de::Visitor<'_> for StringVisitor {
-            type Value = Length;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "{EXPECTED_LENGTH}")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Length::try_from(value).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(StringVisitor)
-    }
-}
-
-impl Serialize for Length {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format!("{self}"))
     }
 }
 
@@ -4621,23 +3921,7 @@ impl Half for DevicePixels {
     }
 }
 
-impl Half for ScaledPixels {
-    fn half(&self) -> Self {
-        Self(self.0 / 2.)
-    }
-}
-
-impl Half for Pixels {
-    fn half(&self) -> Self {
-        Self(self.0 / 2.)
-    }
-}
-
-impl Half for Rems {
-    fn half(&self) -> Self {
-        Self(self.0 / 2.)
-    }
-}
+impl_f32_half_and_is_zero!(ScaledPixels, Pixels, Rems);
 
 /// A trait for checking if a value is zero.
 ///
@@ -4657,24 +3941,6 @@ pub trait IsZero {
 impl IsZero for DevicePixels {
     fn is_zero(&self) -> bool {
         self.0 == 0
-    }
-}
-
-impl IsZero for ScaledPixels {
-    fn is_zero(&self) -> bool {
-        self.0 == 0.
-    }
-}
-
-impl IsZero for Pixels {
-    fn is_zero(&self) -> bool {
-        self.0 == 0.
-    }
-}
-
-impl IsZero for Rems {
-    fn is_zero(&self) -> bool {
-        self.0 == 0.
     }
 }
 
