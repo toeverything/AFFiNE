@@ -46,7 +46,7 @@ export const AboutAffine = () => {
 
   const onSwitchTelemetry = useCallback(
     (checked: boolean) => {
-      updateSettings('enableTelemetry', checked);
+      updateSettings('telemetryOptIn', checked);
     },
     [updateSettings]
   );
@@ -110,7 +110,7 @@ export const AboutAffine = () => {
           desc={t['com.affine.telemetry.enable.desc']()}
         >
           <Switch
-            checked={appSettings.enableTelemetry !== false}
+            checked={!!appSettings.telemetryOptIn}
             onChange={onSwitchTelemetry}
           />
         </SettingRow>

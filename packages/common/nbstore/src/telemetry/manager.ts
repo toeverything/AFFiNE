@@ -23,6 +23,7 @@ type TelemetryManagerOptions = {
 
 export class TelemetryManager {
   private context: TelemetryContext = {
+    enabled: false,
     isAuthed: false,
     isSelfHosted: false,
     channel: 'stable',
@@ -56,10 +57,19 @@ export class TelemetryManager {
   async setContext(context: TelemetryContext) {
     this.context = { ...context };
     this.updateSocketConnection();
+    if (!context.enabled) {
+      this.resetRetry();
+      // also drops what was queued before the user opted out
+      await this.queue.clear();
+      return;
+    }
     this.scheduleFlush(true);
   }
 
   async track(event: TelemetryEvent) {
+    if (!this.context.enabled) {
+      return { queued: false };
+    }
     await this.queue.enqueue(event);
     this.scheduleFlush(false);
     return { queued: true };
@@ -90,7 +100,7 @@ export class TelemetryManager {
   }
 
   private async flushInternal(): Promise<TelemetryAck> {
-    if (!this.context.officialEndpoint) {
+    if (this.context.enabled && !this.context.officialEndpoint) {
       return {
         ok: false,
         error: {
@@ -104,6 +114,11 @@ export class TelemetryManager {
     let dropped = 0;
 
     while (true) {
+      // the user can opt out while a batch is being sent
+      if (!this.context.enabled) {
+        return { ok: true, accepted, dropped };
+      }
+
       const items = await this.queue.peek(this.maxBatchEvents);
       if (!items.length) {
         this.resetRetry();
@@ -113,7 +128,9 @@ export class TelemetryManager {
       const events = items.map(item => this.mergeContext(item.event));
       const ack = await this.sendBatch(events);
       if (!ack.ok) {
-        this.recordFailure(ack.error.message);
+        if (this.context.enabled) {
+          this.recordFailure(ack.error.message);
+        }
         return ack;
       }
 
@@ -301,7 +318,10 @@ export class TelemetryManager {
   }
 
   private updateSocketConnection() {
-    const useWebsocket = this.context.isAuthed && !this.context.isSelfHosted;
+    const useWebsocket =
+      this.context.enabled &&
+      this.context.isAuthed &&
+      !this.context.isSelfHosted;
     if (!useWebsocket) {
       if (this.socketConnection) {
         this.socketConnection.disconnect(true);

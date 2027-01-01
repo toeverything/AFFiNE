@@ -10,7 +10,12 @@ import {
 function createSentry() {
   let client: Sentry.BrowserClient | undefined;
   const wrapped = {
-    init() {
+    /** Starts error reporting. Nothing is set up until this is called. */
+    enable() {
+      if (client) {
+        client.getOptions().enabled = true;
+        return;
+      }
       if (!globalThis.SENTRY_RELEASE) {
         // https://docs.sentry.io/platforms/javascript/guides/react/#configure
         client = Sentry.init({
@@ -33,11 +38,6 @@ function createSentry() {
           appVersion: BUILD_CONFIG.appVersion,
           editorVersion: BUILD_CONFIG.editorVersion,
         });
-      }
-    },
-    enable() {
-      if (client) {
-        client.getOptions().enabled = true;
       }
     },
     disable() {

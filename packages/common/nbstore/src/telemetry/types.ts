@@ -35,6 +35,8 @@ export type TelemetryAck =
   | { ok: false; error: { name: string; message: string } };
 
 export interface TelemetryContext {
+  /** Whether the user opted in. Nothing is stored or sent otherwise. */
+  enabled: boolean;
   isAuthed: boolean;
   isSelfHosted: boolean;
   channel: 'stable' | 'beta' | 'internal' | 'canary';

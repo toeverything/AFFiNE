@@ -99,6 +99,13 @@ export class TelemetryQueue {
     });
   }
 
+  async clear() {
+    await this.ready;
+    await (await this.dbPromise)?.clear('events');
+    this.items = [];
+    this.totalSize = 0;
+  }
+
   private async load() {
     const db = await this.dbPromise;
     if (!db) return;

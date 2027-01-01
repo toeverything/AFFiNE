@@ -15,7 +15,11 @@ export type AppSetting = {
   enableNoisyBackground: boolean;
   autoCheckUpdate: boolean;
   autoDownloadUpdate: boolean;
-  enableTelemetry: boolean;
+  /**
+   * Replaces `enableTelemetry`, which was on by default. Its stored value doesn't
+   * tell whether the user agreed, so it is ignored.
+   */
+  telemetryOptIn: boolean;
   showLinkedDocInSidebar: boolean;
   disableImageAntialiasing: boolean;
 };
@@ -34,7 +38,7 @@ const appSettingBaseAtom = atomWithStorage<AppSetting>(
     enableNoisyBackground: true,
     autoCheckUpdate: true,
     autoDownloadUpdate: true,
-    enableTelemetry: true,
+    telemetryOptIn: false,
     showLinkedDocInSidebar: true,
     disableImageAntialiasing: false,
   },

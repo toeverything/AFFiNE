@@ -7,7 +7,7 @@ export function Telemetry() {
   const settings = useAtomValue(appSettingAtom);
 
   useEffect(() => {
-    if (settings.enableTelemetry === false) {
+    if (!settings.telemetryOptIn) {
       sentry.disable();
       tracker.opt_out_tracking();
       return;
@@ -16,7 +16,7 @@ export function Telemetry() {
       tracker.opt_in_tracking();
       return enableAutoTrack(document.body, tracker.track);
     }
-  }, [settings.enableTelemetry]);
+  }, [settings.telemetryOptIn]);
 
   return null;
 }

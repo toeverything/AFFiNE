@@ -33,6 +33,28 @@ beforeEach(() => {
   setTelemetryContext.mockClear();
   vi.useRealTimers();
   resetTrackerState();
+  tracker.opt_in_tracking();
+  setTelemetryContext.mockClear();
+});
+
+describe('tracker consent', () => {
+  test('sends nothing until the user opts in', () => {
+    resetTrackerState();
+    tracker.track('event_a');
+    tracker.track_pageview({ location: '/a' });
+    expect(sendTelemetryEvent).not.toHaveBeenCalled();
+
+    tracker.opt_in_tracking();
+    expect(setTelemetryContext).toHaveBeenLastCalledWith({ enabled: true });
+    tracker.track('event_b');
+    expect(sendTelemetryEvent).toHaveBeenCalled();
+
+    sendTelemetryEvent.mockClear();
+    tracker.opt_out_tracking();
+    expect(setTelemetryContext).toHaveBeenLastCalledWith({ enabled: false });
+    tracker.track('event_c');
+    expect(sendTelemetryEvent).not.toHaveBeenCalled();
+  });
 });
 
 describe('tracker session signals', () => {

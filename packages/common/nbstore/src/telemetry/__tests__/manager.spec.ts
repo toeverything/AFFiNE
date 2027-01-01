@@ -6,6 +6,7 @@ import { TelemetryManager } from '../manager';
 import type { TelemetryContext, TelemetryEvent } from '../types';
 
 const context: TelemetryContext = {
+  enabled: true,
   isAuthed: false,
   isSelfHosted: false,
   channel: 'stable',
@@ -72,4 +73,38 @@ test('telemetry queue caps entries and drops oldest', async () => {
   await manager.track({ ...baseEvent, eventId: 'event-3' });
 
   expect(manager.getQueueState().size).toBe(2);
+});
+
+test('stores and sends nothing until the user opts in', async () => {
+  const fetchMock = vi.fn();
+  globalThis.fetch = fetchMock as any;
+
+  const manager = new TelemetryManager();
+  await manager.setContext({ ...context, enabled: false });
+
+  expect(await manager.track(baseEvent)).toEqual({ queued: false });
+  await manager.flush();
+
+  expect(manager.getQueueState().size).toBe(0);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('drops events that are still queued when the user opts out', async () => {
+  const fetchMock = vi.fn();
+  globalThis.fetch = fetchMock as any;
+
+  const manager = new TelemetryManager();
+  // without an endpoint events stay in the queue
+  await manager.setContext({ ...context, officialEndpoint: '' });
+  await manager.track(baseEvent);
+  expect(manager.getQueueState().size).toBe(1);
+
+  await manager.setContext({ ...context, enabled: false });
+  expect(manager.getQueueState().size).toBe(0);
+
+  // the next session must not find them either
+  const next = new TelemetryManager();
+  await next.setContext(context);
+  await next.flush();
+  expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -26,6 +26,8 @@ export type TelemetryEvent = {
 };
 
 export type TelemetryContext = {
+  /** Whether the user opted in. Nothing is stored or sent otherwise. */
+  enabled: boolean;
   isAuthed: boolean;
   isSelfHosted: boolean;
   channel: 'stable' | 'beta' | 'internal' | 'canary';
@@ -66,6 +68,7 @@ const defaultChannel =
     : 'stable';
 
 let context: TelemetryContext = {
+  enabled: false,
   isAuthed: false,
   isSelfHosted: false,
   channel: defaultChannel,
@@ -104,6 +107,10 @@ export function setTelemetryContext(
     userProperties: nextUserProps,
   };
 
+  if (!context.enabled) {
+    pendingEvents.length = 0;
+  }
+
   applyTransportContext(context);
 }
 
@@ -112,6 +119,9 @@ export function getTelemetryContext() {
 }
 
 export async function sendTelemetryEvent(event: TelemetryEvent) {
+  if (!context.enabled) {
+    return { queued: false };
+  }
   if (!transport) {
     enqueuePending(event);
     return { queued: true };

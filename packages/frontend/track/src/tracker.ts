@@ -96,10 +96,12 @@ export const tracker = {
 
   opt_out_tracking() {
     trackerState.enabled = false;
+    setTelemetryContext({ enabled: false });
   },
 
   opt_in_tracking() {
     trackerState.enabled = true;
+    setTelemetryContext({ enabled: true });
   },
 
   has_opted_in_tracking() {
