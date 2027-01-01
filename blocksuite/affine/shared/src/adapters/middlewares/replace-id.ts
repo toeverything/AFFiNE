@@ -10,12 +10,20 @@ import { BlockSuiteError } from '@blocksuite/global/exceptions';
 import type {
   AfterImportBlockPayload,
   BeforeImportBlockPayload,
+  BlockSnapshot,
   DeltaOperation,
   TransformerMiddleware,
 } from '@blocksuite/store';
 import { filter, map } from 'rxjs';
 
 import { matchModels } from '../../utils';
+
+const moveSurfaceToEnd = (blocks: BlockSnapshot[]) => {
+  const index = blocks.findIndex(({ flavour }) => flavour === 'affine:surface');
+  if (index === -1) return;
+  const [surface] = blocks.splice(index, 1);
+  blocks.push(surface);
+};
 
 export const replaceIdMiddleware =
   (idGenerator: () => string): TransformerMiddleware =>
@@ -140,6 +148,10 @@ export const replaceIdMiddleware =
         payload.snapshot.meta.id = newId;
       });
 
+    const beforeImportSliceSubscription = slots.beforeImport
+      .pipe(filter(payload => payload.type === 'slice'))
+      .subscribe(({ snapshot }) => moveSurfaceToEnd(snapshot.content));
+
     const beforeImportBlockSubscription = slots.beforeImport
       .pipe(
         filter(
@@ -150,13 +162,7 @@ export const replaceIdMiddleware =
       .subscribe(payload => {
         const { snapshot } = payload;
         if (snapshot.flavour === 'affine:page') {
-          const index = snapshot.children.findIndex(
-            c => c.flavour === 'affine:surface'
-          );
-          if (index !== -1) {
-            const [surface] = snapshot.children.splice(index, 1);
-            snapshot.children.push(surface);
-          }
+          moveSurfaceToEnd(snapshot.children);
         }
 
         const original = snapshot.id;
@@ -168,6 +174,21 @@ export const replaceIdMiddleware =
           idMap.set(original, newId);
         }
         snapshot.id = newId;
+
+        if (snapshot.flavour === 'affine:frame') {
+          const childElementIds = snapshot.props.childElementIds as
+            | Record<string, boolean>
+            | undefined;
+          if (!childElementIds) return;
+
+          snapshot.props.childElementIds = Object.fromEntries(
+            Object.entries(childElementIds).map(([id, value]) => [
+              idMap.get(id) ?? id,
+              value,
+            ])
+          );
+          return;
+        }
 
         // Should be re-paired.
         if (['affine:attachment', 'affine:image'].includes(snapshot.flavour)) {
@@ -251,6 +272,7 @@ export const replaceIdMiddleware =
       replaceSurfaceRefIdSubscription.unsubscribe();
       replaceLinkedDocIdSubscription.unsubscribe();
       beforeImportPageSubscription.unsubscribe();
+      beforeImportSliceSubscription.unsubscribe();
       beforeImportBlockSubscription.unsubscribe();
     };
   };
