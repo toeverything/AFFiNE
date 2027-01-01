@@ -11,9 +11,9 @@ const compareParts = (a: string | null, b: string | null) => {
 
 describe('compareList', () => {
   it('sorts a prefix value before the longer value it prefixes', () => {
-    expect(
-      compareList(['1', '2'], ['1', '2', '3'], compareParts)
-    ).toBeLessThan(0);
+    expect(compareList(['1', '2'], ['1', '2', '3'], compareParts)).toBeLessThan(
+      0
+    );
     expect(
       compareList(['1', '2', '3'], ['1', '2'], compareParts)
     ).toBeGreaterThan(0);
