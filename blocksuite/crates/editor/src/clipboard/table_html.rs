@@ -1,20 +1,60 @@
 use std::{borrow::Cow, ops::Range};
 
-use y_octo::{TextDeltaOp, TextInsert};
+use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::{
-    SliceBlock, escape,
-    sanitize::{decode_html_entities, is_drop_content_tag, split_html_tag},
+    SliceBlock, escape, html,
+    sanitize::{decode_html_entities, is_drop_content_tag, sanitize_url, split_html_tag},
     table_slice_block,
 };
 
-/// Collect a table block during rich HTML paste.
+fn trim_cell_delta(ops: &mut Vec<TextDeltaOp>) {
+    while let Some(TextDeltaOp::Insert {
+        insert: TextInsert::Text(s),
+        ..
+    }) = ops.first_mut()
+    {
+        let trimmed = s.trim_start();
+        if trimmed.is_empty() {
+            ops.remove(0);
+        } else {
+            if trimmed.len() != s.len() {
+                *s = trimmed.to_owned();
+            }
+            break;
+        }
+    }
+    while let Some(TextDeltaOp::Insert {
+        insert: TextInsert::Text(s),
+        ..
+    }) = ops.last_mut()
+    {
+        let trimmed = s.trim_end();
+        if trimmed.is_empty() {
+            ops.pop();
+        } else {
+            if trimmed.len() != s.len() {
+                *s = trimmed.to_owned();
+            }
+            break;
+        }
+    }
+    if ops.is_empty() {
+        ops.push(TextDeltaOp::Insert {
+            insert: TextInsert::Text(String::new()),
+            format: None,
+        });
+    }
+}
+
+/// Collect a table block during rich HTML paste, preserving inline marks inside cells.
 #[derive(Default)]
 pub(super) struct TableBlock {
     inside: bool,
     rows: Vec<Vec<Vec<TextDeltaOp>>>,
     row: Vec<Vec<TextDeltaOp>>,
-    cell: Option<String>,
+    cell: Option<Vec<TextDeltaOp>>,
+    marks: Vec<(String, Any)>,
 }
 
 impl TableBlock {
@@ -22,12 +62,31 @@ impl TableBlock {
         let Some(cell) = self.cell.as_mut() else {
             return false;
         };
-        cell.push_str(&decode_html_entities(text));
+        let decoded = decode_html_entities(text);
+        if decoded.is_empty() {
+            return true;
+        }
+        let format = (!self.marks.is_empty())
+            .then(|| self.marks.iter().cloned().collect::<TextAttributes>());
+        if let Some(TextDeltaOp::Insert {
+            insert: TextInsert::Text(prev),
+            format: prev_fmt,
+        }) = cell.last_mut()
+            && *prev_fmt == format
+        {
+            prev.push_str(&decoded);
+        } else {
+            cell.push(TextDeltaOp::Insert {
+                insert: TextInsert::Text(decoded),
+                format,
+            });
+        }
         true
     }
 
     pub(super) fn boundary(&mut self, close: bool, index: usize) -> Option<SliceBlock> {
         self.inside = !close;
+        self.marks.clear();
         if self.inside {
             self.rows.clear();
         } else if !self.rows.is_empty() {
@@ -36,7 +95,7 @@ impl TableBlock {
         None
     }
 
-    pub(super) fn read_tag(&mut self, tag: &str, close: bool) -> bool {
+    pub(super) fn read_tag(&mut self, tag: &str, attrs: &str, close: bool) -> bool {
         if !self.inside {
             return false;
         }
@@ -46,40 +105,90 @@ impl TableBlock {
                 self.rows.push(std::mem::take(&mut self.row));
             }
             ("tr", true) => {}
-            ("td" | "th", false) => self.cell = Some(String::new()),
+            ("td" | "th", false) => {
+                self.cell = Some(Vec::new());
+                self.marks.clear();
+            }
             ("td" | "th", true) => {
-                if let Some(cell) = self.cell.take() {
-                    self.row.push(vec![TextDeltaOp::Insert {
-                        insert: TextInsert::Text(cell.trim().to_owned()),
-                        format: None,
-                    }]);
+                self.marks.clear();
+                if let Some(mut cell) = self.cell.take() {
+                    trim_cell_delta(&mut cell);
+                    self.row.push(cell);
                 }
             }
-            ("p" | "div" | "br", _) if self.cell.is_some() => {
+            (
+                "p" | "div" | "br" | "li" | "blockquote" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5"
+                | "h6",
+                _,
+            ) if self.cell.is_some() => {
                 if (tag == "br" || close)
                     && let Some(cell) = self.cell.as_mut()
-                    && !cell.is_empty()
-                    && !cell.ends_with(' ')
                 {
-                    cell.push(' ');
+                    let ends_space = match cell.last() {
+                        Some(TextDeltaOp::Insert {
+                            insert: TextInsert::Text(s),
+                            ..
+                        }) => s.ends_with(' '),
+                        _ => true,
+                    };
+                    if !cell.is_empty() && !ends_space {
+                        cell.push(TextDeltaOp::Insert {
+                            insert: TextInsert::Text(" ".into()),
+                            format: None,
+                        });
+                    }
                 }
             }
-            _ => return false,
+            _ if self.cell.is_some() => {
+                let key = match tag {
+                    "b" | "strong" => Some("bold"),
+                    "em" | "i" => Some("italic"),
+                    "u" => Some("underline"),
+                    "s" | "del" => Some("strike"),
+                    "code" => Some("code"),
+                    "a" => Some("link"),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    if close {
+                        if let Some(idx) = self.marks.iter().rposition(|(k, _)| k == key) {
+                            self.marks.remove(idx);
+                        }
+                    } else if key == "link" {
+                        if let Some(href) = html::attr(attrs, "href")
+                            && let Some(clean) = sanitize_url(&href)
+                        {
+                            self.marks.push((key.into(), Any::String(clean)));
+                        }
+                    } else {
+                        self.marks.push((key.into(), Any::True));
+                    }
+                }
+            }
+            _ => {}
         }
         true
     }
 }
 
 pub fn table_area_html(rows: &[Vec<String>]) -> String {
+    let escaped: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(|cell| escape(cell)).collect())
+        .collect();
+    table_area_rich_html(&escaped)
+}
+
+pub(super) fn table_area_rich_html(rows: &[Vec<String>]) -> String {
     let mut html = String::from("<table style=\"border-collapse: collapse;\"><tbody>");
     for row in rows {
         html.push_str("<tr>");
-        for cell in row {
+        for cell_html in row {
             html.push_str(concat!(
                 "<td style=\"border: 1px solid var(--affine-border-color); ",
                 "padding: 8px 12px; min-width: 120px; min-height: 22px;\">"
             ));
-            html.push_str(&escape(cell));
+            html.push_str(cell_html);
             html.push_str("</td>");
         }
         html.push_str("</tr>");

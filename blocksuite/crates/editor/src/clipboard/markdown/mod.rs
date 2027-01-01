@@ -6,12 +6,51 @@ use blocksuite_playground_doc::schema::{BlockSpec, ListType, ParagraphType};
 use serde_json::{Value, json};
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
+#[cfg(test)]
+use super::callout_slice_block;
 use super::{Slice, SliceBlock, sanitize::sanitize_url, text_value};
+
+#[cfg(test)]
+fn super_item_plain(slice: &Slice, plain: String) -> String {
+    let item = super::compat_bs_slice_clipboard::item_with_text(
+        slice,
+        &json!({}),
+        plain,
+        slice.to_markdown(),
+    );
+    item.text().unwrap_or_default()
+}
+
+#[cfg(test)]
+fn super_table_block(rows: Vec<Vec<&str>>) -> SliceBlock {
+    let delta_rows = rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|cell| {
+                    vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text(cell.into()),
+                        format: None,
+                    }]
+                })
+                .collect()
+        })
+        .collect();
+    super::table_slice_block(delta_rows, 0)
+}
 use crate::rich_text::{InlineMarkSet, InlineReference};
 
+mod blocks;
 mod destination;
 mod media;
+#[cfg(test)]
+mod tests;
 
+use blocks::{
+    escape_table_cell, flush_list_stack, is_divider_line, is_table_separator,
+    leading_indent_columns, parse_numbered_item, parse_todo_item, push_indented_list_continuation,
+    push_nested_list_item, split_table_row,
+};
 use destination::{
     CodeFence, inline_code_span, link_destination, split_bare_url, split_inline_code_span,
     split_link_destination,
@@ -168,7 +207,14 @@ fn export_block(
                 ParagraphType::H4 => out.push(format!("{indent}#### {inline}")),
                 ParagraphType::H5 => out.push(format!("{indent}##### {inline}")),
                 ParagraphType::H6 => out.push(format!("{indent}###### {inline}")),
-                ParagraphType::Quote => out.push(format!("{indent}> {inline}")),
+                ParagraphType::Quote => {
+                    let quoted = inline
+                        .split('\n')
+                        .map(|line| format!("{indent}> {line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    out.push(quoted);
+                }
                 ParagraphType::Text => out.push(format!("{indent}{inline}")),
             },
             _ => out.push(format!("{indent}{inline}")),
@@ -253,7 +299,7 @@ fn export_table_markdown(
                 })
                 .unwrap_or_default();
             let text = text.replace("\r\n", "\n").replace(['\r', '\n'], "<br>");
-            row_cells.push(text.replace('|', "\\|"));
+            row_cells.push(escape_table_cell(&text));
         }
         lines.push(format!("| {} |", row_cells.join(" | ")));
         if r_idx == 0 {
@@ -334,10 +380,22 @@ fn delta_to_markdown(
 
 /// Parse GitHub-Flavored Markdown into a sanitized [`Slice`].
 pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
+    let mut next_id = 0usize;
+    let blocks = parse_markdown_blocks_with_ids(input, &mut next_id);
+    (!blocks.is_empty()).then(|| Slice::new("", "", blocks))
+}
+
+fn parse_markdown_blocks_with_ids(input: &str, next_id: &mut usize) -> Vec<SliceBlock> {
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let mut blocks = Vec::new();
+    let mut list_stack: Vec<(usize, SliceBlock)> = Vec::new();
     let mut i = 0;
+    let alloc_id = |next_id: &mut usize| {
+        let id = *next_id;
+        *next_id += 1;
+        id
+    };
 
     while i < lines.len() {
         let line = lines[i];
@@ -346,6 +404,72 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
             i += 1;
             continue;
         }
+        // Horizontal rule (must precede list parsing so `- - -` and `* * *` are not
+        // misparsed as unordered list items).
+        if is_divider_line(trimmed) {
+            flush_list_stack(&mut list_stack, &mut blocks);
+            blocks.push(SliceBlock {
+                kind: "block".into(),
+                id: alloc_id(next_id).to_string(),
+                flavour: "affine:divider".into(),
+                version: Some(1),
+                props: BTreeMap::new(),
+                children: Vec::new(),
+            });
+            i += 1;
+            continue;
+        }
+        // Task list (- [x] / - [ ])
+        if let Some((checked, body)) = parse_todo_item(trimmed) {
+            let indent = leading_indent_columns(line);
+            let item = rich_list_block(ListType::Todo, checked, None, body, alloc_id(next_id));
+            push_nested_list_item(indent, item, &mut list_stack, &mut blocks);
+            i += 1;
+            continue;
+        }
+        // Bulleted list
+        if let Some(body) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            let indent = leading_indent_columns(line);
+            let item = rich_list_block(ListType::Bulleted, false, None, body, alloc_id(next_id));
+            push_nested_list_item(indent, item, &mut list_stack, &mut blocks);
+            i += 1;
+            continue;
+        }
+        // Numbered list
+        if let Some((order, body)) = parse_numbered_item(trimmed) {
+            let indent = leading_indent_columns(line);
+            let item = rich_list_block(
+                ListType::Numbered,
+                false,
+                Some(order),
+                body,
+                alloc_id(next_id),
+            );
+            push_nested_list_item(indent, item, &mut list_stack, &mut blocks);
+            i += 1;
+            continue;
+        }
+        // Indented continuation line inside an open list keeps the list stack intact.
+        if !list_stack.is_empty()
+            && leading_indent_columns(line) > list_stack[0].0
+            && !trimmed.starts_with('|')
+            && !trimmed.starts_with('>')
+            && trimmed != "$$"
+            && CodeFence::parse(trimmed).is_none()
+            && parse_heading(trimmed).is_none()
+        {
+            let indent = leading_indent_columns(line);
+            let child = rich_paragraph_block("text", trimmed, alloc_id(next_id));
+            if push_indented_list_continuation(indent, child, &mut list_stack) {
+                i += 1;
+                continue;
+            }
+        }
+        flush_list_stack(&mut list_stack, &mut blocks);
         // Fenced code block (3+ backticks or tildes)
         if let Some(fence) = CodeFence::parse(trimmed) {
             let lang = fence.language.to_string();
@@ -358,7 +482,7 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
             if i < lines.len() {
                 i += 1;
             }
-            let mut b = SliceBlock::plain_block(&code_lines.join("\n"), blocks.len());
+            let mut b = SliceBlock::plain_block(&code_lines.join("\n"), alloc_id(next_id));
             b.flavour = "affine:code".into();
             if !lang.is_empty() {
                 b.props.insert("language".into(), json!(lang));
@@ -379,7 +503,7 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
             }
             let mut b = SliceBlock {
                 kind: "block".into(),
-                id: blocks.len().to_string(),
+                id: alloc_id(next_id).to_string(),
                 flavour: "affine:latex".into(),
                 version: Some(1),
                 props: BTreeMap::new(),
@@ -388,19 +512,6 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
             b.props
                 .insert("latex".into(), json!(math_lines.join("\n").trim()));
             blocks.push(b);
-            continue;
-        }
-        // Horizontal rule
-        if is_divider_line(trimmed) {
-            blocks.push(SliceBlock {
-                kind: "block".into(),
-                id: blocks.len().to_string(),
-                flavour: "affine:divider".into(),
-                version: Some(1),
-                props: BTreeMap::new(),
-                children: Vec::new(),
-            });
-            i += 1;
             continue;
         }
         // GFM Table
@@ -418,7 +529,7 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
                 .into_iter()
                 .map(|row| row.iter().map(|cell| parse_inline_markdown(cell)).collect())
                 .collect();
-            blocks.push(super::table_slice_block(delta_rows, blocks.len()));
+            blocks.push(super::table_slice_block(delta_rows, alloc_id(next_id)));
             continue;
         }
         // Callout (> [!NOTE] / [!TIP] / [!WARNING] / [!IMPORTANT] / [!CAUTION])
@@ -442,16 +553,9 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
                     break;
                 }
             }
-            let children = parse_markdown_blocks(&body_lines.join("\n"))
-                .map(|slice| slice.content)
-                .unwrap_or_default();
-            blocks.push(super::callout_slice_block(
-                icon,
-                bg,
-                &[],
-                children,
-                blocks.len(),
-            ));
+            let id = alloc_id(next_id);
+            let children = parse_markdown_blocks_with_ids(&body_lines.join("\n"), next_id);
+            blocks.push(super::callout_slice_block(icon, bg, &[], children, id));
             continue;
         }
         // Headings (# .. ######)
@@ -464,65 +568,47 @@ pub fn parse_markdown_blocks(input: &str) -> Option<Slice> {
                 5 => "h5",
                 _ => "h6",
             };
-            blocks.push(rich_paragraph_block(kind, body, blocks.len()));
+            blocks.push(rich_paragraph_block(kind, body, alloc_id(next_id)));
             i += 1;
             continue;
         }
-        // Blockquote
-        if let Some(body) = trimmed
+        // Blockquote: merge consecutive `> ...` lines into a single multi-line quote block
+        // (separated into a new quote block only by a blank line or a `> [!KIND]` callout).
+        if let Some(first_body) = trimmed
             .strip_prefix("> ")
             .or_else(|| trimmed.strip_prefix('>'))
         {
-            blocks.push(rich_paragraph_block("quote", body.trim(), blocks.len()));
+            let mut quote_lines = vec![first_body.trim()];
             i += 1;
-            continue;
-        }
-        // Task list (- [x] / - [ ])
-        if let Some((checked, body)) = parse_todo_item(trimmed) {
-            blocks.push(rich_list_block(
-                ListType::Todo,
-                checked,
-                None,
-                body,
-                blocks.len(),
+            while i < lines.len() {
+                let next_trimmed = lines[i].trim();
+                if next_trimmed.is_empty() || next_trimmed.starts_with("> [!") {
+                    break;
+                }
+                if let Some(body) = next_trimmed
+                    .strip_prefix("> ")
+                    .or_else(|| next_trimmed.strip_prefix('>'))
+                {
+                    quote_lines.push(body.trim());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(rich_paragraph_block(
+                "quote",
+                &quote_lines.join("\n"),
+                alloc_id(next_id),
             ));
-            i += 1;
-            continue;
-        }
-        // Bulleted list
-        if let Some(body) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("+ "))
-        {
-            blocks.push(rich_list_block(
-                ListType::Bulleted,
-                false,
-                None,
-                body,
-                blocks.len(),
-            ));
-            i += 1;
-            continue;
-        }
-        // Numbered list
-        if let Some((order, body)) = parse_numbered_item(trimmed) {
-            blocks.push(rich_list_block(
-                ListType::Numbered,
-                false,
-                Some(order),
-                body,
-                blocks.len(),
-            ));
-            i += 1;
             continue;
         }
         // Plain or inline-formatted paragraph
-        blocks.push(rich_paragraph_block("text", line, blocks.len()));
+        blocks.push(rich_paragraph_block("text", line, alloc_id(next_id)));
         i += 1;
     }
 
-    (!blocks.is_empty()).then(|| Slice::new("", "", blocks))
+    flush_list_stack(&mut list_stack, &mut blocks);
+    blocks
 }
 
 fn rich_paragraph_block(kind: &str, text: &str, index: usize) -> SliceBlock {
@@ -741,52 +827,4 @@ fn parse_heading(trimmed: &str) -> Option<(usize, &str)> {
     trimmed[hashes..]
         .strip_prefix(' ')
         .map(|body| (hashes, body))
-}
-
-fn parse_todo_item(trimmed: &str) -> Option<(bool, &str)> {
-    let rest = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))?;
-    if let Some(body) = rest
-        .strip_prefix("[x] ")
-        .or_else(|| rest.strip_prefix("[X] "))
-    {
-        Some((true, body))
-    } else {
-        rest.strip_prefix("[ ] ").map(|body| (false, body))
-    }
-}
-
-fn parse_numbered_item(trimmed: &str) -> Option<(i32, &str)> {
-    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        return None;
-    }
-    let after = trimmed[digits..].strip_prefix(". ")?;
-    let order = trimmed[..digits].parse::<i32>().ok()?;
-    Some((order, after))
-}
-
-fn is_divider_line(trimmed: &str) -> bool {
-    let stripped: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-    stripped.len() >= 3
-        && (stripped.bytes().all(|b| b == b'-')
-            || stripped.bytes().all(|b| b == b'*')
-            || stripped.bytes().all(|b| b == b'_'))
-}
-
-fn is_table_separator(trimmed: &str) -> bool {
-    trimmed.starts_with('|')
-        && trimmed
-            .bytes()
-            .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
-        && trimmed.contains('-')
-}
-
-fn split_table_row(trimmed: &str) -> Vec<String> {
-    let inner = trimmed.trim_matches('|');
-    inner
-        .split('|')
-        .map(|cell| cell.trim().replace("\\|", "|"))
-        .collect()
 }

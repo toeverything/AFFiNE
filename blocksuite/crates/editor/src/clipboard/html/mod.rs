@@ -10,13 +10,13 @@ use super::{
     BlockSpec, ListType, ParagraphType, Slice, SliceBlock, escape,
     html_entities::{decode_html_entities, decode_html_entities_attr},
     sanitize::{sanitize_url, split_html_tag, strip_dangerous_html},
-    table_html::{TableBlock, table_area_html},
+    table_html::{TableBlock, table_area_rich_html},
     text_value,
 };
 
-fn inline_delta_html(block: &SliceBlock) -> String {
+fn delta_to_html(delta: &[TextDeltaOp]) -> String {
     let mut inner = String::new();
-    for op in block.delta() {
+    for op in delta {
         let TextDeltaOp::Insert {
             insert: TextInsert::Text(raw),
             format,
@@ -24,7 +24,7 @@ fn inline_delta_html(block: &SliceBlock) -> String {
         else {
             continue;
         };
-        if let Some(attrs) = &format {
+        if let Some(attrs) = format {
             if let Some(Any::String(tex)) = attrs.get("latex") {
                 let escaped = escape(tex);
                 let _ = write!(inner, "<span data-latex=\"{escaped}\">{escaped}</span>");
@@ -35,7 +35,7 @@ fn inline_delta_html(block: &SliceBlock) -> String {
                 let label = if raw.trim().is_empty() {
                     format!("@{member}")
                 } else {
-                    escape(&raw)
+                    escape(raw)
                 };
                 let _ = write!(
                     inner,
@@ -49,7 +49,7 @@ fn inline_delta_html(block: &SliceBlock) -> String {
                 let pid = escape(page_id);
                 let label = match reference.get("title") {
                     Some(Any::String(t)) if !t.trim().is_empty() => escape(t),
-                    _ if !raw.trim().is_empty() => escape(&raw),
+                    _ if !raw.trim().is_empty() => escape(raw),
                     _ => pid.clone(),
                 };
                 let _ = write!(
@@ -59,7 +59,7 @@ fn inline_delta_html(block: &SliceBlock) -> String {
                 continue;
             }
         }
-        let mut s = escape(&raw);
+        let mut s = escape(raw);
         if let Some(attrs) = format {
             for (mark, tag) in [
                 ("bold", "strong"),
@@ -81,6 +81,10 @@ fn inline_delta_html(block: &SliceBlock) -> String {
         inner += &s;
     }
     inner
+}
+
+fn inline_delta_html(block: &SliceBlock) -> String {
+    delta_to_html(&block.delta())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,20 +152,11 @@ fn table_block_html(block: &SliceBlock) -> Option<String> {
         return None;
     }
     let cells = block.props.get("cells").and_then(Value::as_object);
-    let extract_plain = |value: &Value| {
-        value.as_str().map(str::to_owned).or_else(|| {
-            super::decode_text_value(value).ok().map(|delta| {
-                delta
-                    .into_iter()
-                    .filter_map(|op| match op {
-                        TextDeltaOp::Insert {
-                            insert: TextInsert::Text(s),
-                            ..
-                        } => Some(s),
-                        _ => None,
-                    })
-                    .collect::<String>()
-            })
+    let extract_html = |value: &Value| {
+        value.as_str().map(escape).or_else(|| {
+            super::decode_text_value(value)
+                .ok()
+                .map(|d| delta_to_html(&d))
         })
     };
     let rows: Vec<Vec<String>> = row_ids
@@ -175,19 +170,19 @@ fn table_block_html(block: &SliceBlock) -> Option<String> {
                     block
                         .props
                         .get(&flat_key)
-                        .and_then(extract_plain)
+                        .and_then(extract_html)
                         .or_else(|| {
                             cells
                                 .and_then(|c| c.get(&key))
                                 .and_then(|cell| cell.get("text"))
-                                .and_then(extract_plain)
+                                .and_then(extract_html)
                         })
                         .unwrap_or_default()
                 })
                 .collect()
         })
         .collect();
-    Some(table_area_html(&rows))
+    Some(table_area_rich_html(&rows))
 }
 
 /// Serialize a tree of `SliceBlock`s into HTML, grouping consecutive sibling list items
@@ -229,21 +224,90 @@ pub(super) fn blocks_html(blocks: &[SliceBlock]) -> String {
             continue;
         }
         let inner = inline_delta_html(block);
-        let rendered = match block.spec() {
-            BlockSpec::Code { .. } => format!("<pre><code>{inner}</code></pre>"),
-            BlockSpec::Divider => "<hr>".into(),
-            BlockSpec::Paragraph { paragraph_type, .. } => {
-                let tag = match paragraph_type {
-                    ParagraphType::Text => "p",
-                    ParagraphType::Quote => "blockquote",
-                    h => h.as_str(),
-                };
-                format!("<{tag}>{inner}</{tag}>")
+        let mut children_rendered = false;
+        let rendered = match block.flavour.as_str() {
+            "affine:code" => {
+                let lang = block
+                    .props
+                    .get("language")
+                    .and_then(Value::as_str)
+                    .and_then(|l| l.split_ascii_whitespace().next())
+                    .filter(|s| !s.is_empty());
+                match lang {
+                    Some(lang) => format!(
+                        "<pre><code class=\"language-{}\">{inner}</code></pre>",
+                        escape(lang)
+                    ),
+                    None => format!("<pre><code>{inner}</code></pre>"),
+                }
             }
-            _ => inner,
+            "affine:latex" => {
+                let latex = block
+                    .props
+                    .get("latex")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let escaped = escape(latex);
+                format!("<div data-latex=\"{escaped}\">{escaped}</div>")
+            }
+            "affine:callout" => {
+                children_rendered = true;
+                let children = blocks_html(&block.children);
+                let icon = block
+                    .props
+                    .get("icon")
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("unicode").and_then(Value::as_str))
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("💡");
+                let bg_attr = block
+                    .props
+                    .get("backgroundColorName")
+                    .or_else(|| block.props.get("backgroundColor"))
+                    .and_then(Value::as_str)
+                    .filter(|b| !b.is_empty())
+                    .map(|b| format!(" data-callout-background=\"{}\"", escape(b)))
+                    .unwrap_or_default();
+                format!(
+                    "<aside data-callout-icon=\"{}\"{bg_attr}>{inner}{children}</aside>",
+                    escape(icon)
+                )
+            }
+            "affine:bookmark" => {
+                let url = block.props.get("url").and_then(Value::as_str).unwrap_or("");
+                if let Some(clean) = sanitize_url(url) {
+                    let label = block
+                        .props
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&clean);
+                    format!(
+                        "<p><a href=\"{}\">{}</a></p>",
+                        escape(&clean),
+                        escape(label)
+                    )
+                } else {
+                    String::new()
+                }
+            }
+            "affine:divider" => "<hr>".into(),
+            _ => match block.spec() {
+                BlockSpec::Paragraph { paragraph_type, .. } => {
+                    let tag = match paragraph_type {
+                        ParagraphType::Text => "p",
+                        ParagraphType::Quote => "blockquote",
+                        h => h.as_str(),
+                    };
+                    format!("<{tag}>{inner}</{tag}>")
+                }
+                _ => inner,
+            },
         };
         out.push_str(&rendered);
-        if !block.children.is_empty() {
+        if !children_rendered && !block.children.is_empty() {
             out.push_str(&blocks_html(&block.children));
         }
         i += 1;
@@ -251,7 +315,7 @@ pub(super) fn blocks_html(blocks: &[SliceBlock]) -> String {
     out
 }
 
-fn attr<'a>(mut attrs: &'a str, key: &str) -> Option<Cow<'a, str>> {
+pub(super) fn attr<'a>(mut attrs: &'a str, key: &str) -> Option<Cow<'a, str>> {
     while !attrs.trim().is_empty() {
         attrs = attrs.trim_start();
         let end = attrs
@@ -334,7 +398,20 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
     let mut marks: Vec<(String, Any)> = Vec::new();
     let mut lists = Vec::new();
     let mut pre = false;
+    let mut skip_latex_div_depth = 0usize;
+    let mut next_id = 0usize;
     let mut table = TableBlock::default();
+    let alloc_id = |next_id: &mut usize| {
+        let id = *next_id;
+        *next_id += 1;
+        id
+    };
+    let open_li_count = |li_stack: &[SliceBlock]| {
+        li_stack
+            .iter()
+            .filter(|b| b.flavour == "affine:list")
+            .count()
+    };
     let finalize_current = |current: &mut Option<SliceBlock>, delta: &mut Vec<TextDeltaOp>| {
         let block = current.take().map(|mut b| {
             if !matches!(
@@ -372,6 +449,9 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
             if table.push_text(raw) {
                 continue;
             }
+            if skip_latex_div_depth > 0 {
+                continue;
+            }
             if raw.trim().is_empty()
                 && (current.is_none()
                     || (li_has_p
@@ -380,7 +460,7 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
             {
                 continue;
             }
-            current.get_or_insert_with(|| SliceBlock::plain_block("", blocks.len()));
+            current.get_or_insert_with(|| SliceBlock::plain_block("", alloc_id(&mut next_id)));
             delta.push(TextDeltaOp::Insert {
                 insert: TextInsert::Text(decode_html_entities(raw).into_owned()),
                 format: (!marks.is_empty())
@@ -390,17 +470,28 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
         };
         html = rest;
         let close = head.starts_with('/');
+        let self_closing = !close && head.trim_end().ends_with('/');
         let head = head.trim_start_matches('/').trim().trim_end_matches('/');
         let (tag, attrs) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
         let tag = tag.to_ascii_lowercase();
+        if skip_latex_div_depth > 0 {
+            if tag == "div" {
+                if close {
+                    skip_latex_div_depth -= 1;
+                } else if !self_closing {
+                    skip_latex_div_depth += 1;
+                }
+            }
+            continue;
+        }
         if tag == "table" {
             flush(&mut current, &mut delta, &mut li_stack, &mut blocks);
-            if let Some(block) = table.boundary(close, blocks.len()) {
+            if let Some(block) = table.boundary(close, alloc_id(&mut next_id)) {
                 push_finished(block, &mut li_stack, &mut blocks);
             }
             continue;
         }
-        if table.read_tag(&tag, close) {
+        if table.read_tag(&tag, attrs, close) {
             continue;
         }
         match tag.as_str() {
@@ -420,19 +511,21 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
                 if close {
                     if current.is_some() {
                         flush(&mut current, &mut delta, &mut li_stack, &mut blocks);
-                    } else if let Some(done_li) = li_stack.pop() {
+                    } else if li_stack.last().is_some_and(|b| b.flavour == "affine:list")
+                        && let Some(done_li) = li_stack.pop()
+                    {
                         push_finished(done_li, &mut li_stack, &mut blocks);
                     }
                     continue;
                 }
                 if current.is_some() {
-                    if lists.len() > li_stack.len() + 1 {
+                    if lists.len() > open_li_count(&li_stack) + 1 {
                         li_stack.extend(finalize_current(&mut current, &mut delta));
                     } else {
                         flush(&mut current, &mut delta, &mut li_stack, &mut blocks);
                     }
                 }
-                let mut b = SliceBlock::plain_block("", blocks.len());
+                let mut b = SliceBlock::plain_block("", alloc_id(&mut next_id));
                 b.flavour = "affine:list".into();
                 let list_type = if lists.last() == Some(&true) {
                     "numbered"
@@ -467,7 +560,7 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
                     flush(&mut current, &mut delta, &mut li_stack, &mut blocks);
                     let mut b = SliceBlock {
                         kind: "block".into(),
-                        id: blocks.len().to_string(),
+                        id: alloc_id(&mut next_id).to_string(),
                         flavour: "affine:latex".into(),
                         version: Some(1),
                         props: BTreeMap::new(),
@@ -475,6 +568,46 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
                     };
                     b.props.insert("latex".into(), json!(latex));
                     push_finished(b, &mut li_stack, &mut blocks);
+                    if !self_closing {
+                        skip_latex_div_depth = 1;
+                    }
+                    continue;
+                }
+                if tag == "aside" {
+                    flush(&mut current, &mut delta, &mut li_stack, &mut blocks);
+                    if close {
+                        while li_stack.last().is_some_and(|b| b.flavour == "affine:list") {
+                            if let Some(done_li) = li_stack.pop() {
+                                push_finished(done_li, &mut li_stack, &mut blocks);
+                            }
+                        }
+                        if li_stack
+                            .last()
+                            .is_some_and(|b| b.flavour == "affine:callout")
+                            && let Some(done) = li_stack.pop()
+                        {
+                            push_finished(done, &mut li_stack, &mut blocks);
+                        }
+                    } else {
+                        let icon = attr(attrs, "data-callout-icon")
+                            .map(Cow::into_owned)
+                            .unwrap_or_else(|| "💡".into());
+                        let bg = attr(attrs, "data-callout-background")
+                            .map(Cow::into_owned)
+                            .unwrap_or_else(|| "grey".into());
+                        let callout = super::callout_slice_block(
+                            &icon,
+                            &bg,
+                            &[],
+                            Vec::new(),
+                            alloc_id(&mut next_id),
+                        );
+                        if self_closing {
+                            push_finished(callout, &mut li_stack, &mut blocks);
+                        } else {
+                            li_stack.push(callout);
+                        }
+                    }
                     continue;
                 }
                 if tag == "div" && current.is_none() {
@@ -487,16 +620,13 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
                     }
                     continue;
                 }
-                let mut b = SliceBlock::plain_block("", blocks.len());
+                let mut b = SliceBlock::plain_block("", alloc_id(&mut next_id));
                 match tag.as_str() {
                     "pre" => {
                         b.flavour = "affine:code".into();
                         pre = true;
                     }
                     "hr" => b.flavour = "affine:divider".into(),
-                    "aside" => {
-                        b = super::callout_slice_block("💡", "grey", &[], Vec::new(), blocks.len())
-                    }
                     "blockquote" => {
                         b.props.insert("type".into(), json!("quote"));
                     }
@@ -515,7 +645,9 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
                 }
                 if close {
                     lists.pop();
-                    while li_stack.len() > lists.len() {
+                    while open_li_count(&li_stack) > lists.len()
+                        && li_stack.last().is_some_and(|b| b.flavour == "affine:list")
+                    {
                         if let Some(done_li) = li_stack.pop() {
                             push_finished(done_li, &mut li_stack, &mut blocks);
                         }
@@ -525,7 +657,7 @@ pub(super) fn parse_html_blocks(raw_html: &str) -> Option<Slice> {
                 }
             }
             "br" => {
-                current.get_or_insert_with(|| SliceBlock::plain_block("", blocks.len()));
+                current.get_or_insert_with(|| SliceBlock::plain_block("", alloc_id(&mut next_id)));
                 delta.push(TextDeltaOp::Insert {
                     insert: TextInsert::Text("\n".into()),
                     format: None,
@@ -790,5 +922,145 @@ mod tests {
                 ("EmptyAttr".into(), Some(true)),
             ]
         );
+    }
+
+    #[test]
+    fn html_roundtrips_code_language_latex_callout_bookmark_and_rich_table_cells() {
+        let mut code = SliceBlock::plain_block("fn main() {}", 0);
+        code.flavour = "affine:code".into();
+        code.props.insert("language".into(), json!("rust"));
+
+        let mut latex = SliceBlock {
+            kind: "block".into(),
+            id: "1".into(),
+            flavour: "affine:latex".into(),
+            version: Some(1),
+            props: BTreeMap::new(),
+            children: Vec::new(),
+        };
+        latex.props.insert("latex".into(), json!("a^2 + b^2 = c^2"));
+
+        let callout = super::super::callout_slice_block(
+            "🔥",
+            "orange",
+            &[],
+            vec![SliceBlock::plain_block("Callout child", 2)],
+            3,
+        );
+
+        let mut bookmark = SliceBlock {
+            kind: "block".into(),
+            id: "4".into(),
+            flavour: "affine:bookmark".into(),
+            version: Some(1),
+            props: BTreeMap::new(),
+            children: Vec::new(),
+        };
+        bookmark
+            .props
+            .insert("url".into(), json!("https://example.com/docs"));
+        bookmark.props.insert("title".into(), json!("Example Docs"));
+
+        let table = super::super::table_slice_block(
+            vec![vec![vec![
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("Bold ".into()),
+                    format: Some(TextAttributes::from([("bold".into(), Any::True)])),
+                },
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Text("link".into()),
+                    format: Some(TextAttributes::from([(
+                        "link".into(),
+                        Any::String("https://example.com".into()),
+                    )])),
+                },
+            ]]],
+            5,
+        );
+
+        let html = blocks_html(&[code, latex, callout, bookmark, table]);
+        assert!(
+            html.contains("<pre><code class=\"language-rust\">fn main() {}</code></pre>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<div data-latex=\"a^2 + b^2 = c^2\">a^2 + b^2 = c^2</div>"),
+            "{html}"
+        );
+        assert!(html.contains("<aside data-callout-icon=\"🔥\" data-callout-background=\"orange\"><p>Callout child</p></aside>"), "{html}");
+        assert!(
+            html.contains("<p><a href=\"https://example.com/docs\">Example Docs</a></p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<strong>Bold </strong><a href=\"https://example.com\">link</a>"),
+            "{html}"
+        );
+
+        let reparsed = parse_html_blocks(&html).expect("roundtripped slice");
+        assert_eq!(
+            reparsed.content.len(),
+            5,
+            "no stray blocks from latex/callout: {reparsed:?}"
+        );
+        assert_eq!(reparsed.content[0].flavour, "affine:code");
+        assert_eq!(reparsed.content[0].props["language"], json!("rust"));
+        assert_eq!(reparsed.content[1].flavour, "affine:latex");
+        assert_eq!(reparsed.content[1].props["latex"], json!("a^2 + b^2 = c^2"));
+        assert_eq!(reparsed.content[2].flavour, "affine:callout");
+        assert_eq!(reparsed.content[2].children.len(), 1);
+        assert_eq!(reparsed.content[2].children[0].plain(), "Callout child");
+        assert_eq!(reparsed.content[3].flavour, "affine:paragraph");
+        assert_eq!(reparsed.content[3].plain(), "Example Docs");
+        assert_eq!(reparsed.content[4].flavour, "affine:table");
+        let cell_delta = &reparsed.content[4].props["cells"]["row-0:col-0"]["text"]["delta"];
+        assert_eq!(cell_delta[0]["insert"], "Bold ");
+        assert_eq!(cell_delta[0]["attributes"]["bold"], true);
+        assert_eq!(cell_delta[1]["insert"], "link");
+        assert_eq!(cell_delta[1]["attributes"]["link"], "https://example.com");
+
+        // Nested <div> inside <div data-latex="..."> must not leak trailing text as orphan blocks.
+        let nested_latex = parse_html_blocks(
+            r#"<div data-latex="x^2"><div>inner</div>trailing</div><p>After</p>"#,
+        )
+        .expect("nested latex slice");
+        assert_eq!(nested_latex.content.len(), 2, "{nested_latex:?}");
+        assert_eq!(nested_latex.content[0].flavour, "affine:latex");
+        assert_eq!(nested_latex.content[0].props["latex"], json!("x^2"));
+        assert_eq!(nested_latex.content[1].plain(), "After");
+
+        // Callout with list, nested list, unclosed <li>, self-closing <aside/>, and unique IDs.
+        let callout_cases = parse_html_blocks(concat!(
+            r#"<aside data-callout-icon="💡"><ul><li>item<ul><li>nested</li></ul></li></ul><p>After</p></aside>"#,
+            r#"<aside data-callout-icon="🔥"><ul><li>unclosed</aside>"#,
+            r#"<aside data-callout-icon="⚡" /><p>Sibling</p>"#,
+        ))
+        .expect("callout cases");
+        assert_eq!(callout_cases.content.len(), 4, "{callout_cases:?}");
+        assert_eq!(callout_cases.content[0].flavour, "affine:callout");
+        assert_eq!(callout_cases.content[0].children.len(), 2);
+        assert_eq!(callout_cases.content[0].children[0].plain(), "item");
+        assert_eq!(
+            callout_cases.content[0].children[0].children[0].plain(),
+            "nested"
+        );
+        assert_eq!(callout_cases.content[0].children[1].plain(), "After");
+        assert_eq!(callout_cases.content[1].flavour, "affine:callout");
+        assert_eq!(callout_cases.content[1].children.len(), 1);
+        assert_eq!(callout_cases.content[1].children[0].plain(), "unclosed");
+        assert_eq!(callout_cases.content[2].flavour, "affine:callout");
+        assert!(callout_cases.content[2].children.is_empty());
+        assert_eq!(callout_cases.content[3].plain(), "Sibling");
+
+        fn collect_ids(blocks: &[SliceBlock], out: &mut Vec<String>) {
+            for block in blocks {
+                out.push(block.id.clone());
+                collect_ids(&block.children, out);
+            }
+        }
+        let mut ids = Vec::new();
+        collect_ids(&callout_cases.content, &mut ids);
+        let unique: std::collections::BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), ids.len(), "duplicate HTML block IDs: {ids:?}");
     }
 }

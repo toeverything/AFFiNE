@@ -213,7 +213,12 @@ fn media_metadata<'a>(block: &'a SliceBlock, bytes: &[u8]) -> (String, &'a str) 
 }
 
 pub(super) fn item(slice: &Slice, envelope: &Value) -> ClipboardItem {
-    item_with_text(slice, envelope, slice.plain(), slice.to_markdown())
+    item_with_text(
+        slice,
+        envelope,
+        slice.clipboard_plain(),
+        slice.to_markdown(),
+    )
 }
 
 pub(super) fn item_with_text(
@@ -222,6 +227,7 @@ pub(super) fn item_with_text(
     plain: String,
     markdown: String,
 ) -> ClipboardItem {
+    let plain = plain.replace('\u{fffc}', "");
     ClipboardItem::new_string_with_json_metadata(
         plain,
         json!({
