@@ -1465,15 +1465,21 @@ mod tests {
                 utc_offset_at: None,
             };
             let default_family = input.font_family();
+            assert_eq!(default_family.as_str(), crate::theme::FONT_SANS);
             assert!(std::ptr::eq(
                 default_family.as_str(),
-                crate::theme::FONT_SANS
+                default_family.clone().as_str()
             ));
             let serif_family = EditorTypography::new(EditorFontStyle::Serif, 16.0).family();
+            assert_eq!(serif_family.as_str(), EditorFontStyle::Serif.family());
             assert!(std::ptr::eq(
                 serif_family.as_str(),
-                EditorFontStyle::Serif.family()
+                serif_family.clone().as_str()
             ));
+            for expected in [crate::theme::FONT_SANS, EditorFontStyle::Serif.family()] {
+                let inlined = ui::SharedString::new(expected);
+                assert!(!std::ptr::eq(inlined.as_str(), inlined.clone().as_str()));
+            }
 
             for container in &containers {
                 let mut cache = PassTextCache::default();
@@ -1522,9 +1528,10 @@ mod tests {
                     assert_style_eq(&actual, &expected);
                     // Static default family keeps pointer identity across clones.
                     if container.font_family.is_none() {
+                        assert_eq!(actual.font_family.as_str(), crate::theme::FONT_SANS);
                         assert!(std::ptr::eq(
                             actual.font_family.as_str(),
-                            crate::theme::FONT_SANS
+                            actual.font_family.clone().as_str()
                         ));
                     }
                 }
