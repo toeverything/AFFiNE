@@ -379,6 +379,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_region_drag_active() {
+            return;
+        }
         if event.source == ui::ScrollSource::Touch {
             if self.capture_table_axis_touch_scroll(window, cx)
                 || self.touch_strokes.current() != crate::TouchStart::Content
@@ -434,7 +437,7 @@ impl PlaygroundView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.delta.abs() < 1e-6 {
+        if self.is_region_drag_active() || event.delta.abs() < 1e-6 {
             return;
         }
         self.pending_edgeless_focus = None;

@@ -41,7 +41,20 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_region_drag_active() || self.edgeless.drag_pan_anchor.is_some() {
+            return;
+        }
+        if self
+            .edgeless_runtime
+            .region_tools
+            .pending_right_drag
+            .take()
+            .is_some()
+        {
+            cx.notify();
+        }
         if self.edgeless.authoring.tool != EdgelessTool::Present
+            && !matches!(self.edgeless.authoring.tool, EdgelessTool::CustomRegion(_))
             && (self.edgeless_caption_mouse_down(event, window, cx)
                 || self.try_click_edgeless_note_latex(
                     f32::from(event.position.x),
@@ -62,6 +75,18 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_region_drag_active() || self.edgeless.drag_pan_anchor.is_some() {
+            return;
+        }
+        if self
+            .edgeless_runtime
+            .region_tools
+            .pending_right_drag
+            .take()
+            .is_some()
+        {
+            cx.notify();
+        }
         self.editor_focus.focus(window, cx);
         self.close_presentation_menu(cx);
         if self.dismiss_edgeless_element_popovers()
@@ -94,7 +119,9 @@ impl PlaygroundView {
             return;
         }
 
-        if self.press_quick_connect_panel(event.position, vp_origin, vp_size, cx) {
+        if !matches!(self.edgeless.authoring.tool, EdgelessTool::CustomRegion(_))
+            && self.press_quick_connect_panel(event.position, vp_origin, vp_size, cx)
+        {
             return;
         }
         let mindmap_button = self.edgeless.authoring.hit_mindmap_button(wx, wy);
@@ -492,6 +519,9 @@ impl PlaygroundView {
             }
             EdgelessTool::Mindmap(style) => {
                 self.edgeless_place_mindmap(style, (wx, wy), window, cx);
+            }
+            EdgelessTool::CustomRegion(tool_id) => {
+                self.begin_left_region_drag(tool_id, event.position, (wx, wy), cx);
             }
             EdgelessTool::Hand | EdgelessTool::Link | EdgelessTool::Present => {}
         }

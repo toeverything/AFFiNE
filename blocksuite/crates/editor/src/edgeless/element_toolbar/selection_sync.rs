@@ -176,6 +176,7 @@ pub fn sync_selection_from_snapshot(
                 title_pill_rect: None,
                 locked: prop_bool(node, "prop:lockedBySelf", false),
                 in_mindmap: false,
+                is_mindmap_container: false,
             });
             continue;
         }
@@ -226,6 +227,7 @@ pub fn sync_selection_from_snapshot(
                     title_pill_rect: None,
                     locked: el.locked_by_self,
                     in_mindmap: mindmap_members.contains(&el.id),
+                    is_mindmap_container: false,
                 });
                 break 'surface_search;
             }

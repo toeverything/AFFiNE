@@ -27,7 +27,11 @@ impl PlaygroundView {
         {
             cx.notify();
         }
-        // Middle-button pan continues to work as before; release if pointer press was lost.
+        // Middle-button pan continues to work as before; release if pointer press was lost or
+        // while a region-selection drag holds the camera lock.
+        if self.is_region_drag_active() {
+            self.edgeless.drag_pan_anchor = None;
+        }
         if self.edgeless.drag_pan_anchor.is_some() && event.pressed_button.is_none() {
             self.edgeless.drag_pan_anchor = None;
             cx.notify();
@@ -41,6 +45,10 @@ impl PlaygroundView {
             self.edgeless.camera_initialized = true;
             self.clear_database_hover_fields();
             cx.notify();
+            return;
+        }
+
+        if self.update_region_pointer_move(event, window, cx) {
             return;
         }
 
@@ -201,6 +209,7 @@ impl PlaygroundView {
                 drag.preview = connector_label_preview;
                 cx.notify();
             }
+            Some(EdgelessGesture::RegionSelect { .. }) => {}
             Some(EdgelessGesture::QuickConnect {
                 start_screen,
                 current_world,

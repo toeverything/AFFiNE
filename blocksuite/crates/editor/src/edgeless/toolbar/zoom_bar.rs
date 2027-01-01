@@ -48,6 +48,7 @@ pub fn build_zoom_controls<V: 'static>(
     zoom: f32,
     viewport_width: f32,
     toolbar_visible: bool,
+    extra_quick: usize,
     direction: ui::Direction,
     safe_start: f32,
     safe_bottom: f32,
@@ -143,7 +144,7 @@ pub fn build_zoom_controls<V: 'static>(
     let fit_btn = bind_chrome_button(fit_btn, fit_target, &motion, cx, false, palette, theme);
 
     let zoom_bottom = zoom_bar_bottom(
-        &ToolbarLayout::for_viewport(viewport_width),
+        &ToolbarLayout::for_viewport_with_extra_quick(viewport_width, extra_quick),
         viewport_width,
         false,
         toolbar_visible,

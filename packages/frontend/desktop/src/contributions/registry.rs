@@ -13,12 +13,14 @@ use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
-    BoundPaneActions, CachedSettingsSection, CornerState, CornerWidget, DocScope, EditorAction,
-    LivePanes, SettingsFocusStop, SettingsSection, SettingsSectionAnchor, SettingsToggle,
-    ShellConfigure, ShellLocale, ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab,
-    SidebarTabPlacement, StarterBarAction, SurfaceCardActionCallback, SurfaceCardRegistry,
-    TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal, doc_directory::LiveDirectory,
-    editor_actions::AnchoredPanel, render_corner_widget, surface_cards::BoundSurfaceCardTarget,
+    BoundPaneActions, CachedSettingsSection, CornerState, CornerWidget, DocScope,
+    EdgelessRegionToolCallback, EdgelessRegionToolSpec, EditorAction, LivePanes, SettingsFocusStop,
+    SettingsSection, SettingsSectionAnchor, SettingsToggle, ShellConfigure, ShellLocale,
+    ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab, SidebarTabPlacement,
+    StarterBarAction, SurfaceCardActionCallback, SurfaceCardRegistry, TAB_VIEWS_PER_TAB,
+    WindowContributions, confirm_modal, doc_directory::LiveDirectory,
+    editor_actions::AnchoredPanel, region_tools::BoundRegionToolTarget, render_corner_widget,
+    surface_cards::BoundSurfaceCardTarget,
 };
 use crate::{
     DesktopModal, DesktopShellView, DocInspectorTab,
@@ -70,6 +72,10 @@ pub(crate) struct Contributions {
     pub(crate) surface_cards_version: u64,
     pub(super) bound_surface_cards: BTreeMap<PaneId, BoundSurfaceCardTarget>,
     pub(super) bound_peek_surface_cards: Option<BoundSurfaceCardTarget>,
+    pub(crate) region_tool: Option<(EdgelessRegionToolSpec, EdgelessRegionToolCallback)>,
+    pub(crate) region_tools_version: u64,
+    pub(super) bound_region_tools: BTreeMap<PaneId, BoundRegionToolTarget>,
+    pub(crate) window_id: Option<ui::WindowId>,
     pub(super) live: Rc<RefCell<LivePanes>>,
     pub(super) live_directory: Rc<RefCell<LiveDirectory>>,
     pub(super) directory_used: Cell<bool>,
@@ -117,6 +123,10 @@ impl Contributions {
             surface_cards_version: 0,
             bound_surface_cards: BTreeMap::new(),
             bound_peek_surface_cards: None,
+            region_tool: None,
+            region_tools_version: 0,
+            bound_region_tools: BTreeMap::new(),
+            window_id: None,
             live: Default::default(),
             live_directory: Default::default(),
             directory_used: Cell::new(false),
@@ -144,6 +154,7 @@ impl Contributions {
             && !self.directory_used.get()
             && self.surface_cards.is_empty()
             && self.surface_card_action_handler.is_none()
+            && self.region_tool.is_none()
     }
 
     pub(crate) fn surface_cards(&self) -> &Rc<SurfaceCardRegistry> {
@@ -669,6 +680,7 @@ impl DesktopShellView {
         if self.contributions.is_empty() {
             self.clear_all_bound_editor_actions(cx);
             self.clear_all_bound_surface_cards(cx);
+            self.clear_all_bound_region_tools(cx);
             let mut live = self.contributions.live.borrow_mut();
             if !live.panes.is_empty() {
                 live.panes.clear();
@@ -687,5 +699,6 @@ impl DesktopShellView {
             self.clear_all_bound_editor_actions(cx);
         }
         self.sync_all_surface_cards(cx);
+        self.sync_all_region_tools(cx);
     }
 }

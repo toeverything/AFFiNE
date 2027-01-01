@@ -15,6 +15,9 @@ mod file_dialog;
 mod nav_and_directory_tests;
 mod navigation;
 mod preferences_store;
+mod region_tools;
+#[cfg(test)]
+mod region_tools_tests;
 mod registry;
 mod server_features;
 mod settings_slots;
@@ -58,13 +61,14 @@ pub use navigation::{CornerState, CornerWidget, ShellNavigation, ShellOpenMode};
 pub use playground::{
     EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit,
     edgeless::{
-        EdgelessRasterizeExclusions, PreparedSurfaceCard, SurfaceCardAction,
-        SurfaceCardActionDispatch, SurfaceCardPrepareContext, SurfaceCardRegistrationError,
-        SurfaceCardRegistrationErrorKind, SurfaceCardRegistry, SurfaceCardRenderer,
-        SurfaceCardResizeInput, SurfaceCardResizeOutput,
+        EdgelessRasterizeExclusions, EdgelessRegionOutcome, EdgelessRegionToolSpec,
+        PinnedEdgelessRegion, PreparedSurfaceCard, SurfaceCardAction, SurfaceCardActionDispatch,
+        SurfaceCardPrepareContext, SurfaceCardRegistrationError, SurfaceCardRegistrationErrorKind,
+        SurfaceCardRegistry, SurfaceCardRenderer, SurfaceCardResizeInput, SurfaceCardResizeOutput,
     },
 };
 pub use preferences_store::ShellPreferencesStore;
+pub use region_tools::{EdgelessRegionToolCallback, EdgelessRegionToolEvent};
 pub(crate) use registry::Contributions;
 pub use surface_cards::{SurfaceCardActionCallback, SurfaceCardActionEvent};
 pub use text_catalogs::{TextCatalog, register_text_catalog};

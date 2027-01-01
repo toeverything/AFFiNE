@@ -198,6 +198,11 @@ impl PlaygroundView {
         {
             return;
         }
+        if let EdgelessTool::CustomRegion(tool_id) = tool {
+            self.activate_edgeless_region_tool(tool_id, Some(window), cx);
+            return;
+        }
+        self.cancel_edgeless_region_tool(true, Some(window), cx);
         let open_link = tool == EdgelessTool::Link;
         if !open_link {
             self.edgeless_close_link_picker(window, cx);
@@ -344,6 +349,9 @@ impl PlaygroundView {
                 presence.close(now_ms);
             }
             cx.notify();
+            return true;
+        }
+        if self.cancel_edgeless_region_tool(true, Some(window), cx) {
             return true;
         }
         if self.edgeless.authoring.gesture.take().is_some() {

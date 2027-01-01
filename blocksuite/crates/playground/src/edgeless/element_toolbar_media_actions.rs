@@ -32,6 +32,7 @@ pub(crate) struct EdgelessHostRuntime {
     pub(crate) on_doc_canvas_view_change: Option<super::DocCanvasViewFn>,
     pub(crate) surface_cards: std::rc::Rc<super::SurfaceCardRegistry>,
     pub(crate) surface_card_action_handler: Option<super::SurfaceCardActionHandler>,
+    pub(crate) region_tools: super::region_tools::EdgelessRegionRuntime,
 }
 
 /// Caption of a captioned canvas block, empty when it has none.

@@ -171,6 +171,7 @@ fn tool_name(tool: EdgelessTool) -> &'static str {
         EdgelessTool::Text => "text",
         EdgelessTool::Frame => "frame",
         EdgelessTool::Present => "frameNavigator",
+        EdgelessTool::CustomRegion(id) => id,
     }
 }
 

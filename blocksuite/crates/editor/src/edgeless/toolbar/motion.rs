@@ -75,6 +75,7 @@ pub(crate) struct EdgelessChromeMotionState {
     highlighter_blend: EaseOut,
     viewport_bounds: Option<FlowRect>,
     anchors: Vec<(ChromeHoverTarget, FlowRect)>,
+    region_tools: Vec<super::EdgelessRegionToolSpec>,
     timer_task: Option<Task<()>>,
     motion_timer_deadline_ms: Option<f64>,
 }
@@ -96,6 +97,7 @@ impl Default for EdgelessChromeMotionState {
             highlighter_blend: EaseOut::new(0.0, 0.0, 0.0),
             viewport_bounds: None,
             anchors: Vec::new(),
+            region_tools: Vec::new(),
             timer_task: None,
             motion_timer_deadline_ms: None,
         }
@@ -194,15 +196,22 @@ impl EdgelessChromeMotionState {
 
         // Suppress bottom creation toolbar tooltips whenever a secondary subpanel is expanded.
         if self.subpanel_open {
-            if matches!(self.hover.active_target(), Some(ChromeHoverTarget::Tool(_)))
-                || matches!(
-                    self.hover.entering_target(),
-                    Some(ChromeHoverTarget::Tool(_))
-                )
-            {
+            if matches!(
+                self.hover.active_target(),
+                Some(ChromeHoverTarget::Tool(_) | ChromeHoverTarget::RegionTool(_))
+            ) || matches!(
+                self.hover.entering_target(),
+                Some(ChromeHoverTarget::Tool(_) | ChromeHoverTarget::RegionTool(_))
+            ) {
                 self.hover.reset();
             }
-            if matches!(self.tooltip_presence, Some((ChromeHoverTarget::Tool(_), _))) {
+            if matches!(
+                self.tooltip_presence,
+                Some((
+                    ChromeHoverTarget::Tool(_) | ChromeHoverTarget::RegionTool(_),
+                    _
+                ))
+            ) {
                 self.tooltip_presence = None;
             }
         }
@@ -250,6 +259,13 @@ impl EdgelessChromeMotionState {
         }
         self.brush_active = is_brush;
         self.reschedule_timer(now_ms, cx);
+    }
+
+    pub(super) fn sync_region_tools(&mut self, tools: &[super::EdgelessRegionToolSpec]) {
+        if self.region_tools.as_slice() != tools {
+            self.region_tools.clear();
+            self.region_tools.extend_from_slice(tools);
+        }
     }
 
     pub(super) fn brush_panel_motion(
@@ -304,7 +320,12 @@ impl EdgelessChromeMotionState {
         let now_ms = self.now_ms(cx.background_executor().now());
         let reduce_motion = cx.reduce_motion();
         let changed = if hovered {
-            if self.subpanel_open && matches!(target, ChromeHoverTarget::Tool(_)) {
+            if self.subpanel_open
+                && matches!(
+                    target,
+                    ChromeHoverTarget::Tool(_) | ChromeHoverTarget::RegionTool(_)
+                )
+            {
                 false
             } else {
                 self.hover.on_hover(target, now_ms)
@@ -353,7 +374,12 @@ impl EdgelessChromeMotionState {
 
     fn sync_tooltip_presence(&mut self, now_ms: f64, reduce_motion: bool) -> bool {
         let mut target = self.hover.active_target().copied();
-        if self.subpanel_open && matches!(target, Some(ChromeHoverTarget::Tool(_))) {
+        if self.subpanel_open
+            && matches!(
+                target,
+                Some(ChromeHoverTarget::Tool(_) | ChromeHoverTarget::RegionTool(_))
+            )
+        {
             self.hover.reset();
             target = None;
         }
@@ -447,7 +473,12 @@ impl EdgelessChromeMotionState {
         if presence.gone(now_ms) {
             return None;
         }
-        if self.subpanel_open && matches!(target, ChromeHoverTarget::Tool(_)) {
+        if self.subpanel_open
+            && matches!(
+                target,
+                ChromeHoverTarget::Tool(_) | ChromeHoverTarget::RegionTool(_)
+            )
+        {
             return None;
         }
         let widths = if self.highlighter {
@@ -455,8 +486,17 @@ impl EdgelessChromeMotionState {
         } else {
             &BRUSH_LINE_WIDTHS[..]
         };
-        let (label, shortcut, target_owner) =
-            target.tooltip_spec(self.highlighter, widths, os, locale)?;
+        let (label, shortcut, target_owner) = match target {
+            ChromeHoverTarget::RegionTool(id) => {
+                let spec = self.region_tools.iter().find(|s| s.id == id)?;
+                (
+                    Cow::Borrowed(spec.label_for(locale)),
+                    spec.shortcut_hint,
+                    TooltipOwner::Toolbar,
+                )
+            }
+            other => other.tooltip_spec(self.highlighter, widths, os, locale)?,
+        };
         if target_owner != owner {
             return None;
         }

@@ -83,6 +83,7 @@ impl Render for DesktopShellView {
             self.editor_host.begin_html_embed_frame();
 
             self.editor_host.sync_editor_settings(&self.state, cx);
+            self.contributions.window_id = Some(window.window_handle().window_id());
             self.sync_contributions(cx);
             self.sync_mounted_local_avatar(cx);
             self.cloud.defer_workspace_avatars(&self.state.store, cx);

@@ -24,6 +24,7 @@ impl DesktopEditorHost {
             editor.update(cx, |view, cx| {
                 view.set_embedded_awareness_active(false, cx);
                 view.release_selection_on_blur(window, cx);
+                view.abort_edgeless_region_tool(None, Some(window), cx);
             });
         }
         if let Some(editor) = self.pane_entity(focused) {

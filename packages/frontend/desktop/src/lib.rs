@@ -52,15 +52,16 @@ pub use admin_modal::{ADMIN_PAGE_ID_PREFIX, AdminPage, AdminScope};
 pub use contributions::ShellServerFeatures;
 pub use contributions::{
     BeforeDismissCallback, CONTRIBUTED_ID_PREFIX, CollectionDirectoryEntry, ConfirmDialogSpec,
-    CornerState, CornerWidget, DocDirectoryEntry, DocMode, DocScope, DocSyncStatus, EditRejected,
-    EditorAction, EditorActionEvent, EditorError, EditorHandle, EditorSelection, HostAction,
-    HostActionSurface, PageEdit, PanelHandle, SaveFileOutcome, SettingsFocusStop,
-    SettingsNavigationTarget, SettingsScope, SettingsSection, SettingsSectionAnchor,
-    SettingsSectionContext, SettingsToggle, SettingsToggleConfirm, ShellConfigure,
-    ShellConfirmModal, ShellDocDirectory, ShellEditors, ShellFileDialog, ShellLocale,
-    ShellNavigation, ShellOpenMode, ShellPreferencesStore, ShellTheme, SidebarNavItem, SidebarTab,
-    SidebarTabPlacement, StarterBarAction, TAB_VIEWS_PER_TAB, TagDirectoryEntry, TextCatalog,
-    ToggleState, WindowContributions, register_text_catalog,
+    CornerState, CornerWidget, DocDirectoryEntry, DocMode, DocScope, DocSyncStatus,
+    EdgelessRegionOutcome, EdgelessRegionToolCallback, EdgelessRegionToolEvent,
+    EdgelessRegionToolSpec, EditRejected, EditorAction, EditorActionEvent, EditorError,
+    EditorHandle, EditorSelection, HostAction, HostActionSurface, PageEdit, PanelHandle,
+    SaveFileOutcome, SettingsFocusStop, SettingsNavigationTarget, SettingsScope, SettingsSection,
+    SettingsSectionAnchor, SettingsSectionContext, SettingsToggle, SettingsToggleConfirm,
+    ShellConfigure, ShellConfirmModal, ShellDocDirectory, ShellEditors, ShellFileDialog,
+    ShellLocale, ShellNavigation, ShellOpenMode, ShellPreferencesStore, ShellTheme, SidebarNavItem,
+    SidebarTab, SidebarTabPlacement, StarterBarAction, TAB_VIEWS_PER_TAB, TagDirectoryEntry,
+    TextCatalog, ToggleState, WindowContributions, register_text_catalog,
 };
 pub use doc_store::{
     DerivedWork, DesktopCollection, DesktopDocMeta, DesktopDocStore, DesktopWorkspace,

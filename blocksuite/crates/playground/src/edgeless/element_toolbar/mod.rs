@@ -16,7 +16,7 @@ use crate::PlaygroundView;
 
 use super::{
     DragItemInitial, EdgelessElementAction, ElementColorSlot, ShapePreset, SpatialItemKind,
-    build_edgeless_element_toolbar, edgeless_bottom_bar_bounds,
+    build_edgeless_element_toolbar, edgeless_bottom_bar_bounds_with_extra_quick,
     element_toolbar_color::apply_color_to_element, parse_custom_hex_color,
 };
 

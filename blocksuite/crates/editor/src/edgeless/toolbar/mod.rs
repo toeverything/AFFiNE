@@ -20,8 +20,9 @@ use ui_tokens::icons;
 pub(super) use super::BRUSH_LINE_WIDTHS;
 pub(super) use super::brush_panel::BrushPanelMotion;
 pub(super) use super::{
-    EDGELESS_VIEWPORT_ID, EdgelessDefaults, HIGHLIGHTER_LINE_WIDTHS, ZOOM_BAR_MARGIN, ZOOM_BAR_PAD,
-    ZOOM_BAR_RADIUS, ZOOM_BTN_HEIGHT, ZOOM_BTN_RADIUS, brush_panel, pen_swatch_color,
+    EDGELESS_VIEWPORT_ID, EdgelessDefaults, EdgelessRegionToolSpec, HIGHLIGHTER_LINE_WIDTHS,
+    ZOOM_BAR_MARGIN, ZOOM_BAR_PAD, ZOOM_BAR_RADIUS, ZOOM_BTN_HEIGHT, ZOOM_BTN_RADIUS, brush_panel,
+    pen_swatch_color,
 };
 pub(super) use crate::block_flow::FlowRect;
 use crate::i18n::Locale;
@@ -35,7 +36,10 @@ use layout::{
     DIVIDER_WIDTH, QUICK_TOOL_SIZE, TOOLBAR_BOTTOM_MARGIN, TOOLBAR_RADIUS, ToolbarLayout,
     secondary_panel_bottom,
 };
-pub use layout::{dismiss_edgeless_toolbar_menus, edgeless_bottom_bar_bounds};
+pub use layout::{
+    dismiss_edgeless_toolbar_menus, edgeless_bottom_bar_bounds,
+    edgeless_bottom_bar_bounds_with_extra_quick,
+};
 pub(crate) use motion::EdgelessChromeMotionState;
 use motion::chrome_motion_for_view;
 use presets::TooltipOwner;
@@ -151,6 +155,20 @@ pub enum EdgelessTool {
     /// Opens the linked document picker. It never stays the active tool.
     Link,
     Present,
+    /// Host-contributed region-selection tool identified by its stable `"contrib.*"` ID.
+    CustomRegion(&'static str),
+}
+
+impl std::hash::Hash for EdgelessTool {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Shape(preset) => std::mem::discriminant(preset).hash(state),
+            Self::Mindmap(style) => (*style as u8).hash(state),
+            Self::CustomRegion(id) => id.hash(state),
+            _ => {}
+        }
+    }
 }
 
 impl EdgelessTool {
@@ -227,6 +245,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
     shape_picker_state: Option<ShapePickerVisualState>,
     brush_style: (&str, f64),
     defaults: &EdgelessDefaults,
+    region_tools: &[super::EdgelessRegionToolSpec],
     viewport_width: f32,
     viewport_height: f32,
     touch_mode: bool,
@@ -238,10 +257,11 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
     locale: Locale,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let layout = ToolbarLayout::for_viewport(viewport_width);
+    let layout = ToolbarLayout::for_viewport_with_extra_quick(viewport_width, region_tools.len());
     let motion = chrome_motion_for_view(cx);
     let shape_picker_open = shape_picker_state.as_ref().is_some_and(|s| s.interactive);
     motion.update(cx, |s, cx| {
+        s.sync_region_tools(region_tools);
         s.chrome.sync_layout(&layout);
         s.sync_toolbar_state(tool, shape_picker_open, cx);
     });
@@ -269,6 +289,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
         quick_more_open,
         frame_menu_open,
         defaults,
+        region_tools,
         &layout,
         &motion,
         palette,
@@ -520,6 +541,7 @@ pub fn build_edgeless_toolbar<V: EdgelessToolbarHost>(
         menus::build_quick_more_menu(
             tool,
             defaults,
+            region_tools,
             &layout,
             viewport_width,
             viewport_height,
@@ -656,6 +678,7 @@ mod tests {
                     }),
                     (brush_panel::DEFAULT_BRUSH_COLOR, BRUSH_LINE_WIDTHS[0]),
                     &crate::edgeless::EdgelessDefaults::default(),
+                    &[],
                     width,
                     height,
                     false,
@@ -671,6 +694,7 @@ mod tests {
                     1.0,
                     width,
                     true,
+                    0,
                     Direction::Ltr,
                     0.0,
                     0.0,
@@ -1233,6 +1257,7 @@ mod tests {
                         width,
                         true,
                         true,
+                        0,
                         self.direction,
                         0.0,
                         self.safe_bottom,
@@ -1247,6 +1272,7 @@ mod tests {
                         1.0,
                         width,
                         true,
+                        0,
                         self.direction,
                         0.0,
                         self.safe_bottom,
@@ -1265,6 +1291,7 @@ mod tests {
                     None,
                     (brush_panel::DEFAULT_BRUSH_COLOR, BRUSH_LINE_WIDTHS[0]),
                     &crate::edgeless::EdgelessDefaults::default(),
+                    &[],
                     width,
                     height,
                     self.touch_mode,

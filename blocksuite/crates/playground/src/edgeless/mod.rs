@@ -97,6 +97,9 @@ mod present;
 mod present_toolbar;
 mod quick_connect;
 mod quick_connect_panel;
+mod region_tools;
+#[cfg(test)]
+mod region_tools_tests;
 mod remote_presence;
 mod shape_picker;
 #[cfg(test)]
@@ -113,6 +116,7 @@ pub use doc_canvas_view::{DocCanvasView, DocCanvasViewFn};
 pub(crate) use element_toolbar_media_actions::EdgelessHostRuntime;
 pub use present::PRESENTATION_ICON;
 pub(crate) use present::Presentation;
+pub use region_tools::EdgelessRegionToolHandler;
 pub use surface_cards::{
     EdgelessRasterizeExclusions, SurfaceCardActionDispatch, SurfaceCardActionHandler,
 };
@@ -231,6 +235,15 @@ impl crate::PlaygroundView {
         _: &mut ui::Window,
         cx: &mut ui::Context<Self>,
     ) {
+        if self.is_region_drag_active()
+            || self
+                .edgeless_runtime
+                .region_tools
+                .pending_right_drag
+                .is_some()
+        {
+            return;
+        }
         self.edgeless_camera_transition = None;
         self.edgeless.drag_pan_anchor = Some(event.position);
         self.clear_database_hover_fields();
@@ -258,6 +271,7 @@ impl crate::PlaygroundView {
 
     pub(crate) fn reset_document_canvas(&mut self) {
         self.reset_presentation();
+        self.clear_edgeless_region_state_silent();
         self.edgeless = self.new_document_canvas();
         self.edgeless_camera_transition = None;
         self.edgeless_shape_picker_presence = None;

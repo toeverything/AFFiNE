@@ -646,6 +646,7 @@ mod tests {
             title_pill_rect: None,
             locked: false,
             in_mindmap,
+            is_mindmap_container: false,
         }
     }
 
@@ -750,5 +751,21 @@ mod tests {
         assert_eq!(shape.fill_color_value, ColorValue::Single("#ff0000".into()));
         assert_eq!(shape.stroke_width, 3.0);
         assert_eq!(shape.shape_preset, ShapePreset::RoundedRect);
+
+        // Mindmap container (`is_mindmap_container: true`, `in_mindmap: false`) selected with
+        // two normal shapes must still allow group, frame, and align actions.
+        let mut mm_container = dummy_item("mm-root-container", SpatialItemKind::Group, false);
+        mm_container.is_mindmap_container = true;
+        authoring.selection =
+            BTreeSet::from(["mm-root-container".into(), "s1".into(), "s2".into()]);
+        authoring.painted_items = vec![
+            mm_container,
+            dummy_item("s1", SpatialItemKind::Shape, false),
+            dummy_item("s2", SpatialItemKind::Shape, false),
+        ]
+        .into();
+        let mm_mix = summarize_element_toolbar(&snapshot, &authoring, theme, &palette, |_| false)
+            .expect("mindmap container + shapes summary");
+        assert!(mm_mix.can_group && mm_mix.can_wrap_frame && mm_mix.can_align);
     }
 }

@@ -57,7 +57,8 @@ pub fn canvas_tool_cursor(
         | EdgelessTool::Eraser
         | EdgelessTool::Text
         | EdgelessTool::Frame
-        | EdgelessTool::Mindmap(_) => Some(ui::CursorStyle::Crosshair),
+        | EdgelessTool::Mindmap(_)
+        | EdgelessTool::CustomRegion(_) => Some(ui::CursorStyle::Crosshair),
         EdgelessTool::Select | EdgelessTool::Hand | EdgelessTool::Link | EdgelessTool::Present => {
             None
         }

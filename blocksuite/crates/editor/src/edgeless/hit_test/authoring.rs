@@ -267,6 +267,7 @@ impl Default for EdgelessAuthoringState {
             last_frame_now_ms: 0.0,
             selection: BTreeSet::new(),
             gesture: None,
+            pinned_region: None,
             inline_edit: None,
             space_pan: false,
             hover_cursor: None,
@@ -693,7 +694,8 @@ impl EdgelessAuthoringState {
                 | EdgelessGesture::DragConnectorEndpoint { .. }
                 | EdgelessGesture::QuickConnect { .. }
                 | EdgelessGesture::DrawStroke { .. }
-                | EdgelessGesture::Erase { .. } => Some(CursorStyle::Crosshair),
+                | EdgelessGesture::Erase { .. }
+                | EdgelessGesture::RegionSelect { .. } => Some(CursorStyle::Crosshair),
                 EdgelessGesture::Marquee { .. } | EdgelessGesture::SelectLabelText { .. } => None,
             };
         }
@@ -753,6 +755,7 @@ mod tests {
             title_pill_rect: None,
             locked: false,
             in_mindmap: false,
+            is_mindmap_container: false,
         }
     }
 

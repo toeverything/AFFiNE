@@ -91,6 +91,20 @@ pub struct PanelHandle {
 }
 
 impl PanelHandle {
+    pub(super) fn new(
+        shell: WeakEntity<DesktopShellView>,
+        id: u64,
+        target: PaneTarget,
+        before_dismiss: Rc<RefCell<Option<BeforeDismissCallback>>>,
+    ) -> Self {
+        Self {
+            shell,
+            id,
+            target,
+            before_dismiss,
+        }
+    }
+
     /// Register or clear an optional guard invoked before an outside-click dismisses this panel.
     /// When unset (`None`), outside clicks close the panel immediately.
     pub fn set_before_dismiss(&self, guard: Option<BeforeDismissCallback>) {
@@ -157,33 +171,36 @@ impl PanelHandle {
 
 #[derive(Clone)]
 pub(crate) struct PaneTarget {
-    pub(super) pane_id: PaneId,
-    scope: DocScope,
-    editor_id: EntityId,
-    visit: (u64, u64),
-    mode: DocViewMode,
-    page_generation: u64,
-    epoch: Option<u64>,
+    pub(crate) pane_id: PaneId,
+    pub(crate) scope: DocScope,
+    pub(crate) editor_id: EntityId,
+    pub(crate) visit: (u64, u64),
+    pub(crate) mode: DocViewMode,
+    pub(crate) page_generation: u64,
+    pub(crate) epoch: Option<u64>,
 }
 
 pub(crate) struct AnchoredPanel {
-    pub(super) id: u64,
-    action_id: &'static str,
-    surface: HostActionSurface,
-    pub(super) target: PaneTarget,
-    editor: WeakEntity<PlaygroundView>,
-    anchor: Bounds<Pixels>,
-    view: AnyView,
+    pub(crate) id: u64,
+    pub(crate) action_id: &'static str,
+    pub(crate) surface: HostActionSurface,
+    pub(crate) target: PaneTarget,
+    pub(crate) editor: WeakEntity<PlaygroundView>,
+    pub(crate) anchor: Bounds<Pixels>,
+    pub(crate) view: AnyView,
     /// Holds the focus of the views inside the panel.
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     /// Vertical scroll state used when the panel exceeds the available vertical space.
-    scroll: Rc<Cell<ScrollAxis>>,
-    before_dismiss: Rc<RefCell<Option<BeforeDismissCallback>>>,
+    pub(crate) scroll: Rc<Cell<ScrollAxis>>,
+    pub(crate) before_dismiss: Rc<RefCell<Option<BeforeDismissCallback>>>,
+    /// Optional `(region_epoch, region_tools_version)` when this panel is bound to a pinned
+    /// Edgeless region-selection session.
+    pub(crate) region_binding: Option<(u64, u64)>,
     /// Keeps an `EdgelessSelection` panel aligned when the target editor pans, zooms, or resizes.
-    _editor_observer: Option<ui::Subscription>,
+    pub(crate) _editor_observer: Option<ui::Subscription>,
 }
 
-fn set_edgeless_toolbar_suppressed(
+pub(crate) fn set_edgeless_toolbar_suppressed(
     editor: &WeakEntity<PlaygroundView>,
     suppressed: bool,
     cx: &mut App,
@@ -193,6 +210,17 @@ fn set_edgeless_toolbar_suppressed(
             if view.set_host_edgeless_toolbar_suppressed(suppressed) {
                 cx.notify();
             }
+        });
+    }
+}
+
+pub(crate) fn on_anchored_panel_closed(panel: AnchoredPanel, cx: &mut App) {
+    set_edgeless_toolbar_suppressed(&panel.editor, false, cx);
+    if let Some((region_epoch, _)) = panel.region_binding
+        && let Some(entity) = panel.editor.upgrade()
+    {
+        entity.update(cx, |view, cx| {
+            view.abort_edgeless_region_tool(Some(region_epoch), None, cx);
         });
     }
 }
@@ -223,6 +251,7 @@ impl DesktopShellView {
         }
         self.sync_pane_editor_actions(pane_id, cx);
         self.sync_pane_surface_cards(pane_id, cx);
+        self.sync_pane_region_tools(pane_id, cx);
     }
 
     /// Push the visible editor actions of `pane_id` to its `PlaygroundView` when the editor,
@@ -308,7 +337,7 @@ impl DesktopShellView {
         let open = (self.contributions.panel.as_ref()).is_some_and(|panel| panel.id == id);
         if open {
             if let Some(panel) = self.contributions.panel.take() {
-                set_edgeless_toolbar_suppressed(&panel.editor, false, cx);
+                on_anchored_panel_closed(panel, cx);
             }
             cx.notify();
         }
@@ -343,12 +372,26 @@ impl DesktopShellView {
         let keep = !self.has_panel_blocking_overlay()
             && (self.contributions.panel.as_ref()).is_some_and(|panel| {
                 self.pane_matches_target(&panel.target, cx)
-                    && (self.contributions.actions.iter())
-                        .find(|action| action.action.id == panel.action_id)
-                        .is_some_and(|action| action.shows(&panel.target.scope, cx))
+                    && if let Some((region_epoch, reg_version)) = panel.region_binding {
+                        self.contributions.region_tools_version == reg_version
+                            && self
+                                .contributions
+                                .region_tool
+                                .as_ref()
+                                .is_some_and(|(spec, _)| spec.id == panel.action_id)
+                            && panel.editor.upgrade().is_some_and(|ed| {
+                                ed.read(cx)
+                                    .pinned_edgeless_region()
+                                    .is_some_and(|pinned| pinned.region_epoch == region_epoch)
+                            })
+                    } else {
+                        (self.contributions.actions.iter())
+                            .find(|action| action.action.id == panel.action_id)
+                            .is_some_and(|action| action.shows(&panel.target.scope, cx))
+                    }
             });
         if !keep && let Some(panel) = self.contributions.panel.take() {
-            set_edgeless_toolbar_suppressed(&panel.editor, false, cx);
+            on_anchored_panel_closed(panel, cx);
         }
     }
 
@@ -382,8 +425,9 @@ impl DesktopShellView {
     /// Close the panel and focus its editor again.
     pub(super) fn close_panel_to_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.contributions.panel.take().map(|panel| {
-            set_edgeless_toolbar_suppressed(&panel.editor, false, cx);
-            panel.target.pane_id
+            let pane_id = panel.target.pane_id;
+            on_anchored_panel_closed(panel, cx);
+            pane_id
         });
         if let Some(editor) = pane.and_then(|pane| self.editor_host.pane_entity(pane)) {
             focus_editor(&editor, window, cx);
@@ -534,27 +578,30 @@ pub(crate) fn run_editor_action(
                     .map(|entity| cx.observe(&entity, |_, _, cx| cx.notify()))
             })
             .flatten();
-        let prev_editor = shell
-            .contributions
-            .panel
-            .replace(AnchoredPanel {
-                id,
-                action_id: event.id,
-                surface: event.surface,
-                target,
-                editor: panel_editor.clone(),
-                anchor: started.anchor,
-                view,
-                focus: cx.focus_handle(),
-                scroll: Rc::new(Cell::new(ScrollAxis::default())),
-                before_dismiss,
-                _editor_observer: editor_observer,
-            })
-            .map(|old| old.editor);
-        if let Some(old_editor) = prev_editor
-            && old_editor.entity_id() != panel_editor.entity_id()
-        {
-            set_edgeless_toolbar_suppressed(&old_editor, false, cx);
+        let prev = shell.contributions.panel.replace(AnchoredPanel {
+            id,
+            action_id: event.id,
+            surface: event.surface,
+            target,
+            editor: panel_editor.clone(),
+            anchor: started.anchor,
+            view,
+            focus: cx.focus_handle(),
+            scroll: Rc::new(Cell::new(ScrollAxis::default())),
+            before_dismiss,
+            region_binding: None,
+            _editor_observer: editor_observer,
+        });
+        if let Some(old) = prev {
+            if old.editor.entity_id() != panel_editor.entity_id() {
+                on_anchored_panel_closed(old, cx);
+            } else if let Some((region_epoch, _)) = old.region_binding
+                && let Some(ed) = old.editor.upgrade()
+            {
+                ed.update(cx, |view, cx| {
+                    view.abort_edgeless_region_tool(Some(region_epoch), None, cx);
+                });
+            }
         }
         set_edgeless_toolbar_suppressed(&panel_editor, true, cx);
         cx.notify();

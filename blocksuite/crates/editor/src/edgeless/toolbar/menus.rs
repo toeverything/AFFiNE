@@ -295,6 +295,7 @@ fn compact_icon_btn<V: EdgelessToolbarHost>(
 pub(super) fn build_quick_more_menu<V: EdgelessToolbarHost>(
     active_tool: EdgelessTool,
     defaults: &EdgelessDefaults,
+    region_tools: &[super::EdgelessRegionToolSpec],
     layout: &ToolbarLayout,
     viewport_width: f32,
     viewport_height: f32,
@@ -423,6 +424,75 @@ pub(super) fn build_quick_more_menu<V: EdgelessToolbarHost>(
                 cx,
             ));
         }
+    }
+
+    let visible_extra = layout
+        .visible_quick
+        .saturating_sub(super::layout::QUICK_TOOL_COUNT)
+        .min(region_tools.len());
+    for (idx, spec) in region_tools[visible_extra..].iter().enumerate() {
+        let tool_id = spec.id;
+        let label = spec.label_for(locale);
+        let icon_key = spec.icon_key;
+        let icon_svg = spec.icon_svg;
+        let active = active_tool == EdgelessTool::CustomRegion(tool_id);
+        let hover = palette.hover;
+        let fg = if active {
+            palette.brand
+        } else {
+            palette.text_primary
+        };
+        let icon_color = if active { palette.brand } else { palette.icon };
+        let m = motion.clone();
+        menu = menu.child(
+            div()
+                .id(("edgeless-more-region-tool", idx))
+                .h(px(30.0))
+                .px(px(8.0))
+                .rounded(px(BTN_RADIUS))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .font_family(FONT_SANS)
+                .text_size(px(13.0))
+                .text_color(fg)
+                .when(active, |el| {
+                    el.bg(palette.brand.opacity(active_pill_opacity(palette.theme)))
+                })
+                .hover(move |s| s.bg(hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        m.update(cx, |s, _| s.chrome.close_transient_menus());
+                        let next =
+                            if this.edgeless_active_tool() == EdgelessTool::CustomRegion(tool_id) {
+                                EdgelessTool::Select
+                            } else {
+                                EdgelessTool::CustomRegion(tool_id)
+                            };
+                        this.edgeless_select_tool(next, window, cx);
+                    }),
+                )
+                .snapshot(
+                    ui::snap_id!("chrome.edgeless_toolbar.quick_more_menu.region_tool.{tool_id}"),
+                    Some(parent.clone()),
+                )
+                .snapshot_text(label)
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            IconPaint::inline_svg(icon_key, icon_svg)
+                                .paint(bounds, icon_color, window, cx);
+                        },
+                    )
+                    .size(px(18.0))
+                    .flex_shrink(0.0),
+                )
+                .child(label),
+        );
     }
 
     // On ultra-narrow panes where senior pagination arrows were folded, expose all senior tools

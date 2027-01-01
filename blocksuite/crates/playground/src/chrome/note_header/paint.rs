@@ -318,6 +318,7 @@ mod tests {
                     title_pill_rect: Some(pill),
                     locked: false,
                     in_mindmap: false,
+                    is_mindmap_container: false,
                 };
                 let note = SpatialItemInfo {
                     id: "note-1".into(),
@@ -336,6 +337,7 @@ mod tests {
                     title_pill_rect: None,
                     locked: false,
                     in_mindmap: false,
+                    is_mindmap_container: false,
                 };
                 v.edgeless.authoring.painted_items = vec![frame, note].into();
                 v.edgeless

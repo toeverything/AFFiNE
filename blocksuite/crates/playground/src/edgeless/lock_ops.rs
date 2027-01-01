@@ -471,6 +471,7 @@ impl PlaygroundView {
                 title_pill_rect: None,
                 locked: true,
                 in_mindmap: false,
+                is_mindmap_container: false,
             });
             self.edgeless.authoring.painted_items = next_painted.into();
             self.did_edgeless_doc_commit(commit, cx);

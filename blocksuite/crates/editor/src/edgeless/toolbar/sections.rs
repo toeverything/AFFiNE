@@ -93,7 +93,7 @@ fn quick_tool_button<V: EdgelessToolbarHost>(
 }
 
 /// Build the left `quick-tools` section (`Default[Select↔Hand]`, `Frame`, `Connector`, `Link`,
-/// plus conditional `More` overflow button).
+/// optional host-contributed region tools, plus conditional `More` overflow button).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_quick_row<V: EdgelessToolbarHost>(
     tool: EdgelessTool,
@@ -101,6 +101,7 @@ pub(super) fn build_quick_row<V: EdgelessToolbarHost>(
     quick_more_open: bool,
     frame_menu_open: bool,
     defaults: &super::EdgelessDefaults,
+    region_tools: &[super::EdgelessRegionToolSpec],
     layout: &ToolbarLayout,
     motion: &Entity<EdgelessChromeMotionState>,
     palette: &Palette,
@@ -229,6 +230,69 @@ pub(super) fn build_quick_row<V: EdgelessToolbarHost>(
             },
             cx,
         ));
+    }
+
+    let visible_extra = layout
+        .visible_quick
+        .saturating_sub(super::layout::QUICK_TOOL_COUNT)
+        .min(region_tools.len());
+    for (idx, spec) in region_tools[..visible_extra].iter().enumerate() {
+        let tool_id = spec.id;
+        let icon_key = spec.icon_key;
+        let icon_svg = spec.icon_svg;
+        let active = tool == EdgelessTool::CustomRegion(tool_id);
+        let icon_color = if active { palette.brand } else { palette.icon };
+        let target = ChromeHoverTarget::RegionTool(tool_id);
+        let m_down = motion.clone();
+        let m_press = motion.clone();
+        let mut btn = div()
+            .id(("edgeless-region-tool", idx))
+            .relative()
+            .flex_none()
+            .w(px(QUICK_TOOL_SIZE))
+            .h(px(QUICK_TOOL_SIZE))
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .snapshot(
+                ui::snap_id!("chrome.edgeless_toolbar.region_tool.{tool_id}"),
+                Some(ui::snap_id!("chrome.edgeless_toolbar")),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    m_down.update(cx, |s, cx| s.on_mouse_down(target, cx));
+                    m_press.update(cx, |s, _| {
+                        s.chrome.close_transient_menus();
+                    });
+                    let next = if this.edgeless_active_tool() == EdgelessTool::CustomRegion(tool_id)
+                    {
+                        EdgelessTool::Select
+                    } else {
+                        EdgelessTool::CustomRegion(tool_id)
+                    };
+                    this.edgeless_select_tool(next, window, cx);
+                }),
+            )
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        IconPaint::inline_svg(icon_key, icon_svg)
+                            .paint(bounds, icon_color, window, cx);
+                    },
+                )
+                .size(px(24.0)),
+            );
+        if active {
+            btn = btn.bg(palette.brand.opacity(active_pill_opacity(theme)));
+        }
+        quick_tools = quick_tools.child(
+            bind_chrome_button(btn, target, motion, cx, active, palette, theme).into_any_element(),
+        );
     }
 
     let mut quick_row = div().flex_none().flex().items_center().child(quick_tools);

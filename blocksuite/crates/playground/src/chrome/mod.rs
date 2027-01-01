@@ -295,9 +295,7 @@ impl PlaygroundView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event, window, cx| {
-                    if this.edgeless.authoring.tool != edgeless::EdgelessTool::Present {
-                        this.edgeless_right_mouse_down(event, window, cx);
-                    }
+                    this.on_edgeless_right_down(event, window, cx);
                 }),
             )
             .on_mouse_down(
@@ -335,6 +333,7 @@ impl ui::Render for PlaygroundView {
         );
         self.sync_keyboard_toolbar_state();
         window.set_touch_gestures_enabled(true);
+        self.ensure_region_window_blur_observer(window, cx);
         self.handle_touch_gestures(window, cx);
         self.step_table_axis_fling(self.now_ms(cx), window);
         self.release_ended_selection_caches();
@@ -447,6 +446,14 @@ impl ui::Render for PlaygroundView {
             .text_color(palette.text_primary)
             .on_mouse_move(cx.listener(Self::root_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::root_mouse_up))
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, e, w, cx| {
+                    if this.mode == PlaygroundMode::Edgeless {
+                        this.on_edgeless_right_up(e, w, cx);
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(|this, e, w, cx| {

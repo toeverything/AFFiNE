@@ -192,6 +192,7 @@ mod tests {
             title_pill_rect: None,
             locked: false,
             in_mindmap: false,
+            is_mindmap_container: false,
         }
     }
 

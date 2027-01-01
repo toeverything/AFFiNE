@@ -34,6 +34,18 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.finish_region_pointer_up(ui::MouseButton::Left, event, window, cx) {
+            return;
+        }
+        if matches!(
+            self.edgeless.authoring.gesture,
+            Some(EdgelessGesture::RegionSelect {
+                button: ui::MouseButton::Right,
+                ..
+            })
+        ) {
+            return;
+        }
         if self.edgeless.authoring.auto_complete_panel.is_some()
             && self.release_quick_connect_panel(event.position, window, cx)
         {
@@ -108,7 +120,9 @@ impl PlaygroundView {
                 }
                 cx.notify();
             }
-            EdgelessGesture::Marquee { .. } | EdgelessGesture::SelectLabelText { .. } => {
+            EdgelessGesture::Marquee { .. }
+            | EdgelessGesture::SelectLabelText { .. }
+            | EdgelessGesture::RegionSelect { .. } => {
                 cx.notify();
             }
             EdgelessGesture::Erase { targets, .. } => self.edgeless_commit_erase(targets, cx),

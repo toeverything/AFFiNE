@@ -108,6 +108,7 @@ pub struct SpatialItemInfo {
     pub title_pill_rect: Option<WorldRect>,
     pub locked: bool,
     pub in_mindmap: bool,
+    pub is_mindmap_container: bool,
 }
 
 impl SpatialItemInfo {
@@ -182,6 +183,8 @@ pub struct EdgelessAuthoringState {
     pub last_frame_now_ms: f64,
     pub selection: BTreeSet<String>,
     pub gesture: Option<EdgelessGesture>,
+    /// Pinned region-selection outline retained while a host anchored panel is open.
+    pub pinned_region: Option<super::PinnedEdgelessRegion>,
     pub inline_edit: Option<EdgelessInlineEdit>,
     /// Hover target inside an Active Note: `(note_id, block_id, optional (row_id, column_id), utf16_range)`.
     pub active_note_hover: Option<(
@@ -762,6 +765,7 @@ mod tests {
             title_pill_rect: None,
             locked: false,
             in_mindmap: false,
+            is_mindmap_container: false,
         }
     }
 
@@ -1004,6 +1008,7 @@ mod tests {
                 title_pill_rect: Some(WorldRect::new(0.0, -28.0, 80.0, 22.0)),
                 locked: false,
                 in_mindmap: false,
+                is_mindmap_container: false,
             },
             SpatialItemInfo {
                 id: "rot_shape".into(),
@@ -1022,6 +1027,7 @@ mod tests {
                 title_pill_rect: None,
                 locked: false,
                 in_mindmap: false,
+                is_mindmap_container: false,
             },
             polyline_item(
                 "brush1",
@@ -1240,6 +1246,7 @@ mod tests {
                 title_pill_rect: Some(WorldRect::new(20.0, -4.0, 70.0, 20.0)),
                 locked: false,
                 in_mindmap: false,
+                is_mindmap_container: false,
             },
             SpatialItemInfo {
                 id: "shape".into(),
@@ -1258,6 +1265,7 @@ mod tests {
                 title_pill_rect: None,
                 locked: false,
                 in_mindmap: false,
+                is_mindmap_container: false,
             },
             polyline_item(
                 "rot_brush",
@@ -1487,6 +1495,7 @@ mod tests {
                     title_pill_rect: None,
                     locked: false,
                     in_mindmap: false,
+                    is_mindmap_container: false,
                 });
             }
             st.painted_items = items.into();
@@ -1536,6 +1545,7 @@ mod tests {
                 title_pill_rect: None,
                 locked: false,
                 in_mindmap: false,
+                is_mindmap_container: false,
             };
 
         let rect = WorldRect::new(100.0, 100.0, 200.0, 120.0);

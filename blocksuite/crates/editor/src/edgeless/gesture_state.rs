@@ -123,6 +123,16 @@ pub enum EdgelessGesture {
         trail_world: Vec<(f32, f32)>,
         targets: Vec<String>,
     },
+    /// Domain-neutral custom region-selection drag. Releases synchronously before deferred
+    /// completion dispatch so offscreen rasterization never observes `DragInProgress`.
+    RegionSelect {
+        tool_id: &'static str,
+        region_epoch: u64,
+        button: ui::MouseButton,
+        start_screen: Point<Pixels>,
+        start_world: (f32, f32),
+        current_world: (f32, f32),
+    },
 }
 
 /// Live geometry override applied during an active drag/resize/rotate gesture before commit.
@@ -223,6 +233,7 @@ mod tests {
             title_pill_rect: None,
             locked: false,
             in_mindmap: false,
+            is_mindmap_container: false,
         };
         for group_count in [2, 10] {
             let ids: Vec<_> = (0..group_count).map(|idx| format!("group-{idx}")).collect();

@@ -28,6 +28,7 @@ mod present;
 mod quick_connect;
 mod quick_connect_panel;
 mod quick_connect_preview;
+mod region_tool;
 mod remote_presence;
 mod scene;
 mod scene_headers;
@@ -124,6 +125,10 @@ pub use quick_connect_panel::{AutoCompleteChoice, AutoCompletePanel, AutoComplet
 pub use quick_connect_preview::{
     QUICK_CONNECT_GHOST_DELAY_MS, QuickConnectHoverState, build_quick_connect_ghost_preview,
 };
+pub use region_tool::{
+    EdgelessRegionDispatch, EdgelessRegionOutcome, EdgelessRegionToolSpec, PinnedEdgelessRegion,
+    REGION_TOOL_ID_PREFIX, collect_region_intersecting_ids,
+};
 pub use remote_presence::{EdgelessRemotePeer, build_remote_presence_overlay};
 pub(crate) use scene::block_index;
 pub use scene::{PreparedEdgelessScene, prepare_edgeless_scene};
@@ -144,7 +149,7 @@ pub(crate) use text_block::{EdgelessTextGeometry, paint_edgeless_text_blocks};
 pub use toolbar::{
     EdgelessTool, EdgelessToolbarHost, ShapePickerVisualState, ShapePreset, build_edgeless_toolbar,
     build_mobile_zoom_ruler, build_zoom_controls, dismiss_edgeless_toolbar_menus,
-    edgeless_bottom_bar_bounds,
+    edgeless_bottom_bar_bounds, edgeless_bottom_bar_bounds_with_extra_quick,
 };
 
 use canvas::{

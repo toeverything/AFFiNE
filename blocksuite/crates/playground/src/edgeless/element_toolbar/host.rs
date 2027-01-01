@@ -133,7 +133,12 @@ impl PlaygroundView {
         if viewport_width <= 0.0 || viewport_height <= 0.0 {
             return None;
         }
-        let sel_box = self.edgeless.authoring.selection_world_aabb()?;
+        let sel_box = self
+            .edgeless
+            .authoring
+            .pinned_region
+            .map(|pinned| pinned.world_rect())
+            .or_else(|| self.edgeless.authoring.selection_world_aabb())?;
         let tl = self
             .edgeless
             .camera
@@ -149,13 +154,14 @@ impl PlaygroundView {
                 (br.y - tl.y).max(ui::px(2.0)),
             ),
         );
-        let bars = super::edgeless_bottom_bar_bounds(
+        let bars = super::edgeless_bottom_bar_bounds_with_extra_quick(
             viewport_width,
             viewport_height,
             !self.edgeless_readonly,
             self.form_factor.is_touch_form_factor(),
             window.layout_direction(),
             window.insets().safe_area,
+            self.active_edgeless_region_tools().len(),
         );
         let bottom_bar_top = bars
             .into_iter()
@@ -175,6 +181,8 @@ impl PlaygroundView {
         self.sync_element_panel(viewport);
         if self.edgeless_readonly
             || self.host_edgeless_toolbar_suppressed
+            || self.edgeless.authoring.pinned_region.is_some()
+            || self.is_region_drag_active()
             || self.edgeless.drag_pan_anchor.is_some()
             || self.overlays.card_alias_prompt().is_some()
         {
@@ -184,13 +192,14 @@ impl PlaygroundView {
         let viewport_width = f32::from(viewport.width);
         let viewport_height = f32::from(viewport.height);
         let is_touch = self.form_factor.is_touch_form_factor();
-        let [creation_bar, zoom_bar] = super::edgeless_bottom_bar_bounds(
+        let [creation_bar, zoom_bar] = super::edgeless_bottom_bar_bounds_with_extra_quick(
             viewport_width,
             viewport_height,
             !self.edgeless_readonly,
             is_touch,
             window.layout_direction(),
             window.insets().safe_area,
+            self.active_edgeless_region_tools().len(),
         );
         let base_bottom = if is_touch {
             let ime_top = (viewport_height - self.canvas_ime_bottom(window)).max(0.0);

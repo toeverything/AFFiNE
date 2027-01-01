@@ -120,6 +120,7 @@ impl EditorHandle {
             }
             shell.sync_pane_editor_actions(pane_id, cx);
             shell.sync_pane_surface_cards(pane_id, cx);
+            shell.sync_pane_region_tools(pane_id, cx);
             cx.notify();
             true
         })

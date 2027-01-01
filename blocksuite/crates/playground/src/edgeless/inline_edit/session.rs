@@ -8,7 +8,7 @@ use ui::{Bounds, Context, Pixels, Window, point, px, size};
 use crate::{
     PlaygroundView,
     block_flow::{FlowLayout, FlowRect},
-    edgeless::edgeless_bottom_bar_bounds,
+    edgeless::edgeless_bottom_bar_bounds_with_extra_quick,
     editor_session::{DocPoint, DocumentSelection},
     overlays::OverlayScreenTransform,
 };
@@ -446,13 +446,14 @@ impl PlaygroundView {
         } else {
             (visible_bottom - caret.bottom()).min(0.0)
         };
-        let bars = edgeless_bottom_bar_bounds(
+        let bars = edgeless_bottom_bar_bounds_with_extra_quick(
             width,
             height,
             !self.edgeless_readonly,
             self.form_factor.is_touch_form_factor(),
             window.layout_direction(),
             window.insets().safe_area,
+            self.active_edgeless_region_tools().len(),
         );
         for bar in bars.into_iter().flatten() {
             let moved = caret.translated(dx, dy);

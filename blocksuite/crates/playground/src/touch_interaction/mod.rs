@@ -402,6 +402,18 @@ impl PlaygroundView {
                 ) => {
                     self.scroll_axis_latch.reset_touch();
                     if cancelled {
+                        if self.is_region_drag_active()
+                            || self
+                                .edgeless_runtime
+                                .region_tools
+                                .pending_right_drag
+                                .is_some()
+                        {
+                            self.cancel_edgeless_region_tool(true, Some(window), cx);
+                        }
+                        continue;
+                    }
+                    if self.is_region_drag_active() {
                         continue;
                     }
                     let (vx, vy) = (f32::from(velocity.x), f32::from(velocity.y));
@@ -433,6 +445,9 @@ impl PlaygroundView {
                         ..
                     },
                 ) => {
+                    if self.is_region_drag_active() {
+                        continue;
+                    }
                     let (vp_origin, _) = self.canvas_rect(window);
                     self.edgeless_camera_transition = None;
                     self.edgeless_pan_fling = None;

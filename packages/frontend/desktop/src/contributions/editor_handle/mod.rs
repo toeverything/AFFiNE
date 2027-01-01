@@ -2,6 +2,7 @@
 //! with.
 
 mod edgeless;
+mod region_tool;
 pub use edgeless::RasterizedCanvasImage;
 
 use std::{

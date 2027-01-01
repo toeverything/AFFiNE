@@ -540,6 +540,7 @@ mod tests {
                     title_pill_rect: None,
                     locked: false,
                     in_mindmap: false,
+                    is_mindmap_container: false,
                 };
                 let forward = WorldRect::new(base.x + dx, base.y + dy, base.w, base.h);
                 let backward = WorldRect::new(base.x - dx, base.y - dy, base.w, base.h);
@@ -585,6 +586,7 @@ mod tests {
             title_pill_rect: None,
             locked: false,
             in_mindmap: false,
+            is_mindmap_container: false,
         };
         for deg in [0.0_f32, 37.5, -90.0, 180.0] {
             item.rotate_deg = deg;

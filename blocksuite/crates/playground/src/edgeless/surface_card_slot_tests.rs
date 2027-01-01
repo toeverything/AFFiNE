@@ -484,6 +484,7 @@ fn surface_card_resize_anchor_math_and_atomic_scale_undo_and_frame_membership() 
         title_pill_rect: None,
         locked: false,
         in_mindmap: false,
+        is_mindmap_container: false,
     }];
     let drag = EdgelessGesture::DragSelection {
         start_world: (100.0, 100.0),

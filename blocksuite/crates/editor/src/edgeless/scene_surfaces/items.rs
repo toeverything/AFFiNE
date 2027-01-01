@@ -198,6 +198,7 @@ fn block_spatial_item(
         title_pill_rect,
         locked,
         in_mindmap: false,
+        is_mindmap_container: false,
     }
 }
 
@@ -530,6 +531,7 @@ pub(super) fn build_painted_items(
                     title_pill_rect,
                     locked,
                     in_mindmap: mindmap_of_node.contains_key(el.id.as_str()),
+                    is_mindmap_container: matches!(el.kind, SurfaceElementKind::Mindmap(_)),
                 });
             }
         }

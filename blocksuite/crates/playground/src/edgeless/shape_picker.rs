@@ -77,12 +77,14 @@ impl PlaygroundView {
                     );
                 }
             };
+        let extra_quick = self.active_edgeless_region_tools().len();
         let zoom_controls = if self.form_factor.is_touch_form_factor() {
             Some(super::build_mobile_zoom_ruler(
                 self.edgeless.camera.zoom,
                 viewport_width,
                 toolbar_visible,
                 !self.is_edgeless_write_readonly(),
+                extra_quick,
                 direction,
                 safe_start,
                 safe_bottom,
@@ -97,6 +99,7 @@ impl PlaygroundView {
                 self.edgeless.camera.zoom,
                 viewport_width,
                 toolbar_visible,
+                extra_quick,
                 direction,
                 safe_start,
                 safe_bottom,
@@ -222,6 +225,7 @@ impl PlaygroundView {
                 picker_state,
                 brush_style,
                 self.edgeless.authoring.props.resolved(),
+                self.active_edgeless_region_tools(),
                 viewport_width,
                 viewport_height,
                 self.form_factor.is_touch_form_factor(),
@@ -265,6 +269,9 @@ impl PlaygroundView {
         compute_target: impl FnOnce(&mut EdgelessCamera),
         cx: &mut Context<Self>,
     ) {
+        if self.is_region_drag_active() {
+            return;
+        }
         self.pending_edgeless_focus = None;
         let now_ms = self.now_ms(cx);
         let current = match self.edgeless_camera_transition {

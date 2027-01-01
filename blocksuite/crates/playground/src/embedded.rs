@@ -183,6 +183,7 @@ impl PlaygroundView {
                 }
             }
             self.edgeless_discard_inline_edit_for_readonly(window.as_deref_mut(), cx);
+            self.cancel_edgeless_region_tool(true, window.as_deref_mut(), cx);
             if self.mode == PlaygroundMode::Edgeless {
                 self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, window, Some(cx));
                 self.dismiss_all_database_authoring(None, cx);
@@ -242,6 +243,9 @@ impl PlaygroundView {
         let was_editing_spatial = self.edgeless.authoring.editing_spatial_block().is_some();
         if was_editing_spatial || self.edgeless.authoring.label_editor().is_some() {
             self.edgeless_commit_inline_edit_inner(window.as_deref_mut(), cx);
+        }
+        if target != PlaygroundMode::Edgeless {
+            self.cancel_edgeless_region_tool(true, window.as_deref_mut(), cx);
         }
         self.reset_canvas_tool_panels();
         self.edgeless.authoring.reset_transient();
@@ -352,6 +356,7 @@ impl PlaygroundView {
         self.layout = None;
         self.images.discard_dirty_tracking();
         self.reset_presentation();
+        self.clear_edgeless_region_state_silent();
         self.edgeless = self.new_document_canvas();
         self.active_touch_owner = crate::TouchStrokeOwner::None;
         self.modal_touch_target = crate::touch_interaction::ModalTouchTarget::None;

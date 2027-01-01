@@ -205,6 +205,67 @@ impl PlaygroundView {
             return self.edgeless_readonly_canvas_key_down(e, window, cx);
         }
 
+        // During an active region-selection drag or pending right-drag, block all mutating,
+        // selection, and history shortcuts so preserved pre-drag canvas selection is never edited.
+        // Only `Escape` and explicit tool-switch shortcuts are routed directly to
+        // `cancel_edgeless_region_tool` / `edgeless_select_tool` (bypassing `edgeless_tool_key_down`
+        // so printable `key_char` never overwrites a selected mindmap node).
+        if self.is_region_drag_active()
+            || self
+                .edgeless_runtime
+                .region_tools
+                .pending_right_drag
+                .is_some()
+        {
+            if key == "escape" {
+                self.cancel_edgeless_region_tool(true, Some(window), cx);
+                return true;
+            }
+            let plain = !cmd && !m.alt && !m.control;
+            let plain_no_shift = plain && !m.shift;
+            match key {
+                "v" if plain_no_shift => {
+                    self.edgeless_select_tool(EdgelessTool::Select, window, cx);
+                }
+                "h" if plain_no_shift => {
+                    self.edgeless_select_tool(EdgelessTool::Hand, window, cx);
+                }
+                "n" if plain_no_shift => {
+                    self.edgeless_select_tool(EdgelessTool::Note, window, cx);
+                }
+                "c" if plain_no_shift => {
+                    self.edgeless_select_tool(EdgelessTool::Connector, window, cx);
+                }
+                "t" if plain_no_shift => {
+                    self.edgeless_select_tool(EdgelessTool::Text, window, cx);
+                }
+                "s" if plain => {
+                    let shape = match self.edgeless.authoring.tool {
+                        EdgelessTool::Shape(cur) => {
+                            if m.shift {
+                                cur.prev()
+                            } else {
+                                cur.next()
+                            }
+                        }
+                        _ if m.shift => return true,
+                        _ => self.edgeless.authoring.active_shape_type(),
+                    };
+                    self.edgeless_select_tool(EdgelessTool::Shape(shape), window, cx);
+                }
+                "p" if plain => {
+                    let tool = if m.shift {
+                        EdgelessTool::Highlighter
+                    } else {
+                        EdgelessTool::Brush
+                    };
+                    self.edgeless_select_tool(tool, window, cx);
+                }
+                _ => {}
+            }
+            return true;
+        }
+
         // 3. Canvas-level shortcuts when not inline-editing.
         if let Some(consumed) = self.edgeless_tool_key_down(e, window, cx) {
             return consumed;
@@ -373,10 +434,13 @@ impl PlaygroundView {
         let plain_no_shift = plain && !m.shift;
         match key {
             "space" if plain => {
-                self.edgeless.authoring.space_pan = true;
+                if !self.is_region_drag_active() {
+                    self.edgeless.authoring.space_pan = true;
+                }
                 true
             }
             "escape" => {
+                self.cancel_edgeless_region_tool(true, Some(window), cx);
                 self.edgeless.authoring.gesture = None;
                 self.reset_edgeless_canvas_on_escape(window, cx);
                 true
@@ -427,6 +491,9 @@ impl PlaygroundView {
                 true
             }
             "=" | "+" if cmd && !m.alt => {
+                if self.is_region_drag_active() {
+                    return true;
+                }
                 let (vp_origin, vp_size) = self.canvas_rect_cached();
                 let (vw, vh) = (
                     f32::from(vp_size.width).max(1.0),
@@ -442,6 +509,9 @@ impl PlaygroundView {
                 true
             }
             "-" | "_" if cmd && !m.alt => {
+                if self.is_region_drag_active() {
+                    return true;
+                }
                 let (vp_origin, vp_size) = self.canvas_rect_cached();
                 let (vw, vh) = (
                     f32::from(vp_size.width).max(1.0),
@@ -457,6 +527,9 @@ impl PlaygroundView {
                 true
             }
             "0" if m.alt && !cmd && !m.control => {
+                if self.is_region_drag_active() {
+                    return true;
+                }
                 let (vp_origin, vp_size) = self.canvas_rect_cached();
                 let (vw, vh) = (
                     f32::from(vp_size.width).max(1.0),
@@ -472,6 +545,9 @@ impl PlaygroundView {
                 true
             }
             "1" if m.alt && !cmd && !m.control => {
+                if self.is_region_drag_active() {
+                    return true;
+                }
                 if let Some(snap) = self.snapshot.clone() {
                     let (vw, vh) = self.edgeless_viewport_size();
                     let vp_size = size(px(vw), px(vh));
@@ -485,6 +561,9 @@ impl PlaygroundView {
                 true
             }
             "2" if m.alt && !cmd && !m.control => {
+                if self.is_region_drag_active() {
+                    return true;
+                }
                 if let Some(sel_box) = self.edgeless.authoring.selection_world_box() {
                     let (vw, vh) = self.edgeless_viewport_size();
                     let vp_size = size(px(vw), px(vh));

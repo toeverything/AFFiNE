@@ -583,3 +583,87 @@ fn split_view_three_editor_actions_steady_frame_zero_allocs_and_single_shows_eva
             .expect("cloud split steady frame");
     });
 }
+
+#[test]
+fn region_tool_slot_empty_and_split_steady_frame_zero_allocs() {
+    let (platform, app, handle, window) = open_shell(None);
+    open_second_split_pane(&platform, &app, &handle, &window);
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                for pane in &mut shell.state.split.panes {
+                    pane.set_mode(DocViewMode::Edgeless);
+                }
+                cx.notify();
+            })
+            .expect("set edgeless mode");
+    });
+    window.request_frame();
+    platform.run_until_parked();
+
+    // 1. Empty region tool slot: 0 steady-frame allocations across split Edgeless panes.
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.sync_contributions_for_frame(cx);
+                for round in 0..5 {
+                    let ((), stats) = crate::alloc::measure(|| {
+                        shell.sync_contributions_for_frame(cx);
+                    });
+                    assert_eq!(
+                        (stats.allocs, stats.bytes),
+                        (0, 0),
+                        "empty region-tool slot steady frame round {round} allocated {} / {} B",
+                        stats.allocs,
+                        stats.bytes
+                    );
+                }
+            })
+            .expect("empty region tool steady frame");
+    });
+
+    // 2. Registered region tool slot across split Edgeless panes: 0 steady-frame allocations.
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.configure(|slots| {
+                    slots.register_edgeless_region_tool(
+                        affine_desktop::EdgelessRegionToolSpec {
+                            id: "contrib.alloc.region_select",
+                            label: "Region Select",
+                            label_in: None,
+                            icon_key: "contrib.alloc.region_select.icon",
+                            icon_svg: ui_tokens::icons::EMBED.svg,
+                            shortcut_hint: None,
+                            allow_right_button_drag: true,
+                        },
+                        Rc::new(|_, _, _| None),
+                    );
+                });
+                cx.notify();
+            })
+            .expect("register region tool");
+    });
+    window.request_frame();
+    platform.run_until_parked();
+
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                shell.sync_contributions_for_frame(cx);
+                for round in 0..5 {
+                    let ((), stats) = crate::alloc::measure(|| {
+                        shell.sync_contributions_for_frame(cx);
+                    });
+                    assert_eq!(
+                        (stats.allocs, stats.bytes),
+                        (0, 0),
+                        "bound region-tool split steady frame round {round} allocated {} / {} B",
+                        stats.allocs,
+                        stats.bytes
+                    );
+                }
+            })
+            .expect("bound region tool steady frame");
+    });
+}

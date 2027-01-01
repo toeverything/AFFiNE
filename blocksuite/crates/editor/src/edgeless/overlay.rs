@@ -13,7 +13,7 @@ use super::{
     compute_edgeless_drag_snap, constrain_shift_square, format_rotation_hud, format_size_hud,
     hovered_frame_for_drag, normalized_rect,
     overlay_label::build_inline_label_editor_overlay,
-    overlay_outline::{paint_hover_outline, paint_rect_outline},
+    overlay_outline::{paint_dashed_region_outline, paint_hover_outline, paint_rect_outline},
     rotate_point_around,
 };
 
@@ -43,7 +43,13 @@ pub fn build_edgeless_authoring_overlay(
         theme,
     ));
 
-    if let Some(index) = authoring.hovered_outline_index() {
+    let region_active = authoring.pinned_region.is_some()
+        || matches!(
+            authoring.gesture,
+            Some(EdgelessGesture::RegionSelect { .. })
+        );
+
+    if !region_active && let Some(index) = authoring.hovered_outline_index() {
         elements.push(paint_hover_outline(
             camera,
             authoring.painted_items.clone(),
@@ -52,7 +58,7 @@ pub fn build_edgeless_authoring_overlay(
         ));
     }
 
-    if let Some(sel_box) = authoring.selection_world_box() {
+    if !region_active && let Some(sel_box) = authoring.selection_world_box() {
         let tl = camera.world_to_screen(point(px(sel_box.x), px(sel_box.y)), vp_origin);
         let br =
             camera.world_to_screen(point(px(sel_box.right()), px(sel_box.bottom())), vp_origin);
@@ -469,6 +475,20 @@ pub fn build_edgeless_authoring_overlay(
     }
 
     match &authoring.gesture {
+        Some(EdgelessGesture::RegionSelect {
+            start_world,
+            current_world,
+            ..
+        }) => {
+            let r = normalized_rect(*start_world, *current_world);
+            elements.push(paint_dashed_region_outline(
+                camera,
+                r,
+                viewport_width,
+                viewport_height,
+                brand,
+            ));
+        }
         Some(EdgelessGesture::Marquee {
             start_world,
             current_world,
@@ -697,6 +717,21 @@ pub fn build_edgeless_authoring_overlay(
     {
         elements.push(indicator);
     }
+    if let Some(pinned) = authoring.pinned_region
+        && !matches!(
+            authoring.gesture,
+            Some(EdgelessGesture::RegionSelect { .. })
+        )
+    {
+        elements.push(paint_dashed_region_outline(
+            camera,
+            pinned.world_rect(),
+            viewport_width,
+            viewport_height,
+            brand,
+        ));
+    }
+
     if let Some(panel) = &authoring.auto_complete_panel {
         elements.extend(super::quick_connect_panel::build_auto_complete_panel(
             panel,

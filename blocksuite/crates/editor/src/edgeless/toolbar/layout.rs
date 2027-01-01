@@ -64,35 +64,49 @@ impl ToolbarLayout {
     /// Compute the JS `0.27.5` single-row layout for `viewport_width`, compressing gracefully
     /// for narrow split panes (`226-260px`) and extreme test widths (`160-180px`) without
     /// ever wrapping to a second row or overflowing the pane bounds.
+    #[cfg(test)]
     pub(super) fn for_viewport(viewport_width: f32) -> Self {
+        Self::for_viewport_with_extra_quick(viewport_width, 0)
+    }
+
+    /// Compute the JS `0.27.5` single-row layout for `viewport_width` with `extra_quick`
+    /// additional quick-tool buttons appended after `Link`. When `extra_quick == 0`, this is
+    /// bit-for-bit identical to [`Self::for_viewport`].
+    pub(super) fn for_viewport_with_extra_quick(viewport_width: f32, extra_quick: usize) -> Self {
+        let total_quick = QUICK_TOOL_COUNT + extra_quick;
+        let quick_tools_width_total = if extra_quick == 0 {
+            QUICK_TOOLS_WIDTH_TOTAL
+        } else {
+            total_quick as f32 * (QUICK_TOOL_SIZE + QUICK_TOOLS_GAP) - QUICK_TOOLS_GAP
+        };
         let available = viewport_width - 2.0 * SAFE_AREA_WIDTH;
         let dense_senior =
-            available - QUICK_TOOLS_WIDTH_TOTAL - SPACE_WIDTH_TOTAL < SENIOR_TOOLS_WIDTH_TOTAL;
+            available - quick_tools_width_total - SPACE_WIDTH_TOTAL < SENIOR_TOOLS_WIDTH_TOTAL;
         let senior_nav_w = if dense_senior {
             SENIOR_NAV_WIDTH_FULL
         } else {
             0.0
         };
         let dense_quick = available - senior_nav_w - SENIOR_TOOL_WIDTH - 2.0 * TOOLBAR_PADDING_X
-            < QUICK_TOOLS_WIDTH_TOTAL;
+            < quick_tools_width_total;
 
         let visible_senior = if dense_quick {
             1
         } else if !dense_senior {
             SENIOR_TOOL_COUNT
         } else {
-            let senior_avail = available - QUICK_TOOLS_WIDTH_TOTAL - SPACE_WIDTH_TOTAL;
+            let senior_avail = available - quick_tools_width_total - SPACE_WIDTH_TOTAL;
             (((senior_avail - SENIOR_NAV_WIDTH_FULL) / SENIOR_TOOL_WIDTH).floor() as usize)
                 .clamp(1, SENIOR_TOOL_COUNT)
         };
 
         let visible_quick = if !dense_quick {
-            QUICK_TOOL_COUNT
+            total_quick
         } else {
             let quick_avail = available - senior_nav_w - SPACE_WIDTH_TOTAL - SENIOR_TOOL_WIDTH;
             (((quick_avail - QUICK_TOOL_MORE_SIZE - NAV_GAP) / (QUICK_TOOL_SIZE + QUICK_TOOLS_GAP))
                 .floor() as usize)
-                .clamp(1, QUICK_TOOL_COUNT - 1)
+                .clamp(1, total_quick - 1)
         };
 
         let mut padding_x = TOOLBAR_PADDING_X;
@@ -440,7 +454,29 @@ pub fn edgeless_bottom_bar_bounds(
     direction: Direction,
     safe_area: ui::Edges<ui::Pixels>,
 ) -> [Option<FlowRect>; 2] {
-    let layout = ToolbarLayout::for_viewport(viewport_width);
+    edgeless_bottom_bar_bounds_with_extra_quick(
+        viewport_width,
+        viewport_height,
+        creation_visible,
+        touch_mode,
+        direction,
+        safe_area,
+        0,
+    )
+}
+
+/// Canvas-local bounds of the creation bar and zoom bar accounting for `extra_quick`
+/// host-contributed quick-tool buttons appended after `Link`.
+pub fn edgeless_bottom_bar_bounds_with_extra_quick(
+    viewport_width: f32,
+    viewport_height: f32,
+    creation_visible: bool,
+    touch_mode: bool,
+    direction: Direction,
+    safe_area: ui::Edges<ui::Pixels>,
+    extra_quick: usize,
+) -> [Option<FlowRect>; 2] {
+    let layout = ToolbarLayout::for_viewport_with_extra_quick(viewport_width, extra_quick);
     let safe_start = f32::from(match direction {
         Direction::Ltr => safe_area.left,
         Direction::Rtl => safe_area.right,
