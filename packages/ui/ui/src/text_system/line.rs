@@ -523,19 +523,24 @@ fn paint_line(
         );
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
-        let mut first_glyph_x = origin.x;
+        let mut last_row_origin_x = glyph_origin.x;
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size =
                 crate::fast::glyphs::bounding_box(window, cx, run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x += glyph.position.x - prev_glyph_position.x;
-                if glyph_ix == 0 && run_ix == 0 {
-                    first_glyph_x = glyph_origin.x;
-                }
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    let next_origin_x = aligned_origin_x(
+                        origin,
+                        align_width.unwrap_or(layout.width),
+                        glyph.position.x,
+                        &align,
+                        layout,
+                        wraps.peek(),
+                    );
                     if let Some((underline_origin, underline_style, underline_range)) =
                         current_underline.as_mut()
                     {
@@ -550,7 +555,7 @@ fn paint_line(
                             window,
                         );
                         if glyph.index < run_end {
-                            underline_origin.x = origin.x;
+                            underline_origin.x = next_origin_x;
                             underline_origin.y += line_height;
                         } else {
                             current_underline = None;
@@ -568,21 +573,15 @@ fn paint_line(
                             strikethrough_style,
                         );
                         if glyph.index < run_end {
-                            strikethrough_origin.x = origin.x;
+                            strikethrough_origin.x = next_origin_x;
                             strikethrough_origin.y += line_height;
                         } else {
                             current_strikethrough = None;
                         }
                     }
 
-                    glyph_origin.x = aligned_origin_x(
-                        origin,
-                        align_width.unwrap_or(layout.width),
-                        glyph.position.x,
-                        &align,
-                        layout,
-                        wraps.peek(),
-                    );
+                    glyph_origin.x = next_origin_x;
+                    last_row_origin_x = next_origin_x;
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;
@@ -720,12 +719,7 @@ fn paint_line(
             }
         }
 
-        let mut last_line_end_x = first_glyph_x + layout.width;
-        if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
-        }
+        let last_line_end_x = last_row_end_x(last_row_origin_x, layout, wrap_boundaries);
 
         if let Some((mut underline_start, underline_style, underline_range)) =
             current_underline.take()
@@ -808,6 +802,7 @@ fn paint_line_background(
         );
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
+        let mut last_row_origin_x = glyph_origin.x;
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
@@ -816,6 +811,14 @@ fn paint_line_background(
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    let next_origin_x = aligned_origin_x(
+                        origin,
+                        align_width.unwrap_or(layout.width),
+                        glyph.position.x,
+                        &align,
+                        layout,
+                        wraps.peek(),
+                    );
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
                         if glyph_origin.x == background_origin.x {
@@ -829,21 +832,15 @@ fn paint_line_background(
                             *background_color,
                         ));
                         if glyph.index < run_end {
-                            background_origin.x = origin.x;
+                            background_origin.x = next_origin_x;
                             background_origin.y += line_height;
                         } else {
                             current_background = None;
                         }
                     }
 
-                    glyph_origin.x = aligned_origin_x(
-                        origin,
-                        align_width.unwrap_or(layout.width),
-                        glyph.position.x,
-                        &align,
-                        layout,
-                        wraps.peek(),
-                    );
+                    glyph_origin.x = next_origin_x;
+                    last_row_origin_x = next_origin_x;
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;
@@ -902,12 +899,7 @@ fn paint_line_background(
             }
         }
 
-        let mut last_line_end_x = origin.x + layout.width;
-        if let Some(boundary) = wrap_boundaries.last() {
-            let run = &layout.runs[boundary.run_ix];
-            let glyph = &run.glyphs[boundary.glyph_ix];
-            last_line_end_x -= glyph.position.x;
-        }
+        let last_line_end_x = last_row_end_x(last_row_origin_x, layout, wrap_boundaries);
 
         if let Some((mut background_origin, background_color)) = current_background.take() {
             if last_line_end_x == background_origin.x {
@@ -969,6 +961,20 @@ fn line_paint_bounds(
         row_start = row_end;
     }
     bounds
+}
+
+fn last_row_end_x(
+    last_row_origin_x: Pixels,
+    layout: &LineLayout,
+    wrap_boundaries: &[WrapBoundary],
+) -> Pixels {
+    let last_row_width = wrap_boundaries.last().map_or(layout.width, |boundary| {
+        layout.width
+            - layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                .position
+                .x
+    });
+    last_row_origin_x + last_row_width
 }
 
 fn aligned_origin_x(
@@ -1283,6 +1289,541 @@ mod tests {
             );
             assert_eq!(right.x_for_index(0), px(0.0));
             assert_eq!(right.index_for_x(px(2.0)), Some(0));
+        }
+    }
+
+    #[test]
+    fn aligned_single_and_wrapped_lines_align_backgrounds_underlines_and_strikethroughs() {
+        let origin = point(px(10.0), px(20.0));
+        let align_width = px(200.0);
+        let line_height = px(20.0);
+        let bg_color: Hsla = rgb(0x114477).into();
+        let ul_color: Hsla = rgb(0x22aa55).into();
+        let st_color: Hsla = rgb(0xcc3344).into();
+
+        let single_layout = LineLayout {
+            font_size: px(16.0),
+            width: px(40.0),
+            ascent: px(12.0),
+            descent: px(4.0),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                bidi_level: 0,
+                glyphs: vec![
+                    ShapedGlyph {
+                        id: GlyphId(1),
+                        position: point(px(0.0), px(0.0)),
+                        index: 0,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(2),
+                        position: point(px(20.0), px(0.0)),
+                        index: 1,
+                        is_emoji: false,
+                    },
+                ],
+            }],
+            len: 2,
+            base_direction: BaseDirection::Ltr,
+        };
+
+        let wrapped_layout = LineLayout {
+            font_size: px(16.0),
+            width: px(140.0),
+            ascent: px(12.0),
+            descent: px(4.0),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                bidi_level: 0,
+                glyphs: vec![
+                    ShapedGlyph {
+                        id: GlyphId(1),
+                        position: point(px(0.0), px(0.0)),
+                        index: 0,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(2),
+                        position: point(px(50.0), px(0.0)),
+                        index: 1,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(3),
+                        position: point(px(100.0), px(0.0)),
+                        index: 2,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(4),
+                        position: point(px(120.0), px(0.0)),
+                        index: 3,
+                        is_emoji: false,
+                    },
+                ],
+            }],
+            len: 4,
+            base_direction: BaseDirection::Ltr,
+        };
+
+        let cases: &[(&str, TextAlign, bool, &[(f32, f32)])] = &[
+            ("center-single", TextAlign::Center, false, &[(90.0, 40.0)]),
+            ("right-single", TextAlign::Right, false, &[(170.0, 40.0)]),
+            (
+                "center-wrapped",
+                TextAlign::Center,
+                true,
+                &[(60.0, 100.0), (90.0, 40.0)],
+            ),
+            (
+                "right-wrapped",
+                TextAlign::Right,
+                true,
+                &[(110.0, 100.0), (170.0, 40.0)],
+            ),
+        ];
+
+        for &(label, align, wrapped, expected_spans) in cases {
+            let platform = HeadlessPlatform::new_with_text_system(
+                320,
+                200,
+                1.0,
+                Arc::new(NoopTextSystem::new()),
+            );
+            let layout = if wrapped {
+                wrapped_layout.clone()
+            } else {
+                single_layout.clone()
+            };
+            let wrap_boundaries = if wrapped {
+                vec![WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix: 2,
+                }]
+            } else {
+                Vec::new()
+            };
+            let captured_underlines =
+                std::rc::Rc::new(std::cell::RefCell::new(Vec::<(f32, f32)>::new()));
+            let captured_underlines_clone = captured_underlines.clone();
+
+            struct AlignPaintView {
+                origin: Point<Pixels>,
+                align_width: Pixels,
+                line_height: Pixels,
+                align: TextAlign,
+                layout: LineLayout,
+                wrap_boundaries: Vec<WrapBoundary>,
+                bg_color: Hsla,
+                ul_color: Hsla,
+                st_color: Hsla,
+                captured_underlines: std::rc::Rc<std::cell::RefCell<Vec<(f32, f32)>>>,
+            }
+
+            impl Render for AlignPaintView {
+                fn render(
+                    &mut self,
+                    _window: &mut Window,
+                    _cx: &mut Context<Self>,
+                ) -> impl IntoElement {
+                    let origin = self.origin;
+                    let align_width = self.align_width;
+                    let line_height = self.line_height;
+                    let align = self.align;
+                    let layout = self.layout.clone();
+                    let wrap_boundaries = self.wrap_boundaries.clone();
+                    let decoration_runs = vec![DecorationRun {
+                        len: layout.len as u32,
+                        color: black(),
+                        background_color: Some(self.bg_color),
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(self.ul_color),
+                            wavy: false,
+                        }),
+                        strikethrough: Some(StrikethroughStyle {
+                            thickness: px(1.0),
+                            color: Some(self.st_color),
+                        }),
+                    }];
+                    let captured_underlines = self.captured_underlines.clone();
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, cx| {
+                            paint_line_background(
+                                origin,
+                                &layout,
+                                line_height,
+                                align,
+                                Some(align_width),
+                                &decoration_runs,
+                                &wrap_boundaries,
+                                window,
+                                cx,
+                            )
+                            .expect("paint_line_background succeeds");
+                            paint_line(
+                                origin,
+                                &layout,
+                                line_height,
+                                align,
+                                Some(align_width),
+                                &decoration_runs,
+                                &wrap_boundaries,
+                                window,
+                                cx,
+                                &mut |_, ul_origin, ul_width, ul_style, window| {
+                                    captured_underlines
+                                        .borrow_mut()
+                                        .push((f32::from(ul_origin.x), f32::from(ul_width)));
+                                    window.paint_underline(ul_origin, ul_width, ul_style);
+                                },
+                            )
+                            .expect("paint_line succeeds");
+                        },
+                    )
+                }
+            }
+
+            let bg_spans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(f32, f32)>::new()));
+            let st_spans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(f32, f32)>::new()));
+            let bg_spans_clone = bg_spans.clone();
+            let st_spans_clone = st_spans.clone();
+
+            Application::with_platform(platform).run(move |cx| {
+                let handle = cx
+                    .open_window(WindowOptions::default(), |_, cx| {
+                        cx.new(|_| AlignPaintView {
+                            origin,
+                            align_width,
+                            line_height,
+                            align,
+                            layout,
+                            wrap_boundaries,
+                            bg_color,
+                            ul_color,
+                            st_color,
+                            captured_underlines: captured_underlines_clone,
+                        })
+                    })
+                    .expect("open headless window");
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    for quad in &window.rendered_frame.scene.quads {
+                        if quad.background == bg_color.into() {
+                            bg_spans_clone.borrow_mut().push((
+                                quad.bounds.origin.x.as_f32(),
+                                quad.bounds.size.width.as_f32(),
+                            ));
+                        }
+                    }
+                    for ul in &window.rendered_frame.scene.underlines {
+                        if ul.color == st_color {
+                            st_spans_clone
+                                .borrow_mut()
+                                .push((ul.bounds.origin.x.as_f32(), ul.bounds.size.width.as_f32()));
+                        }
+                    }
+                })
+                .expect("draw headless window");
+                cx.quit();
+            });
+
+            assert_eq!(
+                bg_spans.borrow().as_slice(),
+                expected_spans,
+                "{label}: background quad spans must align with glyphs and stay non-negative"
+            );
+            assert_eq!(
+                captured_underlines.borrow().as_slice(),
+                expected_spans,
+                "{label}: underline spans must align with glyphs and stay non-negative"
+            );
+            assert_eq!(
+                st_spans.borrow().as_slice(),
+                expected_spans,
+                "{label}: strikethrough spans must align with glyphs and stay non-negative"
+            );
+        }
+
+        // Left-aligned single line with positive first glyph x and 3-row wrapped multi-run line.
+        let offset_left_layout = LineLayout {
+            font_size: px(16.0),
+            width: px(50.0),
+            ascent: px(12.0),
+            descent: px(4.0),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                bidi_level: 0,
+                glyphs: vec![
+                    ShapedGlyph {
+                        id: GlyphId(1),
+                        position: point(px(6.0), px(0.0)),
+                        index: 0,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(2),
+                        position: point(px(26.0), px(0.0)),
+                        index: 1,
+                        is_emoji: false,
+                    },
+                ],
+            }],
+            len: 2,
+            base_direction: BaseDirection::Ltr,
+        };
+        let multi_row_layout = LineLayout {
+            font_size: px(16.0),
+            width: px(140.0),
+            ascent: px(12.0),
+            descent: px(4.0),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                bidi_level: 0,
+                glyphs: vec![
+                    ShapedGlyph {
+                        id: GlyphId(1),
+                        position: point(px(0.0), px(0.0)),
+                        index: 0,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(2),
+                        position: point(px(30.0), px(0.0)),
+                        index: 1,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(3),
+                        position: point(px(60.0), px(0.0)),
+                        index: 2,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(4),
+                        position: point(px(85.0), px(0.0)),
+                        index: 3,
+                        is_emoji: false,
+                    },
+                    ShapedGlyph {
+                        id: GlyphId(5),
+                        position: point(px(110.0), px(0.0)),
+                        index: 4,
+                        is_emoji: false,
+                    },
+                ],
+            }],
+            len: 5,
+            base_direction: BaseDirection::Ltr,
+        };
+        let bg_a: Hsla = rgb(0x114477).into();
+        let bg_b: Hsla = rgb(0x336699).into();
+        let ul_b: Hsla = rgb(0x55bb88).into();
+        let st_a: Hsla = rgb(0xcc3344).into();
+        let st_b: Hsla = rgb(0xee7722).into();
+
+        // Case A: TextAlign::Left with first glyph position.x == 6.0 -> span [16.0, 60.0] (w=44.0).
+        // Case B: TextAlign::Right 3-row wrap across 2 DecorationRuns (bytes 0..3 and 3..5):
+        //   row 0 (run A): x=150, w=60
+        //   row 1 (run A): x=160, w=25, (run B): x=185, w=25
+        //   row 2 (run B): x=180, w=30
+        let extra_cases: &[(
+            &str,
+            TextAlign,
+            LineLayout,
+            Vec<WrapBoundary>,
+            Vec<DecorationRun>,
+            &[(f32, f32)],
+        )] = &[
+            (
+                "left-positive-first-glyph-x",
+                TextAlign::Left,
+                offset_left_layout,
+                Vec::new(),
+                vec![DecorationRun {
+                    len: 2,
+                    color: black(),
+                    background_color: Some(bg_a),
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(ul_color),
+                        wavy: false,
+                    }),
+                    strikethrough: Some(StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(st_a),
+                    }),
+                }],
+                &[(16.0, 44.0)],
+            ),
+            (
+                "right-three-row-multi-run",
+                TextAlign::Right,
+                multi_row_layout,
+                vec![
+                    WrapBoundary {
+                        run_ix: 0,
+                        glyph_ix: 2,
+                    },
+                    WrapBoundary {
+                        run_ix: 0,
+                        glyph_ix: 4,
+                    },
+                ],
+                vec![
+                    DecorationRun {
+                        len: 3,
+                        color: black(),
+                        background_color: Some(bg_a),
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(ul_color),
+                            wavy: false,
+                        }),
+                        strikethrough: Some(StrikethroughStyle {
+                            thickness: px(1.0),
+                            color: Some(st_a),
+                        }),
+                    },
+                    DecorationRun {
+                        len: 2,
+                        color: black(),
+                        background_color: Some(bg_b),
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(ul_b),
+                            wavy: false,
+                        }),
+                        strikethrough: Some(StrikethroughStyle {
+                            thickness: px(1.0),
+                            color: Some(st_b),
+                        }),
+                    },
+                ],
+                &[(150.0, 60.0), (160.0, 25.0), (185.0, 25.0), (180.0, 30.0)],
+            ),
+        ];
+
+        for (label, align, layout, wrap_boundaries, decoration_runs, expected) in extra_cases {
+            let platform = HeadlessPlatform::new_with_text_system(
+                320,
+                200,
+                1.0,
+                Arc::new(NoopTextSystem::new()),
+            );
+            let ul_spans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(f32, f32)>::new()));
+            let bg_spans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(f32, f32)>::new()));
+            let st_spans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(f32, f32)>::new()));
+
+            struct ExtraAlignView {
+                origin: Point<Pixels>,
+                align_width: Pixels,
+                line_height: Pixels,
+                align: TextAlign,
+                layout: LineLayout,
+                wrap_boundaries: Vec<WrapBoundary>,
+                decoration_runs: Vec<DecorationRun>,
+                ul_spans: std::rc::Rc<std::cell::RefCell<Vec<(f32, f32)>>>,
+            }
+
+            impl Render for ExtraAlignView {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    let origin = self.origin;
+                    let align_width = self.align_width;
+                    let line_height = self.line_height;
+                    let align = self.align;
+                    let layout = self.layout.clone();
+                    let wrap_boundaries = self.wrap_boundaries.clone();
+                    let decoration_runs = self.decoration_runs.clone();
+                    let ul_spans = self.ul_spans.clone();
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, cx| {
+                            paint_line_background(
+                                origin,
+                                &layout,
+                                line_height,
+                                align,
+                                Some(align_width),
+                                &decoration_runs,
+                                &wrap_boundaries,
+                                window,
+                                cx,
+                            )
+                            .expect("paint_line_background succeeds");
+                            paint_line(
+                                origin,
+                                &layout,
+                                line_height,
+                                align,
+                                Some(align_width),
+                                &decoration_runs,
+                                &wrap_boundaries,
+                                window,
+                                cx,
+                                &mut |_, ul_origin, ul_width, ul_style, window| {
+                                    ul_spans
+                                        .borrow_mut()
+                                        .push((f32::from(ul_origin.x), f32::from(ul_width)));
+                                    window.paint_underline(ul_origin, ul_width, ul_style);
+                                },
+                            )
+                            .expect("paint_line succeeds");
+                        },
+                    )
+                }
+            }
+
+            let ul_clone = ul_spans.clone();
+            let bg_clone = bg_spans.clone();
+            let st_clone = st_spans.clone();
+            let layout = layout.clone();
+            let wrap_boundaries = wrap_boundaries.clone();
+            let decoration_runs = decoration_runs.clone();
+            let align = *align;
+
+            Application::with_platform(platform).run(move |cx| {
+                let handle = cx
+                    .open_window(WindowOptions::default(), |_, cx| {
+                        cx.new(|_| ExtraAlignView {
+                            origin,
+                            align_width,
+                            line_height,
+                            align,
+                            layout,
+                            wrap_boundaries,
+                            decoration_runs,
+                            ul_spans: ul_clone,
+                        })
+                    })
+                    .expect("open headless window");
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    for quad in &window.rendered_frame.scene.quads {
+                        if quad.background == bg_a.into() || quad.background == bg_b.into() {
+                            bg_clone.borrow_mut().push((
+                                quad.bounds.origin.x.as_f32(),
+                                quad.bounds.size.width.as_f32(),
+                            ));
+                        }
+                    }
+                    for ul in &window.rendered_frame.scene.underlines {
+                        if ul.color == st_a || ul.color == st_b {
+                            st_clone
+                                .borrow_mut()
+                                .push((ul.bounds.origin.x.as_f32(), ul.bounds.size.width.as_f32()));
+                        }
+                    }
+                })
+                .expect("draw headless window");
+                cx.quit();
+            });
+
+            assert_eq!(bg_spans.borrow().as_slice(), *expected, "{label}: bg");
+            assert_eq!(ul_spans.borrow().as_slice(), *expected, "{label}: ul");
+            assert_eq!(st_spans.borrow().as_slice(), *expected, "{label}: st");
         }
     }
 }

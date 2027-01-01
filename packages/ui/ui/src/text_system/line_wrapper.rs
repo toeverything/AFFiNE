@@ -254,6 +254,7 @@ impl LineWrapper {
 
         match truncate_from {
             TruncateFrom::Start => {
+                truncate_ix = line.len();
                 for (ix, c) in line.char_indices().rev() {
                     if width + suffix_width < truncate_width {
                         truncate_ix = ix;
@@ -379,10 +380,14 @@ impl LineWrapper {
             self.should_truncate_line(&line, truncate_width, truncation_affix, truncate_from)
         {
             let result = match truncate_from {
-                TruncateFrom::Start => SharedString::from(format!(
-                    "{truncation_affix}{}",
-                    &line[line.ceil_char_boundary(truncate_ix + 1)..]
-                )),
+                TruncateFrom::Start => {
+                    let tail = if truncate_ix >= line.len() {
+                        ""
+                    } else {
+                        &line[line.ceil_char_boundary(truncate_ix + 1)..]
+                    };
+                    SharedString::from(format!("{truncation_affix}{tail}"))
+                }
                 TruncateFrom::End => SharedString::from(format!(
                     "{}{truncation_affix}",
                     line[..truncate_ix]
@@ -771,7 +776,9 @@ impl Boundary {
 
 #[cfg(test)]
 mod tests {
-    use super::LineWrapper;
+    use super::{CharWidthCache, LineWrapper, TruncateFrom};
+    use crate::{FontId, NoopTextSystem, SharedString, TextRun, TextSystem, px};
+    use std::sync::Arc;
 
     #[test]
     fn uax14_break_indices_match_icu_segmenter() {
@@ -788,6 +795,81 @@ mod tests {
             let icu: Vec<_> = LineWrapper::break_indices(text).collect();
             let uax14: Vec<_> = LineWrapper::uax14_break_indices(text).collect();
             assert_eq!(uax14, icu, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn truncate_start_returns_affix_only_when_budget_cannot_fit_any_tail_char() {
+        let text_system = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
+        let mut wrapper =
+            LineWrapper::new(FontId(0), px(10.0), text_system, CharWidthCache::default());
+
+        // NoopTextSystem gives 6px per BMP char at 10px font size.
+        let cases = [
+            ("", px(0.0), "…", ""),
+            ("", px(6.0), "…", ""),
+            ("abcdef", px(0.0), "…", "…"),
+            ("abcdef", px(6.0), "…", "…"),
+            ("abcdef", px(4.0), "…", "…"),
+            ("你好世界", px(4.0), "…", "…"),
+            ("abcdef", px(20.0), "…", "…ef"),
+            ("你好世界", px(15.0), "…", "…界"),
+        ];
+
+        for (input, width, affix, expected) in cases {
+            let runs = if input.is_empty() {
+                Vec::new()
+            } else {
+                vec![TextRun {
+                    len: input.len(),
+                    ..Default::default()
+                }]
+            };
+            let (out, out_runs) = wrapper.truncate_line(
+                SharedString::from(input),
+                width,
+                affix,
+                &runs,
+                TruncateFrom::Start,
+            );
+            assert_eq!(
+                out.as_ref(),
+                expected,
+                "input={input:?} width={width:?} affix={affix:?}"
+            );
+            let runs_len: usize = out_runs.iter().map(|run| run.len).sum();
+            assert_eq!(
+                runs_len,
+                out.len(),
+                "run lengths must match output byte len for input={input:?} width={width:?}"
+            );
+        }
+
+        // Multi-run input truncated to affix only keeps the trailing run style and exact byte len.
+        for width in [px(6.0), px(0.0)] {
+            let runs = [
+                TextRun {
+                    len: 3,
+                    color: crate::black(),
+                    ..Default::default()
+                },
+                TextRun {
+                    len: 3,
+                    color: crate::red(),
+                    ..Default::default()
+                },
+            ];
+            let (out, out_runs) = wrapper.truncate_line(
+                SharedString::from("abcdef"),
+                width,
+                "…",
+                &runs,
+                TruncateFrom::Start,
+            );
+            assert_eq!(out.as_ref(), "…");
+            assert_eq!(out_runs.len(), 1);
+            assert_eq!(out_runs[0].len, out.len());
+            assert_eq!(out_runs[0].color, crate::red());
         }
     }
 }
