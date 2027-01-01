@@ -10,6 +10,7 @@ import {
   createShapeElement,
   cutByKeyboard,
   dragBetweenCoords,
+  dragBetweenIndices,
   enterPlaygroundRoom,
   focusRichText,
   focusRichTextEnd,
@@ -349,6 +350,69 @@ test('paste non-nested lists to a nested list', async ({ page }) => {
   await assertRichTexts(page, ['123', '456aaa', 'bbb']);
   expect(await getInlineSelectionText(page)).toEqual('456aaa');
   expect(await getInlineSelectionIndex(page)).toEqual(3);
+});
+
+test('paste a list with several nested items to a list', async ({ page }) => {
+  await enterPlaygroundRoom(page);
+  await initEmptyParagraphState(page);
+  await focusRichText(page);
+
+  const clipData = {
+    'text/plain': `
+- aaa
+  - bbb
+  - ccc
+  - ddd
+`,
+  };
+  await type(page, '- 123');
+  await pasteContent(page, clipData);
+
+  await assertRichTexts(page, ['123aaa', 'bbb', 'ccc', 'ddd']);
+  expect(await getInlineSelectionText(page)).toEqual('ddd');
+  expect(await getInlineSelectionIndex(page)).toEqual(3);
+});
+
+test('copy a paragraph with a nested list and paste it to an empty paragraph', async ({
+  page,
+}) => {
+  test.info().annotations.push({
+    type: 'issue',
+    description: 'https://github.com/toeverything/AFFiNE/issues/15094',
+  });
+  await enterPlaygroundRoom(page);
+  const { noteId } = await initEmptyParagraphState(page);
+  await focusRichText(page);
+
+  await type(page, 'Example:');
+  await pressEnter(page);
+  await pressTab(page);
+  await type(page, '- 1');
+  await pressEnter(page);
+  await type(page, '2');
+  await pressEnter(page);
+  await type(page, '3');
+  await page.evaluate(
+    noteId => window.doc.addBlock('affine:paragraph', {}, noteId),
+    noteId
+  );
+  await assertRichTexts(page, ['Example:', '1', '2', '3', '']);
+
+  await dragBetweenIndices(page, [0, 0], [3, 1]);
+  await copyByKeyboard(page);
+  await focusRichText(page, 4);
+  await pasteByKeyboard(page);
+
+  await assertRichTexts(page, [
+    'Example:',
+    '1',
+    '2',
+    '3',
+    'Example:',
+    '1',
+    '2',
+    '3',
+  ]);
 });
 
 test(scoped`cut should work for multi-block selection`, async ({ page }) => {
