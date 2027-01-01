@@ -7,6 +7,7 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
+import { decodeHTML } from 'entities';
 import type {
   Request as ExpressRequest,
   Response as ExpressResponse,
@@ -34,6 +35,7 @@ import {
   cloneHeader,
   fixUrl,
   getCorsHeaders,
+  getDecodedAttribute,
   isOriginAllowed,
   isRefererAllowed,
   parseJson,
@@ -368,7 +370,7 @@ export class WorkerController {
               const property =
                 element.getAttribute('property') ??
                 element.getAttribute('name');
-              const content = element.getAttribute('content');
+              const content = getDecodedAttribute(element, 'content');
               if (property && content) {
                 switch (property.toLowerCase()) {
                   case 'og:title':
@@ -400,25 +402,25 @@ export class WorkerController {
           .on('link', {
             element(element) {
               if (element.getAttribute('rel')?.toLowerCase().includes('icon')) {
-                appendUrl(element.getAttribute('href'), res.favicons);
+                appendUrl(getDecodedAttribute(element, 'href'), res.favicons);
               }
             },
           })
           .on('title', {
             text(text) {
               if (!res.title) {
-                res.title = text.text;
+                res.title = decodeHTML(text.text);
               }
             },
           })
           .on('img', {
             element(element) {
-              appendUrl(element.getAttribute('src'), res.images);
+              appendUrl(getDecodedAttribute(element, 'src'), res.images);
             },
           })
           .on('video', {
             element(element) {
-              appendUrl(element.getAttribute('src'), res.videos);
+              appendUrl(getDecodedAttribute(element, 'src'), res.videos);
             },
           });
 

@@ -404,6 +404,56 @@ test('should preview link', async t => {
   }
 });
 
+test('should decode HTML entities in link preview data', async t => {
+  const fetchSpy = stubSafeFetch(request => {
+    if (request.url.includes('/favicon.ico')) {
+      return { status: 404, finalUrl: request.url };
+    }
+    return {
+      body: request.url.includes('title-only')
+        ? '<html><head><title>Q&amp;A &ndash; caf&eacute;</title></head></html>'
+        : `<html>
+            <head>
+              <meta property="og:title" content="Tom &amp; Jerry &#8211; it&#39;s &quot;fun&quot;" />
+              <meta property="og:site_name" content="Arts &amp; Crafts" />
+              <meta name="description" content="&lt;iframe&gt; isn&#x2019;t a title" />
+              <meta property="og:image" content="https://cdn.example.com/a.png?w=640&amp;s=1f&copy=2" />
+              <link rel="icon" href="https://cdn.example.com/icon?a=1&amp;b=2" />
+            </head>
+          </html>`,
+      finalUrl: request.url,
+      headers: { 'content-type': 'text/html;charset=UTF-8' },
+    };
+  });
+
+  const preview = async (url: string) => {
+    const res = await t.context.app
+      .POST('/api/worker/link-preview')
+      .set('Origin', 'http://localhost:3010')
+      .send({ url })
+      .expect(200);
+    return res.body;
+  };
+
+  try {
+    const page = await preview(`http://external.com/entities-${Date.now()}`);
+    t.is(page.title, `Tom & Jerry \u2013 it's "fun"`);
+    t.is(page.siteName, 'Arts & Crafts');
+    t.is(page.description, '<iframe> isn\u2019t a title');
+    t.deepEqual(page.images, [
+      'https://cdn.example.com/a.png?w=640&s=1f&copy=2',
+    ]);
+    t.deepEqual(page.favicons, ['https://cdn.example.com/icon?a=1&b=2']);
+
+    const titleOnly = await preview(
+      `http://external.com/title-only-${Date.now()}`
+    );
+    t.is(titleOnly.title, 'Q&A \u2013 caf\u00e9');
+  } finally {
+    fetchSpy.restore();
+  }
+});
+
 test('should not forward Accept-Encoding when fetching a link-preview target', async t => {
   const capturedHeaders: Record<string, string>[] = [];
   const fetchSpy = stubSafeFetch(request => {

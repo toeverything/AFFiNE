@@ -998,6 +998,7 @@ __metadata:
     cookie-parser: "npm:^1.4.7"
     cross-env: "npm:^10.1.0"
     dotenv: "npm:^16.4.7"
+    entities: "npm:^7.0.1"
     eventemitter2: "npm:^6.4.9"
     exa-js: "npm:^2.4.0"
     express: "npm:^5.0.1"
