@@ -405,15 +405,20 @@ test('should preview link', async t => {
 });
 
 test('should decode HTML entities in link preview data', async t => {
+  let title = 'Q&amp;A &ndash; caf&eacute;';
   const fetchSpy = stubSafeFetch(request => {
     if (request.url.includes('/favicon.ico')) {
       return { status: 404, finalUrl: request.url };
     }
     return {
       body: request.url.includes('title-only')
-        ? '<html><head><title>Q&amp;A &ndash; caf&eacute;</title></head></html>'
+        ? `<html>
+            <head><title>${title}</title></head>
+            <body><svg><title>Icon</title></svg></body>
+          </html>`
         : `<html>
             <head>
+              <title>Tom &amp; Jerry</title>
               <meta property="og:title" content="Tom &amp; Jerry &#8211; it&#39;s &quot;fun&quot;" />
               <meta property="og:site_name" content="Arts &amp; Crafts" />
               <meta name="description" content="&lt;iframe&gt; isn&#x2019;t a title" />
@@ -449,6 +454,12 @@ test('should decode HTML entities in link preview data', async t => {
       `http://external.com/title-only-${Date.now()}`
     );
     t.is(titleOnly.title, 'Q&A \u2013 caf\u00e9');
+
+    title = `${'A'.repeat(1020)}&notin;B`;
+    const longTitle = await preview(
+      `http://external.com/title-only-long-${Date.now()}`
+    );
+    t.is(longTitle.title, `${'A'.repeat(1020)}\u2209B`);
   } finally {
     fetchSpy.restore();
   }

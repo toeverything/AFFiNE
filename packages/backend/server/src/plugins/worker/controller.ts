@@ -364,6 +364,7 @@ export class WorkerController {
         const limitedResponse = new Response(body, response);
         const resp = await decodeWithCharset(limitedResponse, res);
 
+        let title = '';
         const rewriter = new HTMLRewriter()
           .on('meta', {
             element(element) {
@@ -408,8 +409,12 @@ export class WorkerController {
           })
           .on('title', {
             text(text) {
-              if (!res.title) {
-                res.title = decodeHTML(text.text);
+              if (res.title) {
+                return;
+              }
+              title += text.text;
+              if (text.lastInTextNode) {
+                res.title = decodeHTML(title);
               }
             },
           })
