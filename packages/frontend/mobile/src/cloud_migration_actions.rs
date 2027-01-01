@@ -688,9 +688,9 @@ async fn run_enable_cloud_steps(
         }
         match poll_enable_cloud_switch_step(ec, host, source, &scope, locale).await {
             Ok(Some(commit)) => {
-                if let Err(err) = ec.release_after_commit(source).await {
-                    return EnableCloudRunOutcome::Err(format_client_error(&err, locale));
-                }
+                // The cloud workspace switch is already committed; releasing the local write
+                // fence is best-effort cleanup and must not discard the committed result.
+                let _ = ec.release_after_commit(source).await;
                 return EnableCloudRunOutcome::Committed(commit);
             }
             Ok(None) => continue,

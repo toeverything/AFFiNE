@@ -885,6 +885,58 @@ mod tests {
     }
 
     #[test]
+    fn delete_doc_v1_prefers_error_over_data_and_requires_explicit_success_true() {
+        // Explicit `success: true` without error succeeds.
+        let mut engine = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws", false),
+            IdConverter::new("ws"),
+        );
+        engine.connect(1_000);
+        finish_ws_join(&mut engine, 1_100);
+        let ack = engine.delete_doc("doc-del-ok", 1_200).unwrap();
+        let _ = engine.drain_outbound();
+        let reply = format!(r#"43{ack}[{{"data":{{"success":true}}}}]"#);
+        engine.on_ws_text(&reply, 1_300).unwrap();
+        assert_eq!(
+            engine.drain_events(),
+            [SpaceSyncEvent::DocDeleted {
+                doc_id: "doc-del-ok".into()
+            }]
+        );
+        assert!(engine.snapshot().pending_deletes.is_empty());
+
+        // Non-null `error` must always take precedence over `data` (even when `data` has
+        // `success: true`, `null`, or `{}`).
+        for data_json in [r#"{"success":true}"#, "null", "{}", r#"{"success":null}"#] {
+            let mut engine = SpaceSyncEngine::new(
+                SpaceSyncConfig::workspace("ws", false),
+                IdConverter::new("ws"),
+            );
+            engine.connect(1_000);
+            finish_ws_join(&mut engine, 1_100);
+            let ack = engine.delete_doc("doc-del-err", 1_200).unwrap();
+            let _ = engine.drain_outbound();
+            let reply = format!(
+                r#"43{ack}[{{"data":{data_json},"error":{{"status":403,"name":"Forbidden","message":"denied"}}}}]"#
+            );
+            engine.on_ws_text(&reply, 1_300).unwrap();
+            let events = engine.drain_events();
+            assert!(
+                !events
+                    .iter()
+                    .any(|ev| matches!(ev, SpaceSyncEvent::DocDeleted { .. })),
+                "error ack with data={data_json} must not emit DocDeleted: {events:?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|ev| matches!(ev, SpaceSyncEvent::RequestFailed { .. })),
+                "error ack with data={data_json} must emit RequestFailed: {events:?}"
+            );
+        }
+    }
+
+    #[test]
     fn discarding_a_document_for_one_account_keeps_writes_and_deletes_of_another_account() {
         let account = |name: &str| Some(name.to_owned());
         let naming = |frames: &[String], op: &str| {

@@ -110,6 +110,7 @@ async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
             .unwrap();
         let mut bridge = MobileWorkspaceBridge::new(session);
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+        affine_mobile::show_session_workspace(&mut state, bridge.session());
         bridge.sync_into_state(&mut state, 1_000);
         let mut ids = Vec::new();
         for i in 0..DOCS {

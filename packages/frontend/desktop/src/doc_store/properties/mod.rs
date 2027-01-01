@@ -408,22 +408,35 @@ impl DesktopDocStore {
             .userdata_table(UserdataTableName::Settings)
             .and_then(|table| table.encode_state_vector_v1().ok());
         let session_sync = self.with_session(now, |session| {
-            let (doc_id, diff) = {
+            let (doc_id, diff, pending) = {
                 let mut dir = session.directory().lock_directory();
                 let db = dir.db_mut();
                 let doc_id = UserdataTableName::Settings.local_doc_id(db.user_id());
                 let diff = db
                     .upsert_userdata_row(UserdataTableName::Settings, &row)
                     .map_err(|err| affine_client::ClientError::Store(err.to_string()))?;
-                let _ = db.drain_pending_updates();
-                (doc_id, diff)
+                let pending = db.drain_pending_updates();
+                (doc_id, diff, pending)
             };
-            if !diff.is_empty() && diff != [0, 0] {
-                let _ = session.queue_doc_update(&doc_id, diff.clone(), now);
-                session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
+            let mut to_persist = pending;
+            if !diff.is_empty()
+                && diff != [0, 0]
+                && !to_persist
+                    .iter()
+                    .any(|u| u.doc_id == doc_id && u.update == diff)
+            {
+                to_persist.push(PendingDocUpdate {
                     doc_id,
                     update: diff,
-                }]);
+                });
+            }
+            for upd in &to_persist {
+                if !upd.update.is_empty() && upd.update != [0, 0] {
+                    let _ = session.queue_doc_update(&upd.doc_id, upd.update.clone(), now);
+                }
+            }
+            if !to_persist.is_empty() {
+                session.enqueue_pending_persist_updates(to_persist);
             }
             let dir = session.directory().lock_directory();
             let db = dir.db();
@@ -1557,5 +1570,89 @@ mod tests {
 
         let _ = std::fs::remove_file(&path1);
         let _ = std::fs::remove_file(&path2);
+    }
+
+    #[test]
+    fn set_template_settings_preserves_prior_pending_updates() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{HostKind, WorkspaceSession};
+        use affine_store::{
+            LOCAL_USER_ID,
+            workspace_db::{FolderRow, WorkspaceDb, WorkspaceDbTableName},
+        };
+
+        use crate::doc_store::{PendingUpdates, SessionWriter};
+
+        const T_INIT: i64 = 1_796_212_800_000;
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        let space_id = store.active_workspace().id.clone();
+
+        let mut ws_db = WorkspaceDb::new(&space_id, LOCAL_USER_ID, 77);
+        ws_db.initialize_meta().expect("init meta");
+        ws_db.drain_pending_updates();
+        let ws_session = WorkspaceSession::from_workspace_db(
+            ws_db,
+            77,
+            HostKind::Native,
+            "https://app.affine.pro",
+            "https://app.affine.pro",
+            T_INIT,
+        )
+        .expect("workspace session");
+        let shared = Arc::new(Mutex::new(ws_session));
+        let pending = PendingUpdates::default();
+        store.bind_writer(SessionWriter::new(
+            space_id,
+            Arc::clone(&shared),
+            Arc::clone(&pending),
+            T_INIT,
+        ));
+
+        let folders_doc_id = WorkspaceDbTableName::Folders.local_doc_id();
+        {
+            let guard = shared.lock().unwrap();
+            let mut dir = guard.directory().lock_directory();
+            dir.db_mut()
+                .upsert_db_row(
+                    WorkspaceDbTableName::Folders,
+                    &FolderRow {
+                        id: "folder-prior-1935".into(),
+                        index: "a0".into(),
+                        parent_id: None,
+                        data: "Prior Folder".into(),
+                        folder_type: "folder".into(),
+                    },
+                )
+                .expect("seed prior folder pending update");
+        }
+
+        let settings = TemplateDocSettings {
+            enable_page_template: true,
+            page_template_id: Some("tpl-doc-1".into()),
+            journal_template_id: None,
+        };
+        assert!(store.set_template_settings(settings));
+
+        let settings_doc_id = UserdataTableName::Settings.local_doc_id(LOCAL_USER_ID);
+        let mut guard = shared.lock().unwrap();
+        assert!(
+            guard.has_pending_push(&folders_doc_id),
+            "set_template_settings must queue remote sync for prior db$folders pending update"
+        );
+        assert!(
+            guard.has_pending_push(&settings_doc_id),
+            "set_template_settings must queue remote sync for userdata$settings update"
+        );
+        let persisted = guard.drain_persist_updates();
+        assert!(
+            persisted.iter().any(|u| u.doc_id == folders_doc_id),
+            "set_template_settings must forward prior db$folders pending update, got: {:?}",
+            persisted.iter().map(|u| &u.doc_id).collect::<Vec<_>>()
+        );
+        assert!(
+            persisted.iter().any(|u| u.doc_id == settings_doc_id),
+            "set_template_settings must persist userdata$settings update"
+        );
     }
 }

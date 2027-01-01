@@ -40,15 +40,15 @@ fn decode_ws_response<T>(
     decode_data: fn(&Value) -> RemoteResult<T>,
 ) -> RemoteResult<WebsocketResponse<T>> {
     let obj = as_object(payload)?;
+    if let Some(raw_error) = obj.get("error").filter(|v| !v.is_null()) {
+        return Ok(WebsocketResponse::Err {
+            error: decode_ws_error(raw_error)?,
+        });
+    }
     if let Some(raw_data) = obj.get("data")
         && let Ok(data) = decode_data(raw_data)
     {
         return Ok(WebsocketResponse::Ok { data });
-    }
-    if let Some(raw_error) = obj.get("error") {
-        return Ok(WebsocketResponse::Err {
-            error: decode_ws_error(raw_error)?,
-        });
     }
     Err(protocol("Invalid websocket response"))
 }

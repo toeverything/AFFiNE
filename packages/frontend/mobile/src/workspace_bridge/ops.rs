@@ -248,6 +248,10 @@ impl MobileWorkspaceBridge {
         new_title: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
+        let ws_id = self.session.space_id().to_owned();
+        if !self.is_for(state.active_workspace()) || !state.can_write_doc(&ws_id, doc_id) {
+            return Ok(false);
+        }
         self.sync_from_state(state, now_ms)?;
         let changed = self.session.rename_document(doc_id, new_title, now_ms)?;
         if let Some(doc) = state.active_workspace_mut().doc_mut(doc_id) {
@@ -372,7 +376,13 @@ impl MobileWorkspaceBridge {
         tags: Vec<String>,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() || !state.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
+        if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || !state.can_write_doc(ws_id, doc_id)
+            || !state
+                .active_workspace()
+                .doc(doc_id)
+                .is_some_and(|d| !d.trashed)
         {
             return Ok(false);
         }
@@ -391,7 +401,13 @@ impl MobileWorkspaceBridge {
         value: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() || !state.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
+        if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || !state.can_write_doc(ws_id, doc_id)
+            || !state
+                .active_workspace()
+                .doc(doc_id)
+                .is_some_and(|d| !d.trashed)
         {
             return Ok(false);
         }
@@ -492,7 +508,13 @@ impl MobileWorkspaceBridge {
         mode: DocMode,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() || !state.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
+        if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || !state.can_write_doc(ws_id, doc_id)
+            || !state
+                .active_workspace()
+                .doc(doc_id)
+                .is_some_and(|d| !d.trashed)
         {
             return Ok(false);
         }
@@ -511,8 +533,11 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<bool> {
         if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || !state.can_write_doc(ws_id, doc_id)
             || !state
-                .doc_by_id(doc_id)
+                .active_workspace()
+                .doc(doc_id)
                 .is_some_and(|d| d.journal_date.is_some())
         {
             return Ok(false);
@@ -575,6 +600,13 @@ impl MobileWorkspaceBridge {
         folder_id: &str,
         now_ms: i64,
     ) -> ClientResult<Vec<String>> {
+        let ws_id = self.session.space_id();
+        if !self.is_for(state.active_workspace())
+            || state.active_workspace_read_only()
+            || state.is_workspace_write_fenced(ws_id)
+        {
+            return Ok(Vec::new());
+        }
         let deleted = self.session.delete_folder_subtree(folder_id, now_ms)?;
         state.delete_folder(folder_id);
         self.projected_folders_rev = None;
@@ -589,7 +621,17 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() {
+        if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || !state.can_write_doc(ws_id, doc_id)
+        {
+            return Ok(false);
+        }
+        let is_trashed = state
+            .active_workspace()
+            .doc(doc_id)
+            .is_some_and(|d| d.trashed);
+        if !is_trashed {
             return Ok(false);
         }
         let _ = self.session.restore_document(doc_id, now_ms)?;
@@ -607,14 +649,15 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() {
+        if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || !state.can_write_doc(ws_id, doc_id)
+        {
             return Ok(false);
         }
         let is_active_untrashed = state
-            .workspace_store
-            .iter()
-            .find(|w| w.scope.workspace_id == ws_id)
-            .and_then(|w| w.doc(doc_id))
+            .active_workspace()
+            .doc(doc_id)
             .is_some_and(|d| !d.trashed);
         if !is_active_untrashed {
             return Ok(false);
@@ -634,14 +677,15 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id() {
+        if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || !state.can_write_doc(ws_id, doc_id)
+        {
             return Ok(false);
         }
         let is_trashed = state
-            .workspace_store
-            .iter()
-            .find(|w| w.scope.workspace_id == ws_id)
-            .and_then(|w| w.doc(doc_id))
+            .active_workspace()
+            .doc(doc_id)
             .is_some_and(|d| d.trashed);
         if !is_trashed {
             return Ok(false);
@@ -662,11 +706,12 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
+        if ws_id != self.session.space_id() || !self.is_for(state.active_workspace()) {
+            return Ok(false);
+        }
         let already_trashed = state
-            .workspace_store
-            .iter()
-            .find(|w| w.scope.workspace_id == ws_id)
-            .and_then(|w| w.doc(doc_id))
+            .active_workspace()
+            .doc(doc_id)
             .is_some_and(|d| d.trashed);
         if already_trashed {
             self.delete_document_permanently(state, ws_id, doc_id, now_ms)
@@ -870,5 +915,280 @@ mod tests {
         );
         assert_eq!(bridge.session().favorites().len(), 1);
         assert!(state.doc_by_id(&doc_id).unwrap().is_favorite);
+    }
+
+    #[test]
+    fn trash_and_permanent_delete_check_can_write_doc_before_mutating_session() {
+        let mut state =
+            crate::seed_showcase_state(crate::Locale::En, ThemeMode::Light, "2026-12-06");
+        let scope = state.active_workspace().scope.clone();
+        let ws_id = scope.workspace_id.clone();
+        let mut session = WorkspaceSession::new(
+            &ws_id,
+            &scope.account_id,
+            9826,
+            HostKind::Native,
+            "local",
+            if scope.server_endpoint.is_empty() {
+                "https://app.affine.pro"
+            } else {
+                &scope.server_endpoint
+            },
+            1_000,
+        )
+        .unwrap();
+        let (created, _) = session
+            .create_document(
+                "Protected Doc",
+                affine_client::EditorDocMode::Page,
+                Some("doc-protect-1280"),
+                1_000,
+            )
+            .unwrap();
+        let doc_id = created.id.as_str().to_owned();
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        bridge.sync_into_state(&mut state, 1_000);
+
+        // 1. Reader cannot trash: must return Ok(false) WITHOUT mutating session.
+        state
+            .active_workspace_mut()
+            .set_doc_role(&doc_id, crate::state::DocRole::Reader);
+        assert!(
+            !bridge
+                .trash_document(&mut state, &ws_id, &doc_id, 2_000)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .session()
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == doc_id)
+                .expect("page still in session")
+                .trashed,
+            "denied trash_document must not mutate session root"
+        );
+        assert!(!state.doc_by_id(&doc_id).unwrap().trashed);
+
+        // 2. Editor can trash, then flip to Reader: permanent delete must return Ok(false)
+        //    WITHOUT deleting from session.
+        state
+            .active_workspace_mut()
+            .set_doc_role(&doc_id, crate::state::DocRole::Editor);
+        assert!(
+            bridge
+                .trash_document(&mut state, &ws_id, &doc_id, 2_001)
+                .unwrap()
+        );
+        assert!(state.doc_by_id(&doc_id).unwrap().trashed);
+
+        state
+            .active_workspace_mut()
+            .set_doc_role(&doc_id, crate::state::DocRole::Reader);
+        assert!(
+            !bridge
+                .delete_document_permanently(&mut state, &ws_id, &doc_id, 2_002)
+                .unwrap()
+        );
+        assert!(
+            bridge
+                .session()
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap()
+                .into_iter()
+                .any(|p| p.id == doc_id),
+            "denied delete_document_permanently must not mutate session root"
+        );
+        assert!(state.doc_by_id(&doc_id).is_some());
+
+        // 3. Cross-account same workspace_id isolation: switching active workspace to another
+        //    account sharing the same `ws_id` must block all ops on the old bridge without
+        //    borrowing permissions or mutating the old bridge's session.
+        let mut other_ws = state.active_workspace().clone();
+        other_ws.summary.is_cloud = true;
+        other_ws.scope.server_endpoint = "https://app.affine.pro".into();
+        other_ws.scope.account_id = "other-account-1280".into();
+        other_ws.set_doc_role(&doc_id, crate::state::DocRole::Editor);
+        state.workspace_store.push(other_ws);
+        let other_idx = state.workspace_store.len() - 1;
+        state.select_workspace(other_idx, 2_003.0);
+
+        assert!(
+            !bridge
+                .restore_document(&mut state, &ws_id, &doc_id, 2_004)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .delete_document_permanently(&mut state, &ws_id, &doc_id, 2_005)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .trash_or_delete_document(&mut state, &ws_id, &doc_id, 2_006)
+                .unwrap()
+        );
+        assert!(
+            bridge
+                .session()
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == doc_id)
+                .expect("old bridge page must stay intact")
+                .trashed,
+            "cross-account bridge call must not restore or delete old session page"
+        );
+    }
+
+    #[test]
+    fn document_and_folder_write_ops_enforce_role_fence_and_account_before_mutating_session() {
+        let mut state =
+            crate::seed_showcase_state(crate::Locale::En, ThemeMode::Light, "2026-12-06");
+        let scope = state.active_workspace().scope.clone();
+        let ws_id = scope.workspace_id.clone();
+        let mut session = WorkspaceSession::new(
+            &ws_id,
+            &scope.account_id,
+            9827,
+            HostKind::Native,
+            "local",
+            if scope.server_endpoint.is_empty() {
+                "https://app.affine.pro"
+            } else {
+                &scope.server_endpoint
+            },
+            1_000,
+        )
+        .unwrap();
+        let (created, _) = session
+            .create_document(
+                "Guarded Doc",
+                affine_client::EditorDocMode::Page,
+                Some("doc-guard-all"),
+                1_000,
+            )
+            .unwrap();
+        let doc_id = created.id.as_str().to_owned();
+        session
+            .set_doc_journal_date(&doc_id, Some("2026-12-06"), 1_001)
+            .unwrap();
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        bridge.sync_into_state(&mut state, 1_002);
+        let folder_id = bridge
+            .create_folder(&mut state, None, "Guarded Folder", 1_003)
+            .unwrap();
+        let orig_idx = state.active_workspace_idx;
+
+        let mut other_ws = state.active_workspace().clone();
+        other_ws.summary.is_cloud = true;
+        other_ws.scope.server_endpoint = "https://app.affine.pro".into();
+        other_ws.scope.account_id = "other-account-guard".into();
+        other_ws.set_doc_role(&doc_id, crate::state::DocRole::Editor);
+        state.workspace_store.push(other_ws);
+        let other_idx = state.workspace_store.len() - 1;
+
+        for mode in ["reader", "write_fenced", "cross_account"] {
+            state.select_workspace(orig_idx, 2_000.0);
+            state.cloud.local_write_fenced_ws_id = None;
+            state
+                .active_workspace_mut()
+                .set_doc_role(&doc_id, crate::state::DocRole::Editor);
+            match mode {
+                "reader" => {
+                    state
+                        .active_workspace_mut()
+                        .set_doc_role(&doc_id, crate::state::DocRole::Reader);
+                }
+                "write_fenced" => {
+                    state.cloud.local_write_fenced_ws_id = Some(ws_id.clone());
+                }
+                "cross_account" => {
+                    state.select_workspace(other_idx, 2_001.0);
+                }
+                _ => unreachable!(),
+            }
+
+            assert!(
+                !bridge
+                    .rename_document(&mut state, &doc_id, "Mutated", 2_010)
+                    .unwrap(),
+                "{mode}: rename_document must be blocked"
+            );
+            assert!(
+                !bridge
+                    .set_doc_tags(&mut state, &ws_id, &doc_id, vec!["t1".into()], 2_011)
+                    .unwrap(),
+                "{mode}: set_doc_tags must be blocked"
+            );
+            assert!(
+                !bridge
+                    .set_doc_property(&mut state, &ws_id, &doc_id, "prop-1", "val", 2_012)
+                    .unwrap(),
+                "{mode}: set_doc_property must be blocked"
+            );
+            assert!(
+                !bridge
+                    .set_doc_primary_mode(&mut state, &ws_id, &doc_id, DocMode::Edgeless, 2_013)
+                    .unwrap(),
+                "{mode}: set_doc_primary_mode must be blocked"
+            );
+            assert!(
+                !bridge
+                    .remove_journal_date(&mut state, &ws_id, &doc_id, 2_014)
+                    .unwrap(),
+                "{mode}: remove_journal_date must be blocked"
+            );
+            if mode != "reader" {
+                assert!(
+                    bridge
+                        .delete_folder_subtree(&mut state, &folder_id, 2_015)
+                        .unwrap()
+                        .is_empty(),
+                    "{mode}: delete_folder_subtree must be blocked"
+                );
+            }
+
+            let page_meta = bridge
+                .session()
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .list_pages()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == doc_id)
+                .expect("doc still exists");
+            assert_eq!(
+                page_meta.title, "Guarded Doc",
+                "{mode}: session title untouched"
+            );
+            assert!(page_meta.tags.is_empty(), "{mode}: session tags untouched");
+            let folder_present = bridge
+                .session()
+                .directory()
+                .lock_directory()
+                .db()
+                .db_table(affine_store::workspace_db::WorkspaceDbTableName::Folders)
+                .and_then(|t| t.list_rows::<affine_store::workspace_db::FolderRow>().ok())
+                .unwrap_or_default()
+                .iter()
+                .any(|f| f.id == folder_id);
+            assert!(folder_present, "{mode}: session folder untouched");
+        }
     }
 }

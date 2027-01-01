@@ -39,6 +39,7 @@ async fn mobile_shell_rename_existing_doc_persists_across_page_switch_and_sqlite
         .expect("load session");
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     let (doc_a, pending_a) = bridge
         .create_and_open_document(&mut state, "Doc A", Some("rename-doc-a"), 6_010)
         .unwrap();
@@ -457,6 +458,7 @@ async fn mobile_shell_favorite_and_folder_subtree_persist_across_sqlite_reopen()
         .expect("load session");
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     bridge.sync_into_state(&mut state, 1_010);
 
     let doc_summary = bridge

@@ -274,9 +274,7 @@ impl MobileAppState {
             WorkspaceSyncStatus::PermissionRevoked => {
                 self.revoke_access(&scope, Some(&ws_id), now_ms);
             }
-            WorkspaceSyncStatus::Synced
-            | WorkspaceSyncStatus::Syncing { .. }
-            | WorkspaceSyncStatus::Failed { .. } => {
+            WorkspaceSyncStatus::Synced => {
                 if let Some(info) = self.cloud.accounts.get_mut(&scope)
                     && info.access == AccountAccess::ReauthRequired
                 {
@@ -641,6 +639,56 @@ mod tests {
                 .workspace_store
                 .iter()
                 .any(|w| w.summary.id == "ws-migrated-cloud" && w.summary.is_cloud)
+        );
+    }
+
+    #[test]
+    fn apply_bridge_sync_status_keeps_reauth_required_across_syncing_and_failed() {
+        use affine_client::{AccountAccess, WorkspaceSyncStatus};
+
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
+            user_id: "alice-1923".into(),
+        };
+        state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+        let cloud_ws = WorkspaceData::empty(
+            affine_client::Scope::new(&scope.user_id, scope.origin.as_str(), "ws-cloud-1923"),
+            WorkspaceSummary {
+                id: "ws-cloud-1923".into(),
+                name: "Cloud 1923".into(),
+                doc_count: 0,
+                is_cloud: true,
+            },
+            Locale::En,
+        );
+        state.workspace_store.push(cloud_ws);
+        let idx = state.workspace_store.len() - 1;
+        state.select_workspace(idx, 10.0);
+
+        state.apply_bridge_sync_status(WorkspaceSyncStatus::AuthRequired, 20.0);
+        assert_eq!(
+            state.cloud.accounts.get(&scope).unwrap().access,
+            AccountAccess::ReauthRequired
+        );
+
+        // Syncing and Failed must NOT overwrite ReauthRequired back to Active.
+        state.apply_bridge_sync_status(WorkspaceSyncStatus::Syncing { pending_updates: 2 }, 30.0);
+        assert_eq!(
+            state.cloud.accounts.get(&scope).unwrap().access,
+            AccountAccess::ReauthRequired
+        );
+        state.apply_bridge_sync_status(WorkspaceSyncStatus::Failed { pending_updates: 2 }, 40.0);
+        assert_eq!(
+            state.cloud.accounts.get(&scope).unwrap().access,
+            AccountAccess::ReauthRequired
+        );
+
+        // Only an authenticated Synced transition restores Active.
+        state.apply_bridge_sync_status(WorkspaceSyncStatus::Synced, 50.0);
+        assert_eq!(
+            state.cloud.accounts.get(&scope).unwrap().access,
+            AccountAccess::Active
         );
     }
 }

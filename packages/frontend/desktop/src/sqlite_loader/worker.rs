@@ -173,7 +173,7 @@ where
     });
     match op(&conn.storage).await {
         Ok(value) => Ok(value),
-        Err(err) if !conn.immutable && is_readonly_shm_error(&err) => {
+        Err(err) if !conn.immutable && !has_sidecar(&canonical) && is_readonly_shm_error(&err) => {
             close_connection(cached).await;
             let storage = SqliteDocStorage::open_backup_immutable(path_str)?;
             opens.fetch_add(1, Ordering::Relaxed);
@@ -414,7 +414,7 @@ async fn open_workspace(path: &Path, busy_timeout: Duration) -> Result<Workspace
     storage.close().await;
     match snapshot_res {
         Ok(ok) => Ok(ok),
-        Err(err) if is_readonly_shm_error(&err) => {
+        Err(err) if !has_sidecar(&canonical_path) && is_readonly_shm_error(&err) => {
             let immutable =
                 SqliteDocStorage::open_backup_immutable(path_str).map_err(anyhow::Error::from)?;
             let fallback = read_workspace_snapshot(&immutable).await;

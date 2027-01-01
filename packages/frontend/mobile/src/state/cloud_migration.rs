@@ -612,9 +612,7 @@ impl MobileAppState {
                 .await
                 .map_err(|e| format_client_error(&e, locale))?;
             if commit.is_some() {
-                ec.release_after_commit(source)
-                    .await
-                    .map_err(|e| format_client_error(&e, locale))?;
+                let _ = ec.release_after_commit(source).await;
             }
             commit
         };
@@ -713,5 +711,208 @@ pub(crate) const fn enable_cloud_phase_step(phase: &EnableCloudPhase) -> usize {
         EnableCloudPhase::CatchingUp => 3,
         EnableCloudPhase::Switching => 4,
         EnableCloudPhase::Cloud => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_client::{
+        enable_cloud::EnableCloudSnapshot,
+        remote::{
+            AuthorizedBlobSource, BlobPort, BlobReceipt, DocumentPeer, PeerInput,
+            PeerTransportAction, PushUpdate, RemoteError, RemoteFuture, RemoteResult,
+        },
+    };
+    use affine_store::{
+        CanonicalOrigin, DocAddress, PeerSyncEvent, PeerSyncState, workspace_db::WorkspaceRootDoc,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::seed_showcase_state;
+
+    struct ReadyNoopPeer;
+
+    impl DocumentPeer for ReadyNoopPeer {
+        fn state(&self) -> PeerSyncState {
+            PeerSyncState::Ready
+        }
+        fn pending_pushes(&self) -> usize {
+            0
+        }
+        fn load(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn diff(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn push(&mut self, _: PushUpdate, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn discard(&mut self, _: &DocAddress) {}
+        fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+            Vec::new()
+        }
+        fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+            Ok(())
+        }
+        fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+            None
+        }
+    }
+
+    struct ReadyNoopBlobPort;
+
+    impl BlobPort for ReadyNoopBlobPort {
+        fn upload<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: Vec<u8>,
+        ) -> RemoteFuture<'a, BlobReceipt> {
+            Box::pin(async { Err(RemoteError::TransientNetwork) })
+        }
+        fn download<'a>(
+            &'a mut self,
+            _: &'a AuthorizedBlobSource,
+            _: &'a str,
+        ) -> RemoteFuture<'a, Vec<u8>> {
+            Box::pin(async { Err(RemoteError::TransientNetwork) })
+        }
+        fn delete<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a str,
+        ) -> RemoteFuture<'a, BlobReceipt> {
+            Box::pin(async { Err(RemoteError::TransientNetwork) })
+        }
+    }
+
+    struct FailingReleaseSource {
+        inner: LocalWorkspaceCopySource,
+    }
+
+    impl CloudCopySource for FailingReleaseSource {
+        fn local_workspace_id(&self) -> &str {
+            self.inner.local_workspace_id()
+        }
+
+        fn doc_versions<'a>(&'a mut self) -> SourceFuture<'a, Vec<(String, u64)>> {
+            self.inner.doc_versions()
+        }
+
+        fn read_doc<'a>(&'a mut self, key: &'a str) -> SourceFuture<'a, Option<SourceDoc>> {
+            self.inner.read_doc(key)
+        }
+
+        fn blob_keys<'a>(&'a mut self) -> SourceFuture<'a, Vec<String>> {
+            self.inner.blob_keys()
+        }
+
+        fn read_blob<'a>(&'a mut self, key: &'a str) -> SourceFuture<'a, Option<SourceBlob>> {
+            self.inner.read_blob(key)
+        }
+
+        fn set_write_fence<'a>(&'a mut self, fenced: bool) -> SourceFuture<'a, ()> {
+            self.inner.write_fenced = fenced;
+            Box::pin(async move {
+                if !fenced {
+                    return Err(ClientError::Store("release fence failed".into()));
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[test]
+    fn finish_enable_cloud_commits_even_when_release_after_commit_fails() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
+        let source_id = state.active_workspace_id().to_owned();
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
+            user_id: "alice".into(),
+        };
+        state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+
+        let mut root = WorkspaceRootDoc::new(&source_id, 99);
+        root.initialize_meta().expect("init root");
+        let root_v1 = root.encode_update_v1().expect("encode root");
+
+        let mut source = FailingReleaseSource {
+            inner: LocalWorkspaceCopySource::new(&source_id, root_v1.clone()),
+        };
+        let snap = EnableCloudSnapshot {
+            phase: EnableCloudPhase::CatchingUp,
+            origin: scope.origin.as_str().to_owned(),
+            user_id: scope.user_id.clone(),
+            local_workspace_id: source_id.clone(),
+            name: "Cloud 1793".into(),
+            seed_root_v1: Some(root_v1.clone()),
+            known_workspaces: BTreeSet::new(),
+            candidates: BTreeSet::new(),
+            remote_workspace_id: Some("ws-cloud-1793".into()),
+            last_seq: BTreeMap::new(),
+            copied: BTreeMap::from([(source_id.clone(), Some(1))]),
+            unconfirmed: BTreeSet::new(),
+            pending_deletes: BTreeSet::new(),
+            pending_delete_bounds: BTreeMap::new(),
+            uploaded_blobs: BTreeSet::new(),
+            skipped_keys: BTreeSet::new(),
+            failure: None,
+        };
+        let mut ec = EnableCloud::resume(snap, &source).expect("resume enable cloud");
+        let mut peer = ReadyNoopPeer;
+        let mut blobs = ReadyNoopBlobPort;
+        let root_addr = affine_client::enable_cloud::target_address(
+            &source_id,
+            &source_id,
+            &scope,
+            "ws-cloud-1793",
+        )
+        .expect("root target address");
+        let target = TargetView {
+            docs: BTreeSet::from([root_addr]),
+            root_update_v1: root_v1,
+            doc_updates_v1: BTreeMap::new(),
+        };
+        let commit = ui::block_on(async {
+            ec.begin_switch(&mut source, &mut peer, &mut blobs, &mut NoReferences, 1_000)
+                .await
+                .expect("begin switch");
+            state.cloud.enable_cloud = Some(ec);
+            state
+                .finish_enable_cloud_with_target(&mut source, &target)
+                .await
+        })
+        .expect("release_after_commit error must not fail already-committed switch");
+        let commit = commit.expect("switch must commit");
+        assert_eq!(commit.remote_workspace_id, "ws-cloud-1793");
+        assert!(
+            state
+                .workspace_store
+                .iter()
+                .any(|w| w.summary.id == "ws-cloud-1793" && w.summary.is_cloud)
+        );
     }
 }

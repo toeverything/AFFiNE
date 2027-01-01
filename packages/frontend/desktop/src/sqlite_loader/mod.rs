@@ -815,8 +815,22 @@ mod tests {
             );
         }
 
+        // 4. Even an empty -wal or lone -shm sidecar in a read-only dir must refuse immutable=1
+        //    fallback on both open and lazy hydration (RIIR #1802).
+        let ro_shm_dir = temp_dir.join("ro-with-shm");
+        std::fs::create_dir_all(&ro_shm_dir).unwrap();
+        let ro_shm_db = ro_shm_dir.join("with-shm.affine");
+        std::fs::copy(&src_db, &ro_shm_db).unwrap();
+        std::fs::write(ro_shm_dir.join("with-shm.affine-shm"), b"").unwrap();
+        std::fs::set_permissions(&ro_shm_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(
+            open_sqlite_workspace(&ro_shm_db).is_err(),
+            "read-only dir with -shm sidecar must refuse immutable=1 fallback"
+        );
+
         let _ = std::fs::set_permissions(&ro_clean_dir, std::fs::Permissions::from_mode(0o755));
         let _ = std::fs::set_permissions(&ro_wal_dir, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(&ro_shm_dir, std::fs::Permissions::from_mode(0o755));
         rt.block_on(async {
             live_writer.close().await;
         });
