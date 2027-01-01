@@ -87,6 +87,7 @@ pub(crate) struct WebWindowInner {
     /// flickers the keyboard and drags the caret around.
     pub(crate) touch_tap_candidate: Cell<Option<(i32, Point<Pixels>)>>,
     mql_handle: RefCell<Option<MqlHandle>>,
+    dpr_rewatch_pending: Cell<bool>,
     pending_physical_size: Cell<Option<(u32, u32)>>,
     raf_id: Cell<Option<i32>>,
     raf_function: RefCell<Option<js_sys::Function>>,
@@ -231,6 +232,7 @@ impl WebWindow {
             gesture_start_visual_viewport_height: Cell::new(0.0),
             touch_tap_candidate: Cell::new(None),
             mql_handle: RefCell::new(None),
+            dpr_rewatch_pending: Cell::new(false),
             pending_physical_size: Cell::new(None),
             raf_id: Cell::new(None),
             raf_function: RefCell::new(None),
@@ -464,13 +466,26 @@ impl WebWindowInner {
         let closure = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
             this.notify_scale.set(true);
             this.observe_canvas(&observer);
-            this.watch_dpr_changes(&observer);
+            if this.dpr_rewatch_pending.replace(true) {
+                return;
+            }
+            let weak = Rc::downgrade(&this);
+            let observer = observer.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let Some(this) = weak.upgrade() else {
+                    return;
+                };
+                this.dpr_rewatch_pending.set(false);
+                if this.mql_handle.borrow().is_some() {
+                    this.watch_dpr_changes(&observer);
+                }
+            });
         });
 
         mql.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())
             .ok();
 
-        *self.mql_handle.borrow_mut() = Some(MqlHandle {
+        let _old = self.mql_handle.borrow_mut().replace(MqlHandle {
             mql,
             _closure: closure,
         });

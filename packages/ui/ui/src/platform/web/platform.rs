@@ -553,22 +553,21 @@ impl Platform for WebPlatform {
 
     fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
         let navigator = self.browser_window.navigator();
-        // `navigator.clipboard` is undefined outside secure contexts; probing
-        // first avoids a wasm-bindgen abort from invoking a method on
-        // `undefined`.
-        let clipboard_available = js_sys::Reflect::get(navigator.as_ref(), &"clipboard".into())
-            .is_ok_and(|clipboard| !clipboard.is_undefined() && !clipboard.is_null());
-        if !clipboard_available {
+        let Some((clipboard, read_fn)) = clipboard_method(&navigator, "read") else {
             return Task::ready(Err(ClipboardReadError::Unavailable));
-        }
-        // `read()` must be called synchronously so it is still covered by the
-        // user activation (e.g. the click on a context-menu item) that
-        // triggered this read.
-        let read = navigator.clipboard().read();
+        };
+        // Call `read()` synchronously inside the user activation frame and
+        // attach the rejection handler before spawning.
+        let promise = match read_fn
+            .call0(&clipboard)
+            .and_then(|val| val.dyn_into::<js_sys::Promise>())
+        {
+            Ok(promise) => promise,
+            Err(err) => return Task::ready(Err(clipboard_read_rejection_error(err))),
+        };
+        let read = wasm_bindgen_futures::JsFuture::from(promise);
         self.foreground_executor.spawn(async move {
-            let items = wasm_bindgen_futures::JsFuture::from(read)
-                .await
-                .map_err(clipboard_read_rejection_error)?;
+            let items = read.await.map_err(clipboard_read_rejection_error)?;
             let mut entries = Vec::new();
             let mut saw_unsupported_type = false;
             for item in js_sys::Array::from(&items).iter() {
@@ -619,12 +618,29 @@ impl Platform for WebPlatform {
                 .any(|entry| matches!(entry, ClipboardEntry::String(_)))
                 .then(String::new)
         });
-        if let Some(text) = text
-            && let Some(window) = web_sys::window()
-        {
-            // Fire-and-forget; called synchronously inside the user's input
-            // event, which satisfies the browser's user-activation requirement.
-            drop(window.navigator().clipboard().write_text(&text));
+        let Some(text) = text else {
+            return;
+        };
+        let navigator = self.browser_window.navigator();
+        let Some((clipboard, write_text)) = clipboard_method(&navigator, "writeText") else {
+            return;
+        };
+        // Start the write synchronously inside the user activation frame and
+        // attach the promise handler before spawning.
+        match write_text.call1(&clipboard, &JsValue::from_str(&text)) {
+            Ok(val) => {
+                if let Ok(promise) = val.dyn_into::<js_sys::Promise>() {
+                    let write = wasm_bindgen_futures::JsFuture::from(promise);
+                    self.foreground_executor
+                        .spawn(async move {
+                            if let Err(err) = write.await {
+                                log::warn!("clipboard write failed: {err:?}");
+                            }
+                        })
+                        .detach();
+                }
+            }
+            Err(err) => log::warn!("clipboard write failed: {err:?}"),
         }
     }
 
@@ -655,6 +671,21 @@ impl Platform for WebPlatform {
     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
         self.callbacks.borrow_mut().keyboard_layout_change = Some(callback);
     }
+}
+
+fn clipboard_method(
+    navigator: &web_sys::Navigator,
+    method: &str,
+) -> Option<(JsValue, js_sys::Function)> {
+    // Probe `navigator.clipboard` and the requested method to avoid throws outside secure contexts.
+    let clipboard = js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("clipboard"))
+        .ok()
+        .filter(|value| !value.is_undefined() && !value.is_null())?;
+    let func = js_sys::Reflect::get(&clipboard, &JsValue::from_str(method))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    Some((clipboard, func))
 }
 
 /// Maps a `navigator.clipboard.read()` rejection to a [`ClipboardReadError`].

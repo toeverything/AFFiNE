@@ -203,13 +203,25 @@ mod web_svg {
                 let get = |name| attr(tag, name).unwrap_or_default();
                 let number = |name| get(name).parse().unwrap_or(1.);
                 let path = Path2d::new_with_path_string(get("d"))?;
+                let clip_ref = super::clip_path_id(get("clip-path"));
+                let self_closing = super::is_self_closing_tag(tag);
                 match tag.split([' ', '>']).next().unwrap_or_default() {
-                    "clipPath" => clip_id = attr(tag, "id"),
+                    "clipPath" if !self_closing => clip_id = attr(tag, "id"),
                     "/clipPath" => clip_id = None,
-                    "g" => ctx.save(),
+                    "g" if !self_closing => {
+                        ctx.save();
+                        if let Some(clip) = clip_ref.and_then(|id| clips.get(&Some(id))) {
+                            ctx.clip_with_path_2d(clip);
+                        }
+                    }
                     "/g" => ctx.restore(),
                     "path" if clip_id.is_some() => _ = clips.insert(clip_id, path),
                     "path" => {
+                        let clip = clip_ref.and_then(|id| clips.get(&Some(id)));
+                        if let Some(clip) = clip {
+                            ctx.save();
+                            ctx.clip_with_path_2d(clip);
+                        }
                         let fill = attr(tag, "fill").or(root_fill).unwrap_or("#000");
                         let rule = [Nonzero, Evenodd][usize::from(get("fill-rule") == "evenodd")];
                         ctx.set_global_alpha(number("fill-opacity"));
@@ -222,16 +234,64 @@ mod web_svg {
                         ctx.set_line_cap(attr(tag, "stroke-linecap").unwrap_or("butt"));
                         ctx.set_line_join(attr(tag, "stroke-linejoin").unwrap_or("miter"));
                         (!matches!(stroke, "" | "none")).then(|| ctx.stroke_with_path(&path));
+                        if clip.is_some() {
+                            ctx.restore();
+                        }
                     }
                     _ => {}
-                }
-                let url = get("clip-path").replace("url(#", "").replace(')', "");
-                if let Some(clip) = clips.get(&Some(url.as_str())) {
-                    ctx.clip_with_path_2d(clip);
                 }
             }
             Ok(())
         });
         pixels.map_err(|_| SvgError::InvalidSize)
+    }
+}
+
+#[cfg(any(target_family = "wasm", test))]
+fn clip_path_id(clip_path: &str) -> Option<&str> {
+    let inner = clip_path
+        .trim()
+        .strip_prefix("url(")?
+        .strip_suffix(')')?
+        .trim();
+    let inner = inner
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(inner);
+    let id = inner.strip_prefix('#')?;
+    (!id.is_empty()).then_some(id)
+}
+
+#[cfg(any(target_family = "wasm", test))]
+fn is_self_closing_tag(tag: &str) -> bool {
+    tag.split('>')
+        .next()
+        .is_some_and(|head| head.trim_end().ends_with('/'))
+}
+
+#[cfg(test)]
+mod web_svg_clip_tests {
+    use super::{clip_path_id, is_self_closing_tag};
+
+    #[test]
+    fn clip_path_id_parses_url_fragments_and_rejects_empty() {
+        assert_eq!(clip_path_id("url(#clip0)"), Some("clip0"));
+        assert_eq!(clip_path_id(" url( #clip-1 ) "), Some("clip-1"));
+        assert_eq!(clip_path_id(r##"url("#quoted")"##), Some("quoted"));
+        assert_eq!(clip_path_id("url('#single')"), Some("single"));
+        assert_eq!(clip_path_id("url(#)"), None);
+        assert_eq!(clip_path_id("none"), None);
+        assert_eq!(clip_path_id(""), None);
+    }
+
+    #[test]
+    fn is_self_closing_tag_detects_empty_elements() {
+        assert!(is_self_closing_tag(r##"<g clip-path="url(#c)"/>"##));
+        assert!(is_self_closing_tag(r##"<g clip-path="url(#c)" />"##));
+        assert!(is_self_closing_tag(r##"g clip-path="url(#c)"/>"##));
+        assert!(is_self_closing_tag(r##"<clipPath id="c"/>"##));
+        assert!(!is_self_closing_tag(r##"<g clip-path="url(#c)">"##));
+        assert!(!is_self_closing_tag(r##"g clip-path="url(#c)">"##));
     }
 }
