@@ -163,12 +163,9 @@ class PasteTr {
       ...firstDelta,
     ]);
 
-    const removedFirstSnapshot = this.snapshot.content.shift();
-    removedFirstSnapshot?.children.forEach(block => {
-      this.snapshot.content.unshift(block);
-    });
-    this.pasteStartModelChildrenCount =
-      removedFirstSnapshot?.children.length ?? 0;
+    const firstChildren = this.snapshot.content.shift()?.children ?? [];
+    this.snapshot.content.unshift(...firstChildren);
+    this.pasteStartModelChildrenCount = firstChildren.length;
 
     this._updateSnapshot();
 
