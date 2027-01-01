@@ -14,7 +14,7 @@ use crate::{block_flow::FlowRect, i18n::Key, theme::Palette};
 
 use super::*;
 use dropdowns::{
-    FORMAT_MORE_MENU_WIDTH, render_align_dropdown, render_highlight_dropdown, render_more_dropdown,
+    render_align_dropdown, render_highlight_dropdown, render_more_dropdown,
     render_turn_into_dropdown,
 };
 use link_fields::{render_toolbar_link_row, render_toolbar_text_row};
@@ -202,6 +202,7 @@ impl Overlays {
             (width, height),
             viewport,
             Placement::Above,
+            scene.direction,
             TOOLBAR_CHROME_OFFSET,
             POPOVER_EDGE_MARGIN,
         );
@@ -627,24 +628,15 @@ impl Overlays {
             toolbar.submenu_scroll = 0.0;
         }
         if let Some(submenu) = active_submenu {
-            let dropdown_anchor = |button: &'static str, width: f32| {
-                let mut anchor = self.toolbar_bounds.anchor(
-                    "format",
-                    button,
-                    placed.rect,
-                    width,
-                    scene.direction,
-                );
+            let dropdown_anchor = |button: &'static str| {
+                let mut anchor = self.toolbar_bounds.anchor("format", button, placed.rect);
                 anchor.y = placed.rect.y;
                 anchor.h = placed.rect.h;
                 anchor
             };
             let sub_el = match submenu {
                 ToolbarSubmenu::TurnInto => render_turn_into_dropdown(
-                    dropdown_anchor(
-                        "turn_into",
-                        TOOLBAR_MENU_MIN_W.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(140.0)),
-                    ),
+                    dropdown_anchor("turn_into"),
                     scene,
                     current_turn_into_id,
                     &mut toolbar.submenu_scroll,
@@ -654,11 +646,9 @@ impl Overlays {
                     cx,
                 ),
                 ToolbarSubmenu::Align => render_align_dropdown(
-                    dropdown_anchor(
-                        "align",
-                        TOOLBAR_MENU_MIN_W.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(140.0)),
-                    ),
+                    dropdown_anchor("align"),
                     viewport,
+                    scene.direction,
                     locale,
                     align,
                     &mut toolbar.submenu_scroll,
@@ -668,11 +658,9 @@ impl Overlays {
                     cx,
                 ),
                 ToolbarSubmenu::Highlight => render_highlight_dropdown(
-                    dropdown_anchor(
-                        "highlight",
-                        200.0_f32.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(160.0)),
-                    ),
+                    dropdown_anchor("highlight"),
                     viewport,
+                    scene.direction,
                     locale,
                     &marks,
                     &mut self.highlight_menu_scroll,
@@ -682,12 +670,9 @@ impl Overlays {
                     cx,
                 ),
                 ToolbarSubmenu::More => render_more_dropdown(
-                    dropdown_anchor(
-                        "more",
-                        FORMAT_MORE_MENU_WIDTH
-                            .min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(140.0)),
-                    ),
+                    dropdown_anchor("more"),
                     viewport,
+                    scene.direction,
                     locale,
                     scene.screen_transform.is_none(),
                     (!show_convert && block_actions).then_some(&toolbar.selection),

@@ -973,6 +973,7 @@ mod tests {
             (PANEL_W, clamped_h),
             viewport,
             crate::overlays::Placement::BelowStart,
+            Direction::Ltr,
             4.0,
             margin,
         );

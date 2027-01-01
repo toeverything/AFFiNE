@@ -82,10 +82,15 @@ pub(super) fn render_table_view<'a>(
     let columns_w = cols.iter().map(|c| c.width).sum::<f32>();
     let total_table_w = columns_w.max(180.0) + add_col_w + 2.0 * PAD_X;
     let rule_w = total_table_w.max(ctx.width);
-    let start_x = if ctx.direction.is_rtl() && total_table_w < ctx.width {
+    let table_left = if ctx.direction.is_rtl() && total_table_w < ctx.width {
         ctx.width - PAD_X - columns_w.max(180.0) - add_col_w
     } else {
         PAD_X
+    };
+    let start_x = if ctx.direction.is_rtl() {
+        table_left + add_col_w
+    } else {
+        table_left
     };
     let axis = InlineAxis::new(ctx.direction, columns_w);
     let ordered_col_indices = axis.order_indices(cols.len());
@@ -104,12 +109,35 @@ pub(super) fn render_table_view<'a>(
                 .as_deref()
                 .is_some_and(|calc| calc != "none")
         });
-    push_header_select(ctx, start_x, y, HEADER_HEIGHT, &mut authoring_hits);
+    push_header_select(ctx, table_left, y, HEADER_HEIGHT, &mut authoring_hits);
     // 1. Table header row (`table/pc/header/styles.ts`: primary bg + 1px top/bottom hairlines).
     prims.push(DbRenderCtx::hairline(
         FlowRect::new(0.0, y, rule_w, 1.0),
         border_col,
     ));
+    if !ctx.mobile_readonly {
+        let add_col_x = if ctx.direction.is_rtl() {
+            table_left
+        } else {
+            start_x + columns_w
+        };
+        let add_col_rect = FlowRect::new(add_col_x, y, add_col_w, HEADER_HEIGHT);
+        prims.push(DatabasePrim::Icon {
+            rect: FlowRect::new(
+                add_col_rect.x + (add_col_w - 14.0) * 0.5,
+                add_col_rect.y + 10.0,
+                14.0,
+                14.0,
+            ),
+            icon: IconPaint::from_def(&ui_tokens::icons::PLUS),
+            color: ctx.palette.icon,
+        });
+        authoring_hits.push(DatabaseAuthoringHit {
+            rect: add_col_rect,
+            kind: DatabaseAuthoringHitKind::AddColumn,
+            scrolls_x: true,
+        });
+    }
     let mut col_x = start_x;
     for (slot_idx, &c_idx) in ordered_col_indices.iter().enumerate() {
         let col = &cols[c_idx];
@@ -129,10 +157,19 @@ pub(super) fn render_table_view<'a>(
                 dashed: false,
             });
         }
-        let is_last = slot_idx + 1 == ordered_col_indices.len();
-        if !is_last || !ctx.mobile_readonly {
+        let is_logical_last = if ctx.direction.is_rtl() {
+            slot_idx == 0
+        } else {
+            slot_idx + 1 == ordered_col_indices.len()
+        };
+        if !is_logical_last || !ctx.mobile_readonly {
+            let hairline_x = if ctx.direction.is_rtl() {
+                cell_rect.x
+            } else {
+                cell_rect.right() - 1.0
+            };
             prims.push(DbRenderCtx::hairline(
-                FlowRect::new(cell_rect.right() - 1.0, cell_rect.y, 1.0, HEADER_HEIGHT),
+                FlowRect::new(hairline_x, cell_rect.y, 1.0, HEADER_HEIGHT),
                 border_col,
             ));
         }
@@ -192,8 +229,13 @@ pub(super) fn render_table_view<'a>(
                 },
                 scrolls_x: true,
             });
+            let resize_x = if ctx.direction.is_rtl() {
+                cell_rect.x - 4.0
+            } else {
+                cell_rect.right() - 4.0
+            };
             authoring_hits.push(DatabaseAuthoringHit {
-                rect: FlowRect::new(cell_rect.right() - 4.0, cell_rect.y, 8.0, HEADER_HEIGHT),
+                rect: FlowRect::new(resize_x, cell_rect.y, 8.0, HEADER_HEIGHT),
                 kind: DatabaseAuthoringHitKind::ResizeColumnHandle {
                     column_id: col.id.clone(),
                     current_width_px: col.width.round() as i32,
@@ -202,24 +244,6 @@ pub(super) fn render_table_view<'a>(
             });
         }
         col_x += col.width;
-    }
-    if !ctx.mobile_readonly {
-        let add_col_rect = FlowRect::new(col_x, y, add_col_w, HEADER_HEIGHT);
-        prims.push(DatabasePrim::Icon {
-            rect: FlowRect::new(
-                add_col_rect.x + (add_col_w - 14.0) * 0.5,
-                add_col_rect.y + 10.0,
-                14.0,
-                14.0,
-            ),
-            icon: IconPaint::from_def(&ui_tokens::icons::PLUS),
-            color: ctx.palette.icon,
-        });
-        authoring_hits.push(DatabaseAuthoringHit {
-            rect: add_col_rect,
-            kind: DatabaseAuthoringHitKind::AddColumn,
-            scrolls_x: true,
-        });
     }
     prims.push(DbRenderCtx::hairline(
         FlowRect::new(0.0, y + HEADER_HEIGHT - 1.0, rule_w, 1.0),
@@ -287,9 +311,9 @@ pub(super) fn render_table_view<'a>(
                 group_col_id,
                 group_col_type,
                 group_col_name,
-                start_x,
+                table_left,
                 y,
-                (rule_w - start_x).max(1.0),
+                (rule_w - table_left).max(1.0),
                 &mut prims,
                 sticky_prim_ranges,
                 &mut hits,
@@ -314,6 +338,7 @@ pub(super) fn render_table_view<'a>(
                             .unwrap_or(&icons::TEXT),
                         focus_slot,
                         Some(bucket.key.as_str()),
+                        table_left,
                         start_x,
                         y,
                         &mut prims,
@@ -356,6 +381,7 @@ pub(super) fn render_table_view<'a>(
                     .unwrap_or(&icons::TEXT),
                 true,
                 None,
+                table_left,
                 start_x,
                 y,
                 &mut prims,
@@ -463,6 +489,7 @@ fn render_table_row<'a>(
     row_icon: &'static IconDef,
     focus_slot: bool,
     group_key: Option<&str>,
+    gutter_x: f32,
     start_x: f32,
     y: f32,
     prims: &mut Vec<DatabasePrim>,
@@ -487,6 +514,7 @@ fn render_table_row<'a>(
     push_row_select(
         ctx,
         &row.row_id,
+        gutter_x,
         start_x,
         y,
         row_w,
@@ -529,9 +557,19 @@ fn render_table_row<'a>(
                 dashed: false,
             });
         } else {
-            if slot_idx + 1 < ordered_col_indices.len() || !ctx.mobile_readonly {
+            let is_logical_last = if ctx.direction.is_rtl() {
+                slot_idx == 0
+            } else {
+                slot_idx + 1 == ordered_col_indices.len()
+            };
+            if !is_logical_last || !ctx.mobile_readonly {
+                let hairline_x = if ctx.direction.is_rtl() {
+                    cell_rect.x
+                } else {
+                    cell_rect.right() - 1.0
+                };
                 prims.push(DbRenderCtx::hairline(
-                    FlowRect::new(cell_rect.right() - 1.0, cell_rect.y, 1.0, cell_rect.h),
+                    FlowRect::new(hairline_x, cell_rect.y, 1.0, cell_rect.h),
                     border_col,
                 ));
             }
@@ -701,10 +739,15 @@ fn render_table_row<'a>(
     }
     if deferred_narrow_row_menu {
         const TRAILING_SLOT_W: f32 = 34.0;
+        let slot_x = if ctx.direction.is_rtl() {
+            start_x - TRAILING_SLOT_W
+        } else {
+            cell_x
+        };
         super::row_ops::push_trailing_touch_row_menu(
             ctx,
             &row.row_id,
-            FlowRect::new(cell_x, y, TRAILING_SLOT_W, row_h),
+            FlowRect::new(slot_x, y, TRAILING_SLOT_W, row_h),
             y + 5.0,
             prims,
             authoring_hits,
@@ -1299,6 +1342,184 @@ mod visual_tests {
                     )));
                 }
             }).unwrap();
+        });
+    }
+
+    #[test]
+    fn table_resize_handles_add_column_and_fill_handle_mirror_in_rtl() {
+        use blocksuite_playground_doc::read::DatabaseColumn;
+
+        let app = Application::with_platform(HeadlessPlatform::new(900, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let mut view = default_table_view(Locale::En);
+                view.columns = vec![
+                    DatabaseViewColumn {
+                        id: "title".into(),
+                        width: Some(200.0),
+                        hide: None,
+                        stat_calc_type: None,
+                    },
+                    DatabaseViewColumn {
+                        id: "status".into(),
+                        width: Some(150.0),
+                        hide: None,
+                        stat_calc_type: None,
+                    },
+                ];
+                let data = DatabaseData {
+                    title: RichText::default(),
+                    columns: vec![
+                        DatabaseColumn {
+                            id: "title".into(),
+                            name: "Title".into(),
+                            column_type: "title".into(),
+                            data: serde_json::Value::Null,
+                        },
+                        DatabaseColumn {
+                            id: "status".into(),
+                            name: "Status".into(),
+                            column_type: "rich-text".into(),
+                            data: serde_json::Value::Null,
+                        },
+                    ],
+                    views: vec![view],
+                    cells: BTreeMap::new(),
+                    rows: vec![DatabaseRow {
+                        row_id: "r1".into(),
+                        ..Default::default()
+                    }],
+                };
+                let mut ui_state = DatabaseUiState::default();
+                ui_state.focused_cell = Some(("r1".into(), "title".into()));
+
+                for direction in [Direction::Ltr, Direction::Rtl] {
+                    let out = layout_database_block(
+                        &data,
+                        &ui_state,
+                        700.0,
+                        PlaygroundTheme::Light,
+                        direction,
+                        Locale::En,
+                        FormFactor::Desktop,
+                        false,
+                        0,
+                        &|_| 0,
+                        &BTreeMap::new(),
+                        window,
+                    );
+                    let col_rect = |cid: &str| {
+                        out.authoring_hits
+                            .iter()
+                            .find_map(|h| match &h.kind {
+                                DatabaseAuthoringHitKind::OpenColumnMenu { column_id }
+                                    if column_id == cid =>
+                                {
+                                    Some(FlowRect::new(
+                                        h.rect.x - 4.0,
+                                        h.rect.y,
+                                        h.rect.w + 8.0,
+                                        h.rect.h,
+                                    ))
+                                }
+                                _ => None,
+                            })
+                            .expect("column header rect")
+                    };
+                    let resize_rect = |cid: &str| {
+                        out.authoring_hits
+                            .iter()
+                            .find_map(|h| match &h.kind {
+                                DatabaseAuthoringHitKind::ResizeColumnHandle {
+                                    column_id, ..
+                                } if column_id == cid => Some(h.rect),
+                                _ => None,
+                            })
+                            .expect("resize handle rect")
+                    };
+                    let add_col = out
+                        .authoring_hits
+                        .iter()
+                        .find(|h| h.kind == DatabaseAuthoringHitKind::AddColumn)
+                        .expect("AddColumn hit")
+                        .rect;
+                    let title_hdr = col_rect("title");
+                    let status_hdr = col_rect("status");
+
+                    for (cid, hdr) in [("title", title_hdr), ("status", status_hdr)] {
+                        let handle = resize_rect(cid);
+                        let expected_center = if direction.is_rtl() {
+                            hdr.x
+                        } else {
+                            hdr.right()
+                        };
+                        let handle_center = handle.x + handle.w * 0.5;
+                        assert!(
+                            (handle_center - expected_center).abs() <= 0.5,
+                            "{direction:?} {cid}: resize handle center {handle_center} != logical end {expected_center}"
+                        );
+                    }
+
+                    if direction.is_rtl() {
+                        assert!(
+                            (add_col.right() - status_hdr.x).abs() <= 0.5,
+                            "RTL '+' button {add_col:?} must sit flush left of leftmost column {status_hdr:?}"
+                        );
+                    } else {
+                        assert!(
+                            (add_col.x - status_hdr.right()).abs() <= 0.5,
+                            "LTR '+' button {add_col:?} must sit flush right of rightmost column {status_hdr:?}"
+                        );
+                    }
+
+                    let title_cell = out
+                        .authoring_hits
+                        .iter()
+                        .find_map(|h| match &h.kind {
+                            DatabaseAuthoringHitKind::EditCell {
+                                row_id, column_id, ..
+                            } if row_id == "r1" && column_id == "title" => Some(h.rect),
+                            _ => None,
+                        })
+                        .expect("title cell rect");
+                    let fill_hit = out
+                        .authoring_hits
+                        .iter()
+                        .find(|h| h.kind == DatabaseAuthoringHitKind::TableFillHandle)
+                        .expect("TableFillHandle hit")
+                        .rect;
+                    let expected_fill_cx = if direction.is_rtl() {
+                        title_cell.x
+                    } else {
+                        title_cell.right()
+                    };
+                    let hit_cx = fill_hit.x + fill_hit.w * 0.5;
+                    let hit_cy = fill_hit.y + fill_hit.h * 0.5;
+                    assert!(
+                        (hit_cx - expected_fill_cx).abs() <= 0.5
+                            && (hit_cy - title_cell.bottom()).abs() <= 0.5,
+                        "{direction:?}: fill handle hit ({hit_cx}, {hit_cy}) != ({expected_fill_cx}, {})",
+                        title_cell.bottom()
+                    );
+                    assert!(
+                        out.prims.iter().any(|p| matches!(
+                            p,
+                            DatabasePrim::Quad { rect, radius, .. }
+                                if (*radius - 5.0).abs() <= 0.5
+                                    && ((rect.x + rect.w * 0.5) - hit_cx).abs() <= 0.5
+                                    && ((rect.y + rect.h * 0.5) - hit_cy).abs() <= 0.5
+                        )),
+                        "{direction:?}: painted fill handle circle must share exact center ({hit_cx}, {hit_cy}) with hit target"
+                    );
+                }
+            })
+            .unwrap();
         });
     }
 }

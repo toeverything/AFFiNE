@@ -107,15 +107,13 @@ impl<V: OverlayHost> PickerPanel<V> {
         } else {
             Placement::BelowStart
         };
-        let mut anchor = if touch { toolbar } else { trigger };
-        if !touch && scene.direction.is_rtl() {
-            anchor.x = anchor.right() - width;
-        }
+        let anchor = if touch { toolbar } else { trigger };
         let mut rect = place_popover(
             anchor,
             (width, (fixed_h + grid_height).min(height_budget)),
             viewport,
             placement,
+            scene.direction,
             GAP,
             POPOVER_EDGE_MARGIN,
         )

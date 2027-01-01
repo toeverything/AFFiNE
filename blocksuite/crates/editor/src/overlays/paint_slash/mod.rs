@@ -108,6 +108,7 @@ impl Overlays {
             (width, height),
             viewport,
             Placement::BelowStart,
+            scene.direction,
             POPOVER_GAP,
             POPOVER_EDGE_MARGIN,
         );

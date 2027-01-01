@@ -108,7 +108,15 @@ pub(super) fn place_toolbar_rect(
     centered: bool,
 ) -> PlacedPopover {
     let place = |a: FlowRect| -> PlacedPopover {
-        let mut p = place_popover(a, bar_size, vp_rect, Placement::Above, 10.0, 10.0);
+        let mut p = place_popover(
+            a,
+            bar_size,
+            vp_rect,
+            Placement::Above,
+            ui::Direction::Ltr,
+            10.0,
+            10.0,
+        );
         if !centered {
             let max_x = (vp_rect.right() - bar_size.0 - 10.0).max(vp_rect.x + 10.0);
             p.rect.x = a.x.clamp(vp_rect.x + 10.0, max_x).round();

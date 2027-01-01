@@ -198,6 +198,20 @@ pub(crate) fn collect_table_column_rects(
     cols
 }
 
+/// Block-local x coordinate of the Table's left gutter reference edge (`table_left`),
+/// read once from the first `ToggleRowSelected` hit so row-drag hit detection, hover resolution,
+/// and grip painting share one O(1)-amortized source (left of the logical-end `+` slot in RTL).
+pub(super) fn table_gutter_x(
+    hits: &[blocksuite_editor::database::DatabaseAuthoringHit],
+) -> Option<f32> {
+    hits.iter().find_map(|h| match &h.kind {
+        blocksuite_editor::database::DatabaseAuthoringHitKind::View(
+            blocksuite_editor::database::DatabaseViewAction::ToggleRowSelected { .. },
+        ) => Some(h.rect.right()),
+        _ => None,
+    })
+}
+
 impl PlaygroundView {
     /// Start a row drag when `(local_x, local_y)` lands on a row's grip. The grip sits in the
     /// fixed left gutter of the grid, so `local_x` is unscrolled block-local x.
@@ -211,11 +225,13 @@ impl PlaygroundView {
     ) -> bool {
         let hits = self.flow.database_authoring_hits(block_id);
         let rows = collect_table_row_rects(&hits);
+        let gutter_opt = table_gutter_x(&hits);
         let Some((row_id, row_rect)) = rows.into_iter().find(|(_, r)| {
+            let gutter_ref = gutter_opt.unwrap_or(r.x);
             local_y >= r.y
                 && local_y <= r.bottom()
-                && local_x >= r.x - super::hover::GRIP_GUTTER_W
-                && local_x < r.x - blocksuite_editor::database::ROW_SELECT_GUTTER_W
+                && local_x >= gutter_ref - super::hover::GRIP_GUTTER_W
+                && local_x < gutter_ref - blocksuite_editor::database::ROW_SELECT_GUTTER_W
         }) else {
             return false;
         };

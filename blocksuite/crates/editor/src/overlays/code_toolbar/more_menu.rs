@@ -473,24 +473,23 @@ impl Overlays {
         }
 
         let preferred = if touch {
-            Placement::AboveStart
+            Placement::AboveEnd
         } else {
-            Placement::BelowStart
+            Placement::BelowEnd
         };
+        let direction = scene.direction;
         let popover = measured_popover(root, move |measured_size| {
             let trigger = trigger_source
                 .current()
                 .filter(|rect| rect_intersects(*rect, vp))?;
             let width = f32::from(measured_size.width);
             let height = f32::from(measured_size.height);
-            // Align the menu's right edge with the trigger button's right edge.
-            let mut anchor = trigger;
-            anchor.x = trigger.right() - width;
             let placed = place_popover(
-                anchor,
+                trigger,
                 (width, height),
                 vp,
                 preferred,
+                direction,
                 POPOVER_GAP,
                 POPOVER_EDGE_MARGIN,
             );

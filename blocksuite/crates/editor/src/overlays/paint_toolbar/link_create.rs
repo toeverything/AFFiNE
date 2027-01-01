@@ -68,6 +68,7 @@ impl Overlays {
             (width, LINK_CREATE_HEIGHT),
             viewport,
             Placement::Below,
+            scene.direction,
             POPOVER_OFFSET,
             POPOVER_SHIFT_PADDING,
         );

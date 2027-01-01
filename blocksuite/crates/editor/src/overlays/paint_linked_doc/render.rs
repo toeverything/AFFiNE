@@ -171,6 +171,7 @@ pub(super) fn render_linked_doc<V: OverlayHost>(
         (width, height),
         viewport,
         Placement::BelowStart,
+        scene.direction,
         POPOVER_GAP,
         POPOVER_EDGE_MARGIN,
     );

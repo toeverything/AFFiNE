@@ -328,6 +328,7 @@ fn format_toolbar(
         (width, height),
         viewport,
         Placement::Above,
+        ui::Direction::Ltr,
         TOOLBAR_CHROME_OFFSET,
         8.0,
     )
@@ -406,6 +407,7 @@ fn format_toolbar(
         (menu_width, menu_height),
         viewport,
         Placement::BelowStart,
+        ui::Direction::Ltr,
         4.0,
         8.0,
     )

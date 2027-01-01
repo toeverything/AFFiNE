@@ -117,6 +117,7 @@ fn gutter_rect(start_x: f32, y: f32, h: f32) -> FlowRect {
 pub(super) fn push_row_select(
     ctx: &DbRenderCtx<'_>,
     row_id: &str,
+    gutter_x: f32,
     start_x: f32,
     y: f32,
     row_w: f32,
@@ -137,7 +138,7 @@ pub(super) fn push_row_select(
         });
     }
     authoring_hits.push(DatabaseAuthoringHit {
-        rect: gutter_rect(start_x, y, row_h),
+        rect: gutter_rect(gutter_x, y, row_h),
         kind: DatabaseAuthoringHitKind::View(DatabaseViewAction::ToggleRowSelected {
             row_id: row_id.to_string(),
         }),

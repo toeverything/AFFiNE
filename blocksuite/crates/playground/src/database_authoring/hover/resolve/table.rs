@@ -74,13 +74,11 @@ impl PlaygroundView {
         }
 
         let row_editing = editing_row_id == Some(row_id);
+        let gutter_x = super::table_gutter_x(auth_hits).unwrap_or(row_rect.x);
         let mut op_hover = None;
         let mut cursor = CursorStyle::Arrow;
         if !row_editing {
-            if !readonly
-                && lx >= row_rect.x - GRIP_GUTTER_W
-                && lx < row_rect.x - ROW_SELECT_GUTTER_W
-            {
+            if !readonly && lx >= gutter_x - GRIP_GUTTER_W && lx < gutter_x - ROW_SELECT_GUTTER_W {
                 op_hover = Some(RowOpHover::Grip);
                 cursor = CursorStyle::OpenHand;
             } else if let Some(tr) = title_rect {
@@ -150,8 +148,10 @@ fn table_row_at(
     sx: f32,
     ly: f32,
 ) -> Option<(&str, FlowRect)> {
+    let gutter_opt = super::table_gutter_x(hits);
     let holds = |band: &FlowRect| {
-        ly >= band.y && ly <= band.bottom() && lx >= band.x - GRIP_GUTTER_W && sx <= band.right()
+        let gutter_x = gutter_opt.unwrap_or(band.x);
+        ly >= band.y && ly <= band.bottom() && lx >= gutter_x - GRIP_GUTTER_W && sx <= band.right()
     };
     let unordered = || {
         collect_table_row_rects(hits)

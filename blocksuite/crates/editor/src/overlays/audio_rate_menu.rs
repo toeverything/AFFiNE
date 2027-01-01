@@ -51,6 +51,7 @@ impl Overlays {
             (MENU_MIN_WIDTH, menu_h),
             viewport,
             Placement::BelowStart,
+            scene.direction,
             4.0,
             POPOVER_EDGE_MARGIN,
         );

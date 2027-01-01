@@ -295,7 +295,9 @@ pub(super) fn push_fill_handle(
         && cell.x < 8.0 + frozen_width
         && cell.right() <= 8.0 + frozen_width + 1.0;
     // Keep the full ring inside the frozen clip when the focused cell sits in the frozen column.
-    let cx = if is_frozen {
+    let cx = if ctx.direction.is_rtl() {
+        cell.x
+    } else if is_frozen {
         (cell.right() - size * 0.5).max(cell.x + size * 0.5)
     } else {
         cell.right()

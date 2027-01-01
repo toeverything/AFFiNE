@@ -151,22 +151,27 @@ impl PlaygroundView {
                 ref block_id,
                 ref column_id,
                 start_x,
+                start_scroll_x,
                 start_width,
                 min_width,
             } => {
                 if let Some((local_x, _)) =
                     self.database_block_local_coords(block_id, pos_x, pos_y, window)
                 {
-                    let code_scroll = self
-                        .active_overlay_target()
-                        .and_then(|(_, l, _)| l.block(block_id).and_then(|b| b.body.code_scroll));
-                    let scroll_x = self.database_block_scroll_x(block_id, code_scroll);
-                    let frozen = self.flow.database_authoring_hits(block_id).iter().any(|hit| {
-                        !hit.scrolls_x && matches!(&hit.kind,
-                            DatabaseAuthoringHitKind::ResizeColumnHandle { column_id: id, .. } if id == column_id)
-                    });
-                    let cur_x = if frozen { local_x } else { local_x + scroll_x };
-                    let next_w = (start_width + (cur_x - start_x)).max(min_width).round() as i32;
+                    let is_rtl = window.layout_direction().is_rtl();
+                    let delta = if is_rtl {
+                        start_x - local_x
+                    } else {
+                        local_x - start_x
+                    };
+                    let next_w = (start_width + delta).max(min_width).round() as i32;
+                    if is_rtl && let Some(start_scroll) = start_scroll_x {
+                        // Clamp at 0.0 (symmetric with LTR clamping at `max_scroll` when narrowing
+                        // a column while scrolled to the far end of an overflow container).
+                        let actual_delta = next_w as f32 - start_width;
+                        self.overlays
+                            .set_code_scroll_x(block_id, (start_scroll + actual_delta).max(0.0));
+                    }
                     match &mut self
                         .flow
                         .database_state
@@ -360,6 +365,14 @@ impl PlaygroundView {
             return false;
         };
         if self.is_database_write_readonly() {
+            if let DatabaseDragState::ColumnResize {
+                block_id,
+                start_scroll_x: Some(sx),
+                ..
+            } = drag
+            {
+                self.overlays.set_code_scroll_x(&block_id, sx);
+            }
             self.dismiss_all_database_authoring(None, cx);
             return false;
         }
@@ -1359,5 +1372,395 @@ mod tests {
                 "same-partition visible drag must preserve hidden partition order"
             );
         });
+    }
+
+    #[test]
+    fn table_column_resize_drag_inverts_delta_in_rtl_and_commits_width() {
+        use blocksuite_editor::database::DatabaseAuthoringHitKind;
+
+        for (dir, drag_dx, expected_delta) in [
+            (ui::Direction::Ltr, 40.0_f32, 40.0_f32),
+            (ui::Direction::Ltr, -30.0_f32, -30.0_f32),
+            (ui::Direction::Rtl, -40.0_f32, 40.0_f32),
+            (ui::Direction::Rtl, 30.0_f32, -30.0_f32),
+        ] {
+            let f = Fixture::open(PlaygroundTheme::Light);
+            f.update(|_, w, cx| {
+                w.set_root_layout_direction(dir);
+                cx.notify();
+            });
+            f.tick();
+
+            let db = f.db.clone();
+            let (col_id, start_w, handle_screen) = f.update(|v, w, _| {
+                let hit = v
+                    .flow
+                    .database_authoring_hits(&db)
+                    .iter()
+                    .find(|h| {
+                        matches!(
+                            &h.kind,
+                            DatabaseAuthoringHitKind::ResizeColumnHandle { column_id, .. }
+                                if column_id == "col-status"
+                        )
+                    })
+                    .expect("col-status resize handle")
+                    .clone();
+                let DatabaseAuthoringHitKind::ResizeColumnHandle {
+                    column_id,
+                    current_width_px,
+                } = hit.kind
+                else {
+                    unreachable!()
+                };
+                let screen = v
+                    .database_local_rect_to_screen(&db, hit.rect, hit.scrolls_x, w)
+                    .expect("screen rect for resize handle");
+                (
+                    column_id,
+                    current_width_px,
+                    (screen.x + screen.w * 0.5, screen.y + screen.h * 0.5),
+                )
+            });
+
+            mouse_down(&f.hw, handle_screen.0, handle_screen.1);
+            mouse_move(&f.hw, handle_screen.0 + drag_dx, handle_screen.1, true);
+            f.tick();
+
+            let preview_w = f.update(|v, _, _| {
+                v.flow
+                    .database_state
+                    .ui_state(&db)
+                    .and_then(|s| s.authoring.column_resize.as_ref())
+                    .map(|r| r.preview_width_px)
+            });
+            let expected_w = (start_w as f32 + expected_delta).max(100.0).round() as i32;
+            assert_eq!(
+                preview_w,
+                Some(expected_w),
+                "{dir:?} drag_dx={drag_dx}: preview width mismatch"
+            );
+
+            mouse_up(&f.hw, handle_screen.0 + drag_dx, handle_screen.1);
+            f.tick();
+
+            let committed_w = f.update(|v, _, _| {
+                let data = v.database_data(&db).expect("db data");
+                let view = data.views.first().expect("table view");
+                view.columns
+                    .iter()
+                    .find(|c| c.id == col_id)
+                    .and_then(|c| c.width)
+                    .map(|w| w.round() as i32)
+            });
+            assert_eq!(
+                committed_w,
+                Some(expected_w),
+                "{dir:?} drag_dx={drag_dx}: committed width mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn table_column_resize_rtl_overflow_continuous_drag_tracks_pointer_without_oscillation() {
+        use blocksuite_editor::database::DatabaseAuthoringHitKind;
+
+        for explicit_scroll in [None, Some(60.0_f32)] {
+            let f = Fixture::open(PlaygroundTheme::Light);
+            f.update(|v, w, cx| {
+                w.set_root_layout_direction(ui::Direction::Rtl);
+                if let Some(sx) = explicit_scroll {
+                    v.overlays.set_code_scroll_x(&f.db, sx);
+                }
+                cx.notify();
+            });
+            f.tick();
+
+            let db = f.db.clone();
+            let (start_w, handle_screen) = f.update(|v, w, _| {
+                let hit = v
+                    .flow
+                    .database_authoring_hits(&db)
+                    .iter()
+                    .find(|h| {
+                        matches!(
+                            &h.kind,
+                            DatabaseAuthoringHitKind::ResizeColumnHandle { column_id, .. }
+                                if column_id == "col-status"
+                        )
+                    })
+                    .expect("col-status resize handle")
+                    .clone();
+                let DatabaseAuthoringHitKind::ResizeColumnHandle {
+                    current_width_px, ..
+                } = hit.kind
+                else {
+                    unreachable!()
+                };
+                let sr = v
+                    .database_local_rect_to_screen(&db, hit.rect, hit.scrolls_x, w)
+                    .expect("screen rect");
+                (current_width_px, (sr.x + sr.w * 0.5, sr.y + sr.h * 0.5))
+            });
+
+            mouse_down(&f.hw, handle_screen.0, handle_screen.1);
+            for step in [40.0_f32, 41.0, 42.0, 43.0] {
+                let target_x = handle_screen.0 - step;
+                mouse_move(&f.hw, target_x, handle_screen.1, true);
+                f.tick();
+                let (preview_w, live_handle_x) = f.update(|v, w, _| {
+                    let pw = v
+                        .flow
+                        .database_state
+                        .ui_state(&db)
+                        .and_then(|s| s.authoring.column_resize.as_ref())
+                        .map(|r| r.preview_width_px);
+                    let hx = v
+                        .flow
+                        .database_authoring_hits(&db)
+                        .iter()
+                        .find(|h| {
+                            matches!(
+                                &h.kind,
+                                DatabaseAuthoringHitKind::ResizeColumnHandle { column_id, .. }
+                                    if column_id == "col-status"
+                            )
+                        })
+                        .and_then(|h| v.database_local_rect_to_screen(&db, h.rect, h.scrolls_x, w))
+                        .map(|sr| sr.x + sr.w * 0.5);
+                    (pw, hx)
+                });
+                let expected_w = start_w + step as i32;
+                assert_eq!(
+                    preview_w,
+                    Some(expected_w),
+                    "explicit_scroll={explicit_scroll:?} step={step}: must not oscillate"
+                );
+                let hx = live_handle_x.expect("live handle screen x");
+                assert!(
+                    (hx - target_x).abs() <= 1.5,
+                    "explicit_scroll={explicit_scroll:?} step={step}: handle {hx} drifted from pointer {target_x}"
+                );
+            }
+            mouse_up(&f.hw, handle_screen.0 - 43.0, handle_screen.1);
+            f.tick();
+            let committed_w = f.update(|v, _, _| {
+                v.database_data(&db)
+                    .unwrap()
+                    .views
+                    .first()
+                    .unwrap()
+                    .columns
+                    .iter()
+                    .find(|c| c.id == "col-status")
+                    .and_then(|c| c.width)
+                    .map(|w| w.round() as i32)
+            });
+            assert_eq!(
+                committed_w,
+                Some(start_w + 43),
+                "explicit_scroll={explicit_scroll:?}: committed width must be start_w + 43"
+            );
+        }
+    }
+
+    #[test]
+    fn rtl_table_row_grip_header_indicator_and_resize_add_border_align() {
+        use crate::database_authoring::{
+            DatabaseDragState,
+            hover::{DatabaseHoverTargetKind, GRIP_GUTTER_W, RowOpHover},
+        };
+        use blocksuite_editor::database::{
+            DatabaseAuthoringHitKind, DatabaseViewAction, ROW_SELECT_GUTTER_W,
+        };
+
+        // 1. RTL row grip hover, painted handle, and drag start all share table_left (even with
+        //    leftmost column `col-done` being a checkbox column).
+        let f = Fixture::open(PlaygroundTheme::Light);
+        f.update(|v, w, cx| {
+            w.set_root_layout_direction(ui::Direction::Rtl);
+            // Scroll to 0 so leftmost `col-done` checkbox and `+` slot are visible.
+            v.overlays.set_code_scroll_x(&f.db, 0.0);
+            cx.notify();
+        });
+        f.tick();
+        let db = f.db.clone();
+        let (grip_pt, expected_handle_x) = f.update(|v, w, _| {
+            let hit = v
+                .flow
+                .database_authoring_hits(&db)
+                .iter()
+                .find(|h| {
+                    matches!(
+                        &h.kind,
+                        DatabaseAuthoringHitKind::View(
+                            DatabaseViewAction::ToggleRowSelected { .. }
+                        )
+                    )
+                })
+                .expect("ToggleRowSelected hit")
+                .clone();
+            let gutter_x = hit.rect.right();
+            let local_grip = blocksuite_editor::block_flow::FlowRect::new(
+                gutter_x - GRIP_GUTTER_W,
+                hit.rect.y,
+                GRIP_GUTTER_W - ROW_SELECT_GUTTER_W,
+                hit.rect.h,
+            );
+            let sr = v
+                .database_local_rect_to_screen(&db, local_grip, false, w)
+                .expect("grip screen rect");
+            ((sr.x + sr.w * 0.5, sr.y + sr.h * 0.5), sr.x)
+        });
+        mouse_move(&f.hw, grip_pt.0, grip_pt.1, false);
+        f.tick();
+        f.update(|v, w, _| {
+            let target = v
+                .database_hover
+                .target
+                .as_ref()
+                .expect("hover target on RTL grip");
+            assert!(
+                matches!(
+                    target,
+                    DatabaseHoverTargetKind::TableRow {
+                        op_hover: Some(RowOpHover::Grip),
+                        ..
+                    }
+                ),
+                "expected RowOpHover::Grip at table_left gutter, got {target:?}"
+            );
+            let snap = w.frame_snapshot();
+            let handle = snap
+                .elements
+                .get("overlay.table_row_drag_handle")
+                .expect("painted overlay.table_row_drag_handle");
+            assert!(
+                (handle.bounds.x - expected_handle_x).abs() <= 1.5,
+                "painted drag handle x={} != table_left gutter x={expected_handle_x}",
+                handle.bounds.x
+            );
+        });
+        mouse_down(&f.hw, grip_pt.0, grip_pt.1);
+        f.tick();
+        f.update(|v, _, _| {
+            assert!(
+                matches!(
+                    v.database_drag,
+                    Some(DatabaseDragState::TableRowReorder { .. })
+                ),
+                "press on RTL table_left grip must start TableRowReorder"
+            );
+        });
+        mouse_up(&f.hw, grip_pt.0, grip_pt.1);
+        f.tick();
+
+        // 2. RTL TableHeader hover paints the 3 px resize grip on the physical left edge.
+        let hdr_pt = f.update(|v, w, _| {
+            let hit = v
+                .flow
+                .database_authoring_hits(&db)
+                .iter()
+                .find(|h| {
+                    matches!(
+                        &h.kind,
+                        DatabaseAuthoringHitKind::OpenColumnMenu { column_id }
+                            if column_id == "col-status"
+                    )
+                })
+                .expect("col-status header")
+                .clone();
+            let sr = v
+                .database_local_rect_to_screen(&db, hit.rect, hit.scrolls_x, w)
+                .expect("header screen rect");
+            (sr.x + sr.w * 0.5, sr.y + sr.h * 0.5)
+        });
+        mouse_move(&f.hw, hdr_pt.0, hdr_pt.1, false);
+        f.tick();
+        f.update(|_, w, _| {
+            let snap = w.frame_snapshot();
+            let hdr = snap
+                .elements
+                .get("overlay.table_header_hover")
+                .expect("overlay.table_header_hover")
+                .bounds;
+            let scale = w.scale_factor();
+            let scene = w.rendered_scene();
+            let has_left_grip = scene.quads.iter().any(|q| {
+                let qw = q.bounds.size.width.0 / scale;
+                let qx = q.bounds.origin.x.0 / scale;
+                let qy = q.bounds.origin.y.0 / scale;
+                (qw - 3.0).abs() <= 0.5
+                    && qy >= hdr.y
+                    && qy <= hdr.y + hdr.height
+                    && (qx - (hdr.x + 3.0)).abs() <= 1.0
+            });
+            assert!(
+                has_left_grip,
+                "RTL TableHeader hover must paint 3px resize grip at physical left edge of {hdr:?}"
+            );
+        });
+
+        // 3. ResizeColumnHandle beats AddColumn on their 4 px border overlap (both hover & click).
+        for dir in [ui::Direction::Ltr, ui::Direction::Rtl] {
+            let f2 = Fixture::open(PlaygroundTheme::Light);
+            f2.update(|v, w, cx| {
+                w.set_root_layout_direction(dir);
+                v.overlays
+                    .set_code_scroll_x(&f2.db, if dir.is_rtl() { 0.0 } else { 400.0 });
+                cx.notify();
+            });
+            f2.tick();
+            let db2 = f2.db.clone();
+            let overlap_pt = f2.update(|v, w, _| {
+                let add = v
+                    .flow
+                    .database_authoring_hits(&db2)
+                    .iter()
+                    .find(|h| h.kind == DatabaseAuthoringHitKind::AddColumn)
+                    .expect("AddColumn hit")
+                    .clone();
+                // 2 px inside AddColumn adjacent to the logical-last column's resize handle.
+                let overlap_x = if dir.is_rtl() {
+                    add.rect.right() - 2.0
+                } else {
+                    add.rect.x + 2.0
+                };
+                let sr = v
+                    .database_local_rect_to_screen(
+                        &db2,
+                        blocksuite_editor::block_flow::FlowRect::new(
+                            overlap_x, add.rect.y, 1.0, add.rect.h,
+                        ),
+                        add.scrolls_x,
+                        w,
+                    )
+                    .expect("overlap screen rect");
+                (sr.x, sr.y + sr.h * 0.5)
+            });
+            mouse_move(&f2.hw, overlap_pt.0, overlap_pt.1, false);
+            f2.tick();
+            f2.update(|v, _, _| {
+                assert!(
+                    matches!(
+                        v.database_hover.target.as_ref(),
+                        Some(DatabaseHoverTargetKind::TableResizeHandle { .. })
+                    ),
+                    "{dir:?}: hover on 4px border overlap must resolve to TableResizeHandle"
+                );
+            });
+            mouse_down(&f2.hw, overlap_pt.0, overlap_pt.1);
+            f2.tick();
+            f2.update(|v, _, _| {
+                assert!(
+                    matches!(
+                        v.database_drag,
+                        Some(DatabaseDragState::ColumnResize { .. })
+                    ),
+                    "{dir:?}: click on 4px border overlap must start ColumnResize"
+                );
+            });
+            mouse_up(&f2.hw, overlap_pt.0, overlap_pt.1);
+        }
     }
 }

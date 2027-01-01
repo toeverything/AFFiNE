@@ -486,6 +486,7 @@ impl Overlays {
             (width, height),
             viewport,
             Placement::AboveStart,
+            scene.direction,
             CARD_EDIT_OFFSET,
             POPOVER_EDGE_MARGIN,
         );

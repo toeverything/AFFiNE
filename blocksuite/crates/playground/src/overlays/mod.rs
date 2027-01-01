@@ -988,7 +988,15 @@ mod tests {
     fn popovers_flip_at_the_top_bar_and_the_bottom_edge_and_stay_inside_the_window() {
         let viewport = FlowRect::new(0.0, TOPBAR_HEIGHT, 1280.0, 800.0 - TOPBAR_HEIGHT);
         let place = |anchor: FlowRect, size: (f32, f32), preferred: Placement| {
-            place_popover(anchor, size, viewport, preferred, 8.0, 8.0)
+            place_popover(
+                anchor,
+                size,
+                viewport,
+                preferred,
+                ui::Direction::Ltr,
+                8.0,
+                8.0,
+            )
         };
 
         // Room on the preferred side: above and centered, below and left-aligned.
@@ -1077,6 +1085,7 @@ mod tests {
             (287.0, 36.0),
             FlowRect::new(0.0, TOPBAR_HEIGHT, 320.0, 800.0 - TOPBAR_HEIGHT),
             Placement::Above,
+            ui::Direction::Ltr,
             8.0,
             8.0,
         );

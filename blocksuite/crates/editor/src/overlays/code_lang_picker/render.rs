@@ -154,6 +154,7 @@ impl Overlays {
             (width, panel_h),
             viewport,
             Placement::BelowStart,
+            scene.direction,
             PICKER_ANCHOR_OFFSET,
             PICKER_EDGE_PAD,
         );

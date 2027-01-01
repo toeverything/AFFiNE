@@ -196,7 +196,17 @@ impl PlaygroundView {
             }
         }
         if keep_block.is_none() {
-            changed |= self.database_drag.take().is_some();
+            if let Some(drag) = self.database_drag.take() {
+                if let DatabaseDragState::ColumnResize {
+                    block_id,
+                    start_scroll_x: Some(sx),
+                    ..
+                } = drag
+                {
+                    self.overlays.set_code_scroll_x(&block_id, sx);
+                }
+                changed = true;
+            }
             changed |= self.database_settle.take().is_some();
             changed |= self.clear_database_hover_fields();
         }
@@ -453,7 +463,8 @@ impl PlaygroundView {
                 self.database_drag = Some(DatabaseDragState::ColumnResize {
                     block_id: block_id.to_string(),
                     column_id: column_id.clone(),
-                    start_x: click_x,
+                    start_x: local_x,
+                    start_scroll_x: self.overlays.explicit_code_scroll_x(block_id),
                     start_width: *current_width_px as f32,
                     min_width,
                 });

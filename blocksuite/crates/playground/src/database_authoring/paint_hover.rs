@@ -144,30 +144,46 @@ impl PlaygroundView {
                 }
             }
             DatabaseHoverTargetKind::TableHeader { rect, .. } => {
-                if let Some(sr) = self.database_clipped_local_rect_to_screen(
-                    block_id,
-                    *rect,
-                    self.table_rect_scrolls(block_id, *rect),
-                    window,
-                ) && visible(sr)
+                let scrolls = self.table_rect_scrolls(block_id, *rect);
+                if let Some(sr) =
+                    self.database_clipped_local_rect_to_screen(block_id, *rect, scrolls, window)
+                    && visible(sr)
                 {
                     out.push(
                         paint_hover_fill(sr, 0.0, palette.hover)
                             .snapshot(ui::snap_id!("overlay.table_header_hover"), None)
                             .into_any_element(),
                     );
-                    // Right-edge `.control-r` 4 px × 32 % resize grip bar.
-                    let grip_h = (sr.h * 0.45).clamp(10.0 * scale, 16.0 * scale);
-                    let grip = FlowRect::new(
-                        (sr.right() - 6.0 * scale).max(sr.x),
-                        sr.y + (sr.h - grip_h) * 0.5,
-                        3.0 * scale,
-                        grip_h,
-                    );
-                    out.push(
-                        paint_hover_fill(grip, 1.5 * scale, palette.placeholder.opacity(0.75))
-                            .into_any_element(),
-                    );
+                    // Logical-end `.control-r` 4 px × 32 % resize grip bar; hide when the
+                    // logical-end edge is clipped outside the horizontal scroll viewport.
+                    let is_rtl = window.layout_direction().is_rtl();
+                    let end_visible = self
+                        .database_local_rect_to_screen(block_id, *rect, scrolls, window)
+                        .is_some_and(|raw| {
+                            if is_rtl {
+                                (sr.x - raw.x).abs() < 1.0
+                            } else {
+                                (sr.right() - raw.right()).abs() < 1.0
+                            }
+                        });
+                    if end_visible {
+                        let grip_h = (sr.h * 0.45).clamp(10.0 * scale, 16.0 * scale);
+                        let grip_x = if is_rtl {
+                            sr.x + 3.0 * scale
+                        } else {
+                            (sr.right() - 6.0 * scale).max(sr.x)
+                        };
+                        let grip = FlowRect::new(
+                            grip_x,
+                            sr.y + (sr.h - grip_h) * 0.5,
+                            3.0 * scale,
+                            grip_h,
+                        );
+                        out.push(
+                            paint_hover_fill(grip, 1.5 * scale, palette.placeholder.opacity(0.75))
+                                .into_any_element(),
+                        );
+                    }
                 }
             }
             DatabaseHoverTargetKind::TableResizeHandle { column_id, .. } => {
@@ -184,8 +200,11 @@ impl PlaygroundView {
                 ..
             } => {
                 // 1. Left-gutter JS `4×12` vertical bar grip (replaces Edgeless 6-dot pill).
+                let gutter_x =
+                    super::dnd_table::table_gutter_x(self.flow.database_authoring_hits(block_id))
+                        .unwrap_or(row_rect.x);
                 let handle_local = FlowRect::new(
-                    row_rect.x - GRIP_GUTTER_W,
+                    gutter_x - GRIP_GUTTER_W,
                     row_rect.y + ((row_rect.h - 12.0) * 0.5).max(2.0) - 4.0,
                     GRIP_GUTTER_W - ROW_SELECT_GUTTER_W - 2.0,
                     20.0,

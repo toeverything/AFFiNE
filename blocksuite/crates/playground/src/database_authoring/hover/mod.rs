@@ -10,7 +10,7 @@ use ui::{Context, CursorStyle, Window};
 
 use crate::{PlaygroundMode, PlaygroundView};
 
-use super::dnd_table::collect_table_row_rects;
+use super::dnd_table::{collect_table_row_rects, table_gutter_x};
 
 mod resolve;
 

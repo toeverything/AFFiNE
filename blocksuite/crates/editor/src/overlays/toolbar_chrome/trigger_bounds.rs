@@ -69,26 +69,20 @@ impl ToolbarBounds {
         bar: &'static str,
         button: &'static str,
         rect: FlowRect,
-        width: f32,
-        direction: ui::Direction,
     ) -> FlowRect {
         let measured = self
             .elements
             .get(bar)
             .and_then(|b| b.get())
             .zip(self.elements.get(button).and_then(|b| b.get()));
-        let mut anchor = measured.map_or(rect, |(root, child)| {
+        measured.map_or(rect, |(root, child)| {
             // The probe fills the inside of the toolbar's symmetric border.
             // Its center coincides with the center of the placed outer box.
             child.translated(
                 (rect.x - root.x) + (rect.w - root.w) * 0.5,
                 (rect.y - root.y) + (rect.h - root.h) * 0.5,
             )
-        });
-        if direction.is_rtl() {
-            anchor.x = anchor.right() - width;
-        }
-        anchor
+        })
     }
 }
 
@@ -418,5 +412,39 @@ mod tests {
             (outside.w - 20.0).abs() <= 1.0,
             "second RTL trigger must be clipped by window.content_mask() to ~20px, got {outside:?}"
         );
+    }
+
+    #[test]
+    fn toolbar_bounds_anchor_does_not_double_flip_with_place_popover_in_rtl() {
+        let mut tb = ToolbarBounds::default();
+        let bar_rect = FlowRect::new(300.0, 200.0, 240.0, 36.0);
+        let btn_rect = FlowRect::new(480.0, 204.0, 44.0, 28.0);
+        tb.elements
+            .insert("format", Rc::new(Cell::new(Some(bar_rect))));
+        tb.elements
+            .insert("more", Rc::new(Cell::new(Some(btn_rect))));
+        let anchor = tb.anchor("format", "more", bar_rect);
+        assert_eq!(anchor, btn_rect);
+
+        let viewport = FlowRect::new(0.0, 0.0, 1280.0, 800.0);
+        let menu_w = 180.0;
+        for (dir, expected_x) in [
+            (ui::Direction::Ltr, btn_rect.x),
+            (ui::Direction::Rtl, btn_rect.right() - menu_w),
+        ] {
+            let placed = crate::overlays::place_popover(
+                anchor,
+                (menu_w, 120.0),
+                viewport,
+                crate::overlays::Placement::BelowStart,
+                dir,
+                4.0,
+                8.0,
+            );
+            assert_eq!(
+                placed.rect.x, expected_x,
+                "{dir:?}: ToolbarBounds::anchor + place_popover must align once without double flip"
+            );
+        }
     }
 }

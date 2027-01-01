@@ -172,6 +172,7 @@ pub(in crate::overlays) fn render_linked_doc_date_picker<V: OverlayHost>(
         (w, h),
         scene.popover_viewport(),
         Placement::BelowStart,
+        scene.direction,
         POPOVER_GAP,
         POPOVER_EDGE_MARGIN,
     );

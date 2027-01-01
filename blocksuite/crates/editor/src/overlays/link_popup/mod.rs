@@ -414,6 +414,7 @@ impl Overlays {
             (width, height),
             viewport,
             Placement::Above,
+            scene.direction,
             TOOLBAR_CHROME_OFFSET,
             POPOVER_EDGE_MARGIN,
         )

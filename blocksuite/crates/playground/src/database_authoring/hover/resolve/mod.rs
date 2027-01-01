@@ -17,7 +17,7 @@ use crate::{PlaygroundMode, PlaygroundView};
 use super::{
     CardOpHover, GRIP_GUTTER_W, HoverTargetRef, KanbanLaneOpHover, RowOpHover,
     calendar_day_new_row_rect, collect_table_row_rects, kanban_card_ops_rects, link_cell_edit_rect,
-    table_row_ops_rects,
+    table_gutter_x, table_row_ops_rects,
 };
 
 #[derive(Clone, Copy)]
@@ -290,6 +290,30 @@ impl PlaygroundView {
             return;
         }
 
+        // 3. Table column resize handle takes precedence over `+` AddColumn on their 4 px border overlap.
+        if !readonly
+            && let Some(hit) = auth_hits.iter().find(|h| {
+                matches!(h.kind, DatabaseAuthoringHitKind::ResizeColumnHandle { .. })
+                    && (!h.scrolls_x || in_scroll_area)
+                    && h.rect.contains(if h.scrolls_x { sx } else { lx }, ly)
+            })
+            && let DatabaseAuthoringHitKind::ResizeColumnHandle { column_id, .. } = &hit.kind
+        {
+            if self.database_hover.store(
+                Some(block_id),
+                Some(HoverTargetRef::TableResizeHandle {
+                    column_id,
+                    rect: hit.rect,
+                }),
+                Some(CursorStyle::ResizeLeftRight),
+                hover_revs,
+                camera_key,
+            ) {
+                cx.notify();
+            }
+            return;
+        }
+
         if let Some(hit) = auth_hits.iter().rev().find(|h| {
             let tx = if h.scrolls_x { sx } else { lx };
             (!h.scrolls_x || in_scroll_area)
@@ -338,29 +362,7 @@ impl PlaygroundView {
             return;
         }
 
-        // 4. Table column resize handle & column header hover.
-        if !readonly
-            && let Some(hit) = auth_hits.iter().find(|h| {
-                matches!(h.kind, DatabaseAuthoringHitKind::ResizeColumnHandle { .. })
-                    && (!h.scrolls_x || in_scroll_area)
-                    && h.rect.contains(if h.scrolls_x { sx } else { lx }, ly)
-            })
-            && let DatabaseAuthoringHitKind::ResizeColumnHandle { column_id, .. } = &hit.kind
-        {
-            if self.database_hover.store(
-                Some(block_id),
-                Some(HoverTargetRef::TableResizeHandle {
-                    column_id,
-                    rect: hit.rect,
-                }),
-                Some(CursorStyle::ResizeLeftRight),
-                hover_revs,
-                camera_key,
-            ) {
-                cx.notify();
-            }
-            return;
-        }
+        // 4. Table column header hover.
 
         if !readonly
             && let Some((col_id, col_rect)) = auth_hits

@@ -440,15 +440,12 @@ pub(crate) fn mount_measured_dropdown(
             .filter(|rect| rect_intersects(*rect, viewport))?;
         let width = f32::from(measured_size.width);
         let height = f32::from(measured_size.height);
-        let mut anchor = trigger_rect;
-        if direction.is_rtl() {
-            anchor.x = trigger_rect.right() - width;
-        }
         let placed = place_popover(
-            anchor,
+            trigger_rect,
             (width, height),
             viewport,
             Placement::BelowStart,
+            direction,
             4.0,
             POPOVER_EDGE_MARGIN,
         );
@@ -696,6 +693,7 @@ pub fn render_toolbar_tooltip(
         (est_w, h),
         viewport,
         Placement::Above,
+        ui::Direction::Ltr,
         TOOLTIP_OFFSET,
         POPOVER_EDGE_MARGIN,
     );

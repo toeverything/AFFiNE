@@ -250,6 +250,7 @@ impl Overlays {
             (width, height),
             viewport,
             placement,
+            scene.direction,
             POPOVER_GAP,
             POPOVER_EDGE_MARGIN,
         );

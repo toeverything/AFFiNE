@@ -75,6 +75,7 @@ pub(super) fn place_toolbar_popover(
         size,
         FlowRect::new(0.0, 0.0, viewport.0, viewport.1),
         placement,
+        ui::Direction::Ltr,
         8.0,
         10.0,
     )

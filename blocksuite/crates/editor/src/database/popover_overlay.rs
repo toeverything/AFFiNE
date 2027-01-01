@@ -226,6 +226,7 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
+            direction,
             POPOVER_GAP,
             POPOVER_MARGIN,
         )
@@ -267,6 +268,7 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
+            direction,
             POPOVER_GAP,
             POPOVER_MARGIN,
         );
@@ -309,6 +311,7 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
+            direction,
             POPOVER_GAP,
             POPOVER_MARGIN,
         );
@@ -381,6 +384,7 @@ pub fn layout_database_popover_overlay(
             (w, h),
             viewport,
             Placement::BelowStart,
+            direction,
             POPOVER_GAP,
             POPOVER_MARGIN,
         );
@@ -457,6 +461,7 @@ pub fn layout_database_popover_overlay(
             size,
             viewport,
             Placement::BelowStart,
+            direction,
             POPOVER_GAP,
             POPOVER_MARGIN,
         );

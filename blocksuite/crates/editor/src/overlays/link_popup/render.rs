@@ -92,28 +92,12 @@ impl Overlays {
             .measure("link", view_open || more_open || open_menu_open);
         let more_btn_measure = self.toolbar_bounds.measure("link-popup-more", more_open);
         let view_anchor = if view_open {
-            precomputed_rect.map(|rect| {
-                self.toolbar_bounds.anchor(
-                    "link",
-                    "link-popup-view",
-                    rect,
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                )
-            })
+            precomputed_rect.map(|rect| self.toolbar_bounds.anchor("link", "link-popup-view", rect))
         } else {
             None
         };
         let more_anchor = if more_open {
-            precomputed_rect.map(|rect| {
-                self.toolbar_bounds.anchor(
-                    "link",
-                    "link-popup-more",
-                    rect,
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                )
-            })
+            precomputed_rect.map(|rect| self.toolbar_bounds.anchor("link", "link-popup-more", rect))
         } else {
             None
         };
@@ -413,6 +397,7 @@ impl Overlays {
                 (TOOLBAR_MENU_MIN_W, menu_h),
                 vp,
                 Placement::BelowStart,
+                scene.direction,
                 4.0,
                 POPOVER_EDGE_MARGIN,
             );
@@ -450,6 +435,7 @@ impl Overlays {
                 (TOOLBAR_MENU_MIN_W, menu_h),
                 vp,
                 Placement::BelowStart,
+                scene.direction,
                 4.0,
                 POPOVER_EDGE_MARGIN,
             );
@@ -666,13 +652,7 @@ mod tests {
                     BlockToolbarSubmenu::LinkPopupMore => ("link-popup-more", 1.0),
                     _ => unreachable!(),
                 };
-                let anchor = overlays.toolbar_bounds.anchor(
-                    "link",
-                    anchor_key,
-                    rect,
-                    TOOLBAR_MENU_MIN_W,
-                    scene.direction,
-                );
+                let anchor = overlays.toolbar_bounds.anchor("link", anchor_key, rect);
                 let menu_h = (2.0 * (MENU_PADDING + TOOLBAR_CHROME_BORDER)
                     + row_count * MENU_ROW_HEIGHT)
                     .round();
@@ -682,6 +662,7 @@ mod tests {
                         (TOOLBAR_MENU_MIN_W, menu_h),
                         scene.popover_viewport(),
                         Placement::BelowStart,
+                        scene.direction,
                         4.0,
                         POPOVER_EDGE_MARGIN,
                     )

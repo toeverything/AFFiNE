@@ -240,6 +240,7 @@ impl Element for ChromeTooltipElement {
                 (tip_w, tip_h),
                 vp_rect,
                 Placement::Above,
+                ui::Direction::Ltr,
                 TOOLTIP_OFFSET,
                 8.0,
             );

@@ -516,6 +516,7 @@ fn place_more_menu(
         (MENU_MIN_W, menu_h),
         vp_rect,
         Placement::BelowStart,
+        ui::Direction::Ltr,
         MENU_GAP,
         MENU_EDGE,
     );

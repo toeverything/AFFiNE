@@ -20,6 +20,7 @@ pub(crate) enum DatabaseDragState {
         block_id: String,
         column_id: String,
         start_x: f32,
+        start_scroll_x: Option<f32>,
         start_width: f32,
         min_width: f32,
     },

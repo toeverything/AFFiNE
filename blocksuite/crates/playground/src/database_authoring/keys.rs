@@ -263,10 +263,20 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(drag) = self.database_drag.take() {
-            if let super::DatabaseDragState::TableArea(area) = drag {
-                self.flow
-                    .database_state
-                    .cancel_table_area_fill(&area.block_id);
+            match drag {
+                super::DatabaseDragState::TableArea(area) => {
+                    self.flow
+                        .database_state
+                        .cancel_table_area_fill(&area.block_id);
+                }
+                super::DatabaseDragState::ColumnResize {
+                    block_id,
+                    start_scroll_x: Some(sx),
+                    ..
+                } => {
+                    self.overlays.set_code_scroll_x(&block_id, sx);
+                }
+                _ => {}
             }
             let ids: Vec<_> = self
                 .flow

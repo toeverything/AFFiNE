@@ -9,12 +9,16 @@ use super::*;
 pub enum Placement {
     /// Above the anchor, centered on it (`top`).
     Above,
-    /// Above the anchor, aligned to its left edge (`top-start`).
+    /// Above the anchor, aligned to its logical start edge (`top-start`: left in LTR, right in RTL).
     AboveStart,
+    /// Above the anchor, aligned to its logical end edge (`top-end`: right in LTR, left in RTL).
+    AboveEnd,
     /// Below the anchor, centered on it (`bottom`).
     Below,
-    /// Below the anchor, starting at its left edge (`bottom-start`).
+    /// Below the anchor, aligned to its logical start edge (`bottom-start`: left in LTR, right in RTL).
     BelowStart,
+    /// Below the anchor, aligned to its logical end edge (`bottom-end`: right in LTR, left in RTL).
+    BelowEnd,
 }
 
 /// Side of the anchor a popover ended up on.
@@ -34,12 +38,13 @@ pub struct PlacedPopover {
 }
 
 /// Place a popover of `popover_size` next to `anchor` inside `viewport`, all in screen
-/// space.
+/// space, mirroring start/end horizontal alignment in RTL.
 pub fn place_popover(
     anchor: FlowRect,
     popover_size: (f32, f32),
     viewport: FlowRect,
     preferred: Placement,
+    direction: ui::Direction,
     gap: f32,
     edge_margin: f32,
 ) -> PlacedPopover {
@@ -52,8 +57,8 @@ pub fn place_popover(
     let fits_below = below_y + height <= bottom_limit;
 
     let preferred_side = match preferred {
-        Placement::Above | Placement::AboveStart => PopoverSide::Above,
-        Placement::Below | Placement::BelowStart => PopoverSide::Below,
+        Placement::Above | Placement::AboveStart | Placement::AboveEnd => PopoverSide::Above,
+        Placement::Below | Placement::BelowStart | Placement::BelowEnd => PopoverSide::Below,
     };
     let side = match (preferred_side, fits_above, fits_below) {
         (PopoverSide::Above, true, _) | (PopoverSide::Below, true, false) => PopoverSide::Above,
@@ -78,7 +83,20 @@ pub fn place_popover(
 
     let x = match preferred {
         Placement::Above | Placement::Below => anchor.x + (anchor.w - width) / 2.0,
-        Placement::AboveStart | Placement::BelowStart => anchor.x,
+        Placement::AboveStart | Placement::BelowStart => {
+            if direction.is_rtl() {
+                anchor.right() - width
+            } else {
+                anchor.x
+            }
+        }
+        Placement::AboveEnd | Placement::BelowEnd => {
+            if direction.is_rtl() {
+                anchor.x
+            } else {
+                anchor.right() - width
+            }
+        }
     };
     let left_limit = viewport.x + edge_margin;
     let x = x
@@ -220,6 +238,7 @@ mod tests {
             (268.0, 72.0),
             viewport,
             Placement::Below,
+            ui::Direction::Ltr,
             8.0,
             8.0,
         );
@@ -235,6 +254,7 @@ mod tests {
             (268.0, 72.0),
             viewport,
             Placement::Below,
+            ui::Direction::Ltr,
             8.0,
             8.0,
         );
@@ -246,9 +266,156 @@ mod tests {
             (268.0, 72.0),
             viewport,
             Placement::Below,
+            ui::Direction::Ltr,
             8.0,
             8.0,
         );
         assert_eq!(clamped_right.rect.x, 1280.0 - 8.0 - 268.0);
+    }
+
+    #[test]
+    fn place_popover_mirrors_start_and_end_in_rtl_and_clamps() {
+        let viewport = FlowRect::new(0.0, 48.0, 1280.0, 752.0);
+        let anchor = FlowRect::new(500.0, 300.0, 60.0, 30.0);
+        let size = (200.0, 80.0);
+        let gap = 8.0;
+        let margin = 12.0;
+
+        let cases = [
+            (
+                Placement::Above,
+                ui::Direction::Ltr,
+                430.0,
+                212.0,
+                PopoverSide::Above,
+            ),
+            (
+                Placement::Above,
+                ui::Direction::Rtl,
+                430.0,
+                212.0,
+                PopoverSide::Above,
+            ),
+            (
+                Placement::AboveStart,
+                ui::Direction::Ltr,
+                500.0,
+                212.0,
+                PopoverSide::Above,
+            ),
+            (
+                Placement::AboveStart,
+                ui::Direction::Rtl,
+                360.0,
+                212.0,
+                PopoverSide::Above,
+            ),
+            (
+                Placement::AboveEnd,
+                ui::Direction::Ltr,
+                360.0,
+                212.0,
+                PopoverSide::Above,
+            ),
+            (
+                Placement::AboveEnd,
+                ui::Direction::Rtl,
+                500.0,
+                212.0,
+                PopoverSide::Above,
+            ),
+            (
+                Placement::Below,
+                ui::Direction::Ltr,
+                430.0,
+                338.0,
+                PopoverSide::Below,
+            ),
+            (
+                Placement::Below,
+                ui::Direction::Rtl,
+                430.0,
+                338.0,
+                PopoverSide::Below,
+            ),
+            (
+                Placement::BelowStart,
+                ui::Direction::Ltr,
+                500.0,
+                338.0,
+                PopoverSide::Below,
+            ),
+            (
+                Placement::BelowStart,
+                ui::Direction::Rtl,
+                360.0,
+                338.0,
+                PopoverSide::Below,
+            ),
+            (
+                Placement::BelowEnd,
+                ui::Direction::Ltr,
+                360.0,
+                338.0,
+                PopoverSide::Below,
+            ),
+            (
+                Placement::BelowEnd,
+                ui::Direction::Rtl,
+                500.0,
+                338.0,
+                PopoverSide::Below,
+            ),
+        ];
+        for (placement, dir, expected_x, expected_y, expected_side) in cases {
+            let placed = place_popover(anchor, size, viewport, placement, dir, gap, margin);
+            assert_eq!(placed.side, expected_side, "{placement:?} {dir:?}");
+            assert!(!placed.flipped, "{placement:?} {dir:?}");
+            assert_eq!(
+                placed.rect,
+                FlowRect::new(expected_x, expected_y, size.0, size.1),
+                "{placement:?} {dir:?}"
+            );
+        }
+
+        // Clamping near viewport edges and vertical flip preserve RTL logical alignment.
+        let clamp_cases = [
+            // Near left edge in RTL: anchor.right() - 200 = 80 - 200 = -120 -> clamped to margin 12.
+            (
+                FlowRect::new(20.0, 300.0, 60.0, 30.0),
+                Placement::BelowStart,
+                ui::Direction::Rtl,
+                12.0,
+                PopoverSide::Below,
+                false,
+            ),
+            // Near right edge in RTL: BelowEnd aligns to anchor.x = 1200 -> clamped to 1280 - 12 - 200 = 1068.
+            (
+                FlowRect::new(1200.0, 300.0, 60.0, 30.0),
+                Placement::BelowEnd,
+                ui::Direction::Rtl,
+                1068.0,
+                PopoverSide::Below,
+                false,
+            ),
+            // Vertical flip near bottom in RTL preserves right-aligned start edge.
+            (
+                FlowRect::new(500.0, 760.0, 60.0, 30.0),
+                Placement::BelowStart,
+                ui::Direction::Rtl,
+                360.0,
+                PopoverSide::Above,
+                true,
+            ),
+        ];
+        for (a, placement, dir, expected_x, expected_side, expected_flipped) in clamp_cases {
+            let placed = place_popover(a, size, viewport, placement, dir, gap, margin);
+            assert_eq!(placed.rect.x, expected_x, "{placement:?} {dir:?} {a:?}");
+            assert_eq!(placed.side, expected_side, "{placement:?} {dir:?} {a:?}");
+            assert_eq!(
+                placed.flipped, expected_flipped,
+                "{placement:?} {dir:?} {a:?}"
+            );
+        }
     }
 }

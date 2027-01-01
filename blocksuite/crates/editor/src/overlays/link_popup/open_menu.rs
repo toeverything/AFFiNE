@@ -590,18 +590,15 @@ fn prepare_open_doc_menu(
     // A window too short for every row clips the menu to its edge margins and scrolls the rows.
     let vp = scene.popover_viewport();
     let menu_h = open_doc_menu_height(rows.len(), vp.h);
-    let anchor = overlays.toolbar_bounds.anchor(
-        bar_snap,
-        button_snap,
-        bar_rect,
-        OPEN_DOC_MENU_WIDTH,
-        scene.direction,
-    );
+    let anchor = overlays
+        .toolbar_bounds
+        .anchor(bar_snap, button_snap, bar_rect);
     let placed = place_popover(
         anchor,
         (OPEN_DOC_MENU_WIDTH, menu_h),
         vp,
         Placement::BelowStart,
+        scene.direction,
         4.0,
         POPOVER_EDGE_MARGIN,
     );

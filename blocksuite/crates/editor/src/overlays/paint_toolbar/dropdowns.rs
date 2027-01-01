@@ -29,6 +29,7 @@ fn place_dropdown(
     width: f32,
     raw_height: f32,
     viewport: FlowRect,
+    direction: ui::Direction,
 ) -> (PlacedPopover, f32) {
     let edge = POPOVER_EDGE_MARGIN + DROPDOWN_GAP;
     let room_below = viewport.bottom() - anchor.bottom() - edge;
@@ -48,6 +49,7 @@ fn place_dropdown(
         (width, height),
         viewport,
         preferred,
+        direction,
         DROPDOWN_GAP,
         POPOVER_EDGE_MARGIN,
     );
@@ -139,7 +141,8 @@ pub(super) fn render_turn_into_dropdown<V: OverlayHost>(
     let raw_height = (2.0 * (MENU_PADDING + TOOLBAR_CHROME_BORDER)
         + items.len() as f32 * MENU_ROW_HEIGHT)
         .round();
-    let (placed, max_scroll) = place_dropdown(toolbar_rect, width, raw_height, viewport);
+    let (placed, max_scroll) =
+        place_dropdown(toolbar_rect, width, raw_height, viewport, scene.direction);
     let mut content = div().flex_none().flex().flex_col();
     for item in items {
         let selected = current_id == Some(item.id);
@@ -181,6 +184,7 @@ pub(super) fn render_turn_into_dropdown<V: OverlayHost>(
 pub(super) fn render_align_dropdown<V: OverlayHost>(
     toolbar_rect: FlowRect,
     viewport: FlowRect,
+    direction: ui::Direction,
     locale: Locale,
     current_align: Option<BlockAlign>,
     scroll: &mut f32,
@@ -202,7 +206,7 @@ pub(super) fn render_align_dropdown<V: OverlayHost>(
     let raw_height = (2.0 * (MENU_PADDING + TOOLBAR_CHROME_BORDER)
         + items.len() as f32 * MENU_ROW_HEIGHT)
         .round();
-    let (placed, max_scroll) = place_dropdown(toolbar_rect, width, raw_height, viewport);
+    let (placed, max_scroll) = place_dropdown(toolbar_rect, width, raw_height, viewport, direction);
     let mut content = div().flex_none().flex().flex_col();
     for (id, align, action) in items {
         let selected = current_align == Some(align);
@@ -245,6 +249,7 @@ pub(super) fn render_align_dropdown<V: OverlayHost>(
 pub(super) fn render_highlight_dropdown<V: OverlayHost>(
     button: FlowRect,
     viewport: FlowRect,
+    direction: ui::Direction,
     locale: Locale,
     marks: &MarkState,
     scroll: &mut f32,
@@ -256,7 +261,7 @@ pub(super) fn render_highlight_dropdown<V: OverlayHost>(
     let heading_h = HIGHLIGHT_HEADING_HEIGHT;
     let width = 200.0_f32.min((viewport.w - 2.0 * POPOVER_EDGE_MARGIN).max(160.0));
     let raw_h = highlight_dropdown_raw_height();
-    let (placed, max_scroll) = place_dropdown(button, width, raw_h, viewport);
+    let (placed, max_scroll) = place_dropdown(button, width, raw_h, viewport, direction);
     let mut content = div().flex_none().flex().flex_col();
     let border = chrome_border_color(palette);
     for (section_id, heading, is_bg) in [
@@ -364,6 +369,7 @@ pub(super) const FORMAT_MORE_MENU_WIDTH: f32 = 192.0;
 pub(super) fn render_more_dropdown<V: OverlayHost>(
     anchor: FlowRect,
     viewport: FlowRect,
+    direction: ui::Direction,
     locale: Locale,
     can_copy_block_link: bool,
     compact_selection: Option<&SelectionFormat>,
@@ -385,7 +391,7 @@ pub(super) fn render_more_dropdown<V: OverlayHost>(
     let raw_height =
         (2.0 * (MENU_PADDING + TOOLBAR_CHROME_BORDER) + row_count as f32 * MENU_ROW_HEIGHT + 9.0)
             .round();
-    let (placed, max_scroll) = place_dropdown(anchor, width, raw_height, viewport);
+    let (placed, max_scroll) = place_dropdown(anchor, width, raw_height, viewport, direction);
     let mut content = div().flex_none().flex().flex_col();
     for action in creation_actions.into_iter().flatten() {
         let glyph = if action == FormatAction::CreateTable {
@@ -595,7 +601,13 @@ mod tests {
         ];
 
         for (label, viewport, anchor, raw_h, expected_side, expect_scrollable) in cases {
-            let (placed, max_scroll) = place_dropdown(anchor, TOOLBAR_MENU_MIN_W, raw_h, viewport);
+            let (placed, max_scroll) = place_dropdown(
+                anchor,
+                TOOLBAR_MENU_MIN_W,
+                raw_h,
+                viewport,
+                ui::Direction::Ltr,
+            );
             assert_eq!(placed.side, expected_side, "{label}: side");
             assert_eq!(
                 max_scroll > 0.0,
