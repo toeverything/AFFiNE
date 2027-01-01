@@ -195,7 +195,10 @@ struct ShareTabs {
 
 impl RenderOnce for ShareTabs {
     fn render(self, _window: &mut Window, app: &mut App) -> impl IntoElement {
-        let locale = self.shell.read(app).state.locale();
+        let (locale, sharing_disabled) = {
+            let shell = self.shell.read(app);
+            (shell.state.locale(), shell.workspace_sharing_disabled())
+        };
         let palette = self.palette;
         let export_selected = self.export_selected;
         div()
@@ -219,7 +222,8 @@ impl RenderOnce for ShareTabs {
                     ),
                 ]
                 .map(|(id, label, export)| {
-                    let active = export == export_selected;
+                    let disabled = !export && sharing_disabled;
+                    let active = !disabled && export == export_selected;
                     let tab_shell = self.shell.downgrade();
                     div()
                         .id(id)
@@ -240,31 +244,37 @@ impl RenderOnce for ShareTabs {
                         } else {
                             palette.text_secondary
                         })
+                        .when(disabled, |tab| tab.opacity(0.45).cursor_default())
                         .border_b(px(2.0))
                         .border_color(if active {
                             palette.accent
                         } else {
                             ui::transparent_black()
                         })
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .hover(move |style| style.text_color(palette.text_primary))
-                        .on_click(move |_, _, app| {
-                            let _ = tab_shell.update(app, |shell, cx| {
-                                if let Some(overlay) = &mut shell.header_overlay {
-                                    overlay.kind = if export {
-                                        OverlayKind::ShareExport(OverlayScroll::default())
-                                    } else {
-                                        OverlayKind::Share {
-                                            choices: false,
-                                            copied: false,
-                                            picking_server: false,
-                                            bounds: ShareOverlayBounds::default(),
+                        .when(!disabled, |tab| {
+                            tab.tab_index(0)
+                                .cursor_pointer()
+                                .hover(move |style| style.text_color(palette.text_primary))
+                                .on_click(move |_, _, app| {
+                                    let _ = tab_shell.update(app, |shell, cx| {
+                                        if !export && shell.workspace_sharing_disabled() {
+                                            return;
                                         }
-                                    };
-                                    cx.notify();
-                                }
-                            });
+                                        if let Some(overlay) = &mut shell.header_overlay {
+                                            overlay.kind = if export {
+                                                OverlayKind::ShareExport(OverlayScroll::default())
+                                            } else {
+                                                OverlayKind::Share {
+                                                    choices: false,
+                                                    copied: false,
+                                                    picking_server: false,
+                                                    bounds: ShareOverlayBounds::default(),
+                                                }
+                                            };
+                                            cx.notify();
+                                        }
+                                    });
+                                })
                         })
                         .child(label)
                 }),

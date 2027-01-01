@@ -33,7 +33,8 @@ pub(super) fn render_publish_to_web_section(
     let is_public = share
         .and_then(|share| share.doc_share_state())
         .is_some_and(|state| state.public);
-    let enabled = share.is_some_and(|share| share.can_toggle());
+    let enabled =
+        !shell.workspace_sharing_disabled() && share.is_some_and(|share| share.can_toggle());
     let locale = shell.state.locale();
     let label = if is_public {
         Key::ShellSurfaceReadOnly.t(locale)
@@ -135,6 +136,10 @@ pub(super) fn render_publish_to_web_section(
                 cx.listener(move |shell, _, _, cx| {
                     open.set(false);
                     area.set(None);
+                    if shell.workspace_sharing_disabled() {
+                        cx.notify();
+                        return;
+                    }
                     if shell
                         .active_share_slot(&target.doc)
                         .and_then(|share| share.doc_share_state())

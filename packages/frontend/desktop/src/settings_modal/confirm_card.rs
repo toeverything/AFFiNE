@@ -3,11 +3,12 @@
 use std::rc::Rc;
 
 use affine_i18n::Key;
-use ui::{AnyElement, App, Div, Entity, InteractiveElement, KeyDownEvent, Stateful, Window, div};
-#[cfg(not(target_arch = "wasm32"))]
 use ui::{
-    FocusHandle, FontWeight, Hsla, ParentElement, StatefulInteractiveElement as _, Styled, px,
+    AnyElement, App, Div, Entity, InteractiveElement, IntoElement as _, KeyDownEvent,
+    ParentElement as _, SharedString, Stateful, Styled as _, Window, div, px,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use ui::{FocusHandle, FontWeight, Hsla, StatefulInteractiveElement as _};
 use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,6 +22,7 @@ use super::{
 };
 use crate::{
     DesktopPalette,
+    cloud::input::CloudTextInput,
     confirm_modal::{
         ConfirmAction, ConfirmIds, ConfirmKey, ConfirmModal, ConfirmSnapshots, confirm_key,
         float_confirm,
@@ -418,28 +420,114 @@ pub(super) fn render_delete_confirm_overlay(
     app: &mut App,
 ) -> Option<AnyElement> {
     let readonly = shell.read(app).state.store.is_readonly_sqlite();
-    let (deleting, leave, initial) = {
+    let (deleting, leave, open_seq, needs_focus) = {
         let state = prompt.read(app);
         if !state.open {
             return None;
         }
-        let writable = !readonly && !state.deleting;
-        let initial = state
-            .needs_focus
-            .take()
-            .then(|| state.buttons.initial(writable).clone());
-        (state.deleting, state.leave, initial)
+        (
+            state.deleting,
+            state.leave,
+            state.open_seq,
+            state.needs_focus.take(),
+        )
     };
     let writable = !readonly && !deleting;
-    if let Some(handle) = initial {
+    let (lang, locale, ws_id, ws_name) = {
+        let shell_read = shell.read(app);
+        let lang = shell_read.state().display_language.clone();
+        let locale = Locale::parse(&lang);
+        let active = shell_read.state.store.active_workspace();
+        (lang, locale, active.id.clone(), active.name.clone())
+    };
+    let expected_name = if ws_name.trim().is_empty() {
+        Key::ShellWorkbenchUntitled.t(locale).to_owned()
+    } else {
+        ws_name.clone()
+    };
+
+    let name_input = (!leave).then(|| {
+        let key = ui::ElementId::Name(SharedString::new_static("delete-ws-confirm-input"));
+        let input = window.use_keyed_state(key.clone(), app, |_, cx| {
+            CloudTextInput::new(
+                key,
+                ui::snap_id!("desktop.settings.delete_workspace_confirm.input"),
+                "",
+                "Please type workspace name to confirm",
+                false,
+                palette,
+                cx,
+            )
+        });
+        let seen_seq = window.use_keyed_state(
+            ui::ElementId::Name(SharedString::new_static("delete-ws-confirm-open-seq")),
+            app,
+            |_, _| std::cell::Cell::new(0u64),
+        );
+        if seen_seq.read(app).get() != open_seq {
+            seen_seq.read(app).set(open_seq);
+            input.update(app, |field, cx| {
+                field.clear();
+                cx.notify();
+            });
+        }
+        let (p_sub, sel_sub, sh_sub) =
+            (prompt.downgrade(), selection.downgrade(), shell.downgrade());
+        let expected_submit = expected_name.clone();
+        let ws_id_submit = ws_id.clone();
+        let sh_edit = shell.downgrade();
+        input.update(app, |field, _| {
+            field.sync_sign_in(
+                !writable,
+                palette,
+                "Please type workspace name to confirm",
+                false,
+                Rc::new(move |value, window, app| {
+                    // `CloudTextInput::submission()` already guarantees `!disabled && !is_composing()`;
+                    // never call `input.read(app)` here because `on_submit` runs inside `CloudTextInput::update`.
+                    if let (Some(prompt), Some(selection), Some(shell)) =
+                        (p_sub.upgrade(), sel_sub.upgrade(), sh_sub.upgrade())
+                    {
+                        let shell_ref = shell.read(app);
+                        let still_same_ws = shell_ref.state.store.active_workspace().id
+                            == ws_id_submit
+                            && !shell_ref.state.store.is_readonly_sqlite();
+                        if still_same_ws && !prompt.read(app).deleting && value == expected_submit {
+                            confirm_delete_or_leave(
+                                &prompt, &selection, &shell, false, window, app,
+                            );
+                        }
+                    }
+                }),
+                Rc::new(move |_, _, app| {
+                    if let Some(shell) = sh_edit.upgrade() {
+                        shell.update(app, |_, cx| cx.notify());
+                    }
+                }),
+            );
+        });
+        input
+    });
+
+    let name_matches = match &name_input {
+        Some(input) => {
+            let field = input.read(app);
+            !field.is_composing() && field.text() == expected_name
+        }
+        None => true,
+    };
+    let can_confirm = writable && name_matches;
+    let input_focus = name_input
+        .as_ref()
+        .map(|input| input.read(app).focus().clone());
+    if needs_focus {
+        let initial = input_focus
+            .clone()
+            .unwrap_or_else(|| prompt.read(app).buttons.initial(can_confirm).clone());
         // Re-apply after `DesktopShellView::update_shell_focus` resets unmounted modal sub-focus.
-        window.focus(&handle, app);
+        window.focus(&initial, app);
     }
-    let state = prompt.read(app);
-    let shell_read = shell.read(app);
-    let lang = shell_read.state().display_language.clone();
-    let locale = Locale::parse(&lang);
-    let ws_name = shell_read.state.store.active_workspace().name.clone();
+
     let p_dismiss = prompt.downgrade();
     let dismiss: ConfirmAction = Rc::new(move |window, app| {
         if let Some(prompt) = p_dismiss.upgrade() {
@@ -447,14 +535,32 @@ pub(super) fn render_delete_confirm_overlay(
         }
     });
     let (p_acc, sel_acc, sh_acc) = (prompt.downgrade(), selection.downgrade(), shell.downgrade());
+    let acc_input = name_input.clone();
+    let acc_expected = expected_name.clone();
+    let acc_ws_id = ws_id.clone();
     let accept: ConfirmAction = Rc::new(move |window, app| {
         if let (Some(prompt), Some(selection), Some(shell)) =
             (p_acc.upgrade(), sel_acc.upgrade(), sh_acc.upgrade())
         {
-            confirm_delete_or_leave(&prompt, &selection, &shell, leave, window, app);
+            let is_leave = prompt.read(app).leave;
+            let shell_ref = shell.read(app);
+            let still_writable = !prompt.read(app).deleting
+                && !shell_ref.state.store.is_readonly_sqlite()
+                && shell_ref.state.store.active_workspace().id == acc_ws_id;
+            let live_matches = is_leave
+                || acc_input.as_ref().is_some_and(|input| {
+                    let field = input.read(app);
+                    !field.is_composing() && field.text() == acc_expected
+                });
+            if still_writable && live_matches {
+                confirm_delete_or_leave(&prompt, &selection, &shell, is_leave, window, app);
+            }
         }
     });
     let (kp, ksel, ksh) = (prompt.downgrade(), selection.downgrade(), shell.downgrade());
+    let key_input = name_input.clone();
+    let key_expected = expected_name.clone();
+    let key_ws_id = ws_id.clone();
     let keys = move |event: &KeyDownEvent, window: &mut Window, app: &mut App| {
         let Some(prompt) = kp.upgrade() else {
             return;
@@ -464,11 +570,68 @@ pub(super) fn render_delete_confirm_overlay(
             app.stop_propagation();
             return;
         }
+        let input_focused = input_focus
+            .as_ref()
+            .is_some_and(|focus| focus.is_focused(window));
+        if event.keystroke.key == "escape" {
+            if input_focused
+                && key_input
+                    .as_ref()
+                    .is_some_and(|input| input.read(app).is_composing())
+            {
+                return;
+            }
+            DeleteWorkspacePrompt::close(&prompt, window, app);
+            window.prevent_default();
+            app.stop_propagation();
+            return;
+        }
         let Some(shell) = ksh.upgrade() else {
             return;
         };
-        let writable = !shell.read(app).state.store.is_readonly_sqlite();
+        let is_leave = prompt.read(app).leave;
+        let matches = is_leave
+            || key_input.as_ref().is_some_and(|input| {
+                let field = input.read(app);
+                !field.is_composing() && field.text() == key_expected
+            });
+        let writable = {
+            let shell_ref = shell.read(app);
+            !shell_ref.state.store.is_readonly_sqlite()
+                && shell_ref.state.store.active_workspace().id == key_ws_id
+                && matches
+        };
         let buttons = prompt.read(app).buttons.clone();
+        if let Some(ref input_fh) = input_focus {
+            let modifiers = &event.keystroke.modifiers;
+            if event.keystroke.key == "tab"
+                && modifiers.number_of_modifiers() == u8::from(modifiers.shift)
+            {
+                if input_focused
+                    && key_input
+                        .as_ref()
+                        .is_some_and(|input| input.read(app).is_composing())
+                {
+                    return;
+                }
+                let stops = [&buttons.close, input_fh, &buttons.cancel, &buttons.confirm];
+                let len = if writable { 4 } else { 3 };
+                let current = stops[..len].iter().position(|stop| stop.is_focused(window));
+                let next = match (current, modifiers.shift) {
+                    (Some(index), true) => (index + len - 1) % len,
+                    (Some(index), false) => (index + 1) % len,
+                    (None, true) => len - 1,
+                    (None, false) => 0,
+                };
+                window.focus(stops[next], app);
+                window.prevent_default();
+                app.stop_propagation();
+                return;
+            }
+            if input_focused {
+                return;
+            }
+        }
         match confirm_key(&buttons, writable, event, window, app) {
             Some(ConfirmKey::Dismiss) => {
                 DeleteWorkspacePrompt::close(&prompt, window, app);
@@ -477,7 +640,6 @@ pub(super) fn render_delete_confirm_overlay(
             }
             Some(ConfirmKey::Confirm) => {
                 if let Some(selection) = ksel.upgrade() {
-                    let is_leave = prompt.read(app).leave;
                     confirm_delete_or_leave(&prompt, &selection, &shell, is_leave, window, app);
                 }
                 window.prevent_default();
@@ -490,12 +652,13 @@ pub(super) fn render_delete_confirm_overlay(
             None => {}
         }
     };
+    let state = prompt.read(app);
     let viewport = window.viewport_size();
     #[cfg(not(target_arch = "wasm32"))]
     let locked_card = deleting.then(|| {
         render_locked_workspace_delete_card(
             Key::SettingsGeneralDeleteWorkspaceTitle.t(locale),
-            crate::locale_format::delete_workspace_confirm_description(locale, &ws_name),
+            crate::locale_format::delete_workspace_confirm_description(locale, &expected_name),
             Key::SettingsGeneralCancel.t(locale),
             &lang,
             &state.buttons,
@@ -509,7 +672,7 @@ pub(super) fn render_delete_confirm_overlay(
     #[cfg(target_arch = "wasm32")]
     let locked_card: Option<Stateful<Div>> = None;
     let card = locked_card.unwrap_or_else(|| {
-        ConfirmModal {
+        let modal = ConfirmModal {
             ids: ConfirmIds {
                 dialog: "delete-ws-confirm",
                 close: "delete-ws-confirm-close",
@@ -528,7 +691,8 @@ pub(super) fn render_delete_confirm_overlay(
             description: if leave {
                 Key::SettingsCloudLeaveWorkspaceDesc.t(locale).into()
             } else {
-                crate::locale_format::delete_workspace_confirm_description(locale, &ws_name).into()
+                crate::locale_format::delete_workspace_confirm_description(locale, &expected_name)
+                    .into()
             },
             confirm_label: if leave {
                 Key::SettingsCloudLeave.t(locale).into()
@@ -536,7 +700,7 @@ pub(super) fn render_delete_confirm_overlay(
                 Key::SettingsGeneralDelete.t(locale).into()
             },
             language: &lang,
-            writable,
+            writable: can_confirm,
             focus: &state.buttons,
             scroll: &state.scroll,
             entity: shell.entity_id(),
@@ -545,16 +709,21 @@ pub(super) fn render_delete_confirm_overlay(
             palette,
             dismiss: dismiss.clone(),
             confirm: accept,
+        };
+        let snaps = ConfirmSnapshots {
+            dialog: ui::snap_id!("desktop.settings.delete_workspace_confirm"),
+            close: ui::snap_id!("desktop.settings.delete_workspace_confirm.close"),
+            cancel: ui::snap_id!("desktop.settings.delete_workspace_confirm.cancel"),
+            confirm: ui::snap_id!("desktop.settings.delete_workspace_confirm.confirm"),
+        };
+        match name_input {
+            Some(input) => modal.render_with_snapshots_and_content(
+                snaps,
+                div().pt(px(12.0)).child(input).into_any_element(),
+                Some(window),
+            ),
+            None => modal.render_with_snapshots(snaps, Some(window)),
         }
-        .render_with_snapshots(
-            ConfirmSnapshots {
-                dialog: ui::snap_id!("desktop.settings.delete_workspace_confirm"),
-                close: ui::snap_id!("desktop.settings.delete_workspace_confirm.close"),
-                cancel: ui::snap_id!("desktop.settings.delete_workspace_confirm.cancel"),
-                confirm: ui::snap_id!("desktop.settings.delete_workspace_confirm.confirm"),
-            },
-            Some(window),
-        )
     });
     let layer = div()
         .id("delete-ws-confirm-layer")

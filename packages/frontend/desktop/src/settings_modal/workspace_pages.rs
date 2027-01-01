@@ -40,6 +40,7 @@ pub(super) struct DeleteWorkspacePrompt {
     pub(super) open: bool,
     pub(super) leave: bool,
     pub(super) deleting: bool,
+    pub(super) open_seq: u64,
     pub(super) needs_focus: Cell<bool>,
     pub(super) focus: FocusHandle,
     pub(super) buttons: ConfirmFocus,
@@ -54,6 +55,7 @@ impl DeleteWorkspacePrompt {
                 open: false,
                 leave: false,
                 deleting: false,
+                open_seq: 0,
                 needs_focus: Cell::new(false),
                 focus: cx.focus_handle(),
                 buttons: ConfirmFocus::new(cx),
@@ -75,6 +77,7 @@ impl DeleteWorkspacePrompt {
             state.open = true;
             state.leave = leave;
             state.deleting = false;
+            state.open_seq = state.open_seq.wrapping_add(1);
             state.needs_focus.set(true);
             state.opener = Some(opener);
             state.scroll = OverlayScroll::default();

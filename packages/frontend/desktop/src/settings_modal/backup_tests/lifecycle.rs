@@ -1,4 +1,18 @@
+use ui::PlatformWindow as _;
+
 use super::*;
+
+fn type_delete_workspace_name(app: &Session) {
+    let ws_name = app.shell(|shell, _, _| shell.state.store.active_workspace().name.clone());
+    app.click("desktop.settings.delete_workspace_confirm.input");
+    let mut window = app.window.clone();
+    let mut input = window
+        .take_input_handler()
+        .expect("focused delete workspace confirm input");
+    input.replace_text_in_range(Some(0..usize::MAX), &ws_name);
+    window.set_input_handler(input);
+    app.window.request_frame();
+}
 
 #[test]
 fn failed_archive_aborts_local_workspace_deletion_and_preserves_state_until_retry() {
@@ -49,6 +63,7 @@ fn failed_archive_aborts_local_workspace_deletion_and_preserves_state_until_retr
             .filter(|k| k.contains("delete"))
             .collect::<Vec<_>>()
     );
+    type_delete_workspace_name(&app);
     app.click("desktop.settings.delete_workspace_confirm.confirm");
     app.run_until_parked();
 
@@ -87,6 +102,7 @@ fn failed_archive_aborts_local_workspace_deletion_and_preserves_state_until_retr
             .contains_key("desktop.settings.delete_workspace_confirm.confirm"),
         "retry confirm dialog did not open"
     );
+    type_delete_workspace_name(&app);
     app.click("desktop.settings.delete_workspace_confirm.confirm");
     app.run_until_parked();
     app.shell(|shell, _, _| {
@@ -200,6 +216,7 @@ fn async_workspace_delete_does_not_block_ui_locks_modal_and_deletes_original_id_
     app.scroll_page(-400.0);
     app.click("desktop.settings.preference.delete_workspace");
     app.run_until_parked();
+    type_delete_workspace_name(&app);
     app.click("desktop.settings.delete_workspace_confirm.confirm");
     app.run_until_parked();
 

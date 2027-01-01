@@ -35,6 +35,7 @@ impl DesktopShellView {
         self.state.quick_search.account_settings_available = account_settings_available;
         self.state.quick_search.workspace_readonly = self.is_workspace_readonly();
         self.state.quick_search.can_favorite = self.can_favorite_in_workspace();
+        self.state.quick_search.can_manage_trash = crate::views_extra::can_manage_trash(self);
         self.sync_search_input();
         self.update_shell_focus(Some(self.quick_search_focus.clone()), window, cx);
         cx.notify();

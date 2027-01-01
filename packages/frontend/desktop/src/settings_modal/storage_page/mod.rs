@@ -21,8 +21,12 @@ mod tests;
 const ENABLE_CLOUD: &str = "desktop.settings.storage.enable_cloud";
 
 #[cfg(not(target_arch = "wasm32"))]
-fn backup_allowed(kind: crate::WorkspaceKind, owner: Option<bool>) -> bool {
-    kind == crate::WorkspaceKind::Local || owner == Some(true)
+fn backup_allowed(
+    kind: crate::WorkspaceKind,
+    capabilities: Option<&affine_client::remote::WorkspaceCapabilities>,
+) -> bool {
+    kind == crate::WorkspaceKind::Local
+        || capabilities.is_some_and(|caps| !caps.is_team || caps.is_owner)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,7 +34,7 @@ pub(super) fn can_export_backup(shell: &crate::DesktopShellView) -> bool {
     !shell.state().web_chrome
         && backup_allowed(
             shell.state().store.active_workspace().kind,
-            super::workspace_profile::workspace_owner(shell),
+            super::workspace_profile::workspace_capabilities(shell),
         )
 }
 
@@ -269,5 +273,43 @@ impl SettingsModal {
             ],
             palette,
         )
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod backup_allowed_tests {
+    use affine_client::remote::WorkspaceCapabilities;
+
+    use super::backup_allowed;
+    use crate::WorkspaceKind::{Cloud, Local};
+
+    #[test]
+    fn backup_allows_local_personal_cloud_and_team_owner_only() {
+        let caps = |is_team: bool, is_owner: bool| WorkspaceCapabilities {
+            users_read: true,
+            users_manage: is_owner,
+            administrators_manage: is_owner,
+            transfer_owner: is_owner,
+            is_owner,
+            is_admin: is_owner,
+            seat_limit: None,
+            member_count: 1,
+            is_team,
+            is_selfhosted: false,
+        };
+        let personal_owner = caps(false, true);
+        let personal_member = caps(false, false);
+        let team_owner = caps(true, true);
+        let team_member = caps(true, false);
+        for (kind, capabilities, expected) in [
+            (Local, None, true),
+            (Cloud, Some(&personal_owner), true),
+            (Cloud, Some(&personal_member), true),
+            (Cloud, Some(&team_owner), true),
+            (Cloud, Some(&team_member), false),
+            (Cloud, None, false),
+        ] {
+            assert_eq!(backup_allowed(kind, capabilities), expected);
+        }
     }
 }

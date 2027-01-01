@@ -275,6 +275,8 @@ impl DesktopShellView {
                         cx,
                     );
                     this.collab.members.capabilities = Some(caps);
+                    this.state.quick_search.can_manage_trash =
+                        crate::views_extra::can_manage_trash(this);
                 }
                 match result {
                     Ok((page, invite_link)) => {
@@ -346,14 +348,32 @@ impl DesktopShellView {
         if !can_manage {
             return;
         }
-        let emails: Vec<String> = raw
-            .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-        if emails.is_empty() {
-            return;
+        let emails = match super::collab::parse_invite_emails(&raw) {
+            Ok(emails) if emails.is_empty() => return,
+            Ok(emails) => emails,
+            Err(message) => {
+                self.collab.members.error = Some(message);
+                self.collab.members.notice = None;
+                cx.notify();
+                return;
+            }
+        };
+        // Mirrors `0.27.5` `cloud-members-panel.tsx:204-216`: pre-check seat limits for
+        // non-team workspaces only; team workspaces allow inviting past the current seat count.
+        if let Some(caps) = self.collab.members.capabilities.as_ref()
+            && !caps.is_team
+            && let Some(limit) = caps.seat_limit
+        {
+            let remaining = limit.saturating_sub(caps.member_count) as usize;
+            if emails.len() > remaining {
+                self.collab.members.error = Some(format!(
+                    "Seat limit exceeded: {} of {limit} seats used.",
+                    caps.member_count
+                ));
+                self.collab.members.notice = None;
+                cx.notify();
+                return;
+            }
         }
         let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
             return;
@@ -372,7 +392,10 @@ impl DesktopShellView {
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.members = Some(port);
                 this.collab.members.busy = false;
-                if this.collab.members.generation != generation {
+                let still_same_workspace = this
+                    .active_cloud_workspace()
+                    .is_some_and(|(s, ws, _, _)| s == scope && ws == workspace_id);
+                if this.collab.members.generation != generation || !still_same_workspace {
                     this.drain_pending_invite_preview(cx);
                     cx.notify();
                     return;
@@ -389,12 +412,14 @@ impl DesktopShellView {
                             })
                             .count();
                         this.collab.members.invite_outcomes = outcomes;
-                        this.collab.members.notice = Some(if invited == 1 {
-                            "Sent 1 invitation.".to_owned()
-                        } else {
-                            format!("Sent {invited} invitations.")
-                        });
                         if invited > 0 {
+                            this.collab.members.invite_clear_seq =
+                                this.collab.members.invite_clear_seq.wrapping_add(1);
+                            this.collab.members.notice = Some(if invited == 1 {
+                                "Sent 1 invitation.".to_owned()
+                            } else {
+                                format!("Sent {invited} invitations.")
+                            });
                             this.reload_workspace_members_preserving_feedback(cx);
                         }
                     }
@@ -718,5 +743,162 @@ impl DesktopShellView {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod invite_validation_tests {
+    use affine_client::{
+        AccountAccess, HostKind, WorkspaceSession,
+        remote::{RemoteWorkspace, WorkspaceCapabilities},
+    };
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
+        px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use crate::{
+        DesktopAppState, DesktopShellView, WorkspaceKind, cloud::DesktopCloudAccount,
+        register_desktop_fonts,
+    };
+
+    #[test]
+    fn invite_members_validates_emails_and_seat_limit_without_clearing_input() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let scope = AccountScope {
+                        origin: CanonicalOrigin::parse("https://cloud.example.com/").unwrap(),
+                        user_id: "owner-1".into(),
+                    };
+                    let idx = shell.state.store.active_workspace_idx;
+                    let ws_id = shell.state.store.workspaces[idx].id.clone();
+                    shell.state.store.workspaces[idx].kind = WorkspaceKind::Cloud;
+                    let session = WorkspaceSession::new(
+                        "ws-cloud",
+                        "owner-1",
+                        1,
+                        HostKind::Native,
+                        "invite-test",
+                        "https://cloud.example.com/",
+                        1,
+                    )
+                    .unwrap();
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        scope.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "ws-cloud".into(),
+                                name: "Team".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.binding = Some(crate::cloud::CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: "ws-cloud".into(),
+                        shell_id: ws_id,
+                        session: std::sync::Arc::new(std::sync::Mutex::new(session)),
+                        editor_updates: crate::doc_store::PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                    });
+                    shell.collab.members.workspace = Some((scope, "ws-cloud".into()));
+                    shell.collab.members.capabilities = Some(WorkspaceCapabilities {
+                        users_read: true,
+                        users_manage: true,
+                        administrators_manage: true,
+                        transfer_owner: true,
+                        is_owner: true,
+                        is_admin: true,
+                        seat_limit: Some(2),
+                        member_count: 1,
+                        is_team: false,
+                        is_selfhosted: false,
+                    });
+
+                    // Table-driven JS email-regex parity checks.
+                    for (addr, expected) in [
+                        ("alice@example.com", true),
+                        ("first.last+tag@sub-domain.co.uk", true),
+                        ("not-an-email", false),
+                        ("a@x..com", false),
+                        ("a@example.c", false),
+                        ("a@x_1.com", false),
+                        ("a..b@example.com", false),
+                        (".a@example.com", false),
+                    ] {
+                        assert_eq!(
+                            super::super::collab::is_valid_invite_email(addr),
+                            expected,
+                            "email validation mismatch for {addr}"
+                        );
+                    }
+
+                    let seq_before = shell.collab.members.invite_clear_seq;
+
+                    // Invalid email sets error and must NOT bump invite_clear_seq.
+                    shell.invite_members_by_emails("a@x..com".into(), cx);
+                    assert!(shell.collab.members.error.is_some());
+                    assert_eq!(shell.collab.members.invite_clear_seq, seq_before);
+
+                    // Non-team workspace: exceeding remaining seats (1 remaining, 2 distinct
+                    // emails) sets error and must NOT bump invite_clear_seq.
+                    shell.collab.members.error = None;
+                    shell.invite_members_by_emails("a@example.com, b@example.com".into(), cx);
+                    assert!(shell.collab.members.error.is_some());
+                    assert_eq!(shell.collab.members.invite_clear_seq, seq_before);
+
+                    // Case-insensitive duplicate emails deduplicate to 1 email (within seat limit),
+                    // so validation passes without setting an error.
+                    shell.collab.members.error = None;
+                    shell.invite_members_by_emails(
+                        "Alice@Example.com, alice@example.com".into(),
+                        cx,
+                    );
+                    assert!(
+                        shell.collab.members.error.is_none(),
+                        "duplicate emails should deduplicate to 1 and pass seat limit check"
+                    );
+                    assert_eq!(shell.collab.members.invite_clear_seq, seq_before);
+
+                    // Team workspace (`is_team == true`): seat_limit pre-check is skipped, matching
+                    // JS `0.27.5` `cloud-members-panel.tsx:204-216`.
+                    shell.collab.members.capabilities.as_mut().unwrap().is_team = true;
+                    shell.collab.members.error = None;
+                    shell.invite_members_by_emails("a@example.com, b@example.com".into(), cx);
+                    assert!(
+                        shell.collab.members.error.is_none(),
+                        "team workspace must not pre-block invites by seat_limit"
+                    );
+                    assert_eq!(shell.collab.members.invite_clear_seq, seq_before);
+                })
+                .unwrap();
+        });
     }
 }

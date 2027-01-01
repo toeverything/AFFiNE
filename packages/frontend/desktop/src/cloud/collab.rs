@@ -290,7 +290,85 @@ pub struct MembersPanelState {
     pub(crate) error: Option<String>,
     pub(crate) notice: Option<String>,
     pub(crate) confirm: Option<MemberConfirm>,
+    pub(crate) invite_clear_seq: u64,
     pub(crate) generation: u64,
+}
+
+/// Validates one email address against `0.27.5` `utils/email-regex.ts`.
+pub(crate) fn is_valid_invite_email(email: &str) -> bool {
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    let valid_local = if let Some(inner) = local.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+    {
+        !inner.is_empty() && !inner.contains(['\n', '\r'])
+    } else {
+        !local.is_empty()
+            && local.split('.').all(|part| {
+                !part.is_empty()
+                    && !part.chars().any(|ch| {
+                        ch.is_whitespace()
+                            || matches!(
+                                ch,
+                                '<' | '>'
+                                    | '('
+                                    | ')'
+                                    | '['
+                                    | ']'
+                                    | '\\'
+                                    | '.'
+                                    | ','
+                                    | ';'
+                                    | ':'
+                                    | '@'
+                                    | '"'
+                            )
+                    })
+            })
+    };
+    if !valid_local {
+        return false;
+    }
+    if let Some(ip) = domain.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let mut octets = ip.split('.');
+        return (0..4).all(|_| {
+            octets.next().is_some_and(|o| {
+                (1..=3).contains(&o.len()) && o.bytes().all(|b| b.is_ascii_digit())
+            })
+        }) && octets.next().is_none();
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    let tld = labels[labels.len() - 1];
+    tld.len() >= 2
+        && tld.bytes().all(|b| b.is_ascii_alphabetic())
+        && labels[..labels.len() - 1].iter().all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// Parses, validates, and case-insensitively deduplicates invite emails.
+pub(crate) fn parse_invite_emails(raw: &str) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut emails = Vec::new();
+    for item in raw
+        .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        if !is_valid_invite_email(item) {
+            return Err(format!("Invalid email address: {item}"));
+        }
+        if seen.insert(item.to_ascii_lowercase()) {
+            emails.push(item.to_owned());
+        }
+    }
+    Ok(emails)
 }
 
 impl MembersPanelState {

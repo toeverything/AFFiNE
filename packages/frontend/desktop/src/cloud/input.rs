@@ -121,6 +121,10 @@ impl CloudTextInput {
         self.core.buffer.text()
     }
 
+    pub(crate) fn is_composing(&self) -> bool {
+        self.core.composing()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.core.buffer = Default::default();
     }
@@ -165,7 +169,12 @@ impl CloudTextInput {
             {
                 self.notify_edited(window, cx);
             }
-            EditKeyOutcome::Handled => self.notify_changed(window, cx),
+            EditKeyOutcome::Handled => {
+                self.notify_changed(window, cx);
+                if stroke.key == "escape" {
+                    consume_key(window, cx);
+                }
+            }
             EditKeyOutcome::Unhandled if stroke.key == "enter" && !stroke.modifiers.modified() => {
                 if let Some(submit) = self.on_submit.clone()
                     && let Some(value) = self.submission()

@@ -32,8 +32,8 @@ pub(crate) use right_sidebar::{
 };
 use scroll::vertical_scroll;
 pub(crate) use trash::{
-    TRASH_FOOTER_HEIGHT, capture_trash_confirm_key, has_active_trash_confirm, render_trash_footer,
-    render_trash_view,
+    TRASH_FOOTER_HEIGHT, can_manage_trash, capture_trash_confirm_key, has_active_trash_confirm,
+    render_trash_footer, render_trash_view,
 };
 
 use std::{

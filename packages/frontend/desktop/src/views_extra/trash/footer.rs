@@ -67,7 +67,7 @@ impl DesktopShellView {
             return false;
         };
         if location.pane_index(self) != Some(self.state.split.active_pane)
-            || self.is_workspace_readonly()
+            || !super::can_manage_trash(self)
             || !location
                 .route
                 .doc_id()
@@ -137,8 +137,9 @@ impl RenderOnce for TrashFooter {
             window.use_keyed_state(location.key("desktop.trash.footer.ui"), app, |_, app| {
                 TrashFooterUi::new(app)
             });
+        super::ensure_trash_role_loaded(&self.shell, app);
         let shell = self.shell.read(app);
-        let writable = !shell.is_workspace_readonly();
+        let writable = super::can_manage_trash(shell);
         if writable && self.pane_idx == shell.state.split.active_pane {
             let footers = &mut app.default_global::<TrashFooterFocus>().0;
             footers.retain(|_, (_, footer)| footer.upgrade().is_some());
@@ -393,7 +394,7 @@ pub(super) fn confirmation(
     controls: &TrashControls,
     palette: DesktopPalette,
 ) -> AnyElement {
-    let writable = !controls.shell.read(app).is_workspace_readonly();
+    let writable = super::can_manage_trash(controls.shell.read(app));
     let buttons = controls
         .selection
         .read(app)

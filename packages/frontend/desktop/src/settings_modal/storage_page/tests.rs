@@ -18,7 +18,7 @@ use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 use y_octo::{Any, DocOptions, Value};
 
-use super::{backup_allowed, blobs::PAGE_SIZE, export::BackupKind};
+use super::{blobs::PAGE_SIZE, export::BackupKind};
 use crate::{
     DesktopAppState,
     doc_store::{DesktopDocStore, DocHydrationState},
@@ -55,19 +55,6 @@ pub(super) fn reference_update(
 
 fn keys(keys: &[&str]) -> BTreeSet<String> {
     keys.iter().map(|key| (*key).to_owned()).collect()
-}
-
-#[test]
-fn backup_requires_confirmed_ownership_for_cloud_workspaces() {
-    use crate::WorkspaceKind::{Cloud, Local};
-    for (kind, owner, expected) in [
-        (Local, None, true),
-        (Cloud, Some(true), true),
-        (Cloud, Some(false), false),
-        (Cloud, None, false),
-    ] {
-        assert_eq!(backup_allowed(kind, owner), expected);
-    }
 }
 
 #[test]

@@ -2224,6 +2224,13 @@ mod tests {
         session.click(Page::Preference.id());
         session.scroll_page(-400.0);
         session.click("desktop.settings.preference.delete_workspace");
+        session.click("desktop.settings.delete_workspace_confirm.input");
+        let mut window = session.window.clone();
+        let mut input = ui::PlatformWindow::take_input_handler(&mut window)
+            .expect("focused delete workspace confirm input");
+        input.replace_text_in_range(None, "Disposable");
+        ui::PlatformWindow::set_input_handler(&mut window, input);
+        session.window.request_frame();
         session.click("desktop.settings.delete_workspace_confirm.confirm");
         platform.run_until_parked();
         session.shell(|view, _, _| {

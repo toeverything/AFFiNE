@@ -212,6 +212,7 @@ impl QuickSearchState {
                 account_settings: self.account_settings_available,
                 readonly: self.workspace_readonly || store.is_readonly_sqlite(),
                 can_favorite: self.can_favorite && !store.is_readonly_sqlite(),
+                can_manage_trash: self.can_manage_trash && !store.is_readonly_sqlite(),
                 doc,
             },
             labels: self.label_context(),

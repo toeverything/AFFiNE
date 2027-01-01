@@ -178,7 +178,7 @@ impl DesktopShellView {
                 };
                 self.export_active_doc(format, window, cx);
             }
-            DocCommand::RestoreFromTrash if !self.is_workspace_readonly() => {
+            DocCommand::RestoreFromTrash if crate::views_extra::can_manage_trash(self) => {
                 self.state.restore_doc(&doc_id);
             }
             DocCommand::History => {

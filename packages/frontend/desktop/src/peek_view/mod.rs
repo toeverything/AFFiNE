@@ -645,34 +645,45 @@ impl RenderOnce for PeekModal {
         } else {
             // A document that the sync still fetches shows its loading state, as a pane does.
             let state = &self.shell.read(app).state;
-            // The read of the local database takes a frame or two: no text flashes for it.
+            // The read of the local database takes a frame or two: no text flashes for it,
+            // while keeping the modal frame, close button, and Escape handler mounted.
             #[cfg(not(target_family = "wasm"))]
-            if (state.peek_view.doc_id.as_deref())
-                .is_some_and(|id| state.store.is_reading_stored_doc(id))
-            {
-                return div().size_full().bg(palette.bg_canvas).into_any_element();
-            }
-            let loading = state.peek_view.doc_id.as_deref().is_some_and(|id| {
-                state
-                    .store
-                    .get_doc(id)
-                    .is_some_and(|entry| entry.is_loading() || !entry.is_hydrated())
-            });
-            let message = if loading {
-                Key::ShellWorkbenchLoadingDoc
+            let reading_stored = (state.peek_view.doc_id.as_deref())
+                .is_some_and(|id| state.store.is_reading_stored_doc(id));
+            #[cfg(target_family = "wasm")]
+            let reading_stored = false;
+            if reading_stored {
+                div()
+                    .snapshot(
+                        ui::snap_id!("desktop.peek.loading"),
+                        Some(ui::snap_id!("desktop.peek.card")),
+                    )
+                    .size_full()
+                    .bg(palette.bg_canvas)
+                    .into_any_element()
             } else {
-                Key::ShellWorkbenchDocNotFound
-            };
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .h_full()
-                .text_size(px(14.0))
-                .text_color(palette.text_muted)
-                .child(message.t(state.locale()))
-                .into_any_element()
+                let loading = state.peek_view.doc_id.as_deref().is_some_and(|id| {
+                    state
+                        .store
+                        .get_doc(id)
+                        .is_some_and(|entry| entry.is_loading() || !entry.is_hydrated())
+                });
+                let message = if loading {
+                    Key::ShellWorkbenchLoadingDoc
+                } else {
+                    Key::ShellWorkbenchDocNotFound
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .h_full()
+                    .text_size(px(14.0))
+                    .text_color(palette.text_muted)
+                    .child(message.t(state.locale()))
+                    .into_any_element()
+            }
         };
 
         let controls =
@@ -1383,6 +1394,108 @@ mod tests {
                 })
             })?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn peek_view_loading_keeps_modal_frame_close_button_and_escape() -> Result<()> {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{HostKind, LiveDocReader, SqliteWorkspaceStore, doc_sync::SyncWake};
+        use ui::Keystroke;
+
+        use crate::doc_store::{PendingUpdates, SessionWriter};
+
+        let dir = std::env::temp_dir().join(format!(
+            "affine-peek-loading-test-{:x}",
+            blocksuite_playground_doc::try_random_client_id().unwrap()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (sqlite, _reader, writer) = runtime.block_on(async {
+            let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-peek")
+                .await
+                .unwrap();
+            let mut session = sqlite
+                .load_workspace_session("lin", 21, HostKind::Native, "", "http://x", 1)
+                .await
+                .unwrap();
+            let path = sqlite.storage().path();
+            let reader = LiveDocReader::new(path, 2_000, runtime.handle().clone());
+            session.set_live_doc_reader(reader.clone());
+            let session = Arc::new(Mutex::new(session));
+            let writer = SessionWriter::new("ws-peek", session, PendingUpdates::default(), 1);
+            (sqlite, reader, writer)
+        });
+        let (app, handle, headless) = open_shell(1280, 800, ThemeMode::Light, move |state| {
+            let idx = state.store.active_workspace_idx;
+            state.store.workspaces[idx].id = "ws-peek".into();
+            state.store.set_replica_wake(SyncWake::default());
+            state.store.bind_writer(writer);
+            // Mark doc-sync unhydrated so opening peek triggers a stored-doc read.
+            let meta = state.store.docs["doc-sync"].meta.clone();
+            let entry = crate::doc_store::unhydrated_doc_entry(meta, 42).unwrap();
+            state.store.docs.insert("doc-sync".into(), entry);
+            state.open_peek_view("doc-sync");
+            state
+                .store
+                .change_shown_docs(["doc-sync".to_owned()].iter(), [].iter());
+            assert!(state.store.is_reading_stored_doc("doc-sync"));
+        })?;
+
+        let close_bounds = app.update(|cx| {
+            handle.update(cx, |shell, window, _| {
+                assert!(shell.state.store.is_reading_stored_doc("doc-sync"));
+                let els = &window.frame_snapshot().elements;
+                assert!(
+                    els.contains_key("desktop.peek.modal"),
+                    "modal frame must stay mounted while reading stored doc"
+                );
+                assert!(els.contains_key("desktop.peek.card"));
+                assert!(els.contains_key("desktop.peek.backdrop"));
+                assert!(els.contains_key("desktop.peek.loading"));
+                els.get("desktop.peek.close")
+                    .expect("close button must stay mounted while reading stored doc")
+                    .bounds
+            })
+        })?;
+
+        // Clicking Close closes the loading peek view.
+        headless.simulate_click(point(
+            px(close_bounds.x + close_bounds.width * 0.5),
+            px(close_bounds.y + close_bounds.height * 0.5),
+        ));
+        headless.request_frame();
+        app.update(|cx| {
+            handle.update(cx, |shell, _, _| {
+                assert!(!shell.state.peek_view.is_open());
+            })
+        })?;
+
+        // Reopen in loading state and verify Escape closes it.
+        app.update(|cx| {
+            handle.update(cx, |shell, _, cx| {
+                shell.state.open_peek_view("doc-sync");
+                cx.notify();
+            })
+        })?;
+        headless.request_frame();
+        app.update(|cx| {
+            ui::AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+            })
+        })?;
+        headless.request_frame();
+        app.update(|cx| {
+            handle.update(cx, |shell, _, _| {
+                assert!(!shell.state.peek_view.is_open());
+            })
+        })?;
+
+        drop(sqlite);
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

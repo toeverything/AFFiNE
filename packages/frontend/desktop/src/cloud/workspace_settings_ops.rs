@@ -69,6 +69,57 @@ impl CloudSettingsState {
 }
 
 impl DesktopShellView {
+    /// Whether the active cloud workspace has explicitly disabled sharing
+    /// (`sharing_enabled == false`). Local workspaces and unloaded settings return `false`.
+    pub(crate) fn workspace_sharing_disabled(&self) -> bool {
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return false;
+        };
+        self.cloud
+            .settings
+            .workspace
+            .as_ref()
+            .filter(|ws| ws.scope == scope && ws.workspace_id == workspace_id)
+            .and_then(|ws| ws.sharing.as_ref())
+            .is_some_and(|sharing| !sharing.sharing_enabled)
+    }
+
+    /// Whether the active cloud workspace still needs an initial sharing-settings fetch.
+    pub(crate) fn workspace_sharing_needs_load(&self, retry_on_error: bool) -> bool {
+        let Some((scope, workspace_id, _, _)) = self.active_cloud_workspace() else {
+            return false;
+        };
+        if !self.settings_ready(&scope) {
+            return false;
+        }
+        match self
+            .cloud
+            .settings
+            .workspace
+            .as_ref()
+            .filter(|ws| ws.scope == scope && ws.workspace_id == workspace_id)
+        {
+            Some(entry) => {
+                entry.sharing.is_none()
+                    && !entry.sharing_loading
+                    && !entry.sharing_saving
+                    && (retry_on_error || entry.sharing_error.is_none())
+            }
+            None => true,
+        }
+    }
+
+    /// Idempotently load the active cloud workspace's sharing switches when missing.
+    pub(crate) fn ensure_workspace_sharing_loaded(
+        &mut self,
+        retry_on_error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_sharing_needs_load(retry_on_error) {
+            self.fetch_workspace_settings(false, true, cx);
+        }
+    }
+
     /// Load the quota and the sharing switches of the active cloud workspace when missing.
     pub fn fetch_workspace_settings(
         &mut self,
@@ -228,5 +279,156 @@ impl DesktopShellView {
             entry.sharing_error = Some(SettingsError::Busy);
         }
         cx.notify();
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod sharing_gate_tests {
+    use affine_client::{
+        AccountAccess, HostKind, WorkspaceSession,
+        remote::{RemoteWorkspace, WorkspaceSharing},
+    };
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use ui::{
+        AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions, point,
+        px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::WorkspaceSettingsState;
+    use crate::{
+        DesktopAppState, DesktopShellView, WorkspaceKind, cloud::DesktopCloudAccount,
+        register_desktop_fonts,
+    };
+
+    #[test]
+    fn share_button_respects_workspace_enable_sharing_false() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        state.open_doc_in_active_pane("doc-arch");
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+        let headless = platform.windows().into_iter().next().unwrap();
+        headless.request_frame();
+        platform.run_until_parked();
+
+        // Local workspace: sharing is never disabled.
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse("https://cloud.example.com/").unwrap(),
+            user_id: "user-1".into(),
+        };
+        let share_pos = app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    assert!(!shell.workspace_sharing_disabled());
+                    let idx = shell.state.store.active_workspace_idx;
+                    let ws_id = shell.state.store.workspaces[idx].id.clone();
+                    shell.state.store.workspaces[idx].kind = WorkspaceKind::Cloud;
+                    let session = WorkspaceSession::new(
+                        "ws-cloud",
+                        "user-1",
+                        1,
+                        HostKind::Native,
+                        "share-gate-test",
+                        "https://cloud.example.com/",
+                        1,
+                    )
+                    .unwrap();
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        scope.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "ws-cloud".into(),
+                                name: "Team".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.binding = Some(crate::cloud::CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: "ws-cloud".into(),
+                        shell_id: ws_id,
+                        session: std::sync::Arc::new(std::sync::Mutex::new(session)),
+                        editor_updates: crate::doc_store::PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                    });
+                    let mut ws_settings =
+                        WorkspaceSettingsState::empty(scope.clone(), "ws-cloud".into());
+                    ws_settings.sharing = Some(WorkspaceSharing {
+                        sharing_enabled: false,
+                        url_preview_enabled: true,
+                    });
+                    shell.cloud.settings.workspace = Some(ws_settings);
+                    assert!(shell.workspace_sharing_disabled());
+                    cx.notify();
+                    let b = window.frame_snapshot().elements["desktop.topbar.share"].bounds;
+                    point(px(b.x + b.width * 0.5), px(b.y + b.height * 0.5))
+                })
+                .unwrap()
+        });
+        headless.request_frame();
+        platform.run_until_parked();
+
+        // Clicking Share while sharing_enabled == false must not open the share menu.
+        headless.simulate_click(share_pos);
+        headless.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    assert!(
+                        !shell.has_open_shell_overlay(),
+                        "Share overlay must stay closed when sharing_enabled == false"
+                    );
+                    // Enabling sharing re-enables the Share button.
+                    shell
+                        .cloud
+                        .settings
+                        .workspace
+                        .as_mut()
+                        .unwrap()
+                        .sharing
+                        .as_mut()
+                        .unwrap()
+                        .sharing_enabled = true;
+                    assert!(!shell.workspace_sharing_disabled());
+                    cx.notify();
+                })
+                .unwrap()
+        });
+        headless.request_frame();
+        platform.run_until_parked();
+        headless.simulate_click(share_pos);
+        headless.request_frame();
+        platform.run_until_parked();
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    assert!(
+                        shell.has_open_shell_overlay(),
+                        "Share overlay must open once sharing_enabled == true"
+                    );
+                })
+                .unwrap()
+        });
     }
 }

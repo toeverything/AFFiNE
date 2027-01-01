@@ -231,17 +231,27 @@ impl SettingsModal {
                 cx,
             )
         });
+        let current_clear_seq = self.shell.read(app).collab.members.invite_clear_seq;
+        let clear_seq_state = window.use_keyed_state(
+            ui::ElementId::Name(SharedString::new_static(
+                "desktop.settings.members.invite_clear_seq",
+            )),
+            app,
+            |_, _| std::cell::Cell::new(current_clear_seq),
+        );
+        if clear_seq_state.read(app).get() != current_clear_seq {
+            clear_seq_state.read(app).set(current_clear_seq);
+            email_input.update(app, |field, cx| {
+                field.clear();
+                cx.notify();
+            });
+        }
         let submit_shell = self.shell.downgrade();
-        let clear_input = email_input.clone();
         email_input.update(app, |input, _| {
             input.sync(
                 busy,
                 palette,
                 Rc::new(move |value, _, app| {
-                    clear_input.update(app, |field, cx| {
-                        field.clear();
-                        cx.notify();
-                    });
                     let _ = submit_shell
                         .update(app, |shell, cx| shell.invite_members_by_emails(value, cx));
                 }),
@@ -266,12 +276,7 @@ impl SettingsModal {
                     if busy {
                         return;
                     }
-                    let value = click_input.update(app, |field, cx| {
-                        let text = field.text().to_owned();
-                        field.clear();
-                        cx.notify();
-                        text
-                    });
+                    let value = click_input.read(app).text().to_owned();
                     let _ = invite_shell
                         .update(app, |shell, cx| shell.invite_members_by_emails(value, cx));
                 }),

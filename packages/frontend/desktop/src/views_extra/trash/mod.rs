@@ -106,6 +106,49 @@ pub(crate) fn has_active_trash_confirm(
     active_trash_confirmation(shell, cx).is_some()
 }
 
+/// Whether the active user may select, restore, or permanently delete trashed documents.
+///
+/// Mirrors `0.27.5` `trash-page.tsx:104-106` (`canManageTrash = !!isAdmin || !!isOwner`):
+/// local writable workspaces are always allowed; cloud workspaces require `is_admin || is_owner`
+/// when capabilities are loaded (fail-closed while loading from a live members port).
+pub(crate) fn can_manage_trash(shell: &DesktopShellView) -> bool {
+    if shell.is_workspace_readonly() {
+        return false;
+    }
+    if shell.state.store.active_workspace().kind == crate::WorkspaceKind::Local {
+        return true;
+    }
+    let Some((scope, remote, _, _)) = shell.active_cloud_workspace() else {
+        return false;
+    };
+    if shell.cloud.access(&scope) != affine_client::AccountAccess::Active {
+        return false;
+    }
+    if shell.collab.members.workspace.as_ref() == Some(&(scope, remote))
+        && let Some(caps) = shell.collab.members.capabilities()
+    {
+        return caps.is_admin || caps.is_owner;
+    }
+    !shell.collab.has_members_port
+}
+
+pub(super) fn ensure_trash_role_loaded(shell: &Entity<DesktopShellView>, app: &mut App) {
+    let should_load = {
+        let shell = shell.read(app);
+        shell.collab.has_members_port
+            && !shell.collab.members.is_busy()
+            && shell
+                .active_cloud_workspace()
+                .is_some_and(|(scope, remote, _, _)| {
+                    shell.cloud.access(&scope) == affine_client::AccountAccess::Active
+                        && shell.collab.members.workspace.as_ref() != Some(&(scope, remote))
+                })
+    };
+    if should_load {
+        shell.update(app, |shell, cx| shell.load_workspace_members(true, cx));
+    }
+}
+
 pub(crate) fn capture_trash_confirm_key(
     shell: &mut DesktopShellView,
     event: &KeyDownEvent,
@@ -115,7 +158,7 @@ pub(crate) fn capture_trash_confirm_key(
     let Some(selection) = active_trash_confirmation(shell, cx) else {
         return false;
     };
-    let writable = !shell.is_workspace_readonly();
+    let writable = can_manage_trash(shell);
     let buttons = selection
         .read(cx)
         .confirmation_focus
@@ -156,7 +199,7 @@ fn resolve_confirmation(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
-    if confirm && shell.is_workspace_readonly() {
+    if confirm && !can_manage_trash(shell) {
         return;
     }
     let (return_focus, toast) = selection.update(cx, |selection, cx| {
@@ -391,7 +434,7 @@ impl TrashControls {
                 let Some(pane_index) = this.location.pane_index(shell) else {
                     return;
                 };
-                if shell.is_workspace_readonly() {
+                if !can_manage_trash(shell) {
                     return;
                 }
                 let (pending, toast) = this.selection.update(cx, |selection, cx| {
@@ -451,10 +494,11 @@ impl RenderOnce for TrashView {
             return div().into_any_element();
         };
         let palette = self.palette;
+        ensure_trash_role_loaded(&self.shell, app);
         let shell = self.shell.read(app);
         let locale = shell.state.locale();
         let theme = shell.state.theme;
-        let writable = !shell.is_workspace_readonly();
+        let writable = can_manage_trash(shell);
         let state = controls.selection.read(app);
         let selected_count = state.visible_count(&keys);
         let has_rows = !keys.is_empty();

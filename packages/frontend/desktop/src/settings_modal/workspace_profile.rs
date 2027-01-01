@@ -306,18 +306,20 @@ fn can_edit_profile(shell: &DesktopShellView, workspace_id: &str) -> bool {
     workspace.kind == WorkspaceKind::Local || workspace_owner(shell) == Some(true)
 }
 
-pub(super) fn workspace_owner(shell: &DesktopShellView) -> Option<bool> {
+pub(super) fn workspace_capabilities(
+    shell: &DesktopShellView,
+) -> Option<&affine_client::remote::WorkspaceCapabilities> {
     let (scope, remote, _, _) = shell.active_cloud_workspace()?;
     if shell.cloud.access(&scope) != affine_client::AccountAccess::Active
         || shell.collab.members.workspace.as_ref() != Some(&(scope, remote))
     {
         return None;
     }
-    shell
-        .collab
-        .members
-        .capabilities()
-        .map(|caps| caps.is_owner)
+    shell.collab.members.capabilities()
+}
+
+pub(super) fn workspace_owner(shell: &DesktopShellView) -> Option<bool> {
+    workspace_capabilities(shell).map(|caps| caps.is_owner)
 }
 
 impl SettingsModal {
@@ -329,7 +331,8 @@ impl SettingsModal {
             && shell
                 .active_cloud_workspace()
                 .is_some_and(|(scope, remote, _, _)| {
-                    panel.workspace.as_ref() != Some(&(scope, remote))
+                    shell.cloud.access(&scope) == affine_client::AccountAccess::Active
+                        && panel.workspace.as_ref() != Some(&(scope, remote))
                 })
         {
             self.shell

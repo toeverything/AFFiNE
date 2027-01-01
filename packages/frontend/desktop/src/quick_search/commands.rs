@@ -212,6 +212,7 @@ pub(super) struct CommandContext {
     pub(super) account_settings: bool,
     pub(super) readonly: bool,
     pub(super) can_favorite: bool,
+    pub(super) can_manage_trash: bool,
     pub(super) doc: Option<DocContext>,
 }
 
@@ -273,7 +274,9 @@ pub(super) fn available(ctx: CommandContext) -> Vec<CommandEntry> {
     }
     out.extend([Q::NewWorkspace, Q::WhatsNew, Q::ContactUs].map(Quick));
     if let Some(doc) = ctx.doc {
-        out.extend(doc_commands(doc, ctx.readonly, ctx.can_favorite).map(Quick));
+        out.extend(
+            doc_commands(doc, ctx.readonly, ctx.can_favorite, ctx.can_manage_trash).map(Quick),
+        );
     }
     out.push(Quick(Q::OpenTodayJournal));
     out
@@ -283,6 +286,7 @@ fn doc_commands(
     doc: DocContext,
     readonly: bool,
     can_favorite: bool,
+    can_manage_trash: bool,
 ) -> impl Iterator<Item = QuickCommandId> {
     let live = !doc.trashed;
     let writable = live && !readonly;
@@ -309,7 +313,10 @@ fn doc_commands(
             (live, DocCommand::Export(DocExport::Markdown)),
             (live, DocCommand::Export(DocExport::Snapshot)),
             (writable, DocCommand::MoveToTrash),
-            (doc.trashed && !readonly, DocCommand::RestoreFromTrash),
+            (
+                doc.trashed && can_manage_trash,
+                DocCommand::RestoreFromTrash,
+            ),
             (doc.cloud, DocCommand::History),
         ]
         .into_iter()

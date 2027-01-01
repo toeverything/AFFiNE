@@ -44,6 +44,7 @@ impl MenuAction {
             Self::Import => shell.can_create_doc_in_workspace(),
             Self::Rename => !shell.is_pane_readonly(target.pane, target.tab, &target.doc),
             Self::SwitchMode(..) | Self::Trash => shell.can_edit_doc(&target.doc),
+            Self::Share => !shell.workspace_sharing_disabled(),
             Self::NewTab
             | Self::Outline
             | Self::Frames
@@ -51,8 +52,7 @@ impl MenuAction {
             | Self::Info
             | Self::Split
             | Self::Export
-            | Self::History
-            | Self::Share => true,
+            | Self::History => true,
         }
     }
 }

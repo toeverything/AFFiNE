@@ -665,11 +665,13 @@ pub(in crate::workbench) fn render_detail_header(
         }));
     }
     if !hide_share {
+        let sharing_disabled = shell.workspace_sharing_disabled();
         header = header.child(
             share_button(
                 id("share"),
                 Key::ShellWorkbenchShare.t(locale),
                 shell.doc_is_published(&target.doc),
+                sharing_disabled,
                 target,
                 palette,
                 cx,
@@ -701,17 +703,18 @@ fn share_button(
     id: ControlId,
     label: &'static str,
     published: bool,
+    disabled: bool,
     target: DocTarget,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
     button_with_hover(
         id,
-        false,
+        disabled,
         palette.accent.opacity(0.88),
         palette,
         cx.listener(move |this, _, window, cx| {
-            if target.activate(this) {
+            if !disabled && !this.workspace_sharing_disabled() && target.activate(this) {
                 this.show_header_overlay(HeaderOverlay::share(target.clone()), window, cx);
             }
         }),
@@ -720,6 +723,7 @@ fn share_button(
     .px(px(8.0))
     .gap(px(4.0))
     .bg(palette.accent)
+    .when(disabled, |button| button.opacity(0.5))
     .text_size(px(12.0))
     .line_height(px(20.0))
     .font_weight(FontWeight::MEDIUM)

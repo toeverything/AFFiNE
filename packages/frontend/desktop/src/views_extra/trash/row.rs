@@ -543,4 +543,149 @@ mod tests {
                 .unwrap();
         });
     }
+
+    #[test]
+    fn can_manage_trash_enforces_team_admin_or_owner_and_preserves_local_workspaces() {
+        use affine_client::{
+            AccountAccess, HostKind, WorkspaceSession,
+            remote::{RemoteWorkspace, WorkspaceCapabilities},
+        };
+        use affine_store::{AccountScope, CanonicalOrigin};
+
+        use crate::cloud::DesktopCloudAccount;
+        use crate::views_extra::trash::can_manage_trash;
+
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| DesktopShellView::new(state, cx)),
+            )
+            .unwrap()
+        });
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    // 1. Writable local workspace is always allowed.
+                    assert!(can_manage_trash(shell));
+
+                    // 2. Read-only SQLite local workspace is blocked.
+                    shell.state.store.sqlite_backing =
+                        Some(crate::sqlite_loader::SqliteLazyBacking::new(
+                            "readonly.affine",
+                            "readonly",
+                            0,
+                        ));
+                    assert!(!can_manage_trash(shell));
+                    shell.state.store.sqlite_backing = None;
+                    assert!(can_manage_trash(shell));
+
+                    // 3. Bind active cloud workspace and verify capability matrix.
+                    let scope = AccountScope {
+                        origin: CanonicalOrigin::parse("https://cloud.example.com/").unwrap(),
+                        user_id: "user-1".into(),
+                    };
+                    let idx = shell.state.store.active_workspace_idx;
+                    let ws_id = shell.state.store.workspaces[idx].id.clone();
+                    shell.state.store.workspaces[idx].kind = crate::WorkspaceKind::Cloud;
+                    let session = WorkspaceSession::new(
+                        "ws-cloud",
+                        "user-1",
+                        1,
+                        HostKind::Native,
+                        "trash-perm-test",
+                        "https://cloud.example.com/",
+                        1,
+                    )
+                    .unwrap();
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    shell.cloud.accounts.insert(
+                        scope.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "ws-cloud".into(),
+                                name: "Team".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.binding = Some(crate::cloud::CloudBinding {
+                        scope: scope.clone(),
+                        remote_id: "ws-cloud".into(),
+                        shell_id: ws_id,
+                        session: std::sync::Arc::new(std::sync::Mutex::new(session)),
+                        editor_updates: crate::doc_store::PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                    });
+
+                    // Pending capabilities with live members port fails closed.
+                    shell.collab.has_members_port = true;
+                    assert!(!can_manage_trash(shell));
+
+                    let caps =
+                        |is_team: bool, is_owner: bool, is_admin: bool| WorkspaceCapabilities {
+                            users_read: true,
+                            users_manage: is_admin || is_owner,
+                            administrators_manage: is_owner,
+                            transfer_owner: is_owner,
+                            is_owner,
+                            is_admin,
+                            seat_limit: None,
+                            member_count: 3,
+                            is_team,
+                            is_selfhosted: false,
+                        };
+                    shell.collab.members.workspace = Some((scope.clone(), "ws-cloud".into()));
+
+                    // Team regular member -> blocked.
+                    shell.collab.members.capabilities = Some(caps(true, false, false));
+                    assert!(!can_manage_trash(shell));
+
+                    // Team admin -> allowed.
+                    shell.collab.members.capabilities = Some(caps(true, false, true));
+                    assert!(can_manage_trash(shell));
+
+                    // Team owner -> allowed.
+                    shell.collab.members.capabilities = Some(caps(true, true, false));
+                    assert!(can_manage_trash(shell));
+
+                    // Personal cloud owner -> allowed.
+                    shell.collab.members.capabilities = Some(caps(false, true, false));
+                    assert!(can_manage_trash(shell));
+
+                    // Personal cloud non-admin collaborator -> blocked (matches JS !!isAdmin || !!isOwner).
+                    shell.collab.members.capabilities = Some(caps(false, false, false));
+                    assert!(!can_manage_trash(shell));
+
+                    // Unbound cloud workspace or non-Active account -> fail-closed.
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::SignedOut);
+                    assert!(!can_manage_trash(shell));
+                    shell
+                        .cloud
+                        .access
+                        .insert(scope.clone(), AccountAccess::Active);
+                    shell.cloud.binding = None;
+                    assert!(!can_manage_trash(shell));
+                })
+                .unwrap();
+        });
+    }
 }

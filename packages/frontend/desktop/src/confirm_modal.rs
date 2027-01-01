@@ -231,13 +231,24 @@ impl ConfirmModal<'_> {
         self.render_with_fill(true, None, None, None, window)
     }
 
-    /// Renders the card with separate harness snapshot IDs for its runtime-keyed controls.
+    /// Renders the card with separate harness snapshot IDs.
     pub(crate) fn render_with_snapshots(
         self,
         snaps: ConfirmSnapshots,
         window: Option<&Window>,
     ) -> Stateful<Div> {
         self.render_with_fill(true, None, Some(snaps), None, window)
+    }
+
+    /// Renders the card with separate harness snapshot IDs and `content` between the
+    /// description and the footer, as the `children` of the Web `ConfirmModal`.
+    pub(crate) fn render_with_snapshots_and_content(
+        self,
+        snaps: ConfirmSnapshots,
+        content: AnyElement,
+        window: Option<&Window>,
+    ) -> Stateful<Div> {
+        self.render_with_fill(true, None, Some(snaps), Some(content), window)
     }
 
     /// Renders the card with explicit `destructive` styling and optional custom cancel label.

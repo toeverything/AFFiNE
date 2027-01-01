@@ -312,6 +312,7 @@ impl DesktopShellView {
         if let Some(binding) = &self.cloud.binding {
             self.remember_cloud_workspace(&binding.scope, &binding.remote_id);
         }
+        self.ensure_workspace_sharing_loaded(false, cx);
     }
 }
 

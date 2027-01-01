@@ -61,7 +61,7 @@ impl RenderOnce for TrashHeader {
             )
             .child(div().truncate().child(Key::ShellWorkbenchTrash.t(locale)));
         let selection = controls.selection.read(app);
-        if selection.select_mode && !shell.is_workspace_readonly() && !keys.is_empty() {
+        if selection.select_mode && super::can_manage_trash(shell) && !keys.is_empty() {
             let label = if selection.visible_count(&keys) == keys.len() {
                 Key::ShellWorkbenchClear.t(locale)
             } else {

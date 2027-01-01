@@ -112,8 +112,11 @@ impl HeaderOverlay {
             OverlayKind::Import(_) | OverlayKind::HistoryTips(_) => {
                 shell.state.store.active_workspace().id == self.target.workspace
             }
-            OverlayKind::Menu { .. } | OverlayKind::Share { .. } | OverlayKind::ShareExport(_) => {
+            OverlayKind::Menu { .. } | OverlayKind::ShareExport(_) => {
                 self.target.pane_index(shell).is_some()
+            }
+            OverlayKind::Share { .. } => {
+                self.target.pane_index(shell).is_some() && !shell.workspace_sharing_disabled()
             }
         }
     }
@@ -210,6 +213,21 @@ impl DesktopShellView {
             && !self.state.is_openable_doc(&overlay.target.doc)
         {
             return;
+        }
+        if matches!(
+            overlay.kind,
+            OverlayKind::Menu {
+                show_share: true,
+                ..
+            }
+        ) {
+            self.ensure_workspace_sharing_loaded(true, cx);
+        }
+        if matches!(overlay.kind, OverlayKind::Share { .. }) {
+            self.ensure_workspace_sharing_loaded(true, cx);
+            if self.workspace_sharing_disabled() {
+                return;
+            }
         }
         self.finish_title_edit(true, cx);
         let is_cloud = self.state.store.active_workspace().kind == WorkspaceKind::Cloud;
