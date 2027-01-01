@@ -204,11 +204,15 @@ impl MobileShellView {
             cx.notify();
             return;
         }
-        if outcome == ExportOutcome::Completed {
-            let now = self.now_ms(cx);
-            self.state.close_sheet(now);
-        } else {
-            self.state.export.message = Some(ExportError::ShareFailed);
+        match outcome {
+            ExportOutcome::Completed => {
+                let now = self.now_ms(cx);
+                self.state.close_sheet(now);
+            }
+            ExportOutcome::Dismissed => {}
+            ExportOutcome::Failed => {
+                self.state.export.message = Some(ExportError::ShareFailed);
+            }
         }
         cx.notify();
     }
@@ -775,5 +779,71 @@ mod downloads {
                 .unwrap()
             });
         }
+    }
+
+    #[test]
+    fn finish_native_export_dismissed_clears_busy_without_share_failed_error() {
+        use ui::{
+            AppContext as _, Application, Bounds, HeadlessPlatform, WindowBounds, WindowOptions,
+            point, size,
+        };
+
+        let platform = HeadlessPlatform::new(390, 844, 2.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_mobile_fonts(cx).expect("fonts");
+        });
+        let win = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(390.0), px(844.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut state = crate::seed_showcase_state(
+                            Locale::En,
+                            ui_tokens::ThemeMode::Light,
+                            "2026-11-28",
+                        );
+                        state.open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+                        state.active_sheet = MobileSheet::Export;
+                        let mut shell = MobileShellView::new(state, cx);
+                        shell.enable_native_export(true);
+                        shell
+                    })
+                },
+            )
+            .expect("window")
+        });
+
+        app.update(|cx| {
+            win.update(cx, |shell, _, cx| {
+                let scope = shell.export_scope().expect("export scope");
+                let gen_dismissed = shell.state.export.start(scope.clone()).expect("start");
+                assert!(shell.state.export.busy());
+                shell.finish_native_export(gen_dismissed, ExportOutcome::Dismissed, cx);
+                assert!(!shell.state.export.busy());
+                assert!(
+                    shell.state.export.message.is_none(),
+                    "Dismissed share sheet must not report ExportError::ShareFailed"
+                );
+                assert_eq!(shell.state.active_sheet, MobileSheet::Export);
+
+                let gen_failed = shell.state.export.start(scope.clone()).expect("start");
+                shell.finish_native_export(gen_failed, ExportOutcome::Failed, cx);
+                assert!(matches!(
+                    shell.state.export.message,
+                    Some(ExportError::ShareFailed)
+                ));
+
+                let gen_done = shell.state.export.start(scope).expect("start");
+                shell.finish_native_export(gen_done, ExportOutcome::Completed, cx);
+                assert_eq!(shell.state.active_sheet, MobileSheet::None);
+            })
+            .unwrap()
+        });
     }
 }

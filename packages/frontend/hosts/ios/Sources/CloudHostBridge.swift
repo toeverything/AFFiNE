@@ -114,8 +114,6 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     let token: UInt64
     let origin: String
     let sheet: CloudSignInSheet
-    /// The `state` of an Apple sign-in, for a credential that does not return it.
-    let state: String
     let rustAttempt: UInt64?
   }
 
@@ -687,11 +685,11 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     case "authorize":
       if let raw = object["url"] as? String, let url = URL(string: raw) {
         let scheme = object["callbackScheme"] as? String ?? "affine"
-        presentSignIn(.web(url, callbackScheme: scheme), state: "", generation: generation, attempt: attempt, eventOrigin: object["origin"] as? String)
+        presentSignIn(.web(url, callbackScheme: scheme), generation: generation, attempt: attempt, eventOrigin: object["origin"] as? String)
       }
     case "appleAuthorize":
       let state = object["state"] as? String ?? ""
-      presentSignIn(.apple(state: state), state: state, generation: generation, attempt: attempt, eventOrigin: object["origin"] as? String)
+      presentSignIn(.apple(state: state), generation: generation, attempt: attempt, eventOrigin: object["origin"] as? String)
     case "syncPeers":
       updateTickTimer(count: object["count"] as? Int ?? 0)
     default:
@@ -705,7 +703,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
   /// neither does an event of `generation` after a later start or cancel, nor an event whose
   /// Rust sign-in `attempt` a later step replaced, also when that step came before the event
   /// reached the bridge.
-  private func presentSignIn(_ request: CloudSignInRequest, state: String, generation: UInt64, attempt: UInt64?, eventOrigin: String?) {
+  private func presentSignIn(_ request: CloudSignInRequest, generation: UInt64, attempt: UInt64?, eventOrigin: String?) {
     lock.lock()
     guard
       !isClosed, let origin = eventOrigin ?? oauthOrigin, generation == signInGeneration,
@@ -722,7 +720,6 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
       token: token,
       origin: origin,
       sheet: sheet,
-      state: state,
       rustAttempt: attempt
     )
     lock.unlock()
@@ -929,10 +926,10 @@ extension CloudHostBridge: ASAuthorizationControllerDelegate {
       finishSignIn(token, cancelled: true)
       return
     }
-    guard let attempt = finishSignIn(token, cancelled: false) else {
+    guard finishSignIn(token, cancelled: false) != nil else {
       return
     }
-    let state = credential.state ?? attempt.state
+    let state = credential.state ?? ""
     withRuntime { runtime in
       code.withCString { c in
         state.withCString { affine_ios_cloud_apple_credential(runtime, c, $0, Self.nowMs) }

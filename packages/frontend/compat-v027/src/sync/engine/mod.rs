@@ -937,6 +937,167 @@ mod tests {
     }
 
     #[test]
+    fn delete_doc_auth_required_keeps_pending_delete_and_permission_revoked_emits_event() {
+        // 1. AUTHENTICATION_REQUIRED must pause and keep the pending delete shelved (never
+        // restoring shelved writes into offline_queue to resurrect the deleted doc).
+        let mut engine = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws", false),
+            IdConverter::new("ws"),
+        );
+        engine.connect(1_000);
+        finish_ws_join(&mut engine, 1_100);
+        engine
+            .push_doc_update_with_seq(
+                "doc-resurrect",
+                vec![1, 2, 3],
+                PushDocIntent::Update,
+                Some(1),
+                1_150,
+            )
+            .unwrap();
+        let ack = engine.delete_doc("doc-resurrect", 1_200).unwrap();
+        let _ = engine.drain_outbound();
+        let reply = format!(
+            r#"43{ack}[{{"error":{{"status":401,"code":"AUTHENTICATION_REQUIRED","name":"AUTHENTICATION_REQUIRED","message":"expired"}}}}]"#
+        );
+        engine.on_ws_text(&reply, 1_300).unwrap();
+        assert_eq!(engine.state(), SpaceSyncState::AuthRequired);
+        let events = engine.drain_events();
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                SpaceSyncEvent::AuthRequired { code, .. } if code == "AUTHENTICATION_REQUIRED"
+            )),
+            "expected AuthRequired event: {events:?}"
+        );
+        let snap = engine.snapshot();
+        assert_eq!(
+            snap.pending_deletes.len(),
+            1,
+            "pending delete must stay shelved after AUTHENTICATION_REQUIRED"
+        );
+        assert_eq!(snap.pending_deletes[0].doc_id, "doc-resurrect");
+        assert!(
+            snap.offline_queue.is_empty(),
+            "shelved writes must not leak back to offline_queue on AUTHENTICATION_REQUIRED"
+        );
+
+        // Reconnecting via `resume_with_account` opens a fresh socket and replays the shelved
+        // deletion instead of pushing old writes.
+        engine.resume_with_account(None, 2_000);
+        let opened = engine.drain_outbound();
+        assert!(
+            opened.iter().any(|item| matches!(
+                item,
+                SpaceSyncOutbound::Transport(EngineIoOutput::OpenWebsocket { .. })
+            )),
+            "resume_with_account must emit OpenWebsocket: {opened:?}"
+        );
+        let sent = finish_ws_join(&mut engine, 2_100);
+        assert!(
+            sent.iter().any(|text| text.contains(SPACE_DELETE_DOC)),
+            "reconnect must replay shelved delete: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|text| text.contains(SPACE_PUSH_DOC_UPDATE)),
+            "reconnect must not replay shelved writes while delete is pending: {sent:?}"
+        );
+
+        // 2. Delete timeout -> retry -> space-level 401 or SPACE_ACCESS_DENIED on either ACK
+        // must still pause the space, emit its event, and keep shelved writes out of offline_queue.
+        for (status, code, expected_state) in [
+            (401, "AUTHENTICATION_REQUIRED", SpaceSyncState::AuthRequired),
+            (
+                403,
+                "SPACE_ACCESS_DENIED",
+                SpaceSyncState::PermissionRevoked,
+            ),
+        ] {
+            let mut retry_engine = SpaceSyncEngine::new(
+                SpaceSyncConfig::workspace("ws", false),
+                IdConverter::new("ws"),
+            );
+            retry_engine.connect(1_000);
+            finish_ws_join(&mut retry_engine, 1_100);
+            retry_engine
+                .push_doc_update_with_seq(
+                    "doc-timeout-retry",
+                    vec![7, 8, 9],
+                    PushDocIntent::Update,
+                    Some(1),
+                    1_150,
+                )
+                .unwrap();
+            let first_ack = retry_engine.delete_doc("doc-timeout-retry", 1_200).unwrap();
+            // Expire first delete ACK so `in_flight_ack_id` clears while `first_ack` stays in `ack_ids`.
+            retry_engine.on_tick(1_200 + 30_000).unwrap();
+            let _ = retry_engine.drain_events();
+            let second_ack = retry_engine
+                .delete_doc("doc-timeout-retry", 32_000)
+                .unwrap();
+            assert_ne!(first_ack, second_ack);
+            let _ = retry_engine.drain_outbound();
+
+            let reply = format!(
+                r#"43{second_ack}[{{"error":{{"status":{status},"code":"{code}","name":"{code}","message":"paused"}}}}]"#
+            );
+            retry_engine.on_ws_text(&reply, 32_100).unwrap();
+            assert_eq!(
+                retry_engine.state(),
+                expected_state,
+                "timeout-retried delete with {code} must transition to {expected_state:?}"
+            );
+            let events = retry_engine.drain_events();
+            let saw_pause = match expected_state {
+                SpaceSyncState::AuthRequired => events
+                    .iter()
+                    .any(|ev| matches!(ev, SpaceSyncEvent::AuthRequired { code: c, .. } if c == code)),
+                SpaceSyncState::PermissionRevoked => events.iter().any(|ev| {
+                    matches!(ev, SpaceSyncEvent::PermissionRevoked { code: c, .. } if c == code)
+                }),
+                _ => false,
+            };
+            assert!(
+                saw_pause,
+                "timeout-retried delete with {code} must emit pause event: {events:?}"
+            );
+            let snap = retry_engine.snapshot();
+            assert_eq!(
+                snap.pending_deletes.len(),
+                1,
+                "timeout-retried delete with {code} must keep pending delete shelved"
+            );
+            assert!(
+                snap.offline_queue.is_empty(),
+                "timeout-retried delete with {code} must not restore shelved writes to offline_queue"
+            );
+        }
+
+        // 3. Single-attempt SPACE_ACCESS_DENIED must pause space and emit PermissionRevoked.
+        let mut denied = SpaceSyncEngine::new(
+            SpaceSyncConfig::workspace("ws", false),
+            IdConverter::new("ws"),
+        );
+        denied.connect(1_000);
+        finish_ws_join(&mut denied, 1_100);
+        let ack = denied.delete_doc("doc-denied", 1_200).unwrap();
+        let _ = denied.drain_outbound();
+        let reply = format!(
+            r#"43{ack}[{{"error":{{"status":403,"code":"SPACE_ACCESS_DENIED","name":"SPACE_ACCESS_DENIED","message":"no permission"}}}}]"#
+        );
+        denied.on_ws_text(&reply, 1_300).unwrap();
+        assert_eq!(denied.state(), SpaceSyncState::PermissionRevoked);
+        let events = denied.drain_events();
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                SpaceSyncEvent::PermissionRevoked { code, .. } if code == "SPACE_ACCESS_DENIED"
+            )),
+            "expected PermissionRevoked event: {events:?}"
+        );
+    }
+
+    #[test]
     fn discarding_a_document_for_one_account_keeps_writes_and_deletes_of_another_account() {
         let account = |name: &str| Some(name.to_owned());
         let naming = |frames: &[String], op: &str| {

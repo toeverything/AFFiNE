@@ -239,13 +239,29 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
     }
 }
 
+fn is_graphql_endpoint(url: &str) -> bool {
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    let authority_and_path = without_query
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .or_else(|| without_query.strip_prefix("//"));
+    let path = match authority_and_path {
+        Some(rest) => match rest.find('/') {
+            Some(idx) => &rest[idx..],
+            None => "",
+        },
+        None => without_query,
+    };
+    path.trim_end_matches('/') == "/graphql"
+}
+
 /// Whether a credential rejection allows this request to be sent again.
 pub fn response_requires_auth(
     request: &RawHttpRequest,
     response: &RawHttpResponse,
     now_ms: i64,
 ) -> bool {
-    let graphql = request.url.ends_with("/graphql");
+    let graphql = is_graphql_endpoint(&request.url);
     if !graphql {
         return check_status(response, now_ms) == Err(RemoteError::SessionExpired);
     }
@@ -345,7 +361,7 @@ pub async fn exchange_with_native_auth<T, Transport>(
         return exchange(transport, request).await;
     };
     request.headers[header].1 = format!("Bearer {}", token.access_token);
-    let graphql = request.url.ends_with("/graphql");
+    let graphql = is_graphql_endpoint(&request.url);
     // Keep one retry copy only for bounded requests. A large upload moves directly to the host.
     let retry = request
         .body
@@ -1052,5 +1068,57 @@ mod tests {
 
             assert_eq!(body, expected, "{label}: multipart bytes mismatch");
         }
+    }
+
+    #[test]
+    fn graphql_endpoint_strips_query_and_fragment_for_auth_classification() {
+        for (url, expected) in [
+            ("https://app.affine.pro/graphql", true),
+            ("https://app.affine.pro/graphql/", true),
+            ("https://app.affine.pro/graphql?op=createDoc", true),
+            ("https://app.affine.pro/graphql#frag", true),
+            ("https://app.affine.pro/graphql/?op=x#frag", true),
+            ("/graphql?op=x", true),
+            ("https://graphql", false),
+            ("https://graphql/", false),
+            ("https://graphql?op=query", false),
+            ("//graphql", false),
+            (
+                "https://app.affine.pro/api/workspaces/ws/blobs/graphql",
+                false,
+            ),
+            ("https://app.affine.pro/api/graphql-other", false),
+            ("https://app.affine.pro/api/auth?next=/graphql", false),
+            ("https://app.affine.pro/graphql/extra", false),
+        ] {
+            assert_eq!(is_graphql_endpoint(url), expected, "{url}");
+        }
+
+        // Bare 401 on a GraphQL mutation with query string must NOT be replayed.
+        let mutation = RawHttpRequest {
+            method: ApiHttpMethod::Post,
+            url: "https://app.affine.pro/graphql?op=createDoc".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Some(br#"{"query":"mutation { createDoc { id } }"}"#.to_vec()),
+            credentials_mode: CredentialsMode::Omit,
+        };
+        let bare_401 = RawHttpResponse {
+            status: 401,
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert!(!response_requires_auth(&mutation, &bare_401, 1_000));
+
+        // 200 GraphQL envelope with auth error must signal auth when URL has query string.
+        let gql_200_auth = RawHttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"data":null,"errors":[{"message":"Unauthorized","extensions":{"status":401,"code":"AUTHENTICATION_REQUIRED"}}]}"#.to_vec(),
+        };
+        assert!(response_signals_auth(
+            is_graphql_endpoint(&mutation.url),
+            &gql_200_auth,
+            1_000
+        ));
     }
 }

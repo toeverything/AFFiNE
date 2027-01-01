@@ -402,7 +402,12 @@ impl SpaceSyncEngine {
         error: WebsocketErrorBody,
         now_ms: i64,
     ) {
-        if error.is_auth_required() && !self.deletion_result_pending(&doc_id) {
+        if error.is_auth_required()
+            || matches!(
+                error.canonical_code(),
+                "SPACE_ACCESS_DENIED" | "UNSUPPORTED_CLIENT_VERSION"
+            )
+        {
             let code = error.auth_or_permission_code().to_owned();
             self.handle_auth_or_permission_pause(
                 Some(doc_id.clone()),
@@ -411,6 +416,8 @@ impl SpaceSyncEngine {
                 None,
                 now_ms,
             );
+            self.emit_server_request_failed(op, Some(doc_id), error);
+            return;
         }
         self.emit_server_request_failed(op, Some(doc_id.clone()), error);
         self.restore_failed_delete(&doc_id, now_ms);
