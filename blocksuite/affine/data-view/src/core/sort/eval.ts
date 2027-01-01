@@ -27,7 +27,7 @@ const evalRef = (
     ttype,
   });
 };
-const compareList = <T>(
+export const compareList = <T>(
   listA: T[],
   listB: T[],
   compare: (a: T, b: T) => CompareType
@@ -36,8 +36,15 @@ const compareList = <T>(
   while (i < listA.length && i < listB.length) {
     const a = listA[i];
     const b = listB[i];
-    if (a == null || b == null) {
+    if (a == null && b == null) {
+      i++;
       continue;
+    }
+    if (a == null) {
+      return Compare.GT;
+    }
+    if (b == null) {
+      return Compare.LT;
     }
     const result = compare(a, b);
     if (result !== 0) {
@@ -45,7 +52,7 @@ const compareList = <T>(
     }
     i++;
   }
-  return 0;
+  return listA.length - listB.length;
 };
 const compareString = (a: unknown, b: unknown): CompareType => {
   const strA = String(a ?? '');
