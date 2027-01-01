@@ -503,16 +503,26 @@ pub async fn advance_enable_cloud_prepare(
     apply_enable_cloud_prepare_outcome(state, outcome)
 }
 
+/// Encode an initial workspace root Yjs V1 update carrying `meta.name` and an empty `meta.pages`.
+pub fn encode_named_root_init_v1(name: &str) -> Result<Vec<u8>, String> {
+    let client_id = blocksuite_playground_doc::try_random_client_id().map_err(|e| e.to_string())?;
+    let mut root = affine_store::workspace_db::WorkspaceRootDoc::new("new-workspace", client_id);
+    root.initialize_named_meta(name)
+        .map_err(|e| e.to_string())?;
+    root.encode_update_v1().map_err(|e| e.to_string())
+}
+
 pub async fn create_remote_workspace_with_port(
     catalog: &mut dyn CatalogPort,
     scope: &AccountScope,
     name: &str,
-) -> Result<String, String> {
-    catalog
-        .create_workspace(scope, name, None)
+) -> Result<(String, Vec<u8>), String> {
+    let root_init_v1 = encode_named_root_init_v1(name)?;
+    let ws = catalog
+        .create_workspace(scope, name, Some(root_init_v1.clone()))
         .await
-        .map(|ws| ws.id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok((ws.id, root_init_v1))
 }
 
 /// Fail-closed persistence contract shared by state and view sign-out flows:

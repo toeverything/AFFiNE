@@ -179,6 +179,9 @@ impl MobileAppState {
             })
             .map(|ws| self.workspace_discard_target(ws))
             .collect();
+        self.cloud
+            .pending_onboarding_workspaces
+            .retain(|(s, id), _| !(s == scope && workspace_id.is_none_or(|target| target == id)));
         self.workspace_store.retain(|ws| {
             let same_scope = workspace_account_scope(ws).as_ref() == Some(scope);
             let same_ws = workspace_id.is_none_or(|id| id == ws.summary.id);
@@ -494,6 +497,13 @@ impl MobileAppState {
             .filter(|ws| removed(ws))
             .map(|ws| self.workspace_discard_target(ws))
             .collect();
+        for ws in self.workspace_store.iter().filter(|ws| removed(ws)) {
+            if let Some(scope) = workspace_account_scope(ws) {
+                self.cloud
+                    .pending_onboarding_workspaces
+                    .remove(&(scope, ws.scope.workspace_id.clone()));
+            }
+        }
         self.insert_local_copies(copies);
         self.workspace_store.retain(|ws| !removed(ws));
         for (peer_dir, space_id) in discarded {

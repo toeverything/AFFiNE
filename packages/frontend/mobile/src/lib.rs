@@ -13,6 +13,7 @@ mod cloud_device_actions;
 mod native_auth;
 pub use native_auth::{NativeAuthAction, NativeAuthDispatch};
 mod cloud_migration_actions;
+mod cloud_new_workspace;
 mod cloud_source;
 mod collab_actions;
 pub mod contributions;

@@ -1143,6 +1143,16 @@ mod tests {
             FIRST_WORKSPACE_NAME
         );
         assert!(read_first_page(&mut writer, 1).contains("Welcome to AFFiNE"));
+        let initial_docs: Vec<String> = with_shell(&mut writer, |s| {
+            s.state
+                .active_workspace()
+                .docs()
+                .iter()
+                .map(|doc| doc.id.clone())
+                .collect()
+        });
+        assert_eq!(initial_docs.len(), 2);
+        assert!(initial_docs.iter().any(|id| id == &entry_page));
         write_page(&mut writer, 2, "First persisted body");
         write_page(&mut writer, 3, "Second persisted body");
         commit_pages(&mut writer);
@@ -1157,7 +1167,7 @@ mod tests {
                 .docs()
                 .iter()
                 .map(|doc| doc.id.clone())
-                .filter(|id| id != &entry_page)
+                .filter(|id| !initial_docs.iter().any(|init| init == id))
                 .collect::<Vec<_>>()
         });
         assert_eq!(docs.len(), 2);

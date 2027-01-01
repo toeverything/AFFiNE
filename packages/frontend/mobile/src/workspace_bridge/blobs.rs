@@ -558,6 +558,31 @@ impl MobileWorkspaceBridge {
         self.cloud_blob_uploads = Some(CloudBlobUploads::default());
     }
 
+    /// Zero-copy project blobs queued into `self.session` by onboarding seeding into
+    /// `ws.local_blobs` and mark them in `stored_blobs` so `queue_local_blobs` does not
+    /// duplicate them into `pending_blobs`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn project_seeded_session_blobs(&mut self, ws: &mut WorkspaceData) {
+        let keys: Vec<String> = self
+            .session
+            .unpersisted_blob_keys()
+            .map(str::to_owned)
+            .collect();
+        for key in keys {
+            if let Some(bytes) = self.session.displayable_blob(&key) {
+                let mime = self
+                    .session
+                    .blob_record(&key)
+                    .map(|rec| rec.mime_type.as_str())
+                    .unwrap_or_else(|| sniff_blob_mime(&bytes));
+                self.stored_blobs.insert(key.clone());
+                if !ws.local_blobs().contains_key(&key) {
+                    ws.put_local_blob(&key, mime, bytes);
+                }
+            }
+        }
+    }
+
     /// Queue the imported media of `ws` that SQLite does not hold yet.
     pub(crate) fn queue_local_blobs(&mut self, ws: &WorkspaceData) {
         for (key, blob) in ws.local_blobs() {

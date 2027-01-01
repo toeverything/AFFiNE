@@ -35,6 +35,8 @@ use ui::Context;
 
 pub use deep_link::{DeepLink, parse_deep_link};
 pub use first_workspace::{FIRST_WORKSPACE_NAME, seed_first_workspace};
+#[cfg(test)]
+pub(crate) use lifecycle::preseed_pending_cloud_root;
 pub use links::open_reader_link;
 use links::{evict_pages, linked_workspace, select_key};
 

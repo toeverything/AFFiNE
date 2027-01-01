@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use affine_client::{
-    AccountAccess, AuthEffect, EnableCloud, EnableCloudPhase, Scope, SignInStep, SignOutChoice,
+    AccountAccess, AuthEffect, EnableCloud, EnableCloudPhase, SignInStep, SignOutChoice,
     SwitchCommit, auth::SignOutProgress,
 };
 use affine_i18n::Key;
@@ -17,7 +17,7 @@ use crate::{
     cloud_source::{CopyStore, sample_copy_source},
     state::{
         LocalWorkspaceCopySource, MobileOAuthProvider, MobileSheet, PendingSignOutKind,
-        WorkspaceData, WorkspaceSummary, apply_enable_cloud_prepare_outcome, build_copy_source,
+        WorkspaceData, apply_enable_cloud_prepare_outcome, build_copy_source,
         complete_saving_local_copy_sign_out_on_host, drive_enable_cloud_fenced_switch,
         drive_enable_cloud_initial_copy, format_auth_error, format_client_error,
         poll_enable_cloud_switch_step, prepare_and_create_on_host,
@@ -534,65 +534,6 @@ impl MobileShellView {
                         shell.state.cloud.local_write_fenced_ws_id = None;
                     }
                     _ => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn new_cloud_workspace_action(
-        &mut self,
-        scope: &AccountScope,
-        cx: &mut ui::Context<Self>,
-    ) {
-        let locale = self.state.locale();
-        let next_idx = self.state.workspace_store.len() + 1;
-        let name = format!("{} {next_idx}", Key::MobileShellStorageCloud.t(locale));
-        let scope = scope.clone();
-        let now_ms = self.now_ms(cx);
-        let Some(shared) = self.cloud_host.clone() else {
-            self.state.cloud.sign_in_error = Some(
-                Key::CloudSignInServerError
-                    .t(self.state.locale())
-                    .to_owned(),
-            );
-            return;
-        };
-        let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
-            return;
-        };
-        let Some(mut checkout) = HostCheckout::take(&shared) else {
-            self.state.cloud.finish_cloud_request(req_gen);
-            return;
-        };
-
-        cx.spawn(async move |view, cx| {
-            let res = match checkout.as_mut().and_then(|h| h.catalog_port()) {
-                Some(catalog) => {
-                    crate::state::create_remote_workspace_with_port(catalog, &scope, &name)
-                        .await
-                        .map(Some)
-                }
-                None => Ok(None),
-            };
-            drop(checkout);
-            let _ = view.update(cx, |shell, cx| {
-                let is_current = shell.state.cloud.finish_cloud_request(req_gen);
-                if is_current && let Ok(Some(ws_id)) = res {
-                    let ws_data = WorkspaceData::empty(
-                        Scope::new(&scope.user_id, scope.origin.as_str(), &ws_id),
-                        WorkspaceSummary {
-                            id: ws_id,
-                            name,
-                            doc_count: 0,
-                            is_cloud: true,
-                        },
-                        locale,
-                    );
-                    shell.state.workspace_store.push(ws_data);
-                    let idx = shell.state.workspace_store.len() - 1;
-                    shell.state.select_workspace(idx, now_ms);
                 }
                 cx.notify();
             });

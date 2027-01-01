@@ -199,6 +199,9 @@ pub struct CloudShellState {
     pub awareness: AwarenessBridge,
     pub page_collaborators: Vec<CollaboratorBadge>,
     pub sealed_notice: Option<String>,
+    /// Newly created cloud workspaces awaiting initial onboarding seed on first session mount:
+    /// `(account_scope, workspace_id) -> root_init_v1` (with `meta.name` already set).
+    pub(crate) pending_onboarding_workspaces: BTreeMap<(AccountScope, String), Vec<u8>>,
     pub cloud_request_in_flight: bool,
     pub cloud_request_generation: u64,
     pub active_cloud_request_gen: Option<u64>,
@@ -267,6 +270,7 @@ impl CloudShellState {
             awareness: AwarenessBridge::new(1),
             page_collaborators: Vec::new(),
             sealed_notice: None,
+            pending_onboarding_workspaces: BTreeMap::new(),
             cloud_request_in_flight: false,
             cloud_request_generation: 0,
             active_cloud_request_gen: None,

@@ -195,7 +195,7 @@ impl MobileShellView {
         let work = Arc::new(());
         let identity = Arc::downgrade(&work);
         let pages = PageLoads::new(bridge.session(), identity.clone(), cx);
-        self.mount_workspace_bridge(bridge, now_ms);
+        let seeded_onboarding = self.mount_workspace_bridge(bridge, now_ms).is_some();
         self.page_editor.blob_bridge = self.workspace_bridge.as_ref().map(Arc::downgrade);
         self.state.active_workspace_mut().store_backed = true;
         let clock = cx.background_executor().clone();
@@ -209,11 +209,12 @@ impl MobileShellView {
         };
         self.set_editor_awareness_workspace(awareness.map(|workspace| (workspace, wake.clone())));
         let mut waiter = wake.waiter();
-        if wake.generation() != 0 {
-            // The host can receive events before the shell finishes mounting.
+        if wake.generation() != 0 || seeded_onboarding {
+            // The host can receive events before the shell finishes mounting, or onboarding
+            // just seeded documents and blobs that should persist and sync right away.
             wake.wake();
         }
-        if blobs.is_some() && self.visible_blob_page().is_some() {
+        if blobs.is_some() && (self.visible_blob_page().is_some() || seeded_onboarding) {
             blob_wake.wake();
         }
         // The CRDT generation that the sync already holds: a newer one is a local edit.

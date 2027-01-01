@@ -109,7 +109,7 @@ impl MobileShellView {
         &mut self,
         mut bridge: MobileWorkspaceBridge,
         now_ms: i64,
-    ) {
+    ) -> Option<String> {
         self.clear_history_revert();
         #[cfg(not(target_family = "wasm"))]
         {
@@ -122,8 +122,18 @@ impl MobileShellView {
                 crate::state::workspace_account_scope(self.state.active_workspace()),
             )
         });
+        let seeded_doc_id = self.apply_pending_cloud_onboarding(&mut bridge, now_ms);
+        if let Some(ref doc_id) = seeded_doc_id {
+            self.state.open_doc(
+                doc_id,
+                affine_client::Origin::Direct(affine_client::DirectKind::Link),
+            );
+            #[cfg(not(target_family = "wasm"))]
+            bridge.project_seeded_session_blobs(self.state.active_workspace_mut());
+        }
         bridge.sync_into_state(&mut self.state, now_ms);
         self.workspace_bridge = Some(Arc::new(Mutex::new(bridge)));
+        seeded_doc_id
     }
 
     pub fn workspace_bridge(&self) -> Option<MutexGuard<'_, MobileWorkspaceBridge>> {

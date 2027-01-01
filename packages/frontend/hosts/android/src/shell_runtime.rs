@@ -1138,8 +1138,17 @@ mod tests {
         assert_eq!(
             with_shell(&mut rt, |s| {
                 let ws = s.state.active_workspace();
-                assert_eq!(ws.docs().len(), 1);
-                assert_eq!(ws.docs()[0].title, "Getting Started");
+                assert_eq!(ws.docs().len(), 2);
+                assert!(
+                    ws.docs()
+                        .iter()
+                        .any(|d| d.title.starts_with("Getting Started"))
+                );
+                assert!(
+                    ws.docs()
+                        .iter()
+                        .any(|d| d.title.starts_with("How to use folder and Tags"))
+                );
                 ws.summary.name.clone()
             }),
             "Demo Workspace"
@@ -1163,7 +1172,7 @@ mod tests {
             assert_eq!(mount_first(&mut rt, &files.0), id);
             assert_eq!(
                 with_shell(&mut rt, |s| s.state.active_workspace().docs().len()),
-                3
+                4
             );
             for (doc, text) in &mut docs {
                 assert!(rt.open_shell_url(&format!("affine://workspace/{id}/{doc}")));

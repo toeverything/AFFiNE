@@ -284,6 +284,14 @@ impl HostSyncBridge {
             Some(scope) => (scope.user_id.clone(), scope.origin.as_str().to_owned()),
             None => (LOCAL_SESSION_USER.to_owned(), LOCAL_SESSION_URL.to_owned()),
         };
+        let pending_root_init = key.account.as_ref().and_then(|scope| {
+            shell
+                .state
+                .cloud
+                .pending_onboarding_workspaces
+                .get(&(scope.clone(), key.space_id.clone()))
+                .cloned()
+        });
         let store = Arc::new(
             self.runtime
                 .open_store(&self.base_dir, &peer_dir, &key.space_id)?,
@@ -293,6 +301,16 @@ impl HostSyncBridge {
         let client_id = blocksuite_playground_doc::try_random_client_id()
             .map_err(|e| ClientError::Store(format!("making a client ID: {e}")))?;
         let (mut session, reader) = sync.save_local_with(move |runtime, store| {
+            if let Some(root_init_v1) = pending_root_init {
+                runtime.block_on(preseed_pending_cloud_root(
+                    store,
+                    root_init_v1,
+                    &server_id,
+                    &base_url,
+                    &user,
+                    now_ms,
+                ))?;
+            }
             let mut session = runtime.block_on(store.load_workspace_session(
                 &user,
                 client_id,
@@ -387,4 +405,43 @@ impl Drop for HostSyncBridge {
             }
         }
     }
+}
+
+/// Write the `root_init_v1` that `create_workspace` already sent to the server into a brand-new
+/// local SQLite store before `load_workspace_session` runs, so local and server share the exact
+/// same `meta.pages` Yjs container instead of racing on a fresh `initialize_meta()`.
+pub(crate) async fn preseed_pending_cloud_root(
+    store: &SqliteWorkspaceStore,
+    root_init_v1: Vec<u8>,
+    server_id: &str,
+    base_url: &str,
+    user_id: &str,
+    now_ms: i64,
+) -> ClientResult<()> {
+    if store.storage().is_read_only() || store.storage().get_doc(store.space_id()).await?.is_some()
+    {
+        return Ok(());
+    }
+    let account_scope = affine_store::sqlite::resolve_account_scope(server_id, base_url, user_id);
+    let peer_key = affine_store::sqlite::resolve_peer_key(account_scope.as_ref(), None, server_id);
+    let committed = store
+        .storage()
+        .push_updates_batch(
+            &[affine_store::workspace_db::PendingDocUpdate {
+                doc_id: store.space_id().to_owned(),
+                update: root_init_v1,
+            }],
+            None,
+            now_ms,
+        )
+        .await?;
+    if !peer_key.trim().is_empty()
+        && let Some((_, ts)) = committed.iter().find(|(id, _)| id == store.space_id())
+    {
+        store
+            .storage()
+            .set_peer_pushed_clock(&peer_key, store.space_id(), *ts)
+            .await?;
+    }
+    Ok(())
 }
