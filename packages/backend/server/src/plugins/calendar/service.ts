@@ -736,6 +736,15 @@ export class CalendarService {
             cancelledEventIds
           );
         }
+        if (!params.syncToken && params.timeMin && params.timeMax) {
+          await this.models.calendarEvent.deleteMissingInRange(
+            params.subscriptionId,
+            new Date(params.timeMin),
+            new Date(params.timeMax),
+            events,
+            failedEventIds
+          );
+        }
         if (failedEventIds.length > 0) {
           this.logger.warn(
             `Failed to upsert ${failedEventIds.length} events for subscription ${params.subscriptionId}`,

@@ -739,10 +739,15 @@ class CalDAVClient {
 }
 
 const parseMultistatus = (xml: string) => {
-  const parsed = XML_PARSER.parse(xml);
-  const multistatus = parsed.multistatus ?? parsed['D:multistatus'] ?? parsed;
-  const responses = toArray(multistatus?.response);
-  const syncToken = readText(multistatus?.['sync-token']) ?? undefined;
+  const { multistatus } = XML_PARSER.parse(xml);
+  if (multistatus === undefined) {
+    throw new CalendarProviderRequestError({
+      status: 502,
+      message: 'CalDAV server did not return a multistatus response.',
+    });
+  }
+  const responses = toArray(multistatus.response);
+  const syncToken = readText(multistatus['sync-token']) ?? undefined;
   return { responses, syncToken };
 };
 

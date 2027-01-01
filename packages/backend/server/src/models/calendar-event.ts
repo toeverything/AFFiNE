@@ -101,6 +101,37 @@ export class CalendarEventModel extends BaseModel {
     });
   }
 
+  async deleteMissingInRange(
+    subscriptionId: string,
+    from: Date,
+    to: Date,
+    events: UpsertCalendarEventInput[],
+    failedEventIds: string[]
+  ) {
+    const toKey = (event: {
+      externalEventId: string;
+      recurrenceId?: string | null;
+    }) =>
+      JSON.stringify([
+        event.externalEventId,
+        event.recurrenceId ?? event.externalEventId,
+      ]);
+    const returned = new Set(events.map(toKey));
+    const stored = await this.db.calendarEvent.findMany({
+      where: {
+        subscriptionId,
+        externalEventId: { notIn: failedEventIds },
+        startAtUtc: { gte: from },
+        endAtUtc: { lte: to },
+      },
+      select: { id: true, externalEventId: true, recurrenceId: true },
+    });
+
+    return await this.deleteByIds(
+      stored.filter(event => !returned.has(toKey(event))).map(({ id }) => id)
+    );
+  }
+
   async listBySubscriptionsInRange(
     subscriptionIds: string[],
     from: Date,

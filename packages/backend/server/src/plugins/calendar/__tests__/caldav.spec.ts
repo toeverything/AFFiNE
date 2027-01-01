@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import ava from 'ava';
+import ava, { type ExecutionContext } from 'ava';
 
 import { createModule } from '../../../__tests__/create-module';
 import { Mockers } from '../../../__tests__/mocks';
@@ -153,11 +153,31 @@ const calendarQueryResponse = `<?xml version="1.0" encoding="UTF-8"?>
   </response>
 </multistatus>`;
 
+const buildCalendarQueryResponse = (objects: Record<string, string[]>) =>
+  `<?xml version="1.0" encoding="UTF-8"?>
+<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+${Object.entries(objects)
+  .map(
+    ([name, lines]) => `  <response>
+    <href>/calendars/user/home/${name}</href>
+    <propstat>
+      <prop>
+        <getetag>"1"</getetag>
+        <C:calendar-data>${buildVCalendar(lines)}</C:calendar-data>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>`
+  )
+  .join('\n')}
+</multistatus>`;
+
 const createCalDAVServer = async (options?: {
   discoveryStatus?: number;
   browserRedirect?: boolean;
   relativeHrefs?: boolean;
   syncCollectionStatus?: number;
+  getCalendarQueryResponse?: () => string;
 }) => {
   const requests: Array<{ method: string; url: string; body: string }> = [];
   const server = createServer(async (req, res) => {
@@ -260,7 +280,7 @@ const createCalDAVServer = async (options?: {
         }
       }
       res.writeHead(207, { 'Content-Type': 'application/xml' });
-      res.end(calendarQueryResponse);
+      res.end(options?.getCalendarQueryResponse?.() ?? calendarQueryResponse);
       return;
     }
 
@@ -330,6 +350,69 @@ const createCalendarModule = async (caldavConfig: Record<string, unknown>) => {
   caldavProvider.onConfigInit();
   module.get(CalendarProviderFactory).register(caldavProvider);
   return module;
+};
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+const formatIcalTime = (time: number) =>
+  new Date(time).toISOString().replace(/[-:]|\.\d{3}/g, '');
+
+const buildEvent = (title: string, start: number) => [
+  'BEGIN:VEVENT',
+  `UID:${title}`,
+  `DTSTART:${formatIcalTime(start)}`,
+  `DTEND:${formatIcalTime(start + HOUR)}`,
+  `SUMMARY:${title}`,
+  'END:VEVENT',
+];
+
+const linkTestCalendar = async (t: ExecutionContext, baseUrl: string) => {
+  const module = await createCalendarModule({
+    enabled: true,
+    allowInsecureHttp: true,
+    blockPrivateNetwork: false,
+    providers: [
+      {
+        id: 'test',
+        label: 'Test CalDAV',
+        serverUrl: `${baseUrl}/caldav/`,
+        authType: 'basic',
+      },
+    ],
+  });
+  t.teardown(() => module.close());
+
+  const calendarService = module.get(CalendarService);
+  const models = module.get(Models);
+  const user = await module.create(Mockers.User);
+  const account = await calendarService.linkCalDAVAccount({
+    userId: user.id,
+    input: {
+      providerPresetId: 'test',
+      username: USERNAME,
+      password: PASSWORD,
+    },
+  });
+  const [subscription] = await models.calendarSubscription.listByAccount(
+    account.id
+  );
+
+  return {
+    sync: async () => {
+      await models.calendarSubscription.updateSync(subscription.id, {
+        nextSyncAt: new Date(0),
+      });
+      await calendarService.syncSubscription(subscription.id);
+      return await models.calendarSubscription.get(subscription.id);
+    },
+    listEvents: () =>
+      models.calendarEvent.listBySubscriptionsInRange(
+        [subscription.id],
+        new Date(Date.now() - 400 * DAY),
+        new Date(Date.now() + 400 * DAY)
+      ),
+  };
 };
 
 for (const { label, options } of [
@@ -507,6 +590,53 @@ test('syncSubscription falls back when sync-collection is rejected', async t => 
     new Date('2030-01-01T00:00:00.000Z')
   );
   t.is(events.length, 3);
+});
+
+test('syncSubscription removes events that were deleted on the server', async t => {
+  const now = Date.now();
+  const kept = { 'kept.ics': buildEvent('kept', now + DAY) };
+  let response = buildCalendarQueryResponse({
+    ...kept,
+    'old.ics': buildEvent('old', now - 365 * DAY),
+    'deleted.ics': buildEvent('deleted', now + 2 * DAY),
+  });
+  const server = await createCalDAVServer({
+    getCalendarQueryResponse: () => response,
+  });
+  t.teardown(() => server.server.close());
+  const { sync, listEvents } = await linkTestCalendar(t, server.baseUrl);
+
+  const before = await listEvents();
+  t.deepEqual(
+    before.map(event => event.title),
+    ['old', 'kept', 'deleted']
+  );
+
+  response = buildCalendarQueryResponse(kept);
+  await sync();
+
+  const after = await listEvents();
+  t.deepEqual(
+    after.map(event => event.id),
+    before.slice(0, 2).map(event => event.id)
+  );
+});
+
+test('syncSubscription keeps events when the server sends no multistatus', async t => {
+  let response = buildCalendarQueryResponse({
+    'kept.ics': buildEvent('kept', Date.now() + DAY),
+  });
+  const server = await createCalDAVServer({
+    getCalendarQueryResponse: () => response,
+  });
+  t.teardown(() => server.server.close());
+  const { sync, listEvents } = await linkTestCalendar(t, server.baseUrl);
+
+  response = '<html><body>Sign in</body></html>';
+  const subscription = await sync();
+
+  t.is(subscription?.syncRetryCount, 1);
+  t.is((await listEvents()).length, 1);
 });
 
 test('linkCalDAVAccount blocks private network hosts', async t => {
