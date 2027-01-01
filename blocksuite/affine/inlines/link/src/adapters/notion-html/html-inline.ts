@@ -1,6 +1,7 @@
 import {
   type HtmlAST,
   NotionHtmlASTToDeltaExtension,
+  safeDecodePathReference,
 } from '@blocksuite/affine-shared/adapters';
 import type { Element } from 'hast';
 
@@ -25,7 +26,7 @@ export const notionHtmlLinkElementToDeltaMatcher =
       return ast.children.flatMap(child =>
         toDelta(child, options).map(delta => {
           if (options.pageMap) {
-            const pageId = options.pageMap.get(decodeURIComponent(href));
+            const pageId = options.pageMap.get(safeDecodePathReference(href));
             if (pageId) {
               delta.attributes = {
                 ...delta.attributes,

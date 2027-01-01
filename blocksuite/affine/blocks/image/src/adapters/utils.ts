@@ -3,6 +3,7 @@ import {
   FetchUtils,
   FULL_FILE_PATH_KEY,
   getImageFullPath,
+  safeDecodePathReference,
 } from '@blocksuite/affine-shared/adapters';
 import { getFilenameFromContentDisposition } from '@blocksuite/affine-shared/utils';
 import { sha } from '@blocksuite/global/utils';
@@ -26,15 +27,14 @@ export async function processImageNodeToBlock(
     // the image URL is the relative path of the image file in the zip file
     // If the full file path is provided, use it to get the image full path
     if (fullFilePath) {
-      const decodedImageURL = decodeURIComponent(imageURL);
-      const imageFullPath = getImageFullPath(fullFilePath, decodedImageURL);
+      const imageFullPath = getImageFullPath(fullFilePath, imageURL);
       blobId = assets.getPathBlobIdMap().get(imageFullPath) ?? '';
     } else {
       const imageURLSplit = imageURL.split('/');
       while (imageURLSplit.length > 0) {
         const key = assets
           .getPathBlobIdMap()
-          .get(decodeURIComponent(imageURLSplit.join('/')));
+          .get(safeDecodePathReference(imageURLSplit.join('/')));
         if (key) {
           blobId = key;
           break;

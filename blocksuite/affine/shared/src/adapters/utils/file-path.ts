@@ -1,4 +1,4 @@
-function safeDecodePathReference(path: string): string {
+export function safeDecodePathReference(path: string): string {
   try {
     return decodeURIComponent(path);
   } catch {
