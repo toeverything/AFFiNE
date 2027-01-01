@@ -32,7 +32,7 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
         MobileSheet::Comments => {
             const ROOT: &str = "mobile.sheet.comments";
             let panel = &state.discussion.comments;
-            let writable = state.comment_field_shown();
+            let perms = state.active_comment_permissions();
             rows.push(row(
                 format!("{ROOT}.filter.open"),
                 Key::MobileDiscussionFilterOpen.t(locale),
@@ -61,14 +61,14 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                 for (ridx, reply) in thread.replies.iter().enumerate() {
                     let rid = format!("{id}.reply.{ridx}");
                     let entry = (reply.entry.id.as_str(), Some(thread.entry.id.as_str()));
-                    if writable && panel.editable(entry) {
+                    if panel.can_edit(perms, entry) {
                         rows.push(row(
                             format!("{rid}.edit"),
                             Key::MobileDiscussionEdit.t(locale),
                             false,
                         ));
                     }
-                    if writable && panel.owns(entry) {
+                    if panel.can_delete(perms, entry) {
                         rows.push(row(
                             format!("{rid}.delete"),
                             Key::MobileDiscussionDelete.t(locale),
@@ -77,7 +77,9 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                     }
                     let reply_ref: CommentRef =
                         (reply.entry.id.clone(), Some(thread.entry.id.clone()));
-                    if panel.confirm_delete.as_ref() == Some(&reply_ref) {
+                    if panel.can_delete(perms, entry)
+                        && panel.confirm_delete.as_ref() == Some(&reply_ref)
+                    {
                         push_confirm(
                             &mut rows,
                             Key::MobileDiscussionDeleteReplyConfirm.t(locale),
@@ -85,37 +87,38 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                         );
                     }
                 }
-                if !writable {
-                    continue;
-                }
-                if !thread.resolved {
+                if perms.can_create_comment() && !thread.resolved {
                     rows.push(row(
                         format!("{id}.reply"),
                         Key::MobileDiscussionReply.t(locale),
                         false,
                     ));
                 }
-                let resolve = if thread.resolved {
-                    Key::MobileDiscussionReopen.t(locale)
-                } else {
-                    Key::MobileDiscussionResolve.t(locale)
-                };
-                rows.push(row(format!("{id}.resolve"), resolve, false));
-                if panel.editable((root.0.as_str(), None)) {
+                if perms.can_resolve() {
+                    let resolve = if thread.resolved {
+                        Key::MobileDiscussionReopen.t(locale)
+                    } else {
+                        Key::MobileDiscussionResolve.t(locale)
+                    };
+                    rows.push(row(format!("{id}.resolve"), resolve, false));
+                }
+                if panel.can_edit(perms, (root.0.as_str(), None)) {
                     rows.push(row(
                         format!("{id}.edit"),
                         Key::MobileDiscussionEdit.t(locale),
                         false,
                     ));
                 }
-                if panel.owns((root.0.as_str(), None)) {
+                if panel.can_delete(perms, (root.0.as_str(), None)) {
                     rows.push(row(
                         format!("{id}.delete"),
                         Key::MobileDiscussionDelete.t(locale),
                         false,
                     ));
                 }
-                if panel.confirm_delete.as_ref() == Some(&root) {
+                if panel.can_delete(perms, (root.0.as_str(), None))
+                    && panel.confirm_delete.as_ref() == Some(&root)
+                {
                     push_confirm(
                         &mut rows,
                         Key::MobileDiscussionDeleteCommentConfirm.t(locale),
@@ -137,7 +140,7 @@ pub(super) fn append_discussion_sheet_a11y_nodes(
                     false,
                 ));
             }
-            if writable {
+            if perms.can_create_comment() {
                 let placeholder = match &panel.composer {
                     CommentComposer::New(CommentDraftTarget::Reply(_)) => {
                         Key::MobileDiscussionReplyPlaceholder.t(locale)

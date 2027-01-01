@@ -155,8 +155,7 @@ impl PlaygroundView {
     }
 
     fn comment_block_id(&self) -> Option<&str> {
-        if self.mode != PlaygroundMode::Page || self.page_readonly || self.editor.preedit.is_some()
-        {
+        if self.mode != PlaygroundMode::Page || self.editor.preedit.is_some() {
             return None;
         }
         let selection = self.editor.selection.as_ref()?;

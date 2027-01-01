@@ -51,8 +51,9 @@ pub use comment_body::{
 pub use comment_rows::CommentRows;
 pub use comments::{
     Comment, CommentAuthor, CommentChange, CommentChangePage, CommentDocMode, CommentDraftTarget,
-    CommentEntry, CommentPanelSession, CommentSync, CommentSyncReceipt, CommentTarget,
-    CommentsPort, CreateCommentInput, CreateReplyInput, Reply,
+    CommentEntry, CommentPanelSession, CommentPermissionsCache, CommentPermissionsState,
+    CommentSync, CommentSyncReceipt, CommentTarget, CommentsPort, CreateCommentInput,
+    CreateReplyInput, DocCommentPermissions, Reply,
 };
 pub use document::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate};
 pub use error::RemoteError;

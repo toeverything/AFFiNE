@@ -1,12 +1,13 @@
+mod permissions;
 mod state;
 
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use affine_client::{
     AccountAccess,
     remote::{
-        CommentDocMode, CommentDraftTarget, CommentTarget, CreateCommentInput, CreateReplyInput,
-        ScopedRequest,
+        CommentDocMode, CommentDraftTarget, CommentPermissionsState, CommentTarget,
+        CreateCommentInput, CreateReplyInput, RemoteError, ScopedRequest,
     },
 };
 use affine_i18n::Key;
@@ -19,50 +20,22 @@ use affine_client::remote::{
     CommentRows, comment_body, comment_plain_text, with_comment_plain_text,
 };
 pub use state::CommentContent;
+use state::{
+    BoundCommentEditor, CommentDocUpdate, CommentEditorBindings, Response, apply_response,
+    may_mutate, rejected,
+};
 pub(crate) use state::{CommentAction, Comments, Composer};
-use state::{CommentDocUpdate, Response, apply_response, may_mutate, rejected};
 
 use crate::{
     DesktopShellView, DocInspectorTab,
     split_view::{DocViewMode, PaneId},
 };
 
-const PAGE_SIZE: u32 = 20;
-const SYNC_INTERVAL: Duration = Duration::from_secs(2);
-
-#[derive(Default)]
-struct CommentEditorBindings {
-    panes: HashMap<(ui::EntityId, PaneId), BoundCommentEditor>,
-    updates: usize,
-}
-
-impl ui::Global for CommentEditorBindings {}
-
-impl CommentEditorBindings {
-    fn prune_shell(&mut self, shell_id: ui::EntityId, panes: &[crate::split_view::PaneState]) {
-        self.panes
-            .retain(|(sid, pid), _| *sid != shell_id || panes.iter().any(|pane| pane.id == *pid));
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum BoundCommentEditor {
-    Disconnected {
-        editor_id: ui::EntityId,
-    },
-    Connected {
-        editor_id: ui::EntityId,
-        tab_id: u64,
-        workspace_id: String,
-        doc_id: String,
-        writable: bool,
-        focused: Option<String>,
-        epoch: Option<u64>,
-    },
-}
+pub(super) const PAGE_SIZE: u32 = 20;
+pub(super) const SYNC_INTERVAL: Duration = Duration::from_secs(2);
 
 impl DesktopShellView {
-    fn comment_key(&self, doc: &str) -> Option<(AccountScope, CommentTarget)> {
+    pub(super) fn comment_key(&self, doc: &str) -> Option<(AccountScope, CommentTarget)> {
         let (scope, workspace_id, _, _) = self.active_cloud_workspace()?;
         (self.cloud.access(&scope) == AccountAccess::Active
             && self
@@ -121,12 +94,10 @@ impl DesktopShellView {
     }
 
     pub(crate) fn comments_available(&self, doc: &str) -> bool {
-        (self.collab_runtime.comments.is_some() || self.cloud.comments.session.request().is_some())
+        (self.collab_runtime.comments.is_some()
+            || self.cloud.comments.session.request().is_some()
+            || self.cloud.comments.permissions_inflight)
             && self.has_comment_key(doc)
-    }
-
-    pub(crate) fn comments_writable(&self, doc: &str) -> bool {
-        self.comments_available(doc) && self.can_edit_doc(doc)
     }
 
     pub(crate) fn sync_comments_context(&mut self, cx: &mut Context<Self>) {
@@ -143,15 +114,36 @@ impl DesktopShellView {
             .as_ref()
             .and_then(|(scope, _)| self.cloud.auth_generations.get(scope).copied());
         let comments = &mut self.cloud.comments;
+        let was_open = comments.panel_was_open;
         let previous = comments
             .session
             .request()
             .map(|(r, t)| (r.scope().clone(), t));
         if previous != context || comments.account_epoch != epoch {
+            let epoch_changed = comments.account_epoch.is_some() && comments.account_epoch != epoch;
+            let scope_changed = previous
+                .as_ref()
+                .zip(context.as_ref())
+                .is_some_and(|((ps, _), (cs, _))| ps != cs);
             comments.clear_view();
+            if context.is_none() || epoch_changed || scope_changed {
+                comments.permissions.clear();
+            }
             if let Some((scope, target)) = context {
                 comments.account_epoch = epoch;
                 comments.session.open(scope, target);
+            }
+        }
+        comments.panel_was_open = open;
+        let just_opened = !was_open && open;
+        let just_closed = was_open && !open;
+        if just_opened && comments.error.is_some() {
+            comments.error = None;
+            comments.retry = None;
+            if let Some((request, target)) = comments.session.request() {
+                comments
+                    .permissions
+                    .mark_stale(request.scope(), &target, epoch);
             }
         }
         let focus_needs_page = comments.has_more()
@@ -162,9 +154,31 @@ impl DesktopShellView {
         if open {
             if (!comments.loaded || focus_needs_page) && comments.error.is_none() {
                 self.run_comment_action(CommentAction::List, None, cx);
+            } else if comments.loaded
+                && comments.error.is_none()
+                && comments
+                    .session
+                    .request()
+                    .is_some_and(|(r, t)| comments.permissions.is_stale(r.scope(), &t, epoch))
+            {
+                let action = if comments.session.changes_query(PAGE_SIZE).is_some() {
+                    CommentAction::Sync
+                } else {
+                    CommentAction::List
+                };
+                self.run_comment_action(action, None, cx);
             }
             self.schedule_comment_sync(cx);
         } else {
+            if just_closed {
+                if let Some((request, target)) = comments.session.request() {
+                    comments
+                        .permissions
+                        .mark_stale(request.scope(), &target, epoch);
+                }
+                comments.error = None;
+                comments.retry = None;
+            }
             comments.focused = None;
             comments.tick = None;
         }
@@ -202,6 +216,7 @@ impl DesktopShellView {
             .active_route()
             .doc_id()
             .filter(|doc| self.comments_available(doc))
+            .map(str::to_owned)
         else {
             {
                 let panes = &self.state.split.panes;
@@ -226,6 +241,22 @@ impl DesktopShellView {
             return;
         };
         let workspace_id = self.state.store.active_workspace().id.as_str();
+        let epoch = self
+            .cloud
+            .active_cloud_binding(workspace_id)
+            .and_then(|binding| self.cloud.auth_generations.get(&binding.scope).copied());
+        if let Some((scope, target)) = self.comment_key(&doc_id)
+            && self
+                .cloud
+                .comments
+                .permissions
+                .needs_prefetch(&scope, &target, epoch)
+            && self.state.inspector_tab != Some(DocInspectorTab::Comments)
+        {
+            self.prefetch_comment_permissions(scope, target, epoch, cx);
+        }
+        let doc_id = doc_id.as_str();
+        let workspace_id = self.state.store.active_workspace().id.as_str();
         let writable = self.comments_writable(doc_id);
         let focused = self.cloud.comments.focused.as_deref().filter(|_| {
             self.cloud
@@ -234,10 +265,6 @@ impl DesktopShellView {
                 .request()
                 .is_some_and(|(_, target)| target.doc_id == doc_id)
         });
-        let epoch = self
-            .cloud
-            .active_cloud_binding(workspace_id)
-            .and_then(|binding| self.cloud.auth_generations.get(&binding.scope).copied());
         {
             let panes = &self.state.split.panes;
             let bindings = cx.default_global::<CommentEditorBindings>();
@@ -333,7 +360,16 @@ impl DesktopShellView {
         }
         self.state.inspector_tab = Some(DocInspectorTab::Comments);
         self.sync_comments_context(cx);
-        self.cloud.comments.focused = Some(id);
+        let read_denied = self.cloud.comments.session.request().is_some_and(|(r, t)| {
+            self.cloud
+                .comments
+                .permissions
+                .state_for(r.scope(), &t, self.cloud.comments.account_epoch)
+                .is_read_denied()
+        });
+        if !read_denied {
+            self.cloud.comments.focused = Some(id);
+        }
         cx.notify();
     }
 
@@ -348,14 +384,28 @@ impl DesktopShellView {
     }
 
     pub(crate) fn open_comment_composer(&mut self, composer: Composer, cx: &mut Context<Self>) {
-        let Some((_, target)) = self.cloud.comments.session.request() else {
+        let Some((request, target)) = self.cloud.comments.session.request() else {
             return;
         };
-        let lossless = match &composer {
-            Composer::Edit { original, .. } => comment_plain_text(original).is_some(),
-            Composer::New(_) => true,
+        let perms = self.comment_permissions(&target.doc_id);
+        let allowed = match &composer {
+            Composer::Edit {
+                id,
+                parent,
+                original,
+            } => {
+                let owned = self
+                    .cloud
+                    .comments
+                    .rows
+                    .entry(id, parent.as_deref())
+                    .and_then(|entry| entry.author.as_ref())
+                    .is_some_and(|author| author.id == request.scope().user_id);
+                perms.can_edit(owned) && comment_plain_text(original).is_some()
+            }
+            Composer::New(_) => perms.can_create_comment(),
         };
-        if lossless && self.comments_writable(&target.doc_id) {
+        if allowed {
             self.cloud.comments.composer_revision += 1;
             self.cloud.comments.composer = Some(composer);
             self.cloud.comments.pending_delete = None;
@@ -392,12 +442,6 @@ impl DesktopShellView {
         cx.notify();
     }
 
-    pub(crate) fn retry_comment_action(&mut self, cx: &mut Context<Self>) {
-        if let Some((action, text)) = self.cloud.comments.retry.clone() {
-            self.run_comment_action(action, text, cx);
-        }
-    }
-
     pub(crate) fn run_comment_action(
         &mut self,
         action: CommentAction,
@@ -416,12 +460,15 @@ impl DesktopShellView {
         }
         let composer = state.composer.clone();
         let in_inbox = matches!(action, CommentAction::List | CommentAction::Sync);
-        if !in_inbox
-            && (!self.comments_writable(&target.doc_id)
-                || !may_mutate(state, request.scope(), &action, composer.as_ref()))
-        {
+        let perms = self.comment_permissions(&target.doc_id);
+        if !in_inbox && !may_mutate(state, request.scope(), perms, &action, composer.as_ref()) {
             return;
         }
+        let allow_doc_mark = perms.allows_doc_mark_write(self.can_edit_doc(&target.doc_id));
+        let epoch = state.account_epoch;
+        let fetch_permissions = state
+            .permissions
+            .needs_fetch(request.scope(), &target, epoch);
         let retry_text = edit_text.clone();
         let body = edit_text.unwrap_or_else(|| state.composer_text());
         if matches!(action, CommentAction::Submit) && body.trim().is_empty() {
@@ -480,7 +527,6 @@ impl DesktopShellView {
             _ => CommentDocMode::Page,
         };
         let draft_revision = state.composer_revision;
-        let epoch = state.account_epoch;
         if !in_inbox {
             self.cloud.comments.pending_delete = None;
         }
@@ -488,34 +534,58 @@ impl DesktopShellView {
         self.cloud.comments.error = None;
         cx.notify();
         cx.spawn(async move |shell, cx| {
-            let result = if matches!(action, CommentAction::Sync) {
-                match shell.update(cx, |this, _| {
-                    let session = &this.cloud.comments.session;
-                    (this.live_comment_context(&request, &target) && session.accepts(&request))
-                        .then(|| session.sync_changes(&mut *port, PAGE_SIZE))
-                }) {
-                    Ok(Some(sync)) => sync.await.map(|receipt| receipt.map(Response::Sync)),
-                    _ => None,
+            let (fetched_perms, result) = if matches!(action, CommentAction::Sync) {
+                let perm_state = if fetch_permissions {
+                    let res = port.comment_permissions(request.scope(), &target).await;
+                    Some(CommentPermissionsState::from_result(res.as_ref().copied()))
+                } else {
+                    None
+                };
+                if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
+                    (perm_state, Some(Ok(Response::ReadDenied)))
+                } else {
+                    let res = match shell.update(cx, |this, _| {
+                        let session = &this.cloud.comments.session;
+                        (this.live_comment_context(&request, &target) && session.accepts(&request))
+                            .then(|| session.sync_changes(&mut *port, PAGE_SIZE))
+                    }) {
+                        Ok(Some(sync)) => sync.await.map(|receipt| receipt.map(Response::Sync)),
+                        _ => None,
+                    };
+                    (perm_state, res)
                 }
-            } else {
-                let work = async {
-                    match &action {
-                        CommentAction::List => {
+            } else if matches!(action, CommentAction::List) {
+                let perm_state = if fetch_permissions {
+                    let res = port.comment_permissions(request.scope(), &target).await;
+                    Some(CommentPermissionsState::from_result(res.as_ref().copied()))
+                } else {
+                    None
+                };
+                let res = if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
+                    Some(Ok(Response::ReadDenied))
+                } else {
+                    request
+                        .run(|| async {
                             let Some(query) = query else {
                                 return Err(rejected());
                             };
-                            port.list_comments(request.scope(), &target, &query)
-                                .await
-                                .map(|page| Response::List(query, page))
-                        }
+                            let page = port.list_comments(request.scope(), &target, &query).await?;
+                            Ok(Response::List(query, page))
+                        })
+                        .await
+                };
+                (perm_state, res)
+            } else {
+                let work = async {
+                    match &action {
                         CommentAction::Submit => {
                             let Some(composer) = &composer else {
                                 return Err(rejected());
                             };
-                            let content = comment_body(&body, quote.as_deref(), doc_mode);
                             match composer {
-                                Composer::New(CommentDraftTarget::Root) => port
-                                    .create_comment(
+                                Composer::New(CommentDraftTarget::Root) => {
+                                    let content = comment_body(&body, quote.as_deref(), doc_mode);
+                                    port.create_comment(
                                         request.scope(),
                                         &CreateCommentInput {
                                             doc_id: target.doc_id.clone(),
@@ -527,20 +597,23 @@ impl DesktopShellView {
                                         },
                                     )
                                     .await
-                                    .map(|comment| Response::NewComment(comment, selection)),
-                                Composer::New(CommentDraftTarget::Reply(id)) => port
-                                    .create_reply(
+                                    .map(|comment| Response::NewComment(comment, selection))
+                                }
+                                Composer::New(CommentDraftTarget::Reply(id)) => {
+                                    let content = comment_body(&body, None, doc_mode);
+                                    port.create_reply(
                                         request.scope(),
                                         &CreateReplyInput {
                                             comment_id: id.clone(),
                                             doc_title,
                                             doc_mode,
-                                            content: comment_body(&body, None, doc_mode),
+                                            content,
                                             mentions: None,
                                         },
                                     )
                                     .await
-                                    .map(Response::NewReply),
+                                    .map(Response::NewReply)
+                                }
                                 Composer::Edit { id, parent, .. } => {
                                     let Some(content) = edited.clone() else {
                                         return Err(rejected());
@@ -569,23 +642,24 @@ impl DesktopShellView {
                             ok.then(|| Response::Delete(id.clone(), parent.clone()))
                                 .ok_or_else(rejected)
                         }
-                        CommentAction::Sync => Err(rejected()),
+                        CommentAction::List | CommentAction::Sync => Err(rejected()),
                     }
                 };
                 // A mutation reports its result even after the panel moved to another
                 // document, so the receipt can still settle the work that it started.
-                if matches!(action, CommentAction::List) {
-                    request.run(|| work).await
-                } else {
-                    Some(work.await)
-                }
+                (None, Some(work.await))
             };
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.comments.get_or_insert(port);
                 let current = this.comment_target_current(&request, &target, epoch);
                 // The server holds the comment mutation now: sync the anchor or mark in its own
                 // document even when locked or when the panel moved to another document meanwhile.
-                if current && this.can_edit_doc(&target.doc_id) {
+                if current
+                    && allow_doc_mark
+                    && this
+                        .comment_permissions(&target.doc_id)
+                        .allows_doc_mark_write(this.can_edit_doc(&target.doc_id))
+                {
                     let doc_update = match &result {
                         Some(Ok(Response::NewComment(c, Some(sel)))) => Some((
                             sel.document_id.as_str(),
@@ -628,6 +702,16 @@ impl DesktopShellView {
                     return;
                 }
                 this.cloud.comments.busy = false;
+                if let Some(perm_state) = fetched_perms {
+                    let local_can_edit = this.can_edit_doc(&target.doc_id);
+                    this.cloud.comments.commit_fetched_permissions(
+                        request.scope(),
+                        &target,
+                        epoch,
+                        perm_state,
+                        local_can_edit,
+                    );
+                }
                 match result {
                     Some(Ok(response)) => {
                         this.cloud.comments.retry = None;
@@ -636,14 +720,43 @@ impl DesktopShellView {
                             response,
                             &request,
                             &target,
+                            epoch,
                             composer.as_ref(),
                             draft_revision,
                         );
                     }
                     Some(Err(error)) => {
+                        let revoked = matches!(error, RemoteError::PermissionRevoked);
+                        if revoked {
+                            this.cloud.comments.permissions.revoke(
+                                request.scope().clone(),
+                                target.clone(),
+                                epoch,
+                            );
+                            if in_inbox {
+                                this.cloud.comments.apply_read_denial();
+                            } else if this.cloud.comments.composer.take().is_some() {
+                                this.cloud.comments.composer_revision += 1;
+                            }
+                        }
                         this.cloud.comments.error = Some(error.to_string());
                         this.cloud.comments.tick = None;
-                        this.cloud.comments.retry = Some((action, retry_text));
+                        this.cloud.comments.retry = Some(if revoked {
+                            let refresh = if this
+                                .cloud
+                                .comments
+                                .session
+                                .changes_query(PAGE_SIZE)
+                                .is_some()
+                            {
+                                CommentAction::Sync
+                            } else {
+                                CommentAction::List
+                            };
+                            (refresh, None)
+                        } else {
+                            (action, retry_text)
+                        });
                     }
                     None => {}
                 }
@@ -652,70 +765,6 @@ impl DesktopShellView {
             });
         })
         .detach();
-    }
-
-    /// Apply a comment anchor or mark in the open unlocked editor, or fall back to the stored
-    /// document when the pane is locked or another document is shown.
-    fn sync_comment_doc_mark(
-        &mut self,
-        doc_id: &str,
-        update: CommentDocUpdate<'_>,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_editors(cx);
-        let editors: Vec<_> = self
-            .state
-            .split
-            .panes
-            .iter()
-            .filter(|pane| pane.active_route().doc_id() == Some(doc_id))
-            .filter_map(|pane| self.editor_host.pane_entity(pane.id))
-            .collect();
-        let handled = editors.into_iter().any(|editor| {
-            editor.update(cx, |view, cx| {
-                match update {
-                    CommentDocUpdate::Attach(sel, id) => view.attach_comment(sel, id, cx),
-                    CommentDocUpdate::Mark(id, open) => {
-                        view.update_comment_mark(doc_id, id, open, cx)
-                    }
-                }
-                .unwrap_or(false)
-            })
-        });
-        let stored = handled
-            || match update {
-                CommentDocUpdate::Attach(sel, id) => self.state.store.attach_comment(sel, id),
-                CommentDocUpdate::Mark(id, open) => {
-                    self.state.store.update_comment_mark(doc_id, id, open)
-                }
-            };
-        if stored {
-            self.sync_editors(cx);
-            self.flush_persistence();
-        }
-    }
-
-    fn schedule_comment_sync(&mut self, cx: &mut Context<Self>) {
-        let state = &mut self.cloud.comments;
-        if self.state.inspector_tab != Some(DocInspectorTab::Comments)
-            || state.tick.is_some()
-            || state.error.is_some()
-            || !state.loaded
-        {
-            return;
-        }
-        let timer = self.cloud_clock.0.timer(SYNC_INTERVAL);
-        state.tick = Some(cx.spawn(async move |shell, cx| {
-            timer.await;
-            let _ = shell.update(cx, |this, cx| {
-                this.cloud.comments.tick = None;
-                if this.cloud.comments.busy {
-                    this.schedule_comment_sync(cx);
-                } else {
-                    this.run_comment_action(CommentAction::Sync, None, cx);
-                }
-            });
-        }));
     }
 }
 
@@ -948,7 +997,8 @@ mod tests {
         frame();
         let shell_entity = app.update(|cx| wh.entity(cx).expect("shell").entity_id());
         let initial_updates = updates();
-        assert_eq!(initial_updates, 1);
+        // Initial bind is fail-closed (`Pending`), then rebinds once prefetch settles (`Unsupported`).
+        assert_eq!(initial_updates, 2);
 
         // Steady state across repeated frames: zero editor.update calls.
         for _ in 0..4 {
@@ -992,7 +1042,7 @@ mod tests {
         frame();
         assert_eq!(updates(), initial_updates + 3);
 
-        // 3) Doc switch triggers rebind.
+        // 3) Doc switch triggers rebind (+1 initial Pending, +1 after prefetch settles).
         app.update(|cx| {
             wh.update(cx, |shell, _, cx| {
                 shell.state.open_doc_in_active_pane(&doc_b);
@@ -1001,9 +1051,9 @@ mod tests {
             .expect("doc switch");
         });
         frame();
-        assert_eq!(updates(), initial_updates + 4);
+        assert_eq!(updates(), initial_updates + 5);
         frame();
-        assert_eq!(updates(), initial_updates + 4);
+        assert_eq!(updates(), initial_updates + 5);
 
         // 4) Tab open + tab close on the same doc_id triggers rebind via tab_id.
         app.update(|cx| {
@@ -1019,7 +1069,7 @@ mod tests {
             .expect("new tab");
         });
         frame();
-        assert_eq!(updates(), initial_updates + 5);
+        assert_eq!(updates(), initial_updates + 6);
         app.update(|cx| {
             wh.update(cx, |shell, _, cx| {
                 let active_idx = shell.state.split.panes[0].active_tab;
@@ -1029,9 +1079,10 @@ mod tests {
             .expect("close tab");
         });
         frame();
-        assert_eq!(updates(), initial_updates + 6);
+        assert_eq!(updates(), initial_updates + 7);
 
         // 5) Cloud session epoch / access change triggers rebind & Disconnected steady-state skip.
+        // Epoch bump clears cached permissions (+1 Pending, +1 after refresh settles).
         app.update(|cx| {
             wh.update(cx, |shell, _, cx| {
                 shell.cloud.auth_generations.insert(scope.clone(), 2);
@@ -1040,7 +1091,7 @@ mod tests {
             .expect("epoch bump");
         });
         frame();
-        assert_eq!(updates(), initial_updates + 7);
+        assert_eq!(updates(), initial_updates + 9);
         app.update(|cx| {
             wh.update(cx, |shell, _, cx| {
                 shell
@@ -1052,9 +1103,10 @@ mod tests {
             .expect("seal account");
         });
         frame();
-        assert_eq!(updates(), initial_updates + 8);
+        assert_eq!(updates(), initial_updates + 10);
         frame();
-        assert_eq!(updates(), initial_updates + 8);
+        assert_eq!(updates(), initial_updates + 10);
+        // Unseal re-enters fail-closed (+1 Pending, +1 after refresh settles).
         app.update(|cx| {
             wh.update(cx, |shell, _, cx| {
                 shell
@@ -1066,7 +1118,7 @@ mod tests {
             .expect("unseal account");
         });
         frame();
-        assert_eq!(updates(), initial_updates + 9);
+        assert_eq!(updates(), initial_updates + 12);
 
         // 6) Replacing the editor entity triggers rebind when editor.entity_id() changes.
         app.update(|cx| {
@@ -1077,7 +1129,7 @@ mod tests {
             .expect("drop editor entity");
         });
         frame();
-        assert_eq!(updates(), initial_updates + 10);
+        assert_eq!(updates(), initial_updates + 13);
 
         // 7) Split pane bind & pane close pruning.
         app.update(|cx| {

@@ -1,6 +1,8 @@
 use std::{fmt::Write as _, rc::Rc};
 
-use affine_client::remote::{CommentDraftTarget, CommentEntry, comment_plain_text};
+use affine_client::remote::{
+    CommentDraftTarget, CommentEntry, DocCommentPermissions, comment_plain_text,
+};
 use affine_i18n::Key;
 use ui::{
     App, ClipboardItem, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -64,7 +66,7 @@ pub(super) fn action_group(id: &str, parent: Option<&str>) -> SharedString {
 pub(super) struct Actions {
     id: String,
     parent: Option<String>,
-    writable: bool,
+    perms: DocCommentPermissions,
     busy: bool,
     owned: bool,
     plain: bool,
@@ -88,7 +90,7 @@ impl Actions {
         entry: &CommentEntry,
         parent: Option<&str>,
         resolved: bool,
-        (writable, busy): (bool, bool),
+        (perms, busy): (DocCommentPermissions, bool),
         user: Option<&str>,
         delete_focus: &FocusHandle,
         shell: &Entity<DesktopShellView>,
@@ -99,7 +101,7 @@ impl Actions {
         Self {
             id: entry.id.clone(),
             parent: parent.map(str::to_owned),
-            writable,
+            perms,
             busy,
             owned,
             plain: owned && comment_plain_text(&entry.content).is_some(),
@@ -133,15 +135,18 @@ impl RenderOnce for Actions {
             return div();
         }
         let root = self.parent.is_none();
+        let can_reply = self.perms.can_create_comment();
+        let can_edit = self.perms.can_edit(self.owned) && self.plain;
+        let can_delete = self.perms.can_delete(self.owned);
         let actions = [
-            (Action::Reply, self.writable, !self.resolved),
+            (Action::Reply, can_reply, !self.resolved),
             (Action::CopyLink, root, true),
-            (Action::Edit, self.writable && self.plain, !self.resolved),
-            (Action::Delete, self.writable && self.owned, true),
+            (Action::Edit, can_edit, !self.resolved),
+            (Action::Delete, can_delete, true),
         ];
 
         let mut buttons = div().flex().items_center().flex_shrink(0.0).gap(px(8.0));
-        if root && self.writable {
+        if root && self.perms.can_resolve() {
             let id = self.id.clone();
             let shell = self.shell.clone();
             let request = request.clone();
@@ -354,15 +359,18 @@ impl RenderOnce for Actions {
                             let url = comment_link(scope.origin.as_str(), &workspace, &doc, entry);
                             cx.write_to_clipboard(ClipboardItem::new_string(url));
                             view.notify_copied_link(cx);
-                        } else if view.comments_writable(&doc) {
+                        } else {
+                            let perms = view.comment_permissions(&doc);
                             let owned = authored_by(entry, &scope.user_id);
                             match action {
-                                Action::Reply if !row.resolved => view.open_comment_composer(
-                                    Composer::New(CommentDraftTarget::Reply(thread.clone())),
-                                    cx,
-                                ),
+                                Action::Reply if perms.can_create_comment() && !row.resolved => {
+                                    view.open_comment_composer(
+                                        Composer::New(CommentDraftTarget::Reply(thread.clone())),
+                                        cx,
+                                    )
+                                }
                                 Action::Edit
-                                    if owned
+                                    if perms.can_edit(owned)
                                         && !row.resolved
                                         && comment_plain_text(&entry.content).is_some() =>
                                 {
@@ -375,7 +383,7 @@ impl RenderOnce for Actions {
                                         cx,
                                     );
                                 }
-                                Action::Delete if owned => {
+                                Action::Delete if perms.can_delete(owned) => {
                                     view.cloud.comments.pending_delete =
                                         Some((id.clone(), parent.clone()));
                                     cx.notify();

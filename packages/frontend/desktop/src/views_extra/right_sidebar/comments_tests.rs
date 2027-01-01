@@ -334,7 +334,7 @@ impl Desktop {
     /// Open the cloud document `DOC` with the comments panel on these ports.
     pub(super) fn open_with(
         theme: ThemeMode,
-        comments: DiscussionPorts,
+        comments: impl CommentsPort + 'static,
         notifications: Box<dyn NotificationsPort>,
     ) -> Self {
         let mut state = DesktopAppState::seed_showcase(theme, "2026-12-03");

@@ -96,7 +96,7 @@ impl RenderOnce for CommentsPanel {
         let locale = shell.state.locale();
         let state = &shell.cloud.comments;
         let palette = self.palette;
-        let writable = shell.comments_writable(&self.doc);
+        let perms = shell.comment_permissions(&self.doc);
         let busy = state.busy;
         let has_threads = !state.rows.threads.is_empty();
         let filters = *filter_state.read(app);
@@ -211,7 +211,17 @@ impl RenderOnce for CommentsPanel {
                     }),
             );
         }
-        let pending_delete = state.pending_delete.as_ref().filter(|_| writable && !busy);
+        let pending_delete = state.pending_delete.as_ref().filter(|(id, parent)| {
+            !busy
+                && state
+                    .rows
+                    .entry(id, parent.as_deref())
+                    .is_some_and(|entry| {
+                        perms.can_delete(
+                            user.as_deref().is_some_and(|user| authored_by(entry, user)),
+                        )
+                    })
+        });
         affine_client::sort_slice_by(&mut visible, |a, b| {
             (
                 Some(a.entry.id.as_str()) != focus,
@@ -227,7 +237,7 @@ impl RenderOnce for CommentsPanel {
                 row,
                 user.as_deref(),
                 mine,
-                writable,
+                perms,
                 busy,
                 focus,
                 pending_delete,
@@ -275,7 +285,8 @@ impl RenderOnce for CommentsPanel {
                 }),
             );
         }
-        let composer = writable
+        let composer = perms
+            .can_create_comment()
             .then(|| self.render_composer(locale, window, app))
             .flatten();
         div()

@@ -1079,4 +1079,84 @@ mod tests {
         runtime.close();
         responder.join().expect("responder");
     }
+
+    #[test]
+    fn ios_cloud_host_forwards_comment_permissions_query() {
+        let _guard = active_cloud_test_guard();
+        let (mut keychain, account, runtime) = seed_runtime();
+        let host_calls = runtime.host().clone();
+        let (ev_tx, ev_rx) = mpsc::channel();
+
+        let responder = std::thread::spawn(move || {
+            while let Some((id, kind)) = host_calls.next() {
+                if let HostCallKind::Event(text) = &kind {
+                    if let Ok(val) = serde_json::from_str::<Value>(text) {
+                        let _ = ev_tx.send(val);
+                    }
+                    continue;
+                }
+                if let Some(reply) = keychain.answer(&kind) {
+                    host_calls.complete(id, reply);
+                    continue;
+                }
+                if let HostCallKind::Http { url, .. } = &kind
+                    && url.ends_with("/graphql")
+                {
+                    let body = serde_json::to_vec(&json!({
+                        "data": {
+                            "workspace": {
+                                "doc": {
+                                    "permissions": {
+                                        "Doc_Update": false,
+                                        "Doc_Comments_Read": true,
+                                        "Doc_Comments_Create": true,
+                                        "Doc_Comments_Moderate": false
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .expect("json");
+                    host_calls.complete(
+                        id,
+                        HostReply {
+                            status: 200,
+                            headers: vec![("content-type".into(), "application/json".into())],
+                            body,
+                        },
+                    );
+                }
+            }
+        });
+
+        assert!(runtime.send(CloudCommand::Restore, NOW));
+        wait_for_event(&ev_rx, |ev| {
+            ev["type"] == "account" && ev["access"] == "active"
+        });
+
+        let mut host = runtime.mobile_cloud_host();
+        let target = affine_client::remote::CommentTarget {
+            workspace_id: "ws-1".into(),
+            doc_id: "doc-1".into(),
+        };
+        let perms = futures::executor::block_on(async {
+            host.comments_port()
+                .expect("comments port")
+                .comment_permissions(&account, &target)
+                .await
+                .expect("comment_permissions")
+        });
+        assert_eq!(
+            perms,
+            Some(affine_client::remote::DocCommentPermissions {
+                can_read: true,
+                can_create: true,
+                can_moderate: false,
+                can_update_doc: false,
+            })
+        );
+
+        runtime.close();
+        responder.join().expect("responder");
+    }
 }

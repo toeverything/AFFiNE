@@ -1,7 +1,7 @@
 use affine_client::remote::{
     Comment, CommentAuthor, CommentChange, CommentChangePage, CommentDocMode, CommentEntry,
-    CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput, MAX_PAGE_SIZE, Page,
-    PageQuery, RemoteError, RemoteFuture, RemoteResult, Reply,
+    CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput, DocCommentPermissions,
+    MAX_PAGE_SIZE, Page, PageQuery, RemoteError, RemoteFuture, RemoteResult, Reply,
 };
 use affine_store::AccountScope;
 use serde_json::{Map, Value, json};
@@ -30,6 +30,36 @@ const UPDATE_REPLY: &str =
     include_str!("../../../common/graphql/src/graphql/comment-reply-update.gql");
 const DELETE_REPLY: &str =
     include_str!("../../../common/graphql/src/graphql/comment-reply-delete.gql");
+const DOC_COMMENT_PERMISSIONS: &str = "query getDocRolePermissions($workspaceId: String!, $docId: String!) { workspace(id: $workspaceId) { doc(docId: $docId) { permissions { Doc_Update Doc_Comments_Read Doc_Comments_Create Doc_Comments_Moderate } } } }";
+
+fn opt_bool(obj: &Map<String, Value>, key: &str) -> RemoteResult<bool> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(protocol("Invalid comment permission flag")),
+    }
+}
+
+fn decode_comment_permissions(data: &Value) -> RemoteResult<DocCommentPermissions> {
+    let ws = data
+        .get("workspace")
+        .filter(|ws| !ws.is_null())
+        .ok_or(RemoteError::PermissionRevoked)?;
+    let Some(doc) = ws.get("doc").filter(|doc| !doc.is_null()) else {
+        return Ok(DocCommentPermissions::NONE);
+    };
+    let doc_obj = as_object(doc)?;
+    let Some(perms) = doc_obj.get("permissions").filter(|perms| !perms.is_null()) else {
+        return Ok(DocCommentPermissions::NONE);
+    };
+    let perms_obj = as_object(perms)?;
+    Ok(DocCommentPermissions {
+        can_read: opt_bool(perms_obj, "Doc_Comments_Read")?,
+        can_create: opt_bool(perms_obj, "Doc_Comments_Create")?,
+        can_moderate: opt_bool(perms_obj, "Doc_Comments_Moderate")?,
+        can_update_doc: opt_bool(perms_obj, "Doc_Update")?,
+    })
+}
 
 fn decode_entry(obj: &Map<String, Value>) -> RemoteResult<CommentEntry> {
     let author = match opt_object(obj, "user")? {
@@ -121,6 +151,27 @@ fn doc_mode(mode: CommentDocMode) -> &'static str {
 }
 
 impl<T: RawHttpTransport> CommentsPort for CompatV027Adapter<T> {
+    fn comment_permissions<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        target: &'a CommentTarget,
+    ) -> RemoteFuture<'a, Option<DocCommentPermissions>> {
+        Box::pin(async move {
+            let data = self
+                .scoped_graphql(
+                    scope,
+                    "getDocRolePermissions",
+                    DOC_COMMENT_PERMISSIONS,
+                    json!({
+                        "workspaceId": target.workspace_id,
+                        "docId": target.doc_id,
+                    }),
+                )
+                .await?;
+            decode_comment_permissions(&data).map(Some)
+        })
+    }
+
     fn list_comments<'a>(
         &'a mut self,
         scope: &'a AccountScope,

@@ -7,9 +7,9 @@ use std::{
 
 use affine_client::remote::{
     CommentChange, CommentChangePage, CommentDocMode, CommentPanelSession, CommentSync,
-    CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput, MAX_PAGE_SIZE,
-    NotificationDocMode, NotificationInboxSession, NotificationKind, NotificationLevel,
-    NotificationTarget, NotificationsPort, PageQuery, RemoteError, RemoteFuture,
+    CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput, DocCommentPermissions,
+    MAX_PAGE_SIZE, NotificationDocMode, NotificationInboxSession, NotificationKind,
+    NotificationLevel, NotificationTarget, NotificationsPort, PageQuery, RemoteError, RemoteFuture,
 };
 use affine_compat_v027::{
     CompatV027Adapter,
@@ -1186,4 +1186,100 @@ async fn notifications_decode_empty_page_and_missing_body_fields() {
         populated.items[1].target.doc_mode,
         Some(NotificationDocMode::Page)
     );
+}
+
+#[tokio::test]
+async fn doc_comment_permissions_query_decodes_flags_and_handles_missing_or_revoked_fields() {
+    let scope = scope("alice");
+    let cases = [
+        (
+            "moderator",
+            json!({"workspace": {"doc": {"permissions": {
+                "Doc_Update": true,
+                "Doc_Comments_Read": true,
+                "Doc_Comments_Create": true,
+                "Doc_Comments_Moderate": true,
+            }}}}),
+            Ok(Some(DocCommentPermissions {
+                can_update_doc: true,
+                ..DocCommentPermissions::ALL
+            })),
+        ),
+        (
+            "commenter-only",
+            json!({"workspace": {"doc": {"permissions": {
+                "Doc_Update": false,
+                "Doc_Comments_Read": true,
+                "Doc_Comments_Create": true,
+                "Doc_Comments_Moderate": false,
+            }}}}),
+            Ok(Some(DocCommentPermissions {
+                can_read: true,
+                can_create: true,
+                can_moderate: false,
+                can_update_doc: false,
+            })),
+        ),
+        (
+            "missing optional fields degrade to false",
+            json!({"workspace": {"doc": {"permissions": {
+                "Doc_Comments_Create": true,
+                "Doc_Comments_Moderate": null,
+            }}}}),
+            Ok(Some(DocCommentPermissions {
+                can_read: false,
+                can_create: true,
+                can_moderate: false,
+                can_update_doc: false,
+            })),
+        ),
+        (
+            "null doc degrades to none",
+            json!({"workspace": {"doc": null}}),
+            Ok(Some(DocCommentPermissions::NONE)),
+        ),
+        (
+            "null permissions degrades to none",
+            json!({"workspace": {"doc": {"permissions": null}}}),
+            Ok(Some(DocCommentPermissions::NONE)),
+        ),
+        (
+            "null workspace revokes permission",
+            json!({"workspace": null}),
+            Err(RemoteError::PermissionRevoked),
+        ),
+    ];
+
+    let mut adapter = web(
+        &scope,
+        cases
+            .iter()
+            .map(|(_, body, _)| data(body.clone()))
+            .chain([data(json!({"workspace": {"doc": {"permissions": {
+                "Doc_Comments_Create": "yes",
+            }}}}))]),
+    );
+    let target = target();
+    for (label, _, expected) in &cases {
+        let actual = adapter.comment_permissions(&scope, &target).await;
+        assert_eq!(&actual, expected, "{label}");
+    }
+    let bad = adapter.comment_permissions(&scope, &target).await;
+    assert!(matches!(bad, Err(RemoteError::Protocol(_))));
+
+    let tape = adapter.into_transport();
+    assert!(tape.responses.is_empty());
+    assert_eq!(tape.requests.len(), cases.len() + 1);
+    for request in &tape.requests {
+        let payload: Value = serde_json::from_slice(request.body.as_ref().unwrap()).unwrap();
+        assert_eq!(payload["operationName"], "getDocRolePermissions");
+        assert_eq!(
+            payload["variables"],
+            json!({"workspaceId": "ws", "docId": "doc"})
+        );
+        let query = payload["query"].as_str().unwrap();
+        assert!(query.contains("Doc_Comments_Read"));
+        assert!(query.contains("Doc_Comments_Create"));
+        assert!(query.contains("Doc_Comments_Moderate"));
+    }
 }

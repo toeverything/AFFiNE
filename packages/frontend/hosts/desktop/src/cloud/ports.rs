@@ -220,6 +220,7 @@ forward! {
 
 forward! {
     CommentsPort;
+    comment_permissions(scope: &'a AccountScope, target: &'a CommentTarget) -> Option<DocCommentPermissions>;
     list_comments(scope: &'a AccountScope, target: &'a CommentTarget, query: &'a PageQuery) -> Page<Comment>;
     list_comment_changes(scope: &'a AccountScope, target: &'a CommentTarget, query: &'a PageQuery) -> CommentChangePage;
     create_comment(scope: &'a AccountScope, input: &'a CreateCommentInput) -> Comment;

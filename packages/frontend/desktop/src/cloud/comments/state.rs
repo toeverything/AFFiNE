@@ -1,14 +1,51 @@
 use std::collections::HashMap;
 
 use affine_client::remote::{
-    Comment, CommentChange, CommentDraftTarget, CommentPanelSession, CommentSync,
-    CommentSyncReceipt, CommentTarget, Page, PageQuery, RemoteError, Reply, ScopedRequest,
+    Comment, CommentChange, CommentDraftTarget, CommentPanelSession, CommentPermissionsCache,
+    CommentPermissionsState, CommentSync, CommentSyncReceipt, CommentTarget, DocCommentPermissions,
+    Page, PageQuery, RemoteError, Reply, ScopedRequest,
 };
 use affine_store::AccountScope;
 use playground::CommentSelection;
 use serde_json::Value;
 
 use super::{CommentRows, PAGE_SIZE, comment_plain_text};
+use crate::split_view::PaneId;
+
+#[derive(Default)]
+pub(super) struct CommentEditorBindings {
+    pub(super) panes: HashMap<(ui::EntityId, PaneId), BoundCommentEditor>,
+    pub(super) updates: usize,
+}
+
+impl ui::Global for CommentEditorBindings {}
+
+impl CommentEditorBindings {
+    pub(super) fn prune_shell(
+        &mut self,
+        shell_id: ui::EntityId,
+        panes: &[crate::split_view::PaneState],
+    ) {
+        self.panes
+            .retain(|(sid, pid), _| *sid != shell_id || panes.iter().any(|pane| pane.id == *pid));
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum BoundCommentEditor {
+    Disconnected {
+        editor_id: ui::EntityId,
+    },
+    Connected {
+        editor_id: ui::EntityId,
+        tab_id: u64,
+        workspace_id: String,
+        doc_id: String,
+        writable: bool,
+        focused: Option<String>,
+        epoch: Option<u64>,
+    },
+}
 
 /// Body of a BlockSuite comment or reply passed through the semantic comment port.
 pub type CommentContent = Value;
@@ -17,6 +54,9 @@ pub type CommentContent = Value;
 pub(crate) struct Comments {
     pub(crate) session: CommentPanelSession,
     pub(crate) rows: CommentRows,
+    pub(crate) permissions: CommentPermissionsCache,
+    pub(super) permissions_inflight: bool,
+    pub(super) panel_was_open: bool,
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
     pub(crate) focused: Option<String>,
@@ -57,6 +97,7 @@ pub(super) enum CommentDocUpdate<'a> {
 pub(super) enum Response {
     List(PageQuery, Page<Comment>),
     Sync(CommentSyncReceipt),
+    ReadDenied,
     NewComment(Comment, Option<CommentSelection>),
     NewReply(Reply),
     Edit(String, Option<String>, Value),
@@ -66,7 +107,12 @@ pub(super) enum Response {
 
 impl Comments {
     pub(crate) fn has_more(&self) -> bool {
-        self.loaded && self.session.list_query(PAGE_SIZE).is_some()
+        let read_denied = self.session.request().is_some_and(|(r, t)| {
+            self.permissions
+                .state_for(r.scope(), &t, self.account_epoch)
+                .is_read_denied()
+        });
+        self.loaded && !read_denied && self.session.list_query(PAGE_SIZE).is_some()
     }
 
     pub(crate) fn waiting_for_first_page(&self) -> bool {
@@ -96,6 +142,7 @@ impl Comments {
     pub(super) fn clear_view(&mut self) {
         self.session.close();
         self.rows.clear();
+        self.panel_was_open = false;
         self.focused = None;
         self.composer = None;
         self.pending_delete = None;
@@ -105,6 +152,43 @@ impl Comments {
         self.retry = None;
         self.error = None;
         self.tick = None;
+    }
+
+    /// Clear visible comment rows, focused target, active composer (including root), pending
+    /// delete, and sync polling when the server explicitly denies read access (`!can_read` /
+    /// `PermissionRevoked`), while preserving isolated drafts in `session` and resetting
+    /// pagination so a later reopen performs a full `List` reload.
+    pub(super) fn apply_read_denial(&mut self) {
+        self.rows.clear();
+        self.session.reset_pagination();
+        self.focused = None;
+        if self.composer.take().is_some() {
+            self.composer_revision += 1;
+        }
+        self.pending_delete = None;
+        self.tick = None;
+    }
+
+    /// Commit freshly fetched permissions even when the subsequent `List`/`Sync` data request
+    /// fails, closing stale write composers if create permission was revoked.
+    pub(super) fn commit_fetched_permissions(
+        &mut self,
+        scope: &AccountScope,
+        target: &CommentTarget,
+        epoch: Option<u64>,
+        perm_state: CommentPermissionsState,
+        local_can_edit: bool,
+    ) {
+        self.permissions
+            .set(scope.clone(), target.clone(), epoch, perm_state);
+        if perm_state.is_read_denied() {
+            self.loaded = true;
+            self.apply_read_denial();
+        } else if !perm_state.effective(local_can_edit).can_create_comment()
+            && self.composer.take().is_some()
+        {
+            self.composer_revision += 1;
+        }
     }
 
     /// Clear `composer` and `pending_delete` when their target thread or entry was resolved or
@@ -146,6 +230,7 @@ pub(super) fn rejected() -> RemoteError {
 pub(super) fn may_mutate(
     comments: &Comments,
     scope: &AccountScope,
+    perms: DocCommentPermissions,
     action: &CommentAction,
     composer: Option<&Composer>,
 ) -> bool {
@@ -157,16 +242,35 @@ pub(super) fn may_mutate(
             .is_some_and(|author| author.id == scope.user_id)
     };
     match (action, composer) {
-        (CommentAction::Delete { id, parent }, _)
-        | (CommentAction::Submit, Some(Composer::Edit { id, parent, .. })) => {
-            owns(id, parent.as_deref())
+        (CommentAction::Delete { id, parent }, _) => {
+            comments.rows.entry(id, parent.as_deref()).is_some()
+                && perms.can_delete(owns(id, parent.as_deref()))
         }
-        (CommentAction::Submit, Some(Composer::New(CommentDraftTarget::Reply(id)))) => comments
-            .rows
-            .threads
-            .iter()
-            .any(|row| row.entry.id == *id && !row.resolved),
-        _ => true,
+        (CommentAction::Submit, Some(Composer::Edit { id, parent, .. })) => {
+            let thread_id = parent.as_deref().unwrap_or(id.as_str());
+            comments
+                .rows
+                .threads
+                .iter()
+                .any(|row| row.entry.id == thread_id && !row.resolved)
+                && perms.can_edit(owns(id, parent.as_deref()))
+        }
+        (CommentAction::Submit, Some(Composer::New(CommentDraftTarget::Reply(id)))) => {
+            perms.can_create_comment()
+                && comments
+                    .rows
+                    .threads
+                    .iter()
+                    .any(|row| row.entry.id == *id && !row.resolved)
+        }
+        (CommentAction::Submit, Some(Composer::New(CommentDraftTarget::Root))) => {
+            perms.can_create_comment()
+        }
+        (CommentAction::Submit, None) => false,
+        (CommentAction::Resolve(id, _), _) => {
+            perms.can_resolve() && comments.rows.threads.iter().any(|row| row.entry.id == *id)
+        }
+        (CommentAction::List | CommentAction::Sync, _) => true,
     }
 }
 
@@ -175,6 +279,7 @@ pub(super) fn apply_response(
     response: Response,
     request: &ScopedRequest,
     target: &CommentTarget,
+    epoch: Option<u64>,
     composer: Option<&Composer>,
     revision: u64,
 ) {
@@ -183,7 +288,21 @@ pub(super) fn apply_response(
         Response::NewComment(..) | Response::NewReply(..) | Response::Edit(..)
     );
     match response {
+        Response::ReadDenied => {
+            state.loaded = true;
+            state.apply_read_denial();
+            return;
+        }
         Response::List(query, page) => {
+            if state
+                .permissions
+                .state_for(request.scope(), target, epoch)
+                .is_read_denied()
+            {
+                state.loaded = true;
+                state.apply_read_denial();
+                return;
+            }
             if state.session.accept_list_page(request, &query, &page) {
                 state.loaded = true;
                 state.rows.merge_page(page.items);
@@ -192,6 +311,14 @@ pub(super) fn apply_response(
             return;
         }
         Response::Sync(receipt) => {
+            if state
+                .permissions
+                .state_for(request.scope(), target, epoch)
+                .is_read_denied()
+            {
+                state.apply_read_denial();
+                return;
+            }
             match state.session.accept_change_sync(receipt) {
                 Some(CommentSync::Changes(page)) => {
                     for change in page.items {
@@ -483,7 +610,9 @@ mod tests {
             state.pending_delete = pending_delete;
             let rev_before = state.composer_revision;
 
-            apply_response(&mut state, response, &request, &target, None, rev_before);
+            apply_response(
+                &mut state, response, &request, &target, None, None, rev_before,
+            );
 
             assert_eq!(state.composer.is_none(), expect_composer_cleared, "{label}");
             if expect_composer_cleared {
@@ -524,6 +653,7 @@ mod tests {
             &request,
             &target,
             None,
+            None,
             0,
         );
 
@@ -563,6 +693,7 @@ mod tests {
             &request,
             &target,
             None,
+            None,
             0,
         );
         assert!(state.composer.is_none());
@@ -587,10 +718,159 @@ mod tests {
             &request,
             &target,
             None,
+            None,
             1,
         );
         assert!(state.composer.is_none());
         assert_eq!(state.composer_revision, 2);
         assert!(state.pending_delete.is_none());
+    }
+
+    #[test]
+    fn may_mutate_enforces_js_v0275_comment_permission_matrix() {
+        let scope = AccountScope {
+            origin: "https://example.com".parse().expect("origin"),
+            user_id: "u1".into(),
+        };
+        let mut state = Comments::default();
+        let mut other_thread = thread("other-root", false, &["other-reply"]);
+        other_thread.entry.author.as_mut().unwrap().id = "u2".into();
+        other_thread.replies[0].entry.author.as_mut().unwrap().id = "u2".into();
+        state.rows.threads = vec![
+            thread("own-root", false, &["own-reply"]),
+            other_thread,
+            thread("resolved-root", true, &[]),
+        ];
+
+        let roles = [
+            ("moderator", DocCommentPermissions::ALL),
+            (
+                "commenter-only",
+                DocCommentPermissions {
+                    can_read: true,
+                    can_create: true,
+                    can_moderate: false,
+                    can_update_doc: false,
+                },
+            ),
+            (
+                "moderator-no-create",
+                DocCommentPermissions {
+                    can_read: true,
+                    can_create: false,
+                    can_moderate: true,
+                    can_update_doc: false,
+                },
+            ),
+            (
+                "viewer",
+                DocCommentPermissions {
+                    can_read: true,
+                    can_create: false,
+                    can_moderate: false,
+                    can_update_doc: false,
+                },
+            ),
+            ("none", DocCommentPermissions::NONE),
+        ];
+
+        for (role, perms) in roles {
+            let create = perms.can_create_comment();
+            let moderate = perms.can_resolve();
+            let cases: &[(&str, CommentAction, Option<Composer>, bool)] = &[
+                (
+                    "create root",
+                    CommentAction::Submit,
+                    Some(Composer::New(CommentDraftTarget::Root)),
+                    create,
+                ),
+                (
+                    "reply open",
+                    CommentAction::Submit,
+                    Some(Composer::New(CommentDraftTarget::Reply(
+                        "other-root".into(),
+                    ))),
+                    create,
+                ),
+                (
+                    "reply resolved",
+                    CommentAction::Submit,
+                    Some(Composer::New(CommentDraftTarget::Reply(
+                        "resolved-root".into(),
+                    ))),
+                    false,
+                ),
+                (
+                    "edit own",
+                    CommentAction::Submit,
+                    Some(Composer::Edit {
+                        id: "own-root".into(),
+                        parent: None,
+                        original: json!({}),
+                    }),
+                    create,
+                ),
+                (
+                    "edit other",
+                    CommentAction::Submit,
+                    Some(Composer::Edit {
+                        id: "other-root".into(),
+                        parent: None,
+                        original: json!({}),
+                    }),
+                    false,
+                ),
+                (
+                    "edit resolved own",
+                    CommentAction::Submit,
+                    Some(Composer::Edit {
+                        id: "resolved-root".into(),
+                        parent: None,
+                        original: json!({}),
+                    }),
+                    false,
+                ),
+                (
+                    "delete own root",
+                    CommentAction::Delete {
+                        id: "own-root".into(),
+                        parent: None,
+                    },
+                    None,
+                    create,
+                ),
+                (
+                    "delete other root",
+                    CommentAction::Delete {
+                        id: "other-root".into(),
+                        parent: None,
+                    },
+                    None,
+                    moderate,
+                ),
+                (
+                    "delete other reply",
+                    CommentAction::Delete {
+                        id: "other-reply".into(),
+                        parent: Some("other-root".into()),
+                    },
+                    None,
+                    moderate,
+                ),
+                (
+                    "resolve",
+                    CommentAction::Resolve("other-root".into(), true),
+                    None,
+                    moderate,
+                ),
+            ];
+            for (action_name, action, composer, expected) in cases {
+                assert_eq!(
+                    may_mutate(&state, &scope, perms, action, composer.as_ref()),
+                    *expected,
+                    "{role} / {action_name}"
+                );
+            }
+        }
     }
 }

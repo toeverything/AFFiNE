@@ -19,9 +19,9 @@ use affine_client::{
     Scope, WorkspaceSyncStatus,
     remote::{
         Comment, CommentAuthor, CommentChangePage, CommentEntry, CommentTarget, CommentsPort,
-        CreateCommentInput, CreateReplyInput, Notification, NotificationDocMode, NotificationKind,
-        NotificationLevel, NotificationTarget, NotificationsPort, Page, PageQuery, RemoteError,
-        RemoteFuture, Reply, comment_text,
+        CreateCommentInput, CreateReplyInput, DocCommentPermissions, Notification,
+        NotificationDocMode, NotificationKind, NotificationLevel, NotificationTarget,
+        NotificationsPort, Page, PageQuery, RemoteError, RemoteFuture, Reply, comment_text,
     },
 };
 use affine_i18n::Key;
@@ -85,6 +85,11 @@ struct Server {
     inbox_gate: Option<Gate>,
     /// Holds the answer of the next created comment until the test opens it.
     create_gate: Option<Gate>,
+    /// Optional server-reported per-document comment permissions (or an error to fail closed).
+    permissions: Option<Result<DocCommentPermissions, RemoteError>>,
+    permission_calls: usize,
+    changes_err: Option<RemoteError>,
+    create_err: Option<RemoteError>,
 }
 
 #[derive(Clone, Default)]
@@ -138,6 +143,21 @@ impl Ports {
 }
 
 impl CommentsPort for Ports {
+    fn comment_permissions<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a CommentTarget,
+    ) -> RemoteFuture<'a, Option<DocCommentPermissions>> {
+        let mut server = self.server();
+        server.permission_calls += 1;
+        let res = match server.permissions.clone() {
+            Some(Ok(perms)) => Ok(Some(perms)),
+            Some(Err(err)) => Err(err),
+            None => Ok(None),
+        };
+        done(res)
+    }
+
     fn list_comments<'a>(
         &'a mut self,
         _: &'a AccountScope,
@@ -161,7 +181,11 @@ impl CommentsPort for Ports {
         _: &'a CommentTarget,
         query: &'a PageQuery,
     ) -> RemoteFuture<'a, CommentChangePage> {
-        self.server().changes += 1;
+        let mut server = self.server();
+        server.changes += 1;
+        if let Some(err) = server.changes_err.take() {
+            return done(Err(err));
+        }
         let mut changes = page(Vec::new(), "feed-start");
         changes.end_cursor = query.after().map(str::to_owned);
         done(Ok(CommentChangePage::Changes(changes)))
@@ -173,6 +197,9 @@ impl CommentsPort for Ports {
         input: &'a CreateCommentInput,
     ) -> RemoteFuture<'a, Comment> {
         let mut server = self.server();
+        if let Some(err) = server.create_err.take() {
+            return done(Err(err));
+        }
         server.next_id += 1;
         let id = format!("c-{}", server.next_id);
         let text = comment_text(&input.content);
@@ -226,6 +253,9 @@ impl CommentsPort for Ports {
         input: &'a CreateReplyInput,
     ) -> RemoteFuture<'a, Reply> {
         let mut server = self.server();
+        if let Some(err) = server.create_err.take() {
+            return done(Err(err));
+        }
         server.next_id += 1;
         let id = format!("r-{}", server.next_id);
         let text = comment_text(&input.content);
@@ -606,14 +636,15 @@ fn comment_threads_and_drafts_stay_with_their_document() {
     );
     open_comments(&shell, DOC);
     shell.type_comment("Draft for the plan");
-    // Bob wrote the thread of the other document: Alice can reply and resolve, but neither
-    // edit nor delete it.
+    // Bob wrote the thread of the other document. With default moderator fallback on a writable
+    // document, Alice can reply, resolve, and delete Bob's thread, but cannot edit it.
     open_comments(&shell, OTHER_DOC);
     assert_eq!(shell.threads(), [("Notes thread".into(), vec![])]);
     assert!(shell.read(|v| v.state.discussion.comment_field.text.is_empty()));
     assert!(shell.has_node("mobile.sheet.comments.thread.0.reply"));
+    assert!(shell.has_node("mobile.sheet.comments.thread.0.resolve"));
     assert!(!shell.has_node("mobile.sheet.comments.thread.0.edit"));
-    assert!(!shell.has_node("mobile.sheet.comments.thread.0.delete"));
+    assert!(shell.has_node("mobile.sheet.comments.thread.0.delete"));
 
     let lists = ports.server().lists;
     open_comments(&shell, DOC);
@@ -1133,4 +1164,535 @@ fn notifications_read_only_first_page_with_more_keeps_load_more_until_last_page(
     assert!(shell.has_node("mobile.sheet.notifications.entry.1"));
     assert!(!shell.has_node("mobile.sheet.notifications.load_more"));
     assert!(!shell.has_node("mobile.sheet.notifications.status"));
+}
+
+#[test]
+fn mobile_comment_permissions_matrix_gates_moderator_commenter_viewer_and_local_guards() {
+    let cases = [
+        (
+            "moderator",
+            DocCommentPermissions::ALL,
+            false,
+            false,
+            true,  // composer + reply
+            true,  // resolve
+            true,  // edit own
+            false, // edit other
+            true,  // delete own
+            true,  // delete other root & reply
+        ),
+        (
+            "commenter-only on readonly doc",
+            DocCommentPermissions {
+                can_read: true,
+                can_create: true,
+                can_moderate: false,
+                can_update_doc: false,
+            },
+            false,
+            false,
+            true,
+            false,
+            true,
+            false,
+            true,
+            false,
+        ),
+        (
+            "moderator-without-create",
+            DocCommentPermissions {
+                can_read: true,
+                can_create: false,
+                can_moderate: true,
+                can_update_doc: false,
+            },
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true,
+        ),
+        (
+            "viewer",
+            DocCommentPermissions {
+                can_read: true,
+                can_create: false,
+                can_moderate: false,
+                can_update_doc: false,
+            },
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            "trashed overrides server all",
+            DocCommentPermissions::ALL,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            "write-fenced overrides server all",
+            DocCommentPermissions::ALL,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+    ];
+
+    for (
+        label,
+        perms,
+        trashed,
+        fenced,
+        expect_create,
+        expect_resolve,
+        expect_edit_own,
+        expect_edit_other,
+        expect_delete_own,
+        expect_delete_other,
+    ) in cases
+    {
+        let ports = Ports::default();
+        ports.server().permissions = Some(Ok(perms));
+        ports.server().threads = vec![
+            (
+                DOC.into(),
+                Comment {
+                    entry: entry("own-root", "alice", comment_body("Alice root")),
+                    resolved: false,
+                    replies: vec![Reply {
+                        entry: entry("other-reply", "bob", comment_body("Bob reply")),
+                        comment_id: "own-root".into(),
+                    }],
+                },
+            ),
+            (
+                DOC.into(),
+                Comment {
+                    entry: entry("other-root", "bob", comment_body("Bob root")),
+                    resolved: false,
+                    replies: Vec::new(),
+                },
+            ),
+        ];
+        let mut state = cloud_state();
+        if label.contains("readonly doc") {
+            state
+                .active_workspace_mut()
+                .set_doc_role(DOC, affine_mobile::state::DocRole::Reader);
+        }
+        if trashed {
+            state
+                .active_workspace_mut()
+                .doc_mut(DOC)
+                .expect("doc")
+                .trashed = true;
+        }
+        if fenced {
+            state.cloud.local_write_fenced_ws_id = Some(WS.into());
+        }
+        let shell = Shell::new(
+            state,
+            Host {
+                ports: ports.clone(),
+                inbox: false,
+            },
+        );
+        open_comments(&shell, DOC);
+
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.field"),
+            expect_create,
+            "{label}: field"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.0.reply"),
+            expect_create,
+            "{label}: reply own thread"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.0.resolve"),
+            expect_resolve,
+            "{label}: resolve own thread"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.0.edit"),
+            expect_edit_own,
+            "{label}: edit own root"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.0.delete"),
+            expect_delete_own,
+            "{label}: delete own root"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.0.reply.0.edit"),
+            expect_edit_other,
+            "{label}: edit other reply"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.0.reply.0.delete"),
+            expect_delete_other,
+            "{label}: delete other reply"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.1.edit"),
+            expect_edit_other,
+            "{label}: edit other root"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.1.delete"),
+            expect_delete_other,
+            "{label}: delete other root"
+        );
+        assert_eq!(
+            shell.has_node("mobile.sheet.comments.thread.1.resolve"),
+            expect_resolve,
+            "{label}: resolve other root"
+        );
+
+        if expect_delete_other {
+            shell.activate("mobile.sheet.comments.thread.0.reply.0.delete");
+            assert!(
+                shell.has_node("mobile.sheet.comments.delete_confirm"),
+                "{label}: confirm other reply delete"
+            );
+            shell.activate("mobile.sheet.comments.delete_confirm");
+            shell.activate("mobile.sheet.comments.thread.1.delete");
+            shell.activate("mobile.sheet.comments.delete_confirm");
+            assert_eq!(
+                ports.server().calls,
+                vec!["delete reply other-reply", "delete other-root"],
+                "{label}: moderator delete calls"
+            );
+        }
+    }
+}
+
+#[test]
+fn mobile_comment_permissions_fail_closed_and_clear_rows_on_reopen_revocation() {
+    for (label, err) in [
+        ("protocol error", RemoteError::Protocol("bad".into())),
+        ("transport error", RemoteError::TransientNetwork),
+    ] {
+        let ports = Ports::default();
+        ports.server().permissions = Some(Err(err));
+        ports.server().threads = vec![(
+            DOC.into(),
+            Comment {
+                entry: entry("own-root", "alice", comment_body("Alice root")),
+                resolved: false,
+                replies: Vec::new(),
+            },
+        )];
+        let shell = Shell::new(
+            cloud_state(),
+            Host {
+                ports: ports.clone(),
+                inbox: false,
+            },
+        );
+        open_comments(&shell, DOC);
+        assert!(
+            !shell.has_node("mobile.sheet.comments.field"),
+            "{label}: must fail closed on locally editable doc"
+        );
+        assert!(
+            !shell.has_node("mobile.sheet.comments.thread.0.resolve"),
+            "{label}: must not fall back to moderator"
+        );
+        // Closing the sheet after a failed permission fetch must not spin-retry during render.
+        shell.update(|view, cx| {
+            view.state.close_sheet(0.0);
+            cx.notify();
+        });
+        shell.frame();
+        let calls_after_fail = ports.server().permission_calls;
+        for _ in 0..4 {
+            shell.frame();
+        }
+        assert_eq!(
+            ports.server().permission_calls,
+            calls_after_fail,
+            "{label}: Failed state must not retry comment_permissions during render"
+        );
+    }
+
+    // Reopening the same document refreshes permissions; explicit !can_read clears rows and
+    // stops sync while preserving isolated drafts, and later recovery reloads via List.
+    let ports = Ports::default();
+    ports.server().permissions = Some(Ok(DocCommentPermissions::ALL));
+    ports.server().threads = vec![(
+        DOC.into(),
+        Comment {
+            entry: entry("own-root", "alice", comment_body("Alice root")),
+            resolved: false,
+            replies: Vec::new(),
+        },
+    )];
+    let shell = Shell::new(
+        cloud_state(),
+        Host {
+            ports: ports.clone(),
+            inbox: false,
+        },
+    );
+    open_comments(&shell, DOC);
+    assert!(shell.has_node("mobile.sheet.comments.thread.0"));
+    shell.update(|view, cx| {
+        view.state.discussion.comment_field.set("Mobile draft");
+        view.state.close_sheet(0.0);
+        cx.notify();
+    });
+    shell.frame();
+
+    ports.server().permissions = Some(Ok(DocCommentPermissions::NONE));
+    open_comments(&shell, DOC);
+    assert!(!shell.has_node("mobile.sheet.comments.thread.0"));
+    assert!(!shell.has_node("mobile.sheet.comments.field"));
+    assert!(shell.read(|v| {
+        v.state.discussion.comments.rows.threads.is_empty()
+            && !v.state.discussion.comments.has_more()
+            && v.state
+                .discussion
+                .comments
+                .session
+                .draft(&affine_client::remote::CommentDraftTarget::Root)
+                .and_then(Value::as_str)
+                == Some("Mobile draft")
+    }));
+
+    // Server restores permissions; closing and reopening reloads all threads via List.
+    shell.update(|view, cx| {
+        view.state.close_sheet(0.0);
+        cx.notify();
+    });
+    shell.frame();
+    ports.server().permissions = Some(Ok(DocCommentPermissions::ALL));
+    open_comments(&shell, DOC);
+    assert!(
+        shell.has_node("mobile.sheet.comments.thread.0"),
+        "restored read permissions must reload threads on reopen"
+    );
+}
+
+#[test]
+fn mobile_first_open_reuses_prefetched_commenter_permissions_without_duplicate_fetch() {
+    let ports = Ports::default();
+    ports.server().permissions = Some(Ok(DocCommentPermissions {
+        can_read: true,
+        can_create: true,
+        can_moderate: false,
+        can_update_doc: false,
+    }));
+    let shell = Shell::new(
+        cloud_state(),
+        Host {
+            ports: ports.clone(),
+            inbox: false,
+        },
+    );
+    // Open the page so render-time prefetch populates permissions before Comments ever opens.
+    shell.update(|v, cx| {
+        v.state.open_document(DOC, 0.0);
+        cx.notify();
+    });
+    shell.frame();
+    assert_eq!(ports.server().permission_calls, 1);
+
+    open_comments(&shell, DOC);
+    assert_eq!(
+        ports.server().permission_calls,
+        1,
+        "first open of Comments must reuse prefetched permissions without duplicate fetch"
+    );
+    assert!(
+        shell.has_node("mobile.sheet.comments.field"),
+        "commenter-only must show comment field immediately on first open"
+    );
+}
+
+#[test]
+fn mobile_commits_downgraded_permissions_on_sync_error_and_preserves_open_draft_on_read_denial() {
+    let ports = Ports::default();
+    ports.server().permissions = Some(Ok(DocCommentPermissions::ALL));
+    ports.server().threads = vec![(
+        DOC.into(),
+        Comment {
+            entry: entry("own-root", "alice", comment_body("Alice root")),
+            resolved: false,
+            replies: Vec::new(),
+        },
+    )];
+    let shell = Shell::new(
+        cloud_state(),
+        Host {
+            ports: ports.clone(),
+            inbox: false,
+        },
+    );
+    open_comments(&shell, DOC);
+    assert!(shell.has_node("mobile.sheet.comments.field"));
+
+    // Type into the open comment field without closing the sheet, then periodic Sync hits
+    // ReadDenied: active draft must be flushed into session before clearing the field.
+    shell.update(|view, cx| {
+        view.state
+            .discussion
+            .comment_field
+            .set("Live unsaved draft");
+        let (scope, target) = view.state.comment_key(DOC).expect("key");
+        let epoch = view.state.cloud.session_epoch_for(&scope);
+        view.state
+            .discussion
+            .comments
+            .permissions
+            .mark_stale(&scope, &target, epoch);
+        cx.notify();
+    });
+    ports.server().permissions = Some(Ok(DocCommentPermissions::NONE));
+    shell.platform.advance_clock(Duration::from_secs(2));
+    shell.platform.run_until_parked();
+    shell.frame();
+    assert!(!shell.has_node("mobile.sheet.comments.field"));
+    assert!(shell.read(|v| !v.state.discussion.comments.has_more()));
+
+    // Restore permissions and reopen: the typed draft is recovered!
+    shell.update(|view, cx| {
+        view.state.close_sheet(0.0);
+        cx.notify();
+    });
+    shell.frame();
+    ports.server().permissions = Some(Ok(DocCommentPermissions::ALL));
+    open_comments(&shell, DOC);
+    assert_eq!(
+        shell.read(|v| v.state.discussion.comment_field.text.clone()),
+        "Live unsaved draft"
+    );
+
+    // Downgrade to read-only while subsequent Sync fails with a network error: cache must still
+    // commit read-only and hide the write field.
+    shell.update(|view, cx| {
+        view.state.close_sheet(0.0);
+        cx.notify();
+    });
+    shell.frame();
+    ports.server().permissions = Some(Ok(DocCommentPermissions {
+        can_read: true,
+        can_create: false,
+        can_moderate: false,
+        can_update_doc: false,
+    }));
+    ports.server().changes_err = Some(RemoteError::TransientNetwork);
+    open_comments(&shell, DOC);
+    assert!(
+        !shell.has_node("mobile.sheet.comments.field"),
+        "downgraded read-only permissions must commit even when Sync fails"
+    );
+}
+
+#[test]
+fn mobile_comment_permissions_invalidate_when_same_account_session_epoch_bumps() {
+    let ports = Ports::default();
+    ports.server().permissions = Some(Ok(DocCommentPermissions::ALL));
+    let shell = Shell::new(
+        cloud_state(),
+        Host {
+            ports: ports.clone(),
+            inbox: false,
+        },
+    );
+    shell.update(|v, cx| {
+        v.state.open_document(DOC, 0.0);
+        cx.notify();
+    });
+    shell.frame();
+    assert_eq!(ports.server().permission_calls, 1);
+    assert!(shell.read(|v| v.state.comments_writable(DOC)));
+
+    // Same account signs in again (session_epoch increments with no intermediate non-Active
+    // frame) and the new session only has read permissions.
+    ports.server().permissions = Some(Ok(DocCommentPermissions {
+        can_read: true,
+        can_create: false,
+        can_moderate: false,
+        can_update_doc: false,
+    }));
+    shell.update(|v, cx| {
+        let scope = v.state.cloud.active_account.clone().expect("account");
+        let next = v.state.cloud.session_epoch_for(&scope).unwrap_or(0) + 1;
+        v.state.cloud.account_session_epochs.insert(scope, next);
+        cx.notify();
+    });
+    shell.frame();
+    assert_eq!(
+        ports.server().permission_calls,
+        2,
+        "bumping session_epoch must invalidate cached permissions and trigger a fresh prefetch"
+    );
+    assert!(
+        !shell.read(|v| v.state.comments_writable(DOC)),
+        "old-epoch Create=true must not survive session_epoch increment"
+    );
+}
+
+#[test]
+fn mobile_submit_403_preserves_unsaved_draft_across_close_and_reopen_without_replaying() {
+    let ports = Ports::default();
+    ports.server().permissions = Some(Ok(DocCommentPermissions::ALL));
+    let shell = Shell::new(
+        cloud_state(),
+        Host {
+            ports: ports.clone(),
+            inbox: false,
+        },
+    );
+    open_comments(&shell, DOC);
+    assert!(shell.has_node("mobile.sheet.comments.field"));
+
+    // Type a new comment and submit; server returns 403 PermissionRevoked.
+    ports.server().create_err = Some(RemoteError::PermissionRevoked);
+    shell.update(|view, cx| {
+        view.state.discussion.comment_field.set("Draft before 403");
+        cx.notify();
+    });
+    shell.activate("mobile.sheet.comments.send");
+    assert!(!shell.has_node("mobile.sheet.comments.field"));
+    assert!(ports.server().calls.is_empty());
+
+    // Close and reopen after permissions are restored: draft survives and write is not replayed.
+    shell.update(|view, cx| {
+        view.state.close_sheet(0.0);
+        cx.notify();
+    });
+    shell.frame();
+    ports.server().permissions = Some(Ok(DocCommentPermissions::ALL));
+    open_comments(&shell, DOC);
+    assert_eq!(
+        shell.read(|v| v.state.discussion.comment_field.text.clone()),
+        "Draft before 403"
+    );
+    assert!(
+        ports.server().calls.is_empty(),
+        "reopening after Submit 403 must not replay the failed write"
+    );
 }

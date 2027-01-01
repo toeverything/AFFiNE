@@ -2,17 +2,18 @@
 //! The panels keep what the server last confirmed. `collab_actions/{comments,notifications}.rs`
 //! call the host ports.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use affine_client::{
     AccountAccess,
     remote::{
-        Comment, CommentDraftTarget, CommentPanelSession, CommentRows, CommentTarget, Notification,
-        NotificationInboxSession, comment_plain_text,
+        Comment, CommentDraftTarget, CommentPanelSession, CommentPermissionsCache, CommentRows,
+        CommentTarget, DocCommentPermissions, Notification, NotificationInboxSession,
+        comment_plain_text,
     },
 };
 use affine_i18n::Key;
-use affine_store::AccountScope;
+use affine_store::{AccountScope, LOCAL_USER_ID};
 use playground::CommentSelection;
 use serde_json::Value;
 use ui_i18n::Locale;
@@ -69,6 +70,8 @@ pub type CommentRef = (String, Option<String>);
 pub struct CommentsPanel {
     pub session: CommentPanelSession,
     pub rows: CommentRows,
+    pub permissions: CommentPermissionsCache,
+    pub(crate) permissions_inflight: bool,
     pub filter: CommentFilter,
     pub composer: CommentComposer,
     /// The comment or reply whose deletion waits for a confirmation.
@@ -78,6 +81,7 @@ pub struct CommentsPanel {
     pub message: Option<CollabMessage>,
     pub busy: bool,
     pub loaded: bool,
+    pub(crate) account_epoch: Option<u64>,
     /// The text selection that a new comment marks once the server created it.
     pub(crate) anchors: HashMap<(AccountScope, CommentTarget), CommentSelection>,
     pub(crate) sync_tick: Option<ui::Task<()>>,
@@ -95,7 +99,12 @@ impl CommentsPanel {
     }
 
     pub fn has_more(&self) -> bool {
-        self.loaded && self.session.list_query(COMMENT_PAGE_SIZE).is_some()
+        let read_denied = self.session.request().is_some_and(|(r, t)| {
+            self.permissions
+                .state_for(r.scope(), &t, self.account_epoch)
+                .is_read_denied()
+        });
+        self.loaded && !read_denied && self.session.list_query(COMMENT_PAGE_SIZE).is_some()
     }
 
     pub fn visible_threads(&self) -> impl Iterator<Item = &Comment> {
@@ -143,6 +152,17 @@ impl CommentsPanel {
                 .is_some_and(|entry| comment_plain_text(&entry.content).is_some())
     }
 
+    /// Whether the signed-in account can edit `entry` under `perms` without losing rich content.
+    pub fn can_edit(&self, perms: DocCommentPermissions, entry: (&str, Option<&str>)) -> bool {
+        perms.can_create_comment() && self.editable(entry)
+    }
+
+    /// Whether the signed-in account can delete `entry` under `perms`:
+    /// `(isMyComment && Doc_Comments_Create) || (!isMyComment && Doc_Comments_Moderate)`.
+    pub fn can_delete(&self, perms: DocCommentPermissions, entry: (&str, Option<&str>)) -> bool {
+        self.rows.entry(entry.0, entry.1).is_some() && perms.can_delete(self.owns(entry))
+    }
+
     /// Select thread `id`, and show the filter that holds it when it is loaded.
     pub fn focus_thread(&mut self, id: String) {
         if let Some(thread) = self.thread(&id) {
@@ -155,6 +175,19 @@ impl CommentsPanel {
         self.focused = Some(id);
     }
 
+    /// Clear displayed rows, composer, pending delete, and sync polling when the server
+    /// explicitly denies comment read access (`!can_read` / `PermissionRevoked`), keeping
+    /// isolated drafts in `session` and resetting pagination so a later reopen reloads via `List`.
+    pub(crate) fn apply_read_denial(&mut self) {
+        self.rows.clear();
+        self.session.reset_pagination();
+        self.focused = None;
+        self.composer = CommentComposer::default();
+        self.confirm_delete = None;
+        self.sync_tick = None;
+        self.composer_revision += 1;
+    }
+
     fn reset(&mut self) {
         self.session.close();
         self.rows.clear();
@@ -165,6 +198,7 @@ impl CommentsPanel {
         self.message = None;
         self.busy = false;
         self.loaded = false;
+        self.account_epoch = None;
         self.sync_tick = None;
         self.composer_revision += 1;
     }
@@ -327,20 +361,76 @@ impl MobileAppState {
         })
     }
 
-    /// Whether the signed-in account can write comments on `doc_id`: the comments exist and
-    /// the document takes edits.
-    pub fn comments_writable(&self, doc_id: &str) -> bool {
-        self.comment_key(doc_id).is_some()
-            && self.can_write_doc(self.active_workspace_id(), doc_id)
-            && !self.doc_by_id(doc_id).is_some_and(|doc| doc.trashed)
+    /// Borrow the active cloud workspace's `AccountScope` without allocating when it matches
+    /// `active_account` or a known account entry; otherwise fall back to `workspace_account_scope`.
+    pub(crate) fn active_workspace_comment_scope(&self) -> Option<Cow<'_, AccountScope>> {
+        let ws = self.active_workspace();
+        if !self.discussion.comments_supported || !ws.summary.is_cloud {
+            return None;
+        }
+        let account_id = ws.scope.account_id.as_str();
+        let endpoint = ws.scope.server_endpoint.trim();
+        if account_id.is_empty() || account_id == LOCAL_USER_ID || endpoint.is_empty() {
+            return None;
+        }
+        let matches_ws =
+            |s: &AccountScope| s.user_id == account_id && s.origin.as_str() == endpoint;
+        let scope =
+            if let Some(active) = self.cloud.active_account.as_ref().filter(|s| matches_ws(s)) {
+                Cow::Borrowed(active)
+            } else if let Some(known) = self.cloud.accounts.keys().find(|s| matches_ws(s)) {
+                Cow::Borrowed(known)
+            } else {
+                Cow::Owned(workspace_account_scope(ws)?)
+            };
+        let ws_id = ws.summary.id.as_str();
+        (self.cloud.effective_access(&scope) == AccountAccess::Active
+            && !self.cloud.is_workspace_sealed(&scope, ws_id))
+        .then_some(scope)
     }
 
-    /// Whether the `Comments` sheet shows its field: the account can comment on its document.
-    pub fn comment_field_shown(&self) -> bool {
+    /// Effective comment permissions on `doc_id`: applies local hard guards (active unsealed
+    /// cloud workspace, not write-fenced, not trashed), then uses server-fetched
+    /// `DocCommentPermissions` when available for this document, falling back to local
+    /// `can_write_doc` when the host/server did not report per-document permissions.
+    pub fn comment_permissions(&self, doc_id: &str) -> DocCommentPermissions {
+        if self.is_active_workspace_write_fenced()
+            || self.doc_by_id(doc_id).is_none_or(|doc| doc.trashed)
+        {
+            return DocCommentPermissions::NONE;
+        }
+        let Some(scope) = self.active_workspace_comment_scope() else {
+            return DocCommentPermissions::NONE;
+        };
+        let ws_id = self.active_workspace().summary.id.as_str();
+        let local_can_edit = self.can_write_doc(ws_id, doc_id);
+        let epoch = self.cloud.session_epoch_for(&scope);
+        self.discussion
+            .comments
+            .permissions
+            .state_for_parts(&scope, ws_id, doc_id, epoch)
+            .effective(local_can_edit)
+    }
+
+    /// Effective comment permissions for the currently open `Comments` panel document.
+    pub fn active_comment_permissions(&self) -> DocCommentPermissions {
         self.discussion
             .comments
             .key()
-            .is_some_and(|(_, target)| self.comments_writable(&target.doc_id))
+            .map_or(DocCommentPermissions::NONE, |(_, target)| {
+                self.comment_permissions(&target.doc_id)
+            })
+    }
+
+    /// Whether the signed-in account can create comments or replies on `doc_id`.
+    pub fn comments_writable(&self, doc_id: &str) -> bool {
+        self.comment_permissions(doc_id).can_create_comment()
+    }
+
+    /// Whether the `Comments` sheet shows its field: the account can create comments on its
+    /// document.
+    pub fn comment_field_shown(&self) -> bool {
+        self.active_comment_permissions().can_create_comment()
     }
 
     /// Open `Comments` for `doc_id`. The panel keeps its threads while it shows the same
@@ -355,10 +445,16 @@ impl MobileAppState {
         let Some((scope, target)) = self.comment_key(doc_id) else {
             return false;
         };
+        let epoch = self.cloud.session_epoch_for(&scope);
         let comments = &mut self.discussion.comments;
-        if comments.key() != Some((scope.clone(), target.clone())) {
+        if comments.key() != Some((scope.clone(), target.clone()))
+            || comments.account_epoch != epoch
+        {
             comments.reset();
+            comments.account_epoch = epoch;
             comments.session.open(scope, target);
+        } else {
+            comments.permissions.mark_stale(&scope, &target, epoch);
         }
         comments.confirm_delete = None;
         comments.message = None;
@@ -370,6 +466,9 @@ impl MobileAppState {
 
     /// Store the field as the draft of a new comment or reply.
     pub(crate) fn save_comment_draft(&mut self) {
+        if !self.comment_field_shown() {
+            return;
+        }
         let comments = &mut self.discussion.comments;
         let (Some((request, _)), CommentComposer::New(target)) =
             (comments.session.request(), &comments.composer)
@@ -379,6 +478,24 @@ impl MobileAppState {
         let text = &self.discussion.comment_field.text;
         let draft = (!text.is_empty()).then(|| Value::String(text.clone()));
         comments.session.set_draft(&request, target.clone(), draft);
+    }
+
+    /// Flush non-empty `comment_field` text for an open `New` composer into `session` drafts
+    /// before read-denial or permission downgrade clears the composer and field.
+    pub(crate) fn flush_comment_draft_before_denial(&mut self) {
+        let comments = &mut self.discussion.comments;
+        if let (Some((request, _)), CommentComposer::New(target)) =
+            (comments.session.request(), &comments.composer)
+        {
+            let text = &self.discussion.comment_field.text;
+            if !text.is_empty() {
+                comments.session.set_draft(
+                    &request,
+                    target.clone(),
+                    Some(Value::String(text.clone())),
+                );
+            }
+        }
     }
 
     /// Point the field at `composer`: keep the draft of the previous one, and show the draft
@@ -457,6 +574,11 @@ impl MobileAppState {
             };
             access = access.wrapping_mul(31).wrapping_add(code);
         }
+        if let Some(scope) = self.cloud.active_account.as_ref()
+            && let Some(epoch) = self.cloud.session_epoch_for(scope)
+        {
+            access = access.wrapping_mul(31).wrapping_add(epoch);
+        }
         (
             self.active_workspace_idx,
             self.active_workspace().docs_revision(),
@@ -486,12 +608,21 @@ impl MobileAppState {
     }
 
     /// Close and empty the comment panel when its document has no comments any more. An account
-    /// that is no longer signed in also loses its quotes and drafts.
+    /// that is no longer signed in also loses its quotes, drafts, and prefetched permissions.
     fn check_comment_panel(&mut self, now_ms: f64) {
+        let cloud = &self.cloud;
+        self.discussion
+            .comments
+            .permissions
+            .retain_scopes(|scope| cloud.effective_access(scope) == AccountAccess::Active);
         let Some((scope, target)) = self.discussion.comments.key() else {
             return;
         };
-        if self.comment_key(&target.doc_id).as_ref() == Some(&(scope.clone(), target)) {
+        let epoch_matches =
+            self.discussion.comments.account_epoch == self.cloud.session_epoch_for(&scope);
+        if epoch_matches
+            && self.comment_key(&target.doc_id).as_ref() == Some(&(scope.clone(), target))
+        {
             return;
         }
         if self.active_sheet == MobileSheet::Comments {
@@ -533,7 +664,8 @@ impl MobileAppState {
 #[cfg(test)]
 mod tests {
     use affine_client::remote::{
-        Comment, CommentAuthor, CommentDocMode, CommentEntry, CommentTarget, Reply, comment_body,
+        Comment, CommentAuthor, CommentDocMode, CommentEntry, CommentPermissionsState,
+        CommentTarget, Reply, comment_body,
     };
     use affine_store::{AccountScope, CanonicalOrigin};
     use ui::{Application, HeadlessPlatform, WindowOptions, prelude::*};
@@ -601,7 +733,10 @@ mod tests {
         };
 
         let comments = &mut state.discussion.comments;
-        comments.session.open(scope, target);
+        comments.session.open(scope.clone(), target.clone());
+        comments
+            .permissions
+            .set(scope, target, None, CommentPermissionsState::Unsupported);
         comments.loaded = true;
         comments.rows.threads = vec![
             make_thread("t-open", "r-open", false),
@@ -703,5 +838,68 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    #[test]
+    fn comment_permissions_uses_workspace_owner_scope_across_multiple_accounts() {
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-02");
+        let origin = CanonicalOrigin::parse("https://app.affine.pro").unwrap();
+        let scope_a = AccountScope {
+            origin: origin.clone(),
+            user_id: "account-a".into(),
+        };
+        let scope_b = AccountScope {
+            origin,
+            user_id: "account-b".into(),
+        };
+        let ws_id = state.active_workspace_id().to_owned();
+        // Active account is A, while the active cloud workspace belongs to account B.
+        state.active_workspace_mut().scope.account_id = "account-b".into();
+        state.active_workspace_mut().scope.server_endpoint = "https://app.affine.pro".into();
+        state.active_workspace_mut().summary.is_cloud = true;
+        state.cloud.active_account = Some(scope_a.clone());
+        for (scope, email) in [
+            (scope_a.clone(), "a@example.com"),
+            (scope_b.clone(), "b@example.com"),
+        ] {
+            state.cloud.accounts.insert(
+                scope.clone(),
+                crate::state::MobileAccountInfo {
+                    scope,
+                    display_name: "Member".into(),
+                    email: email.into(),
+                    server_id: "official".into(),
+                    plan_label: String::new(),
+                    access: AccountAccess::Active,
+                },
+            );
+        }
+        state.discussion.comments_supported = true;
+
+        let target = CommentTarget {
+            workspace_id: ws_id,
+            doc_id: "doc-arch".into(),
+        };
+        let read_only = DocCommentPermissions {
+            can_read: true,
+            can_create: false,
+            can_moderate: false,
+            can_update_doc: false,
+        };
+        state.discussion.comments.permissions.set(
+            scope_a,
+            target.clone(),
+            None,
+            CommentPermissionsState::Resolved(DocCommentPermissions::ALL),
+        );
+        state.discussion.comments.permissions.set(
+            scope_b,
+            target,
+            None,
+            CommentPermissionsState::Resolved(read_only),
+        );
+
+        assert_eq!(state.comment_permissions("doc-arch"), read_only);
+        assert!(!state.comments_writable("doc-arch"));
     }
 }

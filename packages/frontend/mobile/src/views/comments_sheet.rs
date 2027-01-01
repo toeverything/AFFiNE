@@ -4,7 +4,8 @@
 //! when the signed-in account may use it.
 
 use affine_client::remote::{
-    Comment, CommentAuthor, CommentDraftTarget, CommentEntry, comment_quote, comment_text,
+    Comment, CommentAuthor, CommentDraftTarget, CommentEntry, DocCommentPermissions, comment_quote,
+    comment_text,
 };
 use affine_i18n::Key;
 use ui::{
@@ -34,7 +35,7 @@ const ROOT: &str = "mobile.sheet.comments";
 
 /// What a row of a thread may offer to the signed-in account.
 struct Rights {
-    writable: bool,
+    perms: DocCommentPermissions,
     accepts_input: bool,
 }
 
@@ -52,7 +53,7 @@ pub(super) fn render_comments_content(
 ) -> ui::AnyElement {
     let panel = &state.discussion.comments;
     let rights = Rights {
-        writable: state.comment_field_shown(),
+        perms: state.active_comment_permissions(),
         accepts_input: accepts_input && !panel.busy,
     };
     let open_count = panel.rows.threads.iter().filter(|t| !t.resolved).count();
@@ -94,7 +95,7 @@ pub(super) fn render_comments_content(
         ));
     }
     // The field stays above the threads, so the keyboard never covers it.
-    if rights.writable {
+    if rights.perms.can_create_comment() {
         body = body.child(composer(
             state,
             accepts_input,
@@ -380,7 +381,7 @@ fn thread_card(
             ));
         let mut controls = row_dir(dir).w_full().gap(px(4.0)).justify_end();
         let mut has_controls = false;
-        if rights.writable && panel.editable(entry) {
+        if panel.can_edit(rights.perms, entry) {
             has_controls = true;
             controls = controls.child(chip(
                 format!("{rid}.edit"),
@@ -392,7 +393,7 @@ fn thread_card(
                 cx,
             ));
         }
-        if rights.writable && panel.owns(entry) {
+        if panel.can_delete(rights.perms, entry) {
             has_controls = true;
             controls = controls.child(chip(
                 format!("{rid}.delete"),
@@ -407,7 +408,7 @@ fn thread_card(
         if has_controls {
             row = row.child(controls);
         }
-        if confirms_delete(panel, entry) {
+        if panel.can_delete(rights.perms, entry) && confirms_delete(panel, entry) {
             row = row.child(confirm_row(
                 Key::MobileDiscussionDeleteReplyConfirm.t(locale),
                 rights,
@@ -420,26 +421,29 @@ fn thread_card(
         }
         card = card.child(row);
     }
-    if rights.writable {
-        let entry = (thread.entry.id.as_str(), None);
-        let mut controls = row_dir(dir)
-            .w_full()
-            .gap(px(4.0))
-            .px(px(6.0))
-            .py(px(4.0))
-            .border_t(px(1.0))
-            .border_color(palette.border);
-        if !thread.resolved {
-            controls = controls.child(chip(
-                format!("{id}.reply"),
-                Key::MobileDiscussionReply.t(locale),
-                false,
-                rights.accepts_input,
-                palette,
-                a11y_bounds,
-                cx,
-            ));
-        }
+    let entry = (thread.entry.id.as_str(), None);
+    let mut controls = row_dir(dir)
+        .w_full()
+        .gap(px(4.0))
+        .px(px(6.0))
+        .py(px(4.0))
+        .border_t(px(1.0))
+        .border_color(palette.border);
+    let mut has_controls = false;
+    if rights.perms.can_create_comment() && !thread.resolved {
+        has_controls = true;
+        controls = controls.child(chip(
+            format!("{id}.reply"),
+            Key::MobileDiscussionReply.t(locale),
+            false,
+            rights.accepts_input,
+            palette,
+            a11y_bounds,
+            cx,
+        ));
+    }
+    if rights.perms.can_resolve() {
+        has_controls = true;
         controls = controls.child(chip(
             format!("{id}.resolve"),
             if thread.resolved {
@@ -453,40 +457,44 @@ fn thread_card(
             a11y_bounds,
             cx,
         ));
-        if panel.editable(entry) {
-            controls = controls.child(chip(
-                format!("{id}.edit"),
-                Key::MobileDiscussionEdit.t(locale),
-                false,
-                rights.accepts_input,
-                palette,
-                a11y_bounds,
-                cx,
-            ));
-        }
-        if panel.owns(entry) {
-            controls = controls.child(chip(
-                format!("{id}.delete"),
-                Key::MobileDiscussionDelete.t(locale),
-                true,
-                rights.accepts_input,
-                palette,
-                a11y_bounds,
-                cx,
-            ));
-        }
+    }
+    if panel.can_edit(rights.perms, entry) {
+        has_controls = true;
+        controls = controls.child(chip(
+            format!("{id}.edit"),
+            Key::MobileDiscussionEdit.t(locale),
+            false,
+            rights.accepts_input,
+            palette,
+            a11y_bounds,
+            cx,
+        ));
+    }
+    if panel.can_delete(rights.perms, entry) {
+        has_controls = true;
+        controls = controls.child(chip(
+            format!("{id}.delete"),
+            Key::MobileDiscussionDelete.t(locale),
+            true,
+            rights.accepts_input,
+            palette,
+            a11y_bounds,
+            cx,
+        ));
+    }
+    if has_controls {
         card = card.child(controls);
-        if confirms_delete(panel, entry) {
-            card = card.child(div().p(px(8.0)).child(confirm_row(
-                Key::MobileDiscussionDeleteCommentConfirm.t(locale),
-                rights,
-                palette,
-                dir,
-                locale,
-                a11y_bounds,
-                cx,
-            )));
-        }
+    }
+    if panel.can_delete(rights.perms, entry) && confirms_delete(panel, entry) {
+        card = card.child(div().p(px(8.0)).child(confirm_row(
+            Key::MobileDiscussionDeleteCommentConfirm.t(locale),
+            rights,
+            palette,
+            dir,
+            locale,
+            a11y_bounds,
+            cx,
+        )));
     }
     card
 }

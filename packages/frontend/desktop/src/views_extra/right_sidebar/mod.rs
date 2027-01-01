@@ -1,5 +1,7 @@
 mod comments;
 #[cfg(test)]
+mod comments_permissions_tests;
+#[cfg(test)]
 mod comments_regressions;
 #[cfg(test)]
 mod comments_tests;

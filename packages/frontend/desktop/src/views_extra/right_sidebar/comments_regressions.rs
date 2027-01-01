@@ -172,7 +172,7 @@ fn comment_mark_states(desktop: &Desktop, doc: &str) -> Vec<(String, String, boo
     })
 }
 
-fn comment_marks(desktop: &Desktop, doc: &str) -> Vec<(String, String)> {
+pub(super) fn comment_marks(desktop: &Desktop, doc: &str) -> Vec<(String, String)> {
     comment_mark_states(desktop, doc)
         .into_iter()
         .map(|(block, id, _)| (block, id))

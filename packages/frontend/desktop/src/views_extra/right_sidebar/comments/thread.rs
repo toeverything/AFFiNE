@@ -1,4 +1,6 @@
-use affine_client::remote::{Comment, CommentEntry, comment_quote, comment_text};
+use affine_client::remote::{
+    Comment, CommentEntry, DocCommentPermissions, comment_quote, comment_text,
+};
 use affine_i18n::Key;
 use ui::{
     Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
@@ -9,7 +11,7 @@ use ui_i18n::Locale;
 use super::{
     ROOT,
     actions::{Actions, action_group},
-    button, display_time, involves_user,
+    authored_by, button, display_time, involves_user,
 };
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView, cloud::comments::CommentAction,
@@ -21,7 +23,7 @@ pub(super) fn thread(
     comment: &Comment,
     user: Option<&str>,
     mine: Option<&str>,
-    writable: bool,
+    perms: DocCommentPermissions,
     busy: bool,
     focused: Option<&str>,
     pending_delete: Option<&(String, Option<String>)>,
@@ -59,7 +61,7 @@ pub(super) fn thread(
             entry,
             parent,
             comment.resolved,
-            (writable, busy),
+            (perms, busy),
             user,
             delete_focus,
             shell,
@@ -83,7 +85,7 @@ pub(super) fn thread(
                 .border_start_1(direction)
                 .border_color(palette.accent)
                 .ps(px(8.0), direction)
-                .pe(px(if writable { 56.0 } else { 24.0 }), direction)
+                .pe(px(if perms.can_resolve() { 56.0 } else { 24.0 }), direction)
                 .text_size(px(12.0))
                 .text_color(palette.text_secondary)
                 .cursor_pointer()
@@ -109,6 +111,8 @@ pub(super) fn thread(
         .iter()
         .filter(|reply| mine.is_none_or(|user| involves_user(&reply.entry, user)))
     {
+        let reply_owned = user.is_some_and(|user| authored_by(&reply.entry, user));
+        let reply_has_actions = perms.can_create_comment() || perms.can_delete(reply_owned);
         card = card.child(
             div()
                 .border_start_1(direction)
@@ -118,7 +122,7 @@ pub(super) fn thread(
                     &reply.entry,
                     Some(thread_id),
                     Some(controls(&reply.entry, Some(thread_id))),
-                    writable.then(|| action_group(&reply.entry.id, Some(thread_id))),
+                    reply_has_actions.then(|| action_group(&reply.entry.id, Some(thread_id))),
                     pending_delete,
                     delete_focus,
                     shell,

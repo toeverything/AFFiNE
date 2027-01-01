@@ -2,9 +2,9 @@
 
 use affine_client::remote::{
     AuthorizedBlobSource, BlobPort, BlobReceipt, Comment, CommentChangePage, CommentTarget,
-    CommentsPort, CreateCommentInput, CreateReplyInput, DocHistoryEntry, DocHistoryPage,
-    DocHistoryPort, DocHistorySnapshot, Notification, NotificationsPort, Page, PageQuery,
-    RemoteFuture, Reply,
+    CommentsPort, CreateCommentInput, CreateReplyInput, DocCommentPermissions, DocHistoryEntry,
+    DocHistoryPage, DocHistoryPort, DocHistorySnapshot, Notification, NotificationsPort, Page,
+    PageQuery, RemoteFuture, Reply,
 };
 use affine_store::AccountScope;
 use serde_json::Value;
@@ -93,6 +93,14 @@ impl DocHistoryPort for IosCloudMobileHost {
 }
 
 impl CommentsPort for IosCloudMobileHost {
+    fn comment_permissions<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        target: &'a CommentTarget,
+    ) -> RemoteFuture<'a, Option<DocCommentPermissions>> {
+        scoped!(self.run_scoped(scope) comment_permissions(target))
+    }
+
     fn list_comments<'a>(
         &'a mut self,
         scope: &'a AccountScope,
