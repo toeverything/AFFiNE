@@ -277,7 +277,8 @@ fn template_creation_and_apply_sync_outgoing_refs_and_backlinks() {
     );
     assert_doc_synced(&store, &titled_target);
 
-    // 2. apply_template_to_empty_doc onto an untitled empty doc (calls rename_doc).
+    // 2. apply_template_to_empty_doc onto an untitled empty doc keeps the target title empty
+    //    (matching 0.27.5 `duplicateFromTemplate`).
     let untitled_target = store.create_doc("", DocMode::Page, None, 210);
     assert!(store.apply_template_to_empty_doc(&tpl_id, &untitled_target, 211));
     assert_eq!(
@@ -286,7 +287,7 @@ fn template_creation_and_apply_sync_outgoing_refs_and_backlinks() {
             .expect("untitled")
             .meta
             .title,
-        "Linked Template"
+        ""
     );
     assert_doc_synced(&store, &untitled_target);
 
@@ -352,4 +353,31 @@ fn apply_template_syncs_primary_mode_to_entry_meta_default_mode() {
         store.get_doc(&target_id).unwrap().meta.default_mode,
         DocMode::Edgeless
     );
+}
+
+#[test]
+fn template_creation_and_apply_preserve_target_title_and_empty_summary() {
+    let mut store = DesktopDocStore::seed_showcase("2026-12-09");
+    let tpl_id = store.create_doc("Meeting Notes Template", DocMode::Page, None, 100);
+
+    // 1. create_doc_from_template creates a new doc with empty title and empty summary when
+    //    the template has no text body (matching 0.27.5 `duplicateFromTemplate`).
+    let created = store
+        .create_doc_from_template(&tpl_id, 200)
+        .expect("create_doc_from_template");
+    let created_entry = store.get_doc(&created).expect("created");
+    assert_eq!(created_entry.meta.title, "");
+    assert!(created_entry.meta.summary.is_empty());
+
+    // 2. apply_template_to_empty_doc preserves the target title across empty, "Untitled", and
+    //    custom titles without overwriting with the template title.
+    for existing_title in ["", "Untitled", "Quarterly Plan"] {
+        let target = store.create_doc(existing_title, DocMode::Page, None, 300);
+        assert!(store.apply_template_to_empty_doc(&tpl_id, &target, 301));
+        assert_eq!(
+            store.get_doc(&target).expect("target").meta.title,
+            existing_title,
+            "apply_template_to_empty_doc must preserve target title {existing_title:?}"
+        );
+    }
 }

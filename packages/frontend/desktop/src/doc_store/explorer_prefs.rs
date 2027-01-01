@@ -5,12 +5,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use affine_client::WorkspaceSession;
 use affine_store::workspace_db::{
-    DocCustomPropertyInfoRow, PendingDocUpdate, PinnedCollectionRow, WorkspaceDb,
-    WorkspaceDbTableName,
+    DocCustomPropertyInfoRow, PinnedCollectionRow, WorkspaceDb, WorkspaceDbTableName,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{DesktopDocStore, stored_ms};
+#[cfg(test)]
+use super::{PendingUpdates, SessionWriter};
 use crate::split_view::DesktopRoute;
 
 const STORAGE_PREFIX: &str = "affine.desktop.explorerPrefs.";
@@ -646,17 +647,13 @@ fn pin_collection_in_db(db: &mut WorkspaceDb, col_id: &str) -> Option<Vec<u8>> {
             },
         )
         .ok()?;
-    let _ = db.drain_pending_updates();
     Some(diff)
 }
 
 fn unpin_collection_in_db(db: &mut WorkspaceDb, col_id: &str) -> Option<Vec<u8>> {
-    let diff = db
-        .soft_delete_db_row(WorkspaceDbTableName::PinnedCollections, col_id)
+    db.soft_delete_db_row(WorkspaceDbTableName::PinnedCollections, col_id)
         .ok()
-        .flatten();
-    let _ = db.drain_pending_updates();
-    diff
+        .flatten()
 }
 
 impl DesktopDocStore {
@@ -683,33 +680,38 @@ impl DesktopDocStore {
             .collect()
     }
 
-    pub(crate) fn pin_collection_in_db(&mut self, col_id: &str) -> bool {
+    fn mutate_pinned_collections(
+        &mut self,
+        session_op: impl FnOnce(&mut WorkspaceSession, i64) -> affine_client::ClientResult<bool>,
+        offline_op: impl FnOnce(&mut WorkspaceDb) -> Option<Vec<u8>>,
+    ) -> bool {
         if self.is_readonly_sqlite() {
             return false;
         }
         let now = self.writer_now();
+        let mut session_op = Some(session_op);
         let changed = match self.with_session(now, |session| {
-            let diff = {
-                let mut dir = session.directory().lock_directory();
-                pin_collection_in_db(dir.db_mut(), col_id)
-            };
-            if let Some(update) = diff.filter(|bytes| !bytes.is_empty()) {
-                session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
-                    doc_id: WorkspaceDbTableName::PinnedCollections.local_doc_id(),
-                    update,
-                }]);
-                return Ok(true);
-            }
-            Ok(false)
+            let changed = (session_op.take().expect("session_op"))(session, now)?;
+            let mirror = session
+                .directory()
+                .lock_directory()
+                .db()
+                .db_table(WorkspaceDbTableName::PinnedCollections)
+                .and_then(|table| table.encode_update_v1().ok());
+            Ok((changed, mirror))
         }) {
-            Some(Ok(changed)) => {
-                if changed {
-                    let _ = pin_collection_in_db(self.directory.db_mut(), col_id);
+            Some(Ok((changed, mirror))) => {
+                if let Some(bytes) = mirror {
+                    let _ = self
+                        .directory
+                        .db_mut()
+                        .load_db_table(WorkspaceDbTableName::PinnedCollections, &bytes);
                 }
                 changed
             }
             Some(Err(_)) => false,
-            None => pin_collection_in_db(self.directory.db_mut(), col_id).is_some(),
+            None => offline_op(self.directory.db_mut())
+                .is_some_and(|bytes| !bytes.is_empty() && bytes != &[0, 0]),
         };
         if changed {
             self.touch_meta();
@@ -717,38 +719,18 @@ impl DesktopDocStore {
         changed
     }
 
+    pub(crate) fn pin_collection_in_db(&mut self, col_id: &str) -> bool {
+        self.mutate_pinned_collections(
+            |session, now| session.pin_collection(col_id, now),
+            |db| pin_collection_in_db(db, col_id),
+        )
+    }
+
     pub(crate) fn unpin_collection_in_db(&mut self, col_id: &str) -> bool {
-        if self.is_readonly_sqlite() {
-            return false;
-        }
-        let now = self.writer_now();
-        let changed = match self.with_session(now, |session| {
-            let diff = {
-                let mut dir = session.directory().lock_directory();
-                unpin_collection_in_db(dir.db_mut(), col_id)
-            };
-            if let Some(update) = diff.filter(|bytes| !bytes.is_empty()) {
-                session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
-                    doc_id: WorkspaceDbTableName::PinnedCollections.local_doc_id(),
-                    update,
-                }]);
-                return Ok(true);
-            }
-            Ok(false)
-        }) {
-            Some(Ok(changed)) => {
-                if changed {
-                    let _ = unpin_collection_in_db(self.directory.db_mut(), col_id);
-                }
-                changed
-            }
-            Some(Err(_)) => false,
-            None => unpin_collection_in_db(self.directory.db_mut(), col_id).is_some(),
-        };
-        if changed {
-            self.touch_meta();
-        }
-        changed
+        self.mutate_pinned_collections(
+            |session, now| session.unpin_collection(col_id, now),
+            |db| unpin_collection_in_db(db, col_id),
+        )
     }
 }
 
@@ -1182,6 +1164,184 @@ mod tests {
         assert_eq!(
             parsed.display_properties,
             vec!["system:updatedAt", "system:tags"]
+        );
+    }
+
+    #[test]
+    fn connected_pin_and_unpin_collection_queues_sync_and_avoids_local_crdt_fork() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{HostKind, WorkspaceSession};
+        use affine_store::{LOCAL_USER_ID, workspace_db::WorkspaceDb};
+
+        use super::{DesktopDocStore, PendingUpdates, SessionWriter};
+
+        const T_INIT: i64 = 1_796_212_800_000;
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        let space_id = store.active_workspace().id.clone();
+
+        let mut ws_db = WorkspaceDb::new(&space_id, LOCAL_USER_ID, 71);
+        ws_db.initialize_meta().expect("init meta");
+        ws_db.drain_pending_updates();
+        let ws_session = WorkspaceSession::from_workspace_db(
+            ws_db,
+            71,
+            HostKind::Native,
+            "https://app.affine.pro",
+            "https://app.affine.pro",
+            T_INIT,
+        )
+        .expect("workspace session");
+        let shared = Arc::new(Mutex::new(ws_session));
+        let pending = PendingUpdates::default();
+        store.bind_writer(SessionWriter::new(
+            space_id,
+            Arc::clone(&shared),
+            Arc::clone(&pending),
+            T_INIT,
+        ));
+
+        let table_doc_id = WorkspaceDbTableName::PinnedCollections.local_doc_id();
+        assert!(store.pin_collection_in_db("col-alpha"));
+        assert_eq!(store.pinned_collection_ids_from_db(), vec!["col-alpha"]);
+        {
+            let mut guard = shared.lock().unwrap();
+            assert!(
+                guard.has_pending_push(&table_doc_id),
+                "pin_collection_in_db must queue remote sync for db$pinnedCollections"
+            );
+            let persisted = guard.drain_persist_updates();
+            assert!(
+                persisted.iter().any(|u| u.doc_id == table_doc_id),
+                "pin_collection_in_db must persist db$pinnedCollections update"
+            );
+            let auth_sv = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .db_table(WorkspaceDbTableName::PinnedCollections)
+                .expect("auth pinned table")
+                .encode_state_vector_v1()
+                .expect("auth sv");
+            let local_sv = store
+                .directory
+                .db()
+                .db_table(WorkspaceDbTableName::PinnedCollections)
+                .expect("local pinned table")
+                .encode_state_vector_v1()
+                .expect("local sv");
+            assert_eq!(
+                local_sv, auth_sv,
+                "local mirror must merge authoritative CRDT update without forking a second client_id"
+            );
+        }
+
+        assert!(store.unpin_collection_in_db("col-alpha"));
+        assert!(store.pinned_collection_ids_from_db().is_empty());
+        {
+            let mut guard = shared.lock().unwrap();
+            assert!(
+                guard.has_pending_push(&table_doc_id),
+                "unpin_collection_in_db must queue remote sync for db$pinnedCollections"
+            );
+            let persisted = guard.drain_persist_updates();
+            assert!(
+                persisted.iter().any(|u| u.doc_id == table_doc_id),
+                "unpin_collection_in_db must persist db$pinnedCollections tombstone"
+            );
+            let auth_sv = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .db_table(WorkspaceDbTableName::PinnedCollections)
+                .expect("auth pinned table")
+                .encode_state_vector_v1()
+                .expect("auth sv");
+            let local_sv = store
+                .directory
+                .db()
+                .db_table(WorkspaceDbTableName::PinnedCollections)
+                .expect("local pinned table")
+                .encode_state_vector_v1()
+                .expect("local sv");
+            assert_eq!(
+                local_sv, auth_sv,
+                "unpin must keep local and authoritative CRDT state vectors identical"
+            );
+        }
+
+        // [P1-3] Pre-existing pending update on another table must survive pin, unpin, and repeat
+        // unpin (3/3 intact, never dropped by drain_pending_updates).
+        let folders_doc_id = WorkspaceDbTableName::Folders.local_doc_id();
+        let seed_folder_pending = |shared: &Arc<Mutex<WorkspaceSession>>, id: &str| {
+            let guard = shared.lock().unwrap();
+            let mut dir = guard.directory().lock_directory();
+            dir.db_mut()
+                .upsert_db_row(
+                    WorkspaceDbTableName::Folders,
+                    &affine_store::workspace_db::FolderRow {
+                        id: id.to_owned(),
+                        index: "a0".into(),
+                        parent_id: None,
+                        data: format!("Folder {id}"),
+                        folder_type: "folder".into(),
+                    },
+                )
+                .expect("seed folder pending update");
+        };
+        let has_folder_pending = |shared: &Arc<Mutex<WorkspaceSession>>| -> bool {
+            let mut guard = shared.lock().unwrap();
+            let in_dir = guard
+                .directory()
+                .lock_directory()
+                .db()
+                .pending_updates()
+                .iter()
+                .any(|u| u.doc_id == folders_doc_id);
+            let in_session = guard
+                .drain_persist_updates()
+                .iter()
+                .any(|u| u.doc_id == folders_doc_id);
+            in_dir || in_session
+        };
+
+        seed_folder_pending(&shared, "f-keep-1");
+        assert!(store.pin_collection_in_db("col-beta"));
+        assert!(
+            has_folder_pending(&shared),
+            "pin_collection_in_db must preserve pending updates from other tables"
+        );
+        seed_folder_pending(&shared, "f-keep-2");
+        assert!(store.unpin_collection_in_db("col-beta"));
+        assert!(
+            has_folder_pending(&shared),
+            "unpin_collection_in_db must preserve pending updates from other tables"
+        );
+        seed_folder_pending(&shared, "f-keep-3");
+        assert!(!store.unpin_collection_in_db("col-beta"));
+        assert!(
+            has_folder_pending(&shared),
+            "idempotent repeat unpin must preserve pending updates from other tables"
+        );
+
+        // [P2-1] Idempotent pin when session already has "col-pre" but local mirror lacks it
+        // must refresh the local mirror while enqueueing zero duplicate persist updates.
+        {
+            let mut guard = shared.lock().unwrap();
+            assert!(guard.pin_collection("col-pre", T_INIT + 5_000).unwrap());
+            guard.drain_persist_updates();
+        }
+        assert!(
+            !store
+                .pinned_collection_ids_from_db()
+                .iter()
+                .any(|id| id == "col-pre")
+        );
+        assert!(!store.pin_collection_in_db("col-pre"));
+        assert_eq!(store.pinned_collection_ids_from_db(), vec!["col-pre"]);
+        assert!(
+            shared.lock().unwrap().drain_persist_updates().is_empty(),
+            "idempotent mirror refresh must not enqueue duplicate persist updates"
         );
     }
 }

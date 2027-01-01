@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use affine_store::{
     PushIntent,
     workspace_db::{
-        FavoriteKind, FavoritePosition, FavoriteRecord, FavoriteRef, FolderRow, UserdataTableName,
-        WorkspaceDb, WorkspaceDbTableName,
+        FavoriteKind, FavoritePosition, FavoriteRecord, FavoriteRef, FolderRow,
+        PinnedCollectionRow, UserdataTableName, WorkspaceDb, WorkspaceDbTableName,
     },
 };
 
@@ -73,6 +73,29 @@ impl WorkspaceSession {
             let mut dir = self.directory.lock_directory();
             dir.db_mut()
                 .set_page_tags(doc_id, tags)
+                .map_err(|e| ClientError::Store(e.to_string()))?
+        };
+        let Some(bytes) = root_update else {
+            return Ok(false);
+        };
+        let push =
+            self.push_local_doc_update(self.space_id.clone(), bytes, PushIntent::Update, now_ms)?;
+        self.drain_directory_updates_stamped(push);
+        Ok(true)
+    }
+
+    /// Update only `createDate` on `doc_id` in `meta.pages` using this session's single
+    /// authoritative `client_id`, and queue the root update for sync and SQLite WAL.
+    pub fn set_document_create_date(
+        &mut self,
+        doc_id: &str,
+        create_date_ms: i64,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        let root_update = {
+            let mut dir = self.directory.lock_directory();
+            dir.db_mut()
+                .set_page_create_date(doc_id, create_date_ms)
                 .map_err(|e| ClientError::Store(e.to_string()))?
         };
         let Some(bytes) = root_update else {
@@ -342,6 +365,56 @@ impl WorkspaceSession {
             now_ms,
         )?;
         self.drain_directory_updates_stamped(wm);
+        Ok(true)
+    }
+
+    /// Pin `col_id` in `db$pinnedCollections` and queue the delta for remote sync and SQLite WAL.
+    /// Returns `Ok(false)` when `col_id` is already pinned without draining other tables' queues.
+    pub fn pin_collection(&mut self, col_id: &str, now_ms: i64) -> ClientResult<bool> {
+        let diff = {
+            let mut dir = self.directory.lock_directory();
+            let mut rows = dir
+                .db()
+                .db_table(WorkspaceDbTableName::PinnedCollections)
+                .and_then(|table| table.list_rows::<PinnedCollectionRow>().ok())
+                .unwrap_or_default();
+            if rows.iter().any(|row| row.collection_id == col_id) {
+                return Ok(false);
+            }
+            crate::sort_slice_by(&mut rows, |a, b| {
+                (&a.index, &a.collection_id).cmp(&(&b.index, &b.collection_id))
+            });
+            let max_idx = rows.last().map(|row| row.index.as_str());
+            let index =
+                blocksuite_playground_doc::fractional_index::generate_key_between(max_idx, None)
+                    .unwrap_or_else(|_| format!("{}V", max_idx.unwrap_or("a0")));
+            dir.db_mut()
+                .upsert_db_row(
+                    WorkspaceDbTableName::PinnedCollections,
+                    &PinnedCollectionRow {
+                        collection_id: col_id.to_owned(),
+                        index,
+                    },
+                )
+                .map_err(|e| ClientError::Store(e.to_string()))?
+        };
+        self.push_db_table_update(WorkspaceDbTableName::PinnedCollections, diff, now_ms)?;
+        Ok(true)
+    }
+
+    /// Soft-delete `col_id` from `db$pinnedCollections` and queue the delta for remote sync and
+    /// SQLite WAL. Returns `Ok(false)` when absent without draining other tables' queues.
+    pub fn unpin_collection(&mut self, col_id: &str, now_ms: i64) -> ClientResult<bool> {
+        let diff = {
+            let mut dir = self.directory.lock_directory();
+            dir.db_mut()
+                .soft_delete_db_row(WorkspaceDbTableName::PinnedCollections, col_id)
+                .map_err(|e| ClientError::Store(e.to_string()))?
+        };
+        let Some(bytes) = diff else {
+            return Ok(false);
+        };
+        self.push_db_table_update(WorkspaceDbTableName::PinnedCollections, bytes, now_ms)?;
         Ok(true)
     }
 

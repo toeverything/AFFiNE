@@ -36,9 +36,9 @@ fn journal_calendar_dots_mark_journal_and_activity_dates_except_the_selected_one
         .store
         .create_doc("Third", DocMode::Page, Some("2026-12-03".into()), at(3));
     state.store.create_doc("Fifth", DocMode::Page, None, at(5));
-    state
-        .store
-        .create_doc("Sixth", DocMode::Page, Some("2026-12-06".into()), 1_000);
+    let sixth = state.store.create_doc("Sixth", DocMode::Page, None, 1_000);
+    state.store.docs.get_mut(&sixth).unwrap().meta.journal_date = Some("2026-12-06".into());
+    state.store.touch_meta();
     let app = journal_shell(state);
     // (date, journal dot, activity dot)
     for (date, journal, activity) in [

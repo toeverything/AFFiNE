@@ -237,6 +237,19 @@ impl WorkspaceDb {
         Ok(update)
     }
 
+    /// Update only `createDate` on a page in the root doc and record any emitted update.
+    pub fn set_page_create_date(
+        &mut self,
+        page_id: &str,
+        create_date_ms: i64,
+    ) -> StoreResult<Option<Vec<u8>>> {
+        let update = self.root.set_page_create_date(page_id, create_date_ms)?;
+        if let Some(ref bytes) = update {
+            self.record_update(self.space_id.clone(), bytes.clone());
+        }
+        Ok(update)
+    }
+
     /// Set the tag set of a page in the root doc and record any emitted update.
     pub fn set_page_tags(
         &mut self,

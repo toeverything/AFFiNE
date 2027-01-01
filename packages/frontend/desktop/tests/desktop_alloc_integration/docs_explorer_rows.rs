@@ -58,16 +58,18 @@ impl Shell {
                 .iter()
                 .map(|tag| (*tag).to_owned())
                 .collect();
+            // A metadata edit after the tag writes builds the views again (before trashing).
+            if index + 1 == docs {
+                assert!(
+                    state
+                        .store
+                        .rename_doc(&last, "Tagged document last", 1_900_000_010_000)
+                );
+            }
             if trash {
                 assert!(state.store.trash_doc(&last, 1_900_000_000_000));
             }
         }
-        // A metadata edit after the tag writes builds the views again.
-        assert!(
-            state
-                .store
-                .rename_doc(&last, "Tagged document last", 1_900_000_010_000)
-        );
         state.navigate_active_pane(route);
         let platform = HeadlessPlatform::new(width, height, 1.0);
         let app = Application::with_platform(platform.clone()).run_embedded(|_| {});

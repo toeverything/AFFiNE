@@ -171,13 +171,16 @@ impl LocalCalendar {
         Self(Some(Arc::new(offset_minutes)))
     }
 
+    /// Minutes that local time runs ahead of UTC at `ms` (`0` for the default UTC calendar).
+    pub fn offset_minutes(&self, ms: i64) -> i32 {
+        self.0
+            .as_ref()
+            .map_or(0, |offset_minutes| offset_minutes(ms))
+    }
+
     /// The local date of a Unix time in milliseconds.
     pub fn date(&self, ms: i64) -> CivilDate {
-        let offset = self
-            .0
-            .as_ref()
-            .map_or(0, |offset_minutes| offset_minutes(ms));
-        CivilDate::from_unix_ms(ms.saturating_add(i64::from(offset) * 60_000))
+        CivilDate::from_unix_ms(ms.saturating_add(i64::from(self.offset_minutes(ms)) * 60_000))
     }
 }
 

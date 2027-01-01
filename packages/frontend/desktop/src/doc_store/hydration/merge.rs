@@ -574,8 +574,8 @@ mod tests {
     fn first_empty_stored_update_hydrates_and_refreshes_summary() {
         let mut store = DesktopDocStore::seed_showcase("2026-12-09");
         let doc = store.create_doc("Title", DocMode::Page, None, 1);
-        let meta = store.get_doc(&doc).unwrap().meta.clone();
-        assert!(!meta.summary.is_empty());
+        let mut meta = store.get_doc(&doc).unwrap().meta.clone();
+        meta.summary = "Stale summary".into();
         let mut cold = unhydrated_doc_entry(meta, client_id_from_seed(82)).unwrap();
         cold.hydration = DocHydrationState::DocumentLoading;
         let empty = cold.encode_update_v1().unwrap();

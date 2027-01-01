@@ -69,6 +69,9 @@ impl DesktopDocStore {
         target_id: &str,
         now_ms: i64,
     ) -> bool {
+        if self.is_readonly_sqlite() {
+            return false;
+        }
         let local_sv = self
             .directory
             .db()

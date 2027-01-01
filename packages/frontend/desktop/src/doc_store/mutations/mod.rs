@@ -5,6 +5,7 @@
 //! first and the store projects the session result.
 
 mod links_outline;
+mod workspace_profile;
 
 use affine_client::{ClientError, EditorDocMode, WorkspaceSession};
 use affine_store::{
@@ -19,15 +20,16 @@ use blocksuite_playground_doc::{
 };
 
 use super::properties::encode_property_mirror_update;
-use super::template::clone_template_body;
+use super::template::{
+    clone_template_body, journal_create_date_ms_with_offset, read_root_workspace_profile,
+    write_root_workspace_field,
+};
 pub(super) use super::template::{read_root_workspace_name, write_root_workspace_name};
 use super::{
     DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, OutlineHeading,
     WorkspaceKind, build_basic_doc_session, populate_note_and_surface_ids,
 };
 pub(super) use links_outline::sync_entry_links;
-
-const NEW_DOC_SUMMARY: &str = "New document ready for collaborative Page and Edgeless editing.";
 
 pub(crate) struct DirectoryMirrors {
     root: Option<Vec<u8>>,
@@ -161,7 +163,18 @@ impl DesktopDocStore {
         now_ms: i64,
         intent_id: Option<&str>,
     ) -> String {
+        if self.is_readonly_sqlite() {
+            return String::new();
+        }
         let now_ms = self.doc_time_ms(now_ms);
+        let create_date_ms = journal_date
+            .as_deref()
+            .and_then(|date| {
+                journal_create_date_ms_with_offset(date, now_ms, &|ms| {
+                    self.derived.calendar.offset_minutes(ms)
+                })
+            })
+            .unwrap_or(now_ms);
         let intent_doc_id =
             intent_id.map(|intent| derive_page_id_for_op(&self.active_workspace().id, intent));
         if let Some(id) = &intent_doc_id
@@ -206,6 +219,9 @@ impl DesktopDocStore {
             let id = summary.id.as_str().to_owned();
             if let Some(date) = journal_date.as_deref() {
                 session.set_doc_journal_date(&id, date, now_ms)?;
+                if create_date_ms != now_ms {
+                    session.set_document_create_date(&id, create_date_ms, now_ms)?;
+                }
             }
             let bytes = session
                 .doc_update_v1(&id)
@@ -239,7 +255,7 @@ impl DesktopDocStore {
                     format!("doc-{}", self.next_seq)
                 });
                 let Some((session, note_id, surface_id)) =
-                    build_basic_doc_session(&id, &title, now_ms as u64, client_id)
+                    build_basic_doc_session(&id, &title, now_ms.max(0) as u64, client_id)
                 else {
                     return String::new();
                 };
@@ -263,8 +279,8 @@ impl DesktopDocStore {
         let mirrored_page = connected_mirrors.is_some_and(|mirrors| {
             self.apply_directory_mirrors_for_created_page(&id, mirrors, now_ms)
         });
-        if !mirrored_page
-            && self
+        if !mirrored_page {
+            if self
                 .directory
                 .create_live_doc(CreateDocRequest {
                     id: CreateDocId::explicit(typed_id),
@@ -273,15 +289,17 @@ impl DesktopDocStore {
                     now_ms,
                 })
                 .is_err()
-        {
-            return String::new();
+            {
+                return String::new();
+            }
+            if journal_date.is_some() && create_date_ms != now_ms {
+                let _ = self
+                    .directory
+                    .db_mut()
+                    .set_page_create_date(&id, create_date_ms);
+            }
         }
         let revision = session.revision();
-        let tags = if journal_date.is_some() {
-            vec!["journal".into()]
-        } else {
-            Vec::new()
-        };
         let updated_date_ms = self
             .directory
             .db()
@@ -294,10 +312,10 @@ impl DesktopDocStore {
             DesktopDocMeta {
                 id: id.clone(),
                 title,
-                summary: cloned_summary.unwrap_or_else(|| NEW_DOC_SUMMARY.into()),
+                summary: cloned_summary.unwrap_or_default(),
                 default_mode: mode,
                 page_width: None,
-                tags,
+                tags: Vec::new(),
                 is_favorite: false,
                 trashed: false,
                 journal_date,
@@ -453,13 +471,18 @@ impl DesktopDocStore {
     /// Append a live paragraph block to the shared `PageDocSession` (visible immediately in both
     /// Page and Edgeless panes viewing this `doc_id`!).
     pub fn append_paragraph(&mut self, doc_id: &str, text: &str, now_ms: i64) -> Option<String> {
+        if self.is_readonly_sqlite()
+            || self
+                .docs
+                .get(doc_id)
+                .is_none_or(|e| e.meta.trashed || e.note_id.is_empty())
+        {
+            return None;
+        }
         self.next_seq += 1;
         let block_id = format!("p-{}", self.next_seq);
         let entry = self.docs.get_mut(doc_id)?;
         let note_id = entry.note_id.clone();
-        if note_id.is_empty() {
-            return None;
-        }
         let session = entry.ensure_session().ok()?;
         let commit = session
             .add_block(
@@ -503,7 +526,7 @@ impl DesktopDocStore {
     pub fn rename_doc(&mut self, doc_id: &str, new_title: &str, now_ms: i64) -> bool {
         if self.is_readonly_sqlite()
             || self.ensure_doc_hydrated(doc_id).is_err()
-            || !self.docs.contains_key(doc_id)
+            || self.docs.get(doc_id).is_none_or(|e| e.meta.trashed)
         {
             return false;
         }
@@ -591,7 +614,9 @@ impl DesktopDocStore {
     }
 
     fn set_trashed(&mut self, doc_id: &str, trashed: bool, now_ms: i64) -> bool {
-        if self.docs.get(doc_id).map(|e| e.meta.trashed) != Some(!trashed) {
+        if self.is_readonly_sqlite()
+            || self.docs.get(doc_id).map(|e| e.meta.trashed) != Some(!trashed)
+        {
             return false;
         }
         let Ok(id) = DocId::new(doc_id) else {
@@ -654,6 +679,9 @@ impl DesktopDocStore {
     }
 
     fn delete_doc(&mut self, doc_id: &str) -> bool {
+        if self.is_readonly_sqlite() {
+            return false;
+        }
         let Ok(id) = DocId::new(doc_id) else {
             return false;
         };
@@ -661,21 +689,60 @@ impl DesktopDocStore {
         let (root_sv, props_sv) = local_directory_state_vectors(self.directory.db());
         match self.with_session(now, |s| {
             s.delete_document_permanently(doc_id, now)?;
+            let link_ids: Vec<String> = {
+                let dir = s.directory().lock_directory();
+                super::load::read_folder_rows(dir.db())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|r| r.folder_type == "doc" && r.data == doc_id)
+                    .map(|r| r.id)
+                    .collect()
+            };
+            for link_id in &link_ids {
+                s.soft_delete_folder_row(link_id, now)?;
+            }
             let dir = s.directory().lock_directory();
-            Ok(encode_directory_mirrors(
-                dir.db(),
-                root_sv.as_deref(),
-                props_sv.as_deref(),
+            let folders = (!link_ids.is_empty())
+                .then(|| {
+                    dir.db()
+                        .db_table(WorkspaceDbTableName::Folders)
+                        .and_then(|table| table.encode_update_v1().ok())
+                })
+                .flatten();
+            Ok((
+                encode_directory_mirrors(dir.db(), root_sv.as_deref(), props_sv.as_deref()),
+                folders,
             ))
         }) {
-            Some(Ok(mirrors)) => self.apply_directory_mirrors_with_full_fallback(mirrors, now),
-            Some(Err(_)) => return false,
-            None if self.directory.db().root().is_meta_initialized() => {
-                if self.directory.delete_doc(&id).is_err() {
-                    return false;
+            Some(Ok((mirrors, folders))) => {
+                self.apply_directory_mirrors_with_full_fallback(mirrors, now);
+                if let Some(bytes) = folders {
+                    let _ = self
+                        .directory
+                        .db_mut()
+                        .load_db_table(WorkspaceDbTableName::Folders, &bytes);
                 }
             }
-            None => {}
+            Some(Err(_)) => return false,
+            None => {
+                if self.directory.db().root().is_meta_initialized()
+                    && self.directory.delete_doc(&id).is_err()
+                {
+                    return false;
+                }
+                let link_ids: Vec<String> = super::load::read_folder_rows(self.directory.db())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|r| r.folder_type == "doc" && r.data == doc_id)
+                    .map(|r| r.id)
+                    .collect();
+                for link_id in &link_ids {
+                    let _ = self
+                        .directory
+                        .db_mut()
+                        .soft_delete_db_row(WorkspaceDbTableName::Folders, link_id);
+                }
+            }
         }
         self.forget_writer_started(doc_id);
         self.docs.remove(doc_id);
@@ -683,79 +750,6 @@ impl DesktopDocStore {
         self.folder_rows
             .retain(|r| !(r.folder_type == "doc" && r.data == doc_id));
         self.folders_changed();
-        true
-    }
-
-    pub(crate) fn sync_active_workspace_name_from_root(&mut self) {
-        let profile = super::read_root_workspace_profile(self.directory.db().root());
-        self.project_workspace_avatar(profile.avatar);
-        if let Some(name) = profile.name {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                self.workspaces[self.active_workspace_idx].name = trimmed.to_owned();
-                return;
-            }
-        }
-        if self.workspaces[self.active_workspace_idx].kind == WorkspaceKind::Cloud {
-            self.workspaces[self.active_workspace_idx].name = "Untitled".to_owned();
-        }
-    }
-
-    fn project_workspace_avatar(&mut self, key: Option<String>) {
-        if self.derived.active_workspace_avatar_key != key {
-            self.derived.active_workspace_avatar_key = key;
-            self.derived.workspace_avatar_generation =
-                self.derived.workspace_avatar_generation.wrapping_add(1);
-        }
-    }
-
-    pub(crate) fn set_workspace_avatar_key(&mut self, key: &str) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.is_readonly_sqlite(), "The workspace is read-only.");
-        self.write_workspace_root_field("avatar", key)?;
-        self.project_workspace_avatar((!key.is_empty()).then(|| key.to_owned()));
-        Ok(())
-    }
-
-    fn write_workspace_root_field(&mut self, field: &str, value: &str) -> anyhow::Result<()> {
-        use super::template::write_root_workspace_field;
-
-        let now = self.writer_now();
-        let diff = self.with_session(now, |session| {
-            session.edit_workspace_root(now, |root| {
-                write_root_workspace_field(root, field, value)
-                    .map_err(|err| ClientError::Store(err.to_string()))
-            })
-        });
-        let diff = match diff {
-            Some(result) => result?,
-            None => write_root_workspace_field(self.directory.db().root(), field, value)?,
-        };
-        if let Some(bytes) = diff {
-            self.directory.db_mut().apply_remote_root_update(&bytes)?;
-        }
-        Ok(())
-    }
-
-    /// Rename the active workspace and write `meta.name` into `WorkspaceRootDoc`.
-    pub fn rename_workspace(&mut self, new_name: &str) -> bool {
-        if self.is_readonly_sqlite() {
-            return false;
-        }
-        let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let root_name = read_root_workspace_name(self.directory.db().root());
-        if self.workspaces[self.active_workspace_idx].name == trimmed
-            && root_name.as_deref() == Some(trimmed)
-        {
-            return false;
-        }
-        if self.write_workspace_root_field("name", trimmed).is_err() {
-            return false;
-        }
-        self.workspaces[self.active_workspace_idx].name = trimmed.to_owned();
-        self.touch_meta();
         true
     }
 }
@@ -1812,5 +1806,340 @@ pub(crate) mod tests {
         ));
         assert!(!store.rename_doc(&doc_id, "Blocked Title", 1_765_000_000_000));
         assert_eq!(store.get_doc(&doc_id).unwrap().meta.title, before);
+    }
+
+    #[test]
+    fn readonly_sqlite_blocks_doc_and_folder_mutations_and_trashed_append() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        let active_doc = store.create_doc("Active", DocMode::Page, None, 1_765_000_000_000);
+        let trashed_doc = store.create_doc("Trashed", DocMode::Page, None, 1_765_000_000_001);
+        assert!(store.trash_doc(&trashed_doc, 1_765_000_000_002));
+        // Appending a paragraph or renaming a trashed doc must be rejected even when writable.
+        assert!(
+            store
+                .append_paragraph(&trashed_doc, "should not append", 1_765_000_000_003)
+                .is_none()
+        );
+        assert!(!store.rename_doc(&trashed_doc, "Blocked Rename", 1_765_000_000_004));
+
+        let folder_id = store.create_folder("Work", None);
+        store.move_doc_to_folder(&active_doc, Some(&folder_id));
+        let docs_before = store.docs.len();
+        let folders_before = store.folder_rows.clone();
+
+        store.sqlite_backing = Some(crate::sqlite_loader::SqliteLazyBacking::new(
+            "readonly-mutations.affine",
+            "preview",
+            0,
+        ));
+
+        assert!(
+            store
+                .create_doc("Blocked", DocMode::Page, None, 1_765_000_000_010)
+                .is_empty()
+        );
+        assert!(
+            store
+                .append_paragraph(&active_doc, "blocked", 1_765_000_000_011)
+                .is_none()
+        );
+        assert!(!store.trash_doc(&active_doc, 1_765_000_000_012));
+        assert!(!store.restore_doc(&trashed_doc, 1_765_000_000_013));
+        assert!(!store.permanently_delete_doc(&trashed_doc));
+        assert!(
+            store
+                .mutate_doc_tags(&active_doc, 1_765_000_000_014, &[], |tags| {
+                    tags.push("blocked".into());
+                })
+                .is_none()
+        );
+        assert!(!store.apply_copied_template_properties(
+            &active_doc,
+            &active_doc,
+            1_765_000_000_015
+        ));
+        store.move_doc_to_folder(&active_doc, None);
+        assert!(!store.remove_doc_from_folder(&active_doc, &folder_id));
+        assert!(store.delete_folder_subtree(&folder_id).is_empty());
+
+        assert_eq!(store.docs.len(), docs_before);
+        assert!(!store.get_doc(&active_doc).unwrap().meta.trashed);
+        assert!(store.get_doc(&trashed_doc).unwrap().meta.trashed);
+        assert_eq!(store.folder_rows, folders_before);
+    }
+
+    #[test]
+    fn new_doc_has_empty_summary_and_journal_has_no_ghost_tag_with_journal_create_date() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        // 2026-12-09 14:30:45.123 UTC
+        let now_ms = 1_796_826_645_123_i64;
+        let plain_id = store.create_doc("Blank", DocMode::Page, None, now_ms);
+        let plain = store.get_doc(&plain_id).expect("plain doc");
+        assert!(
+            plain.meta.summary.is_empty(),
+            "new empty doc must have empty summary, got {:?}",
+            plain.meta.summary
+        );
+
+        // Fixed-timestamp timezone + DST oracle tests (no self-referential expectation):
+        // 1. UTC: 2026-12-09 14:30:45.123 UTC -> 2026-12-01 14:30:45.123 UTC
+        assert_eq!(
+            journal_create_date_ms_with_offset("2026-12-01", 1_796_826_645_123, &|_| 0),
+            Some(1_796_135_445_123)
+        );
+        // 2. Asia/Tokyo (+540m): 2026-01-12 00:30:00 JST (2026-01-11 15:30:00 UTC) -> same instant
+        assert_eq!(
+            journal_create_date_ms_with_offset("2026-01-12", 1_768_145_400_000, &|_| 540),
+            Some(1_768_145_400_000)
+        );
+        // 3. America/Los_Angeles (-480m): 2026-01-12 23:30:00 PST (2026-01-13 07:30:00 UTC) -> same instant
+        assert_eq!(
+            journal_create_date_ms_with_offset("2026-01-12", 1_768_289_400_000, &|_| -480),
+            Some(1_768_289_400_000)
+        );
+        // 4. America/New_York across DST: 2026-01-15 12:00:00 EST (17:00 UTC) -> 2026-07-15 12:00:00 EDT (16:00 UTC)
+        let ny_dst_offset = |utc_ms: i64| -> i32 {
+            // 2026-03-08 07:00 UTC .. 2026-11-01 06:00 UTC is EDT (-240m), else EST (-300m).
+            if (1_772_953_200_000..1_793_512_800_000).contains(&utc_ms) {
+                -240
+            } else {
+                -300
+            }
+        };
+        assert_eq!(
+            journal_create_date_ms_with_offset("2026-07-15", 1_768_496_400_000, &ny_dst_offset),
+            Some(1_784_131_200_000)
+        );
+
+        let journal_id = store.open_or_create_journal("2026-12-01", now_ms);
+        let journal = store.get_doc(&journal_id).expect("journal doc");
+        assert!(
+            journal.meta.summary.is_empty(),
+            "new empty journal must have empty summary"
+        );
+        assert!(
+            journal.meta.tags.is_empty(),
+            "new journal must not inject ghost 'journal' tag, got {:?}",
+            journal.meta.tags
+        );
+        assert_eq!(journal.meta.updated_at_ms, now_ms);
+        let root_page = store
+            .directory
+            .db()
+            .root()
+            .get_page(&journal_id)
+            .expect("get_page")
+            .expect("journal root page");
+        // Default store calendar is UTC: 2026-12-01 14:30:45.123 UTC.
+        assert_eq!(root_page.create_date_ms, 1_796_135_445_123);
+        assert_eq!(root_page.updated_date_ms, Some(now_ms));
+        assert!(root_page.tags.is_empty());
+
+        // End-to-end injected calendar tests through `open_or_create_journal` (including
+        // `date == today` in UTC+9 00:30, UTC-8 23:30, and America/New_York DST):
+        store.set_calendar(
+            "2026-01-12",
+            affine_client::domain::LocalCalendar::new(|_| 540),
+        );
+        let jst_id = store.open_or_create_journal("2026-01-12", 1_768_145_400_000);
+        let jst_page = store
+            .directory
+            .db()
+            .root()
+            .get_page(&jst_id)
+            .expect("jst get_page")
+            .expect("jst root page");
+        assert_eq!(jst_page.create_date_ms, 1_768_145_400_000);
+        assert_eq!(jst_page.updated_date_ms, Some(1_768_145_400_000));
+
+        store.set_calendar(
+            "2026-01-15",
+            affine_client::domain::LocalCalendar::new(ny_dst_offset),
+        );
+        let ny_id = store.open_or_create_journal("2026-07-15", 1_768_496_400_000);
+        let ny_page = store
+            .directory
+            .db()
+            .root()
+            .get_page(&ny_id)
+            .expect("ny get_page")
+            .expect("ny root page");
+        assert_eq!(ny_page.create_date_ms, 1_784_131_200_000);
+        assert_eq!(ny_page.updated_date_ms, Some(1_768_496_400_000));
+
+        // Connected session journal creation must use ONLY the session's single authoritative
+        // `client_id` in the workspace root (zero extra random client_id) and keep `updatedDate == now_ms`.
+        let space_id = store.active_workspace().id.clone();
+        let mut ws_db = WorkspaceDb::new(&space_id, LOCAL_USER_ID, 83);
+        ws_db.initialize_meta().expect("init meta");
+        ws_db.drain_pending_updates();
+        let ws_session = WorkspaceSession::from_workspace_db(
+            ws_db,
+            83,
+            HostKind::Native,
+            "https://app.affine.pro",
+            "https://app.affine.pro",
+            now_ms,
+        )
+        .expect("workspace session");
+        let shared = Arc::new(Mutex::new(ws_session));
+        let pending = crate::doc_store::PendingUpdates::default();
+        store.bind_writer(crate::doc_store::SessionWriter::new(
+            space_id,
+            Arc::clone(&shared),
+            Arc::clone(&pending),
+            now_ms,
+        ));
+        store.set_calendar(
+            "2026-12-09",
+            affine_client::domain::LocalCalendar::default(),
+        );
+        let conn_journal = store.open_or_create_journal("2026-12-02", now_ms);
+        let guard = shared.lock().unwrap();
+        let auth_dir = guard.directory().lock_directory();
+        let auth_page = auth_dir
+            .db()
+            .root()
+            .get_page(&conn_journal)
+            .expect("auth get_page")
+            .expect("auth journal page");
+        assert_eq!(auth_page.create_date_ms, 1_796_221_845_123);
+        assert_eq!(auth_page.updated_date_ms, Some(now_ms));
+        let sv_bytes = auth_dir
+            .db()
+            .root()
+            .encode_state_vector_v1()
+            .expect("root sv");
+        let sv = StateVector::decode_v1(&sv_bytes).expect("decode root sv");
+        assert_eq!(
+            sv.len(),
+            1,
+            "connected journal creation must write root createDate with session's single client_id"
+        );
+        assert!(sv.contains_key(&83));
+    }
+
+    #[test]
+    fn delete_doc_soft_deletes_db_folder_links_and_queues_sync() {
+        const T_INIT: i64 = 1_796_212_800_000;
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        let space_id = store.active_workspace().id.clone();
+
+        let mut ws_db = WorkspaceDb::new(&space_id, LOCAL_USER_ID, 61);
+        ws_db.initialize_meta().expect("init meta");
+        ws_db.drain_pending_updates();
+        let ws_session = WorkspaceSession::from_workspace_db(
+            ws_db,
+            61,
+            HostKind::Native,
+            "https://app.affine.pro",
+            "https://app.affine.pro",
+            T_INIT,
+        )
+        .expect("workspace session");
+        let shared = Arc::new(Mutex::new(ws_session));
+        let pending = crate::doc_store::PendingUpdates::default();
+        store.bind_writer(crate::doc_store::SessionWriter::new(
+            space_id.clone(),
+            Arc::clone(&shared),
+            Arc::clone(&pending),
+            T_INIT,
+        ));
+
+        let doc_id = store.create_doc("Linked Page", DocMode::Page, None, T_INIT + 1_000);
+        let sibling_id = store.create_doc("Sibling Page", DocMode::Page, None, T_INIT + 1_100);
+        let folder_id = store.create_folder("Folder A", None);
+        store.move_doc_to_folder(&doc_id, Some(&folder_id));
+        store.move_doc_to_folder(&sibling_id, Some(&folder_id));
+        let link_id = store
+            .folder_rows
+            .iter()
+            .find(|r| r.folder_type == "doc" && r.data == doc_id)
+            .map(|r| r.id.clone())
+            .expect("doc folder link");
+        let sibling_row_before = store
+            .folder_rows
+            .iter()
+            .find(|r| r.folder_type == "doc" && r.data == sibling_id)
+            .cloned()
+            .expect("sibling link");
+        // Add a second link in authoritative db$folders not present in in-memory `folder_rows`
+        // to prove `delete_doc` scans live `db$folders` under lock ([P2-2]).
+        let extra_link_id = "link-extra-unprojected";
+        {
+            let mut guard = shared.lock().unwrap();
+            guard
+                .upsert_folder_row(
+                    &affine_store::workspace_db::FolderRow {
+                        id: extra_link_id.into(),
+                        index: "a9".into(),
+                        parent_id: Some(folder_id.clone()),
+                        data: doc_id.clone(),
+                        folder_type: "doc".into(),
+                    },
+                    T_INIT + 1_200,
+                )
+                .expect("extra folder link");
+            guard.drain_persist_updates();
+        }
+
+        assert!(store.trash_doc(&doc_id, T_INIT + 2_000));
+        assert!(store.permanently_delete_doc(&doc_id));
+        assert!(
+            !store
+                .folder_rows
+                .iter()
+                .any(|r| r.folder_type == "doc" && r.data == doc_id),
+            "in-memory folder_rows must drop deleted doc link"
+        );
+
+        let folders_doc_id = WorkspaceDbTableName::Folders.local_doc_id();
+        let mut guard = shared.lock().unwrap();
+        assert!(
+            guard.has_pending_push(&folders_doc_id),
+            "deleting a doc must queue db$folders remote sync"
+        );
+        let persisted = guard.drain_persist_updates();
+        assert!(
+            persisted.iter().any(|u| u.doc_id == folders_doc_id),
+            "deleting a doc must persist db$folders tombstone"
+        );
+        let auth_folders_bytes = guard
+            .directory()
+            .lock_directory()
+            .db()
+            .db_table(WorkspaceDbTableName::Folders)
+            .expect("auth folders table")
+            .encode_update_v1()
+            .expect("encode auth folders");
+        // Simulate cold reopen of db$folders from persisted bytes: zero deleted links resurrect,
+        // and sibling row's parent_id/index remain intact.
+        let mut reopened_db = WorkspaceDb::new(&space_id, LOCAL_USER_ID, 62);
+        reopened_db
+            .load_db_table(WorkspaceDbTableName::Folders, &auth_folders_bytes)
+            .expect("reopen folders table");
+        let reopened_rows =
+            crate::doc_store::load::read_folder_rows(&reopened_db).expect("read reopened folders");
+        assert!(
+            !reopened_rows
+                .iter()
+                .any(|r| r.id == link_id || r.id == extra_link_id),
+            "cold reopen must not resurrect either deleted doc link"
+        );
+        let reopened_sibling = reopened_rows
+            .iter()
+            .find(|r| r.id == sibling_row_before.id)
+            .expect("sibling link preserved");
+        assert_eq!(reopened_sibling.parent_id, sibling_row_before.parent_id);
+        assert_eq!(reopened_sibling.index, sibling_row_before.index);
+
+        let local_rows = crate::doc_store::load::read_folder_rows(store.directory.db())
+            .expect("read local folders");
+        assert!(
+            !local_rows
+                .iter()
+                .any(|r| r.id == link_id || r.id == extra_link_id),
+            "local mirror db$folders must not resurrect deleted doc links"
+        );
     }
 }

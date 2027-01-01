@@ -460,6 +460,44 @@ impl WorkspaceRootDoc {
         Ok(update)
     }
 
+    /// Update only `createDate` on `page_id` in `meta.pages` using this root doc's single
+    /// authoritative `client_id`, without altering `updatedDate`.
+    pub(super) fn set_page_create_date(
+        &mut self,
+        page_id: &str,
+        create_date_ms: i64,
+    ) -> StoreResult<Option<Vec<u8>>> {
+        let Some(target) = self.find_page_map_target(page_id)? else {
+            return Err(StoreError::DocNotFound(page_id.to_string()));
+        };
+        let desired = (create_date_ms as f64) as i64;
+        let current = self
+            .root
+            .session()?
+            .get_map_value(&target, "createDate")
+            .map_err(|err| StoreError::YOcto(err.to_string()))?
+            .and_then(|v| v.as_i64());
+        if current == Some(desired) {
+            return Ok(None);
+        }
+        let prev_rev = self.revision;
+        let update = self.with_tx(|root| {
+            root.map_set(
+                &target,
+                "createDate".into(),
+                SessionValue::Any(Any::Float64((desired as f64).into())),
+            )
+            .map_err(|err| StoreError::YOcto(err.to_string()))?;
+            Ok(())
+        })?;
+        if update.is_some() {
+            self.sync_page_edit(prev_rev, page_id, |page| {
+                page.create_date_ms = desired;
+            });
+        }
+        Ok(update)
+    }
+
     /// Define a tag using the BlockSuite tag option format.
     pub fn define_tag(
         &mut self,

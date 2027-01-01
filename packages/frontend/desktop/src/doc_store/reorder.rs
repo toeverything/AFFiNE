@@ -229,6 +229,9 @@ impl DesktopDocStore {
         fallback_tags: &[String],
         mutate: impl FnOnce(&mut Vec<String>),
     ) -> Option<Vec<String>> {
+        if self.is_readonly_sqlite() {
+            return None;
+        }
         let mut mutate = Some(mutate);
         let connected = self.with_session_mirroring(now, |session| {
             let mut tags = session

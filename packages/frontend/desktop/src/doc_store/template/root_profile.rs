@@ -7,7 +7,7 @@ use y_octo::{
     SessionUndoConfig, SessionValue, TypeTarget, YTypeKind,
 };
 
-pub(super) fn write_root_page_updated_date(
+pub(crate) fn write_root_page_updated_date(
     root: &WorkspaceRootDoc,
     page_id: &str,
     now_ms: i64,
@@ -33,6 +33,48 @@ pub(super) fn write_root_page_updated_date(
     scratch
         .edit_page_meta(page_id, None, Some(now_ms))
         .map_err(|err| affine_client::ClientError::Store(err.to_string()))
+}
+
+/// Convert local wall-clock epoch milliseconds (`day_index * 86_400_000 + time of day`) to UTC
+/// epoch milliseconds under `offset_at_ms` (matching `editor::database::calendar_edit`).
+fn local_wall_ms_to_utc_ms(local_ms: i64, offset_at_ms: &dyn Fn(i64) -> i32) -> i64 {
+    let with_offset_at = |utc_ms: i64| {
+        local_ms.saturating_sub(i64::from(offset_at_ms(utc_ms)).saturating_mul(60_000))
+    };
+    let before = with_offset_at(local_ms.saturating_sub(86_400_000));
+    let after = with_offset_at(local_ms.saturating_add(86_400_000));
+    match (
+        with_offset_at(before) == before,
+        with_offset_at(after) == after,
+    ) {
+        (true, true) => before.min(after),
+        (true, false) => before,
+        (false, true) => after,
+        (false, false) => before.max(after),
+    }
+}
+
+/// Compute `createDate` for a journal on `YYYY-MM-DD`, preserving the local time-of-day of
+/// `now_ms` on the target local calendar date and clamping to `[day_start, next_day_start - 1]`
+/// across DST transitions (matching `0.27.5` `journal.ts:46-60`).
+pub(crate) fn journal_create_date_ms_with_offset(
+    date: &str,
+    now_ms: i64,
+    offset_at_ms: &dyn Fn(i64) -> i32,
+) -> Option<i64> {
+    const DAY_MS: i64 = 86_400_000;
+    let target_day =
+        blocksuite_editor::database::parse_date_input_ms(date, &|_| 0)?.div_euclid(DAY_MS);
+    let now_local_ms =
+        now_ms.saturating_add(i64::from(offset_at_ms(now_ms)).saturating_mul(60_000));
+    let local_tod_ms = now_local_ms.rem_euclid(DAY_MS);
+    let day_start_local = target_day.checked_mul(DAY_MS)?;
+    let next_day_start_local = target_day.checked_add(1)?.checked_mul(DAY_MS)?;
+    let day_start_utc = local_wall_ms_to_utc_ms(day_start_local, offset_at_ms);
+    let next_day_start_utc = local_wall_ms_to_utc_ms(next_day_start_local, offset_at_ms);
+    let utc = local_wall_ms_to_utc_ms(day_start_local.checked_add(local_tod_ms)?, offset_at_ms);
+    let max_utc = next_day_start_utc.saturating_sub(1).max(day_start_utc);
+    Some(utc.clamp(day_start_utc, max_utc))
 }
 
 pub(super) fn open_root_y_doc(root: &WorkspaceRootDoc, client_id: u64) -> Option<DocSession<()>> {

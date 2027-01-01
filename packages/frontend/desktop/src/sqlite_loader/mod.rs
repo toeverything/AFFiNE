@@ -1652,6 +1652,13 @@ mod tests {
         );
         assert!(
             store
+                .append_paragraph("doc-00", "Blocked while readonly", 1_764_360_199)
+                .is_none(),
+            "readonly sqlite preview must reject append_paragraph"
+        );
+        store.sqlite_backing = None;
+        assert!(
+            store
                 .append_paragraph("doc-00", "Appended paragraph", 1_764_360_200)
                 .is_some()
         );

@@ -24,6 +24,7 @@ pub(crate) use root_profile::{
     read_root_workspace_name, read_root_workspace_profile, write_root_workspace_name,
 };
 
+pub(super) use root_profile::journal_create_date_ms_with_offset;
 use root_profile::write_root_page_updated_date;
 
 use super::{
@@ -35,8 +36,6 @@ use super::{
 };
 #[cfg(test)]
 use super::{PendingUpdates, SessionWriter, TemplateDocSettings, mutations::sync_entry_links};
-
-const TEMPLATE_FALLBACK_SUMMARY: &str = "Document created from template.";
 
 impl DesktopDocStore {
     /// Resolve the default template ID for a new document or journal, aligning with `0.27.5`
@@ -81,15 +80,8 @@ impl DesktopDocStore {
         {
             return None;
         }
-        let (title, mode) = {
-            let source = self.get_doc(template_id)?;
-            let title = if source.meta.title.trim().is_empty() {
-                "Untitled".to_owned()
-            } else {
-                source.meta.title.clone()
-            };
-            (title, source.meta.default_mode)
-        };
+        let title = String::new();
+        let mode = self.get_doc(template_id)?.meta.default_mode;
         let client_id = try_random_client_id().ok()?;
         let id = loop {
             self.next_seq += 1;
@@ -223,7 +215,7 @@ impl DesktopDocStore {
             DesktopDocMeta {
                 id: id.clone(),
                 title,
-                summary: cloned_summary.unwrap_or_else(|| TEMPLATE_FALLBACK_SUMMARY.into()),
+                summary: cloned_summary.unwrap_or_default(),
                 default_mode: mode,
                 page_width: copied_page_width,
                 tags: Vec::new(),
@@ -299,10 +291,6 @@ impl DesktopDocStore {
         if !Self::is_snapshot_empty(&snapshot) {
             return false;
         }
-        let tpl_title = self
-            .get_doc(template_id)
-            .map(|e| e.meta.title.clone())
-            .unwrap_or_default();
         let mut target_entry = match self.docs.remove(target_id) {
             Some(entry) => entry,
             None => return false,
@@ -341,15 +329,6 @@ impl DesktopDocStore {
             target_entry.set_snapshot(snapshot);
         }
         let _ = super::mutations::sync_entry_links(&mut target_entry);
-        let current_title_empty = target_entry.meta.title.trim().is_empty()
-            || target_entry
-                .meta
-                .title
-                .trim()
-                .eq_ignore_ascii_case("Untitled");
-        let will_rename = current_title_empty
-            && !tpl_title.trim().is_empty()
-            && target_entry.meta.title.trim() != tpl_title.trim();
         target_entry.revision += 1;
         self.docs.insert(target_id.to_owned(), target_entry);
         self.index_doc_links(target_id);
@@ -376,8 +355,7 @@ impl DesktopDocStore {
             None
         };
         let props_changed = self.apply_copied_template_properties(template_id, target_id, now_ms);
-        let renamed = will_rename && self.rename_doc(target_id, &tpl_title, now_ms);
-        if (body_changed || props_changed) && !renamed {
+        if body_changed || props_changed {
             let root_result = if !body_changed {
                 self.with_session(now_ms, |ws_session| {
                     let mirror = ws_session.edit_workspace_root(now_ms, |root| {

@@ -1103,16 +1103,9 @@ mod tests {
                 "expected expanded ref title in backlink excerpt, got: {excerpts:?}"
             );
 
-            // In-place template application keeps the same doc_id and hydrates template content.
+            // In-place template application keeps the same doc_id and hydrates template content
+            // without overwriting the target page title (matching 0.27.5 `duplicateFromTemplate`).
             assert!(view.state.store.set_doc_is_template("doc-arch", true));
-            let expected_title = view
-                .state
-                .store
-                .get_doc("doc-arch")
-                .expect("doc-arch")
-                .meta
-                .title
-                .clone();
             let empty_id = view.state.create_new_doc(DocMode::Page);
             view.state.open_doc_in_active_pane(&empty_id);
             let applied = view.state.store.apply_template_to_empty_doc(
@@ -1127,7 +1120,7 @@ mod tests {
                 "in-place template apply must keep the same doc_id open"
             );
             let entry = view.state.store.get_doc(&empty_id).expect("applied doc");
-            assert_eq!(entry.meta.title, expected_title);
+            assert_eq!(entry.meta.title, "");
             assert!(
                 !view.state.store.doc_is_template(&empty_id),
                 "applied doc must remain a regular doc, not a template"

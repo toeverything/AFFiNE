@@ -562,6 +562,9 @@ impl DesktopDocStore {
         remove: impl Fn(&FolderRow) -> bool,
         insert: Option<FolderRow>,
     ) -> Vec<String> {
+        if self.is_readonly_sqlite() {
+            return Vec::new();
+        }
         let removed: Vec<_> = self
             .folder_rows
             .iter()
@@ -657,6 +660,9 @@ impl DesktopDocStore {
 
     /// Move (or add) a document placement into a folder with a valid fractional index.
     pub fn move_doc_to_folder(&mut self, doc_id: &str, target_folder_id: Option<&str>) {
+        if self.is_readonly_sqlite() {
+            return;
+        }
         let row = target_folder_id.map(|folder_id| FolderRow {
             id: self.next_folder_row_id("link"),
             index: self.next_folder_index(Some(folder_id), Some(doc_id)),
@@ -670,6 +676,9 @@ impl DesktopDocStore {
     /// Recursively delete a folder and every descendant folder, document, collection, and tag
     /// link under it. Rows of a type that `0.27.5` does not read stay.
     pub fn delete_folder_subtree(&mut self, folder_id: &str) -> Vec<String> {
+        if self.is_readonly_sqlite() {
+            return Vec::new();
+        }
         let mut folders = std::collections::BTreeSet::new();
         folders.insert(folder_id.to_string());
         loop {
@@ -704,6 +713,9 @@ impl DesktopDocStore {
 
     /// Remove a document from a specific folder without trashing the document.
     pub fn remove_doc_from_folder(&mut self, doc_id: &str, folder_id: &str) -> bool {
+        if self.is_readonly_sqlite() {
+            return false;
+        }
         !self
             .change_folder_rows(
                 |row| {
