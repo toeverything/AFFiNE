@@ -183,19 +183,30 @@ impl ReentrantWindowCallbacks {
 
     /// The `on_input` callback.
     fn input(this: &Rc<Self>, event: PlatformInput) -> DispatchEventResult {
-        let mut event = Some(event);
-        if this.defer(|pending| pending.input.extend(event.take())) {
+        let prior_inputs = this.pending.borrow().input.len();
+        let drained_prior = if this.app_is_free() && !this.pending.borrow().is_empty() {
+            this.deliver_pending_up_to(prior_inputs)
+        } else {
+            this.app_is_free()
+        };
+        if !drained_prior || !this.app_is_free() {
+            this.pending.borrow_mut().input.push_back(event);
+            this.schedule_retry();
             log::debug!(
                 "deferring input for window {:?} dispatched while the app is borrowed",
                 this.handle.window_id()
             );
             return DispatchEventResult::default();
         }
-        let event = event.expect("event is only taken when deferred");
-        this.update_window("dispatching input", |window, cx| {
-            window.dispatch_event(event, cx)
-        })
-        .unwrap_or_default()
+        let result = this
+            .update_window("dispatching input", |window, cx| {
+                window.dispatch_event(event, cx)
+            })
+            .unwrap_or_default();
+        if this.app_is_free() && !this.pending.borrow().is_empty() {
+            this.deliver_pending();
+        }
+        result
     }
 
     /// The `on_hit_test_window_control` callback.
@@ -235,10 +246,17 @@ impl ReentrantWindowCallbacks {
     /// then the input in arrival order. Stops when a handler leaves the app
     /// borrowed, which a nested message loop inside it can do, and retries.
     fn deliver_pending(self: &Rc<Self>) {
+        self.deliver_pending_up_to(usize::MAX);
+    }
+
+    /// Delivers queued bounds/display updates and up to `max_inputs` queued
+    /// input events, returning true when all of them ran without the app
+    /// becoming borrowed.
+    fn deliver_pending_up_to(self: &Rc<Self>, mut remaining_inputs: usize) -> bool {
         loop {
             if !self.app_is_free() {
                 self.schedule_retry();
-                return;
+                return false;
             }
             let mut pending = self.pending.borrow_mut();
             if std::mem::take(&mut pending.bounds_changed) {
@@ -249,13 +267,16 @@ impl ReentrantWindowCallbacks {
             } else if std::mem::take(&mut pending.display_changed) {
                 drop(pending);
                 self.run_display_changed();
-            } else if let Some(event) = pending.input.pop_front() {
+            } else if remaining_inputs > 0
+                && let Some(event) = pending.input.pop_front()
+            {
+                remaining_inputs -= 1;
                 drop(pending);
                 self.update_window("dispatching input", |window, cx| {
                     window.dispatch_event(event, cx);
                 });
             } else {
-                return;
+                return true;
             }
         }
     }
@@ -299,5 +320,92 @@ impl ReentrantWindowCallbacks {
             log::error!("{what} for window {:?}: {error:#}", self.handle.window_id());
         }
         result.ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        AppContext, Application, Bounds, HeadlessPlatform, InteractiveElement, IntoElement,
+        Modifiers, MouseButton, MouseDownEvent, PlatformInput, Styled, Window, WindowBounds,
+        WindowOptions, div, point, px, size,
+    };
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn input_drains_pending_queue_and_returns_live_dispatch_result() -> crate::Result<()> {
+        let seen = Rc::new(RefCell::new(Vec::<f32>::new()));
+
+        struct InputOrderView {
+            seen: Rc<RefCell<Vec<f32>>>,
+        }
+
+        impl crate::Render for InputOrderView {
+            fn render(&mut self, _: &mut Window, _: &mut crate::Context<Self>) -> impl IntoElement {
+                let seen = self.seen.clone();
+                div()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, move |event, window, _cx| {
+                        let x = f32::from(event.position.x);
+                        seen.borrow_mut().push(x);
+                        // First event (x=10) leaves default_prevented=false, and second (x=50) sets it true.
+                        if x >= 40.0 {
+                            window.prevent_default();
+                        }
+                    })
+            }
+        }
+
+        let platform = HeadlessPlatform::new(160, 120, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let _handle = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(160.0), px(120.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| InputOrderView { seen: seen.clone() }),
+            )
+        })?;
+        let window = &platform.windows()[0];
+        window.request_frame();
+
+        // Queue a first input while App is mutably borrowed.
+        let deferred = app.update(|_cx| {
+            window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(10.0), px(10.0)),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }))
+        });
+        assert_eq!(
+            deferred,
+            crate::DispatchEventResult::default(),
+            "deferred input returns default result"
+        );
+        assert!(seen.borrow().is_empty());
+
+        // App borrow is now released while the earlier input is still queued.
+        // Dispatching a new input must drain the earlier event first and return
+        // the real DispatchEventResult (propagate: true, default_prevented: true).
+        let live = window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(50.0), px(50.0)),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        assert_eq!(seen.borrow().as_slice(), &[10.0, 50.0]);
+        assert!(
+            live.propagate && live.default_prevented,
+            "synchronous input after draining pending queue must return real DispatchEventResult, got {live:?}"
+        );
+        Ok(())
     }
 }

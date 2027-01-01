@@ -62,34 +62,33 @@ impl KeyContext {
     /// - separated by whitespace, such as `StatusBar mode = visible`
     pub fn parse(source: &str) -> Result<Self> {
         let mut context = Self::default();
-        let source = skip_whitespace(source);
-        Self::parse_expr(source, &mut context)?;
+        let mut source = skip_whitespace(source);
+        while !source.is_empty() {
+            let key_len = source
+                .find(|c: char| !is_identifier_char(c))
+                .unwrap_or(source.len());
+            let key = &source[..key_len];
+            if key.is_empty() {
+                let next = source.chars().next().context("unexpected end")?;
+                anyhow::bail!("unexpected character '{next:?}'");
+            }
+            source = skip_whitespace(&source[key_len..]);
+            if let Some(suffix) = source.strip_prefix('=') {
+                source = skip_whitespace(suffix);
+                let value_len = source
+                    .find(|c: char| !is_identifier_char(c))
+                    .unwrap_or(source.len());
+                let value = &source[..value_len];
+                if value.is_empty() {
+                    anyhow::bail!("expected value after '=' for key '{key}'");
+                }
+                source = skip_whitespace(&source[value_len..]);
+                context.set(key.to_owned(), value.to_owned());
+            } else {
+                context.add(key.to_owned());
+            }
+        }
         Ok(context)
-    }
-
-    fn parse_expr(mut source: &str, context: &mut Self) -> Result<()> {
-        if source.is_empty() {
-            return Ok(());
-        }
-
-        let key = source
-            .chars()
-            .take_while(|c| is_identifier_char(*c))
-            .collect::<String>();
-        source = skip_whitespace(&source[key.len()..]);
-        if let Some(suffix) = source.strip_prefix('=') {
-            source = skip_whitespace(suffix);
-            let value = source
-                .chars()
-                .take_while(|c| is_identifier_char(*c))
-                .collect::<String>();
-            source = skip_whitespace(&source[value.len()..]);
-            context.set(key, value);
-        } else {
-            context.add(key);
-        }
-
-        Self::parse_expr(source, context)
     }
 
     /// Check if this context is empty.
@@ -508,4 +507,43 @@ fn skip_whitespace(source: &str) -> &str {
         .find(|c: char| !c.is_whitespace())
         .unwrap_or(source.len());
     &source[len..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeyContext;
+
+    #[test]
+    fn parse_rejects_non_identifier_tokens_without_recursing() {
+        let valid = KeyContext::parse("StatusBar mode = visible").expect("valid context parses");
+        assert!(valid.contains("StatusBar"));
+        assert_eq!(valid.get("mode").map(|v| v.as_ref()), Some("visible"));
+        assert!(
+            KeyContext::parse("   ")
+                .expect("empty context parses")
+                .is_empty()
+        );
+
+        for invalid in [
+            "!",
+            "=foo",
+            "StatusBar !bad",
+            "(x)",
+            "mode =",
+            "StatusBar mode =   ",
+            "key = !bad",
+        ] {
+            assert!(
+                KeyContext::parse(invalid).is_err(),
+                "invalid context {invalid:?} must return Err"
+            );
+        }
+
+        let long_source = (0..5000)
+            .map(|i| format!("k{i} = v{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let long_ctx = KeyContext::parse(&long_source).expect("long context must parse");
+        assert_eq!(long_ctx.get("k4999").map(|v| v.as_ref()), Some("v4999"));
+    }
 }

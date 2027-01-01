@@ -970,34 +970,13 @@ impl Element for InteractiveText {
 
                     let text_layout = text_layout.clone();
                     let mouse_down = interactive_state.mouse_down_index.clone();
-                    if let Some(mouse_down_index) = mouse_down.get() {
+                    let hitbox = hitbox.clone();
+                    let clickable_ranges = mem::take(&mut self.clickable_ranges);
+                    window.on_mouse_event({
                         let hitbox = hitbox.clone();
-                        let clickable_ranges = mem::take(&mut self.clickable_ranges);
-                        window.on_mouse_event(
-                            move |event: &MouseUpEvent, phase, window: &mut Window, cx| {
-                                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                                    if let Ok(mouse_up_index) =
-                                        text_layout.index_for_position(event.position)
-                                    {
-                                        click_listener(
-                                            &clickable_ranges,
-                                            InteractiveTextClickEvent {
-                                                mouse_down_index,
-                                                mouse_up_index,
-                                            },
-                                            window,
-                                            cx,
-                                        )
-                                    }
-
-                                    mouse_down.take();
-                                    window.refresh();
-                                }
-                            },
-                        );
-                    } else {
-                        let hitbox = hitbox.clone();
-                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                        let text_layout = text_layout.clone();
+                        let mouse_down = mouse_down.clone();
+                        move |event: &MouseDownEvent, phase, window, _| {
                             if phase == DispatchPhase::Bubble
                                 && hitbox.is_hovered(window)
                                 && let Ok(mouse_down_index) =
@@ -1006,8 +985,43 @@ impl Element for InteractiveText {
                                 mouse_down.set(Some(mouse_down_index));
                                 window.refresh();
                             }
-                        });
-                    }
+                        }
+                    });
+                    let captured_mouse_down = Rc::new(Cell::new(None));
+                    window.on_mouse_event(
+                        move |event: &MouseUpEvent, phase, window: &mut Window, cx| match phase {
+                            DispatchPhase::Capture => {
+                                let pending_down = mouse_down.take();
+                                if pending_down.is_some() {
+                                    if hitbox.is_hovered(window) {
+                                        captured_mouse_down.set(pending_down);
+                                    } else {
+                                        captured_mouse_down.set(None);
+                                    }
+                                    window.refresh();
+                                } else {
+                                    captured_mouse_down.set(None);
+                                }
+                            }
+                            DispatchPhase::Bubble => {
+                                if let Some(mouse_down_index) = captured_mouse_down.take()
+                                    && hitbox.is_hovered(window)
+                                    && let Ok(mouse_up_index) =
+                                        text_layout.index_for_position(event.position)
+                                {
+                                    click_listener(
+                                        &clickable_ranges,
+                                        InteractiveTextClickEvent {
+                                            mouse_down_index,
+                                            mouse_up_index,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                        },
+                    );
                 }
 
                 window.on_mouse_event({
@@ -1099,5 +1113,222 @@ impl Element for InteractiveText {
                 ((), interactive_state)
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AppContext, Application, Bounds, HeadlessPlatform, InteractiveElement, IntoElement,
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, NoopTextSystem, ParentElement,
+        PlatformInput, Styled, WindowBounds, WindowOptions, div, point, px, size,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    #[test]
+    fn interactive_text_mouse_up_outside_clears_pending_mouse_down() -> crate::Result<()> {
+        let clicks = Rc::new(Cell::new(0usize));
+
+        struct LinkView {
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl crate::Render for LinkView {
+            fn render(&mut self, _: &mut Window, _: &mut crate::Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div().size_full().child(div().w(px(80.0)).h(px(24.0)).child(
+                    InteractiveText::new("link", StyledText::new("hello world")).on_click(
+                        vec![0..5],
+                        move |_, _, _| {
+                            clicks.set(clicks.get() + 1);
+                        },
+                    ),
+                ))
+            }
+        }
+
+        let platform =
+            HeadlessPlatform::new_with_text_system(200, 120, 1.0, Arc::new(NoopTextSystem::new()));
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let _handle = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(200.0), px(120.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| LinkView {
+                        clicks: clicks.clone(),
+                    })
+                },
+            )
+        })?;
+        let window = &platform.windows()[0];
+        let inside = point(px(10.0), px(8.0));
+        let outside = point(px(180.0), px(100.0));
+
+        window.request_frame();
+        // Case 1: inside MouseDown -> frame -> outside MouseUp -> NO frame -> inside MouseUp.
+        window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        window.request_frame();
+        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: outside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        window.request_frame();
+        assert_eq!(
+            clicks.get(),
+            0,
+            "outside MouseUp followed immediately by inside MouseUp without frame must not click"
+        );
+
+        // Case 2: inside MouseDown -> NO frame -> outside MouseUp -> frame -> inside MouseUp.
+        window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: outside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        window.request_frame();
+        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        window.request_frame();
+        assert_eq!(
+            clicks.get(),
+            0,
+            "same-frame outside MouseUp must clear pending mouse_down"
+        );
+
+        // Case 3: inside MouseDown -> MouseUp over sibling that calls stop_propagation -> inside MouseUp.
+        let stopper_hits = Rc::new(Cell::new(0usize));
+        struct StopPropView {
+            clicks: Rc<Cell<usize>>,
+            stopper_hits: Rc<Cell<usize>>,
+        }
+        impl crate::Render for StopPropView {
+            fn render(&mut self, _: &mut Window, _: &mut crate::Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                let stopper_hits = self.stopper_hits.clone();
+                div()
+                    .size_full()
+                    .child(div().w(px(80.0)).h(px(24.0)).child(
+                        InteractiveText::new("link", StyledText::new("hello world")).on_click(
+                            vec![0..5],
+                            move |_, _, _| {
+                                clicks.set(clicks.get() + 1);
+                            },
+                        ),
+                    ))
+                    .child(div().w(px(80.0)).h(px(40.0)).on_mouse_up(
+                        MouseButton::Left,
+                        move |_, _, cx| {
+                            stopper_hits.set(stopper_hits.get() + 1);
+                            cx.stop_propagation();
+                        },
+                    ))
+            }
+        }
+        let platform2 =
+            HeadlessPlatform::new_with_text_system(200, 120, 1.0, Arc::new(NoopTextSystem::new()));
+        let clicks2 = Rc::new(Cell::new(0usize));
+        let app2 = Application::with_platform(platform2.clone()).run_embedded(|_| {});
+        let _handle2 = app2.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(200.0), px(120.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| StopPropView {
+                        clicks: clicks2.clone(),
+                        stopper_hits: stopper_hits.clone(),
+                    })
+                },
+            )
+        })?;
+        let window2 = &platform2.windows()[0];
+        let stopper_pos = point(px(10.0), px(40.0));
+        window2.request_frame();
+        window2.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        window2.request_frame();
+        window2.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: stopper_pos,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        assert_eq!(stopper_hits.get(), 1);
+        window2.request_frame();
+        window2.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        window2.request_frame();
+        assert_eq!(
+            clicks2.get(),
+            0,
+            "stop_propagation on sibling MouseUp must not leave pending mouse_down stuck"
+        );
+
+        // Case 4: normal MouseDown + MouseUp inside hitbox still fires once.
+        window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        window.request_frame();
+        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: inside,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        window.request_frame();
+        assert_eq!(clicks.get(), 1);
+        Ok(())
     }
 }

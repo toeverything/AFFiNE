@@ -777,6 +777,7 @@ pub(crate) fn draw_scene(
             .clip
             .map_or(0, |index| (index as u32 + 1) * clip_alignment);
         let clip = (clip_binding, clip_offset);
+        let nearest_image_sampling = polychrome_nearest_sampling(draw.graph.scenes, &step);
         let batch = step.batch;
         match batch {
             PrimitiveBatch::Quads(range) => draw_batch(
@@ -892,7 +893,7 @@ pub(crate) fn draw_scene(
                     target.atlas,
                     &texture_bind_group,
                     texture_id,
-                    draw.graph.scenes[draw.scene].nearest_image_sampling,
+                    nearest_image_sampling,
                 ) else {
                     continue;
                 };
@@ -913,6 +914,11 @@ pub(crate) fn draw_scene(
         }
     }
     drop(pass);
+}
+
+#[inline]
+fn polychrome_nearest_sampling(scenes: &[PlannedScene], step: &DrawStep) -> bool {
+    scenes[step.scene].nearest_image_sampling
 }
 
 /// The bind group of an atlas texture, or `None` once the atlas has released
@@ -1175,5 +1181,104 @@ mod tests {
         );
         let flags: Vec<bool> = scenes.iter().map(|s| s.nearest_image_sampling).collect();
         assert_eq!(flags, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn polychrome_batch_uses_step_scene_nearest_image_sampling() {
+        let clip = Shape {
+            bounds: Bounds::new(
+                point(ScaledPixels(0.), ScaledPixels(0.)),
+                Size::new(ScaledPixels(80.), ScaledPixels(60.)),
+            ),
+            radii: Corners {
+                top_left: Size::new(ScaledPixels(6.), ScaledPixels(6.)),
+                top_right: Size::new(ScaledPixels(6.), ScaledPixels(6.)),
+                bottom_right: Size::new(ScaledPixels(6.), ScaledPixels(6.)),
+                bottom_left: Size::new(ScaledPixels(6.), ScaledPixels(6.)),
+            },
+        };
+        let sprite = crate::PolychromeSprite {
+            order: 0,
+            pad: 0,
+            tile: crate::AtlasTile {
+                texture_id: AtlasTextureId {
+                    index: 1,
+                    kind: crate::AtlasTextureKind::Polychrome,
+                },
+                tile_id: crate::TileId(1),
+                padding: 0,
+                bounds: Bounds::default(),
+            },
+            grayscale: false.into(),
+            opacity: 1.0,
+            bounds: Bounds::new(
+                point(ScaledPixels(10.), ScaledPixels(10.)),
+                Size::new(ScaledPixels(20.), ScaledPixels(20.)),
+            ),
+            content_mask: crate::scene::unbounded_scaled_content_mask(),
+            corner_radii: Corners::default(),
+            transformation: crate::TransformationMatrix::unit(),
+            local_content_mask: crate::scene::unbounded_scaled_content_mask(),
+            pad2: [0; 2],
+        };
+
+        let mut scene = Scene::default();
+        record(&mut scene, ClipOperation::Begin(clip));
+        scene.insert_primitive(sprite);
+        record(&mut scene, ClipOperation::End);
+        scene.finish();
+        scene.nearest_image_sampling = false;
+        let child = scene
+            .layers
+            .frames
+            .iter_mut()
+            .find_map(|frame| match &mut frame.content {
+                crate::LayerContent::Scene(child) => Some(child),
+                crate::LayerContent::Empty => None,
+            })
+            .expect("child clip scene");
+        child.nearest_image_sampling = true;
+
+        let mut scenes = Vec::new();
+        let mut paths = Vec::new();
+        let mut sprites = Vec::new();
+        let mut path_batches = Vec::new();
+        let mut group_start = 0;
+        let root_scene = plan_scene(
+            &scene,
+            false,
+            &mut scenes,
+            &mut paths,
+            &mut sprites,
+            &mut path_batches,
+            &mut group_start,
+        );
+        let graph = DrawGraph {
+            scenes: &scenes,
+            uploads: &[],
+            path_batches: &path_batches,
+        };
+        let mut clip_stack = Vec::new();
+        let mut steps = Vec::new();
+        let mut rounded_clips = crate::platform::wgpu::fast::rounded_clip::Cache::default();
+        collect_steps(
+            &graph,
+            root_scene,
+            &mut clip_stack,
+            None,
+            &mut steps,
+            &mut rounded_clips,
+            &mut 0,
+        );
+        let poly_step = steps
+            .iter()
+            .find(|step| matches!(step.batch, PrimitiveBatch::PolychromeSprites { .. }))
+            .expect("polychrome sprite step from child clip scene");
+        assert_ne!(poly_step.scene, root_scene);
+        assert!(!scenes[root_scene].nearest_image_sampling);
+        assert!(
+            polychrome_nearest_sampling(&scenes, poly_step),
+            "polychrome batch must read nearest_image_sampling from step.scene, not draw.scene"
+        );
     }
 }

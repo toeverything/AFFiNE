@@ -2332,31 +2332,39 @@ impl Interactivity {
             let hitbox = hitbox.clone();
             window.on_mouse_event({
                 move |_: &MouseUpEvent, phase, window, cx| {
-                    if let Some(drag) = &cx.active_drag
-                        && phase == DispatchPhase::Bubble
-                        && hitbox.is_hovered(window)
+                    if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                        return;
+                    }
+                    let Some(drag_state_type) = cx
+                        .active_drag
+                        .as_ref()
+                        .map(|drag| drag.value.as_ref().type_id())
+                    else {
+                        return;
+                    };
+                    if !drop_listeners
+                        .iter()
+                        .any(|(drop_state_type, _)| *drop_state_type == drag_state_type)
                     {
-                        let drag_state_type = drag.value.as_ref().type_id();
-                        for (drop_state_type, listener) in &drop_listeners {
-                            if *drop_state_type == drag_state_type {
-                                let drag = cx
-                                    .active_drag
-                                    .take()
-                                    .expect("checked for type drag state type above");
-
-                                let mut can_drop = true;
-                                if let Some(predicate) = &can_drop_predicate {
-                                    can_drop = predicate(drag.value.as_ref(), window, cx);
-                                }
-
-                                if can_drop {
-                                    listener(drag.value.as_ref(), window, cx);
-                                    window.refresh();
-                                    cx.stop_propagation();
-                                }
-                            }
+                        return;
+                    }
+                    let Some(drag) = cx.active_drag.take() else {
+                        return;
+                    };
+                    let can_drop = can_drop_predicate
+                        .as_ref()
+                        .is_none_or(|predicate| predicate(drag.value.as_ref(), window, cx));
+                    if !can_drop {
+                        cx.active_drag = Some(drag);
+                        return;
+                    }
+                    for (drop_state_type, listener) in &drop_listeners {
+                        if *drop_state_type == drag_state_type {
+                            listener(drag.value.as_ref(), window, cx);
                         }
                     }
+                    window.refresh();
+                    cx.stop_propagation();
                 }
             });
         }
@@ -3984,6 +3992,170 @@ mod hover_watch_tests {
                 "{label}: zero extra platform wakes on empty canvas"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn drop_rejection_bubbles_to_ancestor_and_multiple_same_type_listeners_all_fire()
+    -> crate::Result<()> {
+        struct DropToken(u32);
+        struct OtherToken;
+        struct DummyDragView;
+        impl crate::Render for DummyDragView {
+            fn render(&mut self, _: &mut Window, _: &mut crate::Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        // Case 1: child can_drop returns false -> drag is restored and bubbles to parent on_drop.
+        let child_hits = Rc::new(Cell::new(0usize));
+        let parent_hits = Rc::new(Cell::new(0usize));
+        let predicate_hits = Rc::new(Cell::new(0usize));
+        struct BubbleDropView {
+            child_hits: Rc<Cell<usize>>,
+            parent_hits: Rc<Cell<usize>>,
+            predicate_hits: Rc<Cell<usize>>,
+        }
+        impl crate::Render for BubbleDropView {
+            fn render(&mut self, _: &mut Window, _: &mut crate::Context<Self>) -> impl IntoElement {
+                let child_hits = self.child_hits.clone();
+                let parent_hits = self.parent_hits.clone();
+                let predicate_hits = self.predicate_hits.clone();
+                div()
+                    .size_full()
+                    .on_drop::<DropToken>(move |token, _, _| {
+                        assert_eq!(token.0, 42);
+                        parent_hits.set(parent_hits.get() + 1);
+                    })
+                    .child(
+                        div()
+                            .size_full()
+                            .can_drop(move |_, _, _| {
+                                predicate_hits.set(predicate_hits.get() + 1);
+                                false
+                            })
+                            .on_drop::<DropToken>(move |_, _, _| {
+                                child_hits.set(child_hits.get() + 1);
+                            }),
+                    )
+            }
+        }
+
+        let platform = HeadlessPlatform::new(100, 100, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let _handle = app.update(|cx| {
+            let drag_view = cx.new(|_| DummyDragView);
+            cx.active_drag = Some(AnyDrag {
+                view: drag_view.into(),
+                value: Arc::new(DropToken(42)),
+                cursor_offset: Point::default(),
+                cursor_style: None,
+                external_payload_source: None,
+            });
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(100.0), px(100.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| BubbleDropView {
+                        child_hits: child_hits.clone(),
+                        parent_hits: parent_hits.clone(),
+                        predicate_hits: predicate_hits.clone(),
+                    })
+                },
+            )
+        })?;
+        let window = &platform.windows()[0];
+        window.request_frame();
+        predicate_hits.set(0);
+        window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(50.0), px(50.0)),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        assert_eq!(
+            predicate_hits.get(),
+            1,
+            "child can_drop predicate must run once"
+        );
+        assert_eq!(child_hits.get(), 0, "rejected child must not run on_drop");
+        assert_eq!(
+            parent_hits.get(),
+            1,
+            "ancestor on_drop must receive drag when child can_drop returns false"
+        );
+
+        // Case 2: two same-type on_drop listeners fire in order, and mismatched type is skipped.
+        let order = Rc::new(RefCell::new(Vec::<u32>::new()));
+        let other_hits = Rc::new(Cell::new(0usize));
+        struct MultiDropView {
+            order: Rc<RefCell<Vec<u32>>>,
+            other_hits: Rc<Cell<usize>>,
+        }
+        impl crate::Render for MultiDropView {
+            fn render(&mut self, _: &mut Window, _: &mut crate::Context<Self>) -> impl IntoElement {
+                let order1 = self.order.clone();
+                let order2 = self.order.clone();
+                let other_hits = self.other_hits.clone();
+                div()
+                    .size_full()
+                    .can_drop(|_, _, _| true)
+                    .on_drop::<DropToken>(move |token, _, _| {
+                        assert_eq!(token.0, 99);
+                        order1.borrow_mut().push(1);
+                    })
+                    .on_drop::<OtherToken>(move |_, _, _| {
+                        other_hits.set(other_hits.get() + 1);
+                    })
+                    .on_drop::<DropToken>(move |token, _, _| {
+                        assert_eq!(token.0, 99);
+                        order2.borrow_mut().push(2);
+                    })
+            }
+        }
+
+        let platform2 = HeadlessPlatform::new(100, 100, 1.0);
+        let app2 = Application::with_platform(platform2.clone()).run_embedded(|_| {});
+        let _handle2 = app2.update(|cx| {
+            let drag_view = cx.new(|_| DummyDragView);
+            cx.active_drag = Some(AnyDrag {
+                view: drag_view.into(),
+                value: Arc::new(DropToken(99)),
+                cursor_offset: Point::default(),
+                cursor_style: None,
+                external_payload_source: None,
+            });
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(100.0), px(100.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| MultiDropView {
+                        order: order.clone(),
+                        other_hits: other_hits.clone(),
+                    })
+                },
+            )
+        })?;
+        let window2 = &platform2.windows()[0];
+        window2.request_frame();
+        window2.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(50.0), px(50.0)),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        assert_eq!(order.borrow().as_slice(), &[1, 2]);
+        assert_eq!(other_hits.get(), 0);
         Ok(())
     }
 }
