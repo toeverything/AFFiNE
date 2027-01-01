@@ -271,7 +271,7 @@ export class SearchMenuService extends Service {
     }
 
     const fuse = new Fuse(tags, {
-      keys: ['title'],
+      keys: ['name'],
       includeMatches: true,
       includeScore: true,
       ignoreLocation: true,
