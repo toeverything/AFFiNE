@@ -153,9 +153,14 @@ impl LazyDocs {
                     || managed(session, id))
         });
         self.reads.retain(|id, _| {
-            foreground.contains(id)
-                || managed(session, id) && self.refresh.contains(id)
-                || recovery_allowed && self.pending.contains(id)
+            crate::should_retain_lazy_read(
+                foreground.contains(id),
+                managed(session, id),
+                recovery_allowed,
+                session.web_has_unopened_doc(id),
+                self.refresh.contains(id),
+                self.pending.contains(id),
+            )
         });
         self.failed.retain(|id| {
             !session.is_permanently_deleted(id)
@@ -181,9 +186,12 @@ impl LazyDocs {
                 !session.is_permanently_deleted(id) && io.has_doc(id) && !session.is_doc_loaded(id)
             })
             .chain(self.refresh.iter().filter(|id| {
-                foreground.contains(*id)
-                    || managed(session, id)
-                    || (recovery_allowed && session.web_has_unopened_doc(id))
+                crate::should_refresh_lazy_doc(
+                    foreground.contains(*id),
+                    managed(session, id),
+                    recovery_allowed,
+                    session.web_has_unopened_doc(id),
+                )
             }))
             .chain(&recovery)
         {

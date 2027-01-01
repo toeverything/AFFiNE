@@ -84,6 +84,45 @@ pub(crate) fn evaluate_web_storage_quota(usage: u64, quota: u64) -> bool {
     usage.saturating_mul(100) < quota.saturating_mul(85)
 }
 
+/// Whether a queued lazy refresh is eligible to load from IndexedDB.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn should_refresh_lazy_doc(
+    foreground: bool,
+    managed: bool,
+    recovery_allowed: bool,
+    unopened_doc: bool,
+) -> bool {
+    foreground || managed || (recovery_allowed && unopened_doc)
+}
+
+/// Whether an in-flight lazy IndexedDB read should be retained on this poll.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn should_retain_lazy_read(
+    foreground: bool,
+    managed: bool,
+    recovery_allowed: bool,
+    unopened_doc: bool,
+    refreshing: bool,
+    pending: bool,
+) -> bool {
+    foreground
+        || (refreshing
+            && should_refresh_lazy_doc(foreground, managed, recovery_allowed, unopened_doc))
+        || (recovery_allowed && pending)
+}
+
+/// Whether a scanned IndexedDB marker row matches the in-memory pending markers without
+/// introducing a concurrent delete marker or tombstone.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn reconcile_row_unchanged(
+    tombstone: bool,
+    writes_match: bool,
+    has_delete_markers: bool,
+    deletes_match: bool,
+) -> bool {
+    (!tombstone && writes_match && !has_delete_markers) || deletes_match
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn is_web_desktop_public_url(url: &str, origin: &str) -> bool {
     public_address(url, origin).is_some()
@@ -98,6 +137,8 @@ mod blobs;
 mod copy;
 #[cfg(any(target_arch = "wasm32", test))]
 mod copy_subscriptions;
+#[cfg(any(target_arch = "wasm32", test))]
+mod open_flight;
 #[cfg(target_arch = "wasm32")]
 mod peer;
 #[cfg(target_arch = "wasm32")]
@@ -381,6 +422,7 @@ mod mount {
                     let services =
                         || CookiePorts::new(http.clone(), origin.clone(), notices.clone());
                     let opaque_events = OpaqueEventHub::new(is_reserved_event);
+                    let opening = crate::open_flight::OpenFlight::default();
                     // The host clock and copy use the same wake source for in-flight reads.
                     let wake = SyncWake::default();
                     let waker = affine_client::space_sync::tick_waker(wake.clone());
@@ -388,6 +430,7 @@ mod mount {
                         browser: browser.clone(),
                         origin: origin.to_string(),
                         replicas: replicas.clone(),
+                        opening: opening.clone(),
                         notices: notices.clone(),
                         copy: CopyHost {
                             sink: browser.local_copy(),
@@ -815,5 +858,42 @@ mod tests {
         ] {
             assert_eq!(is_web_desktop_public_url(url, origin), expected, "{url}");
         }
+    }
+
+    #[test]
+    fn lazy_read_retains_unopened_doc_refreshes_when_recovery_allowed() {
+        use super::{should_refresh_lazy_doc, should_retain_lazy_read};
+
+        // Non-foreground, unmanaged, unopened doc in `refresh` must be retained while
+        // `recovery_allowed` is true so `poll` does not cancel and restart `io.load_doc` forever.
+        assert!(should_refresh_lazy_doc(false, false, true, true));
+        assert!(should_retain_lazy_read(
+            false, false, true, true, true, false
+        ));
+        // When recovery is paused, both start and retain return false consistently.
+        assert!(!should_refresh_lazy_doc(false, false, false, true));
+        assert!(!should_retain_lazy_read(
+            false, false, false, true, true, false
+        ));
+        // When not in `refresh` or `pending`, non-foreground unopened read is dropped.
+        assert!(!should_retain_lazy_read(
+            false, false, true, true, false, false
+        ));
+    }
+
+    #[test]
+    fn reconcile_invalidates_matching_writes_when_delete_markers_appear() {
+        use super::reconcile_row_unchanged;
+
+        // Matching writes with no delete markers stay intact.
+        assert!(reconcile_row_unchanged(false, true, false, false));
+        // Matching writes with a concurrent delete marker must trigger invalidation.
+        assert!(!reconcile_row_unchanged(false, true, true, false));
+        // Tombstone invalidates matching writes, while an unacknowledged local delete
+        // (`tombstone == true && deletes_match == true`) stays intact until acknowledged.
+        assert!(!reconcile_row_unchanged(true, true, false, false));
+        assert!(reconcile_row_unchanged(true, false, true, true));
+        // Matching delete markers stay intact without tombstone as well.
+        assert!(reconcile_row_unchanged(false, false, true, true));
     }
 }

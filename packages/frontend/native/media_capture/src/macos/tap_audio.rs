@@ -519,7 +519,7 @@ impl AudioTapStream {
 /// changes
 pub struct AggregateDeviceManager {
   device: AggregateDevice,
-  default_devices_listener: Option<*mut c_void>,
+  default_devices_listener: Option<RcBlock<dyn Fn(u32, *mut c_void)>>,
   is_app_specific: bool,
   app_id: Option<AudioObjectID>,
   excluded_processes: Vec<AudioObjectID>,
@@ -734,15 +734,18 @@ impl AggregateDeviceManager {
       }
     }
 
-    // Store the listener pointer for cleanup
-    self.default_devices_listener = Some(block_ptr_cast);
+    // Retain the RcBlock so its pointer stays valid until cleanup removes both listeners.
+    self.default_devices_listener = Some(device_changed_block);
 
     Ok(())
   }
 
   /// Cleans up device change listeners
   fn cleanup_device_listeners(&mut self) {
-    if let Some(listener) = self.default_devices_listener.take() {
+    if let Some(listener_block) = self.default_devices_listener.take() {
+      let listener = (&*listener_block as *const Block<dyn Fn(u32, *mut c_void)>)
+        .cast_mut()
+        .cast();
       unsafe {
         // Add a runtime check to ensure we're not in shutdown
         let is_system_shutting_down = std::panic::catch_unwind(|| {

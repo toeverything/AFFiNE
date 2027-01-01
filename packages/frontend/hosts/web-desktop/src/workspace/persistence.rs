@@ -100,9 +100,13 @@ impl DocWrites {
             if !tombstone && self.uncommitted.values().any(|write| write.id == id) {
                 continue;
             }
-            if (!tombstone && same_versions(self.write_versions.get(&id), row.get(1)))
-                || same_versions(self.delete_versions.get(&id), row.get(2))
-            {
+            let delete_rows = row.get(2);
+            if crate::reconcile_row_unchanged(
+                tombstone,
+                same_versions(self.write_versions.get(&id), row.get(1)),
+                Array::from(&delete_rows).length() > 0,
+                same_versions(self.delete_versions.get(&id), delete_rows),
+            ) {
                 continue;
             }
             self.discard(session, &id, tombstone);

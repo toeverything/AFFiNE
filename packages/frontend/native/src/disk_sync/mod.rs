@@ -28,6 +28,8 @@ mod tests;
 use session::DiskSession;
 
 static SESSIONS: Lazy<RwLock<HashMap<String, Arc<DiskSession>>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+static START_LOCKS: Lazy<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+  Lazy::new(|| tokio::sync::Mutex::new(HashMap::new()));
 static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[napi(object)]
@@ -108,13 +110,46 @@ impl DiskSync {
       }
     }
 
-    let session = DiskSession::new(options).await.map_err(to_napi_error)?;
-    session.replay_pending_updates().await.map_err(to_napi_error)?;
-    session.scan_once().await.map_err(to_napi_error)?;
+    let start_lock = {
+      let mut locks = START_LOCKS.lock().await;
+      locks
+        .entry(session_id.clone())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+    };
+    let guard = start_lock.lock().await;
 
-    let mut sessions = SESSIONS.write().await;
-    sessions.insert(session_id, Arc::new(session));
-    Ok(())
+    let init = async {
+      {
+        let sessions = SESSIONS.read().await;
+        if sessions.contains_key(&session_id) {
+          return Ok(());
+        }
+      }
+
+      let session = DiskSession::new(options).await.map_err(to_napi_error)?;
+      session.replay_pending_updates().await.map_err(to_napi_error)?;
+      session.scan_once().await.map_err(to_napi_error)?;
+
+      let mut sessions = SESSIONS.write().await;
+      sessions.insert(session_id.clone(), Arc::new(session));
+      Ok(())
+    }
+    .await;
+
+    drop(guard);
+    {
+      let mut locks = START_LOCKS.lock().await;
+      if let Some(current) = locks.get(&session_id)
+        && Arc::ptr_eq(current, &start_lock)
+        && Arc::strong_count(current) == 2
+      {
+        locks.remove(&session_id);
+      }
+      drop(start_lock);
+    }
+
+    init
   }
 
   #[napi]
@@ -241,4 +276,70 @@ impl DiskSyncSubscriber {
 
 fn to_napi_error(message: impl Into<String>) -> NapiError {
   NapiError::from_reason(message.into())
+}
+
+#[cfg(test)]
+mod start_session_tests {
+  use super::*;
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn concurrent_start_session_initializes_once_without_sqlite_busy() {
+    for round in 0..8 {
+      let dir = std::env::temp_dir().join(format!("disk-sync-race-{round}-{}", uuid::Uuid::new_v4()));
+      std::fs::create_dir_all(&dir).unwrap();
+
+      let session_id = format!("race-session-{round}-{}", uuid::Uuid::new_v4());
+      let mut set = tokio::task::JoinSet::new();
+      for _ in 0..6 {
+        let sid = session_id.clone();
+        let sync_folder = dir.to_string_lossy().to_string();
+        set.spawn(async move {
+          let sync = DiskSync::new();
+          sync
+            .start_session(
+              sid,
+              DiskSessionOptions {
+                workspace_id: "ws-race".to_string(),
+                sync_folder,
+              },
+            )
+            .await
+        });
+      }
+      while let Some(res) = set.join_next().await {
+        res
+          .expect("task join")
+          .expect("concurrent start_session must not hit SQLITE_BUSY");
+      }
+
+      let first_ptr = {
+        let sessions = SESSIONS.read().await;
+        Arc::as_ptr(sessions.get(&session_id).expect("session registered"))
+      };
+
+      // A follow-up start_session with the same id keeps the registered session.
+      let sync = DiskSync::new();
+      sync
+        .start_session(
+          session_id.clone(),
+          DiskSessionOptions {
+            workspace_id: "ws-race".to_string(),
+            sync_folder: dir.to_string_lossy().to_string(),
+          },
+        )
+        .await
+        .unwrap();
+      let second_ptr = {
+        let sessions = SESSIONS.read().await;
+        Arc::as_ptr(sessions.get(&session_id).expect("session registered"))
+      };
+      assert_eq!(first_ptr, second_ptr);
+
+      // Single-flight start lock entry must be cleaned up once all starters finish.
+      assert!(!START_LOCKS.lock().await.contains_key(&session_id));
+
+      sync.stop_session(session_id).await.unwrap();
+      let _ = std::fs::remove_dir_all(&dir);
+    }
+  }
 }

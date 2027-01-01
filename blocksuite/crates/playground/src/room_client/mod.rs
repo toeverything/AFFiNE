@@ -209,6 +209,7 @@ pub struct RoomEffects {
     pub outbound: Vec<RoomFrame>,
     pub doc_changed: bool,
     pub awareness_changed: bool,
+    pub error: Option<String>,
 }
 
 /// Sans-I/O client of the relay's room protocol for one room.
@@ -318,11 +319,13 @@ impl RoomProtocol {
                 RoomBinaryFrame::Doc { doc_id, message } => match message {
                     DocMessage::Step2(diff) => {
                         self.apply(state, &doc_id, &diff, &mut effects)?;
-                        let remote_sv = self
-                            .sync
-                            .get_mut(&doc_id)
-                            .and_then(DocSyncState::on_hub_step2);
-                        self.finish_handshake(state, &doc_id, remote_sv, &mut effects)?;
+                        if effects.error.is_none() {
+                            let remote_sv = self
+                                .sync
+                                .get_mut(&doc_id)
+                                .and_then(DocSyncState::on_hub_step2);
+                            self.finish_handshake(state, &doc_id, remote_sv, &mut effects)?;
+                        }
                     }
                     DocMessage::Step1(remote_sv) => {
                         let remote_sv = self
@@ -443,10 +446,10 @@ impl RoomProtocol {
         if doc_id == self.room {
             self.pull_known_pages(state, effects)?;
         }
-        match apply_err {
-            Some(err) => Err(err),
-            None => Ok(()),
+        if let Some(err) = apply_err {
+            effects.error = Some(err.to_string());
         }
+        Ok(())
     }
 
     /// Once the hub's `Step2` and reverse `Step1` both arrived, answer with what the hub
@@ -825,5 +828,85 @@ mod page_handshake_tests {
             assert_eq!(protocol.sync[id].phase(), DocSyncPhase::Pulling);
             assert_eq!(protocol.ready.get(id), Some(&false));
         }
+    }
+
+    #[test]
+    fn partial_commit_preserves_effects_and_surfaces_error() {
+        let room = "room";
+        let mut state = DocState::new(room, 1).unwrap();
+        let mut peer = DocState::new(room, 2).unwrap();
+        peer.workspace.initialize_meta().unwrap();
+        state
+            .workspace
+            .apply_root_update_v1(&peer.workspace.root().encode_update_v1().unwrap())
+            .unwrap();
+
+        let mut protocol = RoomProtocol::new(room);
+        protocol.on_open(&mut state, 0).unwrap();
+
+        let items = ["p1", "p2", "p3", "p4", "p5", "p6"]
+            .into_iter()
+            .map(|id| {
+                SessionValue::Map(vec![
+                    ("id".into(), SessionValue::Any(Any::String(id.into()))),
+                    ("trash".into(), SessionValue::Any(Any::False)),
+                ])
+            })
+            .collect();
+        let update = peer
+            .workspace
+            .root_mut()
+            .array_push(
+                &TypeTarget::Path(TypePath::root("meta").key("pages")),
+                items,
+            )
+            .unwrap()
+            .unwrap()
+            .update;
+        let frame = binary(&RoomBinaryFrame::Doc {
+            doc_id: room.into(),
+            message: DocMessage::Update(update),
+        })
+        .unwrap();
+
+        // Tight step budget commits a prefix of pages before exceeding the budget.
+        protocol.remote_integration_max_steps = 5;
+        let effects = protocol.on_frame(&mut state, &frame, 1).unwrap();
+        assert!(effects.error.is_some(), "partial commit must surface error");
+        assert!(
+            effects.doc_changed,
+            "partial commit must still mark doc_changed"
+        );
+        let committed_ids: Vec<String> = state
+            .workspace
+            .list_pages_shared()
+            .unwrap()
+            .iter()
+            .map(|page| page.id.clone())
+            .collect();
+        assert!(
+            !committed_ids.is_empty(),
+            "expected at least one page committed in prefix"
+        );
+        let expected: Vec<&str> = committed_ids.iter().map(String::as_str).collect();
+        assert_step1_frames(&state, &effects.outbound, &expected);
+
+        // A follow-up Step2 partial failure followed by a reverse Step1 must not complete
+        // the handshake and produces `doc_changed == false` so the view keeps the error.
+        let step2_frame = binary(&RoomBinaryFrame::Doc {
+            doc_id: room.into(),
+            message: DocMessage::Step2(peer.workspace.root().encode_update_v1().unwrap()),
+        })
+        .unwrap();
+        let step2_effects = protocol.on_frame(&mut state, &step2_frame, 2).unwrap();
+        assert!(step2_effects.error.is_some());
+        let step1_frame = binary(&RoomBinaryFrame::Doc {
+            doc_id: room.into(),
+            message: DocMessage::Step1(vec![0]),
+        })
+        .unwrap();
+        let step1_effects = protocol.on_frame(&mut state, &step1_frame, 3).unwrap();
+        assert!(step1_effects.error.is_none());
+        assert!(!step1_effects.doc_changed);
     }
 }

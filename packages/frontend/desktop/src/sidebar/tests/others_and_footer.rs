@@ -188,3 +188,233 @@ fn sidebar_saves_evidence_when_requested() {
             .expect("save sidebar others evidence");
     }
 }
+
+#[test]
+fn sidebar_new_doc_controls_flush_persistence_immediately() {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore};
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{BlockSpec, ParagraphType},
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "affine-sidebar-connected-flush-{}",
+        blocksuite_playground_doc::try_random_client_id().unwrap()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Helper: inspect the connected SQLite database directly from disk (no `disconnect_workspace`,
+    // no `save_local_workspaces`, no timer advance). `render()` never calls
+    // `save_connected_workspace()`, so any assertion here fails if `flush_persistence()` or
+    // `sync_editors()` is removed.
+    let disk_has_doc = |ws_id: &str, doc_id: &str| {
+        let dir = dir.clone();
+        let ws_id = ws_id.to_owned();
+        let doc_id = doc_id.to_owned();
+        rt.block_on(async move {
+            let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let session = sqlite
+                .load_workspace_session(
+                    "desktop",
+                    99,
+                    HostKind::Native,
+                    "local",
+                    "https://app.affine.pro",
+                    2_000,
+                )
+                .await
+                .unwrap();
+            let found = session
+                .directory()
+                .lock_directory()
+                .db()
+                .root()
+                .get_page(&doc_id)
+                .unwrap()
+                .is_some();
+            sqlite.close().await;
+            found
+        })
+    };
+    let disk_doc_has_paragraph = |ws_id: &str, doc_id: &str, expected: &str| {
+        let dir = dir.clone();
+        let ws_id = ws_id.to_owned();
+        let doc_id = doc_id.to_owned();
+        let expected = expected.to_owned();
+        rt.block_on(async move {
+            let sqlite = SqliteWorkspaceStore::open(&dir, "workspace", "local", &ws_id)
+                .await
+                .unwrap();
+            let page = sqlite.load_doc_session(&doc_id, 99).await.unwrap();
+            let matched = page.is_some_and(|p| {
+                let snap = p.read_page_snapshot().unwrap();
+                snap.root.as_ref().is_some_and(|root| {
+                    root.walk().any(|n| {
+                        matches!(
+                            &n.content,
+                            BlockContent::Paragraph { text, .. } if text.plain == expected
+                        )
+                    })
+                })
+            });
+            sqlite.close().await;
+            matched
+        })
+    };
+
+    // 1. Dropdown menu path (`ask_new_doc_mode = true`) + unsaved live editor edit synced before switch
+    {
+        let app = TestShell::at_size(1280, 800, false);
+        let ws_id = app.shell(|view, _, _| view.state.store.active_workspace().id.clone());
+        let (sqlite, session, host) = rt.block_on(async {
+            let sqlite = Arc::new(
+                SqliteWorkspaceStore::open(&dir, "workspace", "local", &ws_id)
+                    .await
+                    .unwrap(),
+            );
+            let session = Arc::new(Mutex::new(
+                sqlite
+                    .load_workspace_session(
+                        "desktop",
+                        41,
+                        HostKind::Native,
+                        "local",
+                        "https://app.affine.pro",
+                        1_000,
+                    )
+                    .await
+                    .unwrap(),
+            ));
+            let host = SqliteSyncHost::new(
+                sqlite.clone(),
+                Arc::new(Mutex::new(MemoryHostBridge::new(
+                    HostKind::Native,
+                    "desktop",
+                ))),
+                "wss://app.affine.pro/socket.io/?EIO=4&transport=websocket".into(),
+                rt.handle().clone(),
+            );
+            (sqlite, session, host)
+        });
+        let initial_doc_id = app.shell(|view, _, cx| {
+            view.connect_workspace(session.clone(), host, 1_000, |_| {}, cx)
+                .unwrap();
+            view.state.editor_settings.ask_new_doc_mode = true;
+            let id = view
+                .state
+                .create_new_doc(affine_store::directory::DocMode::Page);
+            view.flush_persistence();
+            cx.notify();
+            id
+        });
+        app.frame();
+
+        // Mutate the live mounted PlaygroundView directly without calling `sync_editors`.
+        app.shell(|view, _, cx| {
+            let pane_id = view.state.split.active().id;
+            let editor = view
+                .editor_host
+                .pane_entity(pane_id)
+                .expect("mounted live editor for initial doc");
+            editor.update(cx, |pg, cx| {
+                pg.edit_document(cx, |state| {
+                    let page = state.workspace.page_mut(&initial_doc_id).unwrap();
+                    let note_id = page
+                        .read_page_snapshot()
+                        .unwrap()
+                        .root
+                        .as_ref()
+                        .unwrap()
+                        .walk()
+                        .find(|n| matches!(n.content, BlockContent::Note { .. }))
+                        .map(|n| n.id.clone())
+                        .expect("note block");
+                    page.add_block(
+                        "unsaved-live-edit",
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::Text,
+                            text: "unsaved before sidebar new page".into(),
+                        },
+                        Some(&note_id),
+                        None,
+                        1_500,
+                    )
+                    .unwrap();
+                });
+            });
+        });
+
+        app.click("desktop.sidebar.new_doc_options");
+        app.click("desktop.sidebar.menu_new_page");
+        let created_id = app.shell(|view, _, _| {
+            view.state
+                .split
+                .active()
+                .active_route()
+                .doc_id()
+                .expect("active created doc")
+                .to_owned()
+        });
+
+        // Cold reopen from SQLite without extra flush: both the new doc AND the unsaved edit
+        // on the previous doc must be on disk already.
+        assert!(
+            disk_has_doc(&ws_id, &created_id),
+            "new doc {created_id} from sidebar dropdown must flush to ConnectedWorkspace SQLite immediately"
+        );
+        assert!(
+            disk_doc_has_paragraph(&ws_id, &initial_doc_id, "unsaved before sidebar new page"),
+            "live editor edit on {initial_doc_id} must be synced by sync_editors before switching"
+        );
+
+        // 2. Direct button path (`ask_new_doc_mode = false`)
+        app.shell(|view, _, cx| {
+            view.state.editor_settings.ask_new_doc_mode = false;
+            cx.notify();
+        });
+        app.frame();
+        app.click("desktop.sidebar.new_page");
+        let direct_id = app.shell(|view, _, _| {
+            view.state
+                .split
+                .active()
+                .active_route()
+                .doc_id()
+                .expect("active direct created doc")
+                .to_owned()
+        });
+        assert!(
+            disk_has_doc(&ws_id, &direct_id),
+            "new doc {direct_id} from sidebar direct button must flush to ConnectedWorkspace SQLite immediately"
+        );
+
+        // 3. Sibling tree_menu entry: add doc in Favorites section (`add_doc_or_folder`)
+        app.hover("desktop.sidebar.sec.favorites");
+        app.click("desktop.sidebar.sec.favorites.add");
+        let fav_doc_id = app.shell(|view, _, _| {
+            view.state
+                .split
+                .active()
+                .active_route()
+                .doc_id()
+                .expect("active favorite doc")
+                .to_owned()
+        });
+        assert!(
+            disk_has_doc(&ws_id, &fav_doc_id),
+            "new doc {fav_doc_id} from Favorites '+' must flush to ConnectedWorkspace SQLite immediately"
+        );
+
+        rt.block_on(sqlite.close());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

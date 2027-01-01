@@ -214,9 +214,14 @@ pub(super) fn quick_actions(
                 shell.state.sidebar.dismiss_popups();
                 shell.state.sidebar.popup = open.then_some(Popup::NewDoc);
             } else {
-                shell
+                shell.sync_editors(cx);
+                if !shell
                     .state
-                    .create_new_doc(crate::settings_modal::new_doc_default_mode(&shell.state));
+                    .create_new_doc(crate::settings_modal::new_doc_default_mode(&shell.state))
+                    .is_empty()
+                {
+                    shell.flush_persistence();
+                }
                 close_drawer(&mut shell.state.sidebar, window);
             }
             cx.notify();
@@ -402,7 +407,10 @@ fn new_doc_menu(
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.state.sidebar.dismiss_popups();
                         if !shell.is_workspace_readonly() {
-                            shell.state.create_new_doc(mode);
+                            shell.sync_editors(cx);
+                            if !shell.state.create_new_doc(mode).is_empty() {
+                                shell.flush_persistence();
+                            }
                         }
                         close_drawer(&mut shell.state.sidebar, window);
                         cx.notify();

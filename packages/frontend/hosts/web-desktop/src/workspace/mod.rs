@@ -41,6 +41,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::{
     copy::CopyHost,
     copy_subscriptions::CopySubscriptions,
+    open_flight::{FlightEntry, FlightOutcome, OpenFlight},
     peer::{PeerControl, WebPeer},
     ports::SessionNotices,
     socket::{BrowserCloud, Socket, WorkspaceIo, browser_error, into_workspace_io},
@@ -402,6 +403,7 @@ pub(crate) struct WebHost {
     pub browser: BrowserCloud,
     pub origin: String,
     pub replicas: Replicas,
+    pub opening: OpenFlight<Key>,
     pub notices: SessionNotices,
     pub copy: CopyHost,
     pub sign_out_copies: Vec<WebSignOutCopy>,
@@ -552,93 +554,119 @@ impl DesktopCloudHost for WebHost {
     ) -> SourceFuture<'a, DesktopCloudWorkspace> {
         Box::pin(async move {
             let key = (scope.clone(), id.to_owned());
-            if let Some(replica) = self.replicas.borrow().get(&key) {
+            let existing = || -> ClientResult<Option<DesktopCloudWorkspace>> {
+                let replicas = self.replicas.borrow();
+                let Some(replica) = replicas.get(&key) else {
+                    return Ok(None);
+                };
                 let session = replica.session.lock().map_err(Replica::lock_error)?;
-                return Ok(DesktopCloudWorkspace {
+                Ok(Some(DesktopCloudWorkspace {
                     session: replica.session.clone(),
                     editor_updates: replica.editor.clone(),
                     bucket: affine_desktop::cloud::web::web_cloud_bucket(&session)?,
-                });
-            }
-            let io_value = JsFuture::from(
-                self.browser
-                    .open_workspace(
-                        scope.origin.as_str(),
-                        &scope.user_id,
-                        id,
-                        &cloud_shell_workspace_id(scope, id),
-                    )
-                    .map_err(browser_error)?,
-            )
-            .await
-            .map_err(browser_error)?;
-            let io: WorkspaceIo = into_workspace_io(io_value)?;
-            let now = js_sys::Date::now() as i64;
-            let open = (|| -> ClientResult<DesktopCloudWorkspace> {
-                let pending = io
-                    .unpushed_docs()
-                    .iter()
-                    .chain(io.pending_deletes().iter())
-                    .filter_map(|id| id.as_string())
-                    .collect();
-                let replica = web_cloud_workspace(scope, id, decode_frames(&io)?, [], [], now)?;
-                let control = PeerControl::default();
-                let link = self.opaque_events.link(scope, id);
-                let events = link.guard();
-                let peer = LegacyDocumentPeer::new(
-                    scope.clone(),
-                    SpaceKind::Workspace(id.into()),
-                    IdConverter::new(id),
-                )
-                .with_opaque_events(link);
-                let mut socket = Socket::new(io.clone(), scope.origin.as_str());
-                {
-                    let mut session = replica.session.lock().map_err(Replica::lock_error)?;
-                    session.set_fetched_blob_budget(WEB_FETCHED_BLOB_BUDGET_BYTES);
-                    crate::blobs::configure_web_prefetch(&mut session);
-                    session.bind_document_peer(Box::new(WebPeer::new(
-                        peer,
-                        control.clone(),
-                        scope,
-                        id,
-                    )))?;
-                    session.enable_durable_doc_eviction(true);
-                    session.enable_catalog_sync(io.pulled_clocks().iter().filter_map(|row| {
-                        let row = Array::from(&row);
-                        Some((row.get(0).as_string()?, row.get(1).as_f64()? as i64))
-                    }));
-                    let _ = socket.connect_session(&mut session, now);
+                }))
+            };
+            let guard = loop {
+                if let Some(workspace) = existing()? {
+                    return Ok(workspace);
                 }
-                self.replicas.borrow_mut().insert(
-                    key,
-                    Replica {
-                        session: replica.session.clone(),
-                        editor: replica.editor_updates.clone(),
-                        io: io.clone(),
-                        control,
-                        socket,
-                        copy_docs: CopySubscriptions::default(),
-                        active: true,
-                        events,
-                        lazy: LazyDocs::new(pending),
-                        doc_writes: Default::default(),
-                        pending_ops: Array::new(),
-                        storage_failed: false,
-                        sync_progress: None,
-                        blobs: BlobSyncQueue::new(),
-                        blob_persist: BlobPersistTracker::new(1),
-                        pending_blob_uploads: Default::default(),
-                        prefetch_guards: Default::default(),
+                match self.opening.enter(key.clone()) {
+                    FlightEntry::Leader(guard) => break guard,
+                    FlightEntry::Wait(waiter) => match waiter.await {
+                        FlightOutcome::Ok => {
+                            if let Some(workspace) = existing()? {
+                                return Ok(workspace);
+                            }
+                        }
+                        FlightOutcome::Err(message) => return Err(ClientError::Host(message)),
+                        FlightOutcome::Cancelled => {}
                     },
-                );
+                }
+            };
+            let result: ClientResult<DesktopCloudWorkspace> = async {
+                let io_value = JsFuture::from(
+                    self.browser
+                        .open_workspace(
+                            scope.origin.as_str(),
+                            &scope.user_id,
+                            id,
+                            &cloud_shell_workspace_id(scope, id),
+                        )
+                        .map_err(browser_error)?,
+                )
+                .await
+                .map_err(browser_error)?;
+                let io: WorkspaceIo = into_workspace_io(io_value)?;
+                let now = js_sys::Date::now() as i64;
+                let open = (|| -> ClientResult<DesktopCloudWorkspace> {
+                    let pending = io
+                        .unpushed_docs()
+                        .iter()
+                        .chain(io.pending_deletes().iter())
+                        .filter_map(|id| id.as_string())
+                        .collect();
+                    let replica = web_cloud_workspace(scope, id, decode_frames(&io)?, [], [], now)?;
+                    let control = PeerControl::default();
+                    let link = self.opaque_events.link(scope, id);
+                    let events = link.guard();
+                    let peer = LegacyDocumentPeer::new(
+                        scope.clone(),
+                        SpaceKind::Workspace(id.into()),
+                        IdConverter::new(id),
+                    )
+                    .with_opaque_events(link);
+                    let mut socket = Socket::new(io.clone(), scope.origin.as_str());
+                    {
+                        let mut session = replica.session.lock().map_err(Replica::lock_error)?;
+                        session.set_fetched_blob_budget(WEB_FETCHED_BLOB_BUDGET_BYTES);
+                        crate::blobs::configure_web_prefetch(&mut session);
+                        session.bind_document_peer(Box::new(WebPeer::new(
+                            peer,
+                            control.clone(),
+                            scope,
+                            id,
+                        )))?;
+                        session.enable_durable_doc_eviction(true);
+                        session.enable_catalog_sync(io.pulled_clocks().iter().filter_map(|row| {
+                            let row = Array::from(&row);
+                            Some((row.get(0).as_string()?, row.get(1).as_f64()? as i64))
+                        }));
+                        let _ = socket.connect_session(&mut session, now);
+                    }
+                    self.replicas.borrow_mut().insert(
+                        key,
+                        Replica {
+                            session: replica.session.clone(),
+                            editor: replica.editor_updates.clone(),
+                            io: io.clone(),
+                            control,
+                            socket,
+                            copy_docs: CopySubscriptions::default(),
+                            active: true,
+                            events,
+                            lazy: LazyDocs::new(pending),
+                            doc_writes: Default::default(),
+                            pending_ops: Array::new(),
+                            storage_failed: false,
+                            sync_progress: None,
+                            blobs: BlobSyncQueue::new(),
+                            blob_persist: BlobPersistTracker::new(1),
+                            pending_blob_uploads: Default::default(),
+                            prefetch_guards: Default::default(),
+                        },
+                    );
+                    Ok(replica)
+                })();
+                if open.is_err() {
+                    let _ = io.close();
+                }
+                let replica = open?;
+                crate::blobs::restore_pending_uploads(&io, &replica.session, now).await;
                 Ok(replica)
-            })();
-            if open.is_err() {
-                let _ = io.close();
             }
-            let replica = open?;
-            crate::blobs::restore_pending_uploads(&io, &replica.session, now).await;
-            Ok(replica)
+            .await;
+            guard.finish(result.as_ref().map(|_| ()).map_err(ToString::to_string));
+            result
         })
     }
 

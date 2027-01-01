@@ -40,6 +40,7 @@ pub(crate) fn add_doc_or_folder(
                     .sidebar
                     .expanded_sections
                     .insert(SidebarSection::Folders);
+                shell.flush_persistence();
                 open_name_input(shell, TreeTarget::Folder(id), position, window, cx);
             }
         }
@@ -50,6 +51,7 @@ pub(crate) fn add_doc_or_folder(
             shell.open_collection_prompt(None, None, window, cx);
         }
         TreeTarget::Section(SidebarSection::Favorites) => {
+            shell.sync_editors(cx);
             let id = shell.state.create_new_doc(DocMode::Page);
             if !id.is_empty() {
                 shell.state.store.toggle_favorite(&id);
@@ -58,14 +60,17 @@ pub(crate) fn add_doc_or_folder(
                     .sidebar
                     .expanded_sections
                     .insert(SidebarSection::Favorites);
+                shell.flush_persistence();
                 close_drawer(&mut shell.state.sidebar, window);
             }
         }
         TreeTarget::Folder(folder) => {
+            shell.sync_editors(cx);
             let id = shell.state.create_new_doc(DocMode::Page);
             if !id.is_empty() {
                 shell.state.store.move_doc_to_folder(&id, Some(folder));
                 shell.state.sidebar.expanded_folders.insert(folder.clone());
+                shell.flush_persistence();
                 close_drawer(&mut shell.state.sidebar, window);
             }
         }
@@ -80,6 +85,7 @@ pub(crate) fn add_doc_or_folder(
                 }
                 shell.state.open_doc_in_active_pane(&child);
                 shell.sync_editors(cx);
+                shell.flush_persistence();
                 close_drawer(&mut shell.state.sidebar, window);
             }
         }
@@ -87,6 +93,7 @@ pub(crate) fn add_doc_or_folder(
             route: DesktopRoute::Tag(tag),
             in_favorites,
         } => {
+            shell.sync_editors(cx);
             if create_tagged_page(&mut shell.state, tag) {
                 let sidebar = &mut shell.state.sidebar;
                 if *in_favorites {
@@ -99,7 +106,8 @@ pub(crate) fn add_doc_or_folder(
                 } else {
                     sidebar.expanded_groups.insert(TreeGroup::Tag(tag.clone()));
                 }
-                close_drawer(sidebar, window);
+                shell.flush_persistence();
+                close_drawer(&mut shell.state.sidebar, window);
             }
         }
         // A tag link of a folder has no expansion state.
@@ -107,7 +115,9 @@ pub(crate) fn add_doc_or_folder(
             route: DesktopRoute::Tag(tag),
             ..
         } => {
+            shell.sync_editors(cx);
             if create_tagged_page(&mut shell.state, tag) {
+                shell.flush_persistence();
                 close_drawer(&mut shell.state.sidebar, window);
             }
         }
@@ -374,22 +384,26 @@ impl Command {
             (Self::ToggleFavorite | Self::FavoriteFolder, target) => {
                 if let Some(target) = target.favorite() {
                     shell.state.store.toggle_favorite_target(&target);
+                    shell.flush_persistence();
                 }
             }
             (Self::Duplicate, TreeTarget::Doc { id, .. }) => {
                 shell.sync_editors(cx);
                 if let Some(copy) = shell.state.duplicate_header_doc(id) {
                     shell.state.open_doc_in_active_pane(&copy);
+                    shell.flush_persistence();
                     close_drawer(&mut shell.state.sidebar, window);
                 }
             }
             (Self::RemovePlacement, TreeTarget::Doc { id, folder_id, .. }) => {
                 if let Some(folder) = folder_id {
                     shell.state.store.remove_doc_from_folder(id, folder);
+                    shell.flush_persistence();
                 }
             }
             (Self::RemovePlacement, TreeTarget::FolderLink { link_id, .. }) => {
                 shell.state.store.remove_folder_link(link_id);
+                shell.flush_persistence();
             }
             (
                 Self::AddFolderDocs | Self::AddTags | Self::AddCollections,
@@ -420,10 +434,12 @@ impl Command {
                         if shell.state.store.delete_tag(id) {
                             let message = Key::ShellToastTagDeleted.t(shell.state.locale());
                             shell.show_line_toast(message, cx);
+                            shell.flush_persistence();
                         }
                     }
                     DesktopRoute::Collection(id) => {
                         shell.state.store.delete_collection(id);
+                        shell.flush_persistence();
                     }
                     _ => return,
                 }
@@ -436,6 +452,7 @@ impl Command {
                 let child = shell.state.create_folder(default_name, Some(id.clone()));
                 if !child.is_empty() {
                     shell.state.sidebar.expanded_folders.insert(id.clone());
+                    shell.flush_persistence();
                     open_name_input(shell, TreeTarget::Folder(child), position, window, cx);
                 }
             }
@@ -453,6 +470,7 @@ impl Command {
                     for removed_id in removed {
                         shell.state.sidebar.expanded_folders.remove(&removed_id);
                     }
+                    shell.flush_persistence();
                     shell.notify_folder_deleted(&folder_name, cx);
                 }
             }

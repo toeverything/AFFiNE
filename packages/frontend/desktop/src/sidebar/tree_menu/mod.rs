@@ -511,6 +511,7 @@ fn submit_name(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>)
                     .sidebar
                     .expanded_sections
                     .insert(SidebarSection::Tags);
+                shell.flush_persistence();
             }
             _ if name.is_empty() || !changes_name => {}
             TreeTarget::Doc { id, .. } => {
@@ -518,10 +519,12 @@ fn submit_name(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>)
                     shell.state.logical_clock_ms += 10;
                     let ts = shell.state.logical_clock_ms;
                     shell.state.store.rename_doc(&id, name, ts);
+                    shell.flush_persistence();
                 }
             }
             TreeTarget::Folder(id) => {
                 shell.state.store.rename_folder(&id, name);
+                shell.flush_persistence();
             }
             TreeTarget::Group {
                 route: DesktopRoute::Tag(id),
@@ -532,6 +535,7 @@ fn submit_name(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>)
                 ..
             } => {
                 shell.state.store.rename_tag(&id, name);
+                shell.flush_persistence();
             }
             TreeTarget::Group {
                 route: DesktopRoute::Collection(id),
@@ -545,6 +549,7 @@ fn submit_name(shell: &mut DesktopShellView, cx: &mut Context<DesktopShellView>)
                 if shell.state.store.rename_collection(&id, name) {
                     let message = Key::ShellToastRenamed.t(shell.state.locale());
                     shell.show_line_toast(message, cx);
+                    shell.flush_persistence();
                 }
             }
             _ => {}

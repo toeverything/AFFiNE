@@ -310,6 +310,7 @@ impl PlaygroundView {
             return;
         };
         let mut blob_arrived = false;
+        let opened = matches!(event, RoomEvent::Opened);
         let effects = match event {
             RoomEvent::Opened => {
                 let effects = room.protocol.on_open(&mut self.state, now_ms);
@@ -416,7 +417,11 @@ impl PlaygroundView {
         };
         match effects {
             Ok(effects) => {
-                room.error = None;
+                if let Some(error) = effects.error {
+                    room.error = Some(error);
+                } else if opened || effects.doc_changed {
+                    room.error = None;
+                }
                 for frame in effects.outbound {
                     room.link.send(RoomCommand::Send(frame));
                 }
