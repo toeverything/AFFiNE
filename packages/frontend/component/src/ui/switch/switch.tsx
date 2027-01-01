@@ -30,6 +30,7 @@ export const Switch = ({
   style,
   size: propsSize,
   padding: propsPadding,
+  'aria-label': ariaLabel,
   ...otherProps
 }: SwitchProps) => {
   const size = propsSize ?? (BUILD_CONFIG.isMobileEdition ? 24 : 26);
@@ -70,6 +71,7 @@ export const Switch = ({
       <input
         className={clsx(styles.inputStyle)}
         type="checkbox"
+        aria-label={ariaLabel}
         value={checked ? 'on' : 'off'}
         checked={checked}
         onChange={onChange}

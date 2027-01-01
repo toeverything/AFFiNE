@@ -110,6 +110,7 @@ export const AboutAffine = () => {
           desc={t['com.affine.telemetry.enable.desc']()}
         >
           <Switch
+            aria-label={t['com.affine.telemetry.enable']()}
             checked={!!appSettings.telemetryOptIn}
             onChange={onSwitchTelemetry}
           />

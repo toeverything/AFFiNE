@@ -40,6 +40,8 @@ export class TelemetryManager {
   private nextRetryAt?: number;
   private lastError?: string;
   private flushPromise?: Promise<TelemetryAck>;
+  /** Aborted when the user opts out, so that running flushes stop. */
+  private optOut = new AbortController();
 
   private socketConnection?: SocketConnection;
   private socketEndpoint?: string;
@@ -58,6 +60,10 @@ export class TelemetryManager {
     this.context = { ...context };
     this.updateSocketConnection();
     if (!context.enabled) {
+      this.optOut.abort(new Error('Telemetry is turned off'));
+      this.optOut = new AbortController();
+      // don't let a flush that is still stopping block the next one
+      this.flushPromise = undefined;
       this.resetRetry();
       // also drops what was queued before the user opted out
       await this.queue.clear();
@@ -84,11 +90,14 @@ export class TelemetryManager {
       return this.flushPromise;
     }
 
-    this.flushPromise = this.flushInternal().finally(() => {
-      this.flushPromise = undefined;
+    const flushPromise = this.flushInternal(this.optOut.signal).finally(() => {
+      if (this.flushPromise === flushPromise) {
+        this.flushPromise = undefined;
+      }
     });
+    this.flushPromise = flushPromise;
 
-    return this.flushPromise;
+    return flushPromise;
   }
 
   getQueueState() {
@@ -99,8 +108,12 @@ export class TelemetryManager {
     };
   }
 
-  private async flushInternal(): Promise<TelemetryAck> {
-    if (this.context.enabled && !this.context.officialEndpoint) {
+  private async flushInternal(signal: AbortSignal): Promise<TelemetryAck> {
+    if (!this.context.enabled) {
+      return { ok: true, accepted: 0, dropped: 0 };
+    }
+
+    if (!this.context.officialEndpoint) {
       return {
         ok: false,
         error: {
@@ -114,21 +127,21 @@ export class TelemetryManager {
     let dropped = 0;
 
     while (true) {
-      // the user can opt out while a batch is being sent
-      if (!this.context.enabled) {
+      const items = await this.queue.peek(this.maxBatchEvents);
+      // the user can opt out while the queue is loading or a batch is being sent
+      if (signal.aborted) {
         return { ok: true, accepted, dropped };
       }
 
-      const items = await this.queue.peek(this.maxBatchEvents);
       if (!items.length) {
         this.resetRetry();
         return { ok: true, accepted, dropped };
       }
 
       const events = items.map(item => this.mergeContext(item.event));
-      const ack = await this.sendBatch(events);
+      const ack = await this.sendBatch(events, signal);
       if (!ack.ok) {
-        if (this.context.enabled) {
+        if (!signal.aborted) {
           this.recordFailure(ack.error.message);
         }
         return ack;
@@ -160,7 +173,10 @@ export class TelemetryManager {
     };
   }
 
-  private async sendBatch(events: TelemetryEvent[]): Promise<TelemetryAck> {
+  private async sendBatch(
+    events: TelemetryEvent[],
+    signal: AbortSignal
+  ): Promise<TelemetryAck> {
     const useWebsocket = this.context.isAuthed && !this.context.isSelfHosted;
     const transport = useWebsocket ? 'ws' : 'http';
     const batch: TelemetryBatch = {
@@ -172,9 +188,9 @@ export class TelemetryManager {
 
     try {
       if (useWebsocket) {
-        return await this.sendWs(batch);
+        return await this.sendWs(batch, signal);
       }
-      return await this.sendHttp(batch);
+      return await this.sendHttp(batch, signal);
     } catch (error) {
       const err = error as Error;
       return {
@@ -187,15 +203,18 @@ export class TelemetryManager {
     }
   }
 
-  private async sendHttp(batch: TelemetryBatch): Promise<TelemetryAck> {
+  private async sendHttp(
+    batch: TelemetryBatch,
+    signal: AbortSignal
+  ): Promise<TelemetryAck> {
     const url = new URL(
       '/api/telemetry/collect',
       this.context.officialEndpoint
     );
     const abortController = new AbortController();
-    const timeoutId = setTimeout(() => {
-      abortController.abort();
-    }, 10000);
+    const abort = () => abortController.abort();
+    const timeoutId = setTimeout(abort, 10000);
+    signal.addEventListener('abort', abort, { once: true });
     const response = await fetch(url, {
       method: 'POST',
       headers: {
@@ -204,6 +223,8 @@ export class TelemetryManager {
       },
       body: JSON.stringify(batch),
       signal: abortController.signal,
+    }).finally(() => {
+      signal.removeEventListener('abort', abort);
     });
 
     if (!response.ok) {
@@ -222,10 +243,13 @@ export class TelemetryManager {
     return payload;
   }
 
-  private async sendWs(batch: TelemetryBatch): Promise<TelemetryAck> {
+  private async sendWs(
+    batch: TelemetryBatch,
+    signal: AbortSignal
+  ): Promise<TelemetryAck> {
     const socketConnection = this.ensureSocketConnection();
     socketConnection.connect();
-    await socketConnection.waitForConnected();
+    await socketConnection.waitForConnected(signal);
 
     const res = await socketConnection.inner.socket.emitWithAck(
       'telemetry:batch',

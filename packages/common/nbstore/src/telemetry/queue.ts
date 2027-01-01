@@ -44,7 +44,7 @@ export class TelemetryQueue {
     }
   }
 
-  private readonly ready = this.load();
+  private ready = this.load();
   private items: TelemetryQueueItem[] = [];
   private totalSize = 0;
 
@@ -100,10 +100,18 @@ export class TelemetryQueue {
   }
 
   async clear() {
-    await this.ready;
-    await (await this.dbPromise)?.clear('events');
-    this.items = [];
-    this.totalSize = 0;
+    const clearing = this.ready.then(async () => {
+      const db = await this.dbPromise;
+      try {
+        await db?.clear('events');
+      } finally {
+        this.items = [];
+        this.totalSize = 0;
+      }
+    });
+    // later calls wait for this, so they never see the old events
+    this.ready = clearing.catch(() => {});
+    await clearing;
   }
 
   private async load() {

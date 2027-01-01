@@ -48,6 +48,7 @@ export const OthersGroup = () => {
       >
         <Switch
           data-testid="telemetry-switch"
+          aria-label={t['com.affine.telemetry.enable']()}
           checked={!!appSettings.telemetryOptIn}
           onChange={onSwitchTelemetry}
         />
