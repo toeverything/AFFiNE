@@ -250,10 +250,7 @@ export class AttachmentBlockComponent extends CaptionedBlockComponent<Attachment
     }
 
     this._trackCitationDeleteEvent();
-  }
 
-  override firstUpdated() {
-    // lazy bindings
     this.disposables.addFromEvent(this, 'click', this.onClick);
   }
 

@@ -166,6 +166,11 @@ export class AffineCodeToolbarWidget extends WidgetComponent<
   protected primaryGroups: MenuItemGroup<CodeBlockToolbarContext>[] =
     cloneGroups(PRIMARY_GROUPS);
 
+  override connectedCallback() {
+    super.connectedCallback();
+    this._hoverController?.setReference(this.block ?? undefined);
+  }
+
   override firstUpdated() {
     this.moreGroups = getMoreMenuConfig(this.std).configure(this.moreGroups);
     this._setHoverController();

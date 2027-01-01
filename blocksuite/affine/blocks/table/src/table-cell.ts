@@ -690,12 +690,12 @@ export class TableCell extends SignalWatcher(
         }
       });
     });
+    this.updateComplete
+      .then(() => this._bindInlineEditor())
+      .catch(console.error);
   }
 
-  override firstUpdated() {
-    if (this.readonly) {
-      return;
-    }
+  private _bindInlineEditor() {
     this.richText$.value?.updateComplete
       .then(() => {
         const inlineEditor = this.inlineEditor;

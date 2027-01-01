@@ -126,12 +126,9 @@ export class ImageBlockComponent extends CaptionedBlockComponent<ImageBlockModel
         this.refreshData();
       })
     );
-  }
 
-  override firstUpdated() {
-    // lazy bindings
     this.disposables.addFromEvent(this, 'click', this._handleClick);
-    this._initHover();
+    this.updateComplete.then(() => this._initHover()).catch(console.error);
   }
 
   override renderBlock() {

@@ -442,12 +442,7 @@ export class SurfaceRefBlockComponent extends BlockComponent<SurfaceRefBlockMode
     this._initReferencedModel();
     this._initHotkey();
     this._initViewport();
-  }
-
-  override firstUpdated() {
-    if (!this._shouldRender) return;
-
-    this._initHover();
+    this.updateComplete.then(() => this._initHover()).catch(console.error);
   }
 
   override render() {

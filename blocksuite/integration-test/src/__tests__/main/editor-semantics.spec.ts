@@ -16,14 +16,17 @@ import type {
 } from '@blocksuite/affine-model';
 import { insertContent } from '@blocksuite/affine-rich-text';
 import { REFERENCE_NODE } from '@blocksuite/affine-shared/consts';
+import { ImageSelection } from '@blocksuite/affine-shared/selection';
 import {
   IconPickerServiceIdentifier,
   IconType,
+  ToolbarRegistryIdentifier,
 } from '@blocksuite/affine-shared/services';
 import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
 import { createDefaultDoc } from '@blocksuite/affine-shared/utils';
 import type { SingleViewBase } from '@blocksuite/data-view';
 import {
+  BlockSelection,
   KeymapExtension,
   SurfaceSelection,
   TextSelection,
@@ -900,4 +903,112 @@ describe('table insertion', () => {
       expect(doc.getBlock(outerId)?.model.children).toHaveLength(keptChildren);
     }
   );
+});
+
+describe('blocks moved within a note', () => {
+  async function addAndMove(
+    flavour: string,
+    props: Record<string, unknown> = {},
+    rendered = flavour.replace(':', '-')
+  ) {
+    const noteId = addNote(doc);
+    const id = doc.addBlock(flavour, props, noteId);
+    const lastId = doc.addBlock('affine:paragraph', {}, noteId);
+    await vi.waitFor(() =>
+      expect(editor.host!.querySelector(rendered)).not.toBeNull()
+    );
+    const block = editor.host!.view.getBlock(id)!;
+    doc.moveBlocks(
+      [block.model],
+      doc.getModelById(noteId)!,
+      doc.getModelById(lastId),
+      false
+    );
+    await wait();
+    expect(block.nextElementSibling).toBeNull();
+    return block;
+  }
+
+  test('click selects an attachment', async () => {
+    const block = await addAndMove('affine:attachment', {
+      name: 'file',
+      type: 'application/zip',
+      size: 1,
+    });
+    block.click();
+    expect(editor.std.selection.find(BlockSelection)?.blockId).toBe(
+      block.blockId
+    );
+  });
+
+  test('click selects an image', async () => {
+    const sourceId = await doc.blobSync.set(
+      new Blob(['<svg xmlns="http://www.w3.org/2000/svg"/>'], {
+        type: 'image/svg+xml',
+      })
+    );
+    const block = await addAndMove(
+      'affine:image',
+      { sourceId },
+      'affine-page-image'
+    );
+    block.querySelector<HTMLElement>('.resizable-img')!.click();
+    expect(editor.std.selection.find(ImageSelection)?.blockId).toBe(
+      block.blockId
+    );
+  });
+
+  test.each([
+    { flavour: 'affine:image', target: '.affine-image-container' },
+    { flavour: 'affine:surface-ref', target: '.affine-surface-ref' },
+  ])('hover opens the toolbar of $flavour', async ({ flavour, target }) => {
+    const block = await addAndMove(flavour);
+    block.querySelector(target)!.dispatchEvent(new MouseEvent('mouseenter'));
+    const { message$ } = editor.std.get(ToolbarRegistryIdentifier);
+    await vi.waitFor(() => expect(message$.value?.element).toBe(block), 2000);
+  });
+
+  test('hover opens the toolbar of a code block', async () => {
+    const block = await addAndMove('affine:code', { text: new Text() });
+    block.dispatchEvent(new MouseEvent('mouseenter'));
+    await vi.waitFor(() =>
+      expect(block.querySelector('.blocksuite-portal')).not.toBeNull()
+    );
+  });
+
+  test('an edited equation is rendered', async () => {
+    const block = await addAndMove('affine:latex', { latex: 'x' });
+    doc.updateBlock(block.model, { latex: 'y' });
+    expect(block.querySelector('annotation')?.textContent).toBe('y');
+  });
+
+  test('Tab moves to the next table cell', async () => {
+    const block = await addAndMove('affine:table', {
+      rows: { row: { rowId: 'row', order: 'a0' } },
+      columns: {
+        c0: { columnId: 'c0', order: 'a0' },
+        c1: { columnId: 'c1', order: 'a1' },
+      },
+      cells: {
+        'row:c0': { text: new Text() },
+        'row:c1': { text: new Text() },
+      },
+    });
+    const [first, second] =
+      block.querySelectorAll<TableCell>('affine-table-cell');
+    first.inlineEditor!.focusEnd();
+    await wait();
+    first.inlineEditor!.rootElement!.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    await wait();
+    expect(second.inlineEditor!.getInlineRange()).toEqual({
+      index: 0,
+      length: 0,
+    });
+  });
 });

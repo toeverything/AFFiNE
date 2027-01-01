@@ -27,21 +27,23 @@ export class LatexBlockComponent extends CaptionedBlockComponent<LatexBlockModel
     );
   }
 
-  override firstUpdated(props: Map<string, unknown>) {
-    super.firstUpdated(props);
-
-    const { disposables } = this;
+  override connectedCallback() {
+    super.connectedCallback();
 
     this._editorAbortController?.abort();
     this._editorAbortController = new AbortController();
-    disposables.add(() => {
+    this.disposables.add(() => {
       this._editorAbortController?.abort();
     });
 
+    this.updateComplete.then(() => this._bindLatex()).catch(console.error);
+  }
+
+  private _bindLatex() {
     const katexContainer = this._katexContainer;
     if (!katexContainer) return;
 
-    disposables.add(
+    this.disposables.add(
       effect(() => {
         const latex = this.model.props.latex$.value;
 

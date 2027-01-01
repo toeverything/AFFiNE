@@ -334,12 +334,14 @@ export class ImageBlockPageComponent extends SignalWatcher(
     this._bindKeyMap();
 
     this._observeDrag();
+
+    this.updateComplete
+      .then(() => this._handleSelection())
+      .catch(console.error);
   }
 
   override firstUpdated(changedProperties: PropertyValues) {
     super.firstUpdated(changedProperties);
-
-    this._handleSelection();
 
     // The embed block can not be focused,
     // so the active element will be the last activated element.
