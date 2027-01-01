@@ -85,6 +85,62 @@ impl<T: 'static> DragMoveEvent<T> {
     }
 }
 
+macro_rules! interactivity_listeners {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident($ev:ty $(, $arg:ident : $arg_ty:ty)?) => |$l:ident| $field:ident.push($val:expr);
+    )*) => {
+        $(
+            $(#[$meta])*
+            pub fn $name(
+                &mut self,
+                $($arg: $arg_ty,)?
+                listener: impl Fn(&$ev, &mut Window, &mut App) + 'static,
+            ) {
+                let $l = Box::new(listener);
+                self.$field.push($val);
+            }
+        )*
+    };
+}
+
+macro_rules! forward_interactive_listeners {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident $(<$gen:ident : $bound:tt>)? ($ev:ty $(, $arg:ident : $arg_ty:ty)?);
+    )*) => {
+        $(
+            $(#[$meta])*
+            fn $name $(<$gen: $bound>)? (
+                mut self,
+                $($arg: $arg_ty,)?
+                listener: impl Fn(&$ev, &mut Window, &mut App) + 'static,
+            ) -> Self {
+                self.interactivity().$name($($arg,)? listener);
+                self
+            }
+        )*
+    };
+}
+
+macro_rules! forward_interactive_styles {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident => $field:ident;
+    )*) => {
+        $(
+            $(#[$meta])*
+            fn $name(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+            where
+                Self: Sized,
+            {
+                apply_style_once(&mut self.interactivity().$field, f);
+                self
+            }
+        )*
+    };
+}
+
 impl Interactivity {
     /// Create an `Interactivity`, capturing the caller location in debug mode.
 
@@ -98,174 +154,92 @@ impl Interactivity {
         None
     }
 
+    interactivity_listeners! {
     /// Bind the given callback to the mouse down event for the given mouse button, during the bubble phase.
     /// The imperative API equivalent of [`InteractiveElement::on_mouse_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to the view state from this callback.
-    pub fn on_mouse_down(
-        &mut self,
-        button: MouseButton,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Down(
-            MouseButtonFilter::Bubble(Some(button)),
-            Box::new(listener),
-        ));
-    }
+        on_mouse_down(MouseDownEvent, button: MouseButton) =>
+            |l| mouse_listeners.push(MouseListener::Down(MouseButtonFilter::Bubble(Some(button)), l));
 
     /// Bind the given callback to the mouse down event for any button, during the capture phase.
     /// The imperative API equivalent of [`InteractiveElement::capture_any_mouse_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn capture_any_mouse_down(
-        &mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Down(
-            MouseButtonFilter::Capture(None),
-            Box::new(listener),
-        ));
-    }
+        capture_any_mouse_down(MouseDownEvent) =>
+            |l| mouse_listeners.push(MouseListener::Down(MouseButtonFilter::Capture(None), l));
 
     /// Bind the given callback to the mouse down event for any button, during the bubble phase.
     /// The imperative API equivalent of [`InteractiveElement::on_any_mouse_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_any_mouse_down(
-        &mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Down(
-            MouseButtonFilter::Bubble(None),
-            Box::new(listener),
-        ));
-    }
+        on_any_mouse_down(MouseDownEvent) =>
+            |l| mouse_listeners.push(MouseListener::Down(MouseButtonFilter::Bubble(None), l));
 
     /// Bind the given callback to the mouse pressure event, during the bubble phase
     /// the imperative API equivalent to [`InteractiveElement::on_mouse_pressure`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_mouse_pressure(
-        &mut self,
-        listener: impl Fn(&MousePressureEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Pressure(
-            DispatchPhase::Bubble,
-            Box::new(listener),
-        ));
-    }
+        on_mouse_pressure(MousePressureEvent) =>
+            |l| mouse_listeners.push(MouseListener::Pressure(DispatchPhase::Bubble, l));
 
     /// Bind the given callback to the mouse pressure event, during the capture phase
     /// the imperative API equivalent to [`InteractiveElement::on_mouse_pressure`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn capture_mouse_pressure(
-        &mut self,
-        listener: impl Fn(&MousePressureEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Pressure(
-            DispatchPhase::Capture,
-            Box::new(listener),
-        ));
-    }
+        capture_mouse_pressure(MousePressureEvent) =>
+            |l| mouse_listeners.push(MouseListener::Pressure(DispatchPhase::Capture, l));
 
     /// Bind the given callback to the mouse up event for the given button, during the bubble phase.
     /// The imperative API equivalent to [`InteractiveElement::on_mouse_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_mouse_up(
-        &mut self,
-        button: MouseButton,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Up(
-            MouseButtonFilter::Bubble(Some(button)),
-            Box::new(listener),
-        ));
-    }
+        on_mouse_up(MouseUpEvent, button: MouseButton) =>
+            |l| mouse_listeners.push(MouseListener::Up(MouseButtonFilter::Bubble(Some(button)), l));
 
     /// Bind the given callback to the mouse up event for any button, during the capture phase.
     /// The imperative API equivalent to [`InteractiveElement::capture_any_mouse_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn capture_any_mouse_up(
-        &mut self,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Up(
-            MouseButtonFilter::Capture(None),
-            Box::new(listener),
-        ));
-    }
+        capture_any_mouse_up(MouseUpEvent) =>
+            |l| mouse_listeners.push(MouseListener::Up(MouseButtonFilter::Capture(None), l));
 
     /// Bind the given callback to the mouse up event for any button, during the bubble phase.
     /// The imperative API equivalent to [`Interactivity::on_any_mouse_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_any_mouse_up(
-        &mut self,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Up(
-            MouseButtonFilter::Bubble(None),
-            Box::new(listener),
-        ));
-    }
+        on_any_mouse_up(MouseUpEvent) =>
+            |l| mouse_listeners.push(MouseListener::Up(MouseButtonFilter::Bubble(None), l));
 
     /// Bind the given callback to the mouse down event, on any button, during the capture phase,
     /// when the mouse is outside of the bounds of this element.
     /// The imperative API equivalent to [`InteractiveElement::on_mouse_down_out`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_mouse_down_out(
-        &mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Down(
-            MouseButtonFilter::DownOut,
-            Box::new(listener),
-        ));
-    }
+        on_mouse_down_out(MouseDownEvent) =>
+            |l| mouse_listeners.push(MouseListener::Down(MouseButtonFilter::DownOut, l));
 
     /// Bind the given callback to the mouse up event, for the given button, during the capture phase,
     /// when the mouse is outside of the bounds of this element.
     /// The imperative API equivalent to [`InteractiveElement::on_mouse_up_out`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_mouse_up_out(
-        &mut self,
-        button: MouseButton,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Up(
-            MouseButtonFilter::UpOut(button),
-            Box::new(listener),
-        ));
-    }
+        on_mouse_up_out(MouseUpEvent, button: MouseButton) =>
+            |l| mouse_listeners.push(MouseListener::Up(MouseButtonFilter::UpOut(button), l));
 
     /// Bind the given callback to the mouse move event, during the bubble phase.
     /// The imperative API equivalent to [`InteractiveElement::on_mouse_move`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_mouse_move(
-        &mut self,
-        listener: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners
-            .push(MouseListener::Move(Box::new(listener)));
-    }
+        on_mouse_move(MouseMoveEvent) =>
+            |l| mouse_listeners.push(MouseListener::Move(l));
 
     /// Bind the given callback to the mouse exit event, during the bubble phase.
     /// The imperative API equivalent to [`InteractiveElement::on_mouse_exit`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_mouse_exit(
-        &mut self,
-        listener: impl Fn(&MouseExitEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners
-            .push(MouseListener::Exit(Box::new(listener)));
-    }
+        on_mouse_exit(MouseExitEvent) =>
+            |l| mouse_listeners.push(MouseListener::Exit(l));
 
     /// Bind the given callback to [`FileDropEvent::Exited`] when a platform file drag
     /// leaves this element's window while the element is hovered.
@@ -274,12 +248,8 @@ impl Interactivity {
     /// The imperative API equivalent to [`InteractiveElement::on_file_drop_exit`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_file_drop_exit(
-        &mut self,
-        listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners
-            .push(MouseListener::FileDropExit(Box::new(listener)));
+        on_file_drop_exit(FileDropEvent) =>
+            |l| mouse_listeners.push(MouseListener::FileDropExit(l));
     }
 
     /// Bind the given callback to the mouse drag event of the given type. Note that this
@@ -312,36 +282,25 @@ impl Interactivity {
         ));
     }
 
+    interactivity_listeners! {
     /// Bind the given callback to scroll events during the bubble phase.
     /// The imperative API equivalent to [`InteractiveElement::on_scroll`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_scroll(&mut self, listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static) {
-        self.mouse_listeners
-            .push(MouseListener::Scroll(Box::new(listener)));
-    }
+        on_scroll(ScrollEvent) =>
+            |l| mouse_listeners.push(MouseListener::Scroll(l));
 
     /// Bind the given callback to pinch gesture events during the bubble phase.
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_pinch(&mut self, listener: impl Fn(&PinchEvent, &mut Window, &mut App) + 'static) {
-        self.mouse_listeners.push(MouseListener::Pinch(
-            DispatchPhase::Bubble,
-            Box::new(listener),
-        ));
-    }
+        on_pinch(PinchEvent) =>
+            |l| mouse_listeners.push(MouseListener::Pinch(DispatchPhase::Bubble, l));
 
     /// Bind the given callback to pinch gesture events during the capture phase.
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn capture_pinch(
-        &mut self,
-        listener: impl Fn(&PinchEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.mouse_listeners.push(MouseListener::Pinch(
-            DispatchPhase::Capture,
-            Box::new(listener),
-        ));
+        capture_pinch(PinchEvent) =>
+            |l| mouse_listeners.push(MouseListener::Pinch(DispatchPhase::Capture, l));
     }
 
     /// Bind the given callback to an action dispatch during the capture phase.
@@ -405,60 +364,41 @@ impl Interactivity {
         ));
     }
 
+    interactivity_listeners! {
     /// Bind the given callback to key down events during the bubble phase.
     /// The imperative API equivalent to [`InteractiveElement::on_key_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_key_down(
-        &mut self,
-        listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.key_down_listeners
-            .push((DispatchPhase::Bubble, Box::new(listener)));
-    }
+        on_key_down(KeyDownEvent) =>
+            |l| key_down_listeners.push((DispatchPhase::Bubble, l));
 
     /// Bind the given callback to key down events during the capture phase.
     /// The imperative API equivalent to [`InteractiveElement::capture_key_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn capture_key_down(
-        &mut self,
-        listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.key_down_listeners
-            .push((DispatchPhase::Capture, Box::new(listener)));
-    }
+        capture_key_down(KeyDownEvent) =>
+            |l| key_down_listeners.push((DispatchPhase::Capture, l));
 
     /// Bind the given callback to key up events during the bubble phase.
     /// The imperative API equivalent to [`InteractiveElement::on_key_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_key_up(&mut self, listener: impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static) {
-        self.key_up_listeners
-            .push((DispatchPhase::Bubble, Box::new(listener)));
-    }
+        on_key_up(KeyUpEvent) =>
+            |l| key_up_listeners.push((DispatchPhase::Bubble, l));
 
     /// Bind the given callback to key up events during the capture phase.
     /// The imperative API equivalent to [`InteractiveElement::on_key_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn capture_key_up(
-        &mut self,
-        listener: impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.key_up_listeners
-            .push((DispatchPhase::Capture, Box::new(listener)));
-    }
+        capture_key_up(KeyUpEvent) =>
+            |l| key_up_listeners.push((DispatchPhase::Capture, l));
 
     /// Bind the given callback to modifiers changing events.
     /// The imperative API equivalent to [`InteractiveElement::on_modifiers_changed`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_modifiers_changed(
-        &mut self,
-        listener: impl Fn(&ModifiersChangedEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.modifiers_changed_listeners.push(Box::new(listener));
+        on_modifiers_changed(ModifiersChangedEvent) =>
+            |l| modifiers_changed_listeners.push(l);
     }
 
     /// Bind the given callback to drop events of the given type, whether or not the drag started on this element.
@@ -599,14 +539,7 @@ impl Interactivity {
     where
         Self: Sized,
     {
-        debug_assert!(
-            self.tooltip_builder.is_none(),
-            "calling tooltip more than once on the same element is not supported"
-        );
-        self.tooltip_builder = crate::fast::interactivity::rare(TooltipBuilder {
-            build: Rc::new(build_tooltip),
-            hoverable: false,
-        });
+        self.set_tooltip_builder(build_tooltip, false);
     }
 
     /// Constructs a tooltip when the element is hovered or long-pressed.
@@ -618,13 +551,21 @@ impl Interactivity {
     ) where
         Self: Sized,
     {
+        self.set_tooltip_builder(build_tooltip, true);
+    }
+
+    fn set_tooltip_builder(
+        &mut self,
+        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+        hoverable: bool,
+    ) {
         debug_assert!(
             self.tooltip_builder.is_none(),
             "calling tooltip more than once on the same element is not supported"
         );
         self.tooltip_builder = crate::fast::interactivity::rare(TooltipBuilder {
             build: Rc::new(build_tooltip),
-            hoverable: true,
+            hoverable,
         });
     }
 
@@ -779,18 +720,13 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    forward_interactive_listeners! {
     /// Bind the given callback to the mouse down event for the given mouse button.
     /// The fluent API equivalent to [`Interactivity::on_mouse_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to the view state from this callback.
-    #[inline(always)]
-    fn on_mouse_down(
-        mut self,
-        button: MouseButton,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_mouse_down(button, listener);
-        self
+        #[inline(always)]
+        on_mouse_down(MouseDownEvent, button: MouseButton);
     }
 
     /// Marks this element for deterministic post-layout snapshot recording under `harness`.
@@ -893,129 +829,68 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    forward_interactive_listeners! {
     /// Bind the given callback to the mouse down event for any button, during the capture phase.
     /// The fluent API equivalent to [`Interactivity::capture_any_mouse_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn capture_any_mouse_down(
-        mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().capture_any_mouse_down(listener);
-        self
-    }
+        capture_any_mouse_down(MouseDownEvent);
 
     /// Bind the given callback to the mouse down event for any button, during the capture phase.
     /// The fluent API equivalent to [`Interactivity::on_any_mouse_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_any_mouse_down(
-        mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_any_mouse_down(listener);
-        self
-    }
+        on_any_mouse_down(MouseDownEvent);
 
     /// Bind the given callback to the mouse up event for the given button, during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_mouse_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_mouse_up(
-        mut self,
-        button: MouseButton,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_mouse_up(button, listener);
-        self
-    }
+        on_mouse_up(MouseUpEvent, button: MouseButton);
 
     /// Bind the given callback to the mouse up event for any button, during the capture phase.
     /// The fluent API equivalent to [`Interactivity::capture_any_mouse_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn capture_any_mouse_up(
-        mut self,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().capture_any_mouse_up(listener);
-        self
-    }
+        capture_any_mouse_up(MouseUpEvent);
 
     /// Bind the given callback to the mouse pressure event, during the bubble phase
     /// the fluent API equivalent to [`Interactivity::on_mouse_pressure`]
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_mouse_pressure(
-        mut self,
-        listener: impl Fn(&MousePressureEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_mouse_pressure(listener);
-        self
-    }
+        on_mouse_pressure(MousePressureEvent);
 
     /// Bind the given callback to the mouse pressure event, during the capture phase
     /// the fluent API equivalent to [`Interactivity::on_mouse_pressure`]
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn capture_mouse_pressure(
-        mut self,
-        listener: impl Fn(&MousePressureEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().capture_mouse_pressure(listener);
-        self
-    }
+        capture_mouse_pressure(MousePressureEvent);
 
     /// Bind the given callback to the mouse down event, on any button, during the capture phase,
     /// when the mouse is outside of the bounds of this element.
     /// The fluent API equivalent to [`Interactivity::on_mouse_down_out`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_mouse_down_out(
-        mut self,
-        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_mouse_down_out(listener);
-        self
-    }
+        on_mouse_down_out(MouseDownEvent);
 
     /// Bind the given callback to the mouse up event, for the given button, during the capture phase,
     /// when the mouse is outside of the bounds of this element.
     /// The fluent API equivalent to [`Interactivity::on_mouse_up_out`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_mouse_up_out(
-        mut self,
-        button: MouseButton,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_mouse_up_out(button, listener);
-        self
-    }
+        on_mouse_up_out(MouseUpEvent, button: MouseButton);
 
     /// Bind the given callback to the mouse move event, during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_mouse_move`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_mouse_move(
-        mut self,
-        listener: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_mouse_move(listener);
-        self
-    }
+        on_mouse_move(MouseMoveEvent);
 
     /// Bind the given callback to the mouse exit event, during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_mouse_exit`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_mouse_exit(
-        mut self,
-        listener: impl Fn(&MouseExitEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_mouse_exit(listener);
-        self
-    }
+        on_mouse_exit(MouseExitEvent);
 
     /// Bind the given callback to [`FileDropEvent::Exited`] when a platform file drag
     /// leaves this element's window while the element is hovered.
@@ -1024,13 +899,7 @@ pub trait InteractiveElement: Sized {
     /// The fluent API equivalent to [`Interactivity::on_file_drop_exit`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_file_drop_exit(
-        mut self,
-        listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_file_drop_exit(listener);
-        self
-    }
+        on_file_drop_exit(FileDropEvent);
 
     /// Bind the given callback to the mouse drag event of the given type. Note that this
     /// will be called for all move events, inside or outside of this element, as long as the
@@ -1039,34 +908,19 @@ pub trait InteractiveElement: Sized {
     /// The fluent API equivalent to [`Interactivity::on_drag_move`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_drag_move<T: 'static>(
-        mut self,
-        listener: impl Fn(&DragMoveEvent<T>, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_drag_move(listener);
-        self
-    }
+        on_drag_move<T: 'static>(DragMoveEvent<T>);
 
     /// Bind the given callback to scroll events during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_scroll`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_scroll(
-        mut self,
-        listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_scroll(listener);
-        self
-    }
+        on_scroll(ScrollEvent);
 
     /// Bind the given callback to pinch gesture events during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_pinch`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_pinch(mut self, listener: impl Fn(&PinchEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.interactivity().on_pinch(listener);
-        self
-    }
+        on_pinch(PinchEvent);
 
     /// Bind the given callback to back-navigation gestures that start over this
     /// element, such as the iOS swipe from the leading screen edge. The innermost
@@ -1077,37 +931,21 @@ pub trait InteractiveElement: Sized {
     /// The fluent API equivalent to [`Interactivity::capture_pinch`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn capture_pinch(
-        mut self,
-        listener: impl Fn(&PinchEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().capture_pinch(listener);
-        self
-    }
+        capture_pinch(PinchEvent);
+
     /// Capture the given action, before normal action dispatch can fire.
     /// The fluent API equivalent to [`Interactivity::capture_action`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn capture_action<A: Action>(
-        mut self,
-        listener: impl Fn(&A, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().capture_action(listener);
-        self
-    }
+        capture_action<A: Action>(A);
 
     /// Bind the given callback to an action dispatch during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_action`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    #[track_caller]
-    #[inline(always)]
-    fn on_action<A: Action>(
-        mut self,
-        listener: impl Fn(&A, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_action(listener);
-        self
+        #[track_caller]
+        #[inline(always)]
+        on_action<A: Action>(A);
     }
 
     /// Bind the given callback to an action dispatch, based on a dynamic action parameter
@@ -1125,65 +963,37 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    forward_interactive_listeners! {
     /// Bind the given callback to key down events during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_key_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_key_down(
-        mut self,
-        listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_key_down(listener);
-        self
-    }
+        on_key_down(KeyDownEvent);
 
     /// Bind the given callback to key down events during the capture phase.
     /// The fluent API equivalent to [`Interactivity::capture_key_down`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn capture_key_down(
-        mut self,
-        listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().capture_key_down(listener);
-        self
-    }
+        capture_key_down(KeyDownEvent);
 
     /// Bind the given callback to key up events during the bubble phase.
     /// The fluent API equivalent to [`Interactivity::on_key_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_key_up(
-        mut self,
-        listener: impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_key_up(listener);
-        self
-    }
+        on_key_up(KeyUpEvent);
 
     /// Bind the given callback to key up events during the capture phase.
     /// The fluent API equivalent to [`Interactivity::capture_key_up`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn capture_key_up(
-        mut self,
-        listener: impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().capture_key_up(listener);
-        self
-    }
+        capture_key_up(KeyUpEvent);
 
     /// Bind the given callback to modifiers changing events.
     /// The fluent API equivalent to [`Interactivity::on_modifiers_changed`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    #[inline(always)]
-    fn on_modifiers_changed(
-        mut self,
-        listener: impl Fn(&ModifiersChangedEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_modifiers_changed(listener);
-        self
+        #[inline(always)]
+        on_modifiers_changed(ModifiersChangedEvent);
     }
 
     /// Apply the given style when the given data type is dragged over this element
@@ -1221,16 +1031,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    forward_interactive_listeners! {
     /// Bind the given callback to drop events of the given type, whether or not the drag started on this element.
     /// The fluent API equivalent to [`Interactivity::on_drop`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_drop<T: 'static>(
-        mut self,
-        listener: impl Fn(&T, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_drop(listener);
-        self
+        on_drop<T: 'static>(T);
     }
 
     /// Use the given predicate to determine whether or not a drop event should be dispatched to this element.
@@ -1267,36 +1073,20 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    forward_interactive_styles! {
     /// Set the given styles to be applied when this element, specifically, is focused.
     /// Requires that the element is focusable. Elements can be made focusable using [`InteractiveElement::track_focus`].
-    fn focus(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
-    where
-        Self: Sized,
-    {
-        apply_style_once(&mut self.interactivity().focus_style, f);
-        self
-    }
+        focus => focus_style;
 
     /// Set the given styles to be applied when this element is inside another element that is focused.
     /// Requires that the element is focusable. Elements can be made focusable using [`InteractiveElement::track_focus`].
-    fn in_focus(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
-    where
-        Self: Sized,
-    {
-        apply_style_once(&mut self.interactivity().in_focus_style, f);
-        self
-    }
+        in_focus => in_focus_style;
 
     /// Set the given styles to be applied when this element is focused via keyboard navigation.
     /// This is similar to CSS's `:focus-visible` pseudo-class - it only applies when the element
     /// is focused AND the user is navigating via keyboard (not mouse clicks).
     /// Requires that the element is focusable. Elements can be made focusable using [`InteractiveElement::track_focus`].
-    fn focus_visible(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
-    where
-        Self: Sized,
-    {
-        apply_style_once(&mut self.interactivity().focus_visible_style, f);
-        self
+        focus_visible => focus_visible_style;
     }
 }
 
@@ -1615,23 +1405,22 @@ impl Element for Div {
         }
         let content_size = if request_layout.child_layout_ids.is_empty() {
             bounds.size
-        } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
-            let mut state = scroll_handle.0.borrow_mut();
-            state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
-            for child_layout_id in &request_layout.child_layout_ids {
-                let child_bounds = window.layout_bounds(*child_layout_id);
-                child_min = child_min.min(&child_bounds.origin);
-                child_max = child_max.max(&child_bounds.bottom_right());
-                state.child_bounds.push(child_bounds);
-            }
-            (child_max - child_min).into()
         } else {
+            let mut scroll_state = self
+                .interactivity
+                .tracked_scroll_handle
+                .as_ref()
+                .map(|handle| handle.0.borrow_mut());
+            if let Some(state) = scroll_state.as_deref_mut() {
+                state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
+            }
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
                 child_min = child_min.min(&child_bounds.origin);
                 child_max = child_max.max(&child_bounds.bottom_right());
-
-                if has_prepaint_listener {
+                if let Some(state) = scroll_state.as_deref_mut() {
+                    state.child_bounds.push(child_bounds);
+                } else if has_prepaint_listener {
                     children_bounds.push(child_bounds);
                 }
             }
@@ -3116,6 +2905,46 @@ pub(crate) struct PendingTooltipConfirm {
     cancel_gen: u64,
 }
 
+impl PendingTooltipConfirm {
+    fn sync_hitbox(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        clipped_bounds: Option<Bounds<Pixels>>,
+        hitbox: Option<&Hitbox>,
+    ) -> bool {
+        match hitbox {
+            Some(hitbox)
+                if clipped_bounds == Some(self.clipped_bounds) && bounds == self.raw_bounds =>
+            {
+                self.hitbox_id = hitbox.id;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn is_valid(&self, window: &Window, cx: &App) -> bool {
+        window.tooltip_cancel_generation == self.cancel_gen
+            && !window.last_input_was_keyboard()
+            && !window.last_input_was_touch()
+            && !cx.has_active_drag()
+            && self.hitbox_id.hit_test(window)
+    }
+}
+
+fn cancel_stale_waiting_tooltip(
+    active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
+    window: &Window,
+) {
+    if matches!(
+        active_tooltip.borrow().as_ref(),
+        Some(ActiveTooltip::WaitingForShow { pending, .. })
+            if pending.cancel_gen != window.tooltip_cancel_generation
+    ) {
+        active_tooltip.borrow_mut().take();
+    }
+}
+
 pub(crate) enum ActiveTooltip {
     /// Currently delaying before showing the tooltip.
     WaitingForShow {
@@ -3180,31 +3009,22 @@ pub(crate) fn sync_tooltip_on_prepaint(
     let mut needs_confirm = false;
     match active_tooltip.borrow_mut().as_mut() {
         None => {}
-        Some(ActiveTooltip::WaitingForShow { pending, .. }) => match hitbox {
-            Some(hitbox)
-                if clipped_bounds == Some(pending.clipped_bounds)
-                    && bounds == pending.raw_bounds =>
-            {
-                pending.hitbox_id = hitbox.id;
+        Some(ActiveTooltip::WaitingForShow { pending, .. }) => {
+            if !pending.sync_hitbox(bounds, clipped_bounds, hitbox) {
+                cancel = true;
             }
-            _ => cancel = true,
-        },
+        }
         Some(ActiveTooltip::Visible {
             tooltip: active,
             unconfirmed,
             ..
         }) => {
             if let Some(confirm) = unconfirmed.as_mut() {
-                match hitbox {
-                    Some(hitbox)
-                        if clipped_bounds == Some(confirm.clipped_bounds)
-                            && bounds == confirm.raw_bounds =>
-                    {
-                        confirm.hitbox_id = hitbox.id;
-                        needs_confirm = true;
-                        tooltip = Some(active.clone());
-                    }
-                    _ => cancel = true,
+                if confirm.sync_hitbox(bounds, clipped_bounds, hitbox) {
+                    needs_confirm = true;
+                    tooltip = Some(active.clone());
+                } else {
+                    cancel = true;
                 }
             } else {
                 tooltip = Some(active.clone());
@@ -3230,11 +3050,7 @@ pub(crate) fn sync_tooltip_on_prepaint(
             let Some(pending) = pending else {
                 return true;
             };
-            let valid = window.tooltip_cancel_generation == pending.cancel_gen
-                && !window.last_input_was_keyboard()
-                && !window.last_input_was_touch()
-                && !cx.has_active_drag()
-                && pending.hitbox_id.hit_test(window);
+            let valid = pending.is_valid(window, cx);
             if !valid {
                 active_tooltip.borrow_mut().take();
             }
@@ -3341,13 +3157,7 @@ fn handle_tooltip_mouse_move(
         CheckVisible,
     }
 
-    if matches!(
-        active_tooltip.borrow().as_ref(),
-        Some(ActiveTooltip::WaitingForShow { pending, .. })
-            if pending.cancel_gen != window.tooltip_cancel_generation
-    ) {
-        active_tooltip.borrow_mut().take();
-    }
+    cancel_stale_waiting_tooltip(active_tooltip, window);
 
     let action = match active_tooltip.borrow().as_ref() {
         None => {
@@ -3420,11 +3230,7 @@ fn handle_tooltip_mouse_move(
                             }
                             _ => return,
                         };
-                        if window.tooltip_cancel_generation != current.cancel_gen
-                            || window.last_input_was_keyboard()
-                            || window.last_input_was_touch()
-                            || cx.has_active_drag()
-                            || !current.hitbox_id.hit_test(window)
+                        if !current.is_valid(window, cx)
                             || !check_is_hovered_during_prepaint(window)
                         {
                             active_tooltip.borrow_mut().take();
@@ -3523,13 +3329,7 @@ fn handle_tooltip_check_visible_and_update(
 
     let is_hovered = check_is_hovered(window)
         || (tooltip_is_hoverable && tooltip_bounds.contains(&window.mouse_position()));
-    if matches!(
-        active_tooltip.borrow().as_ref(),
-        Some(ActiveTooltip::WaitingForShow { pending, .. })
-            if pending.cancel_gen != window.tooltip_cancel_generation
-    ) {
-        active_tooltip.borrow_mut().take();
-    }
+    cancel_stale_waiting_tooltip(active_tooltip, window);
 
     let action = match active_tooltip.borrow().as_ref() {
         Some(ActiveTooltip::Visible { tooltip, .. }) => {
