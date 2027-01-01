@@ -230,6 +230,9 @@ fn pure_white() -> ColorValue {
 
 fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
     let hex = raw.trim().strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
     match hex.len() {
         3 | 4 => {
             let mut it = hex.chars().map(|c| c.to_digit(16));
@@ -680,5 +683,9 @@ mod tests {
         );
         assert_eq!(parse_custom_hex_color("not-hex"), None);
         assert_eq!(parse_custom_hex_color("#12345"), None);
+        assert_eq!(parse_hex_rgb("#中中"), None);
+        assert_eq!(parse_hex_rgb("#ééé"), None);
+        assert_eq!(parse_hex_rgb("#😀ab"), None);
+        assert_eq!(parse_hex_rgb("#1a2b3c"), Some((0x1a, 0x2b, 0x3c)));
     }
 }

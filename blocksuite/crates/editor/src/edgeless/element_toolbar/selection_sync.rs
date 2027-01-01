@@ -97,15 +97,54 @@ pub fn sync_selection_from_snapshot(
         return;
     };
     let mut mindmap_members = std::collections::BTreeSet::new();
+    let mut locked_roots: Vec<&str> = Vec::new();
     for node in root.walk() {
         if let BlockContent::Surface { elements, .. } = &node.content {
             for el in elements {
-                if let SurfaceElementKind::Mindmap(mm) = &el.kind {
-                    mindmap_members.extend(mm.nodes.keys().cloned());
+                match &el.kind {
+                    SurfaceElementKind::Mindmap(mm) => {
+                        mindmap_members.extend(mm.nodes.keys().cloned());
+                    }
+                    SurfaceElementKind::Group { .. } if el.locked_by_self => {
+                        locked_roots.push(el.id.as_str());
+                    }
+                    _ => {}
                 }
             }
         }
     }
+    let locked_group_members: HashSet<&str> = if locked_roots.is_empty() {
+        HashSet::new()
+    } else {
+        let mut group_children: std::collections::HashMap<&str, &[String]> =
+            std::collections::HashMap::new();
+        for node in root.walk() {
+            if let BlockContent::Surface { elements, .. } = &node.content {
+                for el in elements {
+                    if let SurfaceElementKind::Group { children, .. } = &el.kind {
+                        group_children.insert(el.id.as_str(), children.as_slice());
+                    }
+                }
+            }
+        }
+        let mut protected = HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        for gid in locked_roots {
+            if protected.insert(gid) {
+                queue.push_back(gid);
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(children) = group_children.get(cur) {
+                for cid in *children {
+                    if protected.insert(cid.as_str()) {
+                        queue.push_back(cid.as_str());
+                    }
+                }
+            }
+        }
+        protected
+    };
     let mut items = authoring.painted_items.to_vec();
     for id in &missing {
         if let Some(node) = snapshot.block(id) {
@@ -174,7 +213,8 @@ pub fn sync_selection_from_snapshot(
                 group_children: Vec::new(),
                 parent_group_id: None,
                 title_pill_rect: None,
-                locked: prop_bool(node, "prop:lockedBySelf", false),
+                locked: prop_bool(node, "prop:lockedBySelf", false)
+                    || locked_group_members.contains(node.id.as_str()),
                 in_mindmap: false,
                 is_mindmap_container: false,
             });
@@ -225,7 +265,7 @@ pub fn sync_selection_from_snapshot(
                     group_children: Vec::new(),
                     parent_group_id: None,
                     title_pill_rect: None,
-                    locked: el.locked_by_self,
+                    locked: el.locked_by_self || locked_group_members.contains(el.id.as_str()),
                     in_mindmap: mindmap_members.contains(&el.id),
                     is_mindmap_container: false,
                 });

@@ -25,9 +25,20 @@ impl PageDocSession {
         spec: SurfaceElementSpec,
         now_ms: u64,
     ) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
-        self.advance_time(now_ms)?;
         let element_id = element_id.into();
         let entries = spec.into_ymap_entries(&element_id, index);
+        for (key, value) in &entries {
+            ensure_finite_session_value(value)?;
+            if key == "xywh"
+                && let SessionValue::Any(Any::String(raw)) = value
+            {
+                let coords: [f64; 4] = serde_json::from_str(raw).map_err(|_| {
+                    DocError::InvalidState("invalid xywh in surface element".into())
+                })?;
+                Self::try_format_xywh(coords)?;
+            }
+        }
+        self.advance_time(now_ms)?;
         let elements_value_target = TypeTarget::Path(
             TypePath::root("blocks")
                 .key(surface_block_id)
@@ -51,6 +62,7 @@ impl PageDocSession {
         value: SessionValue,
         now_ms: u64,
     ) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
+        ensure_finite_session_value(&value)?;
         self.advance_time(now_ms)?;
         let target = TypeTarget::Path(
             TypePath::root("blocks")
@@ -73,6 +85,7 @@ impl PageDocSession {
         value: SessionValue,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        ensure_finite_session_value(&value)?;
         let elements_target = TypeTarget::Path(
             TypePath::root("blocks")
                 .key(surface_block_id)
@@ -96,10 +109,35 @@ impl PageDocSession {
         )
     }
 
+    /// Maximum coordinate magnitude accepted by [`Self::try_format_xywh`] so `(v * 100.0).round()`
+    /// stays exact in `f64` and never overflows `i64`.
+    const MAX_XYWH_COORD: f64 = 1e15;
+
+    /// Validate and format `[x, y, w, h]` into BlockSuite's wire `xywh` JSON string, rejecting
+    /// non-finite or out-of-range coordinates with zero CRDT mutation.
+    pub fn try_format_xywh(xywh: [f64; 4]) -> DocResult<String> {
+        if !xywh
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= Self::MAX_XYWH_COORD)
+        {
+            return Err(DocError::InvalidState(format!(
+                "non-finite or out-of-range xywh: {xywh:?}"
+            )));
+        }
+        Ok(Self::format_xywh(xywh))
+    }
+
     /// Format `[x, y, w, h]` into BlockSuite's wire `xywh` JSON string.
+    /// Non-finite values are sanitized to `0` and out-of-range values are clamped so this never
+    /// emits invalid JSON (`NaN`/`inf`) or overflows `i64`.
     pub fn format_xywh(xywh: [f64; 4]) -> String {
         let fmt = |v: f64| {
-            let rounded = (v * 100.0).round() / 100.0;
+            let safe = if v.is_finite() {
+                v.clamp(-Self::MAX_XYWH_COORD, Self::MAX_XYWH_COORD)
+            } else {
+                0.0
+            };
+            let rounded = (safe * 100.0).round() / 100.0;
             if (rounded - rounded.round()).abs() < 1e-6 {
                 format!("{}", rounded.round() as i64)
             } else {
@@ -168,6 +206,9 @@ impl PageDocSession {
         fields: Vec<(String, SessionValue)>,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        for (_, value) in &fields {
+            ensure_finite_session_value(value)?;
+        }
         let surface_block_id = surface_block_id.to_string();
         let element_id = element_id.to_string();
         self.structural_edit(now_ms, move |page| {
@@ -307,6 +348,7 @@ impl PageDocSession {
         text: &str,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        let xywh_str = Self::try_format_xywh(xywh)?;
         let root_id = root_id.to_string();
         let note_id = note_id.to_string();
         let para_id = para_id.to_string();
@@ -316,7 +358,7 @@ impl PageDocSession {
             page.add_block(
                 &note_id,
                 BlockSpec::Note {
-                    xywh: Some(Self::format_xywh(xywh)),
+                    xywh: Some(xywh_str.clone()),
                 },
                 Some(&root_id),
                 None,
@@ -357,6 +399,7 @@ impl PageDocSession {
         text: &str,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        let xywh_str = Self::try_format_xywh(xywh)?;
         let surface_id = surface_id.map(str::to_string);
         let text_block_id = text_block_id.to_string();
         let para_id = para_id.to_string();
@@ -370,7 +413,7 @@ impl PageDocSession {
             page.add_block(
                 &text_block_id,
                 BlockSpec::EdgelessText {
-                    xywh: Some(Self::format_xywh(xywh)),
+                    xywh: Some(xywh_str.clone()),
                 },
                 Some(&sid),
                 None,
@@ -405,6 +448,7 @@ impl PageDocSession {
         enclosed_ids: &[&str],
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        let xywh_str = Self::try_format_xywh(xywh)?;
         let surface_id = surface_id.map(str::to_string);
         let frame_id = frame_id.to_string();
         let title = title.to_string();
@@ -419,7 +463,7 @@ impl PageDocSession {
                 &frame_id,
                 BlockSpec::Frame {
                     title,
-                    xywh: Some(Self::format_xywh(xywh)),
+                    xywh: Some(xywh_str.clone()),
                     presentation_index: Some(index.clone()),
                 },
                 Some(&sid),
@@ -472,6 +516,11 @@ impl PageDocSession {
         label_xywh: [f64; 4],
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        if !label_xywh.iter().all(|v| v.is_finite()) {
+            return Err(DocError::InvalidState(format!(
+                "non-finite connector label xywh for {element_id}"
+            )));
+        }
         self.advance_time(now_ms)?;
         let elem_target = connector_label_target(surface_block_id, element_id);
         let has_offset = self
@@ -586,6 +635,51 @@ impl PageDocSession {
     }
 }
 
+fn ensure_finite_any(any: &Any) -> DocResult {
+    match any {
+        Any::Float64(v) if !v.0.is_finite() => Err(DocError::InvalidState(
+            "non-finite float in surface element field".into(),
+        )),
+        Any::Array(items) => {
+            for item in items {
+                ensure_finite_any(item)?;
+            }
+            Ok(())
+        }
+        Any::Object(map) => {
+            for val in map.values() {
+                ensure_finite_any(val)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn ensure_finite_session_value(value: &SessionValue) -> DocResult {
+    match value {
+        SessionValue::Any(any) => ensure_finite_any(any),
+        SessionValue::Array(items) => {
+            for item in items {
+                ensure_finite_session_value(item)?;
+            }
+            Ok(())
+        }
+        SessionValue::Map(entries) => {
+            for (_, v) in entries {
+                ensure_finite_session_value(v)?;
+            }
+            Ok(())
+        }
+        SessionValue::Text(_)
+        | SessionValue::Doc { .. }
+        | SessionValue::XmlElement { .. }
+        | SessionValue::XmlFragment(_)
+        | SessionValue::XmlText(_)
+        | SessionValue::XmlHook { .. } => Ok(()),
+    }
+}
+
 fn connector_label_target(surface_id: &str, element_id: &str) -> TypeTarget {
     TypeTarget::Path(
         TypePath::root("blocks")
@@ -594,4 +688,178 @@ fn connector_label_target(surface_id: &str, element_id: &str) -> TypeTarget {
             .key("value")
             .key(element_id),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xywh_rotate_and_connector_label_reject_non_finite_without_mutation() {
+        assert_eq!(
+            PageDocSession::format_xywh([f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e30]),
+            "[0,0,0,1000000000000000]"
+        );
+        assert!(PageDocSession::try_format_xywh([f64::NAN, 0.0, 10.0, 10.0]).is_err());
+        assert!(PageDocSession::try_format_xywh([0.0, f64::INFINITY, 10.0, 10.0]).is_err());
+        assert!(PageDocSession::try_format_xywh([1e20, 0.0, 10.0, 10.0]).is_err());
+        assert_eq!(
+            PageDocSession::try_format_xywh([1.25, -2.0, 100.0, 50.5]).unwrap(),
+            "[1.25,-2,100,50.5]"
+        );
+
+        let mut page = PageDocSession::new("p-geo", 1).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Geo".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        page.add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+            .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note {
+                xywh: Some("[0,0,100,100]".into()),
+            },
+            Some("root"),
+            None,
+            3,
+        )
+        .unwrap();
+        let sv_before = page.encode_state_vector_v1().unwrap();
+
+        assert!(
+            page.set_block_xywh("note", [f64::NAN, 0.0, 10.0, 10.0], 10)
+                .is_err()
+        );
+        assert!(
+            page.set_block_xywh_undo_step("note", [0.0, f64::INFINITY, 10.0, 10.0], 11)
+                .is_err()
+        );
+        assert!(page.set_block_rotate("note", f64::NAN, 12).is_err());
+        assert!(
+            page.set_block_rotate_undo_step("note", f64::NEG_INFINITY, 13)
+                .is_err()
+        );
+        assert!(
+            page.update_connector_label_geometry("surf", "conn", [0.0, 0.0, f64::NAN, 20.0], 14)
+                .is_err()
+        );
+        assert!(
+            page.add_edgeless_note("root", "n2", "p2", "a1", [1e20, 0.0, 10.0, 10.0], "hi", 15)
+                .is_err()
+        );
+        // Verify batch xywh also rejects non-finite coordinates without mutating existing target.
+        assert!(
+            page.set_spatial_xywh_batch_undo_step(&[(None, "note", [f64::NAN, 2.0, 3.0, 4.0])], 16)
+                .is_err()
+        );
+        assert!(
+            page.set_surface_element_field(
+                "surf",
+                "s1",
+                "rotate",
+                SessionValue::Any(Any::Float64(f64::NAN.into())),
+                17,
+            )
+            .is_err()
+        );
+        assert!(
+            page.set_surface_element_field_undo_step(
+                "surf",
+                "s1",
+                "labelXYWH",
+                SessionValue::Any(Any::Array(vec![Any::Float64(f64::INFINITY.into())])),
+                18,
+            )
+            .is_err()
+        );
+        assert!(
+            page.update_surface_element_fields(
+                "surf",
+                "s1",
+                vec![(
+                    "rotate".into(),
+                    SessionValue::Any(Any::Float64(f64::NEG_INFINITY.into()))
+                )],
+                19,
+            )
+            .is_err()
+        );
+        assert!(
+            page.add_surface_element(
+                "surf",
+                "c-nan-end",
+                "a1",
+                SurfaceElementSpec::Connector {
+                    mode: 1,
+                    seed: 1,
+                    source: crate::schema::ConnectorEndpointSpec::point(f64::NAN, 0.0),
+                    target: crate::schema::ConnectorEndpointSpec::point(10.0, 10.0),
+                    text: None,
+                    label_xywh: None,
+                },
+                20,
+            )
+            .is_err()
+        );
+        assert!(
+            page.add_surface_element(
+                "surf",
+                "c-inf-label",
+                "a2",
+                SurfaceElementSpec::Connector {
+                    mode: 1,
+                    seed: 2,
+                    source: crate::schema::ConnectorEndpointSpec::point(0.0, 0.0),
+                    target: crate::schema::ConnectorEndpointSpec::point(10.0, 10.0),
+                    text: Some("lbl".into()),
+                    label_xywh: Some([0.0, f64::INFINITY, 40.0, 20.0]),
+                },
+                21,
+            )
+            .is_err()
+        );
+        assert!(
+            page.add_surface_element(
+                "surf",
+                "b-inf-pts",
+                "a3",
+                SurfaceElementSpec::Brush {
+                    seed: 3,
+                    points: vec![vec![0.0, f64::INFINITY, 0.5]],
+                    xywh: "[0,0,10,10]".into(),
+                },
+                22,
+            )
+            .is_err()
+        );
+        assert!(
+            page.add_surface_element(
+                "surf",
+                "s-bad-xywh",
+                "a4",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[1e30,0,10,10]".into(),
+                    seed: 4,
+                    filled: true,
+                    text: None,
+                },
+                23,
+            )
+            .is_err()
+        );
+        assert_eq!(page.encode_state_vector_v1().unwrap(), sv_before);
+        let snap = page.read_page_snapshot().unwrap();
+        assert_eq!(
+            snap.block("note").unwrap().props["prop:xywh"],
+            serde_json::json!("[0,0,100,100]")
+        );
+    }
 }

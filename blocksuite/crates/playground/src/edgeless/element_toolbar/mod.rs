@@ -552,6 +552,32 @@ impl PlaygroundView {
                             )?;
                         }
                     }
+                    (EdgelessElementAction::SetTextAlign(align), SpatialItemKind::Connector) => {
+                        if let Some((sid, element)) = super::find_surface_element(&snapshot, id)
+                            && let SurfaceElementKind::Connector(connector) = &element.kind
+                            && !connector.text.is_empty()
+                            && connector.label_style.text_align != *align
+                        {
+                            let mut style: y_octo::AHashMap<_, _> = element
+                                .props
+                                .get("labelStyle")
+                                .and_then(serde_json::Value::as_object)
+                                .into_iter()
+                                .flatten()
+                                .map(|(key, value)| {
+                                    (key.clone(), super::paste_convert::json_to_any(value))
+                                })
+                                .collect();
+                            style.insert("textAlign".into(), Any::String(align.as_str().into()));
+                            page.set_surface_element_field(
+                                sid,
+                                id,
+                                "labelStyle",
+                                SessionValue::Any(Any::Object(Box::new(style))),
+                                now_ms,
+                            )?;
+                        }
+                    }
                     (EdgelessElementAction::SetTextAlign(align), SpatialItemKind::EdgelessText) => {
                         page.set_block_prop(
                             id,
@@ -666,5 +692,114 @@ impl PlaygroundView {
             .as_ref()
             .filter(|(_, sel)| *sel == self.edgeless.authoring.selection)
             .map(|(slot, _)| *slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use blocksuite_editor::edgeless::EdgelessElementAction;
+    use blocksuite_playground_doc::{
+        read::{BlockContent, SurfaceElementKind, TextAlign},
+        schema::{BlockSpec, ConnectorEndpointSpec, SurfaceElementSpec},
+    };
+    use ui::{AppContext, Application, HeadlessPlatform};
+
+    use crate::PlaygroundView;
+
+    #[test]
+    fn connector_set_text_align_updates_label_style_preserving_other_fields() {
+        let app =
+            Application::with_platform(HeadlessPlatform::new(800, 600, 1.0)).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+        app.update(|cx| {
+            let view = cx.new(PlaygroundView::new);
+            view.update(cx, |v, cx| {
+                let page = v.page_mut().unwrap();
+                let root_id = page.read_page_snapshot().unwrap().root.unwrap().id;
+                let snap = page.read_page_snapshot().unwrap();
+                let surf_id = snap
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .children
+                    .iter()
+                    .find(|n| matches!(n.content, BlockContent::Surface { .. }))
+                    .map(|n| n.id.clone())
+                    .unwrap_or_else(|| {
+                        page.add_block("surf-ta", BlockSpec::Surface, Some(&root_id), None, 1)
+                            .unwrap();
+                        "surf-ta".into()
+                    });
+                page.add_surface_element(
+                    &surf_id,
+                    "conn-ta",
+                    "a0",
+                    SurfaceElementSpec::Connector {
+                        source: ConnectorEndpointSpec::point(0.0, 0.0),
+                        target: ConnectorEndpointSpec::point(200.0, 0.0),
+                        seed: 1,
+                        mode: 1,
+                        text: Some("Label".into()),
+                        label_xywh: None,
+                    },
+                    2,
+                )
+                .unwrap();
+                let mut preset_style = y_octo::AHashMap::default();
+                preset_style.insert("fontFamily".into(), y_octo::Any::String("Serif".into()));
+                preset_style.insert("color".into(), y_octo::Any::String("#ff00aa".into()));
+                preset_style.insert("textAlign".into(), y_octo::Any::String("center".into()));
+                page.set_surface_element_field(
+                    &surf_id,
+                    "conn-ta",
+                    "labelStyle",
+                    y_octo::SessionValue::Any(y_octo::Any::Object(Box::new(preset_style))),
+                    3,
+                )
+                .unwrap();
+                v.snapshot = v
+                    .page()
+                    .and_then(|p| p.read_page_snapshot().ok())
+                    .map(Arc::new);
+                v.edgeless.authoring.painted_items =
+                    std::rc::Rc::from([blocksuite_editor::edgeless::SpatialItemInfo {
+                        id: "conn-ta".into(),
+                        kind: blocksuite_editor::edgeless::SpatialItemKind::Connector,
+                        shape_type: None,
+                        surface_id: Some(surf_id.clone()),
+                        rect: blocksuite_editor::edgeless::WorldRect::new(0.0, 0.0, 200.0, 40.0),
+                        rotate_deg: 0.0,
+                        index: "a0".into(),
+                        scale: 1.0,
+                        stroke_width: 2.0,
+                        polyline: vec![(0.0, 0.0), (200.0, 0.0)],
+                        frame_children: Vec::new(),
+                        group_children: Vec::new(),
+                        parent_group_id: None,
+                        title_pill_rect: None,
+                        locked: false,
+                        in_mindmap: false,
+                        is_mindmap_container: false,
+                    }]);
+                v.edgeless.authoring.selection = BTreeSet::from(["conn-ta".to_string()]);
+                v.apply_edgeless_element_action(
+                    EdgelessElementAction::SetTextAlign(TextAlign::Right),
+                    cx,
+                );
+
+                let snap = v.snapshot.as_deref().unwrap();
+                let (_, el) = crate::edgeless::find_surface_element(snap, "conn-ta").unwrap();
+                let SurfaceElementKind::Connector(conn) = &el.kind else {
+                    panic!("expected connector");
+                };
+                assert_eq!(conn.label_style.text_align, TextAlign::Right);
+                assert_eq!(el.props["labelStyle"]["fontFamily"], "Serif");
+                assert_eq!(el.props["labelStyle"]["color"], "#ff00aa");
+            });
+        });
     }
 }

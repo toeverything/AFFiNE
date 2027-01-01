@@ -40,11 +40,12 @@ impl PageDocSession {
             .map(|value| self.export_y_value(value))
             .transpose()?;
         if live.as_ref() == original {
+            let formatted = Self::try_format_xywh(xywh)?;
             self.set_surface_element_field(
                 surface,
                 id,
                 "xywh",
-                SessionValue::Any(Any::String(Self::format_xywh(xywh))),
+                SessionValue::Any(Any::String(formatted)),
                 now_ms,
             )?;
         }
@@ -333,10 +334,11 @@ impl PageDocSession {
         xywh: [f64; 4],
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        let formatted = Self::try_format_xywh(xywh)?;
         self.set_block_prop(
             block_id,
             "prop:xywh",
-            SessionValue::Any(Any::String(Self::format_xywh(xywh))),
+            SessionValue::Any(Any::String(formatted)),
             now_ms,
         )
     }
@@ -349,12 +351,13 @@ impl PageDocSession {
         xywh: [f64; 4],
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        let formatted = Self::try_format_xywh(xywh)?;
         self.single_map_set_undo_step(
             None,
             block_id,
             &super::block_target(block_id),
             "prop:xywh".to_string(),
-            SessionValue::Any(Any::String(Self::format_xywh(xywh))),
+            SessionValue::Any(Any::String(formatted)),
             now_ms,
         )
     }
@@ -383,12 +386,9 @@ impl PageDocSession {
             return Ok(None);
         }
         let mut seen_keys = BTreeSet::new();
+        let mut formatted_writes = Vec::with_capacity(writes.len());
         for &(surface_id, item_id, xywh) in writes {
-            if !xywh.iter().all(|v| v.is_finite()) {
-                return Err(DocError::InvalidState(format!(
-                    "non-finite xywh coordinate for {item_id}"
-                )));
-            }
+            formatted_writes.push(Self::try_format_xywh(xywh)?);
             if !seen_keys.insert((surface_id, item_id)) {
                 return Err(DocError::InvalidState(format!(
                     "duplicate batch xywh target {item_id}"
@@ -408,7 +408,7 @@ impl PageDocSession {
         let mut prepared: Vec<(TypeTarget, &'static str, String)> =
             Vec::with_capacity(writes.len());
         let mut needs_fallback = false;
-        for &(surface_id, item_id, xywh) in writes {
+        for (&(surface_id, item_id, _xywh), formatted) in writes.iter().zip(formatted_writes) {
             let (identity, field) = if let Some(sid) = surface_id {
                 let elements_target = match surface_maps.get(sid) {
                     Some(target) => target.clone(),
@@ -448,7 +448,7 @@ impl PageDocSession {
             ) {
                 needs_fallback = true;
             } else if !needs_fallback {
-                prepared.push((target, field, Self::format_xywh(xywh)));
+                prepared.push((target, field, formatted));
             }
         }
         if needs_fallback {
@@ -571,6 +571,11 @@ impl PageDocSession {
         rotate: f64,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        if !rotate.is_finite() {
+            return Err(DocError::InvalidState(format!(
+                "non-finite rotate angle for {block_id}"
+            )));
+        }
         self.set_block_prop(
             block_id,
             "prop:rotate",
@@ -587,6 +592,11 @@ impl PageDocSession {
         rotate: f64,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
+        if !rotate.is_finite() {
+            return Err(DocError::InvalidState(format!(
+                "non-finite rotate angle for {block_id}"
+            )));
+        }
         self.single_map_set_undo_step(
             None,
             block_id,

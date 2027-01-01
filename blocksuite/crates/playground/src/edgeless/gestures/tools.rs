@@ -48,6 +48,25 @@ pub(in crate::edgeless) fn write_item_delta(
     match item.kind {
         SpatialItemKind::Group => Ok(()),
         SpatialItemKind::Connector => {
+            for (_, end) in [
+                ("source", &item.connector_source),
+                ("target", &item.connector_target),
+            ] {
+                if let Some((None, Some([x, y]))) = end
+                    && (!(x + dx).is_finite() || !(y + dy).is_finite())
+                {
+                    return Err(blocksuite_playground_doc::DocError::InvalidState(
+                        "non-finite connector endpoint coordinate".into(),
+                    ));
+                }
+            }
+            if let Some([lx, ly, lw, lh]) = item.connector_label_xywh
+                && ![lx + dx, ly + dy, lw, lh].iter().all(|v| v.is_finite())
+            {
+                return Err(blocksuite_playground_doc::DocError::InvalidState(
+                    "non-finite connector label xywh".into(),
+                ));
+            }
             for (field, end) in [
                 ("source", &item.connector_source),
                 ("target", &item.connector_target),
@@ -75,15 +94,17 @@ pub(in crate::edgeless) fn write_item_delta(
             }
             Ok(())
         }
-        _ => page
-            .set_surface_element_field(
+        _ => {
+            let formatted = PageDocSession::try_format_xywh(xywh)?;
+            page.set_surface_element_field(
                 surface_id,
                 &item.id,
                 "xywh",
-                SessionValue::Any(Any::String(PageDocSession::format_xywh(xywh))),
+                SessionValue::Any(Any::String(formatted)),
                 now_ms,
             )
-            .map(drop),
+            .map(drop)
+        }
     }
 }
 
@@ -205,11 +226,12 @@ impl PlaygroundView {
                 .map(|((id, _), frame)| (id.clone(), frame))
                 .collect();
             for (id, xywh) in super::compute_relayout_xywh(&tree, &rects, &BTreeMap::new()) {
+                let formatted = PageDocSession::try_format_xywh(xywh)?;
                 page.set_surface_element_field(
                     &surface,
                     &id,
                     "xywh",
-                    SessionValue::Any(Any::String(PageDocSession::format_xywh(xywh))),
+                    SessionValue::Any(Any::String(formatted)),
                     now,
                 )?;
             }

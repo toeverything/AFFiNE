@@ -255,10 +255,17 @@ impl PlaygroundView {
         let Some(snapshot) = self.snapshot.clone() else {
             return false;
         };
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(&snapshot);
+        if lock_index.is_spatial_id_locked(&single.id) {
+            return false;
+        }
         let parent_map = collect_direct_parent_groups(&snapshot);
         let Some((group_sid, group_id)) = parent_map.get(&single.id).cloned() else {
             return false;
         };
+        if lock_index.is_spatial_id_locked(&group_id) {
+            return false;
+        }
         let grandparent = parent_map.get(&group_id).cloned();
         let gp_id_opt = grandparent.as_ref().map(|(_, gid)| gid.clone());
 

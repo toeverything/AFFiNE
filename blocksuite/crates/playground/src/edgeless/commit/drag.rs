@@ -218,11 +218,12 @@ impl PlaygroundView {
                         .ok()
                         .flatten()
                 } else if let Some(sid) = item.surface_id.as_deref() {
+                    let formatted = PageDocSession::try_format_xywh(xywh).ok()?;
                     page.set_surface_element_field_undo_step(
                         sid,
                         &item.id,
                         "xywh",
-                        SessionValue::Any(Any::String(PageDocSession::format_xywh(xywh))),
+                        SessionValue::Any(Any::String(formatted)),
                         now_ms,
                     )
                     .ok()

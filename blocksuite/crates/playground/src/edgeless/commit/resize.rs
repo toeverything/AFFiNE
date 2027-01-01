@@ -244,13 +244,12 @@ impl PlaygroundView {
                         } else if item.kind == SpatialItemKind::Group {
                             // Groups derive bounds from their children; never write synthetic xywh.
                         } else if let Some(surface_id) = &item.surface_id {
+                            let formatted = PageDocSession::try_format_xywh([nx, ny, nw, nh])?;
                             page.set_surface_element_field(
                                 surface_id,
                                 &item.id,
                                 "xywh",
-                                SessionValue::Any(Any::String(PageDocSession::format_xywh([
-                                    nx, ny, nw, nh,
-                                ]))),
+                                SessionValue::Any(Any::String(formatted)),
                                 now_ms,
                             )?;
                             if matches!(

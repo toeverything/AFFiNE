@@ -271,6 +271,16 @@ impl PlaygroundView {
         if items.len() < min_needed {
             return false;
         }
+        if items.iter().any(|i| {
+            !i.rect.x.is_finite()
+                || !i.rect.y.is_finite()
+                || !i.rect.w.is_finite()
+                || !i.rect.h.is_finite()
+                || !i.rect.right().is_finite()
+                || !i.rect.bottom().is_finite()
+        }) {
+            return false;
+        }
 
         let min_x = items.iter().map(|i| i.rect.x).fold(f32::INFINITY, f32::min);
         let max_r = items
@@ -370,6 +380,12 @@ impl PlaygroundView {
             }
         }
 
+        if updates
+            .iter()
+            .any(|(_, xywh, _)| !xywh.iter().all(|v| v.is_finite()))
+        {
+            return false;
+        }
         let now_ms = self.now_ms(cx) as u64;
         let writes = (op != AlignOp::AutoResize)
             .then(|| {
@@ -702,5 +718,95 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    #[test]
+    fn align_selection_rejects_non_finite_coordinates_without_mutation() {
+        use blocksuite_editor::edgeless::WorldRect;
+        use blocksuite_playground_doc::{
+            read::BlockContent,
+            schema::{BlockSpec, SurfaceElementSpec},
+        };
+        use ui::{AppContext, Application, HeadlessPlatform};
+
+        let app =
+            Application::with_platform(HeadlessPlatform::new(800, 600, 1.0)).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+        app.update(|cx| {
+            let view = cx.new(PlaygroundView::new);
+            view.update(cx, |v, cx| {
+                let page = v.page_mut().unwrap();
+                let root_id = page.read_page_snapshot().unwrap().root.unwrap().id;
+                let snap = page.read_page_snapshot().unwrap();
+                let surf_id = snap
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .children
+                    .iter()
+                    .find(|n| matches!(n.content, BlockContent::Surface { .. }))
+                    .map(|n| n.id.clone())
+                    .unwrap_or_else(|| {
+                        page.add_block("surf-al", BlockSpec::Surface, Some(&root_id), None, 1)
+                            .unwrap();
+                        "surf-al".into()
+                    });
+                for (id, x) in [("a", 0), ("b", 200)] {
+                    page.add_surface_element(
+                        &surf_id,
+                        id,
+                        "a0",
+                        SurfaceElementSpec::Shape {
+                            shape_type: "rect".into(),
+                            xywh: format!("[{x},10,100,80]"),
+                            seed: 1,
+                            filled: true,
+                            text: None,
+                        },
+                        2,
+                    )
+                    .unwrap();
+                }
+                v.snapshot = v
+                    .page()
+                    .and_then(|p| p.read_page_snapshot().ok())
+                    .map(std::sync::Arc::new);
+                let sv_before = v.page().unwrap().encode_state_vector_v1().unwrap();
+                let make_item = |id: &str, x: f32| super::SpatialItemInfo {
+                    id: id.into(),
+                    kind: SpatialItemKind::Shape,
+                    shape_type: None,
+                    surface_id: Some(surf_id.clone()),
+                    rect: WorldRect::new(x, 10.0, 100.0, 80.0),
+                    rotate_deg: 0.0,
+                    index: "a0".into(),
+                    scale: 1.0,
+                    stroke_width: 2.0,
+                    polyline: Vec::new(),
+                    frame_children: Vec::new(),
+                    group_children: Vec::new(),
+                    parent_group_id: None,
+                    title_pill_rect: None,
+                    locked: false,
+                    in_mindmap: false,
+                    is_mindmap_container: false,
+                };
+                v.edgeless.authoring.painted_items =
+                    std::rc::Rc::from([make_item("a", f32::NAN), make_item("b", 200.0)]);
+                v.edgeless.authoring.selection =
+                    std::collections::BTreeSet::from(["a".to_string(), "b".to_string()]);
+                for op in [AlignOp::Left, AlignOp::Top] {
+                    assert!(
+                        !v.edgeless_align_selection(op, cx),
+                        "non-finite alignment ({op:?}) must be rejected without mutating CRDT"
+                    );
+                }
+                assert_eq!(
+                    v.page().unwrap().encode_state_vector_v1().unwrap(),
+                    sv_before
+                );
+            });
+        });
     }
 }

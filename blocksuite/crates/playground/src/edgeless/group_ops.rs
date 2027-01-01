@@ -360,15 +360,16 @@ impl PlaygroundView {
             return false;
         };
         let direct_parent_group = super::ungroup_ops::collect_direct_parent_groups(snapshot);
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(snapshot);
         let group_ids: Vec<String> = self
             .edgeless
             .authoring
             .selection
             .iter()
             .filter(|id| {
-                super::find_surface_element(snapshot, id).is_some_and(|(_, el)| {
-                    !el.locked_by_self && matches!(el.kind, SurfaceElementKind::Group { .. })
-                })
+                !lock_index.is_spatial_id_locked(id)
+                    && super::find_surface_element(snapshot, id)
+                        .is_some_and(|(_, el)| matches!(el.kind, SurfaceElementKind::Group { .. }))
             })
             .cloned()
             .collect();
@@ -462,7 +463,16 @@ impl PlaygroundView {
             })
             .unwrap_or_default();
 
-        let expanded_ids = self.expand_selection_with_containers(targets);
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(snapshot);
+        // Reject any target (Frame, Group, or item) whose recursive snapshot deletion closure
+        // touches a locked node so unlocked wrappers (e.g. unlocked Frame -> unlocked Group Q ->
+        // shared Group C locked via P) can never cascade-delete locked descendants.
+        let safe_targets: BTreeSet<String> = targets
+            .iter()
+            .filter(|id| !lock_index.target_closure_has_locked(id))
+            .cloned()
+            .collect();
+        let expanded_ids = self.expand_selection_with_containers(&safe_targets);
         let selected: Vec<SpatialItemInfo> = self
             .edgeless
             .authoring
@@ -485,7 +495,7 @@ impl PlaygroundView {
         let mut block_ids: Vec<String> = Vec::new();
         let mut surface_elements: Vec<(String, String)> = Vec::new();
         for item in &selected {
-            if item.locked {
+            if item.locked || lock_index.target_closure_has_locked(&item.id) {
                 continue;
             }
             if root_id.as_deref() == Some(item.id.as_str()) {
@@ -1067,5 +1077,365 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    #[test]
+    fn ungroup_rejects_child_group_inside_locked_ancestor_group() {
+        use std::collections::BTreeSet;
+
+        use blocksuite_playground_doc::{
+            read::BlockContent,
+            schema::{BlockSpec, SurfaceElementSpec},
+        };
+        use ui::{AppContext, Application, HeadlessPlatform};
+        use y_octo::{Any, SessionValue};
+
+        use crate::PlaygroundView;
+
+        let app =
+            Application::with_platform(HeadlessPlatform::new(800, 600, 1.0)).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+        app.update(|cx| {
+            let view = cx.new(PlaygroundView::new);
+            view.update(cx, |v, cx| {
+                let page = v.page_mut().unwrap();
+                let root_id = page.read_page_snapshot().unwrap().root.unwrap().id;
+                let snap = page.read_page_snapshot().unwrap();
+                let surf_id = snap
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .children
+                    .iter()
+                    .find(|n| matches!(n.content, BlockContent::Surface { .. }))
+                    .map(|n| n.id.clone())
+                    .unwrap_or_else(|| {
+                        page.add_block("surf-ug", BlockSpec::Surface, Some(&root_id), None, 1)
+                            .unwrap();
+                        "surf-ug".into()
+                    });
+                page.add_surface_element(
+                    &surf_id,
+                    "s-child",
+                    "a0",
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: "[0,0,80,80]".into(),
+                        seed: 1,
+                        filled: true,
+                        text: None,
+                    },
+                    2,
+                )
+                .unwrap();
+                page.add_surface_element(
+                    &surf_id,
+                    "g-inner",
+                    "a1",
+                    SurfaceElementSpec::Group {
+                        seed: 2,
+                        title: "Inner".into(),
+                        children: vec!["s-child".into()],
+                    },
+                    3,
+                )
+                .unwrap();
+                page.add_surface_element(
+                    &surf_id,
+                    "g-outer",
+                    "a2",
+                    SurfaceElementSpec::Group {
+                        seed: 3,
+                        title: "Outer".into(),
+                        children: vec!["g-inner".into()],
+                    },
+                    4,
+                )
+                .unwrap();
+                page.set_surface_element_field(
+                    &surf_id,
+                    "g-outer",
+                    "lockedBySelf",
+                    SessionValue::Any(Any::True),
+                    5,
+                )
+                .unwrap();
+                v.snapshot = v
+                    .page()
+                    .and_then(|p| p.read_page_snapshot().ok())
+                    .map(std::sync::Arc::new);
+
+                v.edgeless.authoring.selection = BTreeSet::from(["g-inner".to_string()]);
+                assert!(
+                    !v.edgeless_ungroup_selection(cx),
+                    "unlocked child group inside locked ancestor group must not ungroup"
+                );
+                assert!(
+                    crate::edgeless::find_surface_element(
+                        v.snapshot.as_deref().unwrap(),
+                        "g-inner"
+                    )
+                    .is_some()
+                );
+
+                // Unlock outer group -> inner group can now ungroup cleanly.
+                v.page_mut()
+                    .unwrap()
+                    .set_surface_element_field(
+                        &surf_id,
+                        "g-outer",
+                        "lockedBySelf",
+                        SessionValue::Any(Any::False),
+                        6,
+                    )
+                    .unwrap();
+                v.snapshot = v
+                    .page()
+                    .and_then(|p| p.read_page_snapshot().ok())
+                    .map(std::sync::Arc::new);
+                assert!(v.edgeless_ungroup_selection(cx));
+                assert!(
+                    crate::edgeless::find_surface_element(
+                        v.snapshot.as_deref().unwrap(),
+                        "g-inner"
+                    )
+                    .is_none()
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn shared_child_under_locked_and_unlocked_groups_is_protected_in_both_orders_and_frame_delete_preserves_locked_group()
+     {
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        use blocksuite_editor::edgeless::{SpatialItemInfo, SpatialItemKind, WorldRect};
+        use blocksuite_playground_doc::{
+            read::BlockContent,
+            schema::{BlockSpec, SurfaceElementSpec},
+        };
+        use ui::{AppContext, Application, HeadlessPlatform};
+        use y_octo::{Any, SessionValue};
+
+        use crate::PlaygroundView;
+
+        for locked_first in [true, false] {
+            let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+                .run_embedded(|cx| {
+                    crate::register_bundled_fonts(cx).unwrap();
+                });
+            app.update(|cx| {
+                let view = cx.new(PlaygroundView::new);
+                view.update(cx, |v, cx| {
+                    let page = v.page_mut().unwrap();
+                    let root_id = page.read_page_snapshot().unwrap().root.unwrap().id;
+                    let snap = page.read_page_snapshot().unwrap();
+                    let surf_id = snap
+                        .root
+                        .as_ref()
+                        .unwrap()
+                        .children
+                        .iter()
+                        .find(|n| matches!(n.content, BlockContent::Surface { .. }))
+                        .map(|n| n.id.clone())
+                        .unwrap_or_else(|| {
+                            page.add_block("surf-sh", BlockSpec::Surface, Some(&root_id), None, 1)
+                                .unwrap();
+                            "surf-sh".into()
+                        });
+                    page.add_surface_element(
+                        &surf_id,
+                        "s-shared",
+                        "a0",
+                        SurfaceElementSpec::Shape {
+                            shape_type: "rect".into(),
+                            xywh: "[0,0,80,80]".into(),
+                            seed: 1,
+                            filled: true,
+                            text: None,
+                        },
+                        2,
+                    )
+                    .unwrap();
+                    page.add_surface_element(
+                        &surf_id,
+                        "g-child",
+                        "a1",
+                        SurfaceElementSpec::Group {
+                            seed: 2,
+                            title: "Child".into(),
+                            children: vec!["s-shared".into()],
+                        },
+                        3,
+                    )
+                    .unwrap();
+                    let order = if locked_first {
+                        [("g-locked", true), ("g-unlocked", false)]
+                    } else {
+                        [("g-unlocked", false), ("g-locked", true)]
+                    };
+                    for (idx, (gid, lock)) in order.into_iter().enumerate() {
+                        page.add_surface_element(
+                            &surf_id,
+                            gid,
+                            &format!("a{}", idx + 2),
+                            SurfaceElementSpec::Group {
+                                seed: idx as i32 + 3,
+                                title: gid.into(),
+                                children: vec!["g-child".into()],
+                            },
+                            4 + idx as u64,
+                        )
+                        .unwrap();
+                        if lock {
+                            page.set_surface_element_field(
+                                &surf_id,
+                                gid,
+                                "lockedBySelf",
+                                SessionValue::Any(Any::True),
+                                10,
+                            )
+                            .unwrap();
+                        }
+                    }
+                    page.add_frame_with_children(
+                        Some(&surf_id),
+                        "frame-open",
+                        "Frame",
+                        "a9",
+                        [0.0, 0.0, 300.0, 300.0],
+                        &["g-locked", "g-child", "s-shared"],
+                        11,
+                    )
+                    .unwrap();
+                    page.add_frame_with_children(
+                        Some(&surf_id),
+                        "frame-via-unlocked-group",
+                        "FrameViaQ",
+                        "aa",
+                        [0.0, 0.0, 300.0, 300.0],
+                        &["g-unlocked"],
+                        12,
+                    )
+                    .unwrap();
+                    v.snapshot = v
+                        .page()
+                        .and_then(|p| p.read_page_snapshot().ok())
+                        .map(Arc::new);
+
+                    v.edgeless.authoring.selection = BTreeSet::from(["g-child".to_string()]);
+                    assert!(
+                        !v.edgeless_ungroup_selection(cx),
+                        "shared child under locked group must not ungroup (locked_first={locked_first})"
+                    );
+                    let lock_index = crate::editor_session::SnapshotLockIndex::new(
+                        v.snapshot.as_deref().unwrap(),
+                    );
+                    assert!(lock_index.is_spatial_id_locked("g-child"));
+                    assert!(lock_index.is_spatial_id_locked("s-shared"));
+                    assert!(lock_index.target_closure_has_locked("g-unlocked"));
+                    assert!(lock_index.target_closure_has_locked("frame-via-unlocked-group"));
+
+                    let make = |id: &str,
+                                kind: SpatialItemKind,
+                                surface_id: Option<String>,
+                                frame_children: Vec<String>,
+                                group_children: Vec<String>| SpatialItemInfo {
+                        id: id.into(),
+                        kind,
+                        shape_type: None,
+                        surface_id,
+                        rect: WorldRect::new(0.0, 0.0, 100.0, 100.0),
+                        rotate_deg: 0.0,
+                        index: "a0".into(),
+                        scale: 1.0,
+                        stroke_width: 2.0,
+                        polyline: Vec::new(),
+                        frame_children,
+                        group_children,
+                        parent_group_id: None,
+                        title_pill_rect: None,
+                        locked: false,
+                        in_mindmap: false,
+                        is_mindmap_container: false,
+                    };
+                    v.edgeless.authoring.painted_items = std::rc::Rc::from([
+                        make(
+                            "frame-open",
+                            SpatialItemKind::Frame,
+                            None,
+                            vec!["g-locked".into(), "g-child".into(), "s-shared".into()],
+                            Vec::new(),
+                        ),
+                        make(
+                            "frame-via-unlocked-group",
+                            SpatialItemKind::Frame,
+                            None,
+                            vec!["g-unlocked".into()],
+                            Vec::new(),
+                        ),
+                        make(
+                            "g-locked",
+                            SpatialItemKind::Group,
+                            Some(surf_id.clone()),
+                            Vec::new(),
+                            vec!["g-child".into()],
+                        ),
+                        make(
+                            "g-unlocked",
+                            SpatialItemKind::Group,
+                            Some(surf_id.clone()),
+                            Vec::new(),
+                            vec!["g-child".into()],
+                        ),
+                        make(
+                            "g-child",
+                            SpatialItemKind::Group,
+                            Some(surf_id.clone()),
+                            Vec::new(),
+                            vec!["s-shared".into()],
+                        ),
+                        make(
+                            "s-shared",
+                            SpatialItemKind::Shape,
+                            Some(surf_id.clone()),
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                    ]);
+                    v.edgeless_delete_ids(
+                        &BTreeSet::from(["frame-via-unlocked-group".to_string()]),
+                        cx,
+                    );
+                    let snap = v.snapshot.as_deref().unwrap();
+                    assert!(
+                        crate::edgeless::find_surface_element(snap, "g-unlocked").is_some(),
+                        "unlocked group wrapping shared locked child must survive (locked_first={locked_first})"
+                    );
+                    assert!(
+                        crate::edgeless::find_surface_element(snap, "g-child").is_some(),
+                        "shared child group must survive erasing unlocked frame -> unlocked group (locked_first={locked_first})"
+                    );
+                    assert!(
+                        crate::edgeless::find_surface_element(snap, "s-shared").is_some(),
+                        "shape inside shared locked child must survive (locked_first={locked_first})"
+                    );
+
+                    v.edgeless_delete_ids(&BTreeSet::from(["frame-open".to_string()]), cx);
+                    let snap = v.snapshot.as_deref().unwrap();
+                    assert!(
+                        crate::edgeless::find_surface_element(snap, "g-locked").is_some(),
+                        "locked group inside erased unlocked frame must survive"
+                    );
+                    assert!(
+                        crate::edgeless::find_surface_element(snap, "s-shared").is_some(),
+                        "shape inside locked group inside erased unlocked frame must survive"
+                    );
+                });
+            });
+        }
     }
 }

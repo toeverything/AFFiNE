@@ -395,25 +395,16 @@ impl PlaygroundView {
                 return true;
             }
             "z" if cmd => {
-                let commit = self.page_mut().ok().and_then(|page| {
-                    if m.shift {
-                        page.redo().ok().flatten()
-                    } else {
-                        page.undo().ok().flatten()
-                    }
-                });
-                if let Some(commit) = commit {
-                    self.did_edgeless_doc_commit(commit, cx);
+                self.edgeless.pending_surface_geom_patch = None;
+                if let Err(err) = self.history(m.shift, window, cx) {
+                    eprintln!("edgeless history: {err}");
                 }
                 return true;
             }
             "y" if cmd && !m.shift => {
-                let commit = self
-                    .page_mut()
-                    .ok()
-                    .and_then(|page| page.redo().ok().flatten());
-                if let Some(commit) = commit {
-                    self.did_edgeless_doc_commit(commit, cx);
+                self.edgeless.pending_surface_geom_patch = None;
+                if let Err(err) = self.history(true, window, cx) {
+                    eprintln!("edgeless history: {err}");
                 }
                 return true;
             }
@@ -577,5 +568,114 @@ impl PlaygroundView {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{BlockSpec, SurfaceElementSpec},
+    };
+    use ui::{
+        AppContext, Application, Bounds, HeadlessPlatform, KeyDownEvent, Keystroke, Modifiers,
+        WindowBounds, WindowOptions, point, px, size,
+    };
+
+    use crate::{PlaygroundMode, PlaygroundView};
+
+    #[test]
+    fn edgeless_mod_z_routes_through_history_clearing_typing_and_undoing_surface_edit() {
+        let app =
+            Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0)).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+        let win = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(PlaygroundView::new),
+            )
+            .unwrap()
+        });
+
+        let mod_z = |shift: bool| KeyDownEvent {
+            keystroke: Keystroke {
+                key: "z".into(),
+                modifiers: Modifiers {
+                    platform: cfg!(target_os = "macos"),
+                    control: !cfg!(target_os = "macos"),
+                    shift,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.mode = PlaygroundMode::Edgeless;
+                let page = v.page_mut().unwrap();
+                let root_id = page.read_page_snapshot().unwrap().root.unwrap().id;
+                let snap = page.read_page_snapshot().unwrap();
+                let surf_id = snap
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .children
+                    .iter()
+                    .find(|n| matches!(n.content, BlockContent::Surface { .. }))
+                    .map(|n| n.id.clone())
+                    .unwrap_or_else(|| {
+                        page.add_block("surf-hz", BlockSpec::Surface, Some(&root_id), None, 1)
+                            .unwrap();
+                        "surf-hz".into()
+                    });
+                page.clear_undo_history().unwrap();
+                page.add_surface_element(
+                    &surf_id,
+                    "s-undo",
+                    "a0",
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: "[0,0,100,100]".into(),
+                        seed: 1,
+                        filled: true,
+                        text: None,
+                    },
+                    10,
+                )
+                .unwrap();
+                v.snapshot = v
+                    .page()
+                    .and_then(|p| p.read_page_snapshot().ok())
+                    .map(std::sync::Arc::new);
+                v.editor.last_typing = Some(10);
+
+                assert!(v.edgeless_key_down(&mod_z(false), w, cx));
+                assert!(
+                    v.editor.last_typing.is_none(),
+                    "Edgeless Mod+Z must go through PlaygroundView::history and clear last_typing"
+                );
+                assert!(
+                    crate::edgeless::find_surface_element(v.snapshot.as_deref().unwrap(), "s-undo")
+                        .is_none()
+                );
+
+                assert!(v.edgeless_key_down(&mod_z(true), w, cx));
+                assert!(
+                    crate::edgeless::find_surface_element(v.snapshot.as_deref().unwrap(), "s-undo")
+                        .is_some()
+                );
+            })
+            .unwrap()
+        });
     }
 }

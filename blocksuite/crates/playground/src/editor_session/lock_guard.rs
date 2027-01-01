@@ -1,7 +1,7 @@
 //! Single-source locked-subtree and write-block predicates for `editor_session` and
 //! `database_authoring`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, SurfaceElementKind};
 
@@ -15,14 +15,17 @@ fn node_locked_by_self(node: &BlockNode) -> bool {
         .unwrap_or(false)
 }
 
-/// Reusable, zero-allocation (when no locked Surface Group exists) lock index over a
+/// Reusable, zero-allocation (when no locked Surface element or Group exists) lock index over a
 /// [`PageSnapshot`]. Uses [`PageSnapshot::parent_of`] (O(1) per hop) instead of scanning the
-/// document tree, so hot-path typing and 10k-block documents stay O(depth).
+/// document tree, so hot-path typing, eraser sweeps, and 10k-block documents stay O(1)/O(depth).
 pub(crate) struct SnapshotLockIndex<'a> {
     snap: &'a PageSnapshot,
-    /// Built lazily only when a top-level `affine:surface` contains at least one locked
-    /// `SurfaceElementKind::Group`. `None` for 99.9% of documents -> 0 heap allocations.
-    group_parents: Option<HashMap<&'a str, (&'a str, bool)>>,
+    /// Built lazily only when a top-level `affine:surface` contains at least one locked element
+    /// or locked `SurfaceElementKind::Group`. Contains all directly locked surface element IDs,
+    /// all locked Group IDs, and every descendant reachable top-down from locked Groups
+    /// (order-independent for shared children, cycle-safe). `None` when no surface element is
+    /// locked -> 0 heap allocations.
+    locked_spatial_ids: Option<HashSet<&'a str>>,
 }
 
 impl<'a> SnapshotLockIndex<'a> {
@@ -30,63 +33,105 @@ impl<'a> SnapshotLockIndex<'a> {
         let Some(root) = snap.root.as_ref() else {
             return Self {
                 snap,
-                group_parents: None,
+                locked_spatial_ids: None,
             };
         };
-        let has_locked_group = root.children.iter().any(|child| {
+        let mut locked_spatial: Option<HashSet<&'a str>> = None;
+        let mut locked_group_roots: Vec<&'a str> = Vec::new();
+        for child in &root.children {
             let BlockContent::Surface { elements, .. } = &child.content else {
-                return false;
+                continue;
             };
-            elements
-                .iter()
-                .any(|el| el.locked_by_self && matches!(el.kind, SurfaceElementKind::Group { .. }))
-        });
-        let group_parents = if has_locked_group {
-            let mut map = HashMap::new();
+            for el in elements {
+                if el.locked_by_self {
+                    locked_spatial
+                        .get_or_insert_with(HashSet::new)
+                        .insert(el.id.as_str());
+                    if matches!(el.kind, SurfaceElementKind::Group { .. }) {
+                        locked_group_roots.push(el.id.as_str());
+                    }
+                }
+            }
+        }
+        if !locked_group_roots.is_empty() {
+            let mut group_children: HashMap<&'a str, &'a [String]> = HashMap::new();
             for child in &root.children {
                 let BlockContent::Surface { elements, .. } = &child.content else {
                     continue;
                 };
                 for el in elements {
                     if let SurfaceElementKind::Group { children, .. } = &el.kind {
-                        for cid in children {
-                            map.insert(cid.as_str(), (el.id.as_str(), el.locked_by_self));
+                        group_children.insert(el.id.as_str(), children.as_slice());
+                    }
+                }
+            }
+            let protected = locked_spatial.get_or_insert_with(HashSet::new);
+            let mut queue: VecDeque<&'a str> = locked_group_roots.into_iter().collect();
+            while let Some(cur) = queue.pop_front() {
+                if let Some(children) = group_children.get(cur) {
+                    for cid in *children {
+                        if protected.insert(cid.as_str()) {
+                            queue.push_back(cid.as_str());
                         }
                     }
                 }
             }
-            Some(map)
-        } else {
-            None
-        };
+        }
         Self {
             snap,
-            group_parents,
+            locked_spatial_ids: locked_spatial,
         }
     }
 
     pub(crate) fn node_or_group_is_locked(&self, block_id: &str) -> bool {
-        if self.snap.block(block_id).is_some_and(node_locked_by_self) {
+        self.is_spatial_id_locked(block_id)
+    }
+
+    /// O(1) check: true when spatial item `id` (block or surface element) is directly locked or
+    /// reachable under any locked Surface Group (order-independent and cycle-safe).
+    pub(crate) fn is_spatial_id_locked(&self, id: &str) -> bool {
+        if self.snap.block(id).is_some_and(node_locked_by_self) {
             return true;
         }
-        let Some(group_parents) = self.group_parents.as_ref() else {
-            return false;
-        };
-        let mut cur = block_id;
-        let mut steps = 0usize;
-        let mut visited: Option<HashSet<&'a str>> = None;
-        while let Some(&(gid, locked)) = group_parents.get(cur) {
-            if locked {
+        self.locked_spatial_ids
+            .as_ref()
+            .is_some_and(|set| set.contains(id))
+    }
+
+    /// True when `root_id` itself or any node in its recursive deletion closure (walking
+    /// `Frame.prop:childElementIds` and `Group.children` on the snapshot, cycle-safe) is locked.
+    pub(crate) fn target_closure_has_locked(&self, root_id: &str) -> bool {
+        if self.is_spatial_id_locked(root_id) {
+            return true;
+        }
+        let mut visited: HashSet<&str> = HashSet::from([root_id]);
+        let mut queue: VecDeque<&str> = VecDeque::from([root_id]);
+        while let Some(cur) = queue.pop_front() {
+            if self.is_spatial_id_locked(cur) {
                 return true;
             }
-            steps += 1;
-            if steps > 4 {
-                let set = visited.get_or_insert_with(HashSet::new);
-                if !set.insert(gid) {
-                    return false;
+            if let Some(node) = self.snap.block(cur)
+                && matches!(node.content, BlockContent::Frame { .. })
+                && let Some(children) = node
+                    .props
+                    .get("prop:childElementIds")
+                    .and_then(serde_json::Value::as_object)
+            {
+                for cid in children.keys() {
+                    if visited.insert(cid.as_str()) {
+                        queue.push_back(cid.as_str());
+                    }
                 }
             }
-            cur = gid;
+            if let Some((_, el)) = crate::edgeless::find_surface_element(self.snap, cur)
+                && let SurfaceElementKind::Group { children, .. } = &el.kind
+            {
+                for cid in children {
+                    if visited.insert(cid.as_str()) {
+                        queue.push_back(cid.as_str());
+                    }
+                }
+            }
         }
         false
     }

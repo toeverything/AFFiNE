@@ -410,8 +410,17 @@ impl PlaygroundView {
                 targets,
             }) => {
                 let prev = trail_world.last().copied().unwrap_or((wx, wy));
+                let lock_index = self
+                    .snapshot
+                    .as_deref()
+                    .map(crate::editor_session::SnapshotLockIndex::new);
                 for item in self.edgeless.authoring.painted_items.iter() {
-                    if !targets.contains(&item.id) && eraser_step_hits(item, prev, (wx, wy)) {
+                    if eraser_step_hits(item, prev, (wx, wy))
+                        && !targets.contains(&item.id)
+                        && !lock_index
+                            .as_ref()
+                            .is_some_and(|idx| idx.is_spatial_id_locked(&item.id))
+                    {
                         targets.push(item.id.clone());
                     }
                 }
@@ -771,5 +780,181 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    #[test]
+    fn eraser_gesture_skips_nested_locked_group_and_deletes_unlocked_sibling() {
+        use std::sync::Arc;
+
+        use blocksuite_editor::edgeless::{SpatialItemInfo, SpatialItemKind, WorldRect};
+        use blocksuite_playground_doc::{
+            read::BlockContent,
+            schema::{BlockSpec, SurfaceElementSpec},
+        };
+        use ui::{
+            AppContext, Application, Bounds, HeadlessPlatform, Modifiers, MouseButton,
+            MouseMoveEvent, WindowBounds, WindowOptions, point, px, size,
+        };
+        use y_octo::{Any, SessionValue};
+
+        use crate::{
+            PlaygroundMode, PlaygroundView,
+            edgeless::{EdgelessGesture, EdgelessTool},
+        };
+
+        let app =
+            Application::with_platform(HeadlessPlatform::new(1280, 800, 1.0)).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+        let win = app.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(PlaygroundView::new),
+            )
+            .unwrap()
+        });
+
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.mode = PlaygroundMode::Edgeless;
+                let page = v.page_mut().unwrap();
+                let root_id = page.read_page_snapshot().unwrap().root.unwrap().id;
+                let snap = page.read_page_snapshot().unwrap();
+                let surf_id = snap
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .children
+                    .iter()
+                    .find(|n| matches!(n.content, BlockContent::Surface { .. }))
+                    .map(|n| n.id.clone())
+                    .unwrap_or_else(|| {
+                        page.add_block("surf-er", BlockSpec::Surface, Some(&root_id), None, 1)
+                            .unwrap();
+                        "surf-er".into()
+                    });
+                for (id, x) in [("s-locked-grp", 100), ("s-open", 240)] {
+                    page.add_surface_element(
+                        &surf_id,
+                        id,
+                        "a0",
+                        SurfaceElementSpec::Shape {
+                            shape_type: "rect".into(),
+                            xywh: format!("[{x},100,80,80]"),
+                            seed: 1,
+                            filled: true,
+                            text: None,
+                        },
+                        2,
+                    )
+                    .unwrap();
+                }
+                page.add_surface_element(
+                    &surf_id,
+                    "g-inner",
+                    "a1",
+                    SurfaceElementSpec::Group {
+                        seed: 2,
+                        title: "Inner".into(),
+                        children: vec!["s-locked-grp".into()],
+                    },
+                    3,
+                )
+                .unwrap();
+                page.add_surface_element(
+                    &surf_id,
+                    "g-outer",
+                    "a2",
+                    SurfaceElementSpec::Group {
+                        seed: 3,
+                        title: "Outer".into(),
+                        children: vec!["g-inner".into()],
+                    },
+                    4,
+                )
+                .unwrap();
+                page.set_surface_element_field(
+                    &surf_id,
+                    "g-outer",
+                    "lockedBySelf",
+                    SessionValue::Any(Any::True),
+                    5,
+                )
+                .unwrap();
+                v.snapshot = v
+                    .page()
+                    .and_then(|p| p.read_page_snapshot().ok())
+                    .map(Arc::new);
+
+                let make = |id: &str, x: f32| SpatialItemInfo {
+                    id: id.into(),
+                    kind: SpatialItemKind::Shape,
+                    shape_type: Some(blocksuite_playground_doc::read::ShapeType::Rect),
+                    surface_id: Some(surf_id.clone()),
+                    rect: WorldRect::new(x, 100.0, 80.0, 80.0),
+                    rotate_deg: 0.0,
+                    index: "a0".into(),
+                    scale: 1.0,
+                    stroke_width: 2.0,
+                    polyline: Vec::new(),
+                    frame_children: Vec::new(),
+                    group_children: Vec::new(),
+                    parent_group_id: None,
+                    title_pill_rect: None,
+                    locked: false,
+                    in_mindmap: false,
+                    is_mindmap_container: false,
+                };
+                v.edgeless.authoring.painted_items =
+                    std::rc::Rc::from([make("s-locked-grp", 100.0), make("s-open", 240.0)]);
+                v.edgeless.camera.pan_x = 0.0;
+                v.edgeless.camera.pan_y = 0.0;
+                v.edgeless.camera.zoom = 1.0;
+                v.edgeless.authoring.tool = EdgelessTool::Eraser;
+                v.edgeless.authoring.gesture = Some(EdgelessGesture::Erase {
+                    trail_world: vec![(80.0, 140.0)],
+                    targets: Vec::new(),
+                });
+
+                // Sweep across both `s-locked-grp` (x=100..180) and `s-open` (x=240..320).
+                let (vp_origin, _) = v.canvas_rect(w);
+                let end_screen = v
+                    .edgeless
+                    .camera
+                    .world_to_screen(point(px(360.0), px(140.0)), vp_origin);
+                v.on_edgeless_pointer_move(
+                    &MouseMoveEvent {
+                        position: end_screen,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    },
+                    w,
+                    cx,
+                );
+                let targets = match v.edgeless.authoring.gesture.take() {
+                    Some(EdgelessGesture::Erase { targets, .. }) => targets,
+                    _ => panic!("expected Erase gesture"),
+                };
+                assert!(
+                    !targets.contains(&"s-locked-grp".to_string()),
+                    "eraser must not target item inside nested locked group"
+                );
+                assert!(
+                    targets.contains(&"s-open".to_string()),
+                    "eraser must hit unlocked sibling"
+                );
+                v.edgeless_commit_erase(targets, cx);
+                let snap = v.snapshot.as_deref().unwrap();
+                assert!(crate::edgeless::find_surface_element(snap, "s-locked-grp").is_some());
+                assert!(crate::edgeless::find_surface_element(snap, "s-open").is_none());
+            })
+            .unwrap()
+        });
     }
 }
