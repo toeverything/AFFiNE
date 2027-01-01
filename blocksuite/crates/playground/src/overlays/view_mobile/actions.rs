@@ -4,10 +4,12 @@
 //! scheduler-clock date formatting.
 
 use blocksuite_editor::i18n::Key;
+#[cfg(test)]
+use blocksuite_playground_doc::read::BlockNode;
 use blocksuite_playground_doc::{
     DocError, DocResult,
-    read::{BlockContent, BlockNode},
-    schema::{BlockSpec, ListType, ParagraphType},
+    read::BlockContent,
+    schema::{BlockSpec, ParagraphType},
 };
 use ui::{Context, Window};
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
@@ -73,97 +75,6 @@ pub(super) fn format_keyboard_toolbar_local_date(
             let mm = (sec_of_day % 3_600) / 60;
             format!("{m:02}-{d:02} {hh:02}:{mm:02}")
         }
-    }
-}
-
-fn clone_block_spec(node: &BlockNode) -> BlockSpec {
-    match &node.content {
-        BlockContent::Paragraph { kind, .. } => BlockSpec::Paragraph {
-            paragraph_type: *kind,
-            text: String::new(),
-        },
-        BlockContent::List {
-            kind,
-            checked,
-            order,
-            ..
-        } => BlockSpec::List {
-            list_type: *kind,
-            text: String::new(),
-            checked: *checked,
-            order: order.and_then(|v| i32::try_from(v).ok()),
-        },
-        BlockContent::Code {
-            language, caption, ..
-        } => BlockSpec::Code {
-            text: String::new(),
-            language: (!language.is_empty()).then(|| language.clone()),
-            caption: caption.clone(),
-        },
-        BlockContent::Divider => BlockSpec::Divider,
-        BlockContent::Latex { latex } => BlockSpec::Latex {
-            latex: latex.clone(),
-        },
-        BlockContent::Callout {
-            icon,
-            background_color,
-            ..
-        } => BlockSpec::Callout {
-            icon: icon.clone(),
-            background_color: background_color.clone(),
-        },
-        BlockContent::Image {
-            source_id,
-            caption,
-            width,
-            height,
-            ..
-        } => BlockSpec::SizedImage {
-            source_id: source_id.clone(),
-            caption: caption.clone(),
-            width: width.unwrap_or(320.0),
-            height: height.unwrap_or(180.0),
-            xywh: None,
-            size: node
-                .props
-                .get("prop:size")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(0),
-        },
-        BlockContent::Bookmark {
-            url,
-            title,
-            description,
-            ..
-        } => BlockSpec::Bookmark {
-            url: url.clone(),
-            title: title.clone(),
-            description: description.clone(),
-        },
-        BlockContent::Table(table) => {
-            let rows = table
-                .rows
-                .iter()
-                .map(|r| {
-                    table
-                        .columns
-                        .iter()
-                        .map(|c| {
-                            table
-                                .cells
-                                .get(&(r.row_id.clone(), c.column_id.clone()))
-                                .map(|cell| cell.text.plain.clone())
-                                .unwrap_or_default()
-                        })
-                        .collect()
-                })
-                .collect();
-            BlockSpec::Table { rows }
-        }
-        _ => BlockSpec::Paragraph {
-            paragraph_type: ParagraphType::Text,
-            text: String::new(),
-        },
     }
 }
 
@@ -346,76 +257,46 @@ impl PlaygroundView {
         }
     }
 
-    /// Clone the currently focused block directly below it as one undoable `structural_edit`.
+    /// Deep-clone the currently focused block (including full subtree, rich text, table cells,
+    /// and all block types/props) directly below it in one undo step, matching `0.27.5`
+    /// `duplicate-selected-model.ts:42-51`.
     pub(super) fn duplicate_current_block(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.active_mode_readonly() {
+            return Ok(());
+        }
+        if self.editor.preedit.is_some() {
+            self.commit_active_preedit(window, cx);
+        }
         let Some(sel) = self.editor.selection.clone() else {
             return Ok(());
         };
         let block_id = sel.focus.block_id.clone();
-        let snapshot = self
-            .snapshot
-            .clone()
-            .ok_or_else(|| DocError::InvalidState("missing page".into()))?;
-        let Some((parent, slot)) = snapshot
-            .root
-            .as_ref()
-            .and_then(|root| find_parent(root, &block_id))
-        else {
+        if self.is_block_in_locked_subtree(&block_id) {
+            return Ok(());
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
             return Ok(());
         };
-        let node = &parent.children[slot];
-        let spec = clone_block_spec(node);
-        let is_numbered = matches!(
-            node.content,
-            BlockContent::List {
-                kind: ListType::Numbered,
-                ..
-            }
-        );
+        let Some(root) = snapshot.root.as_ref() else {
+            return Ok(());
+        };
+        let Some((src_parent, src_slot)) = find_parent(root, &block_id) else {
+            return Ok(());
+        };
         let has_text = matches!(
-            node.content,
+            src_parent.children[src_slot].content,
             BlockContent::Paragraph { .. } | BlockContent::List { .. } | BlockContent::Code { .. }
         );
-        let existing_delta = if has_text {
-            self.page()
-                .and_then(|p| p.read_editable_text(&block_id).ok())
-                .map(|(rich, _)| rich.delta)
-        } else {
-            None
-        };
-        let fresh = self.fresh_block_id();
-        let parent_id = parent.id.clone();
-        let now = self.now_ms(cx) as u64;
-        let before = self.selection_snapshot();
-        let page = self.page_mut()?;
-        page.stop_capturing()?;
-        let commit = page.structural_edit(now, |page| {
-            page.add_block(&fresh, spec, Some(&parent_id), Some(slot as u64 + 1), now)?;
-            if let Some(delta) = existing_delta.as_ref()
-                && !delta.is_empty()
-            {
-                page.apply_text_delta(&fresh, "prop:text", delta, now)?;
-            }
-            if is_numbered {
-                page.correct_numbered_order_from(&parent_id, slot + 1, 1)?;
-            }
-            Ok(())
-        })?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
-        if has_text {
-            self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(&fresh, 0)));
-        }
-        self.editor.last_typing = None;
-        self.did_edit(commit, None, window, cx);
-        Ok(())
+        self.duplicate_block_with_focus(
+            &block_id,
+            has_text.then_some(block_id.as_str()),
+            window,
+            cx,
+        )
     }
 
     /// Delete the currently focused block in one undo step.

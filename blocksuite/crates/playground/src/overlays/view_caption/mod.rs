@@ -519,14 +519,28 @@ impl PlaygroundView {
                         Some(window),
                         Some(cx),
                     );
-                } else if self.mode == PlaygroundMode::Page {
-                    self.split_caption_into_paragraph(window, cx);
                 } else {
-                    self.finish_inline_targets(
-                        InlineTargetEnd::CommitPreedit,
-                        Some(window),
-                        Some(cx),
-                    );
+                    // Match `0.27.5` `block-caption.ts:54-95`: only direct `affine:surface`
+                    // children behave as edgeless-mode captions; blocks inside a Note (whether in
+                    // Page mode or an Edgeless Note) split into a sibling paragraph on `Enter`.
+                    let in_surface = self
+                        .caption_editor
+                        .as_ref()
+                        .and_then(|ed| {
+                            let root = self.snapshot.as_ref()?.root.as_ref()?;
+                            let (parent, _) = find_parent(root, &ed.block_id)?;
+                            Some(parent.flavour == "affine:surface")
+                        })
+                        .unwrap_or(self.mode != PlaygroundMode::Page);
+                    if in_surface {
+                        self.finish_inline_targets(
+                            InlineTargetEnd::CommitPreedit,
+                            Some(window),
+                            Some(cx),
+                        );
+                    } else {
+                        self.split_caption_into_paragraph(window, cx);
+                    }
                 }
                 true
             }

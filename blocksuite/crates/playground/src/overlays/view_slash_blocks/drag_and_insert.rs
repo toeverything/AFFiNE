@@ -193,34 +193,46 @@ impl PlaygroundView {
                 cx.notify();
             }
             BlockMenuAction::Duplicate => {
-                let Some(snapshot) = self.snapshot.clone() else {
-                    return Ok(());
-                };
-                let Some(root) = snapshot.root.as_ref() else {
-                    return Ok(());
-                };
-                let anchor_id = ids.last().map(String::as_str).unwrap_or(block_id);
-                let Some((parent, slot)) = find_parent(root, anchor_id) else {
-                    return Ok(());
-                };
-                let insert_slot = slot_after_collapsed_heading(parent, slot);
-                if let Some(slice) = self.slice_for_block_ids(&ids) {
-                    self.duplicate_slice_after_block(&parent.id, insert_slot, &slice, window, cx)?;
-                }
+                self.duplicate_block_with_focus(block_id, None, window, cx)?;
             }
         }
         Ok(())
     }
 
-    fn duplicate_slice_after_block(
+    pub(in crate::overlays) fn duplicate_block_with_focus(
         &mut self,
-        parent_id: &str,
-        insert_slot: usize,
-        slice: &crate::clipboard::Slice,
+        block_id: &str,
+        focus_source_id: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        self.duplicate_slice_after_block_with_strip(parent_id, insert_slot, slice, None, window, cx)
+        if self.active_mode_readonly() {
+            return Ok(());
+        }
+        let ids = self.resolve_multi_drag_ids(block_id);
+        let Some(snapshot) = self.snapshot.clone() else {
+            return Ok(());
+        };
+        let Some(root) = snapshot.root.as_ref() else {
+            return Ok(());
+        };
+        let anchor_id = ids.last().map(String::as_str).unwrap_or(block_id);
+        let Some((parent, slot)) = find_parent(root, anchor_id) else {
+            return Ok(());
+        };
+        let insert_slot = slot_after_collapsed_heading(parent, slot);
+        if let Some(slice) = self.slice_for_block_ids(&ids) {
+            self.duplicate_slice_after_block_inner(
+                &parent.id,
+                insert_slot,
+                &slice,
+                None,
+                focus_source_id,
+                window,
+                cx,
+            )?;
+        }
+        Ok(())
     }
 
     pub(in crate::overlays) fn duplicate_slice_after_block_with_strip(
@@ -229,6 +241,28 @@ impl PlaygroundView {
         insert_slot: usize,
         slice: &crate::clipboard::Slice,
         strip: Option<(&str, u64, u64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        self.duplicate_slice_after_block_inner(
+            parent_id,
+            insert_slot,
+            slice,
+            strip,
+            None,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn duplicate_slice_after_block_inner(
+        &mut self,
+        parent_id: &str,
+        insert_slot: usize,
+        slice: &crate::clipboard::Slice,
+        strip: Option<(&str, u64, u64)>,
+        focus_source_id: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
@@ -311,7 +345,18 @@ impl PlaygroundView {
         }
         page.stop_capturing()?;
         self.editor.last_typing = None;
+        let focused_fresh = if let Some(fresh_id) = focus_source_id.and_then(|src| id_map.get(src))
+        {
+            self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(fresh_id, 0)));
+            self.clear_block_selection_fields();
+            true
+        } else {
+            false
+        };
         self.did_edit(commit, None, window, cx);
+        if focused_fresh {
+            window.notify_text_selection_changed(&self.editor_focus);
+        }
         Ok(())
     }
 

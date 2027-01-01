@@ -120,11 +120,12 @@ pub fn slash_entries_in_context(
         .collect()
 }
 
-/// The filter without whitespace, lowercased, as `isFuzzyMatch` compares it.
+/// The filter without ASCII spaces, lowercased, matching `0.27.5` `isFuzzyMatch`
+/// (`string.ts:26-28`: only `' '` is removed, never tabs/newlines/non-ASCII whitespace).
 fn slash_needle(query: &str) -> String {
     query
         .chars()
-        .filter(|ch| !ch.is_whitespace())
+        .filter(|&ch| ch != ' ')
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -177,8 +178,9 @@ fn is_fuzzy_match(haystack: &str, needle: &str) -> bool {
         return true;
     };
     for ch in haystack
+        .trim()
         .chars()
-        .filter(|ch| !ch.is_whitespace())
+        .filter(|&ch| ch != ' ')
         .flat_map(char::to_lowercase)
     {
         if ch == target {
@@ -916,5 +918,21 @@ mod tests {
             ui_tokens::icons::icon_by_name("HeadingsIcon"),
             Some(&ui_tokens::icons::HEADINGS)
         );
+    }
+
+    #[test]
+    fn slash_needle_strips_only_ascii_space_not_tabs_or_unicode_whitespace() {
+        assert_eq!(slash_needle("Heading 1"), "heading1");
+        assert!(!filter_slash_items("heading 1").is_empty());
+        for non_space_ws in ["\t", "\n", "\u{3000}", "\u{00A0}", "h\t1", "h\u{3000}1"] {
+            assert!(
+                !slash_needle(non_space_ws).is_empty(),
+                "non-ASCII-space {non_space_ws:?} must not collapse to empty needle"
+            );
+            assert!(
+                filter_slash_items(non_space_ws).is_empty(),
+                "non-ASCII-space query {non_space_ws:?} must return 0 slash items"
+            );
+        }
     }
 }

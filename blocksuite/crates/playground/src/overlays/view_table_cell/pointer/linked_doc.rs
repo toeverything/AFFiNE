@@ -15,6 +15,9 @@ impl PlaygroundView {
         at_offset: usize,
         cx: &mut Context<Self>,
     ) {
+        if self.active_mode_readonly() {
+            return;
+        }
         let now_ms = self.now_ms(cx);
         let results = self.query_non_journal_docs("", None).unwrap_or_default();
         let menu = self.build_linked_doc_menu_state(

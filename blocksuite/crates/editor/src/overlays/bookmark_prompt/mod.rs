@@ -232,43 +232,33 @@ impl Overlays {
                     return;
                 }
             }
-            // `EmbedCardCreateModal` stays open on a link it cannot use.
-            BookmarkPromptKind::BookmarkUrl { remove_empty_block } => {
-                let Some(url) = prompt_http_url(&raw) else {
-                    return;
-                };
-                effects.edits.push(DocEdit::Bookmark {
-                    block_id,
-                    url,
-                    remove_empty_block: *remove_empty_block,
-                });
-            }
-            BookmarkPromptKind::EmbedUrl {
+            // `EmbedCardCreateModal` stays open on a link it cannot use, and promotes
+            // embeddable URLs (GitHub / YouTube / Figma / Loom) to their embed block flavour
+            // matching `0.27.5` `embed-card-create-modal.ts:36-57`.
+            BookmarkPromptKind::BookmarkUrl { remove_empty_block }
+            | BookmarkPromptKind::EmbedUrl {
                 remove_empty_block, ..
             } => {
                 let Some(url) = prompt_http_url(&raw) else {
                     return;
                 };
-                {
-                    let remove_empty_block = *remove_empty_block;
-                    let kind = match card_embed_kind_for_url(&url)
-                        .or_else(|| embed_view_kind_for_url(&url))
-                    {
+                let remove_empty_block = *remove_empty_block;
+                let kind =
+                    match card_embed_kind_for_url(&url).or_else(|| embed_view_kind_for_url(&url)) {
                         Some(ExternalEmbedKind::Github) => Some(SlashEmbedKind::Github),
                         Some(ExternalEmbedKind::Youtube) => Some(SlashEmbedKind::Youtube),
                         Some(ExternalEmbedKind::Figma) => Some(SlashEmbedKind::Figma),
                         Some(ExternalEmbedKind::Loom) => Some(SlashEmbedKind::Loom),
                         _ => None,
                     };
-                    if let Some(kind) = kind {
-                        effects.embed_insert = Some((block_id, kind, url, remove_empty_block));
-                    } else {
-                        effects.edits.push(DocEdit::Bookmark {
-                            block_id,
-                            url,
-                            remove_empty_block,
-                        });
-                    }
+                if let Some(kind) = kind {
+                    effects.embed_insert = Some((block_id, kind, url, remove_empty_block));
+                } else {
+                    effects.edits.push(DocEdit::Bookmark {
+                        block_id,
+                        url,
+                        remove_empty_block,
+                    });
                 }
             }
             BookmarkPromptKind::AttachmentName { initial } => {
@@ -560,5 +550,57 @@ impl Overlays {
                 }));
         }
         Some(root.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bookmark_url_prompt_promotes_embeddable_urls_and_keeps_plain_bookmarks() {
+        for (url, expected_kind) in [
+            (
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                Some(SlashEmbedKind::Youtube),
+            ),
+            (
+                "https://github.com/toeverything/AFFiNE/issues/1196",
+                Some(SlashEmbedKind::Github),
+            ),
+            (
+                "https://www.figma.com/file/abcdefghijklmnopqrstuv/Design",
+                Some(SlashEmbedKind::Figma),
+            ),
+            (
+                "https://www.loom.com/share/1234567890abcdef",
+                Some(SlashEmbedKind::Loom),
+            ),
+            ("https://example.com/article", None),
+        ] {
+            let mut overlays = Overlays::new();
+            overlays.open_bookmark_prompt("b-1".into(), 10.0);
+            overlays
+                .bookmark_prompt_mut()
+                .expect("prompt")
+                .input
+                .replace(None, url);
+            let mut effects = OverlayEffects::default();
+            overlays.apply_bookmark(20.0, &mut effects);
+            match expected_kind {
+                Some(kind) => {
+                    assert_eq!(
+                        effects.embed_insert,
+                        Some(("b-1".into(), kind, url.into(), false)),
+                        "embeddable URL {url} must promote to {kind:?}"
+                    );
+                    assert!(effects.edits.is_empty());
+                }
+                None => {
+                    assert!(effects.embed_insert.is_none());
+                    assert_eq!(effects.edits.len(), 1);
+                }
+            }
+        }
     }
 }

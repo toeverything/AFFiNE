@@ -211,7 +211,11 @@ impl Overlays {
                 menu.hover_since_ms = now_ms;
                 effects.slash_preview_timer = true;
             }
-            "enter" | "up" | "down" if count == 0 && menu.query_in_document => {
+            _ if count == 0
+                && (nav_down
+                    || nav_up
+                    || matches!(key, "tab" | "enter" | "left" | "right" | "home" | "end")) =>
+            {
                 self.close_slash(now_ms);
                 effects.handled = false;
             }
@@ -224,7 +228,6 @@ impl Overlays {
                 effects.handled = false;
                 effects.redraw = false;
             }
-            "down" | "up" => {}
             "backspace" => {
                 if menu.query.pop().is_none() {
                     self.close_slash(now_ms);
@@ -250,6 +253,36 @@ impl Overlays {
                     effects.redraw = false;
                 }
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_result_slash_menu_closes_and_does_not_swallow_nav_keys() {
+        for query_in_document in [false, true] {
+            for key in ["up", "down", "tab", "enter", "left", "right", "home", "end"] {
+                let mut overlays = Overlays::new();
+                overlays.open_slash("b-1".into(), 0, query_in_document, 0.0);
+                overlays.open_slash_mut().unwrap().query = "zzzz_no_such_slash_item".into();
+                let ks = ui::Keystroke {
+                    key: key.into(),
+                    ..Default::default()
+                };
+                let mut effects = OverlayEffects::default();
+                overlays.slash_key_down(&ks, false, 10.0, &mut effects);
+                assert!(
+                    !effects.handled,
+                    "query_in_document={query_in_document} key={key}: hidden zero-result menu must not swallow key"
+                );
+                assert!(
+                    overlays.slash_menu().is_none(),
+                    "query_in_document={query_in_document} key={key}: zero-result menu must close"
+                );
+            }
         }
     }
 }

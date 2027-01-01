@@ -17,6 +17,16 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.active_mode_readonly() {
+            let now_ms = self.now_ms(cx);
+            let had_trigger = self.editor.linked_doc_trigger.take().is_some();
+            let closed_menu = self.overlays.close_linked_doc(now_ms);
+            let closed_picker = self.overlays.close_linked_doc_date_picker(now_ms);
+            if had_trigger || closed_menu || closed_picker {
+                cx.notify();
+            }
+            return false;
+        }
         if let Some(picker) = self.overlays.linked_doc_date_picker().cloned() {
             match event.keystroke.key.as_str() {
                 "escape" => {
@@ -120,6 +130,15 @@ impl PlaygroundView {
         match event {
             OverlayEvent::OpenLinkedDocMenu { block_id, query } => {
                 let now_ms = self.now_ms(cx);
+                if self.active_mode_readonly() {
+                    self.editor.linked_doc_trigger = None;
+                    let closed = self.overlays.close_linked_doc(now_ms)
+                        | self.overlays.close_linked_doc_date_picker(now_ms);
+                    if closed {
+                        cx.notify();
+                    }
+                    return true;
+                }
                 let offset = self
                     .editor
                     .selection
@@ -145,6 +164,16 @@ impl PlaygroundView {
                 true
             }
             OverlayEvent::SetLinkedDocQuery(query) => {
+                if self.active_mode_readonly() {
+                    let now_ms = self.now_ms(cx);
+                    self.editor.linked_doc_trigger = None;
+                    if self.overlays.close_linked_doc(now_ms)
+                        | self.overlays.close_linked_doc_date_picker(now_ms)
+                    {
+                        cx.notify();
+                    }
+                    return true;
+                }
                 if let Some((
                     block_id,
                     table_cell,
@@ -230,6 +259,16 @@ impl PlaygroundView {
                 true
             }
             OverlayEvent::LinkedDocSelect(_) | OverlayEvent::LinkedDocClick(_) => {
+                if self.active_mode_readonly() {
+                    let now_ms = self.now_ms(cx);
+                    self.editor.linked_doc_trigger = None;
+                    if self.overlays.close_linked_doc(now_ms)
+                        | self.overlays.close_linked_doc_date_picker(now_ms)
+                    {
+                        cx.notify();
+                    }
+                    return true;
+                }
                 let Some(menu) = self.overlays.linked_doc_menu().cloned() else {
                     return true;
                 };
@@ -387,6 +426,14 @@ impl PlaygroundView {
                 true
             }
             OverlayEvent::LinkedDocDatePickerAction(action) => {
+                if self.active_mode_readonly() {
+                    let now_ms = self.now_ms(cx);
+                    self.editor.linked_doc_trigger = None;
+                    if self.overlays.close_linked_doc_date_picker(now_ms) {
+                        cx.notify();
+                    }
+                    return true;
+                }
                 if let Some(picker) = self.overlays.linked_doc_date_picker_mut() {
                     picker.apply_action(*action);
                     cx.notify();
@@ -394,10 +441,17 @@ impl PlaygroundView {
                 true
             }
             OverlayEvent::LinkedDocPickDate(day_index) => {
+                let now_ms = self.now_ms(cx);
+                if self.active_mode_readonly() {
+                    self.editor.linked_doc_trigger = None;
+                    if self.overlays.close_linked_doc_date_picker(now_ms) {
+                        cx.notify();
+                    }
+                    return true;
+                }
                 let Some(picker) = self.overlays.linked_doc_date_picker().cloned() else {
                     return true;
                 };
-                let now_ms = self.now_ms(cx);
                 let trigger = self.editor.linked_doc_trigger.take();
                 self.overlays.set_linked_doc_date_picker(None);
                 let Some((offset, delete_len)) = self.resolve_linked_doc_replace_span(
@@ -459,6 +513,14 @@ impl PlaygroundView {
                 mode,
                 intent_id,
             } => {
+                if self.active_mode_readonly() {
+                    let now_ms = self.now_ms(cx);
+                    self.editor.linked_doc_trigger = None;
+                    self.overlays.close_linked_doc(now_ms);
+                    self.overlays.close_linked_doc_date_picker(now_ms);
+                    cx.notify();
+                    return true;
+                }
                 if let Some(doc_id) =
                     self.resolve_or_create_linked_doc(title, *mode, intent_id.as_deref(), false, cx)
                 {

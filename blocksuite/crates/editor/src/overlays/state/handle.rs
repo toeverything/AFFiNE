@@ -317,6 +317,9 @@ impl Overlays {
                 effects.redraw = self.scroll_open_doc_menu(delta);
             }
             OverlayEvent::OpenEquationEditor { target, initial } => {
+                if scene.is_some_and(|s| s.page_readonly) {
+                    return effects;
+                }
                 self.open_equation_editor(target, initial, now_ms);
                 effects.redraw = true;
             }

@@ -12,6 +12,9 @@ impl PlaygroundView {
         at_offset: u64,
         cx: &mut Context<Self>,
     ) {
+        if self.active_mode_readonly() {
+            return;
+        }
         let Some(position) = self.page().and_then(|page| {
             page.capture_selection_snapshot(&block_id, at_offset, &block_id, at_offset)
                 .ok()

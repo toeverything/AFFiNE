@@ -329,6 +329,14 @@ impl Overlays {
         let Some(picker) = self.code_lang_picker_mut() else {
             return false;
         };
+        if picker.input.composing() {
+            if key == "escape" {
+                picker.input.cancel_preedit();
+                effects.handled = true;
+                effects.redraw = true;
+            }
+            return true;
+        }
         let items =
             filter_code_languages_ordered(&picker.input.text(), &picker.current_lang, &recent);
         match key {
@@ -476,5 +484,42 @@ mod tests {
             );
             assert_eq!(ordered.get(1), Some(&("rust", "Rust")));
         }
+    }
+
+    #[test]
+    fn code_lang_picker_ignores_enter_and_arrows_while_ime_composing() {
+        let mut overlays = Overlays::new();
+        overlays.open_code_lang_picker("b-code".into(), "rust", 0.0);
+        overlays
+            .code_lang_picker_mut()
+            .unwrap()
+            .input
+            .mark(None, "py", None);
+        assert!(overlays.code_lang_picker().unwrap().input.composing());
+
+        for key in ["enter", "down", "up"] {
+            let mut effects = super::super::OverlayEffects::default();
+            let intercepted = overlays.handle_code_lang_picker_key(key, 10.0, &mut effects);
+            assert!(intercepted, "composing {key} must be intercepted");
+            assert!(
+                !effects.handled,
+                "composing {key} must pass through to platform IME"
+            );
+            assert!(
+                effects.edits.is_empty(),
+                "composing {key} must not commit prop:language"
+            );
+            assert!(
+                overlays.code_lang_picker().is_some(),
+                "composing {key} must keep picker open"
+            );
+        }
+
+        // Escape cancels IME preedit without closing the picker.
+        let mut esc_effects = super::super::OverlayEffects::default();
+        assert!(overlays.handle_code_lang_picker_key("escape", 20.0, &mut esc_effects));
+        assert!(esc_effects.handled);
+        assert!(overlays.code_lang_picker().is_some());
+        assert!(!overlays.code_lang_picker().unwrap().input.composing());
     }
 }

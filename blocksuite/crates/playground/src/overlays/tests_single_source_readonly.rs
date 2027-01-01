@@ -338,3 +338,414 @@ fn touch_selection_menu_readonly_hides_cut_paste_and_keeps_copy_and_select_all()
         );
     }
 }
+
+#[test]
+fn readonly_blocks_linked_doc_menu_and_date_picker_actions() {
+    use blocksuite_editor::overlays::{EquationTarget, OverlayEvent};
+
+    for (label, mode, page_readonly, edgeless_readonly) in [
+        ("page-readonly", PlaygroundMode::Page, true, false),
+        ("edgeless-readonly", PlaygroundMode::Edgeless, false, true),
+    ] {
+        let session = open(
+            900,
+            700,
+            PlaygroundOptions {
+                mode,
+                page_readonly,
+                edgeless_readonly,
+                ..Default::default()
+            },
+        );
+        session.view(|v, cx| v.set_document(make_pdf_doc(false), cx));
+        session.frame();
+
+        let rev_before = session.view(|v, _| v.page().unwrap().revision());
+        let docs_before = session.view(|v, _| {
+            v.doc_directory()
+                .query_linked_docs(&crate::directory::DocQueryRequest::new("", 100))
+                .unwrap()
+                .items
+                .len()
+        });
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    v.open_typed_linked_doc_menu("p-1".into(), 0, cx);
+                    assert!(
+                        v.overlays.linked_doc_menu().is_none(),
+                        "{label}: typed @ must not open linked doc menu in readonly"
+                    );
+                    v.dispatch_overlay(
+                        OverlayEvent::OpenLinkedDocMenu {
+                            block_id: "p-1".into(),
+                            query: "New Page".into(),
+                        },
+                        w,
+                        cx,
+                    );
+                    assert!(
+                        v.overlays.linked_doc_menu().is_none(),
+                        "{label}: OpenLinkedDocMenu must not open in readonly"
+                    );
+                    v.dispatch_overlay(
+                        OverlayEvent::CreateLinkedDoc {
+                            block_id: "p-1".into(),
+                            title: "Should Not Exist".into(),
+                            mode: crate::directory::EditorDocMode::Page,
+                            intent_id: Some("ro-intent-1".into()),
+                        },
+                        w,
+                        cx,
+                    );
+                    v.dispatch_overlay(OverlayEvent::LinkedDocSelect(0), w, cx);
+                    v.dispatch_overlay(OverlayEvent::LinkedDocPickDate(20_788), w, cx);
+                    // P1-3: OpenEquationEditor / OpenBookmarkPrompt must also be blocked even
+                    // when `active_overlay_target()` is None (e.g. Edgeless without active note).
+                    v.dispatch_overlay(
+                        OverlayEvent::OpenEquationEditor {
+                            target: EquationTarget::Block {
+                                block_id: "p-1".into(),
+                            },
+                            initial: "x^2".into(),
+                        },
+                        w,
+                        cx,
+                    );
+                    assert!(
+                        v.overlays.equation_editor().is_none(),
+                        "{label}: OpenEquationEditor must not open in readonly"
+                    );
+                    v.dispatch_overlay(
+                        OverlayEvent::OpenBookmarkPrompt {
+                            block_id: "p-1".into(),
+                        },
+                        w,
+                        cx,
+                    );
+                    assert!(
+                        v.overlays.bookmark_prompt().is_none(),
+                        "{label}: OpenBookmarkPrompt must not open in readonly"
+                    );
+                })
+                .unwrap();
+        });
+        assert_eq!(
+            session.view(|v, _| v.page().unwrap().revision()),
+            rev_before,
+            "{label}: readonly linked-doc/equation/bookmark events must write zero edits"
+        );
+        assert_eq!(
+            session.view(|v, _| {
+                v.doc_directory()
+                    .query_linked_docs(&crate::directory::DocQueryRequest::new("", 100))
+                    .unwrap()
+                    .items
+                    .len()
+            }),
+            docs_before,
+            "{label}: readonly CreateLinkedDoc must create zero documents"
+        );
+    }
+
+    // Open `@` menu while writable, then flip to readonly: subsequent PickDate / Select
+    // must write zero edits and close the menu.
+    let session = open(900, 700, PlaygroundOptions::default());
+    session.view(|v, cx| v.set_document(make_pdf_doc(false), cx));
+    session.frame();
+    let rev_before = session.view(|v, _| v.page().unwrap().revision());
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |v, w, cx| {
+                v.dispatch_overlay(
+                    OverlayEvent::OpenLinkedDocMenu {
+                        block_id: "p-1".into(),
+                        query: String::new(),
+                    },
+                    w,
+                    cx,
+                );
+                assert!(v.overlays.linked_doc_menu().is_some());
+                v.set_page_readonly(true, cx);
+                v.dispatch_overlay(OverlayEvent::LinkedDocPickDate(20_788), w, cx);
+                assert!(v.overlays.linked_doc_menu().is_none());
+                v.dispatch_overlay(OverlayEvent::LinkedDocSelect(0), w, cx);
+                assert!(v.overlays.linked_doc_menu().is_none());
+            })
+            .unwrap();
+    });
+    assert_eq!(
+        session.view(|v, _| v.page().unwrap().revision()),
+        rev_before,
+        "flipping to readonly after opening @ menu must prevent all writes"
+    );
+}
+
+#[test]
+fn mobile_toolbar_duplicate_deep_clones_subtrees_and_non_text_blocks_with_readonly_guard() {
+    use blocksuite_editor::overlays::KeyboardToolbarAction;
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{BlockSpec, ListType, ParagraphType},
+    };
+
+    let mut doc = make_pdf_doc(false);
+    {
+        let page = doc.workspace.page_mut(HOME_PAGE_ID).unwrap();
+        page.add_block(
+            "list-parent",
+            BlockSpec::List {
+                list_type: ListType::Bulleted,
+                text: "Parent item".into(),
+                checked: false,
+                order: None,
+            },
+            Some("note"),
+            None,
+            10,
+        )
+        .unwrap();
+        page.add_block(
+            "list-child",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Nested child".into(),
+            },
+            Some("list-parent"),
+            None,
+            11,
+        )
+        .unwrap();
+        page.add_block(
+            "att-1",
+            BlockSpec::Attachment {
+                name: "spec.pdf".into(),
+                size: 2048,
+                mime_type: "application/pdf".into(),
+                source_id: "blob-pdf-1".into(),
+                caption: "Spec attachment".into(),
+                embed: false,
+            },
+            Some("note"),
+            None,
+            12,
+        )
+        .unwrap();
+    }
+
+    let session = open(
+        390,
+        844,
+        PlaygroundOptions {
+            form_factor: FormFactor::Phone,
+            ..Default::default()
+        },
+    );
+    session.view(|v, cx| v.set_document(doc, cx));
+    session.frame();
+
+    let base_children = session.view(|v, _| {
+        v.page_snapshot()
+            .unwrap()
+            .block("note")
+            .unwrap()
+            .children
+            .clone()
+    });
+    let base_len = base_children.len();
+    let list_idx = base_children
+        .iter()
+        .position(|b| b.id == "list-parent")
+        .expect("list-parent present");
+
+    // 1. Duplicate nested list parent from a non-zero caret offset (`list-parent@4`):
+    //    child subtree must be preserved, selection must land on `fresh_id@0` BEFORE `did_edit`
+    //    (so an unrelated remote update keeps `fresh_id@0` instead of snapping back to `@4`),
+    //    and undo removes the duplicated subtree in 1 step.
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |v, w, cx| {
+                v.editor.selection =
+                    Some(DocumentSelection::caret(DocPoint::new("list-parent", 4)));
+                v.dispatch_overlay(
+                    blocksuite_editor::overlays::OverlayEvent::KeyboardToolbar(
+                        KeyboardToolbarAction::Duplicate,
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+    });
+    session.frame();
+    let note_children = session.view(|v, _| {
+        v.page_snapshot()
+            .unwrap()
+            .block("note")
+            .unwrap()
+            .children
+            .clone()
+    });
+    assert_eq!(note_children.len(), base_len + 1);
+    let fresh_list_id = note_children[list_idx + 1].id.clone();
+    assert_eq!(
+        note_children[list_idx + 1].children.len(),
+        1,
+        "duplicated list must preserve nested child subtree"
+    );
+    assert!(matches!(
+        &note_children[list_idx + 1].children[0].content,
+        BlockContent::Paragraph { text, .. } if text.plain == "Nested child"
+    ));
+    let expected_sel = Some(DocumentSelection::caret(DocPoint::new(&fresh_list_id, 0)));
+    assert_eq!(
+        session.view(|v, _| v.editor.selection.clone()),
+        expected_sel,
+        "mobile duplicate must place caret at fresh_id@0"
+    );
+
+    // Single undo removes the entire duplicated subtree.
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |v, w, cx| {
+                let _ = v.history(false, w, cx);
+            })
+            .unwrap();
+    });
+    session.frame();
+    assert_eq!(
+        session.view(|v, _| v
+            .page_snapshot()
+            .unwrap()
+            .block("note")
+            .unwrap()
+            .children
+            .len()),
+        base_len
+    );
+
+    // Re-duplicate from `list-parent@4` and apply an unrelated remote CRDT update:
+    // relative selection saved by `did_edit` must keep caret at `fresh_id@0` (never `@4`).
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |v, w, cx| {
+                v.editor.selection =
+                    Some(DocumentSelection::caret(DocPoint::new("list-parent", 4)));
+                v.dispatch_overlay(
+                    blocksuite_editor::overlays::OverlayEvent::KeyboardToolbar(
+                        KeyboardToolbarAction::Duplicate,
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+    });
+    session.frame();
+    let fresh_list_id_2 = session.view(|v, _| {
+        v.page_snapshot().unwrap().block("note").unwrap().children[list_idx + 1]
+            .id
+            .clone()
+    });
+    let expected_sel_2 = Some(DocumentSelection::caret(DocPoint::new(&fresh_list_id_2, 0)));
+    assert_eq!(
+        session.view(|v, _| v.editor.selection.clone()),
+        expected_sel_2,
+        "re-duplicated list must place caret at fresh_id@0"
+    );
+    session.view(|v, cx| {
+        v.page_mut()
+            .unwrap()
+            .insert_text("list-child", "prop:text", 0, "!", 20)
+            .unwrap();
+        v.apply_remote_doc_changed(cx);
+    });
+    assert_eq!(
+        session.view(|v, _| v.editor.selection.clone()),
+        expected_sel_2,
+        "unrelated remote CRDT update must keep caret at fresh_id@0"
+    );
+    let len_before_att = session.view(|v, _| {
+        v.page_snapshot()
+            .unwrap()
+            .block("note")
+            .unwrap()
+            .children
+            .len()
+    });
+    let att_idx_now = session.view(|v, _| {
+        v.page_snapshot()
+            .unwrap()
+            .block("note")
+            .unwrap()
+            .children
+            .iter()
+            .position(|b| b.id == "att-1")
+            .expect("att-1 present")
+    });
+
+    // 2. Duplicate Attachment block: must stay Attachment (never downgraded to empty Paragraph).
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |v, w, cx| {
+                v.editor.selection = Some(DocumentSelection::caret(DocPoint::new("att-1", 0)));
+                v.dispatch_overlay(
+                    blocksuite_editor::overlays::OverlayEvent::KeyboardToolbar(
+                        KeyboardToolbarAction::Duplicate,
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+    });
+    session.frame();
+    let after_att = session.view(|v, _| {
+        v.page_snapshot()
+            .unwrap()
+            .block("note")
+            .unwrap()
+            .children
+            .clone()
+    });
+    assert_eq!(after_att.len(), len_before_att + 1);
+    assert!(
+        matches!(
+            &after_att[att_idx_now + 1].content,
+            BlockContent::Attachment { name, source_id, .. }
+                if name == "spec.pdf" && source_id == "blob-pdf-1"
+        ),
+        "duplicated Attachment must preserve flavour & props, got {:?}",
+        after_att[att_idx_now + 1].content
+    );
+
+    // 3. Readonly mode blocks Mobile Toolbar Duplicate.
+    let rev_before = session.view(|v, _| v.page().unwrap().revision());
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |v, w, cx| {
+                v.set_page_readonly(true, cx);
+                v.editor.selection = Some(DocumentSelection::caret(DocPoint::new("att-1", 0)));
+                v.dispatch_overlay(
+                    blocksuite_editor::overlays::OverlayEvent::KeyboardToolbar(
+                        KeyboardToolbarAction::Duplicate,
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+    });
+    assert_eq!(
+        session.view(|v, _| v.page().unwrap().revision()),
+        rev_before,
+        "readonly mobile Duplicate must not mutate document"
+    );
+}

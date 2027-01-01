@@ -222,9 +222,12 @@ impl Overlays {
                     };
                     let mut element = place(viewport.to_local(&target))
                         .id(SharedString::from(format!("{suffix}-{}", block.block_id)))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(emit(cx, move |_: &ClickEvent| event.clone()));
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    if !(kind == ListType::Todo && scene.page_readonly) {
+                        element = element
+                            .cursor_pointer()
+                            .on_click(emit(cx, move |_: &ClickEvent| event.clone()));
+                    }
                     if viewport.fully_visible(&target) {
                         element = element.snapshot(
                             ui::snap_id!("{}.{suffix}", block.snapshot_id()),
@@ -232,7 +235,7 @@ impl Overlays {
                         );
                     }
                     elements.push(element.into_any_element());
-                    if kind == ListType::Todo {
+                    if kind == ListType::Todo && !scene.page_readonly {
                         self.push_todo_burst(
                             &block.block_id,
                             target,
@@ -286,6 +289,9 @@ impl Overlays {
                     &mut elements,
                 ),
                 FlowKind::Latex => {
+                    if scene.page_readonly {
+                        continue;
+                    }
                     let initial = scene
                         .snapshot
                         .root
@@ -713,7 +719,7 @@ impl Overlays {
                         continue;
                     }
                     match &deco.kind {
-                        DecorationKind::LatexChip(latex) => {
+                        DecorationKind::LatexChip(latex) if !scene.page_readonly => {
                             let event = OverlayEvent::OpenEquationEditor {
                                 target: EquationTarget::Inline {
                                     block_id: block.block_id.clone(),

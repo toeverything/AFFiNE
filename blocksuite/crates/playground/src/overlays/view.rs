@@ -118,6 +118,13 @@ impl PlaygroundView {
         }
         if matches!(
             &event,
+            OverlayEvent::OpenEquationEditor { .. } | OverlayEvent::OpenBookmarkPrompt { .. }
+        ) && self.active_mode_readonly()
+        {
+            return;
+        }
+        if matches!(
+            &event,
             OverlayEvent::OpenImageLightbox(_)
                 | OverlayEvent::OpenEquationEditor { .. }
                 | OverlayEvent::SelectBlock(_)

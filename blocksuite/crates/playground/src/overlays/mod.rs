@@ -1508,7 +1508,8 @@ mod tests {
         assert_eq!(session.text("showcase-quote").plain, quote_text);
 
         // No results: popover stays hidden instead of showing a `No results` card.
-        // `Tab` and the arrows do nothing, and `Enter` closes the menu without touching the block.
+        // Non-text navigation (`Down` / `Tab` / `Enter`) closes the menu and passes through
+        // (matching `0.27.5` `slash-menu-popover.ts:245-254`, RIIR #1577).
         session.settle();
         session.open_slash("showcase-quote");
         session.type_text("zzz");
@@ -1518,12 +1519,26 @@ mod tests {
         assert!(!empty.elements.contains_key("overlay.slash_menu.empty"));
         let written = session.written();
         session.key("down");
-        session.key("tab");
-        assert_eq!(session.slash_query().as_deref(), Some("zzz"));
-        session.key("enter");
         assert_eq!(session.slash_query(), None);
         assert_eq!(session.written(), written);
         assert_eq!(session.children("showcase-note").len(), count);
+        session.settle();
+        session.open_slash("showcase-quote");
+        session.type_text("zzz");
+        session.key("escape");
+        assert_eq!(session.slash_query(), None);
+        assert_eq!(session.written(), written);
+        assert_eq!(session.children("showcase-note").len(), count);
+        session.settle();
+        session.open_slash("showcase-quote");
+        session.type_text("zzz");
+        session.key("tab");
+        assert_eq!(session.slash_query(), None);
+        session.settle();
+        session.open_slash("showcase-quote");
+        session.type_text("zzz");
+        session.key("enter");
+        assert_eq!(session.slash_query(), None);
 
         // Backspace on an empty filter and a click outside both dismiss the menu.
         session.settle();
@@ -3548,13 +3563,10 @@ mod tests {
         assert_eq!(session.written(), written);
         assert_eq!(parent(&session), place);
 
-        // Without a match `Tab` does nothing, while `Enter` closes the in-document menu
-        // and passes through to split the block (C.2).
+        // Without a match, `Tab` / `Enter` close the in-document menu and pass through
+        // (matching `0.27.5` `slash-menu-popover.ts:245-254`, RIIR #1577).
         session.insert("zzz");
         let count = session.children("showcase-note").len();
-        session.key("tab");
-        session.shift("tab");
-        assert_eq!(session.slash_query().as_deref(), Some("zzz"));
         session.key("enter");
         assert_eq!(session.slash_query(), None);
         assert_eq!(parent(&session), place);

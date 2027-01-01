@@ -497,3 +497,50 @@ fn audio_host_toggle_does_not_bump_env_rev_or_relayout_whole_non_audio_document(
         "audio host toggle must not trigger a full-page relayout ({laid_out} vs {block_count})"
     );
 }
+
+#[test]
+fn edgeless_note_caption_enter_splits_into_sibling_paragraph() {
+    let session = open(1280, 1600, PlaygroundTheme::Light);
+    seed(&session);
+    session.view(|v, cx| v.set_mode_immediate(PlaygroundMode::Edgeless, cx));
+    session.frame();
+
+    focus_caption(&session, "cap-code");
+    let before_children = session.view(|v, _| {
+        let snap = v.page_snapshot().unwrap();
+        let (parent, _) =
+            blocksuite_editor::overlays::find_parent(snap.root.as_ref().unwrap(), "cap-code")
+                .unwrap();
+        parent.children.len()
+    });
+    let enter = ui::KeyDownEvent {
+        keystroke: ui::Keystroke {
+            key: "enter".into(),
+            ..Default::default()
+        },
+        is_held: false,
+        prefer_character_input: false,
+    };
+    let handled = update(&session, |v, w, cx| {
+        v.caption_editor_key_down(&enter, w, cx)
+    });
+    assert!(handled);
+    session.frame();
+
+    let after_children = session.view(|v, _| {
+        let snap = v.page_snapshot().unwrap();
+        let (parent, _) =
+            blocksuite_editor::overlays::find_parent(snap.root.as_ref().unwrap(), "cap-code")
+                .unwrap();
+        parent.children.len()
+    });
+    assert_eq!(
+        after_children,
+        before_children + 1,
+        "Enter in an Edgeless Note block caption must split into a sibling paragraph"
+    );
+    assert!(
+        session.view(|v, _| v.active_caption_editor().is_none()),
+        "splitting caption must close the caption editor"
+    );
+}
