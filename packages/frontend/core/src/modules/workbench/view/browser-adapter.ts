@@ -1,6 +1,6 @@
 import { useLiveData } from '@toeverything/infra';
 import type { Location } from 'history';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 // oxlint-disable-next-line no-restricted-imports
 import { useLocation, useNavigate } from 'react-router-dom';
 
@@ -30,9 +30,16 @@ export function useBindWorkbenchToBrowserRouter(
   const browserLocation = useLocation();
 
   const view = useLiveData(workbench.activeView$);
+  const replacedKeysRef = useRef(new Set<string>());
 
   useEffect(() => {
+    let currentKey = view.history.location.key;
     return view.history.listen(update => {
+      if (update.action === 'REPLACE') {
+        replacedKeysRef.current.add(currentKey);
+      }
+      currentKey = update.location.key;
+
       if (update.action === 'POP') {
         // This is because the history of view and browser are two different stacks,
         // the POP action cannot be synchronized.
@@ -69,7 +76,10 @@ export function useBindWorkbenchToBrowserRouter(
       newLocation.state.startsWith('fromView')
     ) {
       const fromViewKey = newLocation.state.substring('fromView,'.length);
-      if (fromViewKey === view.location$.value.key) {
+      if (
+        fromViewKey === view.location$.value.key ||
+        replacedKeysRef.current.has(fromViewKey)
+      ) {
         return;
       } else {
         const target = view.history.entries.findIndex(
