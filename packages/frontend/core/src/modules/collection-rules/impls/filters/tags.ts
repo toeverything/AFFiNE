@@ -2,7 +2,14 @@ import type { DocsService } from '@affine/core/modules/doc';
 import type { TagService } from '@affine/core/modules/tag';
 import type { WorkspacePropertyFilter } from '@affine/core/modules/workspace-property';
 import { Service } from '@toeverything/infra';
-import { combineLatest, map, type Observable, of, switchMap } from 'rxjs';
+import {
+  combineLatest,
+  defaultIfEmpty,
+  map,
+  type Observable,
+  of,
+  switchMap,
+} from 'rxjs';
 
 import type { FilterProvider } from '../../provider';
 import type { FilterParams } from '../../types';
@@ -33,7 +40,8 @@ export class TagsFilterProvider extends Service implements FilterProvider {
           ).pipe(
             map(pageIds =>
               pageIds.reduce((acc, curr) => acc.intersection(curr))
-            )
+            ),
+            defaultIfEmpty(new Set<string>())
           )
         )
       );
@@ -59,7 +67,10 @@ export class TagsFilterProvider extends Service implements FilterProvider {
         switchMap(tags =>
           combineLatest(
             tags.filter(tag => tag !== undefined).map(tag => tag.pageIds$)
-          ).pipe(map(pageIds => new Set(pageIds.flat())))
+          ).pipe(
+            map(pageIds => new Set(pageIds.flat())),
+            defaultIfEmpty(new Set<string>())
+          )
         )
       );
       if (method === 'include-any-of') {
