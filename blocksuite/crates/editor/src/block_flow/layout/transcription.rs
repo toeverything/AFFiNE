@@ -192,6 +192,9 @@ mod tests {
     /// Lay out `pages` one after another with one `BlockFlow`, so each pass reuses the bodies
     /// of the pass before it.
     fn layout_in_turn(pages: &[PageSnapshot], expand: &[&str]) -> Vec<FlowLayout> {
+        let _audio_lock = crate::block_flow::layout::tests::AUDIO_HOST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let platform = HeadlessPlatform::new(800, 600, 1.0);
         let app = Application::with_platform(platform).run_embedded(|cx| {
             crate::register_bundled_fonts(cx).expect("register fonts");

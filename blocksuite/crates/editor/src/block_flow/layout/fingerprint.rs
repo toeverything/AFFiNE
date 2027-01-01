@@ -272,13 +272,23 @@ impl FlowPass<'_> {
                     _ => 0,
                 }
             }
-            BlockContent::Attachment { .. } => {
+            BlockContent::Attachment {
+                name,
+                mime_type,
+                source_id,
+                embed,
+                ..
+            } => {
                 let style_bits = match node.props.get("prop:style").and_then(|v| v.as_str()) {
                     Some("horizontal" | "horizontalThin") => 1,
                     Some("cube" | "cubeThick") => 2,
                     _ => 0,
                 };
-                style_bits | (u8::from(super::has_audio_playback_host()) << 2)
+                let audio_host = *embed
+                    && !source_id.is_empty()
+                    && super::has_audio_playback_host()
+                    && doc::is_audio_attachment(name, mime_type);
+                style_bits | (u8::from(audio_host) << 2)
             }
             BlockContent::Code { .. } => {
                 let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {
@@ -2873,6 +2883,223 @@ mod tests {
                         cold_a_blk.body.plain.encode_utf16().count(),
                         "{name} backward utf16"
                     );
+                }
+            })
+            .expect("update");
+        });
+    }
+
+    #[test]
+    fn attachment_fingerprint_audio_host_flag_applies_only_to_audio_attachments() {
+        use std::sync::Arc;
+
+        use crate::block_flow::{
+            AudioPlaybackHost, AudioPlaybackKey, AudioPlaybackSnapshot, AudioProbeResult,
+            AudioResourceKey, register_audio_playback_host,
+        };
+
+        struct StubAudioPlaybackHost;
+
+        impl AudioPlaybackHost for StubAudioPlaybackHost {
+            fn probe_audio(
+                &self,
+                _key: &AudioResourceKey,
+                _mime_type: &str,
+                _bytes: &Arc<Vec<u8>>,
+            ) -> AudioProbeResult {
+                AudioProbeResult::Pending
+            }
+
+            fn play(
+                &self,
+                _key: &AudioPlaybackKey,
+                _mime_type: &str,
+                _bytes: &Arc<Vec<u8>>,
+                _position_secs: f64,
+                _rate: f32,
+            ) {
+            }
+
+            fn pause(&self, _key: &AudioPlaybackKey) {}
+            fn stop(&self, _key: &AudioPlaybackKey) {}
+            fn seek(&self, _key: &AudioPlaybackKey, _position_secs: f64) {}
+            fn set_rate(&self, _key: &AudioPlaybackKey, _rate: f32) {}
+
+            fn playback_snapshot(&self, _key: &AudioPlaybackKey) -> AudioPlaybackSnapshot {
+                AudioPlaybackSnapshot::default()
+            }
+
+            fn invalidate(&self, _key: &AudioResourceKey) {}
+            fn release_scope(&self, _scope_id: u64) {}
+        }
+
+        struct AudioHostResetGuard;
+
+        impl Drop for AudioHostResetGuard {
+            fn drop(&mut self) {
+                register_audio_playback_host(None);
+            }
+        }
+
+        let _lock = crate::block_flow::layout::tests::AUDIO_HOST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = AudioHostResetGuard;
+        register_audio_playback_host(None);
+
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+
+        let cases = [
+            (
+                "audio_mp3_and_mime",
+                "clip.mp3",
+                "audio/mpeg",
+                "blob-1",
+                true,
+                true,
+            ),
+            (
+                "audio_ext_only",
+                "voice.wav",
+                "application/octet-stream",
+                "blob-1",
+                true,
+                true,
+            ),
+            (
+                "audio_mime_only",
+                "recording",
+                "audio/ogg",
+                "blob-1",
+                true,
+                true,
+            ),
+            (
+                "audio_not_embedded",
+                "clip.mp3",
+                "audio/mpeg",
+                "blob-1",
+                false,
+                false,
+            ),
+            (
+                "audio_empty_source",
+                "clip.mp3",
+                "audio/mpeg",
+                "",
+                true,
+                false,
+            ),
+            (
+                "non_audio_pdf",
+                "report.pdf",
+                "application/pdf",
+                "blob-1",
+                true,
+                false,
+            ),
+            (
+                "non_audio_zip",
+                "archive.zip",
+                "application/zip",
+                "blob-1",
+                true,
+                false,
+            ),
+            (
+                "non_audio_image",
+                "photo.png",
+                "image/png",
+                "blob-1",
+                true,
+                false,
+            ),
+            ("non_audio_empty", "", "", "blob-1", true, false),
+        ];
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let titles = BTreeMap::new();
+                let images = HashMap::new();
+                let snapshot = PageSnapshot {
+                    doc_id: "doc:audio-fp".into(),
+                    root: None,
+                    detached: Vec::new(),
+                    surface_ref_registration: Default::default(),
+                    lookup: Default::default(),
+                };
+                let input = FlowInput {
+                    typography: None,
+                    snapshot: &snapshot,
+                    width: 600.0,
+                    theme: PlaygroundTheme::Light,
+                    page_titles: &titles,
+                    images: &images,
+                    pdf_previews: None,
+                    doc_directory: None,
+                    equation_draft: None,
+                    env_rev: 1,
+                    direction: Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    default_code_line_numbers: None,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                };
+                let mut flow = BlockFlow::new();
+                for (label, name, mime_type, source_id, embed, expect_change) in cases {
+                    let node = make_node(
+                        label,
+                        "affine:attachment",
+                        BlockContent::Attachment {
+                            name: name.into(),
+                            size: 1024,
+                            mime_type: mime_type.into(),
+                            source_id: source_id.into(),
+                            caption: String::new(),
+                            embed,
+                        },
+                    );
+
+                    register_audio_playback_host(None);
+                    let fp_without_host =
+                        flow.with_pass(&input, window, None, (0, BTreeSet::new()), None, |p, _| {
+                            p.node_fingerprint_hash(&node, 600.0, 0, TextAlign::Left)
+                        });
+
+                    register_audio_playback_host(Some(Arc::new(StubAudioPlaybackHost)));
+                    let fp_with_host =
+                        flow.with_pass(&input, window, None, (0, BTreeSet::new()), None, |p, _| {
+                            p.node_fingerprint_hash(&node, 600.0, 0, TextAlign::Left)
+                        });
+
+                    register_audio_playback_host(None);
+                    let fp_after_clear =
+                        flow.with_pass(&input, window, None, (0, BTreeSet::new()), None, |p, _| {
+                            p.node_fingerprint_hash(&node, 600.0, 0, TextAlign::Left)
+                        });
+
+                    assert_eq!(
+                        fp_without_host, fp_after_clear,
+                        "{label}: clearing host must restore fingerprint"
+                    );
+                    if expect_change {
+                        assert_ne!(
+                            fp_without_host, fp_with_host,
+                            "{label}: audio attachment fingerprint must change with audio host"
+                        );
+                    } else {
+                        assert_eq!(
+                            fp_without_host, fp_with_host,
+                            "{label}: attachment fingerprint must ignore audio host"
+                        );
+                    }
                 }
             })
             .expect("update");
