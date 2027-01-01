@@ -17,7 +17,6 @@ export class NumberPropertyFilterProvider
   filter$(params: FilterParams): Observable<Set<string>> {
     const method = params.method as WorkspacePropertyFilter<'number'>;
     const values$ = this.docsService.propertyValues$('custom:' + params.key);
-    const filterValue = Number(params.value);
     if (method === 'is-not-empty') {
       return values$.pipe(
         map(o => {
@@ -50,9 +49,14 @@ export class NumberPropertyFilterProvider
       method === '≥' ||
       method === '≤'
     ) {
+      // a cleared filter input is stored as '', which Number() turns into 0
+      const filterValue = params.value?.trim() ? Number(params.value) : NaN;
       return values$.pipe(
         map(o => {
           const match = new Set<string>();
+          if (Number.isNaN(filterValue)) {
+            return match;
+          }
           for (const [id, value] of o) {
             // a cleared number is stored as '', which Number() turns into 0
             const numValue = value ? Number(value) : NaN;
