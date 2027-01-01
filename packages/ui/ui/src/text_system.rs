@@ -2156,4 +2156,175 @@ mod tests {
             fresh_b.runs[0].glyphs[1].position.x
         );
     }
+
+    #[test]
+    fn recent_shapes_arc_sharing_carry_over_and_force_width_isolation() {
+        let platform = Arc::new(StubTextSystem::new(20));
+        let text_system = Arc::new(TextSystem::new(platform.clone()));
+        let win = WindowTextSystem::new(text_system.clone());
+        let font = crate::font("SharedArcSans");
+        let make_runs = |s: &str| {
+            [TextRun {
+                len: s.len(),
+                font: font.clone(),
+                ..TextRun::default()
+            }]
+        };
+
+        // (a) Dropped plain line is evicted from previous.lines after two finish_frame calls,
+        // while still hitting RecentShapes on subsequent lookup with zero platform calls.
+        let line_a = "evict-dropped-plain-line";
+        let runs_a = make_runs(line_a);
+        let first_a = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_a),
+            px(15.0),
+            &runs_a,
+            None,
+            BaseDirection::Ltr,
+        );
+        let first_a_ptr = Arc::as_ptr(&first_a.layout);
+        drop(first_a);
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(
+            win.line_layout_cache.previous_frame_counts(),
+            (0, 0),
+            "dropped plain line must not stay pinned in previous.lines by RecentShapes"
+        );
+        let reused_a = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_a),
+            px(15.0),
+            &runs_a,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            Arc::as_ptr(&reused_a.layout),
+            first_a_ptr,
+            "RecentShapes hit must share the cached Arc<LineLayout>"
+        );
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(win.line_layout_cache.shaping.stats().0, 1);
+        drop(reused_a);
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (0, 0));
+
+        // (b) Externally held plain line stays in previous.lines across two finish_frame calls.
+        let line_b = "externally-held-plain-line";
+        let runs_b = make_runs(line_b);
+        let held_b = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_b),
+            px(15.0),
+            &runs_b,
+            None,
+            BaseDirection::Ltr,
+        );
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (1, 0));
+        drop(held_b);
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (0, 0));
+
+        // (c) Line held through wrapped_lines survives while wrapped is alive and clears after drop.
+        let line_c = "wrapped-held-line-for-carry-over";
+        let runs_c = make_runs(line_c);
+        let wrapped_c = win
+            .shape_text(
+                SharedString::from(line_c),
+                px(15.0),
+                &runs_c,
+                Some(px(500.0)),
+                None,
+            )
+            .unwrap();
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (1, 1));
+        drop(wrapped_c);
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (0, 0));
+
+        // (d) Externally held line rotated out of two RecentShapes generations (strong_count == 2,
+        // no longer in RecentShapes) still stays in previous.lines.
+        let line_d = "rotated-out-of-recent-shapes-but-held";
+        let runs_d = make_runs(line_d);
+        let held_d = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_d),
+            px(15.0),
+            &runs_d,
+            None,
+            BaseDirection::Ltr,
+        );
+        win.finish_frame();
+        // Shape > 2 * RECENT_GLYPHS_PER_GENERATION glyphs of distinct filler lines to flush both generations.
+        let filler_prefix = "x".repeat(250);
+        for i in 0..140_usize {
+            let filler = format!("{filler_prefix}-{i:04}");
+            let filler_runs = make_runs(&filler);
+            let _ = win.shape_line_borrowed_with_direction(
+                LineText::Borrowed(&filler),
+                px(15.0),
+                &filler_runs,
+                None,
+                BaseDirection::Ltr,
+            );
+        }
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(
+            Arc::strong_count(&held_d.layout),
+            2,
+            "held_d must be referenced only by caller and previous.lines after RecentShapes rotation"
+        );
+        assert_eq!(
+            win.line_layout_cache.previous_frame_counts(),
+            (1, 0),
+            "held_d must stay in previous.lines even after eviction from RecentShapes"
+        );
+        drop(held_d);
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (0, 0));
+
+        // (e) force_width isolation: Some(12) -> None -> Some(16) shapes once and never pollutes RecentShapes.
+        let calls_before_e = platform.layout_calls.load(Ordering::Relaxed);
+        let line_e = "force-width-isolation-line";
+        let runs_e = make_runs(line_e);
+        let forced_12 = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_e),
+            px(15.0),
+            &runs_e,
+            Some(px(12.0)),
+            BaseDirection::Ltr,
+        );
+        let unforced = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_e),
+            px(15.0),
+            &runs_e,
+            None,
+            BaseDirection::Ltr,
+        );
+        let forced_16 = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_e),
+            px(15.0),
+            &runs_e,
+            Some(px(16.0)),
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            platform.layout_calls.load(Ordering::Relaxed),
+            calls_before_e + 1,
+            "all three variants must share one underlying shape call via RecentShapes"
+        );
+        assert_eq!(forced_12.runs[0].glyphs[1].position.x, px(12.0));
+        assert_eq!(unforced.runs[0].glyphs[1].position.x, px(20.0));
+        assert_eq!(forced_16.runs[0].glyphs[1].position.x, px(16.0));
+        assert!(!Arc::ptr_eq(&forced_12.layout, &unforced.layout));
+        assert!(!Arc::ptr_eq(&forced_16.layout, &unforced.layout));
+        assert!(!Arc::ptr_eq(&forced_12.layout, &forced_16.layout));
+    }
 }

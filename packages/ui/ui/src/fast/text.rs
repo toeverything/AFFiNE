@@ -744,11 +744,38 @@ fn carry_over<K: Eq + Hash, V>(
 /// without asking the cache for them, so its lines would be dropped, and its
 /// text, sliding onto another node with the rows around it, shaped again
 /// there. A line something still holds is kept.
-pub(crate) fn carry_over_line_layouts(previous: &mut FrameCache, current: &mut FrameCache) {
+pub(crate) fn carry_over_line_layouts(
+    previous: &mut FrameCache,
+    current: &mut FrameCache,
+    shaping: &LineShaping,
+) {
     // Wrapped lines hold the lines they were wrapped from, so they are swept
     // first, letting a line they were the last to hold go with them.
     carry_over(&mut previous.wrapped_lines, &mut current.wrapped_lines);
-    carry_over(&mut previous.lines, &mut current.lines);
+    {
+        let mut recent = None;
+        previous.lines.retain(|key, layout| {
+            let count = Arc::strong_count(layout);
+            if count <= 1 {
+                return false;
+            }
+            if count > 2 || key.options.has_force_width() {
+                return true;
+            }
+            let recent = recent.get_or_insert_with(|| shaping.recent.lock());
+            !recent.contains_arc(
+                key.text.as_ref(),
+                key.options.font_size_bits(),
+                key.runs.as_slice(),
+                key.options.base_direction(),
+                layout,
+            )
+        });
+    }
+    if previous.lines.len() < current.lines.len() {
+        mem::swap(&mut previous.lines, &mut current.lines);
+    }
+    previous.lines.extend(current.lines.drain());
 
     // The used lists index what this frame laid out, which is what a view
     // reused next frame looks its lines up by.
@@ -781,7 +808,7 @@ impl LineLayoutIndex {
 /// one. Numbers that change every frame, like prices, keep coming back to
 /// values they had a few frames ago, and a row scrolled out comes back with
 /// the same text. So the lines shaped recently are kept here too, in
-/// [`RecentShapes`], and a line found there is copied instead of shaped again.
+/// [`RecentShapes`], and a line found there is shared instead of shaped again.
 #[derive(Default)]
 pub(crate) struct LineShaping {
     /// Lines shaped lately, answered without asking the platform again.
@@ -818,43 +845,48 @@ impl LineShaping {
     }
 
     /// Shapes a line the cache does not have, counting it, unless it was
-    /// shaped lately and can be copied from [`RecentShapes`].
+    /// shaped lately and can be shared from [`RecentShapes`].
     pub(crate) fn shape_line(
         &self,
         platform_text_system: &dyn PlatformTextSystem,
         font_generation: &AtomicUsize,
-        text: &str,
+        text: &SharedString,
         font_size: Pixels,
         runs: &[FontRun],
         base_direction: crate::BaseDirection,
-    ) -> LineLayout {
+    ) -> Arc<LineLayout> {
         let generation = font_generation.load(Ordering::Acquire);
-        let hash = RecentShapes::hash(text, font_size, runs, base_direction);
-        if let Some(layout) =
-            self.recent
-                .lock()
-                .get(generation, hash, text, font_size, runs, base_direction)
-        {
+        let text_str = text.as_ref();
+        let font_size_bits = crate::text_system::canonical_px_bits(font_size);
+        let hash = RecentShapes::hash_bits(text_str, font_size_bits, runs, base_direction);
+        if let Some(layout) = self.recent.lock().get(
+            generation,
+            hash,
+            text_str,
+            font_size_bits,
+            runs,
+            base_direction,
+        ) {
             return layout;
         }
-        let layout = self.shape_line_uncached(
+        let layout = Arc::new(self.shape_line_uncached(
             platform_text_system,
             font_generation,
             generation,
-            text,
+            text_str,
             font_size,
             runs,
             base_direction,
-        );
+        ));
         if font_generation.load(Ordering::Acquire) == generation {
             self.recent.lock().insert(
                 generation,
                 hash,
                 text,
-                font_size,
+                font_size_bits,
                 runs,
                 base_direction,
-                copy_layout(&layout),
+                Arc::clone(&layout),
             );
         }
         layout
@@ -905,11 +937,11 @@ pub(crate) const RECENT_GLYPHS_PER_GENERATION: usize = 16 * 1024;
 
 /// A line shaped lately: what it was shaped from, and what that gave.
 struct RecentShape {
-    text: Box<str>,
-    font_size: Pixels,
+    text: SharedString,
+    font_size_bits: u32,
     runs: SmallVec<[FontRun; 1]>,
     base_direction: crate::BaseDirection,
-    layout: LineLayout,
+    layout: Arc<LineLayout>,
 }
 
 /// The lines shaped lately, in two generations: lines are added to the
@@ -926,15 +958,15 @@ pub(crate) struct RecentShapes {
 }
 
 impl RecentShapes {
-    pub(crate) fn hash(
+    pub(crate) fn hash_bits(
         text: &str,
-        font_size: Pixels,
+        font_size_bits: u32,
         runs: &[FontRun],
         base_direction: crate::BaseDirection,
     ) -> u64 {
         let mut hasher = FxHasher::default();
         text.hash(&mut hasher);
-        font_size.0.to_bits().hash(&mut hasher);
+        font_size_bits.hash(&mut hasher);
         runs.hash(&mut hasher);
         base_direction.hash(&mut hasher);
         hasher.finish()
@@ -945,10 +977,10 @@ impl RecentShapes {
         fonts_generation: usize,
         hash: u64,
         text: &str,
-        font_size: Pixels,
+        font_size_bits: u32,
         runs: &[FontRun],
         base_direction: crate::BaseDirection,
-    ) -> Option<LineLayout> {
+    ) -> Option<Arc<LineLayout>> {
         if fonts_generation != self.fonts_generation {
             self.current.clear();
             self.current_glyphs = 0;
@@ -957,8 +989,8 @@ impl RecentShapes {
             return None;
         }
         let matches = |shape: &RecentShape| {
-            &*shape.text == text
-                && shape.font_size.0.to_bits() == font_size.0.to_bits()
+            shape.text.as_ref() == text
+                && shape.font_size_bits == font_size_bits
                 && shape.runs.as_slice() == runs
                 && shape.base_direction == base_direction
         };
@@ -967,7 +999,7 @@ impl RecentShapes {
             .get(&hash)
             .and_then(|shapes| shapes.iter().find(|shape| matches(shape)))
         {
-            return Some(copy_layout(&shape.layout));
+            return Some(Arc::clone(&shape.layout));
         }
         let shapes = self.old.get_mut(&hash)?;
         let ix = shapes.iter().position(matches)?;
@@ -975,9 +1007,28 @@ impl RecentShapes {
         if shapes.is_empty() {
             self.old.remove(&hash);
         }
-        let layout = copy_layout(&shape.layout);
+        let layout = Arc::clone(&shape.layout);
         self.push(hash, shape);
         Some(layout)
+    }
+
+    pub(crate) fn contains_arc(
+        &self,
+        text: &str,
+        font_size_bits: u32,
+        runs: &[FontRun],
+        base_direction: crate::BaseDirection,
+        layout: &Arc<LineLayout>,
+    ) -> bool {
+        let hash = Self::hash_bits(text, font_size_bits, runs, base_direction);
+        let has_ptr = |map: &FxHashMap<u64, SmallVec<[RecentShape; 1]>>| {
+            map.get(&hash).is_some_and(|shapes| {
+                shapes
+                    .iter()
+                    .any(|shape| Arc::ptr_eq(&shape.layout, layout))
+            })
+        };
+        has_ptr(&self.current) || has_ptr(&self.old)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -985,11 +1036,11 @@ impl RecentShapes {
         &mut self,
         fonts_generation: usize,
         hash: u64,
-        text: &str,
-        font_size: Pixels,
+        text: &SharedString,
+        font_size_bits: u32,
         runs: &[FontRun],
         base_direction: crate::BaseDirection,
-        layout: LineLayout,
+        layout: Arc<LineLayout>,
     ) {
         if self.fonts_generation != fonts_generation {
             return;
@@ -997,8 +1048,8 @@ impl RecentShapes {
         self.push(
             hash,
             RecentShape {
-                text: text.into(),
-                font_size,
+                text: text.clone(),
+                font_size_bits,
                 runs: SmallVec::from(runs),
                 base_direction,
                 layout,
@@ -1022,39 +1073,15 @@ impl RecentShapes {
     }
 }
 
-/// A copy of a shaped line. (`LineLayout` is public, and cloning it isn't
-/// part of upstream's API.)
-fn copy_layout(layout: &LineLayout) -> LineLayout {
-    // Destructured, so that a field upstream adds can't be missed here.
-    let LineLayout {
-        font_size,
-        width,
-        ascent,
-        descent,
-        runs,
-        len,
-        base_direction,
-    } = layout;
-    LineLayout {
-        font_size: *font_size,
-        width: *width,
-        ascent: *ascent,
-        descent: *descent,
-        runs: runs.clone(),
-        len: *len,
-        base_direction: *base_direction,
-    }
-}
-
 /// Shapes a line `cache` does not have, counting it. See [`LineShaping`].
 #[inline(always)]
 pub(crate) fn shape_line(
     cache: &LineLayoutCache,
-    text: &str,
+    text: &SharedString,
     font_size: Pixels,
     runs: &[FontRun],
     base_direction: crate::BaseDirection,
-) -> LineLayout {
+) -> Arc<LineLayout> {
     cache.shaping.shape_line(
         &*cache.platform_text_system,
         &cache.font_generation,

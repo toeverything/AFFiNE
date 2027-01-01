@@ -1683,13 +1683,22 @@ impl LineLayoutCache {
             .truncate(index.wrapped_lines_index);
     }
 
+    #[cfg(test)]
+    pub(crate) fn previous_frame_counts(&self) -> (usize, usize) {
+        let state = self.state.borrow();
+        (
+            state.previous_frame.lines.len(),
+            state.previous_frame.wrapped_lines.len(),
+        )
+    }
+
     pub fn finish_frame(&self) {
         let _font_generation = self.clear_if_font_generation_changed();
         let LineLayoutCacheState {
             previous_frame,
             current_frame,
         } = &mut *self.state.borrow_mut();
-        crate::fast::text::carry_over_line_layouts(previous_frame, current_frame);
+        crate::fast::text::carry_over_line_layouts(previous_frame, current_frame, &self.shaping);
     }
 
     pub fn layout_wrapped_line<Text>(
@@ -1870,9 +1879,8 @@ impl LineLayoutCache {
         let mut layout =
             crate::fast::text::shape_line(self, &text, font_size, runs, base_direction);
         if let Some(force_width) = force_width {
-            apply_force_width_to_layout(&mut layout, force_width);
+            apply_force_width_to_layout(Arc::make_mut(&mut layout), force_width);
         }
-        let layout = Arc::new(layout);
         if self.clear_if_font_generation_changed() == font_generation {
             let mut state = self.state.borrow_mut();
             if self.font_generation.load(Ordering::Acquire) == font_generation {
@@ -2050,7 +2058,7 @@ pub struct FontRun {
     pub font_id: FontId,
 }
 
-fn canonical_px_bits(px: Pixels) -> u32 {
+pub(crate) fn canonical_px_bits(px: Pixels) -> u32 {
     if px.0 == 0.0 {
         0
     } else if px.0.is_nan() {
@@ -2075,6 +2083,22 @@ impl LineKeyOptions {
             force_width_bits: force_width.map_or(0, canonical_px_bits),
         }
     }
+
+    pub(crate) const fn font_size_bits(self) -> u32 {
+        self.packed as u32
+    }
+
+    pub(crate) const fn base_direction(self) -> BaseDirection {
+        match ((self.packed >> 32) & 0xff) as u8 {
+            1 => BaseDirection::Rtl,
+            2 => BaseDirection::AutoFirstStrong,
+            _ => BaseDirection::Ltr,
+        }
+    }
+
+    pub(crate) const fn has_force_width(self) -> bool {
+        self.packed >> 40 != 0
+    }
 }
 
 impl Hash for LineKeyOptions {
@@ -2088,9 +2112,9 @@ impl Hash for LineKeyOptions {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CacheKey<T, R, O> {
-    text: T,
-    runs: R,
-    options: O,
+    pub(crate) text: T,
+    pub(crate) runs: R,
+    pub(crate) options: O,
 }
 
 impl<T: AsRef<str>, R: AsRef<[FontRun]>, O: Hash> Hash for CacheKey<T, R, O> {
