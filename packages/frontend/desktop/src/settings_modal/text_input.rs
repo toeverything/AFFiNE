@@ -145,6 +145,7 @@ impl SettingsTextInput {
         let (limit, multiline) = (self.core.buffer.max_utf16_len, self.core.buffer.multiline);
         self.core.buffer = Utf16ImeBuffer::new(self.source.clone(), multiline);
         self.core.buffer.max_utf16_len = limit;
+        self.core.caret_affinity = ui::CaretAffinity::Downstream;
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -238,6 +239,7 @@ impl SettingsTextInput {
                     cx.write_to_clipboard(ClipboardItem::new_string(selection.to_owned()));
                     if key == "x" {
                         self.core.buffer.replace(None, "");
+                        self.core.caret_affinity = ui::CaretAffinity::Downstream;
                         self.emit_change(window, cx);
                     }
                 }
@@ -247,6 +249,7 @@ impl SettingsTextInput {
                     return;
                 };
                 self.core.buffer.replace(None, &text);
+                self.core.caret_affinity = ui::CaretAffinity::Downstream;
                 self.emit_change(window, cx);
             }
             _ if self
@@ -261,6 +264,7 @@ impl SettingsTextInput {
                 )
                 .is_some() =>
             {
+                self.core.caret_affinity = ui::CaretAffinity::Downstream;
                 self.emit_change(window, cx);
             }
             _ if command => {
@@ -338,8 +342,9 @@ impl Render for SettingsTextInput {
                         window.focus(&this.focus, cx);
                         if let Some(bounds) = this.core.bounds {
                             let line = this.core.shape(this.line_style(), bounds, window);
-                            let index = line.index_at_x(event.position.x);
+                            let (index, affinity) = line.index_and_affinity_at_x(event.position.x);
                             this.core.buffer.move_caret(index, event.modifiers.shift);
+                            this.core.caret_affinity = affinity;
                             this.notify_changed(window, cx);
                         }
                         cx.stop_propagation();
@@ -707,6 +712,76 @@ mod tests {
                     );
                 })
                 .expect("step backward");
+        });
+    }
+
+    #[test]
+    fn settings_text_input_click_preserves_rtl_mixed_bidi_caret_affinity() {
+        let platform = HeadlessPlatform::new(320, 80, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app
+            .update(|cx| {
+                crate::register_desktop_fonts(cx).expect("fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(320.0), px(80.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        window.set_root_layout_direction(ui::Direction::Rtl);
+                        cx.new(|cx| {
+                            SettingsTextInput::new(
+                                "settings.rtl_bidi_test".into(),
+                                ui::snap_id!("settings.rtl_bidi_test"),
+                                "abאב".to_owned(),
+                                "",
+                                crate::palette_for(ui_tokens::ThemeMode::Light),
+                                cx,
+                            )
+                        })
+                    },
+                )
+            })
+            .expect("window");
+
+        let window = platform.windows().pop().expect("headless window");
+        window.request_frame();
+        platform.run_until_parked();
+
+        let click_point = app.update(|cx| {
+            handle
+                .update(cx, |input, window, _| {
+                    let bounds = input.core.bounds.expect("input bounds");
+                    let line = input.core.shape(input.line_style(), bounds, window);
+                    let latin_span = line.range_bounds(0..2);
+                    point(latin_span.right() - px(0.5), bounds.center().y)
+                })
+                .expect("measure")
+        });
+
+        window.simulate_click(click_point);
+        window.request_frame();
+        platform.run_until_parked();
+
+        app.update(|cx| {
+            handle
+                .update(cx, |input, window, _| {
+                    let bounds = input.core.bounds.expect("input bounds");
+                    let line = input.core.shape(input.line_style(), bounds, window);
+                    let caret_idx = input.core.buffer.shown_selection().0.start;
+                    let caret = line.range_bounds(caret_idx..caret_idx);
+                    assert_eq!(input.core.caret_affinity, ui::CaretAffinity::Upstream);
+                    assert!(
+                        (caret.left() - click_point.x).abs() <= px(3.0),
+                        "click at {:?} redrew caret at {:?}",
+                        click_point.x,
+                        caret.left()
+                    );
+                })
+                .expect("verify")
         });
     }
 }

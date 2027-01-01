@@ -5,6 +5,7 @@ use ui::{
     ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
+use ui_kit::LogicalStyled as _;
 
 use ui_tokens::icons;
 
@@ -288,7 +289,7 @@ impl RowPresentation<'_> {
             palette.hover_color,
         )
         .snapshot(snap_id, Some(ui::snap_id!("desktop.sidebar.scroll")))
-        .pl(px(indent(depth)))
+        .ps(px(indent(depth)), self.direction)
         .child(disclosure)
         .child(title_label(
             doc.title.clone(),
@@ -416,7 +417,7 @@ impl RowPresentation<'_> {
         let palette = self.palette;
         let row = row_shell(key.element_id(), active, palette.hover_color)
             .snapshot(snap_id, Some(ui::snap_id!("desktop.sidebar.scroll")))
-            .pl(px(indent(depth)))
+            .ps(px(indent(depth)), self.direction)
             .child(self.node_icon(key, icon, expanded))
             .when(!label.is_empty(), |el| {
                 el.child(title_label(

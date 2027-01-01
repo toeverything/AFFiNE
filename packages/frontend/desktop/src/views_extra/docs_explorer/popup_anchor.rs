@@ -98,6 +98,7 @@ mod tests {
                 (GAP, MARGIN),
                 menu,
                 viewport,
+                ui::Direction::Ltr,
             );
             assert_eq!(origin, point(px(388.0), px(margin)));
             let bounds = Bounds::new(origin, menu);

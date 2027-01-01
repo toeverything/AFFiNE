@@ -38,8 +38,8 @@ pub(super) fn render(
     let pane_idx = target.pane_index(shell)?;
     let (width, height) = size;
     let menu_width = (width - 16.0).clamp(0.0, SHARE_MENU_WIDTH);
-    let (share_right, anchor_top) = share_anchor(shell, target, pane_idx, size, direction);
-    let left = (share_right - menu_width).clamp(8.0, (width - menu_width - 8.0).max(8.0));
+    let (share_edge, anchor_top) = share_anchor(shell, target, pane_idx, size, direction);
+    let left = share_menu_left(share_edge, menu_width, width, direction);
     let is_local = shell.state.store.active_workspace().kind == WorkspaceKind::Local;
     let is_export_tab = matches!(overlay.kind, OverlayKind::ShareExport(_));
     let share_bounds = match &overlay.kind {
@@ -149,8 +149,8 @@ pub(super) fn render(
 
             if *choices {
                 let dropdown_w = share_copy_link::SHARE_DROPDOWN_WIDTH.min(menu_width);
-                let dropdown_left = (left + menu_width - dropdown_w)
-                    .clamp(8.0, (width - dropdown_w - 8.0).max(8.0));
+                let dropdown_left =
+                    share_dropdown_left(left, menu_width, dropdown_w, width, direction);
                 let card_bottom = bounds
                     .card
                     .get()
@@ -269,18 +269,52 @@ fn share_anchor(
     } else {
         32.0
     };
-    let mut right = pane_origin_x + pane_w - inset;
+    let mut trailing_offset = inset;
     if split_visible {
-        right -= icon_width + gap;
+        trailing_offset += icon_width + gap;
     }
-    if last {
-        right -= icon_width + gap;
+    if last && shell.state.inspector_tab.is_none() {
+        trailing_offset += icon_width + gap;
     }
     if !journal && last && shell.state.web_chrome && shell.state.inspector_tab.is_none() {
-        right -= 1.0 + gap;
+        trailing_offset += 1.0 + gap;
     }
+    let anchor_x = if direction.is_rtl() {
+        pane_origin_x + trailing_offset
+    } else {
+        pane_origin_x + pane_w - trailing_offset
+    };
     let top = (native_tabs_h + HEADER_HEIGHT).min((vp_h - 8.0).max(8.0));
-    (right, top)
+    (anchor_x, top)
+}
+
+fn share_menu_left(
+    anchor_x: f32,
+    menu_width: f32,
+    viewport_width: f32,
+    direction: ui::Direction,
+) -> f32 {
+    let raw_left = if direction.is_rtl() {
+        anchor_x
+    } else {
+        anchor_x - menu_width
+    };
+    raw_left.clamp(8.0, (viewport_width - menu_width - 8.0).max(8.0))
+}
+
+fn share_dropdown_left(
+    menu_left: f32,
+    menu_width: f32,
+    dropdown_width: f32,
+    viewport_width: f32,
+    direction: ui::Direction,
+) -> f32 {
+    let raw_left = if direction.is_rtl() {
+        menu_left
+    } else {
+        menu_left + menu_width - dropdown_width
+    };
+    raw_left.clamp(8.0, (viewport_width - dropdown_width - 8.0).max(8.0))
 }
 
 fn share_link_origin(shell: &DesktopShellView, target: &DocTarget) -> String {
@@ -550,4 +584,124 @@ fn render_server_picker(
             .child(Key::CollabLocalShareCancel.t(locale)),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use ui::{
+        AppContext as _, Application, Bounds, Direction, HeadlessPlatform, WindowBounds,
+        WindowOptions, point, px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, register_desktop_fonts};
+
+    #[test]
+    fn share_menu_and_dropdown_anchor_mirror_between_ltr_and_rtl() {
+        // Table-driven menu and dropdown left clamping in LTR vs RTL.
+        let cases = [
+            // (direction, anchor_x, menu_w, vp_w, expected_menu_left, expected_dropdown_left)
+            (Direction::Ltr, 1224.0, 420.0, 1280.0, 804.0, 888.0),
+            (Direction::Rtl, 56.0, 420.0, 1280.0, 56.0, 56.0),
+            // RTL anchor near right edge clamps inside 8px margin.
+            (Direction::Rtl, 1100.0, 420.0, 1280.0, 852.0, 852.0),
+            // LTR anchor near left edge clamps inside 8px margin.
+            (Direction::Ltr, 100.0, 420.0, 1280.0, 8.0, 92.0),
+        ];
+        for (dir, anchor_x, menu_w, vp_w, expected_left, expected_dd) in cases {
+            let left = share_menu_left(anchor_x, menu_w, vp_w, dir);
+            assert_eq!(left, expected_left, "menu left {dir:?} anchor={anchor_x}");
+            let dd = share_dropdown_left(
+                left,
+                menu_w,
+                share_copy_link::SHARE_DROPDOWN_WIDTH,
+                vp_w,
+                dir,
+            );
+            assert_eq!(dd, expected_dd, "dropdown left {dir:?} anchor={anchor_x}");
+        }
+
+        // Verify live `share_anchor` mirrors across pane edges for LTR vs RTL.
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let shell = app.update(|cx| {
+            register_desktop_fonts(cx).unwrap();
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(1280.0), px(800.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-14");
+                        DesktopShellView::new(state, cx)
+                    })
+                },
+            )
+            .unwrap()
+        });
+        let (ltr_anchor, rtl_anchor) = app.update(|cx| {
+            let view = shell.read(cx).unwrap();
+            let doc = view.state.store.docs.keys().next().expect("doc").clone();
+            let target = DocTarget {
+                pane: view.state.split.panes[0].id,
+                tab: view.state.split.panes[0].active_tab().id,
+                workspace: view.state.store.active_workspace().id.clone(),
+                doc,
+            };
+            (
+                share_anchor(view, &target, 0, (1280.0, 800.0), Direction::Ltr),
+                share_anchor(view, &target, 0, (1280.0, 800.0), Direction::Rtl),
+            )
+        });
+        let ltr_left = share_menu_left(ltr_anchor.0, SHARE_MENU_WIDTH, 1280.0, Direction::Ltr);
+        let rtl_left = share_menu_left(rtl_anchor.0, SHARE_MENU_WIDTH, 1280.0, Direction::Rtl);
+        assert!(
+            rtl_anchor.0 < 200.0,
+            "RTL share anchor must sit near left edge of pane, got {}",
+            rtl_anchor.0
+        );
+        assert!(
+            ltr_anchor.0 > 1000.0,
+            "LTR share anchor must sit near right edge of pane, got {}",
+            ltr_anchor.0
+        );
+        assert!(
+            rtl_left < 200.0 && rtl_left + SHARE_MENU_WIDTH <= 1272.0,
+            "RTL share menu must anchor on the left and stay inside viewport, got {rtl_left}"
+        );
+        assert!(
+            ltr_left > 700.0,
+            "LTR share menu must anchor on the right, got {ltr_left}"
+        );
+
+        // Opening the docked inspector hides the inspector toggle button in `detail_header`,
+        // so `share_anchor` must not reserve that 40px button slot when inspector is open.
+        let (ltr_open, rtl_open) = app.update(|cx| {
+            shell
+                .update(cx, |view, _, _| {
+                    view.state.inspector_tab = Some(crate::DocInspectorTab::Info);
+                    let doc = view.state.store.docs.keys().next().expect("doc").clone();
+                    let target = DocTarget {
+                        pane: view.state.split.panes[0].id,
+                        tab: view.state.split.panes[0].active_tab().id,
+                        workspace: view.state.store.active_workspace().id.clone(),
+                        doc,
+                    };
+                    (
+                        share_anchor(view, &target, 0, (1280.0, 800.0), Direction::Ltr),
+                        share_anchor(view, &target, 0, (1280.0, 800.0), Direction::Rtl),
+                    )
+                })
+                .unwrap()
+        });
+        // In RTL with inspector open, pane starts at inspector_w (320) and trailing_offset drops
+        // by 40px (icon_width 32 + gap 8), so anchor sits 16px inside pane_origin_x.
+        assert_eq!(rtl_open.0, 320.0 + 16.0);
+        assert_eq!(ltr_open.0, 1280.0 - 320.0 - 16.0);
+    }
 }

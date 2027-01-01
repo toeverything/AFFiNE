@@ -2,8 +2,8 @@ use std::{ops::Range, rc::Rc, sync::LazyLock};
 
 use ui::{
     App, Bounds, ClipboardItem, Context, Div, EntityInputHandler, Font, Hsla, IntoElement,
-    Keystroke, MouseDownEvent, Pixels, Point, ShapedLine, SharedString, TextRun, Window, point, px,
-    size,
+    Keystroke, MouseDownEvent, Pixels, Point, ShapedLine, SharedString, TextRun, Window, fill,
+    point, px, size,
 };
 use ui_kit::inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte};
 
@@ -37,12 +37,24 @@ impl LineStyle {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct SingleLineCore {
     pub buffer: Utf16ImeBuffer,
     pub secret: bool,
     pub hide_glyphs: bool,
     pub bounds: Option<Bounds<Pixels>>,
+    pub caret_affinity: ui::CaretAffinity,
+}
+
+impl Default for SingleLineCore {
+    fn default() -> Self {
+        Self {
+            buffer: Utf16ImeBuffer::default(),
+            secret: false,
+            hide_glyphs: false,
+            bounds: None,
+            caret_affinity: ui::CaretAffinity::Downstream,
+        }
+    }
 }
 
 impl std::ops::Deref for SingleLineCore {
@@ -113,6 +125,7 @@ impl SingleLineCore {
                     cx.write_to_clipboard(ClipboardItem::new_string(selection.to_owned()));
                     if key == "x" {
                         self.buffer.replace(None, "");
+                        self.caret_affinity = ui::CaretAffinity::Downstream;
                         Edited
                     } else {
                         Handled
@@ -126,6 +139,7 @@ impl SingleLineCore {
                     return Unhandled;
                 };
                 self.buffer.replace(None, &text);
+                self.caret_affinity = ui::CaretAffinity::Downstream;
                 Edited
             }
             _ => match self.buffer.key_with_word(
@@ -134,8 +148,14 @@ impl SingleLineCore {
                 command,
                 mods.alt || (mods.control && !mods.platform),
             ) {
-                Some(Some(_)) => Edited,
-                Some(None) => Handled,
+                Some(Some(_)) => {
+                    self.caret_affinity = ui::CaretAffinity::Downstream;
+                    Edited
+                }
+                Some(None) => {
+                    self.caret_affinity = ui::CaretAffinity::Downstream;
+                    Handled
+                }
                 None => return Unhandled,
             },
         };
@@ -164,9 +184,11 @@ impl SingleLineCore {
         window: &Window,
     ) -> Option<usize> {
         let bounds = self.bounds?;
-        bounds
-            .contains(&position)
-            .then(|| self.shape(style, bounds, window).index_at_x(position.x))
+        bounds.contains(&position).then(|| {
+            self.shape(style, bounds, window)
+                .index_and_affinity_at_x(position.x)
+                .0
+        })
     }
 
     pub(crate) fn click(
@@ -183,9 +205,9 @@ impl SingleLineCore {
         let Some(bounds) = self.bounds else {
             return false;
         };
-        let mut index = self
+        let (mut index, affinity) = self
             .shape(style, bounds, window)
-            .index_at_x(event.position.x);
+            .index_and_affinity_at_x(event.position.x);
         if preedit == ClickPreedit::Commit {
             self.buffer.unmark();
         } else if let Some(pre) = &self.buffer.preedit {
@@ -199,6 +221,7 @@ impl SingleLineCore {
         let text = self.buffer.text();
         let index = utf16_len(&text[..utf16_to_byte(text, index)]);
         self.buffer.move_caret(index, event.modifiers.shift);
+        self.caret_affinity = affinity;
         true
     }
 
@@ -229,26 +252,169 @@ impl SingleLineCore {
             underline: None,
             strikethrough: None,
         };
-        let line = window
-            .text_system()
-            .shape_line(text, style.size, &[run], None);
+        let direction = window.layout_direction();
+        let base_direction = if direction.is_rtl() {
+            ui::BaseDirection::Rtl
+        } else {
+            ui::BaseDirection::Ltr
+        };
+        let line = window.text_system().shape_line_with_direction(
+            text,
+            style.size,
+            &[run],
+            None,
+            base_direction,
+        );
         let (selection, reversed) = self.buffer.shown_selection();
         let caret = if reversed {
             selection.start
         } else {
             selection.end
         };
-        let x = line.x_for_index(utf16_to_byte(&line.text, caret));
-        let scroll = (x - (bounds.size.width - px(1.0)).max(px(0.0))).max(px(0.0));
+        let x = if empty {
+            px(0.0)
+        } else {
+            line.caret_x_for_index(utf16_to_byte(&line.text, caret), self.caret_affinity)
+        };
+        let origin_x = single_line_origin_x(bounds, line.width, x, empty, direction);
         InputLine {
             line,
             bounds,
-            origin: point(bounds.left() - scroll, bounds.top()),
+            origin: point(origin_x, bounds.top()),
             empty,
+            direction,
+            caret_affinity: self.caret_affinity,
             selection,
             marked: self.buffer.marked_range(),
         }
     }
+}
+
+pub(crate) fn single_line_origin_x(
+    bounds: Bounds<Pixels>,
+    line_width: Pixels,
+    caret_x: Pixels,
+    empty: bool,
+    direction: ui::Direction,
+) -> Pixels {
+    let visible = bounds.size.width.max(px(0.0));
+    let content_width = line_width + px(1.0);
+    if content_width <= visible {
+        let align = if direction.is_rtl() {
+            (visible - content_width).max(px(0.0))
+        } else {
+            px(0.0)
+        };
+        return bounds.left() + align;
+    }
+    let max_scroll = (content_width - visible).max(px(0.0));
+    let target_x = if empty {
+        if direction.is_rtl() {
+            line_width
+        } else {
+            px(0.0)
+        }
+    } else {
+        caret_x
+    };
+    let scroll = if direction.is_rtl() {
+        target_x.clamp(px(0.0), max_scroll)
+    } else {
+        (target_x - (visible - px(1.0)).max(px(0.0))).clamp(px(0.0), max_scroll)
+    };
+    bounds.left() - scroll
+}
+
+pub(crate) fn single_line_range_bounds(
+    line: &ShapedLine,
+    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    range: Range<usize>,
+    empty: bool,
+    direction: ui::Direction,
+    affinity: ui::CaretAffinity,
+) -> Bounds<Pixels> {
+    let max_left = (bounds.right() - px(1.0)).max(bounds.left());
+    if empty {
+        let left = if direction.is_rtl() {
+            max_left
+        } else {
+            bounds.left()
+        };
+        return Bounds::new(point(left, bounds.top()), size(px(1.0), bounds.size.height));
+    }
+    if range.start == range.end {
+        let x = origin.x + line.caret_x_for_index(utf16_to_byte(&line.text, range.start), affinity);
+        let left = x.clamp(bounds.left(), max_left);
+        return Bounds::new(point(left, bounds.top()), size(px(1.0), bounds.size.height));
+    }
+    let (lo, hi) = if range.start <= range.end {
+        (range.start, range.end)
+    } else {
+        (range.end, range.start)
+    };
+    let bytes = utf16_to_byte(&line.text, lo)..utf16_to_byte(&line.text, hi);
+    let rects = line.selection_rects_for_range(bytes);
+    if !rects.is_empty() {
+        let mut min_x = Pixels::MAX;
+        let mut max_x = Pixels::MIN;
+        for rect in rects {
+            min_x = min_x.min(origin.x + rect.left());
+            max_x = max_x.max(origin.x + rect.right());
+        }
+        let left = min_x.clamp(bounds.left(), max_left);
+        let right = max_x.max(left + px(1.0)).min(bounds.right());
+        return Bounds::new(
+            point(left, bounds.top()),
+            size((right - left).max(px(1.0)), bounds.size.height),
+        );
+    }
+    let x = origin.x + line.caret_x_for_index(utf16_to_byte(&line.text, lo), affinity);
+    let left = x.clamp(bounds.left(), max_left);
+    Bounds::new(point(left, bounds.top()), size(px(1.0), bounds.size.height))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_marked_underline(
+    line: &ShapedLine,
+    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    range: &Range<usize>,
+    fallback: Bounds<Pixels>,
+    inset_y: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let y = bounds.bottom() - inset_y;
+    if !range.is_empty() {
+        let (lo, hi) = if range.start <= range.end {
+            (range.start, range.end)
+        } else {
+            (range.end, range.start)
+        };
+        let bytes = utf16_to_byte(&line.text, lo)..utf16_to_byte(&line.text, hi);
+        let rects = line.selection_rects_for_range(bytes);
+        if !rects.is_empty() {
+            for rect in rects {
+                let left = (origin.x + rect.left()).clamp(bounds.left(), bounds.right());
+                let right = (origin.x + rect.right()).clamp(left, bounds.right());
+                if right > left {
+                    window.paint_quad(fill(
+                        Bounds::new(point(left, y), size(right - left, px(1.0))),
+                        color,
+                    ));
+                }
+            }
+            return;
+        }
+    }
+    window.paint_quad(fill(
+        Bounds::new(
+            point(fallback.left(), fallback.bottom() - inset_y),
+            size(fallback.size.width, px(1.0)),
+        ),
+        color,
+    ));
 }
 
 pub(crate) fn consume_key(window: &mut Window, cx: &mut App) {
@@ -266,6 +432,8 @@ pub(crate) struct InputLine {
     pub(super) bounds: Bounds<Pixels>,
     pub(super) origin: Point<Pixels>,
     empty: bool,
+    direction: ui::Direction,
+    caret_affinity: ui::CaretAffinity,
     pub(super) selection: Range<usize>,
     pub(super) marked: Option<Range<usize>>,
 }
@@ -276,35 +444,26 @@ impl InputLine {
         self.line.text.as_ref()
     }
 
-    pub(crate) fn index_at_x(&self, x: Pixels) -> usize {
+    pub(crate) fn index_and_affinity_at_x(&self, x: Pixels) -> (usize, ui::CaretAffinity) {
         if self.empty {
-            return 0;
+            return (0, ui::CaretAffinity::Downstream);
         }
-        let byte = self
-            .line
-            .closest_index_for_x(x.clamp(self.bounds.left(), self.bounds.right()) - self.origin.x);
-        utf16_len(&self.line.text[..byte])
+        let (byte, affinity) = ui::LineLayout::index_for_x(
+            &self.line,
+            x.clamp(self.bounds.left(), self.bounds.right()) - self.origin.x,
+        );
+        (utf16_len(&self.line.text[..byte]), affinity)
     }
 
     pub(crate) fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
-        let x = |offset| {
-            self.origin.x
-                + self
-                    .line
-                    .x_for_index(utf16_to_byte(&self.line.text, offset))
-        };
-        let (a, b) = (x(range.start), x(range.end));
-        let right = self.bounds.right();
-        let left = a.min(b).clamp(
-            self.bounds.left(),
-            (right - px(1.0)).max(self.bounds.left()),
-        );
-        Bounds::new(
-            point(left, self.bounds.top()),
-            size(
-                (b.max(a).max(left + px(1.0))).min(right) - left,
-                self.bounds.size.height,
-            ),
+        single_line_range_bounds(
+            &self.line,
+            self.origin,
+            self.bounds,
+            range,
+            self.empty,
+            self.direction,
+            self.caret_affinity,
         )
     }
 }
@@ -790,6 +949,108 @@ mod tests {
             };
             let line = field.input.core.shape(style, bounds, window);
             assert_eq!(line.line.text.as_str().as_ptr(), PLACEHOLDER.as_ptr());
+        });
+    }
+
+    #[test]
+    fn single_line_origin_and_rtl_hit_caret_geometry_mirror_between_ltr_and_rtl() {
+        let bounds = Bounds::new(point(px(10.0), px(0.0)), size(px(100.0), px(28.0)));
+        // Table-driven origin_x check covering short, empty, and overflowing lines in LTR vs RTL.
+        let origin_cases = [
+            // (line_width, caret_x, empty, direction, expected_origin_x)
+            (40.0, 20.0, false, ui::Direction::Ltr, 10.0),
+            (40.0, 20.0, false, ui::Direction::Rtl, 69.0),
+            (0.0, 0.0, true, ui::Direction::Ltr, 10.0),
+            (0.0, 0.0, true, ui::Direction::Rtl, 109.0),
+            (250.0, 0.0, true, ui::Direction::Ltr, 10.0),
+            (250.0, 0.0, true, ui::Direction::Rtl, -141.0),
+            (250.0, 180.0, false, ui::Direction::Ltr, -71.0),
+            // RTL overflow: start (250) and leftward selection (180) keep the trailing 70px visible;
+            // mid (100) scrolls by 100; end (0) aligns flush at left edge.
+            (250.0, 250.0, false, ui::Direction::Rtl, -141.0),
+            (250.0, 180.0, false, ui::Direction::Rtl, -141.0),
+            (250.0, 100.0, false, ui::Direction::Rtl, -90.0),
+            (250.0, 0.0, false, ui::Direction::Rtl, 10.0),
+        ];
+        for (line_width, caret_x, empty, direction, expected) in origin_cases {
+            assert_eq!(
+                single_line_origin_x(bounds, px(line_width), px(caret_x), empty, direction),
+                px(expected),
+                "line_width={line_width} caret_x={caret_x} empty={empty} dir={direction:?}"
+            );
+        }
+
+        // Live SingleLineCore shaping, caret placement, and pointer hit round-trip in LTR & RTL.
+        let field = TestField::new("مرحبا");
+        field.with_field(|field, window, _| {
+            let bounds = field.input.core.bounds.expect("paint bounds");
+            let style = field.input.style();
+
+            window.set_root_layout_direction(ui::Direction::Ltr);
+            let ltr = field.input.core.shape(style, bounds, window);
+            assert_eq!(ltr.origin.x, bounds.left());
+
+            window.set_root_layout_direction(ui::Direction::Rtl);
+            let rtl = field.input.core.shape(style, bounds, window);
+            assert!(
+                rtl.origin.x > bounds.left(),
+                "short RTL text must align to trailing edge: origin={:?} bounds={:?}",
+                rtl.origin.x,
+                bounds
+            );
+            assert!(
+                (rtl.origin.x + rtl.line.width + px(1.0) - bounds.right()).abs() <= px(0.5),
+                "short RTL text right edge must sit 1px inside bounds right"
+            );
+            // Caret at logical start (index 0) is near right edge; caret at end is near origin.x.
+            let start_caret = rtl.range_bounds(0..0);
+            let end_caret = rtl.range_bounds(5..5);
+            assert!(
+                start_caret.left() > end_caret.left(),
+                "RTL start caret ({:?}) must sit right of end caret ({:?})",
+                start_caret.left(),
+                end_caret.left()
+            );
+            // Clicking at right edge maps near logical start (0); left of text maps near end (5).
+            assert_eq!(rtl.index_and_affinity_at_x(bounds.right()).0, 0);
+            assert_eq!(rtl.index_and_affinity_at_x(bounds.left()).0, 5);
+
+            // Empty field in RTL places caret at the right edge even with an ASCII placeholder.
+            let empty_core = SingleLineCore::new(String::new());
+            let empty_rtl = empty_core.shape(style, bounds, window);
+            assert_eq!(
+                empty_rtl.range_bounds(0..0).left(),
+                bounds.right() - px(1.0)
+            );
+            window.set_root_layout_direction(ui::Direction::Ltr);
+            let empty_ltr = empty_core.shape(style, bounds, window);
+            assert_eq!(empty_ltr.range_bounds(0..0).left(), bounds.left());
+
+            // Mixed bidi ("abאב") in RTL paragraph: non-empty range_bounds uses selection rects
+            // rather than collapsing to 1px, and pointer click preserves caret affinity.
+            window.set_root_layout_direction(ui::Direction::Rtl);
+            let mut bidi_core = SingleLineCore::new("abאב".to_owned());
+            bidi_core.bounds = Some(bounds);
+            let bidi_line = bidi_core.shape(style, bounds, window);
+            let latin_span = bidi_line.range_bounds(0..2);
+            assert!(
+                latin_span.size.width > px(4.0),
+                "RTL mixed-bidi range_bounds(0..2) must span 'ab', got {:?}",
+                latin_span
+            );
+            let click_x = latin_span.right() - px(0.5);
+            let (hit_idx, hit_affinity) = bidi_line.index_and_affinity_at_x(click_x);
+            bidi_core.buffer.move_caret(hit_idx, false);
+            bidi_core.caret_affinity = hit_affinity;
+            let caret_after = bidi_core
+                .shape(style, bounds, window)
+                .range_bounds(hit_idx..hit_idx);
+            assert!(
+                (caret_after.left() - click_x).abs() <= px(3.0),
+                "mixed-bidi click at {:?} hit ({hit_idx}, {hit_affinity:?}) and redrew at {:?}",
+                click_x,
+                caret_after.left()
+            );
         });
     }
 }

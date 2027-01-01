@@ -242,11 +242,12 @@ impl RenderOnce for JournalValue {
                 .child(
                     canvas(
                         move |bounds, window, _| {
-                            let mut visible = window.content_mask().bounds.intersect(&bounds);
+                            let visible = window.content_mask().bounds.intersect(&bounds);
                             let shown =
                                 visible.size.width > px(0.0) && visible.size.height > px(0.0);
-                            visible.origin.x -= px(30.0);
-                            probe.set(shown.then_some(visible));
+                            let anchor_bounds =
+                                journal_date_anchor_bounds(visible, window.layout_direction());
+                            probe.set(shown.then_some(anchor_bounds));
                         },
                         |_, (), _, _| {},
                     )
@@ -520,6 +521,18 @@ pub(super) fn render_calendar(
     )
 }
 
+fn journal_date_anchor_bounds(
+    mut visible: ui::Bounds<ui::Pixels>,
+    direction: ui::Direction,
+) -> ui::Bounds<ui::Pixels> {
+    if direction.is_rtl() {
+        visible.origin.x += px(30.0);
+    } else {
+        visible.origin.x -= px(30.0);
+    }
+    visible
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -708,6 +721,17 @@ mod tests {
                     })
                     .expect("desktop shell");
             });
+        }
+    }
+
+    #[test]
+    fn journal_date_anchor_offset_mirrors_between_ltr_and_rtl() {
+        let base = ui::Bounds::new(ui::point(px(200.0), px(80.0)), ui::size(px(90.0), px(22.0)));
+        for (direction, expected_x) in [(ui::Direction::Ltr, 170.0), (ui::Direction::Rtl, 230.0)] {
+            let shifted = journal_date_anchor_bounds(base, direction);
+            assert_eq!(shifted.origin.x, px(expected_x), "{direction:?}");
+            assert_eq!(shifted.origin.y, base.origin.y);
+            assert_eq!(shifted.size, base.size);
         }
     }
 }

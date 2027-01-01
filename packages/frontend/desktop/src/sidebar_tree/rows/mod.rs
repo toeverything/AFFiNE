@@ -7,6 +7,7 @@ use ui::{
     Styled, Window, div, px,
 };
 use ui_i18n::Locale;
+use ui_kit::LogicalStyled as _;
 use ui_tokens::icons;
 
 use super::{
@@ -39,6 +40,7 @@ pub(super) fn render_row(
     views: &DocViews,
     active_route: &DesktopRoute,
     (readonly, locale, learn_more, today_date): (bool, Locale, &'static str, &str),
+    direction: ui::Direction,
     palette: DesktopPalette,
     cx: &ShellRenderCx<'_>,
 ) -> ui::AnyElement {
@@ -49,6 +51,7 @@ pub(super) fn render_row(
         today_date,
         readonly,
         locale,
+        direction,
         palette,
         cx,
     };
@@ -116,7 +119,7 @@ pub(super) fn render_row(
                 .items_center()
                 .h(px(30.0))
                 .flex_shrink(0.0)
-                .pl(px(indent(depth) + 28.0))
+                .ps(px(indent(depth) + 28.0), direction)
                 .text_size(px(13.0))
                 .line_height(px(22.0))
                 .text_color(theme_color(
@@ -321,6 +324,7 @@ struct RowPresentation<'a> {
     today_date: &'a str,
     readonly: bool,
     locale: Locale,
+    direction: ui::Direction,
     palette: DesktopPalette,
     cx: &'a ShellRenderCx<'a>,
 }
@@ -392,5 +396,31 @@ mod tests {
     fn learn_more_row_uses_official_journal_book_icon() {
         assert_eq!(LEARN_MORE_ICON_SVG, icons::JOURNAL.svg.as_bytes());
         assert_ne!(LEARN_MORE_ICON_SVG, icons::TODAY.svg.as_bytes());
+    }
+
+    #[test]
+    fn sidebar_tree_indent_padding_mirrors_start_edge_between_ltr_and_rtl() {
+        use ui::{Direction, Styled as _, div, px};
+        use ui_kit::LogicalStyled as _;
+
+        use super::indent;
+
+        for depth in [0usize, 1, 2, 3] {
+            let pad = indent(depth);
+            let mut ltr_row = div().px(px(6.0)).ps(px(pad), Direction::Ltr);
+            let mut rtl_row = div().px(px(6.0)).ps(px(pad), Direction::Rtl);
+            assert_eq!(ltr_row.style().padding.left, Some(px(pad).into()));
+            assert_eq!(ltr_row.style().padding.right, Some(px(6.0).into()));
+            assert_eq!(rtl_row.style().padding.right, Some(px(pad).into()));
+            assert_eq!(rtl_row.style().padding.left, Some(px(6.0).into()));
+
+            let empty_pad = pad + 28.0;
+            let mut ltr_empty = div().ps(px(empty_pad), Direction::Ltr);
+            let mut rtl_empty = div().ps(px(empty_pad), Direction::Rtl);
+            assert_eq!(ltr_empty.style().padding.left, Some(px(empty_pad).into()));
+            assert_eq!(ltr_empty.style().padding.right, None);
+            assert_eq!(rtl_empty.style().padding.right, Some(px(empty_pad).into()));
+            assert_eq!(rtl_empty.style().padding.left, None);
+        }
     }
 }

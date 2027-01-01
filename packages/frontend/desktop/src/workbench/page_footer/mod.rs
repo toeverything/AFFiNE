@@ -298,12 +298,13 @@ pub(crate) fn slot(
     let ws_id = ws_id.to_owned();
     let doc_id = doc_id.to_owned();
     let shell = cx.weak_entity();
-    let slot = KeyedPageSlot::new(expected_height, content_key, move |_, _| {
+    let slot = KeyedPageSlot::new(expected_height, content_key, move |window, _| {
         render_footer(
             pane_idx,
             &ws_id,
             &doc_id,
             locale,
+            window.layout_direction(),
             starter.as_ref(),
             template_menu_open,
             show_links,
@@ -462,6 +463,7 @@ fn render_footer(
     ws_id: &str,
     doc_id: &str,
     locale: Locale,
+    direction: ui::Direction,
     starter: Option<&StarterBarSnapshot>,
     template_menu_open: bool,
     show_links: bool,
@@ -571,6 +573,7 @@ fn render_footer(
                     Key::DocPageHeaderUntitled.t(locale),
                     backlinks,
                     expanded_backlink_ids,
+                    direction,
                     palette,
                     shell,
                 ))
@@ -598,6 +601,7 @@ fn render_backlinks_section(
     untitled_label: &'static str,
     links: &[FooterLinkItem],
     expanded_backlink_ids: &[String],
+    direction: ui::Direction,
     palette: DesktopPalette,
     shell: &WeakEntity<DesktopShellView>,
 ) -> ui::Div {
@@ -642,6 +646,7 @@ fn render_backlinks_section(
             item,
             untitled_label,
             is_open,
+            direction,
             palette,
             &shell_entity,
         ));

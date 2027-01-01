@@ -7,6 +7,7 @@ use ui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_i18n::Locale;
+use ui_kit::LogicalStyled as _;
 
 use super::{
     close_drawer,
@@ -96,6 +97,7 @@ fn server_header(
 
 /// Footer / list action row matching `0.27.5` `AddWorkspace` (`ItemContainer`), keeping `4px`
 /// concentric corner radius per `desktop/AGENTS.md`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn menu_action_row(
     id: &'static str,
     icon: &'static [u8],
@@ -103,6 +105,7 @@ pub(super) fn menu_action_row(
     icon_color: ui::Hsla,
     label_color: ui::Hsla,
     disabled: bool,
+    direction: ui::Direction,
     palette: DesktopPalette,
 ) -> Stateful<ui::Div> {
     div()
@@ -113,8 +116,8 @@ pub(super) fn menu_action_row(
         .w_full()
         .h(px(36.0))
         .flex_shrink(0.0)
-        .pl(px(11.0))
-        .pr(px(16.0))
+        .ps(px(11.0), direction)
+        .pe(px(16.0), direction)
         .rounded(px(4.0))
         .when(!disabled, |el| {
             el.cursor_pointer()
@@ -228,10 +231,12 @@ fn workspace_row_controls(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn workspace_list(
     store: &DesktopDocStore,
     cloud: &DesktopCloudState,
     (locale, theme): (Locale, ui_tokens::ThemeMode),
+    direction: ui::Direction,
     viewport_height: f32,
     palette: DesktopPalette,
     trigger_bounds: Option<PopupTriggerBounds>,
@@ -396,6 +401,7 @@ pub(super) fn workspace_list(
                     palette.icon_primary,
                     palette.text_primary,
                     cloud.busy,
+                    direction,
                     palette,
                 )
                 .snapshot(
@@ -502,6 +508,7 @@ pub(super) fn workspace_list(
                     palette.icon_secondary,
                     palette.text_secondary,
                     cloud.busy,
+                    direction,
                     palette,
                 )
                 .snapshot(
@@ -547,6 +554,7 @@ pub(super) fn workspace_list(
                 palette.icon_secondary,
                 palette.text_secondary,
                 cloud.busy,
+                direction,
                 palette,
             )
             .snapshot(
@@ -559,7 +567,9 @@ pub(super) fn workspace_list(
                 this.open_cloud_sign_in(None, None, String::new(), cx);
             }))
         }))
-        .children(super::import_workspace::menu_row(locale, palette, cx))
+        .children(super::import_workspace::menu_row(
+            locale, direction, palette, cx,
+        ))
         .child(
             menu_action_row(
                 "desktop.sidebar.create_workspace",
@@ -568,6 +578,7 @@ pub(super) fn workspace_list(
                 palette.icon_secondary,
                 palette.text_secondary,
                 false,
+                direction,
                 palette,
             )
             .snapshot(
@@ -674,5 +685,34 @@ mod tests {
             "expected panel height {expected_h}px (sidebar.height={}), got {panel:?}",
             sidebar.height
         );
+    }
+
+    #[test]
+    fn workspace_menu_action_row_mirrors_asymmetric_padding_in_rtl() {
+        let palette = crate::palette_for(ThemeMode::Light);
+        let mut ltr = menu_action_row(
+            "row.ltr",
+            PLUS_ICON_SVG,
+            "Create",
+            palette.icon_secondary,
+            palette.text_secondary,
+            false,
+            ui::Direction::Ltr,
+            palette,
+        );
+        let mut rtl = menu_action_row(
+            "row.rtl",
+            PLUS_ICON_SVG,
+            "Create",
+            palette.icon_secondary,
+            palette.text_secondary,
+            false,
+            ui::Direction::Rtl,
+            palette,
+        );
+        assert_eq!(ltr.style().padding.left, Some(px(11.0).into()));
+        assert_eq!(ltr.style().padding.right, Some(px(16.0).into()));
+        assert_eq!(rtl.style().padding.right, Some(px(11.0).into()));
+        assert_eq!(rtl.style().padding.left, Some(px(16.0).into()));
     }
 }

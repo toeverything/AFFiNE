@@ -91,6 +91,7 @@ pub fn set_import_workspace_port(app: &mut App, port: Rc<dyn ImportWorkspacePort
 
 pub(super) fn menu_row(
     locale: Locale,
+    direction: ui::Direction,
     palette: DesktopPalette,
     cx: &super::ShellRenderCx<'_>,
 ) -> Option<Stateful<ui::Div>> {
@@ -106,6 +107,7 @@ pub(super) fn menu_row(
             palette.icon_secondary,
             palette.text_secondary,
             false,
+            direction,
             palette,
         )
         .snapshot(

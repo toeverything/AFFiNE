@@ -203,6 +203,7 @@ impl TitleInput {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 let single_line = text.replace(['\r', '\n'], " ");
                 self.core.buffer.replace(None, &single_line);
+                self.core.caret_affinity = ui::CaretAffinity::Downstream;
                 self.changed(window, cx);
                 consume_key(window, cx);
             }

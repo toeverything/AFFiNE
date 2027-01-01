@@ -12,6 +12,7 @@ use ui::{
     StatefulInteractiveElement, Styled, div, px, svg,
 };
 use ui_i18n::Locale;
+use ui_kit::LogicalStyled as _;
 use ui_tokens::icons;
 use y_octo::{Any, TextDeltaOp, TextInsert};
 
@@ -138,6 +139,98 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn backlink_preview_indent_mirrors_between_ltr_and_rtl() {
+        use ui::{
+            AppContext as _, Application, Bounds, Context, Direction, HeadlessPlatform,
+            IntoElement, Render, Window, WindowBounds, WindowOptions, point, size,
+        };
+        use ui_tokens::ThemeMode;
+
+        use crate::{DesktopAppState, workbench::page_header::doc_icon::DocFallbackIcon};
+
+        struct Probe {
+            shell: Entity<DesktopShellView>,
+            item: FooterLinkItem,
+            direction: Direction,
+        }
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(300.0)).child(render_backlink_doc_section(
+                    0,
+                    "ws-1",
+                    "doc-target",
+                    &self.item,
+                    "Untitled",
+                    true,
+                    self.direction,
+                    crate::palette_for(ThemeMode::Light),
+                    &self.shell,
+                ))
+            }
+        }
+
+        let platform = HeadlessPlatform::new(400, 200, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let item = FooterLinkItem {
+            id: "doc-src".to_owned(),
+            title: "Source".to_owned(),
+            kind: DocFallbackIcon::Page,
+            excerpts: vec![BacklinkExcerpt {
+                block_id: "blk-1".to_owned(),
+                preview: "Referenced line".to_owned(),
+                is_edgeless: false,
+            }],
+        };
+        let measure = |direction| {
+            let win = app.update(|cx| {
+                crate::register_desktop_fonts(cx).unwrap();
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(400.0), px(200.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        let shell = cx.new(|cx| {
+                            DesktopShellView::new(
+                                DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-07"),
+                                cx,
+                            )
+                        });
+                        cx.new(|_| Probe {
+                            shell,
+                            item: item.clone(),
+                            direction,
+                        })
+                    },
+                )
+                .unwrap()
+            });
+            let hw = platform.windows().pop().unwrap();
+            hw.request_frame();
+            let snap = app.update(|cx| {
+                win.update(cx, |_, w, _| w.frame_snapshot().clone())
+                    .unwrap()
+            });
+            let preview = snap.elements["desktop.page_footer.backlink.preview.doc-src"].bounds;
+            let excerpt =
+                snap.elements["desktop.page_footer.backlink.excerpt.doc-src.blk-1"].bounds;
+            (
+                excerpt.x - preview.x,
+                (preview.x + preview.width) - (excerpt.x + excerpt.width),
+            )
+        };
+
+        let (ltr_left, ltr_right) = measure(Direction::Ltr);
+        let (rtl_left, rtl_right) = measure(Direction::Rtl);
+        assert_eq!((ltr_left, ltr_right), (22.0, 0.0));
+        assert_eq!((rtl_left, rtl_right), (0.0, 22.0));
+    }
 }
 
 fn block_preview_text(
@@ -218,6 +311,7 @@ pub(super) fn render_backlink_doc_section(
     item: &FooterLinkItem,
     untitled_label: &'static str,
     expanded: bool,
+    direction: ui::Direction,
     palette: DesktopPalette,
     shell_entity: &Entity<DesktopShellView>,
 ) -> Div {
@@ -344,7 +438,7 @@ pub(super) fn render_backlink_doc_section(
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .pl(px(22.0))
+            .ps(px(22.0), direction)
             .py(px(2.0));
         for excerpt in &item.excerpts {
             let preview_label: SharedString = if excerpt.is_edgeless {

@@ -21,7 +21,10 @@ macro_rules! single_line_ime {
                     self,
                     window,
                     cx,
-                    |input| edit(&mut input.buffer),
+                    |input| {
+                        input.caret_affinity = ui::CaretAffinity::Downstream;
+                        edit(&mut input.buffer);
+                    },
                 );
             }
 
@@ -84,6 +87,7 @@ use crate::DesktopPalette;
 
 use self::single_line_input::{
     EditKeyOutcome, InputLine, LineStyle, SingleLineHost, SingleLineInput, consume_key,
+    paint_marked_underline,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,18 +173,25 @@ impl InputLine {
             cx,
         );
         if let Some(range) = &self.marked {
-            let mark = self.range_bounds(range.clone());
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(mark.left(), mark.bottom() - paint.mark_inset),
-                    size(mark.size.width, px(1.0)),
-                ),
+            let fallback = self.range_bounds(range.clone());
+            paint_marked_underline(
+                &self.line,
+                self.origin,
+                bounds,
+                range,
+                fallback,
+                paint.mark_inset,
                 paint.mark,
-            ));
+                window,
+            );
         }
         if caret && self.selection.is_empty() {
             let mut rect = self.range_bounds(self.selection.clone());
             rect.size.width = paint.caret_width;
+            let max_left = (bounds.right() - paint.caret_width).max(bounds.left());
+            if rect.origin.x > max_left {
+                rect.origin.x = max_left;
+            }
             window.paint_quad(fill(inset(rect, paint.caret_inset), paint.caret));
         }
     }

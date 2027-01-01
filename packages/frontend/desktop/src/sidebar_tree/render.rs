@@ -60,6 +60,7 @@ pub(crate) fn render_tree_rows(
     active_route: &DesktopRoute,
     (locale, learn_more, invite_members, today_date): (Locale, &'static str, &'static str, &str),
     (readonly, invite): (bool, bool),
+    direction: ui::Direction,
     viewport_height: f32,
     palette: DesktopPalette,
     cx: &ShellRenderCx<'_>,
@@ -112,6 +113,7 @@ pub(crate) fn render_tree_rows(
                     &views,
                     active_route,
                     (readonly, locale, learn_more, today_date),
+                    direction,
                     palette,
                     cx,
                 );

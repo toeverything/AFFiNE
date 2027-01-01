@@ -53,6 +53,7 @@ pub(crate) fn overlay_origin(
     (gap, margin): (Pixels, Pixels),
     panel: Size<Pixels>,
     vp: Size<Pixels>,
+    direction: ui::Direction,
 ) -> Point<Pixels> {
     let h = panel.height.min(vp.height.max(px(0.0)));
     let fit_margin = |len, cap| {
@@ -63,6 +64,7 @@ pub(crate) fn overlay_origin(
         }
     };
     let (vm, hm) = (fit_margin(h, vp.height), fit_margin(panel.width, vp.width));
+    let rtl = direction.is_rtl();
     let pos = match anchor {
         OverlayAnchor::Trigger(b) => b.get().map_or_else(Point::default, |t| {
             if matches!(
@@ -71,7 +73,13 @@ pub(crate) fn overlay_origin(
             ) {
                 let right = t.right() + gap;
                 let left = t.left() - panel.width - gap;
-                let x = if right + panel.width > vp.width - hm && left >= hm {
+                let x = if rtl {
+                    if left < hm && right + panel.width <= vp.width - hm {
+                        right
+                    } else {
+                        left
+                    }
+                } else if right + panel.width > vp.width - hm && left >= hm {
                     left
                 } else {
                     right
@@ -88,7 +96,8 @@ pub(crate) fn overlay_origin(
                 placement,
                 OverlayPlacement::End | OverlayPlacement::ScrollableEnd
             );
-            let x = if end {
+            let align_right = end ^ rtl;
+            let x = if align_right {
                 t.right() - panel.width
             } else {
                 t.left()
@@ -330,7 +339,14 @@ impl Element for PlacedOverlay {
         let max = AvailableSpace::MaxContent;
         let measured = el.layout_as_root(size(max, max), w, app);
         let gm = (this.gap, this.margin);
-        let pos = overlay_origin(&this.anchor, this.placement, gm, measured, vp);
+        let pos = overlay_origin(
+            &this.anchor,
+            this.placement,
+            gm,
+            measured,
+            vp,
+            w.layout_direction(),
+        );
         if let Some(out) = &this.bounds_out {
             let rect = Bounds::new(
                 pos,
@@ -428,7 +444,14 @@ mod tests {
 
         for (placement, gap, viewport, trigger, panel, expected) in trigger_cases {
             let anchor = OverlayAnchor::Trigger(Rc::new(Cell::new(Some(trigger))));
-            let origin = overlay_origin(&anchor, placement, (px(gap), px(8.0)), panel, viewport);
+            let origin = overlay_origin(
+                &anchor,
+                placement,
+                (px(gap), px(8.0)),
+                panel,
+                viewport,
+                ui::Direction::Ltr,
+            );
             assert_eq!(origin, expected);
         }
 
@@ -439,9 +462,106 @@ mod tests {
             (px(4.0), px(8.0)),
             size(px(214.0), px(260.0)),
             size(px(800.0), px(600.0)),
+            ui::Direction::Ltr,
         );
         assert_eq!(origin, point(px(578.0), px(332.0)));
         assert!(origin.y + px(260.0) <= px(592.0));
+
+        // Direction-aware mirroring across every trigger placement in LTR vs RTL.
+        let rtl_cases = [
+            // Start: LTR aligns left edges (300); RTL aligns right edges (300 + 80 - 200 = 180).
+            (
+                OverlayPlacement::Start,
+                Bounds::new(point(px(300.0), px(40.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(300.0), px(74.0)),
+                point(px(180.0), px(74.0)),
+            ),
+            // End: LTR aligns right edges (180); RTL aligns left edges (300).
+            (
+                OverlayPlacement::End,
+                Bounds::new(point(px(300.0), px(40.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(180.0), px(74.0)),
+                point(px(300.0), px(74.0)),
+            ),
+            // ScrollableEnd mirrors identically to End.
+            (
+                OverlayPlacement::ScrollableEnd,
+                Bounds::new(point(px(300.0), px(40.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(180.0), px(74.0)),
+                point(px(300.0), px(74.0)),
+            ),
+            // RightEnd: LTR prefers right (384); RTL prefers left (300 - 200 - 4 = 96).
+            (
+                OverlayPlacement::RightEnd,
+                Bounds::new(point(px(300.0), px(200.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(384.0), px(110.0)),
+                point(px(96.0), px(110.0)),
+            ),
+            // RightEnd near left edge: RTL flips to right when left overflows.
+            (
+                OverlayPlacement::RightEnd,
+                Bounds::new(point(px(40.0), px(200.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(124.0), px(110.0)),
+                point(px(124.0), px(110.0)),
+            ),
+            // Submenu: LTR prefers right (384); RTL prefers left (96).
+            (
+                OverlayPlacement::Submenu,
+                Bounds::new(point(px(300.0), px(80.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(384.0), px(80.0)),
+                point(px(96.0), px(80.0)),
+            ),
+            // Submenu near left edge: RTL flips to right when left overflows.
+            (
+                OverlayPlacement::Submenu,
+                Bounds::new(point(px(40.0), px(80.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(124.0), px(80.0)),
+                point(px(124.0), px(80.0)),
+            ),
+            // Start near left edge in RTL clamps inside 8px left margin.
+            (
+                OverlayPlacement::Start,
+                Bounds::new(point(px(40.0), px(40.0)), size(px(80.0), px(30.0))),
+                size(px(200.0), px(120.0)),
+                point(px(40.0), px(74.0)),
+                point(px(8.0), px(74.0)),
+            ),
+        ];
+        let vp = size(px(800.0), px(600.0));
+        for (placement, trigger, panel, expected_ltr, expected_rtl) in rtl_cases {
+            let anchor = OverlayAnchor::Trigger(Rc::new(Cell::new(Some(trigger))));
+            assert_eq!(
+                overlay_origin(
+                    &anchor,
+                    placement,
+                    (px(4.0), px(8.0)),
+                    panel,
+                    vp,
+                    ui::Direction::Ltr,
+                ),
+                expected_ltr,
+                "LTR {placement:?}"
+            );
+            assert_eq!(
+                overlay_origin(
+                    &anchor,
+                    placement,
+                    (px(4.0), px(8.0)),
+                    panel,
+                    vp,
+                    ui::Direction::Rtl,
+                ),
+                expected_rtl,
+                "RTL {placement:?}"
+            );
+        }
     }
 
     #[test]
@@ -705,6 +825,7 @@ mod tests {
                 (px(0.0), px(8.0)),
                 panel,
                 viewport,
+                ui::Direction::Ltr,
             );
             assert_eq!(origin, expected);
         }

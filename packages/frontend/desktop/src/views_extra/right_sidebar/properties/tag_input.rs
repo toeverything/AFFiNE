@@ -61,6 +61,7 @@ pub(super) struct TagInput {
     pub(super) focus: PropertyFocusStop,
     focus_on_mount: bool,
     bounds: Option<Bounds<Pixels>>,
+    caret_affinity: ui::CaretAffinity,
     /// Picker row that `Enter` takes.
     highlighted: Option<usize>,
     focused_tag: Option<usize>,
@@ -209,6 +210,7 @@ impl TagInput {
             focus,
             focus_on_mount: true,
             bounds: None,
+            caret_affinity: ui::CaretAffinity::Downstream,
             highlighted: None,
             focused_tag: None,
             list_offset: 0.0,
@@ -438,6 +440,7 @@ impl TagInput {
                     cx.write_to_clipboard(ClipboardItem::new_string(selection.to_owned()));
                     if key == "x" {
                         self.buffer.replace(None, "");
+                        self.caret_affinity = ui::CaretAffinity::Downstream;
                         self.changed(window, cx);
                     }
                 }
@@ -448,6 +451,7 @@ impl TagInput {
                     return;
                 };
                 self.buffer.replace(None, &text);
+                self.caret_affinity = ui::CaretAffinity::Downstream;
                 self.changed(window, cx);
             }
             _ if self
@@ -461,6 +465,7 @@ impl TagInput {
                 )
                 .is_some() =>
             {
+                self.caret_affinity = ui::CaretAffinity::Downstream;
                 self.changed(window, cx);
             }
             _ if command => {}
@@ -481,7 +486,14 @@ impl TagInput {
         placeholder: &str,
         window: &Window,
     ) -> InputLine {
-        InputLine::new(&self.buffer, placeholder, bounds, palette, window)
+        InputLine::new(
+            &self.buffer,
+            placeholder,
+            bounds,
+            palette,
+            self.caret_affinity,
+            window,
+        )
     }
 }
 
@@ -573,11 +585,12 @@ impl Render for TagInput {
                     if let Some(bounds) = this.bounds {
                         let palette = this.palette(cx);
                         let placeholder = this.placeholder(cx);
-                        let index = this
+                        let (index, affinity) = this
                             .line(bounds, palette, placeholder, window)
-                            .index_at_x(event.position.x);
+                            .index_and_affinity_at_x(event.position.x);
                         this.buffer.unmark();
                         this.buffer.move_caret(index, event.modifiers.shift);
+                        this.caret_affinity = affinity;
                         window.notify_text_selection_changed(&this.focus.handle);
                         cx.notify();
                     }
@@ -599,6 +612,7 @@ impl SingleLineImeHost for TagInput {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Utf16ImeBuffer),
     ) {
+        self.caret_affinity = ui::CaretAffinity::Downstream;
         edit(&mut self.buffer);
         self.changed(window, cx);
     }

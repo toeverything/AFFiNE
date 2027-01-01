@@ -274,14 +274,9 @@ pub(super) fn render_journal_template_setting(
                 }),
             );
         }
-        let placement = if window.layout_direction().is_rtl() {
-            OverlayPlacement::End
-        } else {
-            OverlayPlacement::Start
-        };
         root = root.child(menu_popover(
             bounds,
-            placement,
+            OverlayPlacement::Start,
             menu,
             focus,
             move |_, app| {

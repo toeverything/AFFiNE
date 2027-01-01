@@ -9,11 +9,15 @@ use ui::{
 };
 use ui_kit::SingleLineImeHost;
 
-use crate::DesktopPalette;
+use crate::{
+    DesktopPalette,
+    widgets::single_line_input::{single_line_origin_x, single_line_range_bounds},
+};
 
 pub(super) struct FrameTitleInput {
     buffer: Utf16ImeBuffer,
     bounds: Option<Bounds<Pixels>>,
+    caret_affinity: ui::CaretAffinity,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     palette: DesktopPalette,
@@ -40,6 +44,7 @@ impl FrameTitleInput {
             Self {
                 buffer,
                 bounds: None,
+                caret_affinity: ui::CaretAffinity::Downstream,
                 focus: focus.clone(),
                 previous_focus,
                 palette,
@@ -78,18 +83,47 @@ impl FrameTitleInput {
             underline: None,
             strikethrough: None,
         };
-        let line = window
-            .text_system()
-            .shape_line(text.into(), px(14.0), &[run], None);
-        let overflow = (line.x_for_index(byte) + px(1.0) - bounds.size.width).max(px(0.0));
-        let origin = point(bounds.origin.x - overflow, bounds.origin.y);
+        let direction = window.layout_direction();
+        let base_direction = if direction.is_rtl() {
+            ui::BaseDirection::Rtl
+        } else {
+            ui::BaseDirection::Ltr
+        };
+        let empty = text.is_empty();
+        let line = window.text_system().shape_line_with_direction(
+            text.into(),
+            px(14.0),
+            &[run],
+            None,
+            base_direction,
+        );
+        let caret_x = if empty {
+            px(0.0)
+        } else {
+            line.caret_x_for_index(byte, self.caret_affinity)
+        };
+        let origin_x = single_line_origin_x(bounds, line.width, caret_x, empty, direction);
+        let origin = point(origin_x, bounds.origin.y);
         (line, origin)
     }
 
+    fn index_and_affinity_at(
+        &self,
+        cursor: Point<Pixels>,
+        window: &Window,
+    ) -> Option<(usize, ui::CaretAffinity)> {
+        let bounds = self.bounds?;
+        let (line, origin) = self.line(bounds, window);
+        let (byte, affinity) = ui::LineLayout::index_for_x(
+            &line,
+            cursor.x.clamp(bounds.left(), bounds.right()) - origin.x,
+        );
+        Some((utf16_len(&line.text[..byte]), affinity))
+    }
+
     fn index_at(&self, cursor: Point<Pixels>, window: &Window) -> Option<usize> {
-        let (line, origin) = self.line(self.bounds?, window);
-        let byte = line.closest_index_for_x(cursor.x - origin.x);
-        Some(utf16_len(&line.text[..byte]))
+        self.index_and_affinity_at(cursor, window)
+            .map(|(idx, _)| idx)
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,22 +144,27 @@ impl FrameTitleInput {
                 return;
             };
             self.buffer.replace(None, &text);
+            self.caret_affinity = ui::CaretAffinity::Downstream;
         } else if (mods.control || mods.platform) && matches!(key, "a" | "c" | "x") {
             if key == "a" {
                 self.buffer.select_all();
+                self.caret_affinity = ui::CaretAffinity::Downstream;
             } else if !self.buffer.selected_text().is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     self.buffer.selected_text().to_owned(),
                 ));
                 if key == "x" {
                     self.buffer.replace(None, "");
+                    self.caret_affinity = ui::CaretAffinity::Downstream;
                 }
             }
         } else if self
             .buffer
             .key(key, mods.shift, mods.alt || mods.control)
-            .is_none()
+            .is_some()
         {
+            self.caret_affinity = ui::CaretAffinity::Downstream;
+        } else {
             cx.stop_propagation();
             return;
         }
@@ -147,6 +186,7 @@ impl ui::Render for FrameTitleInput {
         let focus = self.focus.clone();
         let palette = self.palette;
         let (selection, reversed) = self.buffer.shown_selection();
+        let affinity = self.caret_affinity;
         let bounds_entity = entity.clone();
         let width = self.line(Bounds::default(), window).0.width() + px(12.0);
         div()
@@ -168,9 +208,12 @@ impl ui::Render for FrameTitleInput {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &ui::MouseDownEvent, window, cx| {
-                    if let Some(index) = this.index_at(event.position, window) {
+                    if let Some((index, affinity)) =
+                        this.index_and_affinity_at(event.position, window)
+                    {
                         this.buffer.unmark();
                         this.buffer.move_caret(index, event.modifiers.shift);
+                        this.caret_affinity = affinity;
                         this.changed(window, cx);
                     }
                     cx.stop_propagation();
@@ -195,10 +238,23 @@ impl ui::Render for FrameTitleInput {
                         let from = utf16_to_byte(&line.text, selection.start);
                         let to = utf16_to_byte(&line.text, selection.end);
                         if selection.is_empty() {
-                            let x = line.x_for_index(if reversed { from } else { to });
+                            let caret_idx = if reversed {
+                                selection.start
+                            } else {
+                                selection.end
+                            };
+                            let rect = single_line_range_bounds(
+                                &line,
+                                origin,
+                                bounds,
+                                caret_idx..caret_idx,
+                                line.text.is_empty(),
+                                window.layout_direction(),
+                                affinity,
+                            );
                             window.paint_quad(fill(
                                 Bounds::new(
-                                    point(origin.x + x, bounds.origin.y + px(4.0)),
+                                    point(rect.origin.x, bounds.origin.y + px(4.0)),
                                     size(px(1.0), bounds.size.height - px(8.0)),
                                 ),
                                 palette.accent,
@@ -244,6 +300,7 @@ impl SingleLineImeHost for FrameTitleInput {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Utf16ImeBuffer),
     ) {
+        self.caret_affinity = ui::CaretAffinity::Downstream;
         edit(&mut self.buffer);
         self.changed(window, cx);
     }
@@ -256,12 +313,14 @@ impl SingleLineImeHost for FrameTitleInput {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let (line, origin) = self.line(bounds, window);
-        let x = |index| origin.x + line.x_for_index(utf16_to_byte(&line.text, index));
-        let left = x(range.start).clamp(bounds.left(), bounds.right());
-        let right = x(range.end).clamp(left, bounds.right());
-        Some(Bounds::new(
-            point(left, bounds.top()),
-            size((right - left).max(px(1.0)), bounds.size.height),
+        Some(single_line_range_bounds(
+            &line,
+            origin,
+            bounds,
+            range,
+            line.text.is_empty(),
+            window.layout_direction(),
+            self.caret_affinity,
         ))
     }
 

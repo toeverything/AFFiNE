@@ -72,6 +72,7 @@ pub(super) struct PropertyInput {
     palette: DesktopPalette,
     framed: bool,
     bounds: Option<Bounds<Pixels>>,
+    caret_affinity: ui::CaretAffinity,
     multiline: bool,
     area: Option<TextAreaLayout>,
     dragging: bool,
@@ -165,6 +166,7 @@ impl PropertyInput {
             commit,
             blur: None,
             bounds: None,
+            caret_affinity: ui::CaretAffinity::Downstream,
             multiline,
             area: None,
             dragging: false,
@@ -175,6 +177,7 @@ impl PropertyInput {
         if self.source != text && !self.focus.handle.is_focused(window) {
             self.source = text.to_owned();
             self.buffer = Utf16ImeBuffer::new(self.source.clone(), self.multiline);
+            self.caret_affinity = ui::CaretAffinity::Downstream;
         }
     }
 
@@ -193,6 +196,7 @@ impl PropertyInput {
 
     pub(super) fn discard_draft(&mut self) {
         self.buffer = Utf16ImeBuffer::new(self.source.clone(), self.multiline);
+        self.caret_affinity = ui::CaretAffinity::Downstream;
     }
 
     fn commit(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -297,8 +301,13 @@ impl PropertyInput {
                     cx.write_to_clipboard(ClipboardItem::new_string(selection.to_owned()));
                     if key == "x" {
                         self.buffer.replace(None, "");
+                        self.caret_affinity = ui::CaretAffinity::Downstream;
                     }
                 }
+                self.changed(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
             }
             "v" if command => {
                 let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
@@ -324,20 +333,38 @@ impl PropertyInput {
             }
             _ => return,
         }
+        self.caret_affinity = ui::CaretAffinity::Downstream;
         self.changed(window, cx);
         window.prevent_default();
         cx.stop_propagation();
     }
 
     fn line(&self, bounds: Bounds<Pixels>, window: &Window) -> InputLine {
-        InputLine::new(&self.buffer, self.placeholder, bounds, self.palette, window)
+        InputLine::new(
+            &self.buffer,
+            self.placeholder,
+            bounds,
+            self.palette,
+            self.caret_affinity,
+            window,
+        )
+    }
+
+    fn index_and_affinity_at(
+        &self,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        window: &Window,
+    ) -> (usize, ui::CaretAffinity) {
+        if let Some(area) = &self.area {
+            return (area.index_at(position), ui::CaretAffinity::Downstream);
+        }
+        self.line(bounds, window)
+            .index_and_affinity_at_x(position.x)
     }
 
     fn index_at(&self, bounds: Bounds<Pixels>, position: Point<Pixels>, window: &Window) -> usize {
-        if let Some(area) = &self.area {
-            return area.index_at(position);
-        }
-        self.line(bounds, window).index_at_x(position.x)
+        self.index_and_affinity_at(bounds, position, window).0
     }
 
     fn single_line_field(&self, focused: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -540,9 +567,11 @@ impl Render for PropertyInput {
                     this.focus.handle.focus(window, cx);
                     this.dragging = this.multiline;
                     if let Some(bounds) = this.bounds {
-                        let index = this.index_at(bounds, event.position, window);
+                        let (index, affinity) =
+                            this.index_and_affinity_at(bounds, event.position, window);
                         this.buffer.unmark();
                         this.buffer.move_caret(index, event.modifiers.shift);
+                        this.caret_affinity = affinity;
                         this.changed(window, cx);
                     }
                     window.request_virtual_keyboard();
@@ -605,6 +634,7 @@ impl SingleLineImeHost for PropertyInput {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Utf16ImeBuffer),
     ) {
+        self.caret_affinity = ui::CaretAffinity::Downstream;
         edit(&mut self.buffer);
         self.changed(window, cx);
     }

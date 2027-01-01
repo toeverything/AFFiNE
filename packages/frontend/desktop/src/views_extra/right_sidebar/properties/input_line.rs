@@ -5,13 +5,20 @@ use ui::{
     App, Bounds, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, fill, point, px, size,
 };
 
-use crate::DesktopPalette;
+use crate::{
+    DesktopPalette,
+    widgets::single_line_input::{
+        paint_marked_underline, single_line_origin_x, single_line_range_bounds,
+    },
+};
 
 pub(super) struct InputLine {
     line: ShapedLine,
     origin: Point<Pixels>,
     bounds: Bounds<Pixels>,
     empty: bool,
+    direction: ui::Direction,
+    caret_affinity: ui::CaretAffinity,
 }
 
 impl InputLine {
@@ -20,6 +27,7 @@ impl InputLine {
         placeholder: &str,
         bounds: Bounds<Pixels>,
         palette: DesktopPalette,
+        caret_affinity: ui::CaretAffinity,
         window: &Window,
     ) -> Self {
         let shown = buffer.display_text();
@@ -45,50 +53,60 @@ impl InputLine {
             underline: None,
             strikethrough: None,
         };
-        let line = window
-            .text_system()
-            .shape_line(text.into(), px(13.0), &[run], None);
+        let direction = window.layout_direction();
+        let base_direction = if direction.is_rtl() {
+            ui::BaseDirection::Rtl
+        } else {
+            ui::BaseDirection::Ltr
+        };
+        let line = window.text_system().shape_line_with_direction(
+            text.into(),
+            px(13.0),
+            &[run],
+            None,
+            base_direction,
+        );
         let x = if empty {
             px(0.0)
         } else {
-            line.x_for_index(utf16_to_byte(&line.text, caret))
+            line.caret_x_for_index(utf16_to_byte(&line.text, caret), caret_affinity)
         };
-        let scroll = (x - (bounds.size.width - px(1.0)).max(px(0.0))).max(px(0.0));
-        let origin = point(bounds.origin.x - scroll, bounds.origin.y);
+        let origin_x = single_line_origin_x(bounds, line.width, x, empty, direction);
+        let origin = point(origin_x, bounds.origin.y);
         InputLine {
             line,
             origin,
             bounds,
             empty,
+            direction,
+            caret_affinity,
         }
+    }
+
+    pub(super) fn index_and_affinity_at_x(&self, x: Pixels) -> (usize, ui::CaretAffinity) {
+        if self.empty {
+            return (0, ui::CaretAffinity::Downstream);
+        }
+        let (index, affinity) = ui::LineLayout::index_for_x(
+            &self.line,
+            x.clamp(self.bounds.left(), self.bounds.right()) - self.origin.x,
+        );
+        (utf16_len(&self.line.text[..index]), affinity)
     }
 
     pub(super) fn index_at_x(&self, x: Pixels) -> usize {
-        if self.empty {
-            return 0;
-        }
-        let index = self.line.closest_index_for_x(x - self.origin.x);
-        utf16_len(&self.line.text[..index])
+        self.index_and_affinity_at_x(x).0
     }
 
     pub(super) fn range_bounds(&self, range: Range<usize>) -> Bounds<Pixels> {
-        let x_at = |index| {
-            if self.empty {
-                self.origin.x
-            } else {
-                self.origin.x + self.line.x_for_index(utf16_to_byte(&self.line.text, index))
-            }
-        };
-        let (start, end) = (x_at(range.start), x_at(range.end));
-        let right = self.bounds.right();
-        let left = start.min(end).clamp(
-            self.bounds.origin.x,
-            (right - px(1.0)).max(self.bounds.origin.x),
-        );
-        let width = end.max(start).max(left + px(1.0)).min(right) - left;
-        Bounds::new(
-            point(left, self.bounds.origin.y),
-            size(width, self.bounds.size.height),
+        single_line_range_bounds(
+            &self.line,
+            self.origin,
+            self.bounds,
+            range,
+            self.empty,
+            self.direction,
+            self.caret_affinity,
         )
     }
     pub(super) fn paint(
@@ -123,14 +141,17 @@ impl InputLine {
             app,
         );
         if let Some(range) = marked {
-            let mark = self.range_bounds(range);
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(mark.origin.x, mark.bottom() - px(1.0)),
-                    size(mark.size.width, px(1.0)),
-                ),
+            let fallback = self.range_bounds(range.clone());
+            paint_marked_underline(
+                &self.line,
+                self.origin,
+                bounds,
+                &range,
+                fallback,
+                px(1.0),
                 palette.accent,
-            ));
+                window,
+            );
         }
         if selection.is_empty() && focused {
             window.paint_quad(fill(self.range_bounds(selection), palette.accent));
